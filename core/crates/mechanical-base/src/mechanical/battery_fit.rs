@@ -148,10 +148,15 @@ pub enum BatteryBlockReason {
     InvalidDimensions,
     MountOverlap(String),
     ObstacleIntersection(BatteryObstacleHit),
-    PocketFloor { stock_mm: f64, required_mm: f64 },
+    PocketFloor {
+        stock_mm: f64,
+        required_mm: f64,
+    },
     InvalidDatums,
     ClosureReach(String),
     SandwichLayer(String),
+    /// Solid sandwich layer collides with PCB or components rather than the battery itself.
+    SandwichOccupiedLayer(String),
     BelowBottom,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +203,7 @@ pub struct SandwichLayerCollision {
     pub layer_name: String,
     pub layer_z_band: (f64, f64),
     pub occupied_band: (f64, f64),
+    pub hits_battery: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -236,22 +242,35 @@ pub fn validate_sandwich_stack(
     if bands.is_empty() {
         bands.push((d.pcb_bottom, d.pcb_top));
     }
-    if d.battery_height.is_finite() && d.battery_height > 0.0 {
-        bands.push((d.battery_z, d.battery_z + d.battery_height));
+    let battery_band = (d.battery_height.is_finite() && d.battery_height > 0.0)
+        .then_some((d.battery_z, d.battery_z + d.battery_height));
+    if let Some(band) = battery_band {
+        bands.push(band);
     }
     let battery_below_bottom = d.battery_height > 0.0 && d.battery_z < elevations[0] - 1e-6;
     let mut collisions = Vec::new();
     for (layer_index, (l, &z)) in layers.iter().zip(&elevations).enumerate() {
-        if solid_layer(l)
-            && let Some(&occupied_band) = bands.iter().find(|&&band| layer_intersects(l, z, band))
-        {
-            collisions.push(SandwichLayerCollision {
-                layer_index,
-                layer_id: l.id.clone(),
-                layer_name: l.name.clone(),
-                layer_z_band: (z, z + l.thickness),
-                occupied_band,
-            });
+        if solid_layer(l) {
+            let mut combined: Option<(f64, f64)> = None;
+            for &band in &bands {
+                if layer_intersects(l, z, band) {
+                    combined = Some(match combined {
+                        Some((lo, hi)) => (lo.min(band.0), hi.max(band.1)),
+                        None => band,
+                    });
+                }
+            }
+            if let Some(occupied_band) = combined {
+                let hits_battery = battery_band.is_some_and(|band| layer_intersects(l, z, band));
+                collisions.push(SandwichLayerCollision {
+                    layer_index,
+                    layer_id: l.id.clone(),
+                    layer_name: l.name.clone(),
+                    layer_z_band: (z, z + l.thickness),
+                    occupied_band,
+                    hits_battery,
+                });
+            }
         }
     }
     Ok(SandwichValidation {
@@ -286,7 +305,7 @@ pub fn layer_intersects(l: &StackLayerSpec, z: f64, (lo, hi): (f64, f64)) -> boo
     z < hi - 1e-6 && z + l.thickness > lo + 1e-6
 }
 
-fn round_up_tenth_mm(raw_mm: f64) -> f64 {
+pub fn round_up_tenth_mm(raw_mm: f64) -> f64 {
     ((raw_mm * 10.0 - 1e-9).ceil() / 10.0).max(0.1)
 }
 
@@ -303,7 +322,12 @@ fn stack_span(
     let zs = &validation.elevations;
     let first = findings.len();
     for c in &validation.collisions {
-        findings.push(BatteryBlockReason::SandwichLayer(c.layer_id.clone()).into());
+        let reason = if c.hits_battery {
+            BatteryBlockReason::SandwichLayer(c.layer_id.clone())
+        } else {
+            BatteryBlockReason::SandwichOccupiedLayer(c.layer_id.clone())
+        };
+        findings.push(reason.into());
     }
     if d.battery_height > 0. {
         if validation.battery_below_bottom {
@@ -588,15 +612,32 @@ pub fn solve_battery_fit(
             carrier_top + compressed,
             carrier_bottom - compressed,
         ) {
-            Ok(vertical) => {
+            Ok(mut vertical) => {
+                if cell.is_some() && d.battery_recessed && vertical.floor_z <= d.battery_z + 1e-6 {
+                    d.battery_recessed = false;
+                    d.battery_sloped = false;
+                    let reclassified_occupied = occupied.min(d.battery_z);
+                    if reclassified_occupied < occupied - 1e-6 {
+                        match super::datums::gasket_vertical(
+                            c,
+                            &settings,
+                            spec,
+                            vertical.floor_z,
+                            reclassified_occupied,
+                            carrier_top + compressed,
+                            carrier_bottom - compressed,
+                        ) {
+                            Ok(v2) => vertical = v2,
+                            Err(message) => {
+                                findings.push(BatteryBlockReason::ClosureReach(message).into());
+                            }
+                        }
+                    }
+                }
                 top = vertical.parting + vertical.top_height;
                 bottom = vertical.bottom_z;
                 d.floor_z = vertical.floor_z;
                 d.bottom_z = vertical.bottom_z;
-                if d.battery_recessed && d.floor_z <= d.battery_z + 1e-6 {
-                    d.battery_recessed = false;
-                    d.battery_sloped = false;
-                }
             }
             Err(message) => findings.push(BatteryBlockReason::ClosureReach(message).into()),
         }
@@ -915,8 +956,30 @@ mod tests {
             fit3.findings
                 .iter()
                 .any(|f| matches!(&f.reason, BatteryBlockReason::SandwichLayer(id) if id == "lid")),
-            "lowered bottom-anchored stack must flag solid lid hitting PCB/component: {:?}",
+            "lowered bottom-anchored stack hitting battery must flag SandwichLayer(lid): {:?}",
             fit3.findings
+        );
+
+        // 3b. Bottom-anchored Sandwich: lowering battery shifts solid lid onto PCB/components only -> SandwichOccupiedLayer.
+        let mut c3b = c3.clone();
+        if let EnclosureArchitecture::Sandwich { ref mut layers } = c3b.architecture {
+            layers[1].thickness = 8.0;
+        }
+        let ctx3b = BatteryFitContext {
+            occupied_bands: occupied,
+            ..context(&c3b, &board)
+        };
+        let fit3b = solve_battery_fit(&ctx3b, Some(&cell3), &sw_map);
+        assert!(
+            fit3b.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::SandwichOccupiedLayer(id) if id == "lid"
+            )) && !fit3b.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::SandwichLayer(id) if id == "lid"
+            )),
+            "lowered bottom-anchored stack hitting PCB/component only must emit SandwichOccupiedLayer: {:?}",
+            fit3b.findings
         );
 
         // 4. Spacer suggestion is withheld when an above-PCB occupied band blocks a solid upper layer.
@@ -945,10 +1008,45 @@ mod tests {
         assert!(
             fit4.findings.iter().any(|f| matches!(
                 &f.reason,
-                BatteryBlockReason::SandwichLayer(id) if id == "top_diffuser"
+                BatteryBlockReason::SandwichOccupiedLayer(id) if id == "top_diffuser"
             )) && fit4.findings.iter().all(|f| f.suggestion.is_none()),
             "above-PCB collision must suppress invalid spacer suggestion: {:?}",
             fit4.findings
+        );
+
+        // 5. Simultaneous shallow component and deeper battery collisions compute the max required spacer.
+        let mut multi_layers = framed_sandwich_layers();
+        multi_layers[1].thickness = 6.0;
+        let mut c5 = rigid_configuration("board");
+        let mut cell5 = b.clone();
+        cell5.size.z = 6.0;
+        c5.battery = Some(cell5.clone());
+        c5.architecture = EnclosureArchitecture::Sandwich {
+            layers: multi_layers.clone(),
+        };
+        let shallow_first = &[(-5.0, -2.0), (-1.6, 0.0)];
+        let fit5 = solve_battery_fit(
+            &BatteryFitContext {
+                occupied_bands: shallow_first,
+                ..context(&c5, &board)
+            },
+            Some(&cell5),
+            &KeepoutMap::from_configuration(&c5),
+        );
+        let sug5 = fit5
+            .findings
+            .iter()
+            .find_map(|f| f.suggestion.as_ref())
+            .expect("simultaneous shallow + deep battery collision must suggest full spacer delta");
+        assert!(
+            sug5.additional_mm >= 5.0 - 1e-9,
+            "spacer must clear deeper battery (-7.6) not only shallow component (-5.0): {sug5:?}"
+        );
+        multi_layers[1].thickness += sug5.additional_mm;
+        assert!(
+            validate_sandwich_stack(&multi_layers, &fit5.datums, shallow_first)
+                .is_ok_and(|v| !v.battery_below_bottom && v.collisions.is_empty()),
+            "suggested spacer must clear all simultaneous intersections"
         );
     }
 

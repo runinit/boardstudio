@@ -1,10 +1,11 @@
 use super::placement_draft::{MagnetPocketGeometry, MagneticRailGeometry};
 use super::types::{
-    DragTarget, LiveClearanceSnapshot, is_magnet_mount, magnetic_min_wall, mount_top, sanitized,
+    DragTarget, LiveClearanceSnapshot, is_magnet_mount, magnetic_min_wall,
+    mount_z_band_for_snapshot, sanitized,
 };
 use crate::geometry2d::*;
 use crate::mechanical::gasket::gasket_pad_footprint;
-use crate::mechanical::keepouts::{mount_radius, mount_z_band};
+use crate::mechanical::keepouts::mount_radius;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MountCollection;
 
@@ -477,11 +478,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
                 return None;
             }
             let radius = mount_radius(mount)?;
-            let band = mount_z_band(
-                mount,
-                mount_top(snapshot, mount, *collection),
-                snapshot.stack_range,
-            );
+            let band = mount_z_band_for_snapshot(snapshot, mount, *collection);
             let required = snapshot.clearance.max(0.2);
             let mut shapes = vec![circle_shape(mount.at, radius, band, required)?];
             // Tray standoffs also test the driver-access radius above the PCB,

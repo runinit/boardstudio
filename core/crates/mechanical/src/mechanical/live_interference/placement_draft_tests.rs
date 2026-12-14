@@ -4211,4 +4211,325 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
         returned_eval.battery_fit.as_ref().unwrap().collision_z_band,
         saved_keepout_band
     );
+
+    // Non-vacuous magnetic-shell + PCB-carrier tower floor mutation & restoration check.
+    let mut mag_doc = switch_under_doc(rigid_configuration("board"));
+    let mag_contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut mag_cfg = mag_doc.mechanical.as_mut().unwrap().clone();
+    mag_cfg.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: boardstudio_model::model::GasketCompressionSpec {
+            free_thickness_mm: 3.0,
+            preload_ratio: 0.25,
+            max_compression_ratio: 0.6,
+            downward_travel_mm: 0.5,
+            tolerance_mm: 0.05,
+            ..boardstudio_model::model::GasketCompressionSpec::poron_default()
+        },
+        closure: CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        },
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    };
+    let flush_mag_cell = battery_cell(
+        v(30.0, 35.0),
+        v(44.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    mag_cfg.battery = Some(flush_mag_cell.clone());
+    mag_doc.mechanical = Some(mag_cfg.clone());
+    let mag_assembly = crate::mechanical::resolve(&mag_doc, &mag_contours);
+    assert!(
+        !mag_assembly.generation_blocked,
+        "{:?}",
+        mag_assembly.diagnostics
+    );
+    let mut mag_ev = PlacementEvaluator::new(
+        &mag_doc,
+        &inputs_for_doc(&mag_doc, &mag_cfg, &mag_contours),
+        &mag_assembly,
+    );
+    let orig_mag_shell = mag_ev
+        .snapshot
+        .magnetic_shell
+        .clone()
+        .expect("magnetic gasket must populate magnetic_shell");
+    let orig_tower = orig_mag_shell
+        .gasket_tower
+        .expect("PoronStrip PCB carrier must populate gasket_tower");
+    let mut under_sw9_cell = flush_mag_cell;
+    under_sw9_cell.at = v(80.0, 35.0);
+    under_sw9_cell.cable_exit = v(94.0, 35.0);
+    let (saved_swap, swap_fit) = mag_ev.swap_battery(under_sw9_cell);
+    let swap_fit = swap_fit.expect("swapped magnetic gasket fit");
+    assert!(swap_fit.floor_z < orig_mag_shell.floor - 0.5);
+    let swapped_shell = mag_ev.snapshot.magnetic_shell.as_ref().unwrap();
+    assert_close(swapped_shell.floor, swap_fit.floor_z);
+    let swapped_tower = swapped_shell
+        .gasket_tower
+        .as_ref()
+        .expect("swapped gasket_tower");
+    assert_close(swapped_tower.z_band.0, swap_fit.floor_z);
+    assert!(swapped_shell.floor < orig_mag_shell.floor - 0.5);
+    assert!(swapped_tower.z_band.0 < orig_tower.z_band.0 - 0.5);
+    mag_ev.restore_battery(saved_swap);
+    let restored_shell = mag_ev.snapshot.magnetic_shell.as_ref().unwrap();
+    assert_close(restored_shell.floor, orig_mag_shell.floor);
+    assert_close(restored_shell.roof, orig_mag_shell.roof);
+    let restored_tower = restored_shell
+        .gasket_tower
+        .as_ref()
+        .expect("restored gasket_tower");
+    assert_close(restored_tower.z_band.0, orig_tower.z_band.0);
+    assert_close(restored_tower.z_band.1, orig_tower.z_band.1);
+    assert_close(restored_tower.inner, orig_tower.inner);
+    assert_close(restored_tower.width, orig_tower.width);
+}
+
+#[test]
+fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overlap() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut doc = empty_document();
+    let mut hw = hardware(vec![], HardwareTransport::None);
+    hw.pairs.push(mirror_pair(
+        "pair",
+        ["left", "right"],
+        pose(150.0, 0.0, 0.0),
+        pair_construction_fixture(),
+        vec![],
+    ));
+    doc.hardware = Some(hw);
+    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
+
+    // Left half has a shallow flush battery away from (80, 35).
+    let mut left_cfg = rigid_configuration("board");
+    left_cfg.battery = Some(battery_cell(
+        v(25.0, 35.0),
+        v(35.0, 35.0),
+        Vec3 {
+            x: 14.0,
+            y: 10.0,
+            z: 2.0,
+        },
+        0.0,
+        false,
+        false,
+    ));
+    let m_shared_mount = Mount {
+        id: "m_shared".into(),
+        at: v(15.0, 15.0),
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.4),
+        height: Some(2.0),
+    };
+    left_cfg.mounts = vec![m_shared_mount.clone()];
+    let left_doc = switch_under_doc(left_cfg.clone());
+    let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
+    let left_snap = build_live_snapshot(
+        &left_doc,
+        &inputs_for_doc(&left_doc, &left_cfg, &contours),
+        &left_assembly,
+    );
+
+    // Right partner has a deeper battery under SW9 at (80, 35) -> partner floor drops sharply.
+    let mut right_cfg = rigid_configuration("board");
+    right_cfg.mounts = vec![m_shared_mount];
+    right_cfg.battery = Some(battery_cell(
+        v(80.0, 35.0),
+        v(94.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 7.5,
+        },
+        0.0,
+        false,
+        false,
+    ));
+    let right_doc = switch_under_doc(right_cfg.clone());
+    let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
+    let right_floor = right_assembly
+        .live_placement
+        .as_ref()
+        .unwrap()
+        .battery_fit
+        .as_ref()
+        .unwrap()
+        .accepted_floor_z;
+    assert!(
+        right_floor < left_snap.accepted_floor_z().unwrap() - 4.0,
+        "right floor {right_floor} should be much deeper than left {:?}",
+        left_snap.accepted_floor_z()
+    );
+    let right_snap = build_live_snapshot(
+        &right_doc,
+        &inputs_for_doc(&right_doc, &right_cfg, &contours),
+        &right_assembly,
+    );
+
+    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
+        .with_mirror(Some(left_mirror))
+        .with_mirror_snapshot(Some(right_snap));
+    let mut draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
+    let moved_mount = PlacementItem::Mount {
+        mount: Mount {
+            id: "m_shared".into(),
+            at: v(80.0, 35.0),
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.4),
+            height: Some(2.0),
+        },
+        collection: MountCollection::Suspension,
+    };
+    draft.place(moved_mount.clone());
+    let eval = ev_left.evaluate_item(&draft, &moved_mount);
+    let Some(PlacementGeometry::ScrewBore(partner_bore)) = &eval.mirrored else {
+        panic!("expected mirrored partner screw bore");
+    };
+    assert_close(partner_bore.z_band.0, right_floor);
+    assert!(
+        eval.obstacles.iter().any(|o| !o.near
+            && o.kind == PlacementObstacleKind::Battery
+            && o.label.starts_with("Partner half · ")),
+        "expected partner battery overlap attribution, got {:?}",
+        eval.obstacles
+    );
+}
+
+#[test]
+fn closure_boss_preview_matches_compiled_joints_for_authored_mt_proposal_and_unauthored_closures() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let under_sw9 = battery_cell(
+        v(80.0, 35.0),
+        v(94.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+
+    for (label, authored_closures) in [
+        (
+            "authored-mt",
+            Some(vec![ClosureMount::new(
+                ClosureMountKind::Screw,
+                Mount {
+                    id: "mt-1".into(),
+                    at: v(15.0, 15.0),
+                    kind: MountKind::Boss,
+                    hole_diameter: 2.2,
+                    boss_diameter: Some(4.4),
+                    height: Some(3.0),
+                },
+            )]),
+        ),
+        (
+            "authored-proposal-prefix",
+            Some(vec![ClosureMount::new(
+                ClosureMountKind::Screw,
+                Mount {
+                    id: format!("{}1", crate::mechanical::placement::MOUNT_PROPOSAL_PREFIX),
+                    at: v(15.0, 15.0),
+                    kind: MountKind::Boss,
+                    hole_diameter: 2.2,
+                    boss_diameter: Some(4.4),
+                    height: Some(3.0),
+                },
+            )]),
+        ),
+        ("unauthored-auto-generated", None),
+    ] {
+        let mut flush_cfg = rigid_configuration("board");
+        let mut flush_cell = under_sw9.clone();
+        flush_cell.at = v(30.0, 35.0);
+        flush_cell.cable_exit = v(44.0, 35.0);
+        flush_cfg.battery = Some(flush_cell);
+        flush_cfg.closure_mounts = authored_closures.clone();
+        let flush_doc = switch_under_doc(flush_cfg.clone());
+        let flush_assembly = crate::mechanical::resolve(&flush_doc, &contours);
+        let mut ev = PlacementEvaluator::new(
+            &flush_doc,
+            &inputs_for_doc(&flush_doc, &flush_cfg, &contours),
+            &flush_assembly,
+        );
+        let mut draft = PlacementDraft::from_resolved(&flush_cfg, &flush_assembly);
+        assert!(draft.set_battery_pose(under_sw9.at, under_sw9.angle_deg));
+
+        let mut grew_cfg = flush_cfg;
+        grew_cfg.battery = Some(under_sw9.clone());
+        let grew_doc = switch_under_doc(grew_cfg);
+        let grew_assembly = crate::mechanical::resolve(&grew_doc, &contours);
+        assert!(
+            !grew_assembly.generation_blocked,
+            "{label}: {:?}",
+            grew_assembly.diagnostics
+        );
+
+        let closure_item = draft
+            .candidates
+            .iter()
+            .find(|c| {
+                matches!(
+                    c.item,
+                    PlacementItem::Mount {
+                        collection: MountCollection::Closure,
+                        ..
+                    }
+                )
+            })
+            .map(|c| c.item.clone())
+            .expect("closure item in draft");
+        let eval = ev.evaluate_item(&draft, &closure_item);
+        let Some(PlacementGeometry::ScrewBore(bore)) = &eval.geometry else {
+            panic!("{label}: expected screw bore closure preview");
+        };
+        let bottom = grew_assembly
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.role == BodyRole::BottomCase)
+            .expect("compiled bottom body");
+        let boss_prefix = format!("boss:{}", bore.mount_id);
+        let (compiled_z_from, compiled_z_to) = bottom
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::UnionCylinder {
+                    id, z_min, z_max, ..
+                } if id == &boss_prefix || id.starts_with(&format!("{boss_prefix}:")) => {
+                    Some((*z_min, *z_max))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label}: missing compiled boss op {boss_prefix} in {:?}",
+                    bottom.body.ops
+                )
+            });
+        assert_close(bore.z_band.0, compiled_z_from);
+        assert_close(bore.z_band.1, compiled_z_to);
+    }
 }

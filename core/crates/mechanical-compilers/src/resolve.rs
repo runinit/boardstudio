@@ -1835,4 +1835,83 @@ mod exterior_tests {
             assembly.enclosure_height_mm
         );
     }
+
+    #[test]
+    fn gasket_pcb_carrier_recess_transition_matches_live_battery_fit() {
+        let (mut doc, contours) = crate::test_support::rectangle_gasket_fixture();
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.exterior_profile.typing_angle_deg = 6.0;
+        let EnclosureArchitecture::Gasket {
+            carrier,
+            compression,
+            closure,
+            ..
+        } = &mut cfg.architecture
+        else {
+            panic!("expected gasket");
+        };
+        *carrier = GasketCarrier::Pcb;
+        compression.free_thickness_mm = 4.0;
+        compression.preload_ratio = 0.25;
+        compression.max_compression_ratio = 0.6;
+        compression.downward_travel_mm = 0.5;
+        compression.tolerance_mm = 0.05;
+        if let CaseClosureSpec::Screws { hardware, .. } = closure {
+            hardware.screw_lengths = vec![8.0, 10.0, 12.0, 14.0, 15.0, 16.0, 18.0, 20.0];
+        }
+        // Thin battery initially classifies as recessed against base floor (-2.15), then
+        // transitions to non-recessed under tower floor (-5.6), requiring re-solve to -5.90.
+        let mut cell = battery();
+        cell.at = Vec2 { x: 50.0, y: 30.0 };
+        cell.cable_exit = Vec2 { x: 64.0, y: 30.0 };
+        cell.size = Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 3.2,
+        };
+        cell.recess_in_wedge = true;
+        cell.follow_underside = false;
+        cfg.battery = Some(cell.clone());
+        let cfg_clone = cfg.clone();
+
+        let assembly = resolve(&doc, &contours);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let lp = assembly.live_placement.as_ref().unwrap();
+        let live = lp.battery_fit.as_ref().unwrap();
+        let closures: Vec<_> = cfg_clone
+            .active_closure_mounts()
+            .map(|m| m.mount.clone())
+            .collect();
+        let fit = solve_battery_fit(
+            &BatteryFitContext {
+                config: &cfg_clone,
+                nominal_floor_z: live.nominal_floor_z,
+                occupied_floor_z: live.occupied_floor_z,
+                min_pocket_floor_mm: live.min_pocket_floor_mm,
+                board_contours: &lp.effective_board_contours,
+                frame_bounds: live.frame_bounds,
+                base_board_contours: live.base_board_contours.as_deref(),
+                outer_contours: &lp.outer_shell_contours,
+                mounts: &cfg_clone.mounts,
+                closure_mounts: &closures,
+                gasket_mode: true,
+                occupied_bands: &live.occupied_bands,
+            },
+            Some(&cell),
+            &KeepoutMap::from_configuration(&cfg_clone),
+        );
+        assert!(fit.findings.is_empty(), "{:?}", fit.findings);
+        assert!(
+            (fit.floor_z - live.accepted_floor_z).abs() < 1e-4,
+            "recess transition live floor {} vs accepted {}",
+            fit.floor_z,
+            live.accepted_floor_z
+        );
+        assert!(
+            (fit.enclosure_height_mm - assembly.enclosure_height_mm.unwrap()).abs() < 1e-4,
+            "recess transition live height {} vs compiled {:?}",
+            fit.enclosure_height_mm,
+            assembly.enclosure_height_mm
+        );
+    }
 }

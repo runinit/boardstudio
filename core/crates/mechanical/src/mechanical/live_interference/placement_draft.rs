@@ -23,7 +23,8 @@ use super::lowering::{
 };
 use super::types::{
     BLOCKER_CASE_HOLE, DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference,
-    MarkerPose, case_wall_label, is_magnet_mount, magnetic_fit_label, magnetic_min_wall, mount_top,
+    MarkerPose, case_wall_label, is_magnet_mount, magnetic_fit_label, magnetic_min_wall,
+    mount_z_band_for_snapshot,
 };
 use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds, scale};
 use crate::mechanical::battery_fit::{BatteryBlockReason, BatteryFitResult};
@@ -34,7 +35,7 @@ use crate::mechanical::gasket::{
     straight_rail_runs, subtract_intervals,
 };
 use crate::mechanical::inputs::MechanicalInputs;
-use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
+use crate::mechanical::keepouts::{KeepoutKind, mount_radius};
 use crate::mechanical::pair;
 use crate::mechanical::part_geometry::{
     battery_local_frame, effective_battery_envelope, mount_hits_battery_access,
@@ -1311,6 +1312,7 @@ struct SavedBatterySwap {
     battery: Option<MechanicalBattery>,
     keepout: Option<KeepoutFootprint>,
     stack_range: (f64, f64),
+    active_floor_z: Option<f64>,
     shell_floor: Option<f64>,
     shell_roof: Option<f64>,
     tower_floor: Option<f64>,
@@ -1688,11 +1690,7 @@ impl PlacementEvaluator {
                 if !mount.at.is_finite() || !(bore_radius.is_finite() && bore_radius > 0.0) {
                     return None;
                 }
-                let z_band = valid_band(mount_z_band(
-                    mount,
-                    mount_top(snapshot, mount, *collection),
-                    snapshot.stack_range,
-                ))?;
+                let z_band = valid_band(mount_z_band_for_snapshot(snapshot, mount, *collection))?;
                 Some(PlacementGeometry::ScrewBore(ScrewBoreGeometry {
                     mount_id: mount.id.clone(),
                     board_id: board_id.to_owned(),
@@ -1750,10 +1748,14 @@ impl PlacementEvaluator {
             })
             .flatten();
         let stack_range = self.snapshot.stack_range;
+        let active_floor_z = self.snapshot.active_floor_z;
         let mut shell_floor = None;
         let mut shell_roof = None;
         let mut tower_floor = None;
         if let Some(fit) = &fit {
+            if fit.floor_z.is_finite() {
+                self.snapshot.active_floor_z = Some(fit.floor_z);
+            }
             if fit.deepest_bottom_z.is_finite()
                 && fit.enclosure_top_z.is_finite()
                 && fit.enclosure_top_z > fit.deepest_bottom_z
@@ -1783,6 +1785,7 @@ impl PlacementEvaluator {
                 battery: self.snapshot.battery.replace(battery),
                 keepout,
                 stack_range,
+                active_floor_z,
                 shell_floor,
                 shell_roof,
                 tower_floor,
@@ -1794,6 +1797,7 @@ impl PlacementEvaluator {
     fn restore_battery(&mut self, saved: SavedBatterySwap) {
         self.snapshot.battery = saved.battery;
         self.snapshot.stack_range = saved.stack_range;
+        self.snapshot.active_floor_z = saved.active_floor_z;
         if let Some(shell) = self.snapshot.magnetic_shell.as_mut() {
             if let Some(floor) = saved.shell_floor {
                 shell.floor = floor;
@@ -1970,39 +1974,10 @@ impl PlacementEvaluator {
         // Moving any active mount onto the battery envelope must attribute the
         // blocking conflict to that moved mount regardless of boss Z span.
         if let PlacementItem::Mount { mount, .. } = eval_item
-            && let Some(battery) = self.snapshot.battery.as_ref()
-            && !obstacles
-                .iter()
-                .any(|o| !o.near && o.kind == PlacementObstacleKind::Battery)
+            && let Some(hit) =
+                Self::mount_battery_access_obstacle(&self.snapshot, mount, &obstacles)
         {
-            let (keepout_points, z_band) = self
-                .snapshot
-                .keepouts
-                .iter()
-                .find(|entry| entry.kind == KeepoutKind::BatteryAndCable)
-                .map(|entry| (entry.points.clone(), entry.z_range))
-                .unwrap_or_else(|| {
-                    let (pts, band, _) = battery_keepout_and_band(&self.snapshot, battery);
-                    (pts, band)
-                });
-            if keepout_points.len() >= 3 && mount_hits_battery_access(&keepout_points, mount) {
-                let circle = mount_radius(mount).map(|radius| (mount.at, radius));
-                let (gap, marker) = signed_gap(&[], circle, &keepout_points, None);
-                let z = if z_band.0.is_finite() && z_band.1.is_finite() {
-                    (z_band.0 + z_band.1) / 2.0
-                } else {
-                    self.snapshot.pcb_bottom
-                };
-                obstacles.push(PlacementObstacle {
-                    blocker_id: BATTERY_ITEM_ID.into(),
-                    kind: PlacementObstacleKind::Battery,
-                    label: "battery".into(),
-                    deficit_mm: (-gap).max(1e-3),
-                    near: false,
-                    qualitative: false,
-                    marker_pose: MarkerPose { at: marker, z },
-                });
-            }
+            obstacles.push(hit);
         }
         self.snapshot.mounts = saved_mounts;
         self.snapshot.magnetic_rails = saved_rails;
@@ -2013,10 +1988,11 @@ impl PlacementEvaluator {
             self.snapshot.supports = supports;
         }
         let mirrored = self.mirror.as_ref().and_then(|mirror| {
-            let mut mirrored_item = mirror.project_for_partner(eval_item)?;
+            let mut mirrored_item = mirror.project_for_partner(item)?;
             if let Some(partner_snapshot) = self.mirror_snapshot.as_ref() {
                 align_mirrored_item_to_snapshot(partner_snapshot, &mut mirrored_item);
                 let partner_hits = evaluate(partner_snapshot, &mirrored_item.drag_target(), &[]);
+                let mut partner_obstacles = Vec::new();
                 for hit in partner_hits {
                     let mut obstacle = Self::attribute_on(
                         &self.labels,
@@ -2026,7 +2002,7 @@ impl PlacementEvaluator {
                         hit,
                     );
                     obstacle.label = format!("Partner half · {}", obstacle.label);
-                    obstacles.push(obstacle);
+                    partner_obstacles.push(obstacle);
                 }
                 let partner_geometry = Self::geometry_for_snapshot(
                     partner_snapshot,
@@ -2045,11 +2021,19 @@ impl PlacementEvaluator {
                         partner_extra.push(hit);
                     }
                     Self::kernel_center_checks_on(partner_snapshot, mount, &mut partner_extra);
+                    if let Some(battery_hit) = Self::mount_battery_access_obstacle(
+                        partner_snapshot,
+                        mount,
+                        &partner_obstacles,
+                    ) {
+                        partner_extra.push(battery_hit);
+                    }
                     for mut obstacle in partner_extra {
                         obstacle.label = format!("Partner half · {}", obstacle.label);
-                        obstacles.push(obstacle);
+                        partner_obstacles.push(obstacle);
                     }
                 }
+                obstacles.extend(partner_obstacles);
                 partner_geometry
             } else {
                 align_mirrored_item_to_snapshot(&self.snapshot, &mut mirrored_item);
@@ -2128,6 +2112,24 @@ impl PlacementEvaluator {
                         blocker_id: format!("sandwich-layer:{layer_id}"),
                         kind: PlacementObstacleKind::CaseWall,
                         label: format!("sandwich layer {layer_id}"),
+                        deficit_mm,
+                        near: false,
+                        qualitative: true,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: z_mid,
+                        },
+                    });
+                }
+                BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
+                    let deficit_mm = finding
+                        .suggestion
+                        .as_ref()
+                        .map_or(1.0, |s| s.additional_mm.max(1e-3));
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: format!("sandwich-layer:{layer_id}"),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: format!("Solid layer '{layer_id}' intersects PCB or components"),
                         deficit_mm,
                         near: false,
                         qualitative: true,
@@ -2505,6 +2507,50 @@ impl PlacementEvaluator {
             },
         }
     }
+
+    /// Shared battery-access XY overlap check used symmetrically across local
+    /// and mirrored partner halves whenever an active mount is evaluated.
+    fn mount_battery_access_obstacle(
+        snapshot: &LiveClearanceSnapshot,
+        mount: &Mount,
+        existing_obstacles: &[PlacementObstacle],
+    ) -> Option<PlacementObstacle> {
+        let battery = snapshot.battery.as_ref()?;
+        if existing_obstacles
+            .iter()
+            .any(|o| !o.near && o.kind == PlacementObstacleKind::Battery)
+        {
+            return None;
+        }
+        let (keepout_points, z_band) = snapshot
+            .keepouts
+            .iter()
+            .find(|entry| entry.kind == KeepoutKind::BatteryAndCable)
+            .map(|entry| (entry.points.clone(), entry.z_range))
+            .unwrap_or_else(|| {
+                let (pts, band, _) = battery_keepout_and_band(snapshot, battery);
+                (pts, band)
+            });
+        if keepout_points.len() < 3 || !mount_hits_battery_access(&keepout_points, mount) {
+            return None;
+        }
+        let circle = mount_radius(mount).map(|radius| (mount.at, radius));
+        let (gap, marker) = signed_gap(&[], circle, &keepout_points, None);
+        let z = if z_band.0.is_finite() && z_band.1.is_finite() {
+            (z_band.0 + z_band.1) / 2.0
+        } else {
+            snapshot.pcb_bottom
+        };
+        Some(PlacementObstacle {
+            blocker_id: BATTERY_ITEM_ID.into(),
+            kind: PlacementObstacleKind::Battery,
+            label: "battery".into(),
+            deficit_mm: (-gap).max(1e-3),
+            near: false,
+            qualitative: false,
+            marker_pose: MarkerPose { at: marker, z },
+        })
+    }
 }
 
 fn adjust_mount_for_floor(
@@ -2522,11 +2568,7 @@ fn adjust_mount_for_floor(
                 config.plate_to_pcb - floor_z
             }
         }
-        MountCollection::Closure
-            if mount
-                .id
-                .starts_with(crate::mechanical::placement::MOUNT_PROPOSAL_PREFIX) =>
-        {
+        MountCollection::Closure if config.effective_closure_mounts().is_none() => {
             config.plate_to_pcb - floor_z
         }
         MountCollection::Closure => return,
@@ -2607,25 +2649,35 @@ fn align_mirrored_item_to_snapshot(
     snapshot: &LiveClearanceSnapshot,
     mirrored_item: &mut PlacementItem,
 ) {
-    if let PlacementItem::MagneticRail { rail } = mirrored_item {
-        if let Some(shell) = &snapshot.magnetic_shell {
-            let shift = shell.seam - rail.lower_z_band.1;
-            rail.lower_z_band = (rail.lower_z_band.0 + shift, shell.seam);
-            rail.upper_z_band = (rail.upper_z_band.0 + shift, rail.upper_z_band.1 + shift);
+    match mirrored_item {
+        PlacementItem::MagneticRail { rail } => {
+            if let Some(shell) = &snapshot.magnetic_shell {
+                let shift = shell.seam - rail.lower_z_band.1;
+                rail.lower_z_band = (rail.lower_z_band.0 + shift, shell.seam);
+                rail.upper_z_band = (rail.upper_z_band.0 + shift, rail.upper_z_band.1 + shift);
+            }
+            if !snapshot.tracks.is_empty()
+                && !snapshot
+                    .tracks
+                    .iter()
+                    .any(|track| track.region_id == rail.region_id)
+                && let Some(closest) = snapshot.tracks.iter().min_by(|a, b| {
+                    let da = crate::geometry2d::point_segment_distance(rail.at, a.start, a.end);
+                    let db = crate::geometry2d::point_segment_distance(rail.at, b.start, b.end);
+                    da.total_cmp(&db)
+                })
+            {
+                rail.region_id = closest.region_id.clone();
+            }
         }
-        if !snapshot.tracks.is_empty()
-            && !snapshot
-                .tracks
-                .iter()
-                .any(|track| track.region_id == rail.region_id)
-            && let Some(closest) = snapshot.tracks.iter().min_by(|a, b| {
-                let da = crate::geometry2d::point_segment_distance(rail.at, a.start, a.end);
-                let db = crate::geometry2d::point_segment_distance(rail.at, b.start, b.end);
-                da.total_cmp(&db)
-            })
-        {
-            rail.region_id = closest.region_id.clone();
+        PlacementItem::Mount { mount, collection } => {
+            if let (Some(config), Some(floor_z)) =
+                (snapshot.config.as_ref(), snapshot.accepted_floor_z())
+            {
+                adjust_mount_for_floor(mount, *collection, config, snapshot.pcb_bottom, floor_z);
+            }
         }
+        _ => {}
     }
 }
 

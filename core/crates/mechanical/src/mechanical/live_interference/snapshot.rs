@@ -128,6 +128,7 @@ pub(super) fn build_live_snapshot_impl(
         tray_driver_radius: datums.tray_driver_radius,
         battery_sloped_plane,
         battery_fit_context,
+        active_floor_z: None,
         config: Some(config.clone()),
     }
 }

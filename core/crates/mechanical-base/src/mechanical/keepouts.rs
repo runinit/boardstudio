@@ -620,6 +620,58 @@ pub fn mount_z_band(mount: &Mount, top: f64, stack_range: (f64, f64)) -> (f64, f
     }
 }
 
+/// Compiled `(z_from, z_to)` span of a closure joint above `floor_z`,
+/// shared by `compilers/shared.rs::closure_joint` and `compiled_mount_z_band`.
+pub fn closure_boss_span(mount: &Mount, floor_z: f64) -> (f64, f64) {
+    let height = if mount.kind == MountKind::Boss {
+        mount.height.unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    (floor_z, floor_z + height)
+}
+
+/// Compiled Z span for a suspension or closure mount matching `suspension_joint`
+/// and `closure_joint` in `mechanical-compilers`.
+pub fn compiled_mount_z_band(
+    mount: &Mount,
+    is_closure: bool,
+    config: &MechanicalConfiguration,
+    floor_z: f64,
+    pcb_bottom: f64,
+    plate_bottom: f64,
+    stack_range: (f64, f64),
+) -> (f64, f64) {
+    if mount.kind != MountKind::Boss {
+        return stack_range;
+    }
+    if !is_closure {
+        let top = if config.architecture.is_tray() {
+            pcb_bottom
+        } else {
+            plate_bottom
+        };
+        return if top.is_finite() && floor_z.is_finite() && top > floor_z + 1e-6 {
+            (floor_z, top)
+        } else {
+            stack_range
+        };
+    }
+    if config.effective_closure_mounts().is_some() {
+        let (z_from, z_to) = closure_boss_span(mount, floor_z);
+        return if z_from.is_finite() && z_to.is_finite() && z_to > z_from {
+            (z_from, z_to)
+        } else {
+            stack_range
+        };
+    }
+    if plate_bottom.is_finite() && floor_z.is_finite() && plate_bottom > floor_z + 1e-6 {
+        (floor_z, plate_bottom)
+    } else {
+        stack_range
+    }
+}
+
 impl Keepout {
     pub fn intersects_z_range(&self, z_min: f64, z_max: f64) -> bool {
         self.z_range.0 < z_max - 1e-6 && self.z_range.1 > z_min + 1e-6

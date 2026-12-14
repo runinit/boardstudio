@@ -7,10 +7,10 @@ use super::types::{
     BLOCKER_CLOSURE_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
     BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, DragTarget, LiveBlockerKind, LiveClearanceSnapshot,
     LiveInterference, MAX_LIVE_HITS, MarkerPose, SUPPORT_END_GAP_MM, is_magnet_mount,
-    magnetic_min_wall, mount_top,
+    magnetic_min_wall, mount_z_band_for_snapshot,
 };
 use crate::geometry2d::*;
-use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
+use crate::mechanical::keepouts::{KeepoutKind, mount_radius};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use boardstudio_model::mechanical::change::MountCollection;
@@ -862,11 +862,7 @@ fn check_siblings(
         if !mount.at.is_finite() {
             continue;
         }
-        let band = mount_z_band(
-            mount,
-            mount_top(snapshot, mount, *collection),
-            snapshot.stack_range,
-        );
+        let band = mount_z_band_for_snapshot(snapshot, mount, *collection);
         let Some(band) = valid_band(band) else {
             continue;
         };

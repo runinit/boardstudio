@@ -1,7 +1,7 @@
 use super::super::battery_fit::{
     BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstacleVisitor, solve_battery_fit,
 };
-use super::super::keepouts::KeepoutKind;
+use super::super::keepouts::{KeepoutKind, compiled_mount_z_band, mount_z_band};
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MountCollection;
@@ -95,6 +95,8 @@ pub struct LiveClearanceSnapshot {
     pub(super) tray_driver_radius: Option<f64>,
     pub(super) battery_sloped_plane: Option<SlopedUnderside>,
     pub(super) battery_fit_context: Option<LiveBatteryFitContext>,
+    /// Candidate floor during an active battery swap (`None` when using accepted floor).
+    pub(super) active_floor_z: Option<f64>,
     pub(super) config: Option<MechanicalConfiguration>,
 }
 
@@ -476,4 +478,32 @@ pub(super) fn mount_top(
             }
         }
     }
+}
+
+pub(super) fn mount_z_band_for_snapshot(
+    snapshot: &LiveClearanceSnapshot,
+    mount: &Mount,
+    collection: MountCollection,
+) -> (f64, f64) {
+    if let (Some(config), Some(floor_z)) = (
+        snapshot.config.as_ref(),
+        snapshot
+            .active_floor_z
+            .or_else(|| snapshot.accepted_floor_z()),
+    ) {
+        return compiled_mount_z_band(
+            mount,
+            collection == MountCollection::Closure,
+            config,
+            floor_z,
+            snapshot.pcb_bottom,
+            snapshot.plate_bottom,
+            snapshot.stack_range,
+        );
+    }
+    mount_z_band(
+        mount,
+        mount_top(snapshot, mount, collection),
+        snapshot.stack_range,
+    )
 }

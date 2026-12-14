@@ -854,11 +854,7 @@ pub(super) fn closure_joint(
     needs_pcb_hole: bool,
 ) -> JointSpec {
     let boss = mount.kind == MountKind::Boss;
-    let height = if boss {
-        mount.height.unwrap_or(0.0)
-    } else {
-        0.0
-    };
+    let (z_from, z_to) = crate::mechanical::keepouts::closure_boss_span(mount, datums.floor_z);
     let pcb_keepout_diameter = mount
         .boss_diameter
         .map(|diameter| diameter + 2.0 * clearance);
@@ -871,8 +867,8 @@ pub(super) fn closure_joint(
             y: 0.0,
             z: 1.0,
         },
-        z_from: datums.floor_z,
-        z_to: datums.floor_z + height,
+        z_from,
+        z_to,
         hole_diameter: mount.hole_diameter,
         boss_diameter: if boss { mount.boss_diameter } else { None },
         receiver_body_id: receiver_body_id.into(),

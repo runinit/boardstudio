@@ -351,8 +351,9 @@ pub struct ResolvedUnderside {
     pub plane: SlopedUnderside,
     pub lo: Vec2,
     pub hi: Vec2,
-    /// Exact exterior minimum Z on the outer shell boundary (`min_height_over_contours`).
+    /// Clamped exterior Z at the front edge of the shell.
     pub z_front: f64,
+    /// Exact exterior minimum Z on the outer shell boundary (`min_height_over_contours`).
     pub z_deepest: f64,
     /// Conservative AABB stock Z bottom from which the base stock & bottom-entry through-holes
     /// extrude before the planar clip (`min_height_over_bounds - 1.0`).
