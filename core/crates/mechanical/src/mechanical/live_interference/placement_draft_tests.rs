@@ -4533,3 +4533,620 @@ fn closure_boss_preview_matches_compiled_joints_for_authored_mt_proposal_and_una
         assert_close(bore.z_band.1, compiled_z_to);
     }
 }
+
+#[test]
+fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut doc = empty_document();
+    let mut hw = hardware(vec![], HardwareTransport::None);
+    hw.pairs.push(mirror_pair(
+        "pair",
+        ["left", "right"],
+        pose(150.0, 0.0, 0.0),
+        pair_construction_fixture(),
+        vec![],
+    ));
+    doc.hardware = Some(hw);
+    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
+
+    let gasket_arch = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        },
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    };
+
+    let mut left_cfg = rigid_configuration("board");
+    left_cfg.architecture = gasket_arch.clone();
+    left_cfg.closure_mounts = None;
+    left_cfg.battery = Some(battery_cell(
+        v(25.0, 35.0),
+        v(35.0, 35.0),
+        Vec3 {
+            x: 14.0,
+            y: 10.0,
+            z: 2.0,
+        },
+        0.0,
+        false,
+        false,
+    ));
+    let left_doc = switch_under_doc(left_cfg.clone());
+    let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
+    assert!(
+        !left_assembly.generation_blocked,
+        "{:?}",
+        left_assembly.diagnostics
+    );
+    let left_snap = build_live_snapshot(
+        &left_doc,
+        &inputs_for_doc(&left_doc, &left_cfg, &contours),
+        &left_assembly,
+    );
+
+    let mut right_cfg = rigid_configuration("board");
+    right_cfg.architecture = gasket_arch;
+    right_cfg.closure_mounts = None;
+    right_cfg.battery = Some(battery_cell(
+        v(80.0, 35.0),
+        v(94.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    ));
+    let right_doc = switch_under_doc(right_cfg.clone());
+    let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
+    assert!(
+        !right_assembly.generation_blocked,
+        "{:?}",
+        right_assembly.diagnostics
+    );
+    let right_snap = build_live_snapshot(
+        &right_doc,
+        &inputs_for_doc(&right_doc, &right_cfg, &contours),
+        &right_assembly,
+    );
+
+    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
+        .with_mirror(Some(left_mirror))
+        .with_mirror_snapshot(Some(right_snap));
+    let mut draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
+    let mut moved_closure = left_assembly
+        .suggested_mounts
+        .first()
+        .expect("gasket magnet suggested closure")
+        .mount
+        .clone();
+    moved_closure.at = v(80.0, 35.0);
+    let moved_item = PlacementItem::Mount {
+        mount: moved_closure,
+        collection: MountCollection::Closure,
+    };
+    draft.place(moved_item.clone());
+
+    let eval = ev_left.evaluate_item(&draft, &moved_item);
+    assert!(
+        matches!(eval.mirrored, Some(PlacementGeometry::MagnetPocket(_))),
+        "gasket magnet closure must take MagnetPocket geometry, got {:?}",
+        eval.mirrored
+    );
+    assert!(
+        eval.obstacles.iter().any(|o| !o.near
+            && o.kind == PlacementObstacleKind::Battery
+            && o.label == "Partner half · battery"),
+        "expected partner battery overlap attribution on magnet closure, got {:?}",
+        eval.obstacles
+    );
+}
+
+#[test]
+fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let board_contours = [BoardContours {
+        board_id: "board".into(),
+        contours: contours.clone(),
+    }];
+    let flush_cell = battery_cell(
+        v(30.0, 35.0),
+        v(44.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    let deeper_pose = (v(80.0, 35.0), 0.0);
+
+    // 1. Unauthored Rigid: moving closure + deeper battery together persists deeper boss height.
+    let mut unauthored_cfg = rigid_configuration("board");
+    unauthored_cfg.closure_mounts = None;
+    unauthored_cfg.battery = Some(flush_cell.clone());
+    let unauthored_doc = switch_under_doc(unauthored_cfg.clone());
+    let unauthored_assembly = crate::mechanical::resolve(&unauthored_doc, &contours);
+    let mut ev = PlacementEvaluator::new(
+        &unauthored_doc,
+        &inputs_for_doc(&unauthored_doc, &unauthored_cfg, &contours),
+        &unauthored_assembly,
+    );
+    let base = PlacementDraft::from_resolved(&unauthored_cfg, &unauthored_assembly);
+    let orig_closure = unauthored_assembly
+        .suggested_mounts
+        .first()
+        .expect("suggested closure")
+        .mount
+        .clone();
+    let orig_height = orig_closure.height.expect("suggested closure height");
+
+    // Battery-only edit must NOT materialize SetClosureMounts.
+    let mut battery_only_draft = base.clone();
+    assert!(battery_only_draft.set_battery_pose(deeper_pose.0, deeper_pose.1));
+    let battery_only_edits = battery_only_draft
+        .commit_edits_with_floor(
+            &base,
+            &board_target(),
+            None,
+            ev.candidate_floor_z(&battery_only_draft),
+        )
+        .expect("battery-only edits");
+    assert!(
+        !battery_only_edits.iter().any(|e| matches!(
+            e.change,
+            MechanicalChange::Mount(MountChange::SetClosureMounts(_))
+        )),
+        "battery-only edit must not materialize SetClosureMounts: {battery_only_edits:?}"
+    );
+
+    // Combined closure + battery edit persists updated deeper height matching compiled joint.
+    let mut combined_draft = base.clone();
+    assert!(combined_draft.set_battery_pose(deeper_pose.0, deeper_pose.1));
+    let mut moved_closure = orig_closure.clone();
+    moved_closure.at = v(orig_closure.at.x + 1.0, orig_closure.at.y);
+    let moved_item = PlacementItem::Mount {
+        mount: moved_closure.clone(),
+        collection: MountCollection::Closure,
+    };
+    combined_draft.place(moved_item.clone());
+    let candidate_floor = ev
+        .candidate_floor_z(&combined_draft)
+        .expect("candidate floor");
+    assert!(candidate_floor < ev.accepted_floor_z().unwrap() - 1.0);
+    let combined_eval = ev.evaluate_item(&combined_draft, &moved_item);
+    let Some(PlacementGeometry::ScrewBore(preview_bore)) = &combined_eval.geometry else {
+        panic!("expected ScrewBore preview geometry");
+    };
+    let combined_edits = combined_draft
+        .commit_edits_with_floor(
+            &base,
+            &board_target(),
+            Some(&mounting_hole_template()),
+            Some(candidate_floor),
+        )
+        .expect("combined edits");
+    let mut next_doc = unauthored_doc.clone();
+    for edit in &combined_edits {
+        crate::mechanical::edit::apply(&mut next_doc, &board_contours, edit)
+            .expect("apply combined edit");
+    }
+    let next_cfg = next_doc.mechanical.as_ref().unwrap();
+    let persisted_closure = next_cfg
+        .effective_closure_mounts()
+        .expect("materialized closures")
+        .into_iter()
+        .find(|c| c.mount.id == moved_closure.id)
+        .expect("persisted closure")
+        .mount;
+    assert!(
+        persisted_closure.height.unwrap() > orig_height + 1.0,
+        "persisted height must grow with deeper battery floor (orig={orig_height}, saved={:?})",
+        persisted_closure.height
+    );
+    assert_close(
+        persisted_closure.height.unwrap(),
+        next_cfg.plate_to_pcb - candidate_floor,
+    );
+    let resolved_after = crate::mechanical::resolve(&next_doc, &contours);
+    let bottom_after = resolved_after
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.role == BodyRole::BottomCase)
+        .expect("compiled bottom body");
+    let boss_prefix = format!("boss:{}", moved_closure.id);
+    let (compiled_z_from, compiled_z_to) = bottom_after
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::UnionCylinder {
+                id, z_min, z_max, ..
+            } if id == &boss_prefix || id.starts_with(&format!("{boss_prefix}:")) => {
+                Some((*z_min, *z_max))
+            }
+            _ => None,
+        })
+        .expect("compiled Rigid closure boss op");
+    assert_close(compiled_z_from, candidate_floor);
+    assert_close(compiled_z_to, next_cfg.plate_to_pcb);
+    assert_close(preview_bore.z_band.0, compiled_z_from);
+    assert_close(preview_bore.z_band.1, compiled_z_to);
+
+    // 2. Authored custom closure height is preserved across combined closure + battery move.
+    let mut authored_cfg = unauthored_cfg;
+    authored_cfg.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        Mount {
+            id: "c-custom".into(),
+            at: v(15.0, 15.0),
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.4),
+            height: Some(3.0),
+        },
+    )]);
+    let authored_doc = switch_under_doc(authored_cfg.clone());
+    let authored_assembly = crate::mechanical::resolve(&authored_doc, &contours);
+    let mut authored_ev = PlacementEvaluator::new(
+        &authored_doc,
+        &inputs_for_doc(&authored_doc, &authored_cfg, &contours),
+        &authored_assembly,
+    );
+    let authored_base = PlacementDraft::from_resolved(&authored_cfg, &authored_assembly);
+    let mut authored_draft = authored_base.clone();
+    assert!(authored_draft.set_battery_pose(deeper_pose.0, deeper_pose.1));
+    let mut moved_custom = authored_cfg.closure_mounts.as_ref().unwrap()[0]
+        .mount
+        .clone();
+    moved_custom.at = v(16.0, 15.0);
+    let moved_custom_item = PlacementItem::Mount {
+        mount: moved_custom,
+        collection: MountCollection::Closure,
+    };
+    authored_draft.place(moved_custom_item.clone());
+    let authored_floor = authored_ev
+        .candidate_floor_z(&authored_draft)
+        .expect("authored floor");
+    let authored_preview = authored_ev.evaluate_item(&authored_draft, &moved_custom_item);
+    let Some(PlacementGeometry::ScrewBore(authored_bore)) = &authored_preview.geometry else {
+        panic!("expected ScrewBore preview for authored mount");
+    };
+    let authored_edits = authored_draft
+        .commit_edits_with_floor(
+            &authored_base,
+            &board_target(),
+            Some(&mounting_hole_template()),
+            Some(authored_floor),
+        )
+        .expect("authored combined edits");
+    let mut authored_next = authored_doc.clone();
+    for edit in &authored_edits {
+        crate::mechanical::edit::apply(&mut authored_next, &board_contours, edit)
+            .expect("apply authored edit");
+    }
+    let saved_custom = authored_next
+        .mechanical
+        .as_ref()
+        .unwrap()
+        .effective_closure_mounts()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .mount;
+    assert_eq!(saved_custom.height, Some(3.0));
+    let authored_resolved = crate::mechanical::resolve(&authored_next, &contours);
+    let authored_bottom = authored_resolved
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.role == BodyRole::BottomCase)
+        .expect("compiled authored bottom body");
+    let (authored_z_from, authored_z_to) = authored_bottom
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::UnionCylinder {
+                id, z_min, z_max, ..
+            } if id == "boss:c-custom" || id.starts_with("boss:c-custom:") => {
+                Some((*z_min, *z_max))
+            }
+            _ => None,
+        })
+        .expect("compiled authored custom boss op");
+    assert_close(authored_z_from, authored_floor);
+    assert_close(authored_z_to, authored_floor + 3.0);
+    assert_close(authored_bore.z_band.0, authored_z_from);
+    assert_close(authored_bore.z_band.1, authored_z_to);
+}
+
+#[test]
+fn closure_boss_preview_matches_compiled_joints_across_architectures() {
+    fn op_span_across_bodies(bodies: &[CaseIR], prefixes: &[&str]) -> Option<(f64, f64)> {
+        let mut z_min = f64::INFINITY;
+        let mut z_max = f64::NEG_INFINITY;
+        let mut found = false;
+        for body in bodies {
+            for op in &body.body.ops {
+                if let BodyOp::SubtractCylinder {
+                    id,
+                    z_min: lo,
+                    z_max: hi,
+                    ..
+                } = op
+                    && prefixes
+                        .iter()
+                        .any(|p| id == p || id.starts_with(&format!("{p}:")))
+                {
+                    z_min = z_min.min(*lo);
+                    z_max = z_max.max(*hi);
+                    found = true;
+                }
+            }
+        }
+        found.then_some((z_min, z_max))
+    }
+
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let flush_cell = battery_cell(
+        v(30.0, 35.0),
+        v(44.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    let under_sw9 = battery_cell(
+        v(80.0, 35.0),
+        v(94.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+
+    // 1. TwoPiece + TopMount (closure and TopMount suspension joints) after moving battery deeper.
+    for (label, arch) in [
+        (
+            "two-piece",
+            EnclosureArchitecture::TwoPiece {
+                spec: crate::test_support::two_piece_spec(6.0, None, None),
+            },
+        ),
+        (
+            "top-mount",
+            EnclosureArchitecture::TopMount {
+                two_piece: crate::test_support::two_piece_spec(6.0, None, None),
+            },
+        ),
+    ] {
+        let mut flush_cfg = configuration("board");
+        flush_cfg.architecture = arch.clone();
+        flush_cfg.closure_mounts = None;
+        flush_cfg.battery = Some(flush_cell.clone());
+        let flush_doc = switch_under_doc(flush_cfg.clone());
+        let flush_assembly = crate::mechanical::resolve(&flush_doc, &contours);
+        let mut ev = PlacementEvaluator::new(
+            &flush_doc,
+            &inputs_for_doc(&flush_doc, &flush_cfg, &contours),
+            &flush_assembly,
+        );
+        let mut draft = PlacementDraft::from_resolved(&flush_cfg, &flush_assembly);
+        assert!(draft.set_battery_pose(under_sw9.at, under_sw9.angle_deg));
+
+        let mut grew_cfg = flush_cfg;
+        grew_cfg.battery = Some(under_sw9.clone());
+        let grew_doc = switch_under_doc(grew_cfg);
+        let grew_assembly = crate::mechanical::resolve(&grew_doc, &contours);
+        assert!(
+            !grew_assembly.generation_blocked,
+            "{label}: {:?}",
+            grew_assembly.diagnostics
+        );
+
+        let closure_item = draft
+            .candidates
+            .iter()
+            .find(|c| {
+                matches!(
+                    c.item,
+                    PlacementItem::Mount {
+                        collection: MountCollection::Closure,
+                        ..
+                    }
+                )
+            })
+            .map(|c| c.item.clone())
+            .expect("closure item");
+        let eval = ev.evaluate_item(&draft, &closure_item);
+        let Some(PlacementGeometry::ScrewBore(bore)) = &eval.geometry else {
+            panic!("{label}: expected closure ScrewBore");
+        };
+        let hole_id = format!("hole:{}", bore.mount_id);
+        let seat_id = format!("seat:{}", bore.mount_id);
+        let (op_min, op_max) = op_span_across_bodies(
+            &grew_assembly.case.bodies,
+            &[hole_id.as_str(), seat_id.as_str()],
+        )
+        .expect("compiled closure drill/seat ops");
+        assert_close(bore.z_band.0, op_min);
+        if matches!(arch, EnclosureArchitecture::TopMount { .. }) {
+            assert_close(bore.z_band.1, op_max);
+
+            let top_body = grew_assembly
+                .case
+                .bodies
+                .iter()
+                .find(|b| b.body.role == BodyRole::TopCase)
+                .expect("top-case body");
+            let (seat_id, seat_at, seat_min) = top_body
+                .body
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    BodyOp::SubtractCylinder { id, at, z_min, .. }
+                        if id.starts_with("seat:plate-mount-") =>
+                    {
+                        Some((id.trim_start_matches("seat:").to_owned(), *at, *z_min))
+                    }
+                    _ => None,
+                })
+                .expect("top-mount suspension seat op");
+            let susp_item = PlacementItem::Mount {
+                mount: mount(&seat_id, seat_at, 2.2, 4.4, None),
+                collection: MountCollection::Suspension,
+            };
+            let susp_eval = ev.evaluate_item(&draft, &susp_item);
+            let Some(PlacementGeometry::ScrewBore(susp_bore)) = &susp_eval.geometry else {
+                panic!("{label}: expected suspension ScrewBore");
+            };
+            let (_, top_hi) =
+                crate::mechanical::datums::body_z_span(top_body).expect("top-case z span");
+            assert_close(susp_bore.z_band.0, seat_min);
+            assert_close(susp_bore.z_band.1, top_hi);
+        } else {
+            let top_body = grew_assembly
+                .case
+                .bodies
+                .iter()
+                .find(|b| b.body.role == BodyRole::TopCase)
+                .expect("two-piece top-case body");
+            let (_, top_hi) = crate::mechanical::datums::body_z_span(top_body)
+                .expect("two-piece top-case z span");
+            assert_close(bore.z_band.1, top_hi);
+        }
+    }
+
+    // 2. Sandwich architecture through-bolt span parity.
+    let mut sandwich_layers = framed_sandwich_layers();
+    sandwich_layers[1].thickness = 14.0;
+    let mut sw_cfg = rigid_configuration("board");
+    sw_cfg.architecture = EnclosureArchitecture::Sandwich {
+        layers: sandwich_layers,
+    };
+    sw_cfg.closure_mounts = None;
+    sw_cfg.battery = Some(flush_cell.clone());
+    let sw_doc = switch_under_doc(sw_cfg.clone());
+    let sw_assembly = crate::mechanical::resolve(&sw_doc, &contours);
+    assert!(
+        !sw_assembly.generation_blocked,
+        "{:?}",
+        sw_assembly.diagnostics
+    );
+    let mut sw_ev = PlacementEvaluator::new(
+        &sw_doc,
+        &inputs_for_doc(&sw_doc, &sw_cfg, &contours),
+        &sw_assembly,
+    );
+    let sw_draft = PlacementDraft::from_resolved(&sw_cfg, &sw_assembly);
+    let sw_closure = sw_draft
+        .candidates
+        .iter()
+        .find(|c| {
+            matches!(
+                c.item,
+                PlacementItem::Mount {
+                    collection: MountCollection::Closure,
+                    ..
+                }
+            )
+        })
+        .map(|c| c.item.clone())
+        .expect("sandwich closure");
+    let sw_eval = sw_ev.evaluate_item(&sw_draft, &sw_closure);
+    let Some(PlacementGeometry::ScrewBore(sw_bore)) = &sw_eval.geometry else {
+        panic!("expected sandwich ScrewBore");
+    };
+    let sw_hole = format!("hole:{}", sw_bore.mount_id);
+    let (sw_min, sw_max) = op_span_across_bodies(&sw_assembly.case.bodies, &[sw_hole.as_str()])
+        .expect("compiled SandwichThroughBolt ops");
+    assert_close(sw_bore.z_band.0, sw_min);
+    assert_close(sw_bore.z_band.1, sw_max);
+
+    // 3. Gasket (Screws) architecture closure span parity.
+    let mut gk_cfg = rigid_configuration("board");
+    gk_cfg.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    };
+    gk_cfg.closure_mounts = None;
+    gk_cfg.battery = Some(flush_cell);
+    let gk_doc = switch_under_doc(gk_cfg.clone());
+    let gk_assembly = crate::mechanical::resolve(&gk_doc, &contours);
+    assert!(
+        !gk_assembly.generation_blocked,
+        "{:?}",
+        gk_assembly.diagnostics
+    );
+    let mut gk_ev = PlacementEvaluator::new(
+        &gk_doc,
+        &inputs_for_doc(&gk_doc, &gk_cfg, &contours),
+        &gk_assembly,
+    );
+    let mut gk_draft = PlacementDraft::from_resolved(&gk_cfg, &gk_assembly);
+    assert!(gk_draft.set_battery_pose(under_sw9.at, under_sw9.angle_deg));
+    let mut gk_grew_cfg = gk_cfg;
+    gk_grew_cfg.battery = Some(under_sw9);
+    let gk_grew_doc = switch_under_doc(gk_grew_cfg);
+    let gk_grew_assembly = crate::mechanical::resolve(&gk_grew_doc, &contours);
+    assert!(
+        !gk_grew_assembly.generation_blocked,
+        "{:?}",
+        gk_grew_assembly.diagnostics
+    );
+    let gk_closure = gk_draft
+        .candidates
+        .iter()
+        .find(|c| {
+            matches!(
+                c.item,
+                PlacementItem::Mount {
+                    collection: MountCollection::Closure,
+                    ..
+                }
+            )
+        })
+        .map(|c| c.item.clone())
+        .expect("gasket closure");
+    let gk_eval = gk_ev.evaluate_item(&gk_draft, &gk_closure);
+    let Some(PlacementGeometry::ScrewBore(gk_bore)) = &gk_eval.geometry else {
+        panic!("expected gasket ScrewBore");
+    };
+    let gk_bore_id = format!("bore:{}", gk_bore.mount_id);
+    let (gk_min, gk_max) =
+        op_span_across_bodies(&gk_grew_assembly.case.bodies, &[gk_bore_id.as_str()])
+            .expect("compiled gasket ClosureScrew bore op");
+    assert_close(gk_bore.z_band.0, gk_min);
+    assert_close(gk_bore.z_band.1, gk_max);
+}

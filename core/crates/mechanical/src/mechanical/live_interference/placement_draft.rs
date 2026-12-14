@@ -572,6 +572,11 @@ pub struct PlacementDraft {
     /// The kind a closure item with no recorded identity commits as; `None` when
     /// the architecture has no discrete closure mounts (magnetic rails).
     new_closure_kind: Option<ClosureMountKind>,
+    /// True when the accepted document had no authored closure mounts, so
+    /// materializing `SetClosureMounts` derives boss heights from `candidate_floor_z`.
+    closures_were_unauthored: bool,
+    /// Plate underside Z used to size unauthored `Rigid`/`Tray` closure bosses.
+    closure_mount_top_z: Option<f64>,
 }
 
 impl PlacementDraft {
@@ -683,6 +688,12 @@ impl PlacementDraft {
                 .map(|closure| (closure.mount.id.clone(), closure.into()))
                 .collect(),
             new_closure_kind: config.architecture.expected_closure_mount_kind(),
+            closures_were_unauthored: !config.has_authored_closure_mounts(),
+            closure_mount_top_z: matches!(
+                config.architecture,
+                EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
+            )
+            .then_some(config.plate_to_pcb),
         }
     }
 
@@ -1010,6 +1021,8 @@ impl PlacementDraft {
             track_closure_pins: self.track_closure_pins,
             closure_identities: self.closure_identities.clone(),
             new_closure_kind: self.new_closure_kind,
+            closures_were_unauthored: self.closures_were_unauthored,
+            closure_mount_top_z: self.closure_mount_top_z,
         }
     }
 
@@ -1030,6 +1043,18 @@ impl PlacementDraft {
         target: &MechanicalTarget,
         mounting_hole: Option<&PartDefinition>,
     ) -> Result<Vec<MechanicalEdit>, String> {
+        self.commit_edits_with_floor(base, target, mounting_hole, None)
+    }
+
+    /// Lower the difference from `base` into an atomic edit batch while sizing
+    /// newly materialized unauthored closure boss heights to `candidate_floor_z`.
+    pub fn commit_edits_with_floor(
+        &self,
+        base: &PlacementDraft,
+        target: &MechanicalTarget,
+        mounting_hole: Option<&PartDefinition>,
+        candidate_floor_z: Option<f64>,
+    ) -> Result<Vec<MechanicalEdit>, String> {
         let edit = |change| MechanicalEdit {
             target: target.clone(),
             change,
@@ -1043,9 +1068,18 @@ impl PlacementDraft {
             }
         }
         for collection in collections {
-            let mounts = self.committed_mounts(collection);
+            let mut mounts = self.committed_mounts(collection);
             if mounts == base.committed_mounts(collection) {
                 continue;
+            }
+            if collection == MountCollection::Closure
+                && self.closures_were_unauthored
+                && let (Some(floor_z), Some(plate_bottom)) =
+                    (candidate_floor_z, self.closure_mount_top_z)
+            {
+                for mount in &mut mounts {
+                    adjust_unauthored_closure_mount_for_floor(mount, plate_bottom, floor_z);
+                }
             }
             let change = match collection {
                 MountCollection::Suspension => MountChange::SetSuspensionMounts(mounts),
@@ -1375,6 +1409,30 @@ impl PlacementEvaluator {
 
     pub fn accepted_floor_z(&self) -> Option<f64> {
         self.snapshot.accepted_floor_z()
+    }
+
+    pub fn candidate_floor_z(&self, draft: &PlacementDraft) -> Option<f64> {
+        if let Some(battery) = draft.battery()
+            && self.snapshot.battery.as_ref() != Some(battery)
+        {
+            let mut mounts = Vec::new();
+            let mut closure_mounts = Vec::new();
+            for candidate in &draft.candidates {
+                if let PlacementItem::Mount { mount, collection } = &candidate.item {
+                    match collection {
+                        MountCollection::Suspension => mounts.push(mount.clone()),
+                        MountCollection::Closure => closure_mounts.push(mount.clone()),
+                    }
+                }
+            }
+            if let Some(fit) =
+                self.snapshot
+                    .solve_battery_fit_with_mounts(battery, &mounts, &closure_mounts)
+            {
+                return Some(fit.floor_z);
+            }
+        }
+        self.accepted_floor_z()
     }
 
     /// Snaps a dragged or nudged gasket closure (screw or magnet) to the
@@ -2021,17 +2079,20 @@ impl PlacementEvaluator {
                         partner_extra.push(hit);
                     }
                     Self::kernel_center_checks_on(partner_snapshot, mount, &mut partner_extra);
-                    if let Some(battery_hit) = Self::mount_battery_access_obstacle(
-                        partner_snapshot,
-                        mount,
-                        &partner_obstacles,
-                    ) {
-                        partner_extra.push(battery_hit);
-                    }
                     for mut obstacle in partner_extra {
                         obstacle.label = format!("Partner half · {}", obstacle.label);
                         partner_obstacles.push(obstacle);
                     }
+                }
+                if let PlacementItem::Mount { mount, .. } = &mirrored_item
+                    && let Some(mut battery_hit) = Self::mount_battery_access_obstacle(
+                        partner_snapshot,
+                        mount,
+                        &partner_obstacles,
+                    )
+                {
+                    battery_hit.label = format!("Partner half · {}", battery_hit.label);
+                    partner_obstacles.push(battery_hit);
                 }
                 obstacles.extend(partner_obstacles);
                 partner_geometry
@@ -2553,26 +2614,7 @@ impl PlacementEvaluator {
     }
 }
 
-fn adjust_mount_for_floor(
-    mount: &mut Mount,
-    collection: MountCollection,
-    config: &MechanicalConfiguration,
-    pcb_bottom: f64,
-    floor_z: f64,
-) {
-    let support_height = match collection {
-        MountCollection::Suspension => {
-            if config.architecture.is_tray() {
-                pcb_bottom - floor_z
-            } else {
-                config.plate_to_pcb - floor_z
-            }
-        }
-        MountCollection::Closure if config.effective_closure_mounts().is_none() => {
-            config.plate_to_pcb - floor_z
-        }
-        MountCollection::Closure => return,
-    };
+fn apply_boss_height(mount: &mut Mount, support_height: f64) {
     if !support_height.is_finite() || support_height < 0.0 {
         return;
     }
@@ -2583,6 +2625,39 @@ fn adjust_mount_for_floor(
     } else if mount.boss_diameter.is_some() {
         mount.kind = MountKind::Boss;
         mount.height = Some(support_height);
+    }
+}
+
+fn adjust_unauthored_closure_mount_for_floor(mount: &mut Mount, plate_bottom: f64, floor_z: f64) {
+    apply_boss_height(mount, plate_bottom - floor_z);
+}
+
+fn adjust_mount_for_floor(
+    mount: &mut Mount,
+    collection: MountCollection,
+    config: &MechanicalConfiguration,
+    pcb_bottom: f64,
+    floor_z: f64,
+) {
+    match collection {
+        MountCollection::Suspension => {
+            let support_height = if config.architecture.is_tray() {
+                pcb_bottom - floor_z
+            } else {
+                config.plate_to_pcb - floor_z
+            };
+            apply_boss_height(mount, support_height);
+        }
+        MountCollection::Closure
+            if !config.has_authored_closure_mounts()
+                && matches!(
+                    config.architecture,
+                    EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
+                ) =>
+        {
+            adjust_unauthored_closure_mount_for_floor(mount, config.plate_to_pcb, floor_z);
+        }
+        MountCollection::Closure => {}
     }
 }
 

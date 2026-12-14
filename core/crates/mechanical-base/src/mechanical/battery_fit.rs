@@ -280,14 +280,18 @@ pub fn validate_sandwich_stack(
     })
 }
 
-pub fn sandwich_elevations(layers: &[StackLayerSpec], d: &EnclosureDatums) -> Vec<f64> {
+pub fn sandwich_stack_elevations(
+    layers: &[StackLayerSpec],
+    bottom_z: f64,
+    plate_bottom: f64,
+) -> Vec<f64> {
     let anchor = layers
         .iter()
         .position(|l| l.kind == StackLayerKind::SwitchPlate);
-    let mut elevations = vec![d.bottom_z; layers.len() + 1];
+    let mut elevations = vec![bottom_z; layers.len() + 1];
     let start = anchor.unwrap_or(0);
     if anchor.is_some() {
-        elevations[start] = d.plate_bottom;
+        elevations[start] = plate_bottom;
         for i in (0..start).rev() {
             elevations[i] = elevations[i + 1] - layers[i].thickness;
         }
@@ -296,6 +300,23 @@ pub fn sandwich_elevations(layers: &[StackLayerSpec], d: &EnclosureDatums) -> Ve
         elevations[i + 1] = elevations[i] + layers[i].thickness;
     }
     elevations
+}
+
+pub fn sandwich_elevations(layers: &[StackLayerSpec], d: &EnclosureDatums) -> Vec<f64> {
+    sandwich_stack_elevations(layers, d.bottom_z, d.plate_bottom)
+}
+
+/// Shared compiled Sandwich through-bolt span (`low..high` across all stack layers).
+pub fn sandwich_closure_z_span(
+    layers: &[StackLayerSpec],
+    bottom_z: f64,
+    plate_bottom: f64,
+) -> Option<(f64, f64)> {
+    if layers.is_empty() {
+        return None;
+    }
+    let zs = sandwich_stack_elevations(layers, bottom_z, plate_bottom);
+    Some((zs[0], zs[layers.len()]))
 }
 pub fn solid_layer(l: &StackLayerSpec) -> bool {
     l.kind == StackLayerKind::ClosedPlate
@@ -1014,8 +1035,10 @@ mod tests {
             fit4.findings
         );
 
-        // 5. Simultaneous shallow component and deeper battery collisions compute the max required spacer.
+        // 5. Simultaneous shallow component and deeper battery collisions compute the max required spacer
+        // even when a thick base plate keeps `!battery_below_bottom`.
         let mut multi_layers = framed_sandwich_layers();
+        multi_layers[0].thickness = 6.0;
         multi_layers[1].thickness = 6.0;
         let mut c5 = rigid_configuration("board");
         let mut cell5 = b.clone();
@@ -1033,14 +1056,23 @@ mod tests {
             Some(&cell5),
             &KeepoutMap::from_configuration(&c5),
         );
+        let initial_v = validate_sandwich_stack(&multi_layers, &fit5.datums, shallow_first)
+            .expect("sandwich stack validation");
+        assert!(
+            !initial_v.battery_below_bottom,
+            "thick 6 mm base (-8.5..-2.5) must contain 6 mm cell bottom (-7.6) without below-bottom trigger"
+        );
+        assert_eq!(initial_v.collisions.len(), 1);
+        assert!((initial_v.collisions[0].occupied_band.0 - (-7.6)).abs() < 1e-9);
+        assert!(initial_v.collisions[0].hits_battery);
         let sug5 = fit5
             .findings
             .iter()
             .find_map(|f| f.suggestion.as_ref())
             .expect("simultaneous shallow + deep battery collision must suggest full spacer delta");
         assert!(
-            sug5.additional_mm >= 5.0 - 1e-9,
-            "spacer must clear deeper battery (-7.6) not only shallow component (-5.0): {sug5:?}"
+            (sug5.additional_mm - 5.1).abs() < 1e-9,
+            "spacer must clear deeper battery (-7.6) by exact 5.1 mm, got {sug5:?}"
         );
         multi_layers[1].thickness += sug5.additional_mm;
         assert!(

@@ -307,8 +307,18 @@ pub(super) fn closures_and_joints(
             vec!["bottom".into()],
             false,
         );
-        joint.z_from = d.bottom_z;
-        joint.z_to = if precise { seam + closure_depth } else { top_z };
+        let (z_from, z_to) = crate::mechanical::datums::two_piece_closure_z_span(
+            &config.architecture,
+            d.bottom_z,
+            d.plate_bottom,
+            d.plate_top,
+        )
+        .unwrap_or((
+            d.bottom_z,
+            if precise { seam + closure_depth } else { top_z },
+        ));
+        joint.z_from = z_from;
+        joint.z_to = z_to;
         joint.boss_diameter = None;
         out.joints.push(joint);
     }

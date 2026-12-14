@@ -167,6 +167,13 @@ pub fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
     }
 }
 
+/// Shared minimum gasket bottom-plate thickness respecting fastener head and bearing height.
+pub fn gasket_bottom_thickness(config: &MechanicalConfiguration, settings: &GasketSettings) -> f64 {
+    config
+        .bottom_thickness
+        .max(settings.hardware.head_height + settings.hardware.bearing_thickness)
+}
+
 /// Shared gasket cavity floor and bottom-shell base Z solver used by both
 /// `EnclosureDatums` and `gasket::internal::envelope`.
 pub fn gasket_floor_and_bottom(
@@ -177,9 +184,7 @@ pub fn gasket_floor_and_bottom(
     travel: f64,
 ) -> (f64, f64) {
     let floor_z = nominal_floor.min(occupied_bottom - travel - settings.tolerance);
-    let bottom_thickness = config
-        .bottom_thickness
-        .max(settings.hardware.head_height + settings.hardware.bearing_thickness);
+    let bottom_thickness = gasket_bottom_thickness(config, settings);
     let bottom_z = floor_z - bottom_thickness;
     (floor_z, bottom_z)
 }
@@ -255,6 +260,75 @@ fn select_closure_screw(
         .ok_or_else(|| {
             "No listed screw reaches the insert with a supported boss and receiving clearance; choose a compatible length or insert.".into()
         })
+}
+
+/// Shared compiled closure joint `(z_from, z_to)` span for an internal gasket
+/// enclosure (`env.bottom_z..env.parting` matching `gasket::internal::styles`).
+pub fn gasket_closure_z_span(
+    config: &MechanicalConfiguration,
+    floor_z: f64,
+    plate_top: f64,
+) -> Option<(f64, f64)> {
+    let spec = GasketSpec::of(&config.architecture)?;
+    let settings = GasketSettings::resolve(spec);
+    let bottom_z = floor_z - gasket_bottom_thickness(config, &settings);
+    let compressed = GasketFoam::resolve(spec, &[]).compressed_thickness();
+    let carrier_top = match effective_carrier(spec) {
+        GasketCarrier::Plate => plate_top,
+        GasketCarrier::Pcb => 0.0,
+    };
+    let seam = carrier_top + compressed;
+    let parting = spec
+        .two_piece
+        .and_then(|s| s.parting_seam_z)
+        .unwrap_or(seam);
+    Some((bottom_z, parting))
+}
+
+/// Finished bezel/receiver top Z for two-piece and plate-mounted shells at `plate_top`,
+/// accounting for Top Mount's blind receiver seat depth + roof clearance.
+pub fn two_piece_resolved_top_z(
+    architecture: &EnclosureArchitecture,
+    plate_top: f64,
+) -> Option<f64> {
+    let spec = two_piece_spec(architecture)?;
+    let requested = plate_top.max(spec.bezel_top_height);
+    if matches!(architecture, EnclosureArchitecture::TopMount { .. }) {
+        Some(
+            requested
+                .max(plate_top + TOP_MOUNT_INSERT_SEAT_DEPTH_MM + super::joints::MIN_BLIND_ROOF_MM),
+        )
+    } else {
+        Some(requested)
+    }
+}
+
+/// Shared compiled closure joint `(z_from, z_to)` span for two-piece and
+/// plate-mounted enclosures (`compilers::two_piece::profile::closures_and_joints`).
+pub fn two_piece_closure_z_span(
+    architecture: &EnclosureArchitecture,
+    bottom_z: f64,
+    plate_bottom: f64,
+    plate_top: f64,
+) -> Option<(f64, f64)> {
+    let spec = two_piece_spec(architecture)?;
+    let integrated = matches!(architecture, EnclosureArchitecture::IntegratedPlate { .. });
+    let precise = matches!(
+        architecture,
+        EnclosureArchitecture::TopMount { .. }
+            | EnclosureArchitecture::BottomMount { .. }
+            | EnclosureArchitecture::IntegratedPlate { .. }
+    );
+    let seam = spec.parting_seam_z.unwrap_or(if integrated {
+        plate_bottom - 0.5
+    } else {
+        plate_bottom
+    });
+    let top_z = two_piece_resolved_top_z(architecture, plate_top)?;
+    let closure_depth =
+        TOP_MOUNT_INSERT_SEAT_DEPTH_MM.min(top_z - seam - super::joints::MIN_BLIND_ROOF_MM);
+    let z_to = if precise { seam + closure_depth } else { top_z };
+    Some((bottom_z, z_to))
 }
 
 pub struct GasketVertical {
@@ -397,9 +471,7 @@ impl EnclosureDatums {
             .gasket_compression()
             .map_or(0.0, |compression| compression.downward_travel_mm);
         let bottom_thickness = match &gasket {
-            Some((settings, _)) => config
-                .bottom_thickness
-                .max(settings.hardware.head_height + settings.hardware.bearing_thickness),
+            Some((settings, _)) => gasket_bottom_thickness(config, settings),
             None => config.bottom_thickness,
         };
         let default_seam_z = if let Some((_, foam)) = &gasket {
@@ -566,15 +638,7 @@ impl EnclosureDatums {
     /// Finished bezel/receiver top Z for two-piece and plate-mounted shells,
     /// accounting for Top Mount's blind receiver seat depth + roof clearance.
     pub fn resolved_two_piece_top_z(&self, architecture: &EnclosureArchitecture) -> Option<f64> {
-        let spec = two_piece_spec(architecture)?;
-        let requested = self.plate_top.max(spec.bezel_top_height);
-        if matches!(architecture, EnclosureArchitecture::TopMount { .. }) {
-            Some(requested.max(
-                self.plate_top + TOP_MOUNT_INSERT_SEAT_DEPTH_MM + super::joints::MIN_BLIND_ROOF_MM,
-            ))
-        } else {
-            Some(requested)
-        }
+        two_piece_resolved_top_z(architecture, self.plate_top)
     }
 
     /// Canonical finished shell top Z for `config`, matching compiled shells.

@@ -151,8 +151,6 @@ impl LiveClearanceSnapshot {
     /// Solves the shared battery fit for `battery` against this snapshot's
     /// current keepouts, mounts, and construction configuration.
     pub fn solve_battery_fit(&self, battery: &MechanicalBattery) -> Option<BatteryFitResult> {
-        let config = self.config.as_ref()?;
-        let fit_ctx = self.battery_fit_context.as_ref()?;
         let mut mounts = Vec::new();
         let mut closure_mounts = Vec::new();
         for (mount, collection) in &self.mounts {
@@ -161,6 +159,17 @@ impl LiveClearanceSnapshot {
                 MountCollection::Closure => closure_mounts.push(mount.clone()),
             }
         }
+        self.solve_battery_fit_with_mounts(battery, &mounts, &closure_mounts)
+    }
+
+    pub(super) fn solve_battery_fit_with_mounts(
+        &self,
+        battery: &MechanicalBattery,
+        mounts: &[Mount],
+        closure_mounts: &[Mount],
+    ) -> Option<BatteryFitResult> {
+        let config = self.config.as_ref()?;
+        let fit_ctx = self.battery_fit_context.as_ref()?;
         let outer_contours = if self.outer.is_empty() {
             &self.base_rings
         } else {
@@ -175,8 +184,8 @@ impl LiveClearanceSnapshot {
             base_board_contours: fit_ctx.base_board_contours.as_deref(),
             frame_bounds: fit_ctx.frame_bounds,
             outer_contours,
-            mounts: &mounts,
-            closure_mounts: &closure_mounts,
+            mounts,
+            closure_mounts,
             gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture).is_some(),
             occupied_bands: &fit_ctx.occupied_bands,
         };

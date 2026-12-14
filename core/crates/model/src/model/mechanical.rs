@@ -310,6 +310,26 @@ impl MechanicalConfiguration {
     pub fn effective_closure_mounts(&self) -> Option<Vec<ClosureMount>> {
         self.effective_closure_mounts_for(&self.architecture)
     }
+
+    /// Whether `closure_mounts` has been authored for `architecture` (preserving
+    /// an explicitly authored empty list `Some(vec![])`), without cloning entries.
+    pub fn has_authored_closure_mounts_for(&self, architecture: &EnclosureArchitecture) -> bool {
+        let Some(mounts) = self.closure_mounts.as_ref() else {
+            return false;
+        };
+        if mounts.is_empty() {
+            return true;
+        }
+        let Some(expected) = architecture.expected_closure_mount_kind() else {
+            return false;
+        };
+        mounts.iter().any(|entry| entry.kind == expected)
+    }
+
+    /// Whether `closure_mounts` has been authored for this configuration's active architecture.
+    pub fn has_authored_closure_mounts(&self) -> bool {
+        self.has_authored_closure_mounts_for(&self.architecture)
+    }
 }
 
 /// Serde helper: omit an unset identity reservation so existing documents keep their shape.

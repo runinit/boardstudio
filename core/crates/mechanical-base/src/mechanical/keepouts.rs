@@ -631,8 +631,7 @@ pub fn closure_boss_span(mount: &Mount, floor_z: f64) -> (f64, f64) {
     (floor_z, floor_z + height)
 }
 
-/// Compiled Z span for a suspension or closure mount matching `suspension_joint`
-/// and `closure_joint` in `mechanical-compilers`.
+/// Compiled Z span for a suspension or closure mount matching architecture compilers.
 pub fn compiled_mount_z_band(
     mount: &Mount,
     is_closure: bool,
@@ -642,33 +641,85 @@ pub fn compiled_mount_z_band(
     plate_bottom: f64,
     stack_range: (f64, f64),
 ) -> (f64, f64) {
-    if mount.kind != MountKind::Boss {
-        return stack_range;
+    let plate_top = plate_bottom + config.plate_thickness;
+    let valid = |lo: f64, hi: f64| lo.is_finite() && hi.is_finite() && hi > lo + 1e-6;
+    if is_closure {
+        match &config.architecture {
+            EnclosureArchitecture::TwoPiece { .. }
+            | EnclosureArchitecture::TopMount { .. }
+            | EnclosureArchitecture::BottomMount { .. }
+            | EnclosureArchitecture::IntegratedPlate { .. } => {
+                return super::datums::two_piece_closure_z_span(
+                    &config.architecture,
+                    floor_z - config.bottom_thickness,
+                    plate_bottom,
+                    plate_top,
+                )
+                .filter(|(lo, hi)| valid(*lo, *hi))
+                .unwrap_or(stack_range);
+            }
+            EnclosureArchitecture::Sandwich { layers } => {
+                return super::battery_fit::sandwich_closure_z_span(
+                    layers,
+                    floor_z - config.bottom_thickness,
+                    plate_bottom,
+                )
+                .filter(|(lo, hi)| valid(*lo, *hi))
+                .unwrap_or(stack_range);
+            }
+            EnclosureArchitecture::Gasket { .. } => {
+                return super::datums::gasket_closure_z_span(config, floor_z, plate_top)
+                    .filter(|(lo, hi)| valid(*lo, *hi))
+                    .unwrap_or(stack_range);
+            }
+            EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. } => {
+                if mount.kind != MountKind::Boss {
+                    return stack_range;
+                }
+                if config.has_authored_closure_mounts() {
+                    let (z_from, z_to) = closure_boss_span(mount, floor_z);
+                    return if z_from.is_finite() && z_to.is_finite() && z_to > z_from {
+                        (z_from, z_to)
+                    } else {
+                        stack_range
+                    };
+                }
+                return if valid(floor_z, plate_bottom) {
+                    (floor_z, plate_bottom)
+                } else {
+                    stack_range
+                };
+            }
+        }
     }
-    if !is_closure {
-        let top = if config.architecture.is_tray() {
-            pcb_bottom
-        } else {
-            plate_bottom
-        };
-        return if top.is_finite() && floor_z.is_finite() && top > floor_z + 1e-6 {
-            (floor_z, top)
-        } else {
-            stack_range
-        };
-    }
-    if config.effective_closure_mounts().is_some() {
-        let (z_from, z_to) = closure_boss_span(mount, floor_z);
-        return if z_from.is_finite() && z_to.is_finite() && z_to > z_from {
-            (z_from, z_to)
-        } else {
-            stack_range
-        };
-    }
-    if plate_bottom.is_finite() && floor_z.is_finite() && plate_bottom > floor_z + 1e-6 {
-        (floor_z, plate_bottom)
-    } else {
-        stack_range
+    match &config.architecture {
+        EnclosureArchitecture::TopMount { .. } => {
+            super::datums::two_piece_resolved_top_z(&config.architecture, plate_top)
+                .filter(|top_z| valid(plate_top, *top_z))
+                .map_or(stack_range, |top_z| (plate_top, top_z))
+        }
+        EnclosureArchitecture::BottomMount { .. } => {
+            if valid(floor_z, plate_bottom) {
+                (floor_z, plate_bottom)
+            } else {
+                stack_range
+            }
+        }
+        _ => {
+            if mount.kind != MountKind::Boss {
+                return stack_range;
+            }
+            let top = if config.architecture.is_tray() {
+                pcb_bottom
+            } else {
+                plate_bottom
+            };
+            if valid(floor_z, top) {
+                (floor_z, top)
+            } else {
+                stack_range
+            }
+        }
     }
 }
 
