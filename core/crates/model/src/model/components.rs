@@ -38,5 +38,6 @@ pub use outline::{
 };
 pub use parts::{
     EnvelopeOrigin, EnvelopeSource, KicadSource, Material, MatrixTerminals, Pad, PadShape, Part,
-    PartDefinition, PartGenerator, PartKind, PartModel,
+    PartDefinition, PartGenerator, PartKind, PartModel, SocketConstruction, SocketContactGroup,
+    SocketLayout, SocketRequirement,
 };

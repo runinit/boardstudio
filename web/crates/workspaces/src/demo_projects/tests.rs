@@ -485,6 +485,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
             bezel_overhang: 0.0,
             lip: None,
             blocker: None,
+            overlap: None,
         });
     }
     let mechanical = doc
@@ -702,6 +703,7 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
                     bezel_overhang: 0.0,
                     lip: None,
                     blocker: None,
+                    overlap: None,
                 },
             },
         ),
@@ -2033,6 +2035,7 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
                     gap_mm: 0.5,
                     blocked_regions: Vec::new(),
                 }),
+                overlap: None,
             },
         };
         let mut engine = CoreEngine::new();

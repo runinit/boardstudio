@@ -520,6 +520,59 @@ pub struct AlignmentLipSpec {
     pub vertical_clearance: f64,
 }
 
+/// Optional silicone seam gasket at the outer step seam of an overlapping
+/// two-piece shell (Workstream C2). Off by default (`None`); when present it
+/// sits at the step without altering plate/PCB suspension preload.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeamGasketSpec {
+    pub thickness_mm: f64,
+    pub width_mm: f64,
+}
+
+impl SeamGasketSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        require_finite_positive(self.thickness_mm, "Seam gasket thickness")?;
+        require_finite_positive(self.width_mm, "Seam gasket width")?;
+        Ok(())
+    }
+}
+
+/// Overlapping/telescoping two-piece shell option (Workstream C2).
+///
+/// `None` on [`TwoPieceSpec::overlap`] selects the existing flush seam and is
+/// omitted in v10 JSON. When present, the top-case exterior skirt drops
+/// outside the bottom skeleton walls by `drop_mm`, preserving interior cavity
+/// dimensions and expanding the exterior by `radial_clearance + skirt_thickness`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellOverlapSpec {
+    /// Skirt drop below the structural parting line (mm).
+    pub drop_mm: f64,
+    /// Descending exterior skirt wall thickness (mm).
+    pub skirt_thickness_mm: f64,
+    /// Radial sliding clearance between bottom outer and skirt inner (mm).
+    pub radial_clearance_mm: f64,
+    /// Edge clearance where the skirt clips along tilted wedge undersides (mm).
+    pub edge_clearance_mm: f64,
+    /// Optional seam gasket at the outer step (off by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seam_gasket: Option<SeamGasketSpec>,
+}
+
+impl ShellOverlapSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        require_finite_positive(self.drop_mm, "Overlap drop")?;
+        require_finite_positive(self.skirt_thickness_mm, "Overlap skirt thickness")?;
+        require_finite_nonnegative(self.radial_clearance_mm, "Overlap radial clearance")?;
+        require_finite_nonnegative(self.edge_clearance_mm, "Overlap edge clearance")?;
+        if let Some(gasket) = &self.seam_gasket {
+            gasket.validate()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwoPieceSpec {
@@ -533,6 +586,10 @@ pub struct TwoPieceSpec {
     pub lip: Option<AlignmentLipSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocker: Option<BlockerSpec>,
+    /// Overlapping exterior skirt (`None` = existing flush seam, omitted in
+    /// v10 JSON). Wave 0 persists and validates; shell geometry lands in Wave 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<ShellOverlapSpec>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -844,7 +901,16 @@ impl TwoPieceSpec {
                 }
             }
         }
+        if let Some(overlap) = &self.overlap {
+            overlap.validate()?;
+        }
         Ok(())
+    }
+
+    /// Whether this spec requests an overlapping exterior skirt (Wave 2
+    /// geometry; `None` is the existing flush seam).
+    pub fn is_overlapping(&self) -> bool {
+        self.overlap.is_some()
     }
 }
 
@@ -1073,6 +1139,66 @@ impl EnclosureArchitecture {
                 Ok(())
             }
         }
+    }
+
+    /// Sandwich stack layers, or `None` for non-Sandwich architectures.
+    pub fn sandwich_layers(&self) -> Option<&[StackLayerSpec]> {
+        match self {
+            Self::Sandwich { layers } => Some(layers),
+            _ => None,
+        }
+    }
+
+    /// Index of the Sandwich upper bezel: the topmost `OpenMidFrame` above
+    /// the `SwitchPlate` (or the topmost `OpenMidFrame` when no plate exists).
+    /// Returns `None` for non-Sandwich architectures or stacks without an
+    /// upper frame. Wave 0 uses this position convention; explicit designation
+    /// for exotic custom stacks defers to Wave 2 if needed.
+    pub fn sandwich_upper_bezel_index(&self) -> Option<usize> {
+        let layers = self.sandwich_layers()?;
+        let plate = layers
+            .iter()
+            .position(|l| l.kind == StackLayerKind::SwitchPlate);
+        match plate {
+            Some(plate_idx) => layers
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(idx, l)| *idx > plate_idx && l.kind == StackLayerKind::OpenMidFrame)
+                .map(|(idx, _)| idx),
+            None => layers
+                .iter()
+                .rposition(|l| l.kind == StackLayerKind::OpenMidFrame),
+        }
+    }
+
+    /// Upper bezel thickness above the switch plate (Workstream C1), or `None`
+    /// when this architecture has no Sandwich upper frame.
+    pub fn sandwich_upper_bezel_thickness(&self) -> Option<f64> {
+        let idx = self.sandwich_upper_bezel_index()?;
+        self.sandwich_layers()?.get(idx).map(|l| l.thickness)
+    }
+
+    /// Returns a copy with the Sandwich upper bezel thickness set to
+    /// `height_mm`, leaving PCB/plate/bottom layers untouched. Errors when
+    /// this architecture has no upper frame or the height is invalid. Wave 0
+    /// plumbing for the Construction top-case height control (Wave 3 UI);
+    /// USB fit assistance (`Raise top case` vs `Open USB notch`) lands in Wave 2.
+    pub fn with_sandwich_upper_bezel_thickness(&self, height_mm: f64) -> Result<Self, String> {
+        if !height_mm.is_finite() || height_mm <= 0.0 {
+            return Err("Sandwich upper bezel thickness must be finite and positive.".into());
+        }
+        let Self::Sandwich { layers } = self else {
+            return Err("This architecture has no Sandwich upper bezel.".into());
+        };
+        let Some(idx) = self.sandwich_upper_bezel_index() else {
+            return Err("This Sandwich stack has no upper frame above the plate.".into());
+        };
+        let mut next = layers.clone();
+        next[idx].thickness = height_mm;
+        let updated = Self::Sandwich { layers: next };
+        updated.validate()?;
+        Ok(updated)
     }
 }
 
@@ -2130,6 +2256,103 @@ mod tests {
         assert!(
             message.contains("max_compression_ratio") && message.contains("(0, 1)"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn legacy_two_piece_spec_omits_overlap() {
+        // Wave 0 v10 gate: specs without `overlap` parse to flush (`None`)
+        // and serialize without the key.
+        let legacy = json!({
+            "bezelTopHeight": 8.0,
+            "bezelMargin": 2.0,
+            "bezelOverhang": 0.0,
+        });
+        let parsed: TwoPieceSpec = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(parsed.overlap, None);
+        assert!(!parsed.is_overlapping());
+        parsed.validate().unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), legacy);
+    }
+
+    #[test]
+    fn overlapping_two_piece_spec_round_trips_and_validates() {
+        let spec = TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 2.0,
+            bezel_overhang: 0.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+            overlap: Some(ShellOverlapSpec {
+                drop_mm: 6.0,
+                skirt_thickness_mm: 2.0,
+                radial_clearance_mm: 0.2,
+                edge_clearance_mm: 0.5,
+                seam_gasket: Some(SeamGasketSpec {
+                    thickness_mm: 1.0,
+                    width_mm: 1.5,
+                }),
+            }),
+        };
+        spec.validate().unwrap();
+        assert!(spec.is_overlapping());
+        let wire = serde_json::to_value(&spec).unwrap();
+        assert!(wire.get("overlap").is_some());
+        assert_eq!(serde_json::from_value::<TwoPieceSpec>(wire).unwrap(), spec);
+        let mut bad = spec.clone();
+        bad.overlap.as_mut().unwrap().drop_mm = 0.0;
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn sandwich_upper_bezel_helpers_edit_only_the_bezel() {
+        let layers = vec![
+            StackLayerSpec {
+                id: "bottom".into(),
+                name: "Bottom".into(),
+                kind: StackLayerKind::ClosedPlate,
+                thickness: 3.0,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "mid".into(),
+                name: "Mid".into(),
+                kind: StackLayerKind::OpenMidFrame,
+                thickness: 8.1,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "plate".into(),
+                name: "Plate".into(),
+                kind: StackLayerKind::SwitchPlate,
+                thickness: 1.5,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "bezel".into(),
+                name: "Upper bezel".into(),
+                kind: StackLayerKind::OpenMidFrame,
+                thickness: 3.0,
+                inset: None,
+            },
+        ];
+        let arch = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        assert_eq!(arch.sandwich_upper_bezel_index(), Some(3));
+        assert_eq!(arch.sandwich_upper_bezel_thickness(), Some(3.0));
+        let raised = arch.with_sandwich_upper_bezel_thickness(5.0).unwrap();
+        let EnclosureArchitecture::Sandwich { layers: next } = &raised else {
+            panic!("sandwich keeps its kind");
+        };
+        assert_eq!(next[3].thickness, 5.0);
+        assert_eq!(&next[..3], &layers[..3]);
+        assert!(arch.with_sandwich_upper_bezel_thickness(0.0).is_err());
+        assert!(
+            EnclosureArchitecture::default()
+                .with_sandwich_upper_bezel_thickness(5.0)
+                .is_err()
         );
     }
 }

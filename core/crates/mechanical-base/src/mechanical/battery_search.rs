@@ -484,6 +484,7 @@ pub fn search_best_battery_placement_excluding(
                         follow_underside: options.follow_underside,
                         recess_in_floor: options.recess_in_floor,
                         preset: options.preset.clone(),
+                        placement: BatteryPlacement::Manual,
                     };
                     let body_points =
                         effective_battery_envelope(&probe, sloped_for_footprint, margin);
@@ -547,6 +548,7 @@ pub fn search_best_battery_placement_excluding(
                             follow_underside: options.follow_underside,
                             recess_in_floor: options.recess_in_floor,
                             preset: options.preset.clone(),
+                            placement: BatteryPlacement::Manual,
                         };
                         let keepout_points =
                             effective_battery_keepout(&battery, sloped_for_footprint, margin);
@@ -1117,6 +1119,7 @@ mod tests {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             }),
             &map,
         );
@@ -1376,6 +1379,7 @@ mod tests {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             };
             let fit = solve_battery_fit(&ctx, Some(&bat), &map);
             RankedBatteryCandidate {
@@ -1656,6 +1660,7 @@ mod tests {
                 follow_underside: false,
                 recess_in_floor: true,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             }),
             &map,
         );

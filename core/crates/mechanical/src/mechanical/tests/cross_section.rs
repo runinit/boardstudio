@@ -133,6 +133,7 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
         parting_seam_z: Some(3.0),
         lip: None,
         blocker: None,
+        overlap: None,
     };
 
     // 1. Top Mount

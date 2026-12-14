@@ -491,6 +491,7 @@ fn in_place_refit_candidate(
             follow_underside,
             recess_in_floor,
             preset: None,
+            placement: BatteryPlacement::Manual,
         };
         let fit_res = solve_battery_fit(ctx, Some(&cand), map);
         if fit_res.findings.is_empty() && fit_res.enclosure_height_mm.is_finite() {
@@ -1585,6 +1586,7 @@ mod tests {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             },
             fit: fit_result.clone(),
             known_cable_route_mm: None,
@@ -1603,6 +1605,7 @@ mod tests {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             },
             fit: fit_result,
             known_cable_route_mm: None,

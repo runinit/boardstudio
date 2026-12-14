@@ -128,6 +128,7 @@ pub fn initial_profile(
         supported_thickness: None,
         switch_family,
         socket: None,
+        socket_layout: None,
         underside_purpose: None,
         definition_id: definition.id.clone(),
         source: "Parts library".into(),
@@ -222,6 +223,9 @@ impl LibrarySocketChoice {
             Some(SocketKind::MillMaxLow) => (Self::MillMaxLow, 2.5),
             Some(SocketKind::PinHeader) => (Self::PinHeader, 5.0),
             Some(SocketKind::Custom { height_mm }) => (Self::Custom, height_mm),
+            // Wave 0: paired assemblies surface as their seating datum height;
+            // full preset/pin selectors land with the Parts editor in Wave 3.
+            Some(SocketKind::Assembly { pcb, .. }) => (Self::Custom, pcb.seating_datum_mm()),
         }
     }
 

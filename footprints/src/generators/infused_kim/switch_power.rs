@@ -47,6 +47,7 @@ pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterfa
         height: 2.5,
         corner_radius: 0.5,
         max_reach: None,
+        cable_access: None,
     }]
 }
 

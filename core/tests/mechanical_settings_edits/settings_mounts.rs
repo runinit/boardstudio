@@ -524,6 +524,7 @@ fn plate_process_thickness_matches_the_dimension_route_and_foam_default() {
             supported_thickness: None,
             switch_family: Some(MechanicalSwitchFamily::Mx),
             socket: None,
+            socket_layout: None,
             underside_purpose: None,
             definition_id: "mx-switch".into(),
             source: "fixture MX profile".into(),

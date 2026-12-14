@@ -79,6 +79,7 @@ mod plate_clearance_tests {
                 parting_seam_z: None,
                 lip: None,
                 blocker: None,
+                overlap: None,
             },
         };
         config.closure_mounts = Some(vec![]);
@@ -135,6 +136,7 @@ mod plate_clearance_tests {
                 parting_seam_z: Some(3.0),
                 lip: None,
                 blocker: None,
+                overlap: None,
             },
         };
         let mut tall_profile = profile("tall");

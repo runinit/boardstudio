@@ -309,6 +309,7 @@ fn declared_interfaces_win_over_the_generator_table() {
         Some(("ceoloide/mcu_nice_nano", json!({}))),
     );
     definition.port_interfaces = vec![PortInterface {
+        cable_access: None,
         id: "usb-c".into(),
         label: "USB-C".into(),
         at: Vec2 { x: 3.0, y: 4.0 },
@@ -330,6 +331,7 @@ fn declared_interfaces_win_over_the_generator_table() {
 fn custom_definitions_without_generators_get_automatic_ports() {
     let mut definition = definition("usb-c", "connector", None);
     definition.port_interfaces = vec![PortInterface {
+        cable_access: None,
         id: "usb-c".into(),
         label: "USB-C".into(),
         at: Vec2 { x: 0.0, y: 16.51 },
@@ -380,6 +382,7 @@ fn live_trrs_flags_shift_the_declared_barrel() {
             Some(("ceoloide/trrs_pj320a", parameters)),
         );
         definition.port_interfaces = vec![PortInterface {
+            cable_access: None,
             id: "trrs".into(),
             label: "TRRS".into(),
             at: Vec2 { x: 0.0, y: 2.0 },
@@ -885,6 +888,7 @@ fn invalid_declared_port_interfaces_are_skipped_and_out_is_normalized() {
     let mut bad_def = definition("bad-usb", "connector", None);
     bad_def.port_interfaces = vec![
         PortInterface {
+            cable_access: None,
             id: "nan-height".into(),
             label: "Broken".into(),
             at: Vec2 { x: 0.0, y: 10.0 },
@@ -896,6 +900,7 @@ fn invalid_declared_port_interfaces_are_skipped_and_out_is_normalized() {
             max_reach: None,
         },
         PortInterface {
+            cable_access: None,
             id: "scaled-out".into(),
             label: "USB-C".into(),
             at: Vec2 { x: 0.0, y: 10.0 },
@@ -926,6 +931,7 @@ fn invalid_declared_port_interfaces_are_skipped_and_out_is_normalized() {
 fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_upper_wall_ports() {
     let mut usb_def = definition("usb", "connector", None);
     usb_def.port_interfaces = vec![PortInterface {
+        cable_access: None,
         id: "usb-c".into(),
         label: "USB-C".into(),
         at: Vec2 { x: 0.0, y: 10.0 },
@@ -975,6 +981,7 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
     // Upper-wall port above plate_to_pcb (z_bottom = 4.2) must NOT be skipped on +8.0 mm Recessed Tray.
     let mut high_def = definition("high-port", "connector", None);
     high_def.port_interfaces = vec![PortInterface {
+        cable_access: None,
         id: "aux".into(),
         label: "Aux".into(),
         at: Vec2 { x: 0.0, y: 10.0 },

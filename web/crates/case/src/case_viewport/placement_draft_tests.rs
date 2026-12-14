@@ -115,6 +115,7 @@ fn battery_test_doc() -> ProjectDoc {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
     doc
 }
@@ -2249,6 +2250,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         recess_in_wedge: false,
         follow_underside: false,
         recess_in_floor: false,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
 
     let mut right_mech = left_mech.clone();
@@ -2267,6 +2269,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         recess_in_wedge: false,
         follow_underside: false,
         recess_in_floor: false,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
@@ -2880,6 +2883,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
         recess_in_wedge: false,
         follow_underside: false,
         recess_in_floor: false,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
     let mut right_mech = left_mech.clone();
     right_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
@@ -2896,6 +2900,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
         recess_in_wedge: false,
         follow_underside: false,
         recess_in_floor: false,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
@@ -4466,6 +4471,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
             follow_underside: false,
             recess_in_floor: false,
             preset: None,
+            placement: boardstudio_model::model::BatteryPlacement::Manual,
         });
         TestDoc::new(id)
             .board("board", &["sw9"])
@@ -4549,6 +4555,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
                 source_geometry: None,
                 switch_family: None,
                 socket: None,
+                socket_layout: None,
                 plate_to_pcb,
                 supported_thickness: None,
                 cutouts: vec![],
@@ -4987,6 +4994,7 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
     let doc = TestDoc::new("phase3b-search-preview")
         .board("board", &["sw9"])

@@ -445,6 +445,7 @@ mod tests {
             height: 2.0,
             corner_radius: 1.0,
             max_reach: None,
+            cable_access: None,
         });
         doc.definitions.push(usb);
         doc.parts

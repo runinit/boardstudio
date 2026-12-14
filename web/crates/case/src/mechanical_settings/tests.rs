@@ -845,6 +845,7 @@ mod render_tests {
                 follow_underside,
                 recess_in_floor: false,
                 preset: None,
+                placement: boardstudio_model::model::BatteryPlacement::Manual,
             });
             mech.exterior_profile.typing_angle_deg = typing_angle_deg;
             mech.exterior_profile.tenting_angle_deg = tenting_angle_deg;
@@ -938,6 +939,7 @@ mod render_tests {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: boardstudio_model::model::BatteryPlacement::Manual,
             });
             let thin_doc = TestDoc::new("flat-thin")
                 .board("board", &[])
@@ -994,6 +996,7 @@ mod render_tests {
                     follow_underside: false,
                     recess_in_floor: enabled,
                     preset: None,
+                    placement: boardstudio_model::model::BatteryPlacement::Manual,
                 });
                 let sw_doc = TestDoc::new("flat-sandwich")
                     .board("board", &[])
@@ -3925,6 +3928,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     };
     let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
         item: PlacementItem::Battery { battery },
@@ -4334,6 +4338,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     };
     let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
         item: PlacementItem::Battery { battery },
@@ -4578,6 +4583,7 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
 
     let doc = TestDoc::new("live-battery-ui")
@@ -4946,6 +4952,7 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
     let mut right_mech = default_mech_config("right-board");
     right_mech.battery = Some(MechanicalBattery {
@@ -4962,6 +4969,7 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     });
     let mut pair_doc: ProjectDoc = TestDoc::new("max-height-pair-seeding")
         .board("left-board", &[])

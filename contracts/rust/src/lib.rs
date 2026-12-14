@@ -17,7 +17,7 @@ mod ring_topology;
 pub use self::export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
 pub use self::part_types::{
     EnvelopeOrigin, EnvelopeSource, MatrixTerminals, Pad, PadShape, PartKind, PartModel,
-    ReservedNet,
+    ReservedNet, SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
 };
 pub use self::polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
 pub use self::primitives::{
@@ -33,11 +33,12 @@ pub use self::collision::{
 };
 
 pub use self::case::{
-    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR, CasePcbCircularSupport, CasePcbDrill,
-    CasePcbSlot, CasePcbSource, CasePcbSourceContour, CasePcbSourcePrimitive, Contour, ExactRing,
-    ExplosionGroup, FeatureSemantic, GasketContactZone, MountingTabInterface, PartStackSpec,
-    PortInterface, Pose3, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
-    RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
+    BodyOp, BodyRole, CableAccessSpec, CableOvermoldSpec, CaseAssemblyIR, CaseBody, CaseIR,
+    CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
+    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, GasketContactZone,
+    McuPinPreset, MountingTabInterface, PartStackSpec, PcbSocketPreset, PortInterface, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec, RingSegment,
+    SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pose2 {

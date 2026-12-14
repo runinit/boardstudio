@@ -772,6 +772,102 @@ impl BodyOp {
     }
 }
 
+/// USB-C cable overmold/boot envelope override (Workstream B1).
+///
+/// `None` on [`CableAccessSpec::overmold`] selects the practical default
+/// (`13.35 x 7.5 mm`) derived from the USB-IF Type-C Rev 1.2 `12.35 x 6.5 mm`
+/// compliance reference plus `0.5 mm`/side clearance before gasket travel.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CableOvermoldSpec {
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+/// Typed USB-C cable access volume for a [`PortInterface`] (Workstream B1).
+///
+/// `PortInterface` stays the connector datum (receptacle center via `at`,
+/// mating axis via `out`); this spec adds the plug nose, overmold/boot,
+/// seating offset, and recess limit so Wave 1 can sweep a pluggable insertion
+/// path. `None` preserves legacy receptacle-only behavior for TRRS, switches,
+/// and custom non-USB ports.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CableAccessSpec {
+    /// Plug nose width perpendicular to the mating axis (mm).
+    pub plug_nose_width_mm: f64,
+    /// Plug nose height along the board normal (mm).
+    pub plug_nose_height_mm: f64,
+    /// Custom cable overmold/boot envelope; `None` uses the `13.35 x 7.5 mm`
+    /// practical default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overmold: Option<CableOvermoldSpec>,
+    /// Seating offset from the receptacle face to the overmold shoulder (mm).
+    pub seating_offset_mm: f64,
+    /// Maximum permitted wall recess depth from the exterior face (mm).
+    pub max_recess_mm: f64,
+}
+
+impl CableAccessSpec {
+    /// Practical USB-C overmold default: USB-IF `12.35 x 6.5 mm` plus
+    /// `0.5 mm`/side clearance, before gasket travel.
+    pub const DEFAULT_OVERMOLD_WIDTH_MM: f64 = 13.35;
+    /// Practical USB-C overmold default height (mm).
+    pub const DEFAULT_OVERMOLD_HEIGHT_MM: f64 = 7.5;
+
+    /// Nominal USB-C cable access (plug nose from the receptacle envelope,
+    /// default overmold, nominal seating/recess; Wave 1 verifies exact USB-IF
+    /// dims against hardware).
+    pub fn usb_c_default() -> Self {
+        Self {
+            plug_nose_width_mm: 9.0,
+            plug_nose_height_mm: 3.5,
+            overmold: None,
+            seating_offset_mm: 6.5,
+            max_recess_mm: 12.0,
+        }
+    }
+
+    /// Effective overmold envelope (custom override or practical default).
+    pub fn effective_overmold_mm(self) -> (f64, f64) {
+        match self.overmold {
+            Some(spec) => (spec.width_mm, spec.height_mm),
+            None => (
+                Self::DEFAULT_OVERMOLD_WIDTH_MM,
+                Self::DEFAULT_OVERMOLD_HEIGHT_MM,
+            ),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        for (value, label) in [
+            (self.plug_nose_width_mm, "Cable plug nose width"),
+            (self.plug_nose_height_mm, "Cable plug nose height"),
+            (self.seating_offset_mm, "Cable seating offset"),
+            (self.max_recess_mm, "Cable max recess"),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("{label} must be finite and positive."));
+            }
+        }
+        if let Some(overmold) = self.overmold {
+            for (value, label) in [
+                (overmold.width_mm, "Cable overmold width"),
+                (overmold.height_mm, "Cable overmold height"),
+            ] {
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(format!("{label} must be finite and positive."));
+                }
+            }
+        }
+        let (over_w, over_h) = self.effective_overmold_mm();
+        if over_w + 1e-9 < self.plug_nose_width_mm || over_h + 1e-9 < self.plug_nose_height_mm {
+            return Err("Cable overmold envelope must cover the plug nose envelope.".into());
+        }
+        Ok(())
+    }
+}
+
 /// Declarative exterior-access port/actuator interface carried by a component definition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -794,6 +890,11 @@ pub struct PortInterface {
     /// Optional max reach from anchor to exterior wall (defaults to 18.0 mm when None).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reach: Option<f64>,
+    /// Optional typed USB-C cable access volume (Workstream B1). `None`
+    /// preserves legacy receptacle-only openings; Wave 1 sweeps the plug +
+    /// overmold corridor and fails safely when it cannot fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cable_access: Option<CableAccessSpec>,
 }
 
 /// Copper policy for the keepout emitted with a PCB gasket tab.
@@ -887,7 +988,86 @@ pub struct TopInterface {
     pub face: TopInterfaceFace,
 }
 
+/// PCB-side socket preset for a paired MCU mounting assembly (Workstream A1).
+///
+/// Each preset carries a nominal above-board seating datum for the MCU board.
+/// Legacy [`SocketKind`] variants keep their exact standoffs; new assemblies
+/// derive theirs from the PCB preset so saved Z datums never drift.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(rename_all_fields = "camelCase")]
+pub enum PcbSocketPreset {
+    /// Mill-Max 315 series (`315-43-112-41-003000` class, 2.54 mm pitch,
+    /// 1.80 mm insulator). The 2.41 mm seating datum is a proposed nominal
+    /// pending physical measurement verification.
+    MillMax315,
+    /// 4.5 mm low-profile machined sockets (thin batteries such as 301230
+    /// fit between rows).
+    LowProfile45,
+    /// Standard 2.54 mm female pin header (paired with a square male pin
+    /// header strip and retained plastic carrier).
+    FemaleHeader254,
+    /// Configurable custom socket assembly with explicit housing height and
+    /// seating datum above the PCB surface (mm).
+    Custom {
+        housing_height_mm: f64,
+        seating_datum_mm: f64,
+    },
+}
+
+impl PcbSocketPreset {
+    /// Nominal MCU board seating datum above the PCB mounting surface (mm).
+    pub fn seating_datum_mm(self) -> f64 {
+        match self {
+            Self::MillMax315 => 2.41,
+            Self::LowProfile45 => 4.5,
+            Self::FemaleHeader254 => 5.0,
+            Self::Custom {
+                seating_datum_mm, ..
+            } => seating_datum_mm.max(0.0),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Self::Custom {
+            housing_height_mm,
+            seating_datum_mm,
+        } = *self
+        {
+            for (value, label) in [
+                (housing_height_mm, "Custom socket housing height"),
+                (seating_datum_mm, "Custom socket seating datum"),
+            ] {
+                if !value.is_finite() || value < 0.0 || value > 30.0 {
+                    return Err(format!("{label} must be finite and between 0 and 30 mm."));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// MCU-side mating pin preset for a paired mounting assembly (Workstream A1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum McuPinPreset {
+    /// Individual machined round pins (Mill-Max 3302/3320 or cut 0.6 mm pins).
+    MachinedRoundPin,
+    /// Bare pins or diode legs.
+    BarePin,
+    /// Standard square male pin header with retained plastic carrier.
+    SquareHeaderPin,
+    /// Spring pins.
+    SpringPin,
+    /// Direct solder (no mating pin; pairs with [`SocketKind::Direct`]).
+    DirectSolder,
+}
+
 /// Vertical socket standoff under an MCU or plug-in module.
+///
+/// Legacy variants (`Direct`, `MillMaxLow`, `PinHeader`, `Custom`) keep their
+/// exact v10 serialization and Z datums. The paired [`SocketKind::Assembly`]
+/// variant adds parametric PCB/pin hardware without changing those values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[serde(rename_all_fields = "camelCase")]
@@ -901,6 +1081,13 @@ pub enum SocketKind {
     PinHeader,
     /// Custom vertical standoff height above the PCB surface (mm).
     Custom { height_mm: f64 },
+    /// Paired PCB socket + MCU mating-pin assembly with an explicit seating
+    /// datum. Parametric hardware generation lands in Wave 1; Wave 0 resolves
+    /// only the Z datum and validates ranges.
+    Assembly {
+        pcb: PcbSocketPreset,
+        mcu_pin: McuPinPreset,
+    },
 }
 
 impl SocketKind {
@@ -911,16 +1098,23 @@ impl SocketKind {
             Self::MillMaxLow => 2.5,
             Self::PinHeader => 5.0,
             Self::Custom { height_mm } => height_mm.max(0.0),
+            Self::Assembly { pcb, .. } => pcb.seating_datum_mm(),
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if let Self::Custom { height_mm } = *self
-            && (!height_mm.is_finite() || height_mm < 0.0 || height_mm > 30.0)
-        {
-            return Err("Custom socket height must be finite and between 0 and 30 mm.".into());
+        match *self {
+            Self::Custom { height_mm } => {
+                if !height_mm.is_finite() || height_mm < 0.0 || height_mm > 30.0 {
+                    return Err(
+                        "Custom socket height must be finite and between 0 and 30 mm.".into(),
+                    );
+                }
+                Ok(())
+            }
+            Self::Assembly { pcb, .. } => pcb.validate(),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -1293,5 +1487,99 @@ mod tests {
         });
         let body: CaseBody = serde_json::from_value(legacy).unwrap();
         assert_eq!(body.role, BodyRole::Plate);
+    }
+
+    #[test]
+    fn legacy_socket_kinds_round_trip_bit_identically() {
+        // Wave 0 v10 gate: legacy Direct/MillMaxLow/PinHeader/Custom keep
+        // exact serialization and Z datums; new Assembly adds no fields here.
+        let cases = [
+            (json!({"kind": "direct"}), SocketKind::Direct, 0.0),
+            (json!({"kind": "mill-max-low"}), SocketKind::MillMaxLow, 2.5),
+            (json!({"kind": "pin-header"}), SocketKind::PinHeader, 5.0),
+            (
+                json!({"kind": "custom", "heightMm": 3.5}),
+                SocketKind::Custom { height_mm: 3.5 },
+                3.5,
+            ),
+        ];
+        for (wire, expected, standoff) in cases {
+            let parsed: SocketKind = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(parsed, expected);
+            parsed.validate().unwrap();
+            assert_eq!(parsed.standoff_height_mm(), standoff);
+            assert_eq!(to_value(parsed).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn socket_assembly_derives_seating_datum_and_validates() {
+        let cases = [
+            (PcbSocketPreset::MillMax315, 2.41),
+            (PcbSocketPreset::LowProfile45, 4.5),
+            (PcbSocketPreset::FemaleHeader254, 5.0),
+            (
+                PcbSocketPreset::Custom {
+                    housing_height_mm: 4.0,
+                    seating_datum_mm: 3.2,
+                },
+                3.2,
+            ),
+        ];
+        for (pcb, datum) in cases {
+            let assembly = SocketKind::Assembly {
+                pcb,
+                mcu_pin: McuPinPreset::MachinedRoundPin,
+            };
+            assembly.validate().unwrap();
+            assert_eq!(assembly.standoff_height_mm(), datum);
+            let wire = to_value(assembly).unwrap();
+            assert_eq!(wire["kind"], "assembly");
+            assert_eq!(
+                serde_json::from_value::<SocketKind>(wire).unwrap(),
+                assembly
+            );
+        }
+        let bad = SocketKind::Assembly {
+            pcb: PcbSocketPreset::Custom {
+                housing_height_mm: f64::NAN,
+                seating_datum_mm: 2.0,
+            },
+            mcu_pin: McuPinPreset::BarePin,
+        };
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_port_interface_omits_cable_access() {
+        // Wave 0 v10 gate: interfaces without `cableAccess` parse to `None`
+        // and serialize without the key.
+        let legacy = json!({
+            "id": "usb-c", "label": "USB-C",
+            "at": {"x": 0.0, "y": 16.51}, "out": {"x": 0.0, "y": 1.0},
+            "width": 9.0, "zBottom": 1.5, "height": 4.5, "cornerRadius": 1.2,
+        });
+        let parsed: PortInterface = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(parsed.cable_access, None);
+        assert_eq!(to_value(&parsed).unwrap(), legacy);
+
+        let mut with_cable = parsed.clone();
+        with_cable.cable_access = Some(CableAccessSpec::usb_c_default());
+        with_cable
+            .cable_access
+            .as_ref()
+            .unwrap()
+            .validate()
+            .unwrap();
+        let wire = to_value(&with_cable).unwrap();
+        assert!(wire.get("cableAccess").is_some());
+        assert_eq!(
+            serde_json::from_value::<PortInterface>(wire).unwrap(),
+            with_cable
+        );
+
+        let mut bad = CableAccessSpec::usb_c_default();
+        bad.plug_nose_width_mm = 20.0;
+        assert!(bad.validate().is_err());
     }
 }

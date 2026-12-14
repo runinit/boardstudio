@@ -804,6 +804,7 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     follow_underside: false,
                     recess_in_floor: false,
                     preset: None,
+                    placement: boardstudio_core::model::BatteryPlacement::Manual,
                 });
                 // An authored closure must pass through the frame wall on sheet cases.
                 config.wall_thickness = if arch_label == "gasket" { 2.0 } else { 8.0 };
@@ -1004,6 +1005,7 @@ fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
             follow_underside: true,
             recess_in_floor: false,
             preset: None,
+            placement: boardstudio_core::model::BatteryPlacement::Manual,
         });
         config.mounts = Vec::new();
         config.closure_mounts = Some(Vec::new());

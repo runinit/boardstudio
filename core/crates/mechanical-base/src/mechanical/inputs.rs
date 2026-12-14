@@ -434,6 +434,7 @@ pub fn manual_battery(
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     })
 }
 

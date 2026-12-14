@@ -70,6 +70,7 @@ pub(crate) fn default_two_piece() -> TwoPieceSpec {
         parting_seam_z: None,
         lip: None,
         blocker: None,
+        overlap: None,
     }
 }
 

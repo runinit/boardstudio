@@ -443,6 +443,7 @@ fn blocker_windows_merge_instead_of_leaving_sub_web_slivers_on_a_standard_pitch(
 fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
     let mut usb = definition("usb", "connector", None);
     usb.port_interfaces.push(PortInterface {
+        cable_access: None,
         id: "usb".into(),
         label: "USB-C".into(),
         at: Vec2 { x: 0.0, y: 0.0 },

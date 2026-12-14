@@ -259,6 +259,7 @@ mod tests {
                     parting_seam_z: None,
                     lip: None,
                     blocker: None,
+                    overlap: None,
                 },
             };
         }

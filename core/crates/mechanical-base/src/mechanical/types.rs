@@ -326,6 +326,7 @@ pub fn builtin_profile(
         clearances: None,
         switch_family: family,
         socket: None,
+        socket_layout: None,
         underside_purpose: None,
         definition_id,
         source: if is_library_geometry {

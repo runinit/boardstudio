@@ -652,6 +652,7 @@ fn pair_construction_round_trips_the_shared_subset_and_leaves_local_fields_untou
                 vertical_clearance: 0.2,
             }),
             blocker: None,
+            overlap: None,
         });
     }
     configuration.architecture = architecture.clone();

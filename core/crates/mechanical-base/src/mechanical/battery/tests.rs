@@ -23,6 +23,7 @@ fn cell(angle_deg: f64) -> MechanicalBattery {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     }
 }
 

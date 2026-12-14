@@ -471,6 +471,7 @@ pub fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInterface {
             height: 6.5,
             corner_radius: 1.5,
             max_reach: None,
+            cable_access: None,
         },
     }
 }

@@ -2056,6 +2056,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
             parting_seam_z: None,
             lip: None,
             blocker: None,
+            overlap: None,
         },
     };
     let clean_top = resolve_typed(non_gasket_doc(top_mount_arch.clone(), None));

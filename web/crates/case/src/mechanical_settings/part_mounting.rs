@@ -54,6 +54,11 @@ pub(crate) fn socket_choice(socket: Option<SocketKind>) -> (SocketKindChoice, f6
         Some(SocketKind::MillMaxLow) => (SocketKindChoice::MillMaxLow, 2.5),
         Some(SocketKind::PinHeader) => (SocketKindChoice::PinHeader, 5.0),
         Some(SocketKind::Custom { height_mm }) => (SocketKindChoice::Custom, height_mm),
+        // Wave 0: paired assemblies surface as their seating datum height;
+        // full preset/pin selectors land with the Case inspector in Wave 3.
+        Some(SocketKind::Assembly { pcb, .. }) => {
+            (SocketKindChoice::Custom, pcb.seating_datum_mm())
+        }
     }
 }
 

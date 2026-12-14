@@ -677,6 +677,7 @@ mod tests {
             height: 4.5,
             corner_radius: 1.2,
             max_reach: None,
+            cable_access: None,
         }];
         switch_document(vec![part_at("jack", "usb-c", 36.0, 30.0)], vec![jack])
     }
