@@ -1535,3 +1535,63 @@ fn hand_built_live_placement_snapshot_without_compiler() {
     assert_close(tower.extra_length, 1.0);
     assert_eq!(tower.z_band, (1.0, 3.0));
 }
+
+#[test]
+fn battery_drag_under_switch_clears_pin_and_socket_while_catching_gasket_swept_component() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut config = rigid_configuration("board");
+    let cell = MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at: v(30.0, 35.0),
+        cable_exit: v(44.0, 35.0),
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    };
+    config.battery = Some(cell.clone());
+    let mut sw9 =
+        crate::test_support::switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
+    sw9.pose.at = v(80.0, 35.0);
+    let mut sw10 =
+        crate::test_support::switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
+    sw10.pose.at = v(110.0, 35.0);
+    let mut document = switch_document(
+        vec![sw9, sw10],
+        vec![generator_definition(
+            "sw-def",
+            "ceoloide/switch_mx",
+            json!({}),
+        )],
+    );
+    document.mechanical = Some(config);
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    let mut snapshot = snapshot_for(&document, &contours, &assembly);
+
+    let under = |x: f64| DragTarget::Battery {
+        battery: MechanicalBattery {
+            at: v(x, 35.0),
+            cable_exit: v(x + 14.0, 35.0),
+            ..cell.clone()
+        },
+    };
+    assert!(evaluate_drag(&snapshot, &under(80.0)).is_empty());
+    assert!(evaluate_drag(&snapshot, &under(110.0)).is_empty());
+    snapshot.keepouts.push(keepout(
+        "ic-below",
+        KeepoutKind::ComponentBody,
+        rect(78.0, 33.0, 82.0, 37.0),
+        (-9.0, -7.8),
+    ));
+    let hits = evaluate_drag(&snapshot, &under(80.0));
+    assert!(
+        hits.iter()
+            .any(|h| !h.near && h.blocker_id == "ic-below" && h.kind == LiveBlockerKind::Component),
+        "must catch non-switch component in lowered Z band: {hits:?}"
+    );
+}

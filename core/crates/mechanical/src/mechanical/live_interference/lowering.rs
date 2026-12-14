@@ -366,6 +366,38 @@ pub(super) fn gasket_tower_shape(
     )
 }
 
+pub(super) fn battery_keepout_and_band(
+    snapshot: &LiveClearanceSnapshot,
+    battery: &MechanicalBattery,
+) -> (
+    Vec<Vec2>,
+    (f64, f64),
+    Option<crate::mechanical::battery_fit::BatteryFitResult>,
+) {
+    if let Some(fit) = snapshot.solve_battery_fit(battery) {
+        let band = (
+            fit.physical_z_band.0,
+            fit.physical_z_band.1 + fit.gasket_clearance_mm,
+        );
+        let points = fit.keepout_polygon.clone();
+        (points, band, Some(fit))
+    } else {
+        let sloped = (battery.recess_in_wedge && battery.follow_underside)
+            .then_some(snapshot.battery_sloped_plane.as_ref())
+            .flatten();
+        let points = crate::mechanical::part_geometry::effective_battery_keepout(
+            battery,
+            sloped,
+            snapshot.clearance,
+        );
+        (
+            points,
+            (snapshot.pcb_bottom - battery.size.z, snapshot.pcb_bottom),
+            None,
+        )
+    }
+}
+
 fn widened(snapshot: &LiveClearanceSnapshot, z: (f64, f64)) -> (f64, f64) {
     (
         z.0 - snapshot.travel_down - snapshot.travel_tolerance,
@@ -502,21 +534,10 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             }
             // The keepout envelope already carries the clearance margin, so no
             // extra clearance is required against it (as in `placement::battery`).
-            let sloped = (battery.recess_in_wedge && battery.follow_underside)
-                .then_some(snapshot.battery_sloped_plane.as_ref())
-                .flatten();
-            let points = crate::mechanical::part_geometry::effective_battery_keepout(
-                battery,
-                sloped,
-                snapshot.clearance,
-            );
+            let (points, z_band, _) = battery_keepout_and_band(snapshot, battery);
             Some(Lowered {
                 target_id: "battery".into(),
-                shapes: vec![shape(
-                    points,
-                    (snapshot.pcb_bottom - battery.size.z, snapshot.pcb_bottom),
-                    0.0,
-                )?],
+                shapes: vec![shape(points, z_band, 0.0)?],
                 ignore_owners: vec!["battery".into()],
                 wall_required: 0.0,
             })

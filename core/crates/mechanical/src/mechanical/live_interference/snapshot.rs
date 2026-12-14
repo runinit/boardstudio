@@ -20,7 +20,7 @@ pub(super) fn build_live_snapshot_impl(
         |c| c.effective_board_contours.clone(),
     );
     let outer = live.map_or_else(|| base_rings.clone(), |c| c.outer_shell_contours.clone());
-    let keepouts = live.map_or_else(
+    let keepouts: Vec<SnapshotKeepout> = live.map_or_else(
         || {
             crate::mechanical::keepouts::KeepoutMap::from_configuration(config)
                 .entries()
@@ -96,6 +96,60 @@ pub(super) fn build_live_snapshot_impl(
                 plane
             })
         });
+    let battery_fit_context = live.and_then(|c| c.battery_fit.clone()).or_else(|| {
+        let occupied_floor_z = keepouts
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    crate::mechanical::keepouts::KeepoutKind::ComponentBody
+                        | crate::mechanical::keepouts::KeepoutKind::ModuleVolume
+                )
+            })
+            .map(|e| e.z_range.0)
+            .fold(-config.pcb_thickness, f64::min);
+        let bottom_foam_z = -config.pcb_thickness - config.bottom_foam_thickness;
+        let mut nominal_floor_z = bottom_foam_z.min(occupied_floor_z);
+        if crate::mechanical::dfm::bottom_rules(config).is_some() {
+            nominal_floor_z = nominal_floor_z.min(-config.pcb_thickness - 2.5);
+        }
+        for e in keepouts
+            .iter()
+            .filter(|e| e.kind == crate::mechanical::keepouts::KeepoutKind::PortAccessCorridor)
+        {
+            nominal_floor_z = nominal_floor_z.min(e.z_range.0);
+        }
+        let min_pocket_floor_mm = crate::mechanical::dfm::bottom_rules(config)
+            .map_or(1.0, |r| r.min_pocket_floor.0)
+            .max(1.0);
+        let mut input = crate::mechanical::datums::DatumSolveInput::new(config, nominal_floor_z);
+        input.occupied_floor_z = occupied_floor_z;
+        input.battery_height = config.battery_height();
+        let d = crate::mechanical::datums::EnclosureDatums::solve(input);
+        let top_z = d.enclosure_top_for_config(config).max(d.plate_top);
+        let frame_bounds =
+            SlopedUnderside::has_underside_tilt(&config.exterior_profile).then(|| {
+                let src = if outer.is_empty() {
+                    &base_rings
+                } else {
+                    &outer
+                };
+                crate::geometry2d::contour_bounds(src)
+            });
+        Some(LiveBatteryFitContext {
+            frame_bounds,
+            nominal_floor_z,
+            occupied_floor_z,
+            min_pocket_floor_mm,
+            accepted_enclosure_height_mm: assembly
+                .enclosure_height_mm
+                .unwrap_or(top_z - d.bottom_z),
+            accepted_floor_z: d.floor_z,
+            accepted_bottom_z: assembly.enclosure_z_span.map_or(d.bottom_z, |(lo, _)| lo),
+            accepted_top_z: assembly.enclosure_z_span.map_or(top_z, |(_, hi)| hi),
+            base_board_contours: None,
+        })
+    });
     LiveClearanceSnapshot {
         keepouts,
         base_rings,
@@ -126,5 +180,7 @@ pub(super) fn build_live_snapshot_impl(
         travel_tolerance: datums.travel_tolerance,
         tray_driver_radius: datums.tray_driver_radius,
         battery_sloped_plane,
+        battery_fit_context,
+        config: Some(config.clone()),
     }
 }

@@ -955,31 +955,24 @@ fn check_siblings(
             .iter()
             .any(|entry| entry.kind == KeepoutKind::BatteryAndCable)
     {
-        let band = (snapshot.pcb_bottom - battery.size.z, snapshot.pcb_bottom);
-        if valid_band(band).is_some() && z_overlaps(shape.z_band, band) {
-            let sloped = (battery.recess_in_wedge && battery.follow_underside)
-                .then_some(snapshot.battery_sloped_plane.as_ref())
-                .flatten();
-            let points = crate::mechanical::part_geometry::effective_battery_keepout(
-                battery,
-                sloped,
-                snapshot.clearance,
-            );
-            if is_finite_polygon(&points) {
-                let (gap, marker) = signed_gap(&shape.points, shape.circle, &points, None);
-                if let Some((deficit_mm, near)) = classify(gap, 0.0, true) {
-                    hits.push(LiveInterference {
-                        target_id: lowered.target_id.clone(),
-                        blocker_id: "battery".into(),
-                        kind: LiveBlockerKind::Battery,
-                        deficit_mm,
-                        near,
-                        marker_pose: MarkerPose {
-                            at: marker,
-                            z: z_overlap_mid(shape.z_band, band),
-                        },
-                    });
-                }
+        let (points, band, _) = super::lowering::battery_keepout_and_band(snapshot, battery);
+        if valid_band(band).is_some()
+            && z_overlaps(shape.z_band, band)
+            && is_finite_polygon(&points)
+        {
+            let (gap, marker) = signed_gap(&shape.points, shape.circle, &points, None);
+            if let Some((deficit_mm, near)) = classify(gap, 0.0, true) {
+                hits.push(LiveInterference {
+                    target_id: lowered.target_id.clone(),
+                    blocker_id: "battery".into(),
+                    kind: LiveBlockerKind::Battery,
+                    deficit_mm,
+                    near,
+                    marker_pose: MarkerPose {
+                        at: marker,
+                        z: z_overlap_mid(shape.z_band, band),
+                    },
+                });
             }
         }
     }

@@ -1,10 +1,12 @@
 use super::super::types::{BLOCKER_CLOSURE_SITE, SnapshotKeepout};
 use super::*;
 use crate::geometry2d::{add, points_bounds, scale};
-use crate::mechanical::build_live_snapshot;
+use crate::mechanical::{build_live_snapshot, effective_battery_keepout};
 use crate::test_support::{
-    assert_close, assert_point, edit_configuration, hardware, mirror_pair, mounting_hole_template,
-    pair_construction_fixture, part_at, pose, rect_points as rect, rectangle, switch_document,
+    assert_close, assert_point, configuration, edit_configuration, framed_sandwich_layers,
+    generator_definition, hardware, mirror_pair, mounting_hole_template, pair_construction_fixture,
+    part_at, pose, rect_points as rect, rectangle, rectangle_gasket_fixture, rigid_configuration,
+    switch_document, switch_part,
 };
 use boardstudio_model::mechanical::change::{
     BatteryChange, GasketSupportChange, MagneticRailChange, MechanicalTarget, MountChange,
@@ -3177,4 +3179,817 @@ fn peers_see_the_draft_battery_footprint_not_the_saved_one() {
         &unmoved,
         "under"
     )));
+}
+
+// Step 1A: Shared battery-fit regression suite.
+
+fn battery_cell(
+    at: Vec2,
+    cable_exit: Vec2,
+    size: Vec3,
+    angle_deg: f64,
+    recess_in_wedge: bool,
+    follow_underside: bool,
+) -> MechanicalBattery {
+    MechanicalBattery {
+        cable_width: Some(2.0),
+        size,
+        at,
+        cable_exit,
+        angle_deg,
+        recess_in_wedge,
+        follow_underside,
+        preset: None,
+    }
+}
+
+fn inputs_for_doc(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+) -> MechanicalInputs {
+    MechanicalInputs {
+        board_id: config.board_id.clone(),
+        configuration: config.clone(),
+        automatic: false,
+        parts: document.parts.clone(),
+        board_contours: contours.to_vec(),
+        findings: Vec::new(),
+        gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
+    }
+}
+
+fn switch_under_doc(config: MechanicalConfiguration) -> ProjectDoc {
+    let mut sw9 = switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
+    sw9.pose.at = v(80.0, 35.0);
+    let mut sw10 = switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
+    sw10.pose.at = v(110.0, 35.0);
+    let mut doc = switch_document(
+        vec![sw9, sw10],
+        vec![generator_definition(
+            "sw-def",
+            "ceoloide/switch_mx",
+            json!({}),
+        )],
+    );
+    doc.mechanical = Some(config);
+    doc
+}
+
+#[test]
+fn battery_flush_to_under_sw9_and_back_clears_sockets_pins_and_restores() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut cfg = rigid_configuration("board");
+    let flush_cell = battery_cell(
+        v(30.0, 35.0),
+        v(47.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    cfg.battery = Some(flush_cell.clone());
+    cfg.mounts = vec![
+        Mount {
+            id: "m_keep".into(),
+            at: v(10.0, 10.0),
+            kind: MountKind::Hole,
+            hole_diameter: 2.2,
+            boss_diameter: None,
+            height: None,
+        },
+        Mount {
+            id: "m_deep".into(),
+            at: v(80.0, 35.0),
+            kind: MountKind::Hole,
+            hole_diameter: 2.2,
+            boss_diameter: None,
+            height: None,
+        },
+    ];
+    let doc = switch_under_doc(cfg.clone());
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    let inputs = inputs_for_doc(&doc, &cfg, &contours);
+    let mut ev = PlacementEvaluator::new(&doc, &inputs, &assembly);
+    let mut draft = PlacementDraft::from_resolved(&cfg, &assembly);
+
+    let eval_at = |evaluator: &mut PlacementEvaluator, draft: &PlacementDraft| {
+        let item = draft.get(BATTERY_ITEM_ID).unwrap().item.clone();
+        evaluator.evaluate_item(draft, &item)
+    };
+
+    let flush_eval = eval_at(&mut ev, &draft);
+    assert!(
+        flush_eval.is_clear(),
+        "flush clear: {:?}",
+        flush_eval.obstacles
+    );
+    let Some(PlacementGeometry::Battery(flush_geom)) = &flush_eval.geometry else {
+        panic!("expected battery geometry");
+    };
+    assert_close(flush_geom.z_band.0, -7.6);
+    assert_close(flush_geom.z_band.1, -1.6);
+    let flush_fit = flush_eval.battery_fit.as_ref().expect("flush battery_fit");
+    assert_close(flush_fit.battery_ceiling_z, -1.6);
+    assert!(flush_fit.limiting_obstacles.is_empty());
+    assert_eq!(
+        ev.accepted_enclosure_height_mm(),
+        assembly.enclosure_height_mm
+    );
+    assert_eq!(ev.accepted_floor_z(), Some(flush_fit.floor_z));
+
+    // Move under SW9 (hotswap socket at -3.6..-1.6, clearance 0.3 -> ceiling -3.9, cell -9.9..-3.9).
+    assert!(draft.set_battery_pose(v(80.0, 35.0), 0.0));
+    let mut sw9_doc = doc.clone();
+    sw9_doc.mechanical.as_mut().unwrap().battery = draft.battery().cloned();
+    let sw9_compiled = crate::mechanical::resolve(&sw9_doc, &contours);
+    let sw9_expected_band = sw9_compiled
+        .live_placement
+        .as_ref()
+        .unwrap()
+        .datums
+        .battery_z_band
+        .unwrap();
+
+    // Remove the mount at (80, 35) while testing switch clearance, then re-test with peer mount.
+    draft.remove("m_deep");
+    let sw9_eval = eval_at(&mut ev, &draft);
+    assert!(
+        sw9_eval.is_clear(),
+        "under SW9 socket should clear: {:?}",
+        sw9_eval.obstacles
+    );
+    let Some(PlacementGeometry::Battery(sw9_geom)) = &sw9_eval.geometry else {
+        panic!("expected battery geometry");
+    };
+    assert_close(sw9_geom.z_band.0, sw9_expected_band.0);
+    assert_close(sw9_geom.z_band.1, sw9_expected_band.1);
+    assert_close(sw9_geom.z_band.1, -3.9);
+    let sw9_fit = sw9_eval.battery_fit.as_ref().expect("sw9 battery_fit");
+    assert_close(sw9_fit.physical_z_band.0, -9.9);
+    assert_close(sw9_fit.physical_z_band.1, -3.9);
+    assert_close(sw9_fit.battery_ceiling_z, -3.9);
+    assert_close(
+        sw9_fit.enclosure_height_mm,
+        sw9_compiled.enclosure_height_mm.unwrap(),
+    );
+    assert_eq!(
+        sw9_fit
+            .limiting_obstacles
+            .iter()
+            .map(|o| o.owner_id.as_str())
+            .collect::<Vec<_>>(),
+        ["sw9"]
+    );
+
+    // Peer mount at (80, 35) sees the lowered draft battery (and fallback when keepout is absent).
+    let peer_at_sw9 = suspension("m_deep", v(80.0, 35.0));
+    let mut peer_draft = draft.clone();
+    peer_draft.place(peer_at_sw9.clone());
+    let peer_eval = ev.evaluate_item(&peer_draft, &peer_at_sw9);
+    assert!(
+        peer_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id == BATTERY_ITEM_ID),
+        "peer mount must see lowered draft battery: {:?}",
+        peer_eval.obstacles
+    );
+    let saved_keepouts = ev.snapshot.keepouts.clone();
+    ev.snapshot
+        .keepouts
+        .retain(|k| k.kind != KeepoutKind::BatteryAndCable);
+    let fallback_peer_eval = ev.evaluate_item(&peer_draft, &peer_at_sw9);
+    assert!(
+        fallback_peer_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id == BATTERY_ITEM_ID),
+        "check_siblings fallback must see lowered draft battery: {:?}",
+        fallback_peer_eval.obstacles
+    );
+    ev.snapshot.keepouts = saved_keepouts;
+
+    // Move under SW10 (switch pin at -4.1..-1.6, clearance 0.3 -> ceiling -4.4, cell -10.4..-4.4).
+    assert!(draft.set_battery_pose(v(110.0, 35.0), 0.0));
+    let mut sw10_doc = doc.clone();
+    sw10_doc.mechanical.as_mut().unwrap().battery = draft.battery().cloned();
+    let sw10_compiled = crate::mechanical::resolve(&sw10_doc, &contours);
+    let sw10_expected_band = sw10_compiled
+        .live_placement
+        .as_ref()
+        .unwrap()
+        .datums
+        .battery_z_band
+        .unwrap();
+
+    let sw10_eval = eval_at(&mut ev, &draft);
+    assert!(
+        sw10_eval.is_clear(),
+        "under SW10 pin should clear: {:?}",
+        sw10_eval.obstacles
+    );
+    let Some(PlacementGeometry::Battery(sw10_geom)) = &sw10_eval.geometry else {
+        panic!("expected battery geometry");
+    };
+    assert_close(sw10_geom.z_band.0, sw10_expected_band.0);
+    assert_close(sw10_geom.z_band.1, sw10_expected_band.1);
+    assert_close(sw10_geom.z_band.1, -4.4);
+    let sw10_fit = sw10_eval.battery_fit.as_ref().expect("sw10 battery_fit");
+    assert_close(sw10_fit.battery_ceiling_z, -4.4);
+    assert_close(
+        sw10_fit.enclosure_height_mm,
+        sw10_compiled.enclosure_height_mm.unwrap(),
+    );
+    assert_eq!(
+        sw10_fit
+            .limiting_obstacles
+            .iter()
+            .map(|o| o.owner_id.as_str())
+            .collect::<Vec<_>>(),
+        ["sw10"]
+    );
+
+    // Move back to flush (30, 35): exact restoration of geometry, fit, and peer clearance.
+    assert!(draft.set_battery_pose(v(30.0, 35.0), 0.0));
+    let restored_eval = eval_at(&mut ev, &draft);
+    assert!(restored_eval.is_clear(), "{:?}", restored_eval.obstacles);
+    assert_eq!(restored_eval.geometry, flush_eval.geometry);
+    assert_eq!(restored_eval.battery_fit, flush_eval.battery_fit);
+    let mut restored_peer_draft = draft.clone();
+    restored_peer_draft.place(peer_at_sw9.clone());
+    let restored_peer = ev.evaluate_item(&restored_peer_draft, &peer_at_sw9);
+    assert!(
+        restored_peer
+            .obstacles
+            .iter()
+            .all(|o| o.blocker_id != BATTERY_ITEM_ID),
+        "moving battery back to flush must restore peer clearance: {:?}",
+        restored_peer.obstacles
+    );
+}
+
+#[test]
+fn battery_under_switch_preserves_adjacent_mount_component_hole_and_cable_blockers() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut cfg = rigid_configuration("board");
+    let flush_cell = battery_cell(
+        v(30.0, 35.0),
+        v(44.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    cfg.battery = Some(flush_cell);
+    let doc = switch_under_doc(cfg.clone());
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    let inputs = inputs_for_doc(&doc, &cfg, &contours);
+
+    // 1. Non-switch underside ComponentBody strictly below the flush -7.6 band (-9.0..-7.8):
+    // flush lowering misses it, solved under-SW9 lowering (-9.9..-3.9) catches it.
+    let mut ev = PlacementEvaluator::new(&doc, &inputs, &assembly);
+    ev.snapshot.keepouts.push(keepout(
+        "u_deep",
+        KeepoutKind::ComponentBody,
+        rect(78.0, 33.0, 82.0, 37.0),
+        (-9.0, -7.8),
+    ));
+    let mut draft = PlacementDraft::from_resolved(&cfg, &assembly);
+    assert!(draft.set_battery_pose(v(80.0, 35.0), 0.0));
+    let item = draft.get(BATTERY_ITEM_ID).unwrap().item.clone();
+    let comp_eval = ev.evaluate_item(&draft, &item);
+    assert!(
+        comp_eval.obstacles.iter().any(|o| !o.near
+            && o.blocker_id == "u_deep"
+            && o.kind == PlacementObstacleKind::Component),
+        "lowered battery must catch deep underside ComponentBody u_deep: {:?}",
+        comp_eval.obstacles
+    );
+    assert!(
+        comp_eval.obstacles.iter().all(|o| o.blocker_id != "sw9"),
+        "cleared SW9 socket must not appear as obstacle: {:?}",
+        comp_eval.obstacles
+    );
+
+    // 2. Adjacent mount boss beside the switch.
+    let mut ev_mount = PlacementEvaluator::new(&doc, &inputs, &assembly);
+    let mut mount_draft = draft.clone();
+    mount_draft.place(suspension("m_adj", v(91.0, 35.0)));
+    let mount_eval = ev_mount.evaluate_item(&mount_draft, &item);
+    assert!(
+        mount_eval.obstacles.iter().any(|o| !o.near
+            && o.blocker_id == "m_adj"
+            && o.kind == PlacementObstacleKind::SiblingMount),
+        "adjacent mount boss must block: {:?}",
+        mount_eval.obstacles
+    );
+
+    // 3. Cutout hole overlapping the battery edge.
+    let mut ev_hole = PlacementEvaluator::new(&doc, &inputs, &assembly);
+    ev_hole.snapshot.holes.push(rect(88.0, 33.0, 91.0, 37.0));
+    let hole_eval = ev_hole.evaluate_item(&draft, &item);
+    assert!(
+        hole_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.kind == PlacementObstacleKind::CutoutHole),
+        "interior cutout hole must block: {:?}",
+        hole_eval.obstacles
+    );
+
+    // 4. Cable-only overlap: cell body sits at x=43..67, cable extends to x=85, hitting u_cable at x=78..82.
+    let mut ev_cable = PlacementEvaluator::new(&doc, &inputs, &assembly);
+    ev_cable.snapshot.keepouts.push(keepout(
+        "u_cable",
+        KeepoutKind::ComponentBody,
+        rect(78.0, 34.0, 82.0, 36.0),
+        (-7.0, -5.0),
+    ));
+    let mut cable_draft = PlacementDraft::from_resolved(&cfg, &assembly);
+    let mut cable_only = cable_draft.battery().unwrap().clone();
+    cable_only.at = v(55.0, 35.0);
+    cable_only.cable_exit = v(85.0, 35.0);
+    let cable_item = PlacementItem::Battery {
+        battery: cable_only,
+    };
+    cable_draft.place(cable_item.clone());
+    let cable_eval = ev_cable.evaluate_item(&cable_draft, &cable_item);
+    assert!(
+        cable_eval.obstacles.iter().any(|o| !o.near
+            && o.blocker_id == "u_cable"
+            && o.kind == PlacementObstacleKind::Component),
+        "cable-only overlap must block: {:?}",
+        cable_eval.obstacles
+    );
+}
+
+#[test]
+fn battery_foam_and_wedge_37deg_nonzero_origin_match_compiler_resolve() {
+    // Part A: spare bottom foam absorbs part of the cell drop, so enclosure growth < cell drop.
+    let contours_a = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut cfg_a = rigid_configuration("board");
+    cfg_a.bottom_foam_thickness = 8.0; // nominal floor -9.6
+    let flush_a = battery_cell(
+        v(30.0, 35.0),
+        v(44.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    cfg_a.battery = Some(flush_a);
+    let doc_a = switch_under_doc(cfg_a.clone());
+    let base_a = crate::mechanical::resolve(&doc_a, &contours_a);
+    let mut ev_a = PlacementEvaluator::new(
+        &doc_a,
+        &inputs_for_doc(&doc_a, &cfg_a, &contours_a),
+        &base_a,
+    );
+    let mut draft_a = PlacementDraft::from_resolved(&cfg_a, &base_a);
+    assert!(draft_a.set_battery_pose(v(80.0, 35.0), 0.0));
+    let eval_a = ev_a.evaluate_item(&draft_a, &draft_a.get(BATTERY_ITEM_ID).unwrap().item);
+    assert!(eval_a.is_clear(), "{:?}", eval_a.obstacles);
+    let Some(PlacementGeometry::Battery(geom_a)) = &eval_a.geometry else {
+        panic!("expected battery geometry");
+    };
+    let mut moved_doc_a = doc_a.clone();
+    moved_doc_a.mechanical.as_mut().unwrap().battery = draft_a.battery().cloned();
+    let compiled_a = crate::mechanical::resolve(&moved_doc_a, &contours_a);
+    let expected_band_a = compiled_a
+        .live_placement
+        .as_ref()
+        .unwrap()
+        .datums
+        .battery_z_band
+        .unwrap();
+    assert_close(geom_a.z_band.0, expected_band_a.0);
+    assert_close(geom_a.z_band.1, expected_band_a.1);
+    let growth_a = compiled_a.enclosure_height_mm.unwrap() - base_a.enclosure_height_mm.unwrap();
+    assert!(
+        growth_a < 2.3 - 1.0,
+        "spare foam depth must absorb cell drop: growth={growth_a}"
+    );
+
+    // Part B: 6° typing + 3° tenting wedge at 37° yaw with non-zero board origin (10, 20)..(150, 90).
+    let contours_b = vec![rectangle(10.0, 20.0, 150.0, 90.0)];
+    for follow_underside in [false, true] {
+        let mut cfg_b = configuration("board");
+        cfg_b.method = PlateMethod::Cnc;
+        cfg_b.bottom_thickness = 2.0;
+        cfg_b.exterior_profile.typing_angle_deg = 6.0;
+        cfg_b.exterior_profile.tenting_angle_deg = 3.0;
+        let flush_b = battery_cell(
+            v(40.0, 50.0),
+            v(54.0, 50.0),
+            Vec3 {
+                x: 24.0,
+                y: 12.0,
+                z: 6.0,
+            },
+            37.0,
+            true,
+            follow_underside,
+        );
+        // Place SW9 at (100, 60) inside non-zero board.
+        let mut sw9 = switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
+        sw9.pose.at = v(100.0, 60.0);
+        let mut doc_b = switch_document(
+            vec![sw9],
+            vec![generator_definition(
+                "sw-def",
+                "ceoloide/switch_mx",
+                json!({}),
+            )],
+        );
+        let mut init_b = flush_b.clone();
+        init_b.cable_exit = crate::mechanical::rotated_battery_exit(&init_b, 37.0);
+        cfg_b.battery = Some(init_b);
+        doc_b.mechanical = Some(cfg_b.clone());
+
+        let base_b = crate::mechanical::resolve(&doc_b, &contours_b);
+        assert!(!base_b.generation_blocked, "{:?}", base_b.diagnostics);
+        let mut ev_b = PlacementEvaluator::new(
+            &doc_b,
+            &inputs_for_doc(&doc_b, &cfg_b, &contours_b),
+            &base_b,
+        );
+        let mut draft_b = PlacementDraft::from_resolved(&cfg_b, &base_b);
+        assert!(draft_b.set_battery_pose(v(100.0, 60.0), 37.0));
+        let eval_b = ev_b.evaluate_item(&draft_b, &draft_b.get(BATTERY_ITEM_ID).unwrap().item);
+        assert!(
+            eval_b.is_clear(),
+            "follow_underside={follow_underside} should clear SW9: {:?}",
+            eval_b.obstacles
+        );
+        let Some(PlacementGeometry::Battery(geom_b)) = &eval_b.geometry else {
+            panic!("expected battery geometry");
+        };
+
+        let mut moved_doc_b = doc_b.clone();
+        moved_doc_b.mechanical.as_mut().unwrap().battery = draft_b.battery().cloned();
+        let compiled_b = crate::mechanical::resolve(&moved_doc_b, &contours_b);
+        assert!(
+            !compiled_b.generation_blocked,
+            "{:?}",
+            compiled_b.diagnostics
+        );
+        assert_eq!(geom_b.pose, compiled_b.battery_pose);
+        let compiled_band = compiled_b
+            .live_placement
+            .as_ref()
+            .unwrap()
+            .datums
+            .battery_z_band
+            .unwrap();
+        if let Some(p) = geom_b.pose {
+            let sz = draft_b.battery().unwrap().size;
+            let half_z = 0.5 * sz.x * p.x_axis.z.abs()
+                + 0.5 * sz.y * p.y_axis.z.abs()
+                + 0.5 * sz.z * p.z_axis.z.abs();
+            assert_close(geom_b.z_band.0, p.origin.z - half_z);
+            assert_close(geom_b.z_band.1, p.origin.z + half_z);
+        } else {
+            assert_close(geom_b.z_band.0, compiled_band.0);
+            assert_close(geom_b.z_band.1, compiled_band.1);
+        }
+    }
+}
+
+#[test]
+fn battery_gasket_travel_and_closure_reach_match_compiler() {
+    let (mut doc, contours) = rectangle_gasket_fixture();
+    let cfg = doc.mechanical.as_mut().unwrap();
+    cfg.exterior_profile.typing_angle_deg = 6.0;
+    if let EnclosureArchitecture::Gasket { compression, .. } = &mut cfg.architecture {
+        compression.free_thickness_mm = 3.0;
+        compression.preload_ratio = 0.25;
+        compression.max_compression_ratio = 0.6;
+        compression.downward_travel_mm = 0.5;
+        compression.tolerance_mm = 0.05;
+    }
+    let cell = battery_cell(
+        v(50.0, 30.0),
+        v(65.0, 30.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        true,
+        false,
+    );
+    cfg.battery = Some(cell);
+    let cfg_clone = cfg.clone();
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+
+    // 1. Component sitting inside the gasket travel clearance band above the battery must trigger red hit.
+    let mut ev = PlacementEvaluator::new(
+        &doc,
+        &inputs_for_doc(&doc, &cfg_clone, &contours),
+        &assembly,
+    );
+    let (bat_lo, bat_hi) = assembly
+        .live_placement
+        .as_ref()
+        .unwrap()
+        .datums
+        .battery_z_band
+        .unwrap();
+    // Gasket clearance = 0.5 + 0.05 = 0.55 above bat_hi. Put a component at (bat_hi + 0.1, bat_hi + 0.45).
+    ev.snapshot.keepouts.push(keepout(
+        "gasket_swept_ic",
+        KeepoutKind::ComponentBody,
+        rect(48.0, 28.0, 52.0, 32.0),
+        (bat_hi + 0.1, bat_hi + 0.45),
+    ));
+    assert!(bat_lo < bat_hi);
+    let draft = PlacementDraft::from_resolved(&cfg_clone, &assembly);
+    let item = draft.get(BATTERY_ITEM_ID).unwrap().item.clone();
+    let swept_eval = ev.evaluate_item(&draft, &item);
+    let swept_fit = swept_eval.battery_fit.as_ref().expect("gasket fit");
+    assert_close(swept_fit.gasket_clearance_mm, 0.55);
+    assert_eq!(
+        swept_eval.geometry.as_ref().map(|g| match g {
+            PlacementGeometry::Battery(b) => b.z_band,
+            _ => unreachable!(),
+        }),
+        Some(swept_fit.physical_z_band)
+    );
+    assert!(
+        swept_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id == "gasket_swept_ic"),
+        "gasket downward travel + tolerance band above battery must catch gasket_swept_ic: {:?}",
+        swept_eval.obstacles
+    );
+
+    // 2. Unsupported screw length (fixed_length = 500.0) must surface ClosureReach in evaluate_item.
+    let mut bad_doc = doc.clone();
+    let EnclosureArchitecture::Gasket {
+        closure: CaseClosureSpec::Screws { hardware, .. },
+        ..
+    } = &mut bad_doc.mechanical.as_mut().unwrap().architecture
+    else {
+        panic!("expected screws");
+    };
+    hardware.fixed_length = Some(500.0);
+    let bad_cfg = bad_doc.mechanical.clone().unwrap();
+    let bad_assembly = crate::mechanical::resolve(&bad_doc, &contours);
+    let mut bad_ev = PlacementEvaluator::new(
+        &bad_doc,
+        &inputs_for_doc(&bad_doc, &bad_cfg, &contours),
+        &bad_assembly,
+    );
+    let bad_draft = PlacementDraft::from_resolved(&bad_cfg, &bad_assembly);
+    let bad_eval = bad_ev.evaluate_item(&bad_draft, &bad_draft.get(BATTERY_ITEM_ID).unwrap().item);
+    assert!(
+        !bad_eval.is_clear()
+            && bad_eval
+                .obstacles
+                .iter()
+                .any(|o| !o.near && o.blocker_id == "closure-reach"),
+        "ClosureReach must block in evaluate_item: {:?}",
+        bad_eval.obstacles
+    );
+}
+
+#[test]
+fn battery_sandwich_both_anchors_solid_layer_below_bottom_and_suggestion() {
+    let contours = vec![rectangle(0.0, 0.0, 100.0, 70.0)];
+    let cell = battery_cell(
+        v(50.0, 35.0),
+        v(65.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+
+    // Variant 1: SwitchPlate-anchored Sandwich (mid = 8.1 mm, battery = 6.0 mm -> hits base & below bottom).
+    let mut cfg1 = rigid_configuration("board");
+    cfg1.battery = Some(cell.clone());
+    cfg1.architecture = EnclosureArchitecture::Sandwich {
+        layers: framed_sandwich_layers(),
+    };
+    let mut doc1 = switch_document(vec![], vec![]);
+    doc1.mechanical = Some(cfg1.clone());
+    let a1 = crate::mechanical::resolve(&doc1, &contours);
+    let mut ev1 = PlacementEvaluator::new(&doc1, &inputs_for_doc(&doc1, &cfg1, &contours), &a1);
+    let draft1 = PlacementDraft::from_resolved(&cfg1, &a1);
+    let eval1 = ev1.evaluate_item(&draft1, &draft1.get(BATTERY_ITEM_ID).unwrap().item);
+    assert!(
+        !eval1.is_clear()
+            && eval1.obstacles.iter().any(|o| !o.near
+                && (o.blocker_id.starts_with("sandwich-layer")
+                    || o.blocker_id == "sandwich-bottom")),
+        "SwitchPlate-anchored Sandwich overlap must block: {:?}",
+        eval1.obstacles
+    );
+    let suggestion = eval1
+        .battery_fit
+        .as_ref()
+        .expect("sandwich fit")
+        .findings
+        .iter()
+        .find_map(|f| f.suggestion.as_ref())
+        .expect("spacer suggestion");
+    assert_eq!(suggestion.layer_id, "mid");
+    let mut fixed_layers = framed_sandwich_layers();
+    fixed_layers[1].thickness += suggestion.additional_mm;
+    cfg1.architecture = EnclosureArchitecture::Sandwich {
+        layers: fixed_layers,
+    };
+    doc1.mechanical = Some(cfg1.clone());
+    let fixed_a = crate::mechanical::resolve(&doc1, &contours);
+    let mut fixed_ev =
+        PlacementEvaluator::new(&doc1, &inputs_for_doc(&doc1, &cfg1, &contours), &fixed_a);
+    let fixed_draft = PlacementDraft::from_resolved(&cfg1, &fixed_a);
+    let fixed_eval = fixed_ev.evaluate_item(
+        &fixed_draft,
+        &fixed_draft.get(BATTERY_ITEM_ID).unwrap().item,
+    );
+    assert!(
+        fixed_eval.is_clear(),
+        "applying SandwichSpacerSuggestion must clear evaluate_item: {:?}",
+        fixed_eval.obstacles
+    );
+
+    // Variant 2: Bottom-anchored Sandwich (no SwitchPlate layer).
+    let mut cfg2 = rigid_configuration("board");
+    cfg2.battery = Some(cell);
+    cfg2.architecture = EnclosureArchitecture::Sandwich {
+        layers: vec![
+            StackLayerSpec {
+                id: "base".into(),
+                name: "Base".into(),
+                kind: StackLayerKind::ClosedPlate,
+                thickness: 2.0,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "mid".into(),
+                name: "Mid".into(),
+                kind: StackLayerKind::OpenMidFrame,
+                thickness: 4.0,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "lid".into(),
+                name: "Lid".into(),
+                kind: StackLayerKind::ClosedPlate,
+                thickness: 2.0,
+                inset: None,
+            },
+        ],
+    };
+    let mut doc2 = switch_document(vec![], vec![]);
+    doc2.mechanical = Some(cfg2.clone());
+    let a2 = crate::mechanical::resolve(&doc2, &contours);
+    let mut ev2 = PlacementEvaluator::new(&doc2, &inputs_for_doc(&doc2, &cfg2, &contours), &a2);
+    let draft2 = PlacementDraft::from_resolved(&cfg2, &a2);
+    let eval2 = ev2.evaluate_item(&draft2, &draft2.get(BATTERY_ITEM_ID).unwrap().item);
+    assert!(
+        !eval2.is_clear()
+            && eval2.obstacles.iter().any(|o| !o.near
+                && (o.blocker_id.starts_with("sandwich-layer")
+                    || o.blocker_id == "sandwich-bottom")),
+        "Bottom-anchored Sandwich overlap must block: {:?}",
+        eval2.obstacles
+    );
+}
+
+#[test]
+fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
+    let contours = vec![rectangle(0.0, 0.0, 120.0, 70.0)];
+    let mut doc = empty_document();
+    let mut hw = hardware(vec![], HardwareTransport::None);
+    let mapping = pose(130.0, 0.0, 0.0);
+    hw.pairs.push(mirror_pair(
+        "pair",
+        ["left", "right"],
+        mapping,
+        pair_construction_fixture(),
+        vec![],
+    ));
+    doc.hardware = Some(hw);
+
+    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
+    let right_mirror = MirrorPartner::for_instance(&doc, "right").expect("right mirror");
+
+    // Left half: 24x12x6 battery under a hotswap switch -> lowered to (-9.9, -3.9).
+    let mut left_cfg = rigid_configuration("board");
+    let left_cell = battery_cell(
+        v(80.0, 35.0),
+        v(94.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    left_cfg.battery = Some(left_cell.clone());
+    let left_doc = switch_under_doc(left_cfg.clone());
+    let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
+    let left_inputs = inputs_for_doc(&left_doc, &left_cfg, &contours);
+    let left_snap = build_live_snapshot(&left_doc, &left_inputs, &left_assembly);
+
+    // Right half: asymmetric 20x10x8 battery flush at (40, 35) (-9.6..-1.6) + asymmetric cap.
+    let mut right_cfg = rigid_configuration("board");
+    let right_cell = battery_cell(
+        v(40.0, 35.0),
+        v(52.0, 35.0),
+        Vec3 {
+            x: 20.0,
+            y: 10.0,
+            z: 8.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    right_cfg.battery = Some(right_cell.clone());
+    let mut right_doc = switch_under_doc(right_cfg.clone());
+    right_doc.parts.clear();
+    let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
+    let right_inputs = inputs_for_doc(&right_doc, &right_cfg, &contours);
+    let mut right_snap = build_live_snapshot(&right_doc, &right_inputs, &right_assembly);
+    right_snap.keepouts.push(keepout(
+        "right_ic",
+        KeepoutKind::ComponentBody,
+        rect(78.0, 33.0, 82.0, 37.0),
+        (-9.0, -7.8),
+    ));
+
+    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap.clone(), &left_doc, &left_cfg)
+        .with_mirror(Some(left_mirror))
+        .with_mirror_snapshot(Some(right_snap.clone()));
+    let mut ev_right = PlacementEvaluator::from_snapshot(right_snap, &right_doc, &right_cfg)
+        .with_mirror(Some(right_mirror))
+        .with_mirror_snapshot(Some(left_snap));
+
+    let left_draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
+    let left_eval =
+        ev_left.evaluate_item(&left_draft, &left_draft.get(BATTERY_ITEM_ID).unwrap().item);
+    assert!(left_eval.is_clear(), "{:?}", left_eval.obstacles);
+    assert!(left_eval.mirrored.is_none());
+    let left_fit = left_eval.battery_fit.as_ref().expect("left fit");
+    assert_close(left_fit.physical_z_band.0, -9.9);
+    assert_close(left_fit.physical_z_band.1, -3.9);
+    assert_close(
+        left_fit.enclosure_height_mm,
+        left_assembly.enclosure_height_mm.unwrap(),
+    );
+
+    let right_draft = PlacementDraft::from_resolved(&right_cfg, &right_assembly);
+    let right_eval = ev_right.evaluate_item(
+        &right_draft,
+        &right_draft.get(BATTERY_ITEM_ID).unwrap().item,
+    );
+    assert!(right_eval.is_clear(), "{:?}", right_eval.obstacles);
+    let right_fit = right_eval.battery_fit.as_ref().expect("right fit");
+    assert_close(right_fit.physical_z_band.0, -9.6);
+    assert_close(right_fit.physical_z_band.1, -1.6);
+    assert_close(
+        right_fit.enclosure_height_mm,
+        right_assembly.enclosure_height_mm.unwrap(),
+    );
+
+    // A linked mount at (80, 35) evaluates against left's lowered battery (-9.9..-3.9) and
+    // right's asymmetric cap/cell on the partner snapshot independently.
+    let linked_mount = suspension("m_shared", v(80.0, 35.0));
+    let mut linked_draft = left_draft.clone();
+    linked_draft.place(linked_mount.clone());
+    let mount_eval = ev_left.evaluate_item(&linked_draft, &linked_mount);
+    assert!(
+        mount_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id == BATTERY_ITEM_ID),
+        "{:?}",
+        mount_eval.obstacles
+    );
 }

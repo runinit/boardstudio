@@ -18,14 +18,15 @@ use std::collections::BTreeMap;
 
 use super::geometry::{evaluate, lower_peer, magnetic_target, peer_gaps, signed_gap};
 use super::lowering::{
-    magnet_pocket_geometry, magnetic_rail_geometry, support_points, tadpole_pin_geometry,
-    valid_band,
+    battery_keepout_and_band, magnet_pocket_geometry, magnetic_rail_geometry, support_points,
+    tadpole_pin_geometry, valid_band,
 };
 use super::types::{
     BLOCKER_CASE_HOLE, DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference,
     MarkerPose, case_wall_label, is_magnet_mount, magnetic_fit_label, magnetic_min_wall, mount_top,
 };
 use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds, scale};
+use crate::mechanical::battery_fit::{BatteryBlockReason, BatteryFitResult};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
 use crate::mechanical::gasket::{
@@ -36,8 +37,7 @@ use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::mechanical::pair;
 use crate::mechanical::part_geometry::{
-    battery_local_frame, effective_battery_envelope, effective_battery_keepout,
-    rotated_battery_exit,
+    battery_local_frame, effective_battery_envelope, rotated_battery_exit,
 };
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -343,6 +343,8 @@ pub struct PlacementEvaluation {
     pub obstacles: Vec<PlacementObstacle>,
     /// Preview geometry for the mirrored partner half, when one is configured.
     pub mirrored: Option<PlacementGeometry>,
+    /// Solved battery fit for `PlacementItem::Battery`, when snapshot config is available.
+    pub battery_fit: Option<BatteryFitResult>,
 }
 
 impl PlacementEvaluation {
@@ -1296,8 +1298,16 @@ impl ObstacleLabels {
     }
 }
 
-/// A keepout's XY ring and its bounds.
-type KeepoutFootprint = (Vec<Vec2>, (Vec2, Vec2));
+/// A keepout's XY ring, bounds, and Z band.
+type KeepoutFootprint = (Vec<Vec2>, (Vec2, Vec2), (f64, f64));
+
+/// Saved snapshot battery fields restored on exit from `evaluate_item`.
+struct SavedBatterySwap {
+    battery: Option<MechanicalBattery>,
+    keepout: Option<KeepoutFootprint>,
+    stack_range: (f64, f64),
+    shell_floor: Option<f64>,
+}
 
 /// Real-time evaluator for one accepted `(scope, revision)`.
 #[derive(Clone, Debug)]
@@ -1348,6 +1358,14 @@ impl PlacementEvaluator {
 
     pub fn mirror(&self) -> Option<&MirrorPartner> {
         self.mirror.as_ref()
+    }
+
+    pub fn accepted_enclosure_height_mm(&self) -> Option<f64> {
+        self.snapshot.accepted_enclosure_height_mm()
+    }
+
+    pub fn accepted_floor_z(&self) -> Option<f64> {
+        self.snapshot.accepted_floor_z()
     }
 
     /// Snaps a dragged or nudged gasket closure (screw or magnet) to the
@@ -1703,31 +1721,64 @@ impl PlacementEvaluator {
         }
     }
 
-    /// Swaps a draft-moved battery into the snapshot: the cell itself and the
-    /// XY footprint of its compiled `BatteryAndCable` keepout (the vertical
-    /// band stays). Without this, peers are checked against where the battery
-    /// was saved, not where the draft put it. Returns what to restore.
-    fn swap_battery(
-        &mut self,
-        battery: MechanicalBattery,
-    ) -> (Option<MechanicalBattery>, Option<KeepoutFootprint>) {
-        let sloped = (battery.recess_in_wedge && battery.follow_underside)
-            .then_some(self.snapshot.battery_sloped_plane.as_ref())
-            .flatten();
-        let points = effective_battery_keepout(&battery, sloped, self.snapshot.clearance);
-        let footprint = (points.len() >= 3 && points.iter().all(|point| point.is_finite()))
+    /// Swaps a draft-moved battery into the snapshot: the cell itself, the
+    /// solved `BatteryAndCable` keepout footprint + Z band, and floor-dependent
+    /// `stack_range` / `magnetic_shell.floor`. Without this, peers are checked
+    /// against where the battery was saved, not where the draft put it.
+    fn swap_battery(&mut self, battery: MechanicalBattery) -> SavedBatterySwap {
+        let (points, z_range, fit) = battery_keepout_and_band(&self.snapshot, &battery);
+        let keepout = (points.len() >= 3
+            && points.iter().all(|point| point.is_finite())
+            && z_range.0.is_finite()
+            && z_range.1.is_finite()
+            && z_range.1 > z_range.0)
             .then(|| {
                 let bounds = points_bounds(&points);
-                self.set_battery_footprint((points, bounds))
+                self.set_battery_keepout((points, bounds, z_range))
             })
             .flatten();
-        (self.snapshot.battery.replace(battery), footprint)
+        let stack_range = self.snapshot.stack_range;
+        let mut shell_floor = None;
+        if let Some(fit) = &fit {
+            if fit.deepest_bottom_z.is_finite()
+                && fit.enclosure_top_z.is_finite()
+                && fit.enclosure_top_z > fit.deepest_bottom_z
+            {
+                self.snapshot.stack_range = (fit.deepest_bottom_z, fit.enclosure_top_z);
+            }
+            if let Some(shell) = self.snapshot.magnetic_shell.as_mut()
+                && fit.floor_z.is_finite()
+                && fit.floor_z < shell.seam
+            {
+                shell_floor = Some(shell.floor);
+                shell.floor = fit.floor_z;
+            }
+        }
+        SavedBatterySwap {
+            battery: self.snapshot.battery.replace(battery),
+            keepout,
+            stack_range,
+            shell_floor,
+        }
     }
 
-    /// Replaces the battery keepout's footprint, returning the previous one.
-    fn set_battery_footprint(
+    fn restore_battery(&mut self, saved: SavedBatterySwap) {
+        self.snapshot.battery = saved.battery;
+        self.snapshot.stack_range = saved.stack_range;
+        if let (Some(floor), Some(shell)) =
+            (saved.shell_floor, self.snapshot.magnetic_shell.as_mut())
+        {
+            shell.floor = floor;
+        }
+        if let Some(keepout) = saved.keepout {
+            self.set_battery_keepout(keepout);
+        }
+    }
+
+    /// Replaces the battery keepout's footprint and Z band, returning the previous one.
+    fn set_battery_keepout(
         &mut self,
-        (points, bounds): KeepoutFootprint,
+        (points, bounds, z_range): KeepoutFootprint,
     ) -> Option<KeepoutFootprint> {
         let entry = self
             .snapshot
@@ -1737,6 +1788,7 @@ impl PlacementEvaluator {
         Some((
             std::mem::replace(&mut entry.points, points),
             std::mem::replace(&mut entry.bounds, bounds),
+            std::mem::replace(&mut entry.z_range, z_range),
         ))
     }
 
@@ -1801,7 +1853,34 @@ impl PlacementEvaluator {
             })
             .map(|hit| Self::attribute_on(&self.labels, &self.snapshot, &self.board_id, item, hit))
             .collect();
-        let geometry = Self::geometry_for_snapshot(&self.snapshot, item, &self.board_id);
+        let (geometry, battery_fit) = match item {
+            PlacementItem::Battery { battery } => {
+                let fit = self.snapshot.solve_battery_fit(battery);
+                let geom = battery_proxy_geometry_with_fit(
+                    &self.snapshot,
+                    battery,
+                    &self.board_id,
+                    fit.as_ref(),
+                )
+                .map(PlacementGeometry::Battery);
+                if let Some(fit) = &fit {
+                    Self::append_battery_fit_obstacles(
+                        &self.labels,
+                        &self.snapshot,
+                        &self.board_id,
+                        item,
+                        battery,
+                        fit,
+                        &mut obstacles,
+                    );
+                }
+                (geom, fit)
+            }
+            _ => (
+                Self::geometry_for_snapshot(&self.snapshot, item, &self.board_id),
+                None,
+            ),
+        };
         if let (
             PlacementItem::Mount { mount, collection },
             Some(PlacementGeometry::ScrewBore(bore)),
@@ -1816,11 +1895,8 @@ impl PlacementEvaluator {
         }
         self.snapshot.mounts = saved_mounts;
         self.snapshot.magnetic_rails = saved_rails;
-        if let Some((battery, footprint)) = saved_battery {
-            self.snapshot.battery = battery;
-            if let Some(footprint) = footprint {
-                self.set_battery_footprint(footprint);
-            }
+        if let Some(saved) = saved_battery {
+            self.restore_battery(saved);
         }
         if let Some(supports) = saved_supports {
             self.snapshot.supports = supports;
@@ -1879,6 +1955,192 @@ impl PlacementEvaluator {
             geometry,
             obstacles,
             mirrored,
+            battery_fit,
+        }
+    }
+
+    fn append_battery_fit_obstacles(
+        labels: &ObstacleLabels,
+        snapshot: &LiveClearanceSnapshot,
+        board_id: &str,
+        item: &PlacementItem,
+        battery: &MechanicalBattery,
+        fit: &BatteryFitResult,
+        obstacles: &mut Vec<PlacementObstacle>,
+    ) {
+        let z_mid = (fit.physical_z_band.0 + fit.physical_z_band.1) / 2.0;
+        for finding in &fit.findings {
+            match &finding.reason {
+                BatteryBlockReason::PocketFloor {
+                    stock_mm,
+                    required_mm,
+                } => {
+                    let deficit_mm = if stock_mm.is_finite() {
+                        (required_mm - stock_mm).max(1e-3)
+                    } else {
+                        required_mm.max(1.0)
+                    };
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "pocket-floor".into(),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: "pocket floor".into(),
+                        deficit_mm,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: fit.floor_z,
+                        },
+                    });
+                }
+                BatteryBlockReason::ClosureReach(message) => {
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "closure-reach".into(),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: message.clone(),
+                        deficit_mm: 1.0,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: fit.floor_z,
+                        },
+                    });
+                }
+                BatteryBlockReason::SandwichLayer(layer_id) => {
+                    let deficit_mm = finding
+                        .suggestion
+                        .as_ref()
+                        .map_or(1.0, |s| s.additional_mm.max(1e-3));
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: format!("sandwich-layer:{layer_id}"),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: format!("sandwich layer {layer_id}"),
+                        deficit_mm,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: z_mid,
+                        },
+                    });
+                }
+                BatteryBlockReason::BelowBottom => {
+                    let deficit_mm = (fit.deepest_bottom_z - fit.physical_z_band.0).max(1e-3);
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "sandwich-bottom".into(),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: "case bottom".into(),
+                        deficit_mm,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: fit.deepest_bottom_z,
+                        },
+                    });
+                }
+                BatteryBlockReason::InvalidDatums => {
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "datums".into(),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: "enclosure stack datums".into(),
+                        deficit_mm: 1.0,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: fit.floor_z,
+                        },
+                    });
+                }
+                BatteryBlockReason::Containment
+                | BatteryBlockReason::ExitContainment
+                | BatteryBlockReason::CableContainment => {
+                    if !obstacles.iter().any(|o| {
+                        !o.near
+                            && matches!(
+                                o.kind,
+                                PlacementObstacleKind::CaseWall
+                                    | PlacementObstacleKind::CaseExterior
+                                    | PlacementObstacleKind::CutoutHole
+                            )
+                    }) {
+                        obstacles.push(PlacementObstacle {
+                            blocker_id: "case-wall".into(),
+                            kind: PlacementObstacleKind::CaseWall,
+                            label: "case wall".into(),
+                            deficit_mm: 1.0,
+                            near: false,
+                            marker_pose: MarkerPose {
+                                at: battery.at,
+                                z: z_mid,
+                            },
+                        });
+                    }
+                }
+                BatteryBlockReason::InvalidDimensions => {
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "battery-dimensions".into(),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: "invalid battery dimensions".into(),
+                        deficit_mm: 1.0,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: 0.0,
+                        },
+                    });
+                }
+                BatteryBlockReason::MountOverlap(mount_id) => {
+                    if !obstacles
+                        .iter()
+                        .any(|o| !o.near && o.blocker_id == *mount_id)
+                    {
+                        obstacles.push(PlacementObstacle {
+                            blocker_id: mount_id.clone(),
+                            kind: PlacementObstacleKind::SiblingMount,
+                            label: "screw mount".into(),
+                            deficit_mm: 1.0,
+                            near: false,
+                            marker_pose: MarkerPose {
+                                at: battery.at,
+                                z: z_mid,
+                            },
+                        });
+                    }
+                }
+                BatteryBlockReason::ObstacleIntersection(hit) => {
+                    if obstacles.iter().all(|o| o.near) {
+                        let interference = LiveInterference {
+                            target_id: BATTERY_ITEM_ID.into(),
+                            blocker_id: hit.owner_id.clone(),
+                            kind: match hit.kind {
+                                KeepoutKind::SwitchCutout
+                                | KeepoutKind::SwitchHousing
+                                | KeepoutKind::SwitchPin => LiveBlockerKind::Switch,
+                                KeepoutKind::HotswapSocket => LiveBlockerKind::HotswapSocket,
+                                KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume => {
+                                    LiveBlockerKind::Component
+                                }
+                                KeepoutKind::Stabilizer => LiveBlockerKind::Stabilizer,
+                                KeepoutKind::BatteryAndCable => LiveBlockerKind::Battery,
+                                KeepoutKind::PortAccessCorridor => LiveBlockerKind::Port,
+                                KeepoutKind::KeycapEnvelope => LiveBlockerKind::KeycapEnvelope,
+                                KeepoutKind::ExistingHardware => LiveBlockerKind::Component,
+                            },
+                            deficit_mm: 1.0,
+                            near: false,
+                            marker_pose: MarkerPose {
+                                at: battery.at,
+                                z: (hit.z_range.0 + hit.z_range.1) / 2.0,
+                            },
+                        };
+                        obstacles.push(Self::attribute_on(
+                            labels,
+                            snapshot,
+                            board_id,
+                            item,
+                            interference,
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -2125,13 +2387,23 @@ impl PlacementEvaluator {
     }
 }
 
-/// Battery preview geometry: the sloped pose sits the cell on the compiled
-/// pocket floor (`battery_underside_plane` lifted by its floor offset), exactly
-/// as the wedge compiler's `battery_pose_on_floor` does.
+/// Battery preview geometry: uses `solve_battery_fit` (`physical_z_band`,
+/// `pose`, `envelope_polygon`) when the snapshot has configuration context,
+/// falling back to `battery_sloped_plane` / flush below PCB for bare snapshots.
 fn battery_proxy_geometry(
     snapshot: &LiveClearanceSnapshot,
     battery: &MechanicalBattery,
     board_id: &str,
+) -> Option<BatteryProxyGeometry> {
+    let fit = snapshot.solve_battery_fit(battery);
+    battery_proxy_geometry_with_fit(snapshot, battery, board_id, fit.as_ref())
+}
+
+fn battery_proxy_geometry_with_fit(
+    snapshot: &LiveClearanceSnapshot,
+    battery: &MechanicalBattery,
+    board_id: &str,
+    fit: Option<&BatteryFitResult>,
 ) -> Option<BatteryProxyGeometry> {
     if !battery.at.is_finite()
         || !battery.cable_exit.is_finite()
@@ -2142,21 +2414,26 @@ fn battery_proxy_geometry(
     {
         return None;
     }
-    let sloped = (battery.recess_in_wedge && battery.follow_underside)
-        .then_some(snapshot.battery_sloped_plane.as_ref())
-        .flatten();
-    let pose =
-        sloped.map(|plane| plane.battery_pose_on_floor(battery, plane.height_at(battery.at)));
-    let z_band = match &pose {
-        Some(pose) => {
-            let half_z = 0.5 * battery.size.x * pose.x_axis.z.abs()
-                + 0.5 * battery.size.y * pose.y_axis.z.abs()
-                + 0.5 * battery.size.z * pose.z_axis.z.abs();
-            (pose.origin.z - half_z, pose.origin.z + half_z)
-        }
-        None => (snapshot.pcb_bottom - battery.size.z, snapshot.pcb_bottom),
+    let (footprint, z_band, pose) = if let Some(fit) = fit {
+        (fit.envelope_polygon.clone(), fit.physical_z_band, fit.pose)
+    } else {
+        let sloped = (battery.recess_in_wedge && battery.follow_underside)
+            .then_some(snapshot.battery_sloped_plane.as_ref())
+            .flatten();
+        let pose =
+            sloped.map(|plane| plane.battery_pose_on_floor(battery, plane.height_at(battery.at)));
+        let z_band = match &pose {
+            Some(pose) => {
+                let half_z = 0.5 * battery.size.x * pose.x_axis.z.abs()
+                    + 0.5 * battery.size.y * pose.y_axis.z.abs()
+                    + 0.5 * battery.size.z * pose.z_axis.z.abs();
+                (pose.origin.z - half_z, pose.origin.z + half_z)
+            }
+            None => (snapshot.pcb_bottom - battery.size.z, snapshot.pcb_bottom),
+        };
+        let footprint = effective_battery_envelope(battery, sloped, 0.0);
+        (footprint, z_band, pose)
     };
-    let footprint = effective_battery_envelope(battery, sloped, 0.0);
     if footprint.len() < 3 {
         return None;
     }

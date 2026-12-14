@@ -1,3 +1,6 @@
+use super::super::battery_fit::{
+    BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstacleVisitor, solve_battery_fit,
+};
 use super::super::keepouts::KeepoutKind;
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
@@ -91,6 +94,91 @@ pub struct LiveClearanceSnapshot {
     pub(super) travel_tolerance: f64,
     pub(super) tray_driver_radius: Option<f64>,
     pub(super) battery_sloped_plane: Option<SlopedUnderside>,
+    pub(super) battery_fit_context: Option<LiveBatteryFitContext>,
+    pub(super) config: Option<MechanicalConfiguration>,
+}
+
+impl BatteryObstacleQuery for LiveClearanceSnapshot {
+    fn pcb_bottom(&self) -> f64 {
+        self.pcb_bottom
+    }
+
+    fn visit_overlaps(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstacleVisitor<'_>,
+    ) {
+        let (min, max) = bounds;
+        for entry in &self.keepouts {
+            if entry.kind == KeepoutKind::ExistingHardware && entry.circle.is_some() {
+                continue;
+            }
+            let (lo, hi) = entry.bounds;
+            if lo.x > max.x || hi.x < min.x || lo.y > max.y || hi.y < min.y {
+                continue;
+            }
+            let hit = if let Some((at, radius)) = entry.circle {
+                boardstudio_contracts::polygon_contains(points, at)
+                    || crate::geometry2d::point_ring_distance(at, points) < radius
+            } else {
+                crate::geometry2d::overlaps(points, &entry.points)
+            };
+            if hit {
+                visit(&entry.owner, entry.kind, entry.z_range);
+            }
+        }
+    }
+}
+
+impl LiveClearanceSnapshot {
+    /// Accepted enclosure height (mm) recorded when this snapshot was built.
+    pub fn accepted_enclosure_height_mm(&self) -> Option<f64> {
+        self.battery_fit_context
+            .as_ref()
+            .map(|ctx| ctx.accepted_enclosure_height_mm)
+    }
+
+    /// Accepted inner floor Z (mm) recorded when this snapshot was built.
+    pub fn accepted_floor_z(&self) -> Option<f64> {
+        self.battery_fit_context
+            .as_ref()
+            .map(|ctx| ctx.accepted_floor_z)
+    }
+
+    /// Solves the shared battery fit for `battery` against this snapshot's
+    /// current keepouts, mounts, and construction configuration.
+    pub fn solve_battery_fit(&self, battery: &MechanicalBattery) -> Option<BatteryFitResult> {
+        let config = self.config.as_ref()?;
+        let fit_ctx = self.battery_fit_context.as_ref()?;
+        let mut mounts = Vec::new();
+        let mut closure_mounts = Vec::new();
+        for (mount, collection) in &self.mounts {
+            match collection {
+                MountCollection::Suspension => mounts.push(mount.clone()),
+                MountCollection::Closure => closure_mounts.push(mount.clone()),
+            }
+        }
+        let outer_contours = if self.outer.is_empty() {
+            &self.base_rings
+        } else {
+            &self.outer
+        };
+        let ctx = BatteryFitContext {
+            config,
+            nominal_floor_z: fit_ctx.nominal_floor_z,
+            occupied_floor_z: fit_ctx.occupied_floor_z,
+            min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
+            board_contours: &self.base_rings,
+            base_board_contours: fit_ctx.base_board_contours.as_deref(),
+            frame_bounds: fit_ctx.frame_bounds,
+            outer_contours,
+            mounts: &mounts,
+            closure_mounts: &closure_mounts,
+            gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture).is_some(),
+        };
+        Some(solve_battery_fit(&ctx, Some(battery), self))
+    }
 }
 
 /// Magnetic closure datums recovered from the compiled case bodies.
