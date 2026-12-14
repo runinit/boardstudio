@@ -1066,14 +1066,9 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
     assert_close(tray_ports[0].corner_radius, 0.5);
 }
 
-// Wave 0 baseline (Lane A owns the datum inversion): unset socket resolves to
-// 0.0 mm while bundled STEP models assume a 5.0 mm socket stack (+1.6 mm PCB
-// origin = 6.6 mm). See `footprints/tests/mcu_socket_baseline.rs` for the
-// footprint side. Lane B keeps the existing stack offset as the seam (datum
-// still 0.0 here) while sweeping the USB overmold corridor above it; the
-// coordinator swaps in the unified `ResolvedPartMount` datum after merge.
+// The bundled STEP model and the cable sweep both start without a socket.
 #[test]
-fn wave0_unset_socket_resolves_to_zero_while_bundled_models_assume_five_mm() {
+fn unset_socket_uses_the_bare_board_datum_for_usb_access() {
     assert_eq!(SocketKind::Direct.standoff_height_mm(), 0.0);
     assert_eq!(SocketKind::MillMaxLow.standoff_height_mm(), 2.5);
     assert_eq!(SocketKind::PinHeader.standoff_height_mm(), 5.0);

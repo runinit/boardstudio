@@ -309,8 +309,9 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         definition_id: mcu_def_id,
         pose: Pose2 {
             at: Vec2 {
+                // Keep the rear wall within cable reach and clear floating PCB travel.
                 x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
-                y: 13.0,
+                y: 15.0,
             },
             rotation: 0.0,
         },
@@ -496,7 +497,7 @@ fn try_stress_grid(name: &str, rows: u32, cols: u32) -> Result<ProjectDoc, Strin
         pose: Pose2 {
             at: Vec2 {
                 x: right_x + 20.0,
-                y: top_y - 8.0,
+                y: top_y - 6.4,
             },
             rotation: 0.0,
         },

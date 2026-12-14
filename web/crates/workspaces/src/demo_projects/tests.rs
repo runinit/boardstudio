@@ -385,9 +385,9 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         .expect("demo mcu")
         .set_socket_kind(Some(SocketKind::Direct));
     let mut display_pose = mcu_pose;
-    // Seat the nice!view 2.0 mm back from the USB-C jack face so the cable
+    // Seat the nice!view 6.0 mm back from the USB-C jack face so the cable
     // hood has unobstructed access along +Y.
-    display_pose.at.y -= 2.0;
+    display_pose.at.y -= 6.0;
     let mut display = Part {
         id: "display-left".into(),
         reference: "DSP1".into(),
@@ -437,7 +437,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     }
     for feature in &mut doc.outline {
         if let OutlineFeature::PartEnvelope { part_ids, .. } = feature {
-            for id in ["power-left", "reset-edge-left"] {
+            for id in ["display-left", "power-left", "reset-edge-left"] {
                 if !part_ids.iter().any(|existing| existing == id) {
                     part_ids.push(id.into());
                 }
@@ -640,7 +640,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         .flat_map(|entry| tagged_cuts(&entry.body))
         .collect();
     for (label, from) in [
-        ("USB-C", Vec2 { x: -34.5, y: 11.0 }),
+        ("USB-C", Vec2 { x: -34.5, y: 15.0 }),
         ("power switch", Vec2 { x: -70.0, y: 41.0 }),
         ("reset switch", Vec2 { x: -95.0, y: 41.0 }),
     ] {
