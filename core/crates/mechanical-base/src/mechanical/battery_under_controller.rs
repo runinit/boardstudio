@@ -230,8 +230,7 @@ pub enum NoCorridorReason {
 
 /// Mount plus corridor classification for an under-controller battery.
 ///
-/// `part` must already carry its evaluated board pose for mirrored halves
-/// (matching [`resolve_part_mount_typed`]); Board targets pass the stored part.
+/// Both the hardware and the corridor use the evaluated board pose.
 pub struct UnderControllerMount {
     pub mount: Option<ResolvedPartMount>,
     pub corridor: Option<UnderMcuCorridor>,
@@ -261,6 +260,8 @@ pub fn resolve_under_controller_mount(
         .iter()
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
+    let evaluated = crate::matrix::layout::evaluated_part(document, part);
+    let part = evaluated.as_ref();
     let mount = match resolve_part_mount_typed(
         document,
         board_id,
@@ -686,6 +687,30 @@ pub fn solve_under_controller_fit(
             .extend(under_controller_unready_findings(part_id));
         fit
     }
+}
+
+/// Use the same owner filtering for initial fit and the final tilted floor.
+/// Identity errors are reported by resolve_battery_space before this pass.
+pub fn solve_placed_battery_fit(
+    document: &ProjectDoc,
+    ctx: &BatteryFitContext<'_>,
+    battery: Option<&MechanicalBattery>,
+    query: &(impl BatteryObstacleQuery + ?Sized),
+) -> BatteryFitResult {
+    if let Some(cell) = battery
+        && let BatteryPlacement::UnderController { part_id } = &cell.placement
+        && let Ok(target) = resolve_under_controller_target(document, &ctx.config.board_id, part_id)
+    {
+        let resolved = resolve_under_controller_mount(
+            document,
+            &ctx.config.board_id,
+            target.part,
+            target.definition,
+            ctx.config.pcb_thickness,
+        );
+        return solve_under_controller_fit(ctx, cell, query, part_id, &resolved);
+    }
+    solve_battery_fit(ctx, battery, query)
 }
 
 /// Seats one under-controller cell template at the corridor center, keeping
@@ -1244,7 +1269,6 @@ mod tests {
     #[test]
     fn solve_excludes_only_the_controller_and_blocks_on_real_obstacles() {
         let document = two_row_controller();
-        let (mount, corridor) = ready_mount(&document);
         let mut config = rigid_configuration("board");
         let board = [rectangle(0.0, 0.0, 60.0, 60.0)];
         let cell = corridor_cell();
@@ -1290,13 +1314,7 @@ mod tests {
             "plain solve self-blocks: {:?}",
             plain.findings
         );
-        let resolved = UnderControllerMount {
-            mount: Some(mount.clone()),
-            corridor: Some(corridor.clone()),
-            mount_error: None,
-            no_corridor: None,
-        };
-        let fit = solve_under_controller_fit(&ctx, &cell, &map, "mcu", &resolved);
+        let fit = solve_placed_battery_fit(&document, &ctx, Some(&cell), &map);
         assert!(
             !fit.findings.iter().any(|finding| matches!(
                 &finding.reason,

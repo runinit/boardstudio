@@ -2799,7 +2799,9 @@ fn overlap_edge_clearance_blocks_pockets_undercutting_the_skirt_seat() {
             placement: BatteryPlacement::Manual,
         });
     };
-    let mut breached = overlap_two_piece_doc(30.0);
+    // The skirt has 6.3 mm of vertical clearance. Keep the requested web
+    // below that limit so the pocket itself is the first failing feature.
+    let mut breached = overlap_two_piece_doc(6.0);
     near_edge(&mut breached);
     let blocked = resolve(&breached, &pcb());
     assert!(

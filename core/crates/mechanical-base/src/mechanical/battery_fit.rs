@@ -628,27 +628,7 @@ pub fn validate_sandwich_stack(
     })
 }
 
-pub fn sandwich_stack_elevations(
-    layers: &[StackLayerSpec],
-    bottom_z: f64,
-    plate_bottom: f64,
-) -> Vec<f64> {
-    let anchor = layers
-        .iter()
-        .position(|l| l.kind == StackLayerKind::SwitchPlate);
-    let mut elevations = vec![bottom_z; layers.len() + 1];
-    let start = anchor.unwrap_or(0);
-    if anchor.is_some() {
-        elevations[start] = plate_bottom;
-        for i in (0..start).rev() {
-            elevations[i] = elevations[i + 1] - layers[i].thickness;
-        }
-    }
-    for i in start..layers.len() {
-        elevations[i + 1] = elevations[i] + layers[i].thickness;
-    }
-    elevations
-}
+pub use super::datums::sandwich_stack_elevations;
 
 pub fn sandwich_elevations(layers: &[StackLayerSpec], d: &EnclosureDatums) -> Vec<f64> {
     sandwich_stack_elevations(layers, d.bottom_z, d.plate_bottom)

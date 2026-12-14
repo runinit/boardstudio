@@ -20,10 +20,13 @@ use crate::mechanical::profiles::empty_assembly;
 use crate::mechanical::stack::dimensions_are_valid;
 use crate::mechanical::types::MechanicalResolver;
 use crate::stages;
+#[cfg(test)]
+use boardstudio_core_mechanical_base::mechanical::battery_fit::solve_battery_fit;
 use boardstudio_core_mechanical_base::mechanical::battery_fit::{
-    BatteryBlockReason, BatteryFitContext, BatteryFitFinding, solve_battery_fit,
-    supports_flat_floor_pocket, violation_display_decimals,
+    BatteryBlockReason, BatteryFitContext, BatteryFitFinding, supports_flat_floor_pocket,
+    violation_display_decimals,
 };
+use boardstudio_core_mechanical_base::mechanical::battery_under_controller::solve_placed_battery_fit;
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -286,7 +289,8 @@ fn resolve_battery_and_datums(
         .active_closure_mounts()
         .map(|m| m.mount.clone())
         .collect();
-    let fit = solve_battery_fit(
+    let fit = solve_placed_battery_fit(
+        resolver.document,
         &BatteryFitContext {
             config,
             nominal_floor_z: floor_z,
@@ -893,7 +897,8 @@ fn populate_live_placement(
                 .active_closure_mounts()
                 .map(|m| m.mount.clone())
                 .collect();
-            let final_fit = solve_battery_fit(
+            let final_fit = solve_placed_battery_fit(
+                resolver.document,
                 &BatteryFitContext {
                     config,
                     nominal_floor_z: live_fit.nominal_floor_z,
