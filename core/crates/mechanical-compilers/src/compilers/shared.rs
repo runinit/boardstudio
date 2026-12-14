@@ -14,7 +14,9 @@ use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 use std::collections::BTreeMap;
 
-use crate::geometry2d::{add, convex_hull, distance, inside_outline, regular_polygon, scale, sub};
+use crate::geometry2d::{
+    add, convex_hull, distance, inside_outline, regular_polygon, same_ring_points, scale, sub,
+};
 use crate::mechanical::keepouts::edge_distance;
 
 pub struct CompileContext<'a> {
@@ -636,8 +638,11 @@ pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result
         contours.clone(),
     );
     builder.extrude_band("shell-stock", &contours, z, wall_top + thickness)?;
+    // The stock holes span the full shell band, a superset of the cavity band
+    // below, so a polygonal cavity coinciding with one removes nothing.
+    let stock_covers_cavity = thickness >= 0.0;
     if wall_top > z {
-        for (i, (outer, _)) in crate::case::group_outer_and_holes(&contours, id)?
+        for (i, (outer, holes)) in crate::case::group_outer_and_holes(&contours, id)?
             .into_iter()
             .enumerate()
         {
@@ -645,6 +650,9 @@ pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result
                 .into_iter()
                 .enumerate()
             {
+                if stock_covers_cavity && cavity_duplicates_stock_hole(&ring, &holes) {
+                    continue;
+                }
                 builder.subtract_prism(&format!("cavity:{i}:{j}"), ring, z, wall_top, None);
             }
         }
@@ -705,6 +713,22 @@ pub(super) fn bottom_underside(
         id,
         diagnostics,
     )
+}
+
+/// Whether a lid cavity ring duplicates a shell-stock hole of its region:
+/// polygonal rings only (fillets reshape corners past the stock hole),
+/// compared as loops modulo rotation and winding. The stock hole spans the
+/// full shell band, so a coincident cavity over the lower wall band removes
+/// nothing; emitting both trips exact CAD band caps.
+fn cavity_duplicates_stock_hole(ring: &ExactRing, holes: &[Vec<Vec2>]) -> bool {
+    let mut points = vec![ring.start];
+    for segment in &ring.segments {
+        match segment {
+            RingSegment::Line { end } => points.push(*end),
+            RingSegment::Arc { .. } => return false,
+        }
+    }
+    holes.iter().any(|hole| same_ring_points(hole, &points))
 }
 
 /// Inner cavity windows `wall_thickness` inside `outer`, as exact rings with
