@@ -1,19 +1,10 @@
-//! USB roof coordination for top windows (Wave 1 Lane B).
-//!
-//! Edge USB-C cable corridors cut side walls via `ports`; top windows bridge
-//! solid roof stock over displays. When a display bridge would cover a swept
-//! USB footprint the cable path blocks, so [`usb_footprints`] exposes the
-//! swept USB XY + Z for the bridge to fail loudly (Wave 2 resolves the overlap
-//! by moving hardware; never silently clip the connector).
-//!
-//! Stack seam: swept Z uses the existing `clearance::part_z_offset_mm` offset;
-//! the coordinator swaps in `ResolvedPartMount` after merge.
+//! Detect display roofs that obstruct a cable on its way to the wall.
 
-use crate::mechanical::clearance::part_z_offset_mm;
 use crate::mechanical::datums::port_vertical_travel;
-use crate::mechanical::keepouts::{Band, component_band};
+use crate::mechanical::keepouts::Band;
 use crate::mechanical::ports::access as port_access;
 use crate::model::*;
+use boardstudio_core_mechanical_base::mechanical::part_mount::resolve_part_mount;
 use std::collections::HashMap;
 
 /// One swept USB footprint: `(part_id, xy, z_bottom, z_top)` in world space,
@@ -52,18 +43,22 @@ pub fn usb_footprints(
         } else {
             definition.port_interfaces.clone()
         };
-        let Ok(z_offset) = part_z_offset_mm(document, &config.board_id, part, &definitions) else {
+        if interfaces.is_empty() || config.disabled_auto_ports.contains(&part.id) {
+            continue;
+        }
+        let evaluated = poses.evaluated_part(part);
+        let Ok(mount) = resolve_part_mount(
+            document,
+            &config.board_id,
+            &evaluated,
+            definition,
+            &definitions,
+            config.pcb_thickness,
+        ) else {
             continue;
         };
-        let evaluated = poses.evaluated_part(part);
-        // One shared sweep with the board ports, including the underside sign
-        // (back/reversed parts mirror below the PCB while travel stays world).
-        let is_underside = component_band(&evaluated, definition) == Band::PcbBottom;
-        let base_z = if is_underside {
-            -config.pcb_thickness - z_offset
-        } else {
-            z_offset
-        };
+        let is_underside = mount.mounting_face() == Band::PcbBottom;
+        let base_z = mount.seating_plane_z();
         for interface in &interfaces {
             let Some(cable) = port_access::effective_cable_access(interface, definition) else {
                 continue;

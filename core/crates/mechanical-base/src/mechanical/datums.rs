@@ -69,8 +69,7 @@ pub fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64, f64, f
 /// Port vertical travel for one mount: moving board/plate hardware applies the
 /// gasket envelope exactly once; fixed case-mounted hardware (daughterboard
 /// bays, side-panel jacks) resolves zero travel so the corridor never grows
-/// twice. Lane A `ResolvedPartMount` carries the moving flag after merge; until
-/// then board parts pass `false` and daughterboards pass `true`.
+/// twice.
 pub fn port_vertical_travel(
     config: &MechanicalConfiguration,
     is_fixed_mount: bool,

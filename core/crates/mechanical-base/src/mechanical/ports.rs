@@ -7,14 +7,13 @@
 //! parting seam of a multi-body enclosure split across the straddled bodies.
 //!
 //! USB-C cable corridors sweep the receptacle datum plus the
-//! [`CableAccessSpec`] overmold envelope via [`access`]; see that module for the
-//! stack seam (`part_z_offset_mm` until the coordinator wires `ResolvedPartMount`).
+//! [`CableAccessSpec`] overmold from the resolved mounting plane.
 
 pub mod access;
 
 use super::datums::{body_z_span, enclosure_wall_top};
 use super::dfm::minimum_web;
-use super::keepouts::{Band, KeepoutKind, KeepoutMap, component_band};
+use super::keepouts::{Band, KeepoutKind, KeepoutMap};
 use super::types::push_subtract_prism;
 use crate::geometry2d::{add, distance, points_bounds, scale, sub};
 use crate::model::*;
@@ -336,12 +335,6 @@ pub fn openings(
         if config.disabled_auto_ports.contains(&part.id) {
             continue;
         }
-        // The part geometry pass reports invalid socket or stack specifications.
-        let Ok(z_offset) =
-            super::clearance::part_z_offset_mm(document, &config.board_id, part, &definitions)
-        else {
-            continue;
-        };
         let mut skip = |reason| findings.push(skipped(&part.id, reason));
         let spec = match spec_result {
             Ok(spec) => spec,
@@ -362,20 +355,24 @@ pub fn openings(
             x: -out.y,
             y: out.x,
         };
-        let band = component_band(&part, definition);
+        // The geometry pass reports invalid stacks and contact layouts.
+        let Ok(mount) = super::part_mount::resolve_part_mount(
+            document,
+            &config.board_id,
+            &part,
+            definition,
+            &definitions,
+            config.pcb_thickness,
+        ) else {
+            continue;
+        };
         // Board parts ride the moving PCB/plate stack, so gasket travel applies
         // exactly once via the shared sweep; fixed case-mounted daughterboards
         // bypass this path (see `daughterboard.rs`, zero travel explicitly).
         let travel = super::datums::port_vertical_travel(config, false);
         let pad = access::fit_pad(config.clearance, travel);
-        // Stack seam: `z_offset` is the existing part-stack elevation; the
-        // coordinator swaps in `ResolvedPartMount` board datum after merge.
-        let is_underside = band == Band::PcbBottom;
-        let base_z = if is_underside {
-            -config.pcb_thickness - z_offset
-        } else {
-            z_offset
-        };
+        let is_underside = mount.mounting_face() == Band::PcbBottom;
+        let base_z = mount.seating_plane_z();
         // One shared sweep: receptacle + fit allowance union finished USB
         // overmold (no duplicate pad), travel once, underside mirrored.
         let (swept_width, swept_bottom, swept_top) = access::swept_aperture(

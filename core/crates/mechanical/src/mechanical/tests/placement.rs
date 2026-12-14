@@ -581,10 +581,10 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     let blocked = crate::mechanical::resolve(&doc, &pcb);
     assert!(body_openings(body(&blocked, "bottom")).is_empty());
     assert!(blocked.diagnostics.iter().any(|finding| {
-        finding.id == "mechanical:auto-port-skipped:mcu"
-            && finding.severity == Severity::Warning
+        finding.id == "mechanical:usb-obstructed:mcu"
+            && finding.severity == Severity::Error
             && finding.target_ids == ["mcu"]
-            && finding.message.contains("obstructs")
+            && finding.message.contains("obstructed")
     }));
 }
 

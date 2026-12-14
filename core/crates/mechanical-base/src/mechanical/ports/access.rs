@@ -6,11 +6,6 @@
 //! (explicit override or bundled-MCU practical default), derives the swept opening
 //! that covers both receptacle and overmold, and validates recess/DFM blocks.
 //!
-//! Stack seam: connector Z still comes from the existing
-//! `clearance::part_z_offset_mm` stack offset. The coordinator integrates the Lane A
-//! `ResolvedPartMount` board datum after merge; this module takes the offset as an
-//! input so the swap is a one-line rewire.
-//!
 //! Non-USB ports (TRRS, switches, custom without `cable_access` on non-controller
 //! definitions) return `None` from [`effective_cable_access`] and keep legacy
 //! receptacle-only geometry.
