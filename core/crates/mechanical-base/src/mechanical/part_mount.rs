@@ -66,6 +66,10 @@ pub const MCU_BOARD_THICKNESS_MM: f64 = 1.6;
 pub const CARRIER_HEIGHT_MM: f64 = 2.54;
 /// Per-position receptacle footprint (mm square) for `Individual` builds.
 pub const INDIVIDUAL_PAD_MM: f64 = 2.0;
+/// Conservative occupancy square (mm) for one discrete mating pin or solder
+/// tail. Machined round and square header pins are ~0.6 mm; 1.0 mm keeps
+/// per-contact blockage without merging a row into a solid strip block.
+pub const PIN_BODY_MM: f64 = 1.0;
 /// Strip splits when a step exceeds `pitch * GAP_SPLIT_MULTIPLIER`.
 pub const GAP_SPLIT_MULTIPLIER: f64 = 1.5;
 /// Nominal controller envelope height (mm) above/below the seating plane.
@@ -129,6 +133,17 @@ impl ResolvedPartMount {
     /// Absolute board-frame Z of the MCU mating face (closest to the PCB).
     pub fn seating_plane_z(&self) -> f64 {
         self.seating_plane_z
+    }
+    /// Signed board-frame Z of the face the socket hardware sits on: the
+    /// primary PCB (`0.0` top, `-pcb_thickness` bottom) for unstacked parts,
+    /// the elevated parent top plus gap (`board_offset - standoff`) for
+    /// stacked children.
+    pub fn support_face_z(&self) -> f64 {
+        let parent_mm = self.board_offset_mm - self.standoff_mm;
+        match self.mounting_face {
+            Band::PcbTop => parent_mm,
+            Band::PcbBottom => -self.pcb_thickness_mm - parent_mm,
+        }
     }
     pub fn pcb_thickness_mm(&self) -> f64 {
         self.pcb_thickness_mm
@@ -263,37 +278,33 @@ fn merged_port_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortI
     if !definition.port_interfaces.is_empty() {
         return definition.port_interfaces.clone();
     }
-    let Some(generator) = definition.generator.as_ref() else {
-        return Vec::new();
-    };
-    let mut parameters = generator.parameters.clone();
-    if let Some(overrides) = &part.generator_parameters {
-        parameters.extend(overrides.clone());
-    }
-    boardstudio_footprints::registry::port_interfaces(&generator.source, &parameters)
+    super::ports::registry_port_interfaces(part, definition)
 }
 
 fn usb_interface(part: &Part, definition: &PartDefinition) -> Option<PortInterface> {
-    let mut interfaces = merged_port_interfaces(part, definition);
-    interfaces.retain(|interface| {
-        interface.id.to_ascii_lowercase().contains("usb")
-            && interface.z_bottom.is_finite()
-            && interface.height.is_finite()
-            && interface.height > 0.0
-    });
-    interfaces
-        .into_iter()
-        .find(|interface| interface.id == "usb-c")
-        .or_else(|| {
-            merged_port_interfaces(part, definition)
-                .into_iter()
-                .find(|interface| {
-                    interface.id.to_ascii_lowercase().contains("usb")
-                        && interface.z_bottom.is_finite()
-                        && interface.height.is_finite()
-                        && interface.height > 0.0
-                })
-        })
+    // Single registry read; USB recognition matches the port compiler:
+    // explicit `cable_access` always wins, bundled MCU `usb-c`/`usb`
+    // interfaces get the practical default, everything else stays
+    // receptacle-only (no substring guesses).
+    let mut fallback = None;
+    for interface in merged_port_interfaces(part, definition) {
+        if !interface.z_bottom.is_finite()
+            || !interface.height.is_finite()
+            || interface.height <= 0.0
+        {
+            continue;
+        }
+        if super::ports::access::effective_cable_access(&interface, definition).is_none() {
+            continue;
+        }
+        if interface.id == "usb-c" {
+            return Some(interface);
+        }
+        if fallback.is_none() {
+            fallback = Some(interface);
+        }
+    }
+    fallback
 }
 
 fn direction_xy(orientation_deg: f64) -> (f64, f64) {
@@ -417,10 +428,8 @@ fn resolve_group(part: &Part, group: &SocketContactGroup) -> Option<ResolvedSock
     if populated == 0 {
         return None;
     }
-    if group.requirement == SocketRequirement::Required && populated != group.positions.len() {
-        // Required groups populate a leading prefix; trailing positions stay
-        // empty (asymmetric 1x10+1x12 uses two fully populated groups).
-    }
+    // Required groups populate a leading prefix; trailing positions stay
+    // empty (asymmetric 1x10+1x12 uses two fully populated groups).
     let positions_footprint = group
         .positions
         .iter()
@@ -465,36 +474,66 @@ fn resolve_group(part: &Part, group: &SocketContactGroup) -> Option<ResolvedSock
     })
 }
 
-/// Pure unified mount resolver.
+/// Typed mount-resolution failure so geometry consumers can report layout
+/// errors reliably without matching error strings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MountResolveError {
+    /// Authored socket layout failed validation (definition default,
+    /// generator groups, or auto-grouped contacts).
+    SocketLayout(String),
+    /// Socket, stack, parent, or thickness failure.
+    Stack(String),
+}
+
+impl MountResolveError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::SocketLayout(message) | Self::Stack(message) => message,
+        }
+    }
+    pub fn is_socket_layout(&self) -> bool {
+        matches!(self, Self::SocketLayout(_))
+    }
+}
+
+/// Pure unified mount resolver with a typed failure.
 ///
 /// `part` must already carry its evaluated board pose
 /// (`EvaluatedPartIndex::evaluated_part`); the ID still keys stack parents in
 /// `document`. Returns `Err` on invalid socket/stack/layout data, missing
 /// parents, or cycles.
-pub fn resolve_part_mount(
+pub fn resolve_part_mount_typed(
     document: &ProjectDoc,
     board_id: &str,
     part: &Part,
     definition: &PartDefinition,
     definitions: &HashMap<&str, &PartDefinition>,
     pcb_thickness: f64,
-) -> Result<ResolvedPartMount, String> {
+) -> Result<ResolvedPartMount, MountResolveError> {
     if !pcb_thickness.is_finite() || pcb_thickness <= 0.0 {
-        return Err(format!("Part {}: PCB thickness must be positive.", part.id));
+        return Err(MountResolveError::Stack(format!(
+            "Part {}: PCB thickness must be positive.",
+            part.id
+        )));
     }
-    let socket = super::clearance::effective_socket_kind(part, definition)?;
+    let socket = super::clearance::effective_socket_kind(part, definition)
+        .map_err(MountResolveError::Stack)?;
     let standoff_mm = socket.standoff_height_mm();
     if !standoff_mm.is_finite() || standoff_mm < 0.0 {
-        return Err(format!("Part {}: socket standoff must be finite.", part.id));
+        return Err(MountResolveError::Stack(format!(
+            "Part {}: socket standoff must be finite.",
+            part.id
+        )));
     }
-    let board_offset_mm =
-        super::clearance::part_z_offset_mm(document, board_id, part, definitions)?;
+    let board_offset_mm = super::clearance::part_z_offset_mm(document, board_id, part, definitions)
+        .map_err(MountResolveError::Stack)?;
     let mounting_face = super::keepouts::component_band(part, definition);
     let seating_plane_z = match mounting_face {
         Band::PcbTop => board_offset_mm,
         Band::PcbBottom => -pcb_thickness - board_offset_mm,
     };
-    let layout = resolve_socket_layout(part, definition)?;
+    let layout =
+        resolve_socket_layout(part, definition).map_err(MountResolveError::SocketLayout)?;
     let mut groups = Vec::new();
     if let Some(layout) = layout {
         for group in &layout.groups {
@@ -527,6 +566,30 @@ pub fn resolve_part_mount(
     })
 }
 
+/// Pure unified mount resolver (string failure for the coordinator seam).
+///
+/// Same contract as [`resolve_part_mount_typed`]; geometry inside this crate
+/// prefers the typed form so `socket-layout` vs `part-stack` diagnostics
+/// never depend on error prose.
+pub fn resolve_part_mount(
+    document: &ProjectDoc,
+    board_id: &str,
+    part: &Part,
+    definition: &PartDefinition,
+    definitions: &HashMap<&str, &PartDefinition>,
+    pcb_thickness: f64,
+) -> Result<ResolvedPartMount, String> {
+    resolve_part_mount_typed(
+        document,
+        board_id,
+        part,
+        definition,
+        definitions,
+        pcb_thickness,
+    )
+    .map_err(|error| error.message().to_owned())
+}
+
 /// One socket-hardware occupancy volume in board frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MountOccupancy {
@@ -535,17 +598,59 @@ pub struct MountOccupancy {
     pub purpose: ObstaclePurpose,
 }
 
-/// Separate per-group occupancy: PCB housings, MCU pin bodies, retained
-/// carriers, and solder tails (no solid block under the MCU; the corridor
-/// between strips stays free). The controller envelope itself continues via
-/// `synthesized_component_volume`.
+/// One discrete pin/tail contact square in board frame.
+fn pin_square(at: Vec2) -> Option<Vec<Vec2>> {
+    if !at.x.is_finite() || !at.y.is_finite() {
+        return None;
+    }
+    let half = PIN_BODY_MM / 2.0;
+    Some(vec![
+        Vec2 {
+            x: at.x - half,
+            y: at.y - half,
+        },
+        Vec2 {
+            x: at.x + half,
+            y: at.y - half,
+        },
+        Vec2 {
+            x: at.x + half,
+            y: at.y + half,
+        },
+        Vec2 {
+            x: at.x - half,
+            y: at.y + half,
+        },
+    ])
+}
+
+/// Separate per-group occupancy anchored to the signed supporting face
+/// ([`ResolvedPartMount::support_face_z`]): PCB housings, discrete MCU pin
+/// bodies, retained carriers, and discrete solder tails (no solid block
+/// under the MCU; the corridor between strips stays free). The controller
+/// envelope itself continues via `synthesized_component_volume`.
+///
+/// Housing fills the support side of the standoff while a retained carrier
+/// tiles the seating side without overlap; pins and tails stay discrete
+/// per-contact squares even for strip housings. Solder tails protrude past
+/// the supporting board, whose thickness is the nominal primary PCB
+/// thickness (parent boards are not modeled separately in Wave 1A).
 pub fn occupancy_volumes(mount: &ResolvedPartMount) -> Vec<MountOccupancy> {
     if !mount.has_hardware() {
         return Vec::new();
     }
-    let housing_h = housing_height_mm(mount.socket).min(mount.standoff_mm);
+    let support = mount.support_face_z();
+    let seating = mount.seating_plane_z;
+    let top = mount.mounting_face == Band::PcbTop;
+    let carrier_h = if has_carrier(mount.socket) {
+        CARRIER_HEIGHT_MM.min(mount.standoff_mm)
+    } else {
+        0.0
+    };
+    let housing_h = housing_height_mm(mount.socket)
+        .min(mount.standoff_mm)
+        .min((mount.standoff_mm - carrier_h).max(0.0));
     let protrusion = pin_protrusion_mm(mount.socket);
-    let carrier = has_carrier(mount.socket);
     let pins = has_pins(mount.socket);
     let mut volumes = Vec::new();
     for group in &mount.groups {
@@ -553,11 +658,12 @@ pub fn occupancy_volumes(mount: &ResolvedPartMount) -> Vec<MountOccupancy> {
             if polygon.len() < 3 || !crate::geometry2d::is_finite_polygon(polygon) {
                 continue;
             }
-            let tag = format!("{}:{}", group.id, seg);
+            let tag = format!("{}:{seg}", group.id);
             if housing_h > 1e-9 {
-                let (z, height) = match mount.mounting_face {
-                    Band::PcbTop => (0.0, housing_h),
-                    Band::PcbBottom => (-mount.pcb_thickness_mm - housing_h, housing_h),
+                let (z, height) = if top {
+                    (support, housing_h)
+                } else {
+                    (support - housing_h, housing_h)
                 };
                 volumes.push(MountOccupancy {
                     id: format!("{}:housing:{tag}", mount.part_id),
@@ -569,63 +675,61 @@ pub fn occupancy_volumes(mount: &ResolvedPartMount) -> Vec<MountOccupancy> {
                     purpose: ObstaclePurpose::Protected,
                 });
             }
-            if pins {
-                let (z, height) = match mount.mounting_face {
-                    Band::PcbTop => (
-                        0.0,
-                        mount.seating_plane_z + MCU_BOARD_THICKNESS_MM + protrusion,
-                    ),
-                    Band::PcbBottom => (
-                        mount.seating_plane_z - MCU_BOARD_THICKNESS_MM - protrusion,
-                        -mount.pcb_thickness_mm
-                            - (mount.seating_plane_z - MCU_BOARD_THICKNESS_MM - protrusion),
-                    ),
+            if pins && carrier_h > 1e-9 {
+                let (z, height) = if top {
+                    (seating - carrier_h, carrier_h)
+                } else {
+                    (seating, carrier_h)
+                };
+                volumes.push(MountOccupancy {
+                    id: format!("{}:carrier:{tag}", mount.part_id),
+                    opening: CaseOpening {
+                        points: polygon.clone(),
+                        z,
+                        height,
+                    },
+                    purpose: ObstaclePurpose::Protected,
+                });
+            }
+        }
+        if pins {
+            for (index, at) in group.positions_board.iter().enumerate() {
+                let Some(square) = pin_square(*at) else {
+                    continue;
+                };
+                let tag = format!("{}:p{index}", group.id);
+                let (z, height) = if top {
+                    (
+                        support,
+                        seating + MCU_BOARD_THICKNESS_MM + protrusion - support,
+                    )
+                } else {
+                    let bottom = seating - MCU_BOARD_THICKNESS_MM - protrusion;
+                    (bottom, support - bottom)
                 };
                 if height > 1e-9 {
                     volumes.push(MountOccupancy {
                         id: format!("{}:pins:{tag}", mount.part_id),
                         opening: CaseOpening {
-                            points: polygon.clone(),
+                            points: square.clone(),
                             z,
                             height,
                         },
                         purpose: ObstaclePurpose::Protected,
                     });
                 }
-                if carrier {
-                    let (z, height) = match mount.mounting_face {
-                        Band::PcbTop => (
-                            (mount.seating_plane_z - CARRIER_HEIGHT_MM).max(0.0),
-                            (CARRIER_HEIGHT_MM).min(mount.seating_plane_z),
-                        ),
-                        Band::PcbBottom => (
-                            mount.seating_plane_z,
-                            CARRIER_HEIGHT_MM.min(-mount.pcb_thickness_mm - mount.seating_plane_z),
-                        ),
-                    };
-                    if height > 1e-9 {
-                        volumes.push(MountOccupancy {
-                            id: format!("{}:carrier:{tag}", mount.part_id),
-                            opening: CaseOpening {
-                                points: polygon.clone(),
-                                z,
-                                height,
-                            },
-                            purpose: ObstaclePurpose::Protected,
-                        });
-                    }
-                }
-                let (z, height) = match mount.mounting_face {
-                    Band::PcbTop => (
-                        -mount.pcb_thickness_mm - TAIL_PROTRUSION_MM,
+                let (z, height) = if top {
+                    (
+                        support - mount.pcb_thickness_mm - TAIL_PROTRUSION_MM,
                         TAIL_PROTRUSION_MM,
-                    ),
-                    Band::PcbBottom => (0.0, TAIL_PROTRUSION_MM),
+                    )
+                } else {
+                    (support + mount.pcb_thickness_mm, TAIL_PROTRUSION_MM)
                 };
                 volumes.push(MountOccupancy {
                     id: format!("{}:tails:{tag}", mount.part_id),
                     opening: CaseOpening {
-                        points: polygon.clone(),
+                        points: square,
                         z,
                         height,
                     },
@@ -774,9 +878,11 @@ pub fn under_mcu_corridor(mount: &ResolvedPartMount, part: &Part) -> Option<Unde
         .iter()
         .map(|at| crate::geometry::part_to_world(*at, &part.pose, part.side.clone()))
         .collect();
-    let z_range = match mount.mounting_face {
-        Band::PcbTop => (0.0, mount.seating_plane_z),
-        Band::PcbBottom => (mount.seating_plane_z, -mount.pcb_thickness_mm),
+    let support = mount.support_face_z();
+    let z_range = if mount.mounting_face == Band::PcbTop {
+        (support, mount.seating_plane_z)
+    } else {
+        (mount.seating_plane_z, support)
     };
     let height_mm = (z_range.1 - z_range.0).max(0.0);
     if height_mm <= 1e-9 {
