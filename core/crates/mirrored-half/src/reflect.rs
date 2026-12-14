@@ -331,6 +331,7 @@ mod tests {
     fn battery_config(
         angle_deg: f64,
         recess_in_wedge: bool,
+        recess_in_floor: bool,
     ) -> crate::model::MechanicalConfiguration {
         let mut config: crate::model::MechanicalConfiguration =
             serde_json::from_value(serde_json::json!({
@@ -348,6 +349,7 @@ mod tests {
                 "cableExit": { "x": 18.0, "y": 5.0 },
                 "angleDeg": angle_deg,
                 "recessInWedge": recess_in_wedge,
+                "recessInFloor": recess_in_floor,
             }))
             .expect("battery parses"),
         );
@@ -371,7 +373,7 @@ mod tests {
     fn mechanical_mirroring_reflects_battery_yaw_and_keeps_wedge_recess() {
         let mirror = x_axis_mirror();
         for (source, expected) in [(0.0, 0.0), (30.0, -30.0), (90.0, -90.0), (180.0, 180.0)] {
-            let config = battery_config(source, false);
+            let config = battery_config(source, false, false);
             let projected = mechanical(&mirror, &config, "destination");
             let battery = projected.battery.expect("battery projects");
             assert_eq!(battery.angle_deg, expected, "yaw {source} mirrors");
@@ -379,12 +381,21 @@ mod tests {
                 !battery.recess_in_wedge,
                 "the wedge recess flag is carried unchanged"
             );
+            assert!(
+                !battery.recess_in_floor,
+                "the floor recess flag is carried unchanged"
+            );
         }
-        let recessed = battery_config(30.0, true);
+        let recessed = battery_config(30.0, true, true);
         let projected = mechanical(&mirror, &recessed, "destination");
+        let projected_battery = projected.battery.expect("battery projects");
         assert!(
-            projected.battery.expect("battery projects").recess_in_wedge,
+            projected_battery.recess_in_wedge,
             "a recessed battery stays recessed through mirroring"
+        );
+        assert!(
+            projected_battery.recess_in_floor,
+            "a flat-floor recessed battery stays recessed through mirroring"
         );
     }
 
@@ -418,7 +429,7 @@ mod tests {
             0.0_f64.to_bits(),
             "a zero tenting angle keeps its sign bit"
         );
-        let mut config = battery_config(0.0, false);
+        let mut config = battery_config(0.0, false, false);
         config.battery.as_mut().expect("battery").follow_underside = true;
         let projected = mechanical(&mirror, &config, "destination");
         assert!(

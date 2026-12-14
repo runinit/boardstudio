@@ -63,6 +63,7 @@ pub enum BatteryChange {
     AutoPlace,
     SetRecessInWedge(bool),
     SetFollowUnderside(bool),
+    SetRecessInFloor(bool),
     SetSize(Vec3),
     SetCableWidth(f64),
     SetPosition(Vec2),

@@ -17,6 +17,16 @@ pub struct SlopedUnderside {
     pub cos: f64,
 }
 
+/// Whether the enclosure architecture and bottom material support sculpting a
+/// local interior battery pocket into the bottom case slab.
+///
+/// Flat sheet bottoms and Sandwich stacks cannot carry a sculpted pocket
+/// under their floor slab, so they keep the non-recessed placement.
+pub fn supports_solid_battery_pocket(config: &MechanicalConfiguration) -> bool {
+    !crate::mechanical::rules::uses_sheet_bottom(config)
+        && !matches!(config.architecture, EnclosureArchitecture::Sandwich { .. })
+}
+
 impl SlopedUnderside {
     /// A rearward-dropping underside plane for a positive typing angle, anchored
     /// at the front edge (`origin_xy.y`) where the underside sits at `z_front`.
@@ -222,9 +232,7 @@ impl SlopedUnderside {
     /// Flat sheet bottoms and Sandwich stacks cannot carry a sculpted pocket
     /// under their floor slab, so they keep the legacy flat placement.
     pub fn supports_wedge_recess(config: &MechanicalConfiguration) -> bool {
-        Self::has_underside_tilt(&config.exterior_profile)
-            && !crate::mechanical::rules::uses_sheet_bottom(config)
-            && !matches!(config.architecture, EnclosureArchitecture::Sandwich { .. })
+        Self::has_underside_tilt(&config.exterior_profile) && supports_solid_battery_pocket(config)
     }
 
     /// Right-handed orthonormal frame `(plane_x, plane_y, up)` for the sloped

@@ -68,15 +68,18 @@ fn try_apply_battery(
                     preferred_angle_deg: Some(battery.angle_deg),
                     recess_in_wedge: battery.recess_in_wedge,
                     follow_underside: battery.follow_underside,
+                    recess_in_floor: battery.recess_in_floor,
                 };
                 let recess_in_wedge = battery.recess_in_wedge;
                 let follow_underside = battery.follow_underside;
+                let recess_in_floor = battery.recess_in_floor;
                 // A size that fits nowhere stays where it was, resized in place, so
                 // the user can still drag it; resolution reports the conflict.
                 battery = fit_battery(document, board_contours, target, configuration, &fit)?
                     .map(|fitted| MechanicalBattery {
                         recess_in_wedge,
                         follow_underside,
+                        recess_in_floor,
                         ..fitted
                     })
                     .unwrap_or_else(|| MechanicalBattery {
@@ -122,6 +125,13 @@ fn try_apply_battery(
                 .ok_or("Add a battery envelope before changing its wedge recess.")?;
             battery.recess_in_wedge = *recess_in_wedge;
         }
+        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(recess_in_floor)) => {
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("Add a battery envelope before changing its flat-floor recess.")?;
+            battery.recess_in_floor = *recess_in_floor;
+        }
         MechanicalChange::Battery(BatteryChange::SetFollowUnderside(follow_underside)) => {
             let mut battery = configuration
                 .battery
@@ -155,6 +165,7 @@ fn try_apply_battery(
                         preferred_angle_deg: Some(battery.angle_deg),
                         recess_in_wedge: battery.recess_in_wedge,
                         follow_underside: true,
+                        recess_in_floor: battery.recess_in_floor,
                     };
                     if let Some(nudged) =
                         fit_battery(document, board_contours, target, configuration, &fit)?
@@ -163,6 +174,7 @@ fn try_apply_battery(
                             preset: battery.preset,
                             recess_in_wedge: battery.recess_in_wedge,
                             follow_underside: true,
+                            recess_in_floor: battery.recess_in_floor,
                             ..nudged
                         };
                     }
@@ -257,6 +269,7 @@ fn try_apply_battery(
                 preferred_angle_deg: None,
                 recess_in_wedge: battery.recess_in_wedge,
                 follow_underside: battery.follow_underside,
+                recess_in_floor: battery.recess_in_floor,
             };
             let placed = fit_battery(document, board_contours, target, configuration, &fit)?
                 .ok_or_else(|| {
@@ -269,6 +282,7 @@ fn try_apply_battery(
                 preset: battery.preset,
                 recess_in_wedge: battery.recess_in_wedge,
                 follow_underside: battery.follow_underside,
+                recess_in_floor: battery.recess_in_floor,
                 ..placed
             });
         }

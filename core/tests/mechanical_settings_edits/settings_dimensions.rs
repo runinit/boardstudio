@@ -26,6 +26,7 @@ fn battery_follow_underside_toggles_and_requires_an_envelope() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     assert_eq!(
@@ -244,6 +245,7 @@ fn enabling_a_wired_battery_uses_reference_defaults_and_preserves_other_settings
             angle_deg: 0.0,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             preset: None,
         })
     );
@@ -273,6 +275,7 @@ fn removing_a_battery_preserves_all_non_battery_settings() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let before = stored(&doc).clone();
@@ -318,6 +321,7 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     // The 52-variant flat dimensions collapse into the typed variants:
@@ -366,6 +370,7 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
             angle_deg: 0.0,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             preset: None,
         })
     );
@@ -438,6 +443,7 @@ fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let turned = set(

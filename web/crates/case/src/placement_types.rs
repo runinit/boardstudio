@@ -254,6 +254,27 @@ impl BatteryPlacementSummary {
                     incomplete: false,
                 });
             }
+            if fit.recessed_in_floor {
+                let prefix = below_prefix.as_deref().unwrap_or("Fits");
+                let mut detail_lines = vec![if all_refs.is_empty() {
+                    "Recessed in flat bottom floor pocket.".to_owned()
+                } else {
+                    format!("Recessed in flat bottom floor pocket below {all_refs}.")
+                }];
+                if let Some(stock) = fit.pocket_floor_stock_mm.filter(|s| s.is_finite()) {
+                    detail_lines.push(format!(
+                        "Remaining solid pocket floor: {stock:.2} mm (flat outer bottom)."
+                    ));
+                }
+                detail_lines.push(format!("Resulting case height: {total:.1} mm (unchanged)."));
+                return Some(Self {
+                    status_label: format!("{prefix} · fits in floor pocket · {total:.1} mm"),
+                    detail_lines,
+                    tone: StatusBadgeTone::Ready,
+                    blocked: false,
+                    incomplete: false,
+                });
+            }
             let mut detail_lines = Vec::new();
             if !all_refs.is_empty() {
                 detail_lines.push(format!(
@@ -286,6 +307,13 @@ impl BatteryPlacementSummary {
         }
         if fit.recessed_in_wedge {
             detail_lines.push("Partially recessed in underside wedge.".to_owned());
+        } else if fit.recessed_in_floor {
+            detail_lines.push("Partially recessed in flat bottom floor pocket.".to_owned());
+            if let Some(stock) = fit.pocket_floor_stock_mm.filter(|s| s.is_finite()) {
+                detail_lines.push(format!(
+                    "Remaining solid pocket floor: {stock:.2} mm (flat outer bottom)."
+                ));
+            }
         }
         detail_lines.push(format!(
             "Resulting case height: {total_text} (was {accepted_text}, {delta_text})."
@@ -722,6 +750,29 @@ fn project_battery_conflict(
                 } else {
                     format!("Pocket floor falls below {required_mm:.1} mm minimum.")
                 };
+                push_unique(&mut detail_lines, detail);
+            }
+            BatteryBlockReason::WeightOverlap {
+                weight_id,
+                exposed,
+                remaining_web_mm,
+                required_mm,
+            } => {
+                covered_blockers.insert(format!("weight:{weight_id}"));
+                let (headline, detail) = if *exposed && remaining_web_mm.is_finite() {
+                    (
+                        format!("Weight bay {weight_id} web too thin · move battery"),
+                        format!(
+                            "Floor pocket leaves only {remaining_web_mm:.2} mm web above exposed weight bay '{weight_id}' (needs {required_mm:.1} mm)."
+                        ),
+                    )
+                } else {
+                    (
+                        format!("Weight bay {weight_id} overlaps pocket · move battery"),
+                        format!("Recessed battery pocket overlaps weight bay '{weight_id}'."),
+                    )
+                };
+                push_unique(&mut headlines, headline);
                 push_unique(&mut detail_lines, detail);
             }
             BatteryBlockReason::ClosureReach(message) => {

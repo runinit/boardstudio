@@ -111,6 +111,8 @@ impl ArchitectureCompiler for GasketCompiler {
                     keepouts: ctx.keepouts,
                     accepted_contours: ctx.contours,
                     shell_openings: &shell_openings,
+                    battery_has_gasket_clearance: ctx.datums.battery_recessed
+                        || ctx.datums.battery_gasket_clearance > 1e-6,
                 },
             )
         {

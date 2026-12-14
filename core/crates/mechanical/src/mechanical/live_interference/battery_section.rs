@@ -882,7 +882,7 @@ pub fn project_battery_section(
     };
 
     let pocket_floor_profile_sz = fit.and_then(|f| {
-        if !f.recessed_in_wedge {
+        if !f.is_recessed() {
             return None;
         }
         let b_min_s = battery_outline_sz
@@ -1548,5 +1548,54 @@ mod tests {
         assert!(fit.deepest_bottom_z.is_finite());
         assert!(section.is_schematic);
         assert!(!section.deepest_bottom_z.is_finite());
+    }
+
+    #[test]
+    fn vertical_section_projects_flat_floor_battery_pocket_with_flat_outer_bottom() {
+        let mut doc = ProjectDoc::empty("flat-pocket", "Flat Pocket");
+        doc.boards.push(board("board", vec![], 1.6));
+        let contours = vec![rectangle(0.0, 0.0, 120.0, 80.0)];
+        let mut cfg = rigid_configuration("board");
+        cfg.exterior_profile.typing_angle_deg = 0.0;
+        cfg.bottom_thickness = 3.0;
+        doc.mechanical = Some(cfg);
+
+        let mut bat = battery();
+        bat.at = Vec2 { x: 60.0, y: 40.0 };
+        bat.cable_exit = Vec2 { x: 75.0, y: 40.0 };
+        bat.recess_in_wedge = false;
+        bat.recess_in_floor = true;
+        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
+        let item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        let fit = item_eval.battery_fit.as_ref().expect("fit present");
+        assert!(fit.recessed_in_floor && !fit.recessed_in_wedge);
+        let stock = fit.pocket_floor_stock_mm.expect("pocket floor stock");
+        assert!(
+            (stock - 1.2).abs() < 1e-6,
+            "expected 1.2 mm stock, got {stock}"
+        );
+
+        let section = eval
+            .project_battery_section(&draft, &item_eval)
+            .expect("section projected");
+        let pocket = section
+            .pocket_floor_profile_sz
+            .as_ref()
+            .expect("flat-floor pocket profile present");
+        assert!(pocket.iter().all(|&(_, z)| {
+            (z - fit.datums.battery_z).abs() < 1e-6 && z < section.inner_floor_z - 1e-6
+        }));
+        assert!(
+            section
+                .outer_bottom_profile_sz
+                .iter()
+                .all(|&(_, z)| (z - fit.bottom_z).abs() < 1e-6)
+        );
+        assert!(
+            section
+                .text_summary
+                .iter()
+                .any(|(term, val)| term == "Pocket floor stock" && val == "1.20 mm")
+        );
     }
 }

@@ -2916,6 +2916,7 @@ fn cell(at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     }
 }
@@ -3193,6 +3194,7 @@ fn battery_cell(
         angle_deg,
         recess_in_wedge,
         follow_underside,
+        recess_in_floor: false,
         preset: None,
     }
 }
@@ -6510,6 +6512,7 @@ fn find_best_battery_placement_validates_against_draft_peers_and_respects_locked
         locked_local_exit: Some(Vec2 { x: 18.0, y: 0.0 }),
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         search_margin_mm: cfg.clearance,
         preset: None,
         allow_dimension_swap: false,
@@ -6733,6 +6736,7 @@ fn find_best_battery_placement_continues_past_draft_peer_blocked_finalists() {
         locked_local_exit: Some(Vec2 { x: 15.0, y: 0.0 }),
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         search_margin_mm: cfg.clearance,
         preset: None,
         allow_dimension_swap: false,
@@ -6875,6 +6879,7 @@ fn find_best_battery_placement_uses_fine_grid_fallback_when_all_coarse_finalists
         locked_local_exit: Some(Vec2 { x: 0.0, y: 0.0 }),
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         search_margin_mm: cfg.clearance,
         preset: None,
         allow_dimension_swap: false,

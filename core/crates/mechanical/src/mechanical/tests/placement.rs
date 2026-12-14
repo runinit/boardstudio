@@ -89,6 +89,7 @@ fn keepout_entries_have_finite_z_extents() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     config.mounts.push(Mount {
@@ -1124,6 +1125,7 @@ fn cell_fit(long: f64, short: f64) -> crate::mechanical::placement::BatteryFit {
         preferred_angle_deg: None,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
     }
 }
 
@@ -1229,6 +1231,7 @@ fn follow_underside_keeps_the_choice_and_scores_the_sloped_pocket() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: true,
+        recess_in_floor: false,
         preset: None,
     });
     assert!(SlopedUnderside::supports_wedge_recess(&config));
@@ -1282,6 +1285,7 @@ fn battery_fit_finds_tight_centerline_slot_and_prefers_hotswap_over_pin_depth() 
         preferred_angle_deg: None,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
     };
     let placed = battery_fit(&config, &narrow, None, &map, &fit)
         .expect("centerline injection must find the exact-fit 31.2 mm slot");

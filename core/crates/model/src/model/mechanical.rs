@@ -602,6 +602,12 @@ pub struct MechanicalBattery {
     /// parallel to the sloped underside plane instead of cutting a horizontal pocket.
     #[serde(default, skip_serializing_if = "crate::model::components::is_false")]
     pub follow_underside: bool,
+    /// Whether solid flat-bottomed cases carve a local interior pocket downward
+    /// into spare bottom floor thickness (down to the process's recommended
+    /// pocket floor) while keeping the outer bottom flat. Opt-in (`false` by
+    /// default and omitted in JSON when `false`).
+    #[serde(default, skip_serializing_if = "crate::model::components::is_false")]
+    pub recess_in_floor: bool,
     /// The [`BATTERY_PRESETS`](crate::model::BATTERY_PRESETS) id this size came
     /// from; `None` is a custom size.
     #[serde(default, skip_serializing_if = "Option::is_none")]

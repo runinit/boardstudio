@@ -34,6 +34,10 @@ pub struct GasketInputs<'a> {
     /// re-planned. Passed explicitly so `generate` no longer reads them back
     /// off the bottom body mid-build.
     pub shell_openings: &'a [CaseOpening],
+    /// Whether datum solving already reserved gasket travel clearance above the
+    /// battery (either because the cell recesses into the bottom or fits above
+    /// the nominal floor with `gasket_clear` reserved in `battery_z`).
+    pub battery_has_gasket_clearance: bool,
 }
 
 /// Matches screw-closure insert installation to the top-case process.
@@ -130,6 +134,7 @@ pub(super) fn generate(
         keepouts,
         accepted_contours,
         shell_openings,
+        battery_has_gasket_clearance,
     } = inputs;
     let style = spec.style;
     let carrier = effective_carrier(spec);
@@ -173,6 +178,7 @@ pub(super) fn generate(
             settings,
             spec,
             foam,
+            battery_has_gasket_clearance,
         },
         out,
         component_volumes,

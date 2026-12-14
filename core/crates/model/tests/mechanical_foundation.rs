@@ -465,3 +465,30 @@ fn exterior_profile_max_height_mm_round_trips_and_validates() {
         assert!(err.contains("Maximum enclosure height"), "{err}");
     }
 }
+
+#[test]
+fn v10_battery_recess_in_floor_defaults_false_omits_when_false_and_round_trips() {
+    use boardstudio_model::model::MechanicalBattery;
+
+    let legacy: MechanicalBattery = serde_json::from_value(json!({
+        "size": { "x": 30.0, "y": 20.0, "z": 6.0 },
+        "at": { "x": 0.0, "y": 0.0 },
+        "cableExit": { "x": 15.0, "y": 0.0 }
+    }))
+    .expect("v10 battery without recessInFloor loads");
+    assert!(!legacy.recess_in_floor);
+    let encoded_default = to_value(&legacy).expect("serializes");
+    assert!(
+        encoded_default.get("recessInFloor").is_none(),
+        "recessInFloor must be omitted when false: {encoded_default}"
+    );
+
+    let mut enabled = legacy;
+    enabled.recess_in_floor = true;
+    let encoded_enabled = to_value(&enabled).expect("serializes");
+    assert_eq!(encoded_enabled["recessInFloor"], json!(true));
+    assert_eq!(
+        serde_json::from_value::<MechanicalBattery>(encoded_enabled).expect("round-trips"),
+        enabled
+    );
+}

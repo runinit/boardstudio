@@ -142,6 +142,7 @@ impl BatteryHeightMapKey {
         }
         bat_hash.mix_bool(battery.recess_in_wedge);
         bat_hash.mix_bool(battery.follow_underside);
+        bat_hash.mix_bool(battery.recess_in_floor);
         if let Some(preset) = battery.preset.as_deref() {
             bat_hash.mix_bytes(preset.as_bytes());
         }
@@ -755,6 +756,7 @@ mod tests {
             angle_deg,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             preset: None,
         }
     }
@@ -803,6 +805,13 @@ mod tests {
         assert_ne!(
             k_start,
             BatteryHeightMapKey::from_inputs(1, &cfg_cap, Some(18.0), &draft, &b1)
+        );
+
+        let mut b_floor = b1.clone();
+        b_floor.recess_in_floor = true;
+        assert_ne!(
+            k_start,
+            BatteryHeightMapKey::from_inputs(1, &cfg, Some(18.0), &draft, &b_floor)
         );
     }
 

@@ -843,6 +843,7 @@ mod render_tests {
                 angle_deg: 0.0,
                 recess_in_wedge,
                 follow_underside,
+                recess_in_floor: false,
                 preset: None,
             });
             mech.exterior_profile.typing_angle_deg = typing_angle_deg;
@@ -904,17 +905,127 @@ mod render_tests {
             );
         }
 
-        // A flat case hides both toggles even when the cell asked for a recess.
+        // A flat case hides wedge toggles, and exposes flat-floor recess on solid bottoms with spare-stock hint.
         let flat = render(0.0, 0.0, true, false);
         assert!(contains_rendered_text(&flat, "Angle"));
         assert!(contains_rendered_text(&flat, "°"));
         assert!(!contains_rendered_text(&flat, recess));
         assert!(!contains_rendered_text(&flat, follow));
+        assert!(contains_rendered_text(
+            &flat,
+            "Recess into flat bottom floor"
+        ));
+        assert!(contains_rendered_text(
+            &flat,
+            "Carves a local interior pocket down to 1.2 mm remaining solid floor (up to 1.8 mm thinner case, flat outer bottom)."
+        ));
+
+        // Zero spare floor stock explains the target floor threshold.
+        {
+            let mut thin_mech = default_mech_config("board");
+            thin_mech.bottom_thickness = 1.2;
+            thin_mech.battery = Some(MechanicalBattery {
+                cable_width: Some(2.0),
+                size: Vec3 {
+                    x: 30.0,
+                    y: 20.0,
+                    z: 6.0,
+                },
+                at: Vec2 { x: 20.0, y: 15.0 },
+                cable_exit: Vec2 { x: 37.0, y: 15.0 },
+                angle_deg: 0.0,
+                recess_in_wedge: false,
+                follow_underside: false,
+                recess_in_floor: false,
+                preset: None,
+            });
+            let thin_doc = TestDoc::new("flat-thin")
+                .board("board", &[])
+                .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+                .with(|doc| doc.mechanical = Some(thin_mech))
+                .build();
+            let runtime = Runtime::new().unwrap();
+            runtime.open_project(thin_doc).unwrap();
+            fn thin_host() -> Element {
+                let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+                use_hook(move || store.workspace.set(Workspace::Case));
+                let case_state = crate::workspace::use_case_workspace_state();
+                let on_finding = use_callback(|_: String| {});
+                let state = use_mechanical_settings(case_state, on_finding);
+                let slot = use_reactive_slot(state);
+                use_context_provider(|| MechanicalSettingsSlot(slot));
+                use_context_provider(|| store.instance_selection);
+                boardstudio_web_ui_model::state::use_test_case_generation_state();
+                let actions = crate::cad_presentation::compute_case_actions(true);
+                let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
+                use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
+                rsx! { MechanicalSettings { basics_only: false } }
+            }
+            let mut dom = VirtualDom::new(thin_host);
+            dom.provide_root_context(runtime);
+            dom.rebuild_to_vec();
+            assert!(contains_rendered_text(
+                &dom,
+                "Recess into flat bottom floor"
+            ));
+            assert!(contains_rendered_text(
+                &dom,
+                "Bottom floor thickness (1.2 mm) is already at or below the 1.2 mm target pocket floor; increase Bottom thickness to reclaim height."
+            ));
+
+            // Unsupported flat bottom (Sandwich): hidden when false, stays toggleable with warning hint when true.
+            for (enabled, expect_toggle) in [(false, false), (true, true)] {
+                let mut sw_mech = default_mech_config("board");
+                sw_mech.architecture =
+                    crate::mechanical_settings::architecture::default_architecture(
+                        crate::mechanical_settings::architecture::ArchitectureKind::Sandwich,
+                    );
+                sw_mech.battery = Some(MechanicalBattery {
+                    cable_width: Some(2.0),
+                    size: Vec3 {
+                        x: 30.0,
+                        y: 20.0,
+                        z: 6.0,
+                    },
+                    at: Vec2 { x: 20.0, y: 15.0 },
+                    cable_exit: Vec2 { x: 37.0, y: 15.0 },
+                    angle_deg: 0.0,
+                    recess_in_wedge: false,
+                    follow_underside: false,
+                    recess_in_floor: enabled,
+                    preset: None,
+                });
+                let sw_doc = TestDoc::new("flat-sandwich")
+                    .board("board", &[])
+                    .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+                    .with(|doc| doc.mechanical = Some(sw_mech))
+                    .build();
+                let sw_rt = Runtime::new().unwrap();
+                sw_rt.open_project(sw_doc).unwrap();
+                let mut sw_dom = VirtualDom::new(thin_host);
+                sw_dom.provide_root_context(sw_rt);
+                sw_dom.rebuild_to_vec();
+                assert_eq!(
+                    contains_rendered_text(&sw_dom, "Recess into flat bottom floor"),
+                    expect_toggle
+                );
+                if enabled {
+                    assert!(contains_rendered_text(
+                        &sw_dom,
+                        "This bottom architecture cannot carry an interior floor pocket; turn this off or switch to a solid bottom."
+                    ));
+                }
+            }
+        }
 
         // Without a recess the follow toggle stays hidden even with a tilt.
         let not_recessed = render(6.0, 10.0, false, false);
         assert!(contains_rendered_text(&not_recessed, recess));
         assert!(!contains_rendered_text(&not_recessed, follow));
+        assert!(!contains_rendered_text(
+            &not_recessed,
+            "Recess into flat bottom floor"
+        ));
     }
 
     #[test]
@@ -3812,6 +3923,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     };
     let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
@@ -3834,6 +3946,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         enclosure_top_z: 8.9,
         enclosure_height_mm: 18.4,
         recessed_in_wedge: false,
+        recessed_in_floor: false,
         sloped: false,
         gasket_clearance_mm: 0.3,
         limiting_obstacles: Vec::new(),
@@ -3901,6 +4014,32 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         "Below SW2, SW9 · fits in wedge · 18.4 mm"
     );
     assert_eq!(wedge.tone, StatusBadgeTone::Ready);
+
+    // 2b. Fits using flat-floor pocket
+    let mut floor_fit = base_fit.clone();
+    floor_fit.recessed_in_floor = true;
+    floor_fit.pocket_floor_stock_mm = Some(1.2);
+    let floor_summary = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(floor_fit), vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        floor_summary.status_label,
+        "Fits · fits in floor pocket · 18.4 mm"
+    );
+    assert!(
+        floor_summary
+            .detail_lines
+            .iter()
+            .any(|l| l == "Remaining solid pocket floor: 1.20 mm (flat outer bottom)."),
+        "{:?}",
+        floor_summary.detail_lines
+    );
 
     // 3. Taller, thinner, and sub-0.05 mm extra-precision delta
     let mut taller_fit = base_fit.clone();
@@ -3998,6 +4137,24 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         (
             BatteryBlockReason::ClosureReach("screws too short".into()),
             "Closure screws cannot reach",
+        ),
+        (
+            BatteryBlockReason::WeightOverlap {
+                weight_id: "brass".into(),
+                exposed: false,
+                remaining_web_mm: 0.0,
+                required_mm: 1.0,
+            },
+            "Weight bay brass overlaps pocket · move battery",
+        ),
+        (
+            BatteryBlockReason::WeightOverlap {
+                weight_id: "brass-exp".into(),
+                exposed: true,
+                remaining_web_mm: 0.4,
+                required_mm: 1.0,
+            },
+            "Weight bay brass-exp web too thin · move battery",
         ),
     ] {
         let mut fit = base_fit.clone();
@@ -4139,6 +4296,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     };
     let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
@@ -4167,6 +4325,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
             enclosure_top_z: 8.9,
             enclosure_height_mm: 18.4,
             recessed_in_wedge: false,
+            recessed_in_floor: false,
             sloped: false,
             gasket_clearance_mm: 0.0,
             limiting_obstacles: Vec::new(),
@@ -4221,6 +4380,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
         enclosure_top_z: 8.9,
         enclosure_height_mm: 18.4,
         recessed_in_wedge: false,
+        recessed_in_floor: false,
         sloped: false,
         gasket_clearance_mm: 0.0,
         limiting_obstacles: Vec::new(),
@@ -4380,6 +4540,7 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
 
@@ -4747,6 +4908,7 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let mut right_mech = default_mech_config("right-board");
@@ -4762,6 +4924,7 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let mut pair_doc: ProjectDoc = TestDoc::new("max-height-pair-seeding")

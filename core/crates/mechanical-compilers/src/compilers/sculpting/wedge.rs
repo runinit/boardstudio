@@ -1,8 +1,7 @@
 use super::*;
 use crate::geometry2d::{centered_rect, contour_bounds, overlaps};
 use crate::mechanical::tilt::ResolvedUnderside;
-use crate::mechanical::{dfm, part_geometry};
-use boardstudio_contracts::polygon_contains;
+use crate::mechanical::{battery_fit, dfm};
 
 /// Battery pocket subtraction staged by the underside sculpting pass.
 enum BatteryPocketCut {
@@ -139,45 +138,14 @@ pub(super) fn apply_typing_wedge(
     let sloped_mode = ctx.datums.battery_sloped;
     let footprint_sloped = sloped_mode.then_some(&sloped_zero);
     if let Some(battery) = battery_recess {
-        let keepout = part_geometry::effective_battery_keepout(
+        let (ring, points) = battery_fit::build_battery_pocket_geometry(
+            ctx.config,
+            &body_id,
+            &bodies[index].contours,
             battery,
             footprint_sloped,
-            ctx.config.clearance,
+            floor_top - ctx.datums.battery_z,
         );
-        let mut points = keepout.clone();
-        let mut ring = ExactRing::from_polygon(&keepout);
-        if pocket_tool {
-            let depth = floor_top - ctx.datums.battery_z;
-            if let Some(radius) = dfm::cavity_corner_radius(ctx.config, &body_id, depth) {
-                let expanded_margin = dfm::cavity_clearance(ctx.config.clearance, Some(radius));
-                let expanded = part_geometry::effective_battery_keepout(
-                    battery,
-                    footprint_sloped,
-                    expanded_margin,
-                );
-                let outer = bodies[index]
-                    .contours
-                    .iter()
-                    .find(|contour| !contour.hole && polygon_contains(&contour.points, battery.at))
-                    .or_else(|| bodies[index].contours.iter().find(|contour| !contour.hole));
-                if let Some(outer) = outer
-                    && let Some(((_, sampled), (_, exact))) = crate::case::fillet_profile_with_arcs(
-                        &outer.points,
-                        std::slice::from_ref(&expanded),
-                        radius,
-                    )
-                {
-                    ring = exact
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| ExactRing::from_polygon(&expanded));
-                    points = sampled.into_iter().next().unwrap_or(expanded);
-                } else {
-                    ring = ExactRing::from_polygon(&expanded);
-                    points = expanded;
-                }
-            }
-        }
         // Highest `z_front` that still leaves `min_floor` perpendicular stock
         // between the pocket floor and the sloped underside at the pocket entry
         // (or between the tilted cell top and the battery ceiling).
@@ -422,4 +390,98 @@ pub(super) fn apply_typing_wedge(
             floor_offset_mm: underside_floor_offset,
         });
     (battery_pose, underside_plane)
+}
+
+/// Carve a local interior flat-floor pocket downward into spare solid bottom
+/// slab thickness when requested by a flat-bottomed build.
+pub(super) fn apply_flat_floor_battery_pocket(
+    ctx: &CompileContext<'_>,
+    bodies: &mut [CaseIR],
+    diagnostics: &mut Vec<Finding>,
+) {
+    if !ctx.datums.battery_recessed || !battery_fit::supports_flat_floor_pocket(ctx.config) {
+        return;
+    }
+    let Some(battery) = ctx
+        .config
+        .battery
+        .as_ref()
+        .filter(|battery| battery.recess_in_floor)
+    else {
+        return;
+    };
+    let floor_top = ctx.datums.floor_z;
+    if floor_top <= ctx.datums.battery_z + 1e-6 {
+        return;
+    }
+    let Some(index) = shell_index(bodies, BodyRole::BottomCase) else {
+        return;
+    };
+    let body_id = bodies[index].body.id.clone();
+    let depth = floor_top - ctx.datums.battery_z;
+    let min_floor = dfm::bottom_rules(ctx.config)
+        .map_or(1.0, |rules| rules.min_pocket_floor.0)
+        .max(1.0);
+    let floor_stock = ctx.datums.battery_z - ctx.datums.bottom_z;
+    if !floor_stock.is_finite() || floor_stock < min_floor - 1e-6 {
+        diagnostics.push(case_finding(
+            "mechanical:battery-floor-pocket-clearance",
+            Severity::Error,
+            format!(
+                "The flat-floor battery pocket would leave only {floor_stock:.2} mm of solid \
+                 floor; {min_floor:.2} mm is required. The pocket was not cut."
+            ),
+            vec!["battery".into(), body_id],
+        ));
+        return;
+    }
+    let (ring, points) = battery_fit::build_battery_pocket_geometry(
+        ctx.config,
+        &body_id,
+        &bodies[index].contours,
+        battery,
+        None,
+        depth,
+    );
+    let (lo, hi) = contour_bounds(&bodies[index].contours);
+    let center = Vec2 {
+        x: (lo.x + hi.x) / 2.0,
+        y: (lo.y + hi.y) / 2.0,
+    };
+    let conflicts = battery_fit::flat_floor_weight_conflicts(
+        ctx.config, ctx.datums, &points, center, min_floor,
+    );
+    if !conflicts.is_empty() {
+        for conflict in conflicts {
+            let message = if conflict.exposed {
+                format!(
+                    "The recessed battery pocket leaves only {:.2} mm of floor web above \
+                     exposed weight bay '{}'; {:.2} mm is required. The pocket was not cut.",
+                    conflict.remaining_web_mm, conflict.weight_id, conflict.required_mm
+                )
+            } else {
+                format!(
+                    "The recessed battery pocket overlaps weight bay '{}'; review the \
+                     underside layout. The pocket was not cut.",
+                    conflict.weight_id
+                )
+            };
+            diagnostics.push(case_finding(
+                "mechanical:battery-weight-overlap",
+                Severity::Error,
+                message,
+                vec!["battery".into(), format!("weight:{}", conflict.weight_id)],
+            ));
+        }
+        return;
+    }
+    let body = &mut bodies[index].body;
+    let id = unique_op_id_in_ops(&body.ops, "battery-pocket");
+    body.ops.push(BodyOp::SubtractPrism {
+        id,
+        ring,
+        z_min: ctx.datums.battery_z,
+        z_max: floor_top,
+        semantic: Some(FeatureSemantic::BatteryPocket),
+    });
 }

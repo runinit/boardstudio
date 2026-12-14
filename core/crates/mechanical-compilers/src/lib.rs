@@ -37,8 +37,8 @@ pub mod mechanical {
     pub use crate::stages;
     pub use boardstudio_core_mechanical_base::mechanical::{
         ClosureProposalCache, DEFAULT_BOTTOM_FOAM_THICKNESS, MechanicalChange, MechanicalEdit,
-        MechanicalInputs, MechanicalTarget, auto_port_candidates, battery_keepout, builtin_profile,
-        change, clearance, datums, default_layer_process, default_material,
+        MechanicalInputs, MechanicalTarget, auto_port_candidates, battery_fit, battery_keepout,
+        builtin_profile, change, clearance, datums, default_layer_process, default_material,
         default_plate_foam_thickness, default_plate_thickness, dfm, empty_assembly,
         expanded_outline, features, foam, generator_switch_family, halves, inferred_switch_family,
         inside_outline, is_monolithic_tray, is_switch_position, joints, keepouts,

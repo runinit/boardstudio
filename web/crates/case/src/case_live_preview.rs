@@ -771,7 +771,7 @@ impl PlacementLiveCache {
         let fit = fit?;
         let accepted = session.evaluator.accepted_enclosure_height_mm()?;
         let delta = fit.enclosure_height_mm - accepted;
-        if delta.abs() >= 0.005 || (fit.recessed_in_wedge && !fit.limiting_obstacles.is_empty()) {
+        if delta.abs() >= 0.005 || (fit.is_recessed() && !fit.limiting_obstacles.is_empty()) {
             Some(LiveCallout {
                 text: summary.status_label,
                 at: cell_at,

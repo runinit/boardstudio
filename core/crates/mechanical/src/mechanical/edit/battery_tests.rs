@@ -467,6 +467,7 @@ fn auto_place_moves_a_saved_origin_battery_into_one_split_half() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let mut document = outlined(&[(-60.0, 0.0), (60.0, 0.0)], Some(configuration));
@@ -911,6 +912,7 @@ fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     document.mechanical = Some(cfg);
@@ -1746,5 +1748,170 @@ fn max_height_mm_architecture_switch_local_split_tolerance_and_roundtrip() {
         micro_err.contains(&format!("{base_h:.6}"))
             && micro_err.contains(&format!("{:.6}", base_h - 0.000002)),
         "expected 6-decimal distinct required vs limit strings: {micro_err}"
+    );
+}
+
+#[test]
+fn flat_floor_recess_toggle_requires_envelope_and_persists_across_refits() {
+    let target = board_target();
+    let mut empty_doc = outlined(&[(120.0, 90.0)], None);
+    let err = apply(
+        &mut empty_doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
+            mounting_hole: None,
+        },
+    )
+    .expect_err("setting recess_in_floor without a battery must fail");
+    assert!(err.contains("battery"), "{err}");
+
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let before = enable_battery(&mut document, target.clone());
+    assert!(!before.recess_in_floor);
+
+    let recessed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
+    )
+    .unwrap();
+    assert!(recessed.recess_in_floor);
+
+    let preset = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetPreset(Some("302025".into()))),
+    )
+    .unwrap();
+    assert!(
+        preset.recess_in_floor,
+        "SetPreset must preserve recess_in_floor"
+    );
+
+    let followed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
+    )
+    .unwrap();
+    assert!(
+        followed.recess_in_floor,
+        "SetFollowUnderside must preserve recess_in_floor"
+    );
+
+    let auto_placed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
+    assert!(
+        auto_placed.recess_in_floor,
+        "AutoPlace must preserve recess_in_floor"
+    );
+
+    let cleared = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(false)),
+    )
+    .unwrap();
+    assert!(!cleared.recess_in_floor);
+}
+
+#[test]
+fn enabling_flat_floor_recess_rescues_tight_max_height_cap_and_supports_partial_repair() {
+    let target = board_target();
+    let mut doc = outlined(&[(120.0, 90.0)], None);
+    doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let mut cfg = edit_configuration();
+    cfg.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::Recessed,
+        rim_height_mm: None,
+    };
+    cfg.exterior_profile = ExteriorProfileSpec::default();
+    cfg.bottom_thickness = 3.0;
+    doc.mechanical = Some(cfg);
+
+    enable_battery(&mut doc, target.clone());
+    let flat_h = resolved(&doc, &target).0.enclosure_height_mm.unwrap();
+
+    // Verify exact 1.8 mm height savings (3.0 mm bottom slab -> 1.2 mm FDM target pocket floor).
+    let mut probe_recess = doc.clone();
+    edit(
+        &mut probe_recess,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
+    )
+    .unwrap();
+    let recessed_h = resolved(&probe_recess, &target)
+        .0
+        .enclosure_height_mm
+        .unwrap();
+    assert!(
+        ((flat_h - recessed_h) - 1.8).abs() < 1e-6,
+        "expected exact 1.8 mm height reduction on 3.0 mm slab: flat={flat_h}, recessed={recessed_h}"
+    );
+
+    // Loaded document already over a tight cap achievable ONLY with recess_in_floor = true.
+    let tight_cap = recessed_h + 0.05;
+    doc.mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .max_height_mm = Some(tight_cap);
+    edit(
+        &mut doc,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
+    )
+    .expect("enabling flat-floor recess satisfies tight max_height_mm cap");
+    assert!(resolved(&doc, &target).0.enclosure_height_mm.unwrap() <= tight_cap + 1e-6);
+    assert!(
+        edit(
+            &mut doc,
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetRecessInFloor(false)),
+        )
+        .is_err(),
+        "turning flat-floor recess off would breach the cap again and must reject"
+    );
+
+    // Partial-repair policy: an even tighter already-violated cap permits enabling
+    // recess_in_floor because height strictly decreases, while disabling it later rejects.
+    let mut strict_doc = outlined(&[(120.0, 90.0)], None);
+    strict_doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    strict_doc.mechanical = doc.mechanical.clone();
+    strict_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .recess_in_floor = false;
+    strict_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .max_height_mm = Some(recessed_h - 0.5);
+    edit(
+        &mut strict_doc,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
+    )
+    .expect("partial height reduction via SetRecessInFloor(true) must be permitted");
+    assert!(
+        edit(
+            &mut strict_doc,
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetRecessInFloor(false)),
+        )
+        .is_err(),
+        "reverting partial repair must reject"
     );
 }

@@ -445,6 +445,7 @@ fn project_case_emits_battery_body_and_invalidates_warm_key() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: Some("301230".into()),
     };
     let without_battery = Rc::new(CadScene {
@@ -544,6 +545,7 @@ fn battery_scene_with(
         angle_deg,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: Some("301230".into()),
     };
     let mut assembly =

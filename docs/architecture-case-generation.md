@@ -80,7 +80,7 @@ flowchart TD
         BLOCKED{"generation_blocked?"}
         PORTS["ports::fit_openings, apply_extra_ports (mechanical-base ports.rs) & top_windows::apply (mechanical-compilers)"]
         MODCASE["attach_case_supports (boardstudio-core-modules occupancy.rs): module supports & access cuts"]
-        SCULPT["compile_sculpting (mechanical-compilers sculpting.rs): typing/tenting wedge, horizontal or SubtractSlopedPocket BatteryPocket, battery_pose, chamfers, cross-bores"]
+        SCULPT["compile_sculpting (mechanical-compilers sculpting.rs): typing/tenting wedge, horizontal/flat-floor SubtractPrism or SubtractSlopedPocket BatteryPocket, battery_pose, chamfers, cross-bores"]
 
         ATTACH --> JOINTS --> BLOCKED
         BLOCKED -- No --> PORTS --> MODCASE
@@ -215,9 +215,29 @@ flowchart TD
     `PcbFr4`, `Sandwich`) emit `mechanical:battery-wedge-recess-unsupported` (`Info`)
     when the battery deepens `floor_z`.
   - `gasket/internal/envelope.rs` excludes `"battery"` from `occupied_bottom` when
-    recessed beneath `nominal_floor` so gasket travel is not subtracted twice.
+    recessed beneath `nominal_floor` or already carries `battery_has_gasket_clearance`
+    so gasket travel is not subtracted twice.
   - Disabling the battery (`SetBatteryEnabled(false)`) clears both `battery` and
     `battery_height = 0.0`, restoring the shallower floor.
+- **Opt-In Flat-Floor Battery Pocket (`MechanicalBattery::recess_in_floor`, `battery_fit.rs`, `sculpting/wedge.rs`)**:
+  - When a flat configuration (no typing/tenting tilt) sets `recess_in_floor: true`
+    (format-v10 default `false`, omitted in JSON when `false`), solid flat
+    enclosures (`Tray`, solid `Rigid`, `TwoPiece`, `TopMount`, `BottomMount`,
+    `IntegratedPlate`, `Gasket`) can carve a local interior `BodyOp::SubtractPrism`
+    (`FeatureSemantic::BatteryPocket`) downward into spare bottom slab thickness
+    down to the process's recommended pocket floor (`bottom_recommended_pocket_floor_mm`:
+    `1.2` mm FDM, `1.5` mm CNC Plastic, `1.0` mm SLA / MJF / CNC Metal / fallback)
+    while keeping the exterior bottom surface completely flat.
+  - Unsupported flat sheet (`CutSheet`, `PcbFr4`) and `Sandwich` bottoms keep
+    a full flat floor and emit `mechanical:battery-floor-pocket-unsupported` (`Info`).
+  - `flat_floor_weight_conflicts` (shared across `solve_battery_fit` and
+    `apply_flat_floor_battery_pocket`) blocks (`BatteryBlockReason::WeightOverlap` /
+    `mechanical:battery-weight-overlap` Error, skipping the pocket cut) whenever a
+    flat-floor pocket overlaps an internal recessed weight or leaves less than
+    `min_pocket_floor_mm` vertical web above an exposed underside weight.
+  - Strict CNC flat-floor pockets use shared `build_battery_pocket_geometry`
+    for `cavity_corner_radius` / `cavity_clearance` arc fillets, and `dfm.rs`
+    measures flat `BatteryPocket` floor stock directly from `opening.z - base`.
 - **Validation & Sculpting Horizontal or Sloped Battery Pocket (`mechanical-base part_geometry.rs`, `resolver.rs`, `mechanical-compilers sculpting/wedge.rs`, `cad/core/src/layered/brep3d/sloped_pocket.rs`)**:
   - `resolve_battery_space` checks positive finite dimensions, outline
     containment (`battery-containment`), cable exit (`battery-exit-containment`),
@@ -332,9 +352,10 @@ flowchart TD
   `+10°`) and `"Limit maximum height"` (`max_height_mm` + resolved total and
   near-boundary violation precision), and `BatteryBody` (`mechanical_settings/sections.rs`) exposes
   `MechanicalDimension::BatteryAngle` (`"°"`), the `"Recess into sloped underside"`
-  toggle (`SetBatteryRecessInWedge`) whenever typing or tenting tilt is active, and
-  the conditional `"Follow underside slope"` toggle (`SetBatteryFollowUnderside`)
-  when recessed; `case_handles.rs` projects the yaw-aligned cell bar and
+  toggle (`BatteryChange::SetRecessInWedge`) and conditional `"Follow underside slope"`
+  toggle (`BatteryChange::SetFollowUnderside`) when typing or tenting tilt is active,
+  and the opt-in `"Recess into flat bottom floor"` toggle (`BatteryChange::SetRecessInFloor`)
+  with dynamic spare-stock hint on flat enclosures (`recess_in_floor`); `case_handles.rs` projects the yaw-aligned cell bar and
   `case-battery-rotate` handle; `case_gesture_math.rs` & `case_viewport/gesture.rs`
   validate moves/rotations via `geometry2d::{overlaps, polygon_within_contours}`
   with `1°` / `±1.5°` magnetic snapping and commit `SetBatteryPlacement { at, cable_exit, angle_deg }`.

@@ -113,6 +113,7 @@ fn battery_test_doc() -> ProjectDoc {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     doc
@@ -2247,6 +2248,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
     });
 
     let mut right_mech = left_mech.clone();
@@ -2264,6 +2266,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
     });
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
@@ -2876,6 +2879,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
     });
     let mut right_mech = left_mech.clone();
     right_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
@@ -2891,6 +2895,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
     });
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
@@ -4459,6 +4464,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
             angle_deg: 0.0,
             recess_in_wedge: false,
             follow_underside: false,
+            recess_in_floor: false,
             preset: None,
         });
         TestDoc::new(id)
@@ -4979,6 +4985,7 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let doc = TestDoc::new("phase3b-search-preview")

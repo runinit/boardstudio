@@ -504,6 +504,7 @@ fn travel_widening_tray_driver_and_battery_port_targets() {
                 angle_deg: 0.0,
                 recess_in_wedge: true,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             },
         },
@@ -592,6 +593,7 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
                 angle_deg: 0.0,
                 recess_in_wedge: true,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             },
         },
@@ -608,6 +610,7 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
                 angle_deg: f64::NAN,
                 recess_in_wedge: true,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             },
         },
@@ -707,6 +710,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     config.openings = Some(vec![opening("port1")]);
@@ -990,6 +994,7 @@ fn parity_mount_red_hits_are_compiler_flagged() {
                 angle_deg: 0.0,
                 recess_in_wedge: true,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             });
             let mut document = switch_document(Vec::new(), Vec::new());
@@ -1283,6 +1288,7 @@ fn rotated_battery_detects_oriented_interference() {
             angle_deg,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             preset: None,
         },
     };
@@ -1327,6 +1333,7 @@ fn sloped_battery_keepout_and_live_drag_respect_uphill_overhang() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: true,
+        recess_in_floor: false,
         preset: None,
     };
     config.battery = Some(battery.clone());
@@ -1554,6 +1561,7 @@ fn battery_drag_under_switch_clears_pin_and_socket_while_catching_gasket_swept_c
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     };
     config.battery = Some(cell.clone());
@@ -1635,6 +1643,7 @@ fn dragging_component_named_battery_still_hits_stationary_battery() {
         angle_deg: 0.0,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     for hits in [

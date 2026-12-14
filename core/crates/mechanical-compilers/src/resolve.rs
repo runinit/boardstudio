@@ -22,7 +22,7 @@ use crate::mechanical::types::MechanicalResolver;
 use crate::stages;
 use boardstudio_core_mechanical_base::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitContext, BatteryFitFinding, solve_battery_fit,
-    violation_display_decimals,
+    supports_flat_floor_pocket, violation_display_decimals,
 };
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
@@ -328,28 +328,42 @@ fn resolve_battery_and_datums(
         occupied_bands,
     };
     // A flat sheet or Sandwich bottom cannot sculpt a pocket under its floor,
-    // so the requested wedge recess is reported while the floor drops to fit.
-    if let Some(battery) = resolver.config.battery.as_ref()
-        && battery.recess_in_wedge
-        && has_tilt
-        && !SlopedUnderside::supports_wedge_recess(resolver.config)
-    {
-        let base_datums = datums::EnclosureDatums::solve(datums::DatumSolveInput {
-            config: resolver.config,
-            nominal_floor_z: floor_z,
-            occupied_floor_z,
-            battery_top_z: -resolver.config.pcb_thickness,
-            battery_height: 0.0,
-            wedge_gain_mm: 0.0,
-            battery_sloped: false,
-        });
-        if datums.floor_z < base_datums.floor_z - 1e-6 {
-            resolver.issue(
-                "battery-wedge-recess-unsupported",
-                Severity::Info,
-                "The battery is recessed into the typing wedge, but this bottom cannot carry a sculpted pocket; the flat floor drops to fit the cell.",
-                vec!["battery".into(), "bottom".into()],
-            );
+    // so an enabled wedge or flat-floor recess is reported while the floor drops to fit.
+    if let Some(battery) = resolver.config.battery.as_ref() {
+        let unsupported_wedge = battery.recess_in_wedge
+            && has_tilt
+            && !SlopedUnderside::supports_wedge_recess(resolver.config);
+        let unsupported_floor =
+            battery.recess_in_floor && !has_tilt && !supports_flat_floor_pocket(resolver.config);
+        if unsupported_wedge || unsupported_floor {
+            let base_datums = datums::EnclosureDatums::solve(datums::DatumSolveInput {
+                config: resolver.config,
+                nominal_floor_z: floor_z,
+                occupied_floor_z,
+                battery_top_z: -resolver.config.pcb_thickness,
+                battery_height: 0.0,
+                wedge_gain_mm: 0.0,
+                battery_sloped: false,
+            });
+            if datums.floor_z < base_datums.floor_z - 1e-6 {
+                let (code, message) = if unsupported_wedge {
+                    (
+                        "battery-wedge-recess-unsupported",
+                        "The battery is recessed into the typing wedge, but this bottom cannot carry a sculpted pocket; the flat floor drops to fit the cell.",
+                    )
+                } else {
+                    (
+                        "battery-floor-pocket-unsupported",
+                        "Flat-floor battery recess is enabled, but this sheet or sandwich bottom cannot carry an interior floor pocket; the floor drops to fit the cell.",
+                    )
+                };
+                resolver.issue(
+                    code,
+                    Severity::Info,
+                    message,
+                    vec!["battery".into(), "bottom".into()],
+                );
+            }
         }
     }
     if resolver.config.battery.is_some() {

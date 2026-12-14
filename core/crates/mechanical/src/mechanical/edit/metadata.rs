@@ -171,6 +171,7 @@ pub(super) fn change_metadata(change: &MechanicalChange) -> ChangeMetadata {
                 | BatteryChange::AutoPlace
                 | BatteryChange::SetRecessInWedge(_)
                 | BatteryChange::SetFollowUnderside(_)
+                | BatteryChange::SetRecessInFloor(_)
                 | BatteryChange::SetSize(_)
                 | BatteryChange::SetCableWidth(_)
                 | BatteryChange::SetPosition(_)

@@ -533,6 +533,37 @@ fn BatteryBody(
                             on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetFollowUnderside(v))),
                         }
                     }
+                } else {
+                    {
+                        let supports_floor = boardstudio_core_mechanical::mechanical::battery_fit::supports_flat_floor_pocket(&config);
+                        if supports_floor || battery.recess_in_floor {
+                            let target_floor = boardstudio_core_mechanical::mechanical::battery_fit::flat_floor_pocket_target_floor_mm(&config);
+                            let slab = boardstudio_core_mechanical::mechanical::battery_fit::flat_floor_slab_thickness_mm(&config);
+                            let max_gain = boardstudio_core_mechanical::mechanical::battery_fit::flat_floor_pocket_gain_mm(&config);
+                            let hint = if !supports_floor {
+                                "This bottom architecture cannot carry an interior floor pocket; turn this off or switch to a solid bottom."
+                                    .to_owned()
+                            } else if max_gain > 1e-3 {
+                                format!(
+                                    "Carves a local interior pocket down to {target_floor:.1} mm remaining solid floor (up to {max_gain:.1} mm thinner case, flat outer bottom)."
+                                )
+                            } else {
+                                format!(
+                                    "Bottom floor thickness ({slab:.1} mm) is already at or below the {target_floor:.1} mm target pocket floor; increase Bottom thickness to reclaim height."
+                                )
+                            };
+                            rsx! {
+                                ToggleField {
+                                    label: "Recess into flat bottom floor",
+                                    checked: battery.recess_in_floor,
+                                    on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetRecessInFloor(v))),
+                                }
+                                p { class: "od-hint", "{hint}" }
+                            }
+                        } else {
+                            rsx! {}
+                        }
+                    }
                 }
             }
         }

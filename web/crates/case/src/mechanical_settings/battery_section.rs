@@ -436,7 +436,7 @@ fn SectionSvgDiagram(
                     stroke_dasharray: "2 2",
                 }
             }
-            // Optional recessed wedge pocket floor.
+            // Optional recessed pocket floor (wedge or flat-floor).
             if let Some(pocket) = pocket_pts {
                 polyline {
                     points: "{pocket}",

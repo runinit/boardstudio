@@ -1067,6 +1067,36 @@ fn clip_plane_typing_angle_recessed_rotated_battery_pocket() {
 }
 
 #[test]
+fn flat_floor_recessed_filleted_battery_pocket_roundtrips_stl_and_step() {
+    let model = ops_model(vec![
+        extrude("outer", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+        subtract_prism("cavity", exact_rect(6.0, 6.0, 94.0, 54.0), 3.0, 20.0),
+        boardstudio_contracts::BodyOp::SubtractPrism {
+            id: "battery-pocket".into(),
+            ring: exact_rounded_rect(35.0, 20.0, 65.0, 40.0, 1.5),
+            z_min: 1.2,
+            z_max: 3.0,
+            semantic: Some(FeatureSemantic::BatteryPocket),
+        },
+    ]);
+    let (top, faces) = model.shells().next().expect("flat battery pocket shell");
+    let volume = crate::layered::brep::shell_signed_volume(top, faces).expect("exact volume");
+    assert!(
+        volume > 0.0,
+        "flat-floor battery pocket solid must stay positive"
+    );
+    let (stl, step, _) = assert_stl_and_step_roundtrip(
+        &model,
+        ExportMeshOptions::default(),
+        1,
+        Some([[0.0, 0.0, 0.0], [100.0, 60.0, 20.0]]),
+        None,
+    );
+    assert!(stl.volume_cm3 > 0.0);
+    assert!(!step.is_empty(), "STEP export must be non-empty");
+}
+
+#[test]
 fn clip_plane_exterior_chamfers_and_front_cherry_lip() {
     let s45 = std::f64::consts::FRAC_1_SQRT_2;
     let model = ops_model(vec![

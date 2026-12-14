@@ -4,7 +4,7 @@
 
 use super::battery_fit::{
     BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, HEIGHT_TOLERANCE_MM,
-    solve_battery_fit,
+    flat_floor_pocket_gain_mm, solve_battery_fit, supports_flat_floor_pocket,
 };
 use super::part_geometry::{
     battery_edge_exits, battery_local_frame, effective_battery_envelope, effective_battery_keepout,
@@ -39,6 +39,7 @@ pub struct BatterySearchOptions {
     pub locked_local_exit: Option<Vec2>,
     pub recess_in_wedge: bool,
     pub follow_underside: bool,
+    pub recess_in_floor: bool,
     pub search_margin_mm: f64,
     pub preset: Option<String>,
     pub allow_dimension_swap: bool,
@@ -191,6 +192,7 @@ fn resolve_candidate_angles(
         preferred_angle_deg: options.reference_pose.map(|r| r.angle_deg),
         recess_in_wedge: options.recess_in_wedge,
         follow_underside: options.follow_underside,
+        recess_in_floor: options.recess_in_floor,
     };
     let base = candidate_battery_angles(ctx.board_contours, &fit);
     if options.allow_dimension_swap {
@@ -421,6 +423,11 @@ pub fn search_best_battery_placement_excluding(
         })
         .flatten();
     let sloped_for_footprint = options.follow_underside.then_some(wedge.as_ref()).flatten();
+    let flat_gain = if wedge.is_none() && options.recess_in_floor && supports_flat_floor_pocket(c) {
+        flat_floor_pocket_gain_mm(c)
+    } else {
+        0.0
+    };
 
     let contour_rings = SearchRing::collect(ctx.board_contours);
     let non_hole_rings: Vec<&Contour> = ctx
@@ -475,6 +482,7 @@ pub fn search_best_battery_placement_excluding(
                         angle_deg,
                         recess_in_wedge: options.recess_in_wedge,
                         follow_underside: options.follow_underside,
+                        recess_in_floor: options.recess_in_floor,
                         preset: options.preset.clone(),
                     };
                     let body_points =
@@ -537,6 +545,7 @@ pub fn search_best_battery_placement_excluding(
                             angle_deg,
                             recess_in_wedge: options.recess_in_wedge,
                             follow_underside: options.follow_underside,
+                            recess_in_floor: options.recess_in_floor,
                             preset: options.preset.clone(),
                         };
                         let keepout_points =
@@ -586,7 +595,7 @@ pub fn search_best_battery_placement_excluding(
                         {
                             continue;
                         }
-                        let gain = wedge.as_ref().map_or(0.0, |sloped| {
+                        let gain = wedge.as_ref().map_or(flat_gain, |sloped| {
                             if options.follow_underside {
                                 sloped.sloped_battery_wedge_gain(&battery, c.bottom_thickness)
                             } else {
@@ -811,7 +820,7 @@ pub fn search_best_battery_placement_excluding(
             &fit.keepout_polygon,
             fit.collision_z_band,
             fit.pocket_floor_stock_mm,
-            fit.recessed_in_wedge,
+            fit.is_recessed(),
         );
         let known_cable_route_mm = known_cable_route
             .and_then(|f| f(&candidate))
@@ -1089,6 +1098,7 @@ mod tests {
             locked_local_exit: None,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             search_margin_mm: config.clearance,
             preset: None,
             allow_dimension_swap: false,
@@ -1105,6 +1115,7 @@ mod tests {
                 angle_deg: 0.0,
                 recess_in_wedge: true,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             }),
             &map,
@@ -1140,6 +1151,7 @@ mod tests {
             locked_local_exit: Some(Vec2 { x: 17.0, y: 0.0 }),
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             search_margin_mm: 0.5,
             preset: None,
             allow_dimension_swap: false,
@@ -1205,6 +1217,7 @@ mod tests {
             locked_local_exit: None,
             recess_in_wedge: false,
             follow_underside: false,
+            recess_in_floor: false,
             search_margin_mm: config.clearance,
             preset: None,
             allow_dimension_swap: false,
@@ -1249,6 +1262,7 @@ mod tests {
             locked_local_exit: None,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             search_margin_mm: 0.5,
             preset: None,
             allow_dimension_swap: true,
@@ -1313,6 +1327,7 @@ mod tests {
             locked_local_exit: None,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             search_margin_mm: 0.5,
             preset: None,
             allow_dimension_swap: true,
@@ -1359,6 +1374,7 @@ mod tests {
                 angle_deg: 0.0,
                 recess_in_wedge: false,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             };
             let fit = solve_battery_fit(&ctx, Some(&bat), &map);
@@ -1435,6 +1451,7 @@ mod tests {
             locked_local_exit: Some(Vec2 { x: 17.0, y: 0.0 }),
             recess_in_wedge: true,
             follow_underside: true,
+            recess_in_floor: false,
             search_margin_mm: config.clearance,
             preset: None,
             allow_dimension_swap: false,
@@ -1470,6 +1487,7 @@ mod tests {
             locked_local_exit: Some(Vec2 { x: 17.0, y: 0.0 }),
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             search_margin_mm: config.clearance,
             preset: None,
             allow_dimension_swap: false,
@@ -1521,5 +1539,57 @@ mod tests {
                 baseline_best = Some(winner);
             }
         }
+    }
+
+    #[test]
+    fn flat_floor_search_avoids_overlapping_weight_bay_and_finds_clear_recessed_spot() {
+        let mut config = rigid_configuration("board");
+        config.exterior_profile.typing_angle_deg = 0.0;
+        config.bottom_thickness = 3.0;
+        // Center weight bay blocks centered placements when recess_in_floor = true.
+        config.attachments.weights.push(WeightBaySpec {
+            id: "center-weight".into(),
+            name: "Center Weight".into(),
+            exposed: false,
+            width: 40.0,
+            depth: 40.0,
+            thickness: 1.5,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        let board = [rectangle(0.0, 0.0, 140.0, 80.0)];
+        let map = KeepoutMap::from_configuration(&config);
+        let ctx = test_ctx(&config, &board, &board);
+        let options = BatterySearchOptions {
+            size: Vec3 {
+                x: 24.0,
+                y: 16.0,
+                z: 6.0,
+            },
+            cable_width: Some(2.0),
+            reference_pose: Some(BatteryReferencePose {
+                at: Vec2 { x: 70.0, y: 40.0 },
+                angle_deg: 0.0,
+                cable_exit: Vec2 { x: 84.0, y: 40.0 },
+            }),
+            allowed_angles_deg: Some(vec![0.0]),
+            locked_local_exit: Some(Vec2 { x: 14.0, y: 0.0 }),
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: true,
+            search_margin_mm: config.clearance,
+            preset: None,
+            allow_dimension_swap: false,
+        };
+        let outcome = search_best_battery_placement(&ctx, &map, &options, &[], None);
+        let best = outcome
+            .best
+            .expect("must skip overlapping center weight and find a clear recessed pocket");
+        assert!(best.fit.recessed_in_floor);
+        assert!(best.fit.findings.is_empty(), "{:?}", best.fit.findings);
+        assert!(
+            (best.battery.at.x - 70.0).abs() > 25.0 || (best.battery.at.y - 40.0).abs() > 25.0,
+            "winner must lie clear of center weight bay: {:?}",
+            best.battery.at
+        );
     }
 }

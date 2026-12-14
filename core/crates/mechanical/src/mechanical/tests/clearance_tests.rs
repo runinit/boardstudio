@@ -142,6 +142,7 @@ fn backside_direct_mcu_lowers_the_floor_and_detects_an_overlapping_battery() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let blocked = resolve(&document, &contours);
@@ -246,6 +247,7 @@ fn rotated_battery(angle_deg: f64) -> MechanicalBattery {
         angle_deg,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     }
 }

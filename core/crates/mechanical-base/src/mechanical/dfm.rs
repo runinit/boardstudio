@@ -55,6 +55,17 @@ pub fn bottom_rules(config: &MechanicalConfiguration) -> Option<DfmRuleSet> {
         .then(|| DfmRuleSet::for_profile(process.profile))
 }
 
+/// Recommended minimum pocket floor for the bottom shell's resolved process
+/// (applied even for non-strict configurations because DFM checks always run
+/// against `DfmRuleSet::for_profile(process.profile)`).
+pub fn bottom_recommended_pocket_floor_mm(config: &MechanicalConfiguration) -> f64 {
+    process_profile(config, "bottom")
+        .map_or(1.0, |profile| {
+            DfmRuleSet::for_profile(profile).min_pocket_floor.1
+        })
+        .max(1.0)
+}
+
 pub fn process_profile(
     config: &MechanicalConfiguration,
     part_id: &str,
@@ -706,9 +717,11 @@ impl BodyCheck<'_> {
                 }
             }
             let hex_nut_pocket = detail.semantic == Some(FeatureSemantic::HexNutPocket);
-            let battery_floor = (detail.semantic == Some(FeatureSemantic::BatteryPocket))
-                .then(|| self.battery_pocket_floor(opening))
-                .flatten();
+            let battery_floor =
+                (detail.semantic == Some(FeatureSemantic::BatteryPocket)).then(|| {
+                    self.battery_pocket_floor(opening)
+                        .unwrap_or(opening.z - base)
+                });
             let floor = if let Some(perpendicular) = battery_floor {
                 Some(perpendicular)
             } else if let Some(floor) = nut_floor.filter(|_| hex_nut_pocket) {

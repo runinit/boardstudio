@@ -249,6 +249,7 @@ mod battery_rotation_tests {
             angle_deg: angle,
             recess_in_wedge: true,
             follow_underside: false,
+            recess_in_floor: false,
             preset: None,
         }
     }

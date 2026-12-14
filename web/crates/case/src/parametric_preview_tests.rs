@@ -195,6 +195,7 @@ fn overlay_patches_battery_and_stack_from_the_frame() {
         cable_width: None,
         recess_in_wedge: false,
         follow_underside: false,
+        recess_in_floor: false,
     });
     frame.battery_pose = Some(Pose3 {
         origin: v3(0.0, 0.0, 1.0),

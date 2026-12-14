@@ -318,3 +318,64 @@ fn strict_cnc_plastic_battery_pocket_near_mount_bore_does_not_fail_web() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn flat_low_rim_tray_battery_pocket_measures_floor_not_cavity_top() {
+    let mut config = configuration("board");
+    config.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::LowProfile,
+        rim_height_mm: Some(0.5),
+    };
+    config.bottom_thickness = 3.0;
+    let mut body = crate::mechanical::profiles::plate_case_ir(
+        0,
+        "bottom",
+        "Bottom",
+        "board",
+        Some(-3.0),
+        3.0,
+        vec![rectangle(0.0, 0.0, 50.0, 50.0)],
+    );
+    body.body.role = BodyRole::BottomCase;
+    body.body.ops = vec![
+        BodyOp::Extrude {
+            id: "bottom-stock:0".into(),
+            outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
+            holes: vec![],
+            z_min: -3.0,
+            z_max: 0.0,
+            semantic: None,
+        },
+        BodyOp::Extrude {
+            id: "bottom-rim:0".into(),
+            outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
+            holes: vec![ExactRing::from_polygon(&rect_points(3.0, 3.0, 47.0, 47.0))],
+            z_min: 0.0,
+            z_max: 0.5,
+            semantic: None,
+        },
+        BodyOp::SubtractPrism {
+            id: "battery-pocket".into(),
+            ring: ExactRing::from_polygon(&rect_points(10.0, 10.0, 35.0, 30.0)),
+            z_min: -1.8, // 1.2 mm remaining floor above bottom_z = -3.0, even with 0.5 mm rim wall above
+            z_max: 0.0,
+            semantic: Some(FeatureSemantic::BatteryPocket),
+        },
+    ];
+    let prepared = crate::case::prepare(&CaseAssemblyIR {
+        revision: 0,
+        bodies: vec![body],
+    })
+    .expect("prepares");
+    let findings = check(
+        &config,
+        &crate::mechanical::empty_assembly(0, &[]),
+        &prepared,
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
+        "flat BatteryPocket with >= 1.2 mm floor must not emit pocket-floor warnings: {findings:?}"
+    );
+}

@@ -86,6 +86,7 @@ pub(super) struct EnvelopeContext<'a> {
     pub(super) settings: &'a GasketSettings,
     pub(super) spec: GasketSpec<'a>,
     pub(super) foam: &'a GasketFoam,
+    pub(super) battery_has_gasket_clearance: bool,
 }
 
 pub(super) fn resolve_horizontal_envelope(
@@ -100,6 +101,7 @@ pub(super) fn resolve_horizontal_envelope(
         settings,
         spec,
         foam,
+        ..
     } = ctx;
     let style = spec.style;
     let carrier = effective_carrier(spec);
@@ -262,6 +264,7 @@ pub(super) fn resolve_internal_envelope(
         config,
         settings,
         spec,
+        battery_has_gasket_clearance,
         ..
     } = ctx;
     let hardware = &settings.hardware;
@@ -305,13 +308,13 @@ pub(super) fn resolve_internal_envelope(
     // Apply the motion reserve to occupied layers. A fixed module support
     // can extend below that envelope and already sets the nominal floor.
     let nominal_floor = old_bottom.body.z.unwrap_or(0.) + old_bottom.body.thickness;
-    // A battery recessed below the nominal floor already carries its gasket
-    // travel reserve in `battery_z`; counting it again here would subtract
-    // `travel + tolerance` twice and collapse the wedge recess.
-    let battery_recessed = out
-        .stack
-        .iter()
-        .any(|layer| layer.id == "battery" && layer.z < nominal_floor - 1e-6);
+    // A battery recessed below the nominal floor (or already carrying its travel
+    // reserve from datum solving) must not subtract `travel + tolerance` twice.
+    let battery_recessed = battery_has_gasket_clearance
+        || out
+            .stack
+            .iter()
+            .any(|layer| layer.id == "battery" && layer.z < nominal_floor - 1e-6);
     let occupied_bottom = out
         .stack
         .iter()

@@ -3072,6 +3072,31 @@ impl PlacementEvaluator {
                         },
                     });
                 }
+                BatteryBlockReason::WeightOverlap {
+                    weight_id,
+                    exposed,
+                    remaining_web_mm,
+                    required_mm,
+                } => {
+                    let measured = *exposed && remaining_web_mm.is_finite();
+                    let deficit_mm = if measured {
+                        (required_mm - remaining_web_mm).max(1e-3)
+                    } else {
+                        required_mm.max(1.0)
+                    };
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: format!("weight:{weight_id}"),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: format!("weight bay {weight_id}"),
+                        deficit_mm,
+                        near: false,
+                        qualitative: !measured,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: fit.floor_z,
+                        },
+                    });
+                }
                 BatteryBlockReason::ClosureReach(message) => {
                     obstacles.push(PlacementObstacle {
                         blocker_id: "closure-reach".into(),

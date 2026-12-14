@@ -63,7 +63,9 @@ Effortless direct manipulation in both 2D and 3D works alongside parametric matr
   A 3D preview does not establish clearance or fabrication readiness. Routed
   board review and mechanical-fit verification remain downstream requirements.
 - Battery placement supports live drag/rotation in Case edit mode, optional
-  maximum enclosure height limits, explicit placement search proposals (`Find
+  maximum enclosure height limits, opt-in local interior flat-floor pockets
+  on solid flat enclosures (`recessInFloor`, keeping the outer bottom flat),
+  explicit placement search proposals (`Find
   thinner placement` / `Find a fit`), opt-in height-map sampling overlays, and
   collapsible vertical section previews; geometric clearance and digital checks
   do not establish physical battery retention or manufacturing approval.

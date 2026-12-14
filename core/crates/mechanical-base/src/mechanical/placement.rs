@@ -198,6 +198,9 @@ pub struct BatteryFit {
     /// Whether the placed cell tilts parallel to the sloped underside (requiring
     /// 8-corner tilted envelope containment during placement search).
     pub follow_underside: bool,
+    /// Whether solid flat-bottomed cases carve a local interior pocket downward
+    /// into spare bottom floor thickness.
+    pub recess_in_floor: bool,
 }
 
 /// Folds a yaw into the canonical `(-45, 45]` degree interval used when
@@ -329,6 +332,7 @@ pub fn battery_with_height_inputs(
                 preferred_angle_deg: None,
                 recess_in_wedge: true,
                 follow_underside: false,
+                recess_in_floor: false,
             };
             battery_fit_with_height_inputs(config, contours, base, map, &fit, height_inputs)
         })
@@ -454,6 +458,7 @@ fn in_place_refit_candidate(
     cable_width: Option<f64>,
     recess_in_wedge: bool,
     follow_underside: bool,
+    recess_in_floor: bool,
 ) -> Option<(MechanicalBattery, BatteryFitResult)> {
     let mut exits = Vec::with_capacity(5);
     if let Some(prev) = existing {
@@ -484,6 +489,7 @@ fn in_place_refit_candidate(
             angle_deg,
             recess_in_wedge,
             follow_underside,
+            recess_in_floor,
             preset: None,
         };
         let fit_res = solve_battery_fit(ctx, Some(&cand), map);
@@ -547,6 +553,11 @@ pub fn battery_fit_with_height_inputs(
             .battery
             .as_ref()
             .is_some_and(|battery| battery.follow_underside);
+    let recess_in_floor = fit.recess_in_floor
+        || config
+            .battery
+            .as_ref()
+            .is_some_and(|battery| battery.recess_in_floor);
     let reference_pose = fit.near.map(|at| {
         let angle_deg = fit.preferred_angle_deg.unwrap_or(0.0);
         let cable_exit = config
@@ -572,6 +583,7 @@ pub fn battery_fit_with_height_inputs(
         locked_local_exit: None,
         recess_in_wedge,
         follow_underside,
+        recess_in_floor,
         search_margin_mm,
         preset: None,
         allow_dimension_swap: true,
@@ -594,6 +606,7 @@ pub fn battery_fit_with_height_inputs(
             fit.cable_width,
             recess_in_wedge,
             follow_underside,
+            recess_in_floor,
         );
         options.allowed_angles_deg = Some(vec![normalized_pref]);
         let pref_outcome =
@@ -1532,6 +1545,7 @@ mod tests {
             preferred_angle_deg: Some(0.0),
             recess_in_wedge: false,
             follow_underside: false,
+            recess_in_floor: false,
         };
         let chosen = battery_fit(&config, &board, None, &map, &fit).expect("finds clear placement");
         // Both candidates achieve flat rigid enclosure height, so higher-clearance right-half (0 or 90)
@@ -1569,6 +1583,7 @@ mod tests {
                 angle_deg: 25.0,
                 recess_in_wedge: false,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             },
             fit: fit_result.clone(),
@@ -1586,6 +1601,7 @@ mod tests {
                 angle_deg: 0.0,
                 recess_in_wedge: false,
                 follow_underside: false,
+                recess_in_floor: false,
                 preset: None,
             },
             fit: fit_result,
@@ -1619,6 +1635,7 @@ mod tests {
             preferred_angle_deg: Some(30.0),
             recess_in_wedge: false,
             follow_underside: false,
+            recess_in_floor: false,
         };
         let kept = battery_fit(&config, &board, None, &clean_map, &in_place_fit)
             .expect("in-place refit succeeds");

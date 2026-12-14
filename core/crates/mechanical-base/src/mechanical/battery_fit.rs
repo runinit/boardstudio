@@ -1,16 +1,16 @@
 //! Candidate evaluation in board coordinates. The caller owns the spatial index and draft peers.
 use super::{
     battery::*,
-    datums::{DatumSolveInput, EnclosureDatums},
+    datums::{DatumSolveInput, EnclosureDatums, gasket_bottom_thickness},
     dfm,
     keepouts::{KeepoutKind, KeepoutMap},
     rules::{GasketFoam, GasketSettings, GasketSpec},
-    tilt::{ResolvedUnderside, SlopedUnderside},
+    tilt::{ResolvedUnderside, SlopedUnderside, supports_solid_battery_pocket},
 };
 use crate::{
     geometry2d::{
-        bounds_min_distance, contour_bounds, inside_outline, point_ring_distance, points_bounds,
-        polygon_distance, polygon_within_contours,
+        bounds_min_distance, centered_rect, contour_bounds, inside_outline, overlaps,
+        point_ring_distance, points_bounds, polygon_distance, polygon_within_contours,
     },
     model::*,
 };
@@ -403,6 +403,12 @@ pub enum BatteryBlockReason {
         stock_mm: f64,
         required_mm: f64,
     },
+    WeightOverlap {
+        weight_id: String,
+        exposed: bool,
+        remaining_web_mm: f64,
+        required_mm: f64,
+    },
     InvalidDatums,
     ClosureReach(String),
     SandwichLayer(String),
@@ -441,12 +447,21 @@ pub struct BatteryFitResult {
     pub enclosure_top_z: f64,
     pub enclosure_height_mm: f64,
     pub recessed_in_wedge: bool,
+    pub recessed_in_floor: bool,
     pub sloped: bool,
     pub gasket_clearance_mm: f64,
     pub limiting_obstacles: Vec<LimitingObstacle>,
     pub findings: Vec<BatteryFitFinding>,
     pub pocket_floor_stock_mm: Option<f64>,
     pub resolved_underside_plane: Option<SlopedUnderside>,
+}
+
+impl BatteryFitResult {
+    /// Returns `true` when the solved cell is recessed into either a sloped
+    /// wedge or a flat bottom floor pocket.
+    pub fn is_recessed(&self) -> bool {
+        self.recessed_in_wedge || self.recessed_in_floor
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -657,6 +672,146 @@ fn physical_band(cell: &MechanicalBattery, pose: Pose3) -> (f64, f64) {
     (lo, hi)
 }
 
+/// Whether a flat bottom (without typing/tenting tilt) supports carving an
+/// interior battery floor pocket into the solid bottom slab.
+pub fn supports_flat_floor_pocket(config: &MechanicalConfiguration) -> bool {
+    !SlopedUnderside::has_underside_tilt(&config.exterior_profile)
+        && supports_solid_battery_pocket(config)
+}
+
+/// Bottom slab thickness used when evaluating available flat-floor pocket
+/// stock (including Gasket minimum fastener head + bearing thickness).
+pub fn flat_floor_slab_thickness_mm(config: &MechanicalConfiguration) -> f64 {
+    match GasketSpec::of(&config.architecture) {
+        Some(spec) => {
+            let settings = GasketSettings::resolve(spec);
+            gasket_bottom_thickness(config, &settings)
+        }
+        None => config.bottom_thickness,
+    }
+}
+
+/// Process-aware target remaining solid floor below a flat-floor battery
+/// pocket so sculpted flat pockets clear DFM without warnings.
+pub fn flat_floor_pocket_target_floor_mm(config: &MechanicalConfiguration) -> f64 {
+    dfm::bottom_recommended_pocket_floor_mm(config)
+}
+
+/// Maximum vertical room (`mm`) reclaimable from a flat solid bottom slab while
+/// preserving [`flat_floor_pocket_target_floor_mm`].
+pub fn flat_floor_pocket_gain_mm(config: &MechanicalConfiguration) -> f64 {
+    if !supports_flat_floor_pocket(config) {
+        return 0.0;
+    }
+    let slab = flat_floor_slab_thickness_mm(config);
+    if !slab.is_finite() {
+        return 0.0;
+    }
+    (slab - flat_floor_pocket_target_floor_mm(config)).max(0.0)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatFloorWeightConflict {
+    pub weight_id: String,
+    pub exposed: bool,
+    pub remaining_web_mm: f64,
+    pub required_mm: f64,
+}
+
+/// Shared CNC-filleted battery pocket boundary used by solver validation,
+/// flat/wedge sculpting, and weight-bay conflict checks.
+pub fn build_battery_pocket_geometry(
+    config: &MechanicalConfiguration,
+    body_id: &str,
+    outer_contours: &[Contour],
+    battery: &MechanicalBattery,
+    footprint_sloped: Option<&SlopedUnderside>,
+    depth_mm: f64,
+) -> (ExactRing, Vec<Vec2>) {
+    let radius = dfm::cavity_corner_radius(config, body_id, depth_mm);
+    let clearance = dfm::cavity_clearance(config.clearance, radius);
+    let expanded = effective_battery_keepout(battery, footprint_sloped, clearance);
+    if let Some(radius) = radius
+        && let Some(outer) = outer_contours
+            .iter()
+            .filter(|contour| !contour.hole)
+            .find(|contour| polygon_contains(&contour.points, battery.at))
+            .or_else(|| outer_contours.iter().find(|contour| !contour.hole))
+        && let Some(((_, sampled), (_, exact))) = crate::case::fillet_profile_with_arcs(
+            &outer.points,
+            std::slice::from_ref(&expanded),
+            radius,
+        )
+        && let Some(points) = sampled.into_iter().next()
+    {
+        let ring = exact
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| ExactRing::from_polygon(&points));
+        return (ring, points);
+    }
+    let ring = ExactRing::from_polygon(&expanded);
+    (ring, expanded)
+}
+
+/// Shared flat-bottom weight-bay conflict check used identically by
+/// `solve_battery_fit` and `compilers::sculpting::apply_flat_floor_battery_pocket`.
+pub fn flat_floor_weight_conflicts(
+    config: &MechanicalConfiguration,
+    datums: &EnclosureDatums,
+    pocket_points: &[Vec2],
+    frame_center: Vec2,
+    min_pocket_floor_mm: f64,
+) -> Vec<FlatFloorWeightConflict> {
+    if pocket_points.is_empty() || !frame_center.is_finite() {
+        return Vec::new();
+    }
+    let mut conflicts = Vec::new();
+    for spec in &config.attachments.weights {
+        if ![spec.width, spec.depth, spec.thickness]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0)
+            || !spec.offset.is_finite()
+        {
+            continue;
+        }
+        let weight: Vec<Vec2> = centered_rect(Vec2 {
+            x: spec.width,
+            y: spec.depth,
+        })
+        .into_iter()
+        .map(|p| Vec2 {
+            x: frame_center.x + spec.offset.x + p.x,
+            y: frame_center.y + spec.offset.y + p.y,
+        })
+        .collect();
+        if !overlaps(pocket_points, &weight) {
+            continue;
+        }
+        if !spec.exposed {
+            conflicts.push(FlatFloorWeightConflict {
+                weight_id: spec.id.clone(),
+                exposed: false,
+                remaining_web_mm: 0.0,
+                required_mm: min_pocket_floor_mm,
+            });
+            continue;
+        }
+        let max_pocket_depth = (datums.bottom_thickness - 0.8).max(0.4);
+        let weight_depth = spec.thickness.min(max_pocket_depth);
+        let remaining_web_mm = datums.battery_z - (datums.bottom_z + weight_depth);
+        if !remaining_web_mm.is_finite() || remaining_web_mm < min_pocket_floor_mm - 1e-6 {
+            conflicts.push(FlatFloorWeightConflict {
+                weight_id: spec.id.clone(),
+                exposed: true,
+                remaining_web_mm,
+                required_mm: min_pocket_floor_mm,
+            });
+        }
+    }
+    conflicts
+}
+
 // Use the same sampled cutter path as sculpting/wedge. A strict CNC fillet
 // can change which point first meets the floor, even at identical cell yaw.
 fn pocket_points(
@@ -665,24 +820,16 @@ fn pocket_points(
     d: &EnclosureDatums,
     plane: &SlopedUnderside,
 ) -> Vec<Vec2> {
-    let c = ctx.config;
     let slope = d.battery_sloped.then_some(plane);
-    let radius = dfm::cavity_corner_radius(c, "bottom", d.floor_z - d.battery_z);
-    let points = effective_battery_keepout(cell, slope, dfm::cavity_clearance(c.clearance, radius));
-    if let Some(r) = radius
-        && let Some(outer) = ctx
-            .outer_contours
-            .iter()
-            .filter(|p| !p.hole)
-            .find(|p| polygon_contains(&p.points, cell.at))
-            .or_else(|| ctx.outer_contours.iter().find(|p| !p.hole))
-        && let Some(((_, sampled), _)) =
-            crate::case::fillet_profile_with_arcs(&outer.points, std::slice::from_ref(&points), r)
-        && let Some(path) = sampled.into_iter().next()
-    {
-        return path;
-    }
-    points
+    build_battery_pocket_geometry(
+        ctx.config,
+        "bottom",
+        ctx.outer_contours,
+        cell,
+        slope,
+        d.floor_z - d.battery_z,
+    )
+    .1
 }
 
 struct WedgeSolve {
@@ -857,6 +1004,8 @@ pub fn solve_battery_fit(
             } else {
                 plane.wedge_gain_for_polygon(&keepout_polygon, c.bottom_thickness)
             };
+        } else if underside_tilt.is_none() && b.recess_in_floor && supports_flat_floor_pocket(c) {
+            wedge_gain_mm = flat_floor_pocket_gain_mm(c);
         }
     }
     let mut d = EnclosureDatums::solve_for_candidate(
@@ -890,7 +1039,7 @@ pub fn solve_battery_fit(
             GasketCarrier::Pcb => (d.pcb_bottom, d.pcb_top),
         };
         let mut occupied = ctx.occupied_floor_z.min(d.pcb_bottom).min(d.bottom_foam_z);
-        if cell.is_some() && !d.battery_recessed {
+        if cell.is_some() && !d.battery_recessed && d.battery_gasket_clearance <= 1e-6 {
             occupied = occupied.min(d.battery_z);
         }
         match super::datums::gasket_vertical(
@@ -906,20 +1055,22 @@ pub fn solve_battery_fit(
                 if cell.is_some() && d.battery_recessed && vertical.floor_z <= d.battery_z + 1e-6 {
                     d.battery_recessed = false;
                     d.battery_sloped = false;
-                    let reclassified_occupied = occupied.min(d.battery_z);
-                    if reclassified_occupied < occupied - 1e-6 {
-                        match super::datums::gasket_vertical(
-                            c,
-                            &settings,
-                            spec,
-                            vertical.floor_z,
-                            reclassified_occupied,
-                            carrier_top + compressed,
-                            carrier_bottom - compressed,
-                        ) {
-                            Ok(v2) => vertical = v2,
-                            Err(message) => {
-                                findings.push(BatteryBlockReason::ClosureReach(message).into());
+                    if d.battery_gasket_clearance <= 1e-6 {
+                        let reclassified_occupied = occupied.min(d.battery_z);
+                        if reclassified_occupied < occupied - 1e-6 {
+                            match super::datums::gasket_vertical(
+                                c,
+                                &settings,
+                                spec,
+                                vertical.floor_z,
+                                reclassified_occupied,
+                                carrier_top + compressed,
+                                carrier_bottom - compressed,
+                            ) {
+                                Ok(v2) => vertical = v2,
+                                Err(message) => {
+                                    findings.push(BatteryBlockReason::ClosureReach(message).into());
+                                }
                             }
                         }
                     }
@@ -943,6 +1094,60 @@ pub fn solve_battery_fit(
         pose = solved.pose;
         pocket_floor_stock_mm = solved.pocket_floor_stock_mm;
         resolved_underside_plane = Some(solved.plane);
+    } else if underside_tilt.is_none()
+        && d.battery_recessed
+        && let Some(b) = cell
+        && b.recess_in_floor
+        && supports_flat_floor_pocket(c)
+        && d.floor_z > d.battery_z + 1e-6
+    {
+        let stock = d.battery_z - d.bottom_z;
+        if stock.is_finite() {
+            pocket_floor_stock_mm = Some(stock);
+        }
+        if !stock.is_finite() || stock < ctx.min_pocket_floor_mm - 1e-6 {
+            findings.push(
+                BatteryBlockReason::PocketFloor {
+                    stock_mm: stock,
+                    required_mm: ctx.min_pocket_floor_mm,
+                }
+                .into(),
+            );
+        }
+        if !c.attachments.weights.is_empty() {
+            let (_, pocket_pts) = build_battery_pocket_geometry(
+                c,
+                "bottom",
+                ctx.outer_contours,
+                b,
+                None,
+                d.floor_z - d.battery_z,
+            );
+            let (lo, hi) = ctx
+                .frame_bounds
+                .unwrap_or_else(|| contour_bounds(ctx.outer_contours));
+            let frame_center = Vec2 {
+                x: (lo.x + hi.x) / 2.0,
+                y: (lo.y + hi.y) / 2.0,
+            };
+            for conflict in flat_floor_weight_conflicts(
+                c,
+                &d,
+                &pocket_pts,
+                frame_center,
+                ctx.min_pocket_floor_mm,
+            ) {
+                findings.push(
+                    BatteryBlockReason::WeightOverlap {
+                        weight_id: conflict.weight_id,
+                        exposed: conflict.exposed,
+                        remaining_web_mm: conflict.remaining_web_mm,
+                        required_mm: conflict.required_mm,
+                    }
+                    .into(),
+                );
+            }
+        }
     }
     let mut physical_z_band = (d.battery_z, d.battery_z + d.battery_height);
     if let Some(b) = cell
@@ -1015,7 +1220,8 @@ pub fn solve_battery_fit(
         deepest_bottom_z: bottom,
         enclosure_top_z: top,
         enclosure_height_mm,
-        recessed_in_wedge: d.battery_recessed,
+        recessed_in_wedge: d.battery_recessed && underside_tilt.is_some(),
+        recessed_in_floor: d.battery_recessed && underside_tilt.is_none(),
         sloped: d.battery_sloped,
         gasket_clearance_mm: d.battery_gasket_clearance,
         limiting_obstacles,
@@ -1667,5 +1873,186 @@ mod tests {
             BatteryBlockReason::UnknownObstacle { owner_id, kind, .. }
                 if owner_id == "battery" && *kind == KeepoutKind::ComponentBody
         )));
+    }
+
+    #[test]
+    fn flat_floor_pocket_reclaims_process_aware_stock_avoids_zero_stock_and_checks_weights() {
+        let board = [rectangle(0.0, 0.0, 120.0, 70.0)];
+        let mut cell = battery();
+        cell.at = Vec2 { x: 60.0, y: 35.0 };
+        cell.cable_exit = Vec2 { x: 75.0, y: 35.0 };
+        cell.recess_in_floor = true;
+
+        // 1. Default printed bottom (FDM): target floor = 1.2 mm; 3.0 mm slab -> 1.8 mm gain.
+        let mut fdm_cfg = rigid_configuration("board");
+        fdm_cfg.bottom_thickness = 3.0;
+        let map = KeepoutMap::from_configuration(&fdm_cfg);
+        let fdm_flat = solve_battery_fit(
+            &context(&fdm_cfg, &board),
+            Some(&MechanicalBattery {
+                recess_in_floor: false,
+                ..cell.clone()
+            }),
+            &map,
+        );
+        let fdm_recessed = solve_battery_fit(&context(&fdm_cfg, &board), Some(&cell), &map);
+        assert!(!fdm_flat.recessed_in_floor && !fdm_flat.is_recessed());
+        assert!(fdm_recessed.recessed_in_floor && !fdm_recessed.recessed_in_wedge);
+        assert!(fdm_recessed.is_recessed());
+        assert!(!fdm_recessed.sloped);
+        assert!((fdm_recessed.pocket_floor_stock_mm.unwrap() - 1.2).abs() < 1e-6);
+        assert!(
+            ((fdm_flat.enclosure_height_mm - fdm_recessed.enclosure_height_mm) - 1.8).abs() < 1e-6,
+            "expected 1.8 mm FDM height savings, got flat={} recessed={}",
+            fdm_flat.enclosure_height_mm,
+            fdm_recessed.enclosure_height_mm
+        );
+        assert!(
+            fdm_recessed.findings.is_empty(),
+            "{:?}",
+            fdm_recessed.findings
+        );
+
+        // 2. Strict CNC Metal (1.0 mm target -> 2.0 mm gain) & CNC Plastic (1.5 mm target -> 1.5 mm gain).
+        for (profile, expected_stock, expected_gain) in [
+            (ManufacturingProcessProfile::JlcCncMetal, 1.0, 2.0),
+            (ManufacturingProcessProfile::JlcCncPlastic, 1.5, 1.5),
+        ] {
+            let mut cnc_cfg = fdm_cfg.clone();
+            cnc_cfg.method = PlateMethod::Cnc;
+            let mut proc =
+                super::super::profiles::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+            proc.profile = Some(profile);
+            proc.material = profile.material_options()[0].into();
+            cnc_cfg.part_processes = Some(vec![proc]);
+            let base_h = solve_battery_fit(
+                &context(&cnc_cfg, &board),
+                Some(&MechanicalBattery {
+                    recess_in_floor: false,
+                    ..cell.clone()
+                }),
+                &map,
+            )
+            .enclosure_height_mm;
+            let min_rule = super::dfm::bottom_rules(&cnc_cfg)
+                .map_or(1.0, |r| r.min_pocket_floor.0)
+                .max(1.0);
+            let mut cnc_ctx = context(&cnc_cfg, &board);
+            cnc_ctx.min_pocket_floor_mm = min_rule;
+            let res = solve_battery_fit(&cnc_ctx, Some(&cell), &map);
+            assert!(res.recessed_in_floor);
+            assert!((res.pocket_floor_stock_mm.unwrap() - expected_stock).abs() < 1e-6);
+            assert!(((base_h - res.enclosure_height_mm) - expected_gain).abs() < 1e-6);
+            assert!(res.findings.is_empty(), "{:?}", res.findings);
+        }
+
+        // 3. Zero spare stock (bottom_thickness == 1.2 on FDM): never cuts pocket.
+        let mut thin_slab = fdm_cfg.clone();
+        thin_slab.bottom_thickness = 1.2;
+        let zero_gain = solve_battery_fit(&context(&thin_slab, &board), Some(&cell), &map);
+        assert!(!zero_gain.recessed_in_floor);
+        assert!(zero_gain.pocket_floor_stock_mm.is_none());
+
+        // 4. Gasket with deep occupied component + thin battery: never double-subtracts travel reserve.
+        let mut gasket_cfg = crate::test_support::rectangle_gasket_fixture()
+            .0
+            .mechanical
+            .unwrap();
+        gasket_cfg.bottom_thickness = 3.0;
+        let mut thin_cell = cell.clone();
+        thin_cell.size.z = 2.0;
+        let gasket_ctx = BatteryFitContext {
+            config: &gasket_cfg,
+            nominal_floor_z: -8.0,
+            occupied_floor_z: -8.0,
+            min_pocket_floor_mm: 1.2,
+            board_contours: &board,
+            base_board_contours: None,
+            outer_contours: &board,
+            frame_bounds: None,
+            mounts: &[],
+            closure_mounts: &[],
+            gasket_mode: true,
+            occupied_bands: &[(-8.0, -1.6)],
+        };
+        let gasket_no_recess = solve_battery_fit(
+            &gasket_ctx,
+            Some(&MechanicalBattery {
+                recess_in_floor: false,
+                ..thin_cell.clone()
+            }),
+            &KeepoutMap::from_configuration(&gasket_cfg),
+        );
+        let gasket_thin_recess = solve_battery_fit(
+            &gasket_ctx,
+            Some(&thin_cell),
+            &KeepoutMap::from_configuration(&gasket_cfg),
+        );
+        assert!(!gasket_thin_recess.recessed_in_floor);
+        assert!(
+            (gasket_thin_recess.floor_z - gasket_no_recess.floor_z).abs() < 1e-9,
+            "thin battery with recess_in_floor=true must not double-subtract gasket travel: {} vs {}",
+            gasket_thin_recess.floor_z,
+            gasket_no_recess.floor_z
+        );
+
+        // 5. Internal weight bay and thin-web exposed weight block; thick-web exposed weight passes.
+        let mut internal_weight_cfg = fdm_cfg.clone();
+        internal_weight_cfg.attachments.weights.push(WeightBaySpec {
+            id: "w-int".into(),
+            name: "Internal".into(),
+            exposed: false,
+            width: 24.0,
+            depth: 16.0,
+            thickness: 1.5,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        let internal_hit =
+            solve_battery_fit(&context(&internal_weight_cfg, &board), Some(&cell), &map);
+        assert!(internal_hit.findings.iter().any(|f| matches!(
+            &f.reason,
+            BatteryBlockReason::WeightOverlap { weight_id, exposed: false, .. } if weight_id == "w-int"
+        )));
+
+        let mut thin_exposed_cfg = fdm_cfg.clone();
+        thin_exposed_cfg.attachments.weights.push(WeightBaySpec {
+            id: "w-exp-thin".into(),
+            name: "Exposed Thin Web".into(),
+            exposed: true,
+            width: 24.0,
+            depth: 16.0,
+            thickness: 1.0, // leaves 1.2 - 1.0 = 0.2 mm < 1.0 mm required web
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        let thin_exp_hit =
+            solve_battery_fit(&context(&thin_exposed_cfg, &board), Some(&cell), &map);
+        assert!(thin_exp_hit.findings.iter().any(|f| matches!(
+            &f.reason,
+            BatteryBlockReason::WeightOverlap { weight_id, exposed: true, remaining_web_mm, .. }
+                if weight_id == "w-exp-thin" && (*remaining_web_mm - 0.2).abs() < 1e-6
+        )));
+
+        let mut thick_exposed_cfg = fdm_cfg.clone();
+        thick_exposed_cfg.bottom_thickness = 3.5;
+        thick_exposed_cfg.attachments.weights.push(WeightBaySpec {
+            id: "w-exp-ok".into(),
+            name: "Exposed Thick Web".into(),
+            exposed: true,
+            width: 24.0,
+            depth: 16.0,
+            thickness: 0.8,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        // `floor_z = -2.0`, `pcb_bottom = -1.6`, 2.0 mm cell -> `battery_z = -3.6`,
+        // leaving 3.5 - 1.6 = 1.9 mm floor stock and 1.1 mm web over the 0.8 mm weight.
+        let mut partial_cell = cell.clone();
+        partial_cell.size.z = 2.0;
+        let ok_res = solve_battery_fit(
+            &context(&thick_exposed_cfg, &board),
+            Some(&partial_cell),
+            &map,
+        );
+        assert!(ok_res.recessed_in_floor);
+        assert!(ok_res.findings.is_empty(), "{:?}", ok_res.findings);
     }
 }

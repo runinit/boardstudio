@@ -802,6 +802,7 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     angle_deg: 0.0,
                     recess_in_wedge: true,
                     follow_underside: false,
+                    recess_in_floor: false,
                     preset: None,
                 });
                 // An authored closure must pass through the frame wall on sheet cases.
@@ -1001,6 +1002,7 @@ fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
             angle_deg,
             recess_in_wedge: true,
             follow_underside: true,
+            recess_in_floor: false,
             preset: None,
         });
         config.mounts = Vec::new();

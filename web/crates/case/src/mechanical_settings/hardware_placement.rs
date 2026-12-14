@@ -1616,6 +1616,7 @@ mod tests {
             angle_deg: 90.0,
             recess_in_wedge: false,
             follow_underside: false,
+            recess_in_floor: false,
             preset: None,
         };
         let preview = BatteryPlacementCandidatePreview {
@@ -1654,6 +1655,7 @@ mod tests {
                 enclosure_top_z: 8.0,
                 enclosure_height_mm: 18.0,
                 recessed_in_wedge: false,
+                recessed_in_floor: false,
                 sloped: false,
                 gasket_clearance_mm: 0.0,
                 limiting_obstacles: vec![],

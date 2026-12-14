@@ -163,6 +163,7 @@ fn explicit_battery_starts_at_pcb_bottom_and_sets_the_floor() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let datums = EnclosureDatums::solve({
@@ -190,6 +191,7 @@ fn sloped_battery_flag_tracks_the_recess() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: true,
+        recess_in_floor: false,
         preset: None,
     });
     let solve = |wedge_gain_mm, battery_sloped| {

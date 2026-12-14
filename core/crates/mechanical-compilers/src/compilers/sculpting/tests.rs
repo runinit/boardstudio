@@ -1281,6 +1281,7 @@ fn wedge_battery(recess_in_wedge: bool, at: Vec2) -> MechanicalBattery {
         angle_deg: 0.0,
         recess_in_wedge,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     }
 }
@@ -1564,6 +1565,7 @@ fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
         angle_deg: 0.0,
         recess_in_wedge: true,
         follow_underside: false,
+        recess_in_floor: false,
         preset: None,
     });
     let assembly = resolve(&doc, &contours);
@@ -2155,4 +2157,270 @@ fn internal_weight_overlap_errors_on_sloped_pocket_and_warns_on_horizontal_pocke
         horiz_bottom.body.ops
     );
     assert_prepares(&horiz_assembly);
+}
+
+#[test]
+fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_and_weight_parity()
+{
+    let flat_bat = |recess_in_floor: bool, size_z: f64| MechanicalBattery {
+        at: Vec2 { x: 30.0, y: 20.0 },
+        cable_exit: Vec2 { x: 46.0, y: 20.0 },
+        size: Vec3 {
+            x: 24.0,
+            y: 16.0,
+            z: size_z,
+        },
+        cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        recess_in_floor,
+        preset: None,
+    };
+    let has_clip = |shell: &CaseIR| {
+        shell
+            .body
+            .ops
+            .iter()
+            .any(|op| matches!(op, BodyOp::ClipPlane { .. }))
+    };
+
+    // 1. Flat Tray, Solid Rigid, and TwoPiece all save 1.8 mm (3.0 mm -> 1.2 mm FDM target),
+    // keep flat bottom_z (zero ClipPlane), cut SubtractPrism(BatteryPocket), and pass DFM cleanly.
+    for arch in [
+        EnclosureArchitecture::Tray {
+            profile: TrayProfile::Recessed,
+            rim_height_mm: None,
+        },
+        EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: MechanicalBottomStyle::Shell,
+            middle_frame: false,
+        },
+        EnclosureArchitecture::TwoPiece {
+            spec: two_piece_spec(4.0, None, None),
+        },
+    ] {
+        let mut flat_doc = arch_doc(arch.clone(), ExteriorProfileSpec::default());
+        flat_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
+        flat_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(false, 6.0));
+        let flat_asm = resolve(&flat_doc, &pcb());
+
+        let mut recess_doc = flat_doc.clone();
+        recess_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
+        let recess_asm = resolve(&recess_doc, &pcb());
+        assert!(
+            !recess_asm.generation_blocked,
+            "{arch:?} blocked: {:?}",
+            recess_asm.diagnostics
+        );
+        assert!(
+            ((flat_asm.enclosure_height_mm.unwrap() - recess_asm.enclosure_height_mm.unwrap())
+                - 1.8)
+                .abs()
+                < 1e-6,
+            "{arch:?} height diff: flat={:?} recess={:?}",
+            flat_asm.enclosure_height_mm,
+            recess_asm.enclosure_height_mm
+        );
+        let bottom = body(&recess_asm, "bottom");
+        assert!(
+            !has_clip(bottom),
+            "{arch:?} must stay flat without ClipPlane"
+        );
+        let (ring, z_min) = battery_pocket(bottom).expect("flat-floor pocket SubtractPrism");
+        assert!(!has_arcs(ring));
+        assert!(
+            (z_min - bottom.body.z.unwrap() - 1.2).abs() < 1e-6,
+            "{arch:?} must keep 1.2 mm solid floor"
+        );
+        assert!(
+            !recess_asm
+                .diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
+            "unexpected DFM pocket-floor diagnostic on {arch:?}: {:?}",
+            recess_asm.diagnostics
+        );
+        assert_prepares(&recess_asm);
+    }
+
+    // 2. Strict CNC Metal & CNC Plastic produce analytic arc fillets and process-aware floor targets.
+    for (profile, expected_stock) in [
+        (ManufacturingProcessProfile::JlcCncMetal, 1.0),
+        (ManufacturingProcessProfile::JlcCncPlastic, 1.5),
+    ] {
+        let mut cnc_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+        let cfg = cnc_doc.mechanical.as_mut().unwrap();
+        cfg.method = PlateMethod::Cnc;
+        cfg.bottom_thickness = 3.0;
+        let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        proc.profile = Some(profile);
+        proc.material = profile.material_options()[0].into();
+        cfg.part_processes = Some(vec![proc]);
+        cfg.battery = Some(flat_bat(true, 6.0));
+        let asm = resolve(&cnc_doc, &pcb());
+        assert!(
+            !asm.generation_blocked,
+            "{profile:?}: {:?}",
+            asm.diagnostics
+        );
+        let bottom = body(&asm, "bottom");
+        let (ring, z_min) = battery_pocket(bottom).expect("cnc flat-floor pocket");
+        assert!(has_arcs(ring), "CNC flat pocket must carry arc fillets");
+        assert!(
+            (z_min - bottom.body.z.unwrap() - expected_stock).abs() < 1e-6,
+            "{profile:?} expected {expected_stock} mm floor"
+        );
+        assert!(
+            !asm.diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
+            "{profile:?}: {:?}",
+            asm.diagnostics
+        );
+        assert_prepares(&asm);
+    }
+
+    // 3. Flat Gasket: thick battery saves height cleanly; thin battery + deep switch does not double-subtract travel.
+    let (mut gasket_doc, gasket_contours) = gasket_fixture_doc(
+        ExteriorProfileSpec::default(),
+        GasketCarrier::Plate,
+        CaseClosureSpec::default_screws(),
+    );
+    gasket_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
+    let mut gasket_cell = flat_bat(true, 6.0);
+    gasket_cell.at = Vec2 { x: 50.0, y: 35.0 };
+    gasket_cell.cable_exit = Vec2 { x: 64.0, y: 35.0 };
+    gasket_doc.mechanical.as_mut().unwrap().battery = Some(gasket_cell.clone());
+    let gasket_recess = resolve(&gasket_doc, &gasket_contours);
+    assert!(
+        !gasket_recess.generation_blocked,
+        "{:?}",
+        gasket_recess.diagnostics
+    );
+    let gasket_bottom = body(&gasket_recess, "bottom");
+    assert!(battery_pocket(gasket_bottom).is_some());
+    assert_prepares(&gasket_recess);
+
+    // Thin battery on deep-cavity flat Gasket must match recess_in_floor=false floor_z identically.
+    let mut thin_gasket_base = gasket_doc.clone();
+    let mut deep_bat = flat_bat(false, 1.5);
+    deep_bat.at = Vec2 { x: 50.0, y: 35.0 };
+    deep_bat.cable_exit = Vec2 { x: 64.0, y: 35.0 };
+    thin_gasket_base
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .bottom_foam_thickness = 4.4;
+    thin_gasket_base.mechanical.as_mut().unwrap().battery = Some(deep_bat.clone());
+    let mut thin_gasket_opt = thin_gasket_base.clone();
+    thin_gasket_opt
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .recess_in_floor = true;
+    let thin_base_asm = resolve(&thin_gasket_base, &gasket_contours);
+    let thin_opt_asm = resolve(&thin_gasket_opt, &gasket_contours);
+    assert!(battery_pocket(body(&thin_opt_asm, "bottom")).is_none());
+    assert!(
+        (thin_base_asm.enclosure_height_mm.unwrap() - thin_opt_asm.enclosure_height_mm.unwrap())
+            .abs()
+            < 1e-6,
+        "thin gasket cell must not double-subtract travel reserve: base={:?} opt={:?}",
+        thin_base_asm.enclosure_height_mm,
+        thin_opt_asm.enclosure_height_mm
+    );
+
+    // 4. Zero spare stock (bottom_thickness == 1.2 on FDM) cuts no pocket.
+    let mut zero_stock = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    zero_stock.mechanical.as_mut().unwrap().bottom_thickness = 1.2;
+    zero_stock.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
+    let zero_asm = resolve(&zero_stock, &pcb());
+    assert!(battery_pocket(body(&zero_asm, "bottom")).is_none());
+
+    // 5. Unsupported flat bottoms (CutSheet and Sandwich) emit battery-floor-pocket-unsupported and cut no pocket.
+    let mut sheet_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    {
+        let cfg = sheet_doc.mechanical.as_mut().unwrap();
+        let mut proc =
+            crate::mechanical::default_layer_process("bottom", PlateMethod::CutSheet, 2.0);
+        proc.profile = None;
+        cfg.part_processes = Some(vec![proc]);
+        cfg.battery = Some(flat_bat(true, 6.0));
+    }
+    let sheet_asm = resolve(&sheet_doc, &pcb());
+    assert!(sheet_asm.diagnostics.iter().any(|d| {
+        d.id == "mechanical:battery-floor-pocket-unsupported" && d.severity == Severity::Info
+    }));
+    assert!(battery_pocket(body(&sheet_asm, "bottom")).is_none());
+
+    let mut sandwich_doc = arch_doc(
+        EnclosureArchitecture::Sandwich {
+            layers: framed_sandwich_layers(),
+        },
+        ExteriorProfileSpec::default(),
+    );
+    sandwich_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
+    let sandwich_asm = resolve(&sandwich_doc, &pcb());
+    assert!(sandwich_asm.diagnostics.iter().any(|d| {
+        d.id == "mechanical:battery-floor-pocket-unsupported" && d.severity == Severity::Info
+    }));
+    assert!(battery_pocket(body(&sandwich_asm, "bottom")).is_none());
+
+    // 6. Flat-bottom internal weight overlap blocks & suppresses pocket cut; thick-web exposed weight passes.
+    let mut weight_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    weight_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
+    weight_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
+    weight_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .attachments
+        .weights
+        .push(WeightBaySpec {
+            id: "flat-int-weight".into(),
+            name: "Flat Internal Weight".into(),
+            exposed: false,
+            width: 24.0,
+            depth: 16.0,
+            thickness: 1.5,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+    let weight_asm = resolve(&weight_doc, &pcb());
+    assert!(
+        weight_asm.diagnostics.iter().any(|d| {
+            d.id == "mechanical:battery-weight-overlap" && d.severity == Severity::Error
+        })
+    );
+    assert!(battery_pocket(body(&weight_asm, "bottom")).is_none());
+
+    let mut ok_exposed_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    ok_exposed_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.5;
+    ok_exposed_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 2.0));
+    ok_exposed_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .attachments
+        .weights
+        .push(WeightBaySpec {
+            id: "flat-exp-ok".into(),
+            name: "Flat Exposed Thick Web".into(),
+            exposed: true,
+            width: 24.0,
+            depth: 16.0,
+            thickness: 0.8,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+    let ok_exposed_asm = resolve(&ok_exposed_doc, &pcb());
+    assert!(
+        !ok_exposed_asm.generation_blocked,
+        "{:?}",
+        ok_exposed_asm.diagnostics
+    );
+    assert!(battery_pocket(body(&ok_exposed_asm, "bottom")).is_some());
 }

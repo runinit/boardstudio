@@ -441,6 +441,7 @@ impl PlacementDraftSession {
             locked_local_exit: None,
             recess_in_wedge: current_battery.recess_in_wedge,
             follow_underside: current_battery.follow_underside,
+            recess_in_floor: current_battery.recess_in_floor,
             search_margin_mm: self.config.clearance.max(0.5),
             preset: current_battery.preset.clone(),
             allow_dimension_swap: false,
