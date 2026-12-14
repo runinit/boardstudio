@@ -15,7 +15,7 @@ pub use crate::mechanical_projection::*;
 pub use crate::mechanical_rules::MechanicalSettingsPatchExt;
 use crate::mechanical_rules::{FieldRange, dimension_range};
 use crate::parts;
-use crate::placement_types::{PlacementDiffSummary, PlacementHalf};
+use crate::placement_types::{BatteryPlacementSummary, PlacementDiffSummary, PlacementHalf};
 use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
@@ -380,7 +380,19 @@ fn MechanicalSettingsBody(
         && !scene.suggested_mounts.is_empty();
     let _ = (on_show_finding, unsaved_pcb_holes);
     let stack_count = resolved_stack_rows(&scene.layers).len();
-    let case_height = case_height(&scene.layers);
+    let stack_height = stack_height(&scene.layers);
+    let enclosure_height = scene
+        .assembly
+        .as_deref()
+        .and_then(|assembly| assembly.enclosure_height_mm);
+    let case_height = enclosure_height.or(stack_height);
+    let stack_summary = stack_height.map(|height| {
+        if enclosure_height.is_some_and(|enclosure| (height - enclosure).abs() > 0.05) {
+            format!("Stack thickness {height:.1} mm")
+        } else {
+            format!("Total {height:.1} mm")
+        }
+    });
     rsx! {
         div { class: "flex flex-col min-w-0 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
             HardwarePlacementDockPanel {}
@@ -409,7 +421,7 @@ fn MechanicalSettingsBody(
                 DimensionsSection { config: config.clone(), editable, send }
                 PanelAccordion {
                     title: "Resolved stack height".to_owned(),
-                    summary: case_height.map(|height| format!("Total {height:.1} mm")),
+                    summary: stack_summary,
                     badge: format!("{stack_count} layers"),
                     default_open: false,
                     ResolvedStack { layers: scene.layers.clone(), selected: selected_layer, on_select_layer: state.on_select_layer }
@@ -446,7 +458,7 @@ fn MechanicalSettingsBody(
 }
 
 /// Overall height of the current (non-retained) stack rows, bottom to top.
-fn case_height(layers: &[MechanicalLayerRow]) -> Option<f64> {
+fn stack_height(layers: &[MechanicalLayerRow]) -> Option<f64> {
     let (low, high) = layers
         .iter()
         .filter(|layer| !layer.is_previous && layer.thickness > 0.0)
@@ -500,9 +512,18 @@ fn placement_view(
         });
         let diff = PlacementDiffSummary::between(&session.base_draft, &session.draft);
         let stale = session.stale.clone();
+        let battery_summary = BatteryPlacementSummary::project(
+            &session.draft,
+            &session.evaluations,
+            session.evaluator.accepted_enclosure_height_mm(),
+            &session.part_references,
+            &session.config.architecture,
+            stale.as_ref(),
+        );
         sections::hardware_placement::HardwarePlacementView {
             blockers: Rc::from(blockers),
             selected,
+            battery_summary,
             diff,
             stale,
             error: placement.error(),

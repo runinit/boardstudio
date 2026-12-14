@@ -203,6 +203,20 @@ fn CaseEditButtons(edit_groups: Vec<usize>) -> Element {
     }
 }
 
+fn battery_toolbar_badge(
+    summary: &crate::placement_types::BatteryPlacementSummary,
+) -> &'static str {
+    if summary.blocked {
+        "Conflict"
+    } else if summary.incomplete {
+        "Checking"
+    } else if summary.tone == StatusBadgeTone::Warn {
+        "Taller"
+    } else {
+        "Battery"
+    }
+}
+
 /// Keep draft and view subscriptions below the workspace and dock shell.
 #[component]
 pub(crate) fn CasePlacementToolbarControls() -> Element {
@@ -228,6 +242,13 @@ pub(crate) fn CasePlacementToolbarControls() -> Element {
         .selected
         .as_ref()
         .is_some_and(|s| s.item_id == BATTERY_ITEM_ID);
+    let battery_touched = view.diff.added.iter().any(|id| id == BATTERY_ITEM_ID)
+        || view.diff.moved.iter().any(|id| id == BATTERY_ITEM_ID);
+    let battery_summary = view
+        .battery_summary
+        .as_ref()
+        .filter(|summary| battery || battery_touched || summary.blocked || summary.incomplete)
+        .cloned();
     let can_apply = view.can_apply();
     let changes = view.diff.added.len() + view.diff.moved.len() + view.diff.removed.len();
     let (status, tone) = match (can_apply, changes) {
@@ -288,6 +309,22 @@ pub(crate) fn CasePlacementToolbarControls() -> Element {
                 id: SUGGEST_ID, attributes: testid(SUGGEST_ID), onkeydown: stop_space_pan,
                 onclick: move |_| dock_suggest(placement, &suggest_runtime, suggest_scope.as_ref()),
                 "Suggest"
+            }
+        }
+        if let Some(summary) = battery_summary {
+            span {
+                class: "inline-flex max-w-[16rem] min-w-0 items-center gap-1.5 text-xs",
+                "aria-live": "polite",
+                "data-battery-status": "true",
+                StatusBadge {
+                    label: battery_toolbar_badge(&summary).to_owned(),
+                    tone: summary.tone,
+                }
+                span {
+                    class: "truncate text-muted-foreground",
+                    title: summary.status_label.clone(),
+                    "{summary.status_label}"
+                }
             }
         }
         StatusBadge { label: status, tone }
