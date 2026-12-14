@@ -1484,6 +1484,37 @@ fn part_socket_rejects_invalid_values_and_missing_parts_without_mutation() {
 }
 
 #[test]
+fn part_socket_commits_paired_assembly_and_rejects_bad_presets() {
+    // Wave 0: paired Assembly persists via the existing SetSocket path with
+    // its seating datum; invalid presets fail safely without mutation.
+    use crate::model::{McuPinPreset, PcbSocketPreset};
+    let mut doc = mounting_document();
+    let assembly = SocketKind::Assembly {
+        pcb: PcbSocketPreset::MillMax315,
+        mcu_pin: McuPinPreset::MachinedRoundPin,
+    };
+    let changed = apply_change(&mut doc, set_socket("mcu", Some(assembly))).unwrap();
+    assert_eq!(changed, vec!["board".to_string(), "mcu".to_string()]);
+    assert_eq!(part_socket(&doc, "mcu"), Some(assembly));
+    assert_eq!(part_socket(&doc, "mcu").unwrap().standoff_height_mm(), 2.41);
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [set_socket(
+            "mcu",
+            Some(SocketKind::Assembly {
+                pcb: PcbSocketPreset::Custom {
+                    housing_height_mm: 4.0,
+                    seating_datum_mm: f64::INFINITY,
+                },
+                mcu_pin: McuPinPreset::BarePin,
+            }),
+        )],
+    );
+}
+
+#[test]
 fn part_stack_commits_chains_and_clears_as_a_pure_part_property() {
     let mut doc = mounting_document();
     let configuration = normalized_configuration(&doc);
@@ -2897,6 +2928,7 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
                 parting_seam_z: None,
                 lip: None,
                 blocker: None,
+                overlap: None,
             },
         }),
     )
