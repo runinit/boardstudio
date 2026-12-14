@@ -399,17 +399,14 @@ fn expand_convex_polygon(hull: &[Vec2], margin: f64) -> Vec<Vec2> {
     out
 }
 
-/// Exact 2D convex shadow of all 8 corners of a sloped battery cell, expanded by `margin`.
-pub fn sloped_battery_envelope(
+pub(super) fn visit_cell_corners(
     battery: &MechanicalBattery,
-    sloped: &SlopedUnderside,
-    margin: f64,
-) -> Vec<Vec2> {
-    let pose = sloped.battery_pose_on_floor(battery, 0.0);
+    pose: Pose3,
+    mut visit: impl FnMut(Vec3),
+) {
     let hx = battery.size.x / 2.0;
     let hy = battery.size.y / 2.0;
     let hz = battery.size.z / 2.0;
-    let mut corners = Vec::with_capacity(8);
     for sx in [-1.0, 1.0] {
         for sy in [-1.0, 1.0] {
             for sz in [-1.0, 1.0] {
@@ -418,10 +415,21 @@ pub fn sloped_battery_envelope(
                     y: sy * hy,
                     z: sz * hz,
                 });
-                corners.push(Vec2 { x: p.x, y: p.y });
+                visit(p);
             }
         }
     }
+}
+
+/// Exact 2D convex shadow of all 8 corners of a sloped battery cell, expanded by `margin`.
+pub fn sloped_battery_envelope(
+    battery: &MechanicalBattery,
+    sloped: &SlopedUnderside,
+    margin: f64,
+) -> Vec<Vec2> {
+    let pose = sloped.battery_pose_on_floor(battery, 0.0);
+    let mut corners = Vec::with_capacity(8);
+    visit_cell_corners(battery, pose, |p| corners.push(Vec2 { x: p.x, y: p.y }));
     let hull = convex_envelope(corners);
     expand_convex_polygon(&hull, margin)
 }
@@ -438,7 +446,7 @@ pub fn effective_battery_envelope(
     }
 }
 
-fn effective_battery_access_envelope(
+pub(super) fn effective_battery_access_envelope(
     battery: &MechanicalBattery,
     sloped: Option<&SlopedUnderside>,
     mut access_points: Vec<Vec2>,

@@ -431,7 +431,26 @@ pub struct LiveMagneticShell {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LiveBatteryFitContext {
+    /// Wedge gain uses the frame before bezel expansion. Sculpting uses the finished shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_bounds: Option<(Vec2, Vec2)>,
+    pub nominal_floor_z: f64,
+    pub occupied_floor_z: f64,
+    pub min_pocket_floor_mm: f64,
+    pub accepted_enclosure_height_mm: f64,
+    pub accepted_floor_z: f64,
+    pub accepted_bottom_z: f64,
+    pub accepted_top_z: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_board_contours: Option<Vec<Contour>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LivePlacementContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_fit: Option<LiveBatteryFitContext>,
     pub effective_board_contours: Vec<Contour>,
     pub outer_shell_contours: Vec<Contour>,
     pub keepouts: Vec<LiveKeepout>,
@@ -449,6 +468,10 @@ pub struct LivePlacementContext {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalAssembly {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosure_height_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosure_z_span: Option<(f64, f64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finding_markers: Vec<FindingMarker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

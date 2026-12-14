@@ -252,6 +252,8 @@ fn empty_assembly() -> boardstudio_model::model::MechanicalAssembly {
     use boardstudio_model::model::{CaseAssemblyIR, MechanicalAssembly};
 
     MechanicalAssembly {
+        enclosure_height_mm: None,
+        enclosure_z_span: None,
         finding_markers: vec![],
         modules: vec![],
         generated_materials: vec![],

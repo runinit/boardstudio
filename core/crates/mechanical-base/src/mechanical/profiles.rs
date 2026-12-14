@@ -251,6 +251,8 @@ pub fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {
 
 pub fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
     MechanicalAssembly {
+        enclosure_height_mm: None,
+        enclosure_z_span: None,
         finding_markers: vec![],
         modules: vec![],
         generated_materials: vec![],

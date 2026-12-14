@@ -80,66 +80,6 @@ pub(super) fn closure_land(
     )
 }
 
-fn select_closure_screw(
-    settings: &GasketSettings,
-    seam: f64,
-    bottom_z: f64,
-    floor_z: f64,
-    clearance: f64,
-) -> Result<(f64, f64), String> {
-    let hardware = &settings.hardware;
-    let grip = seam - (bottom_z + hardware.head_height);
-    let length_correction = match hardware.length_datum {
-        ScrewLengthDatum::UnderHead => 0.,
-        ScrewLengthDatum::Overall => hardware.head_height,
-        ScrewLengthDatum::Unresolved => {
-            return Err(
-                "Selected screw length datum is unresolved; supply a product drawing or explicit Custom datum.".into(),
-            );
-        }
-    };
-    if hardware.head_profile == ScrewHeadProfile::Countersunk
-        && hardware.length_datum != ScrewLengthDatum::Overall
-    {
-        return Err("Countersunk screw length must use the overall-length datum.".into());
-    }
-    let available: Vec<_> = hardware
-        .screw_lengths
-        .iter()
-        .copied()
-        .filter(|l| hardware.fixed_length.is_none_or(|fixed| fixed == *l))
-        .collect();
-    let fits = |length: f64| {
-        let reach = length - length_correction;
-        reach - hardware.tip_allowance >= grip + hardware.thread_start + hardware.engagement
-            && reach <= grip + hardware.seat_depth - hardware.bottoming_clearance
-    };
-    if let Some(length) = available
-        .iter()
-        .copied()
-        .filter(|l| fits(*l))
-        .min_by(f64::total_cmp)
-    {
-        return Ok((length, 0.));
-    }
-    available
-        .iter()
-        .copied()
-        .filter_map(|length| {
-            let depth = grip
-                + hardware.thread_start
-                + hardware.engagement
-                + hardware.tip_allowance
-                - (length - length_correction);
-            (depth > 0. && depth < seam - floor_z - clearance && length > length_correction)
-                .then_some((length, depth))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .ok_or_else(|| {
-            "No listed screw reaches the insert with a supported boss and receiving clearance; choose a compatible length or insert.".into()
-        })
-}
-
 pub(super) struct EnvelopeContext<'a> {
     pub(super) document: &'a ProjectDoc,
     pub(super) config: &'a MechanicalConfiguration,
@@ -325,8 +265,6 @@ pub(super) fn resolve_internal_envelope(
         ..
     } = ctx;
     let hardware = &settings.hardware;
-    let carrier = effective_carrier(spec);
-    let two_piece = spec.two_piece;
     let (h, caps) = resolve_horizontal_envelope(ctx, component_volumes, rings, tabs)?;
     let (
         compressed,
@@ -384,52 +322,22 @@ pub(super) fn resolve_internal_envelope(
         .map(|layer| layer.z)
         .chain(component_volumes.iter().map(|(_, volume)| volume.z))
         .fold(-config.pcb_thickness, f64::min);
-    let (mut floor_z, mut bottom_z) = crate::mechanical::datums::gasket_floor_and_bottom(
+    let crate::mechanical::datums::GasketVertical {
+        floor_z,
+        bottom_z,
+        parting,
+        length,
+        boss_depth,
+        top_height,
+    } = crate::mechanical::datums::gasket_vertical(
         config,
         settings,
+        spec,
         nominal_floor,
         occupied_bottom,
-        travel,
-    );
-    if carrier == GasketCarrier::Pcb {
-        // The lower pad seat hangs below the PCB: drop the floor so support
-        // towers keep at least 1 mm of height even on component-free boards
-        // (whose occupied floor would otherwise sit above the seat).
-        let tower_floor = contact - 1.;
-        if floor_z > tower_floor {
-            bottom_z -= floor_z - tower_floor;
-            floor_z = tower_floor;
-        }
-    }
-    if contact <= floor_z {
-        return Err("Lower pad leaves no positive support tower above the floor.".into());
-    }
-    // The shell parting defaults to the upper gasket seat; an authored seam
-    // may split the sandwich anywhere between the seats, but never outside
-    // them: the seats stay on opposing shells so closure torque compresses the
-    // shell seam without changing pad preload.
-    let parting = two_piece
-        .and_then(|spec| spec.parting_seam_z)
-        .unwrap_or(seam);
-    if !(contact <= parting && parting <= seam) {
-        return Err(format!(
-            "The gasket parting seam ({parting:.2} mm) must lie within the pad sandwich ({contact:.2}..{seam:.2} mm) so shell closure cannot change pad preload."
-        ));
-    }
-    let (length, boss_depth) =
-        select_closure_screw(settings, parting, bottom_z, floor_z, clearance)?;
-    let mut top_height = (hardware.seat_depth - boss_depth + hardware.roof).max(hardware.roof);
-    // `bezel_top_height` is measured from `pcb_top = 0.0` (matching `EnclosureDatums`).
-    let bezel_top = two_piece.map(|spec| spec.bezel_top_height).unwrap_or(
-        if spec.plate_mode == PlateMode::Plateless {
-            PLATELESS_BEZEL_TOP_MM
-        } else {
-            PLATED_BEZEL_TOP_MM
-        },
-    );
-    if bezel_top.is_finite() && bezel_top > parting {
-        top_height = top_height.max(bezel_top - parting);
-    }
+        seam,
+        contact,
+    )?;
     let boss_radius = hardware.insert_diameter / 2. + hardware.surround;
     let closure_radius = (hardware.head_diameter.max(hardware.insert_diameter) / 2.
         + hardware.surround)

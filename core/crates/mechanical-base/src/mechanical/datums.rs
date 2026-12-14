@@ -184,6 +184,157 @@ pub fn gasket_floor_and_bottom(
     (floor_z, bottom_z)
 }
 
+// Default bezel top (from `pcb_top`) for floating-gasket builds without an
+// explicit `TwoPieceSpec`: plated frames the switches, plateless sits lower.
+const PLATED_BEZEL_TOP_MM: f64 = 8.5;
+const PLATELESS_BEZEL_TOP_MM: f64 = 8.0;
+pub fn effective_carrier(spec: GasketSpec<'_>) -> GasketCarrier {
+    if spec.plate_mode == PlateMode::Plateless && spec.style == GasketStyle::ORing {
+        GasketCarrier::Pcb
+    } else {
+        spec.carrier
+    }
+}
+fn select_closure_screw(
+    settings: &GasketSettings,
+    seam: f64,
+    bottom_z: f64,
+    floor_z: f64,
+    clearance: f64,
+) -> Result<(f64, f64), String> {
+    let hardware = &settings.hardware;
+    let grip = seam - (bottom_z + hardware.head_height);
+    let length_correction = match hardware.length_datum {
+        ScrewLengthDatum::UnderHead => 0.,
+        ScrewLengthDatum::Overall => hardware.head_height,
+        ScrewLengthDatum::Unresolved => {
+            return Err(
+                "Selected screw length datum is unresolved; supply a product drawing or explicit Custom datum.".into(),
+            );
+        }
+    };
+    if hardware.head_profile == ScrewHeadProfile::Countersunk
+        && hardware.length_datum != ScrewLengthDatum::Overall
+    {
+        return Err("Countersunk screw length must use the overall-length datum.".into());
+    }
+    let available: Vec<_> = hardware
+        .screw_lengths
+        .iter()
+        .copied()
+        .filter(|l| hardware.fixed_length.is_none_or(|fixed| fixed == *l))
+        .collect();
+    let fits = |length: f64| {
+        let reach = length - length_correction;
+        reach - hardware.tip_allowance >= grip + hardware.thread_start + hardware.engagement
+            && reach <= grip + hardware.seat_depth - hardware.bottoming_clearance
+    };
+    if let Some(length) = available
+        .iter()
+        .copied()
+        .filter(|l| fits(*l))
+        .min_by(f64::total_cmp)
+    {
+        return Ok((length, 0.));
+    }
+    available
+        .iter()
+        .copied()
+        .filter_map(|length| {
+            let depth = grip
+                + hardware.thread_start
+                + hardware.engagement
+                + hardware.tip_allowance
+                - (length - length_correction);
+            (depth > 0. && depth < seam - floor_z - clearance && length > length_correction)
+                .then_some((length, depth))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .ok_or_else(|| {
+            "No listed screw reaches the insert with a supported boss and receiving clearance; choose a compatible length or insert.".into()
+        })
+}
+
+pub struct GasketVertical {
+    pub floor_z: f64,
+    pub bottom_z: f64,
+    pub parting: f64,
+    pub length: f64,
+    pub boss_depth: f64,
+    pub top_height: f64,
+}
+
+/// Closure reach depends on the candidate floor. Keep the tower and roof
+/// constraints in the same calculation as the actual gasket compiler.
+pub fn gasket_vertical(
+    config: &MechanicalConfiguration,
+    settings: &GasketSettings,
+    spec: GasketSpec<'_>,
+    nominal_floor: f64,
+    occupied_bottom: f64,
+    seam: f64,
+    contact: f64,
+) -> Result<GasketVertical, String> {
+    let carrier = effective_carrier(spec);
+    let travel = spec.compression.downward_travel_mm;
+    let two_piece = spec.two_piece;
+    let hardware = &settings.hardware;
+    let clearance = config.clearance.max(settings.tolerance);
+    let (mut floor_z, mut bottom_z) = crate::mechanical::datums::gasket_floor_and_bottom(
+        config,
+        settings,
+        nominal_floor,
+        occupied_bottom,
+        travel,
+    );
+    if carrier == GasketCarrier::Pcb {
+        // The lower pad seat hangs below the PCB: drop the floor so support
+        // towers keep at least 1 mm of height even on component-free boards
+        // (whose occupied floor would otherwise sit above the seat).
+        let tower_floor = contact - 1.;
+        if floor_z > tower_floor {
+            bottom_z -= floor_z - tower_floor;
+            floor_z = tower_floor;
+        }
+    }
+    if contact <= floor_z {
+        return Err("Lower pad leaves no positive support tower above the floor.".into());
+    }
+    // The shell parting defaults to the upper gasket seat; an authored seam
+    // may split the sandwich anywhere between the seats, but never outside
+    // them: the seats stay on opposing shells so closure torque compresses the
+    // shell seam without changing pad preload.
+    let parting = two_piece
+        .and_then(|spec| spec.parting_seam_z)
+        .unwrap_or(seam);
+    if !(contact <= parting && parting <= seam) {
+        return Err(format!(
+            "The gasket parting seam ({parting:.2} mm) must lie within the pad sandwich ({contact:.2}..{seam:.2} mm) so shell closure cannot change pad preload."
+        ));
+    }
+    let (length, boss_depth) =
+        select_closure_screw(settings, parting, bottom_z, floor_z, clearance)?;
+    let mut top_height = (hardware.seat_depth - boss_depth + hardware.roof).max(hardware.roof);
+    // `bezel_top_height` is measured from `pcb_top = 0.0` (matching `EnclosureDatums`).
+    let bezel_top = two_piece.map(|spec| spec.bezel_top_height).unwrap_or(
+        if spec.plate_mode == PlateMode::Plateless {
+            PLATELESS_BEZEL_TOP_MM
+        } else {
+            PLATED_BEZEL_TOP_MM
+        },
+    );
+    if bezel_top.is_finite() && bezel_top > parting {
+        top_height = top_height.max(bezel_top - parting);
+    }
+    Ok(GasketVertical {
+        floor_z,
+        bottom_z,
+        parting,
+        length,
+        boss_depth,
+        top_height,
+    })
+}
 /// Single structured input replacing the 5 telescoping `EnclosureDatums::solve_*` overloads.
 #[derive(Clone, Copy, Debug)]
 pub struct DatumSolveInput<'a> {
@@ -214,6 +365,10 @@ impl EnclosureDatums {
     /// Solves canonical vertical datums from configuration, component underside floor,
     /// and resolved battery height.
     pub fn solve(input: DatumSolveInput<'_>) -> Self {
+        Self::solve_for_candidate(input, input.config.battery.is_some())
+    }
+
+    pub(super) fn solve_for_candidate(input: DatumSolveInput<'_>, has_cell: bool) -> Self {
         let config = input.config;
         let nominal_floor_z = input.nominal_floor_z;
         let occupied_floor_z = input.occupied_floor_z;
@@ -264,73 +419,73 @@ impl EnclosureDatums {
         let gasket_clear = gasket
             .as_ref()
             .map_or(0.0, |(settings, _)| gasket_travel + settings.tolerance);
-        let (battery_z, floor_z, bottom_z, battery_recessed, battery_gasket_clearance) = if config
-            .battery
-            .is_none()
-            || battery_height <= 0.0
-            || !wedge_gain_mm.is_finite()
-            || wedge_gain_mm <= 1e-6
-        {
-            let battery_z = if config.battery.is_some() {
-                battery_top_z.min(pcb_bottom) - battery_height
+        let (battery_z, floor_z, bottom_z, battery_recessed, battery_gasket_clearance) =
+            if !has_cell
+                || battery_height <= 0.0
+                || !wedge_gain_mm.is_finite()
+                || wedge_gain_mm <= 1e-6
+            {
+                let battery_z = if has_cell {
+                    battery_top_z.min(pcb_bottom) - battery_height
+                } else {
+                    bottom_foam_z - battery_height
+                };
+                let nominal_floor = nominal_floor_z.min(bottom_foam_z).min(battery_z);
+                let occupied_bottom = occupied_floor_z
+                    .min(pcb_bottom)
+                    .min(bottom_foam_z)
+                    .min(battery_z);
+                let (floor_z, bottom_z) = if let Some((settings, _)) = &gasket {
+                    gasket_floor_and_bottom(
+                        config,
+                        settings,
+                        nominal_floor,
+                        occupied_bottom,
+                        gasket_travel,
+                    )
+                } else {
+                    (nominal_floor, nominal_floor - config.bottom_thickness)
+                };
+                (battery_z, floor_z, bottom_z, false, 0.0)
             } else {
-                bottom_foam_z - battery_height
+                let base_nominal_floor = nominal_floor_z.min(bottom_foam_z);
+                let base_occupied_bottom = occupied_floor_z.min(pcb_bottom).min(bottom_foam_z);
+                let (base_floor_z, base_bottom_z) = if let Some((settings, _)) = &gasket {
+                    gasket_floor_and_bottom(
+                        config,
+                        settings,
+                        base_nominal_floor,
+                        base_occupied_bottom,
+                        gasket_travel,
+                    )
+                } else {
+                    (
+                        base_nominal_floor,
+                        base_nominal_floor - config.bottom_thickness,
+                    )
+                };
+                let recessed_battery_z =
+                    battery_top_z.min(pcb_bottom) - gasket_clear - battery_height;
+                if recessed_battery_z >= base_floor_z {
+                    (
+                        recessed_battery_z,
+                        base_floor_z,
+                        base_bottom_z,
+                        false,
+                        gasket_clear,
+                    )
+                } else {
+                    let extra_drop = ((base_floor_z - wedge_gain_mm) - recessed_battery_z).max(0.0);
+                    let floor_z = base_floor_z - extra_drop;
+                    (
+                        recessed_battery_z,
+                        floor_z,
+                        floor_z - bottom_thickness,
+                        true,
+                        gasket_clear,
+                    )
+                }
             };
-            let nominal_floor = nominal_floor_z.min(bottom_foam_z).min(battery_z);
-            let occupied_bottom = occupied_floor_z
-                .min(pcb_bottom)
-                .min(bottom_foam_z)
-                .min(battery_z);
-            let (floor_z, bottom_z) = if let Some((settings, _)) = &gasket {
-                gasket_floor_and_bottom(
-                    config,
-                    settings,
-                    nominal_floor,
-                    occupied_bottom,
-                    gasket_travel,
-                )
-            } else {
-                (nominal_floor, nominal_floor - config.bottom_thickness)
-            };
-            (battery_z, floor_z, bottom_z, false, 0.0)
-        } else {
-            let base_nominal_floor = nominal_floor_z.min(bottom_foam_z);
-            let base_occupied_bottom = occupied_floor_z.min(pcb_bottom).min(bottom_foam_z);
-            let (base_floor_z, base_bottom_z) = if let Some((settings, _)) = &gasket {
-                gasket_floor_and_bottom(
-                    config,
-                    settings,
-                    base_nominal_floor,
-                    base_occupied_bottom,
-                    gasket_travel,
-                )
-            } else {
-                (
-                    base_nominal_floor,
-                    base_nominal_floor - config.bottom_thickness,
-                )
-            };
-            let recessed_battery_z = battery_top_z.min(pcb_bottom) - gasket_clear - battery_height;
-            if recessed_battery_z >= base_floor_z {
-                (
-                    recessed_battery_z,
-                    base_floor_z,
-                    base_bottom_z,
-                    false,
-                    gasket_clear,
-                )
-            } else {
-                let extra_drop = ((base_floor_z - wedge_gain_mm) - recessed_battery_z).max(0.0);
-                let floor_z = base_floor_z - extra_drop;
-                (
-                    recessed_battery_z,
-                    floor_z,
-                    floor_z - bottom_thickness,
-                    true,
-                    gasket_clear,
-                )
-            }
-        };
         let parting_seam_z = two_piece_spec(&config.architecture)
             .and_then(|spec| spec.parting_seam_z)
             .unwrap_or(default_seam_z);

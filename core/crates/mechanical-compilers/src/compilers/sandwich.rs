@@ -6,6 +6,9 @@ use super::shared::{
 use super::shared::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
 use crate::mechanical::{dfm, joints::JointKind, placement};
 use crate::model::*;
+use boardstudio_core_mechanical_base::mechanical::battery_fit::{
+    layer_intersects, sandwich_elevations, solid_layer,
+};
 
 pub(super) struct SandwichCompiler {
     pub(super) layers: Vec<StackLayerSpec>,
@@ -33,17 +36,7 @@ impl ArchitectureCompiler for SandwichCompiler {
             .layers
             .iter()
             .position(|layer| layer.kind == StackLayerKind::SwitchPlate);
-        let mut elevations = vec![ctx.datums.bottom_z; self.layers.len() + 1];
-        let start = anchor.unwrap_or(0);
-        if anchor.is_some() {
-            elevations[start] = ctx.datums.plate_bottom;
-            for index in (0..start).rev() {
-                elevations[index] = elevations[index + 1] - self.layers[index].thickness;
-            }
-        }
-        for index in start..self.layers.len() {
-            elevations[index + 1] = elevations[index] + self.layers[index].thickness;
-        }
+        let elevations = sandwich_elevations(&self.layers, ctx.datums);
         if elevations
             .windows(2)
             .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[0] >= pair[1])
@@ -108,14 +101,10 @@ impl ArchitectureCompiler for SandwichCompiler {
                 ),
             };
             let z = elevations[index];
-            let solid = matches!(
-                spec.kind,
-                StackLayerKind::ClosedPlate | StackLayerKind::Diffuser
-            ) && inset.is_none();
-            if solid
+            if solid_layer(spec)
                 && let Some(&(lo, hi)) = occupied_bands
                     .iter()
-                    .find(|&&(lo, hi)| z < hi - 1e-6 && z + spec.thickness > lo + 1e-6)
+                    .find(|&&(lo, hi)| layer_intersects(spec, z, (lo, hi)))
             {
                 push_issue(
                     &mut out,

@@ -13,13 +13,16 @@ use crate::mechanical::joints;
 use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::outline_prep;
 use crate::mechanical::outline_prep::{PlacementGeometry, gasket_board_outline};
-use crate::mechanical::part_geometry::{self, BatterySpace, PartGeometry, resolve_battery_space};
+use crate::mechanical::part_geometry::{PartGeometry, resolve_battery_space};
 use crate::mechanical::placement::ClosureProposalCache;
 use crate::mechanical::ports;
 use crate::mechanical::profiles::empty_assembly;
 use crate::mechanical::stack::dimensions_are_valid;
 use crate::mechanical::types::MechanicalResolver;
 use crate::stages;
+use boardstudio_core_mechanical_base::mechanical::battery_fit::{
+    BatteryFitContext, solve_battery_fit,
+};
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -258,83 +261,67 @@ fn resolve_battery_and_datums(
     floor_z: f64,
     contours: &[Contour],
     frame_contours: &[Contour],
+    base_board_contours: Option<&[Contour]>,
 ) -> Option<(
     datums::EnclosureDatums,
+    LiveBatteryFitContext,
     Vec<Contour>,
     Option<SlopedUnderside>,
 )> {
-    let BatterySpace {
-        height: battery_height,
-        foam_exclusions,
-    } = resolve_battery_space(resolver, contours)?;
+    let foam_exclusions = resolve_battery_space(resolver, contours)?.foam_exclusions;
     resolver.result.battery = resolver.config.battery.clone();
-    let battery_top_z =
-        resolver
-            .config
-            .battery
-            .as_ref()
-            .map_or(-resolver.config.pcb_thickness, |battery| {
-                let sloped = part_geometry::sloped_plane_for_battery(resolver.config, battery);
-                let envelope = part_geometry::effective_battery_keepout(
-                    battery,
-                    sloped.as_ref(),
-                    resolver.config.clearance,
-                );
-                let bounds = crate::geometry2d::points_bounds(&envelope);
-                keepouts.battery_ceiling_z(&envelope, bounds, resolver.config.clearance)
-            });
     let occupied_floor_z = component_volumes
         .iter()
         .map(|(_, volume)| volume.z)
         .fold(-resolver.config.pcb_thickness, f64::min);
     let has_tilt = SlopedUnderside::has_underside_tilt(&resolver.config.exterior_profile);
-    let underside_tilt = has_tilt
-        .then(|| {
-            let tilt_contours = if frame_contours.is_empty() {
+    let config = resolver.config;
+    let min_pocket_floor_mm = crate::mechanical::dfm::bottom_rules(config)
+        .map_or(1., |r| r.min_pocket_floor.0)
+        .max(1.);
+    let closures: Vec<_> = config
+        .active_closure_mounts()
+        .map(|m| m.mount.clone())
+        .collect();
+    let fit = solve_battery_fit(
+        &BatteryFitContext {
+            config,
+            nominal_floor_z: floor_z,
+            occupied_floor_z,
+            min_pocket_floor_mm,
+            board_contours: contours,
+            frame_bounds: None,
+            base_board_contours,
+            outer_contours: if frame_contours.is_empty() {
                 contours
             } else {
                 frame_contours
-            };
-            let (lo, hi) = crate::geometry2d::contour_bounds(tilt_contours);
-            SlopedUnderside::from_tilt_angles(
-                resolver.config.exterior_profile.typing_angle_deg,
-                resolver.config.exterior_profile.tenting_angle_deg,
-                lo,
-                hi,
-                0.0,
-            )
-        })
-        .flatten();
-    let (wedge_gain_mm, battery_sloped) = match (resolver.config.battery.as_ref(), &underside_tilt)
-    {
-        (Some(battery), Some(sloped))
-            if battery.recess_in_wedge
-                && SlopedUnderside::supports_wedge_recess(resolver.config) =>
-        {
-            if battery.follow_underside {
-                (
-                    sloped.sloped_battery_wedge_gain(battery, resolver.config.bottom_thickness),
-                    true,
-                )
+            },
+            mounts: &config.mounts,
+            closure_mounts: &closures,
+            gasket_mode: GasketSpec::of(&config.architecture).is_some(),
+        },
+        config.battery.as_ref(),
+        keepouts,
+    );
+    let datums = fit.datums;
+    let live = LiveBatteryFitContext {
+        frame_bounds: fit.underside_tilt.map(|_| {
+            crate::geometry2d::contour_bounds(if frame_contours.is_empty() {
+                contours
             } else {
-                let envelope = part_geometry::battery_keepout(battery, resolver.config.clearance);
-                (
-                    sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness),
-                    false,
-                )
-            }
-        }
-        _ => (0.0, false),
-    };
-    let datums = datums::EnclosureDatums::solve(datums::DatumSolveInput {
-        config: resolver.config,
+                frame_contours
+            })
+        }),
         nominal_floor_z: floor_z,
         occupied_floor_z,
-        battery_top_z,
-        battery_height,
-        wedge_gain_mm,
-        battery_sloped,
-    });
+        min_pocket_floor_mm,
+        accepted_enclosure_height_mm: fit.enclosure_height_mm,
+        accepted_floor_z: fit.floor_z,
+        accepted_bottom_z: fit.bottom_z,
+        accepted_top_z: fit.enclosure_top_z,
+        base_board_contours: base_board_contours.map(<[_]>::to_vec),
+    };
     // A flat sheet or Sandwich bottom cannot sculpt a pocket under its floor,
     // so the requested wedge recess is reported while the floor drops to fit.
     if let Some(battery) = resolver.config.battery.as_ref()
@@ -378,7 +365,7 @@ fn resolve_battery_and_datums(
             vec![],
         );
     }
-    Some((datums, foam_exclusions, underside_tilt))
+    Some((datums, live, foam_exclusions, fit.underside_tilt))
 }
 
 /// Mount-warning, component-clearance, and suspension-boss phase. Returns
@@ -571,6 +558,7 @@ fn populate_live_placement(
     gasket: Option<LiveGasketContext>,
     magnetic_shell: Option<LiveMagneticShell>,
     battery_underside_plane: Option<SlopedPlaneSpec>,
+    mut battery_fit: Option<LiveBatteryFitContext>,
 ) {
     let config = resolver.config;
     let gasket_spec = GasketSpec::of(&config.architecture);
@@ -722,7 +710,36 @@ fn populate_live_placement(
         })
     });
 
+    // Shell construction can raise receiver roofs and lower gasket support
+    // floors. Read the finished shell scalars, never wedge cutting stock or
+    // accessories (weights may intentionally project beyond the shell).
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for ir in &resolver.result.case.bodies {
+        if matches!(
+            ir.body.role,
+            BodyRole::Plate | BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
+        ) && let Some((z, top)) = datums::body_z_span(ir)
+        {
+            low = low.min(ir.body.z.unwrap_or(z));
+            high = high.max(top);
+        }
+    }
+    if low.is_finite()
+        && high.is_finite()
+        && high > low
+        && datums.is_some_and(datums::EnclosureDatums::is_valid)
+        && let Some(live_fit) = battery_fit.as_mut()
+    {
+        live_fit.accepted_top_z = high;
+        live_fit.accepted_enclosure_height_mm = high - low;
+        resolver.result.enclosure_z_span = Some((low, high));
+        resolver.result.enclosure_height_mm = Some(high - low);
+    } else {
+        battery_fit = None;
+    }
     resolver.result.live_placement = Some(LivePlacementContext {
+        battery_fit,
         effective_board_contours: effective_contours.to_vec(),
         outer_shell_contours,
         keepouts: keepouts.to_live_keepouts(),
@@ -861,6 +878,7 @@ fn resolve_pipeline(
                 None,
                 None,
                 None,
+                None,
             );
         }
         return (resolver.result, None, stage1_only());
@@ -916,13 +934,14 @@ fn resolve_pipeline(
         config: &effective_config,
         result,
     };
-    let Some((datums, foam_exclusions, underside_tilt)) = resolve_battery_and_datums(
+    let Some((datums, live_fit, foam_exclusions, underside_tilt)) = resolve_battery_and_datums(
         &mut resolver,
         &mut keepouts,
         &component_volumes,
         floor_z,
         contours,
         &frame_contours,
+        base_board_contours,
     ) else {
         if run_finalize_and_live {
             populate_live_placement(
@@ -932,6 +951,7 @@ fn resolve_pipeline(
                 &keepouts,
                 None,
                 Vec::new(),
+                None,
                 None,
                 None,
                 None,
@@ -1051,6 +1071,7 @@ fn resolve_pipeline(
         compiled_phase.live_gasket,
         compiled_phase.live_magnetic_shell,
         battery_underside_plane,
+        Some(live_fit),
     );
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.
@@ -1240,5 +1261,347 @@ mod tests {
             .as_ref()
             .expect("sandwich live_placement");
         assert!(sandwich_lp.battery_underside_plane.is_none());
+    }
+}
+
+#[cfg(test)]
+mod battery_pins {
+    use super::*;
+    use crate::test_support::*;
+    use boardstudio_core_mechanical_base::mechanical::battery::*;
+    #[test]
+    fn battery_exact_baseline() {
+        let mut cell = battery();
+        cell.at = Vec2 { x: 50., y: 35. };
+        cell.cable_exit = Vec2 { x: 66., y: 45. };
+        cell.angle_deg = 37.;
+        let plane = SlopedUnderside::from_tilt_angles(
+            6.,
+            3.,
+            Vec2 { x: 2., y: 3. },
+            Vec2 { x: 102., y: 63. },
+            -8.,
+        )
+        .unwrap();
+        let mut values = Vec::new();
+        for p in sloped_battery_envelope(&cell, &plane, 0.2)
+            .into_iter()
+            .chain(effective_battery_keepout(&cell, Some(&plane), 0.2))
+        {
+            values.extend([p.x, p.y]);
+        }
+        let pose = plane.battery_pose_on_floor(&cell, -7.);
+        for p in [pose.origin, pose.x_axis, pose.y_axis, pose.z_axis] {
+            values.extend([p.x, p.y, p.z]);
+        }
+        values.push(plane.sloped_battery_wedge_gain(&cell, 2.));
+        // Rigid spare foam, horizontal and sloped Tray, gasket, both Sandwich anchors, gasket travel.
+        for i in 0..7 {
+            let mut doc = switch_document(vec![], vec![]);
+            let mut cfg = configuration("board");
+            cfg.method = PlateMethod::Cnc;
+            cfg.bottom_thickness = 2.;
+            if i == 0 {
+                cfg = rigid_configuration("board");
+            }
+            if i == 3 || i == 6 {
+                cfg = rectangle_gasket_fixture().0.mechanical.unwrap();
+            }
+            if i == 1 || i == 2 || i == 6 {
+                cfg.exterior_profile.typing_angle_deg = 6.;
+                cfg.exterior_profile.tenting_angle_deg = 3.;
+            }
+            cell.recess_in_wedge = i == 1 || i == 2 || i == 6;
+            cell.follow_underside = i == 2;
+            if i == 0 {
+                cfg.bottom_foam_thickness = 8.;
+            }
+            if i == 4 || i == 5 {
+                let mut layers = framed_sandwich_layers();
+                layers[1].thickness = 14.;
+                if i == 5 {
+                    layers.remove(2);
+                    layers[0].thickness = 2.;
+                }
+                cfg.architecture = EnclosureArchitecture::Sandwich { layers };
+            }
+            cfg.battery = Some(cell.clone());
+            doc.mechanical = Some(cfg);
+            let a = resolve(&doc, &[rectangle(0., 0., 100., 60.)]);
+            if let Some(p) = a.battery_pose {
+                values.extend([p.origin.x, p.origin.y, p.origin.z]);
+            }
+            let lp = a.live_placement.unwrap();
+            let (lo, hi) = lp.datums.battery_z_band.unwrap();
+            values.extend([lo, hi]);
+            for l in a.stack {
+                values.extend([l.z, l.thickness]);
+            }
+        }
+        // Freeze pre-extraction yaw, tilt, pose and compiler stack arithmetic exactly.
+        assert_eq!(
+            values,
+            [
+                31.792499697041837,
+                34.04123368439701,
+                44.006678039736954,
+                17.832840228016927,
+                68.13099900299763,
+                35.80534232513476,
+                68.51980050255654,
+                36.58508695160687,
+                56.30562215986143,
+                52.793480407986976,
+                32.18130119660075,
+                34.82097831086912,
+                31.792499697041837,
+                34.04123368439701,
+                44.006678039736954,
+                17.832840228016927,
+                68.13099900299763,
+                35.80534232513476,
+                68.51980050255654,
+                36.58508695160687,
+                67.81500239242149,
+                44.93514332756452,
+                66.37064633685657,
+                46.851868551678024,
+                56.30562215986143,
+                52.793480407986976,
+                32.18130119660075,
+                34.82097831086912,
+                50.15615009979919,
+                35.31316031800195,
+                -4.020478601929225,
+                0.7975529422821886,
+                0.5941730732881005,
+                -0.1042480850490676,
+                -0.6009992498281432,
+                0.7975348021694577,
+                -0.05232724944551673,
+                0.05205003326639718,
+                0.104386772667316,
+                0.993173799356925,
+                3.8191261319047456,
+                -7.6,
+                -1.5999999999999996,
+                3.5,
+                1.5,
+                0.0,
+                0.5,
+                -1.6,
+                1.6,
+                -9.6,
+                8.0,
+                -7.6,
+                6.0,
+                -12.6,
+                3.0,
+                -7.6,
+                -1.5999999999999996,
+                3.5,
+                1.5,
+                0.0,
+                1.0,
+                -1.6,
+                1.6,
+                -2.1,
+                0.5,
+                -7.6,
+                6.0,
+                -5.100306422922083,
+                2.0,
+                50.15615009979919,
+                35.31316031800195,
+                -6.666515168261956,
+                -7.6,
+                -1.5999999999999996,
+                3.5,
+                1.5,
+                0.0,
+                1.0,
+                -1.6,
+                1.6,
+                -2.1,
+                0.5,
+                -7.6,
+                6.0,
+                -5.014219171724964,
+                2.0,
+                -7.6,
+                -1.5999999999999996,
+                5.0,
+                1.5,
+                -1.6,
+                1.6,
+                -7.6,
+                6.0,
+                -10.25,
+                2.5,
+                8.2,
+                1.5,
+                3.3,
+                1.7,
+                6.5,
+                1.7,
+                3.3,
+                1.7,
+                6.5,
+                1.7,
+                3.3,
+                1.7,
+                6.5,
+                1.7,
+                3.3,
+                1.7,
+                6.5,
+                1.7,
+                -7.6,
+                -1.5999999999999996,
+                -13.5,
+                3.0,
+                -10.5,
+                14.0,
+                3.5,
+                1.5,
+                5.0,
+                3.0,
+                -1.6,
+                1.6,
+                -7.6,
+                -1.5999999999999996,
+                -9.6,
+                2.0,
+                -7.6,
+                14.0,
+                6.4,
+                3.0,
+                -1.6,
+                1.6,
+                -7.75,
+                -1.75,
+                5.0,
+                1.5,
+                -1.6,
+                1.6,
+                -7.75,
+                6.0,
+                -5.435282393824648,
+                2.5,
+                8.2,
+                6.0,
+                3.3,
+                1.7,
+                6.5,
+                1.7,
+                3.3,
+                1.7,
+                6.5,
+                1.7,
+                3.3,
+                1.7,
+                6.5,
+                1.7,
+                3.3,
+                1.7,
+                6.5,
+                1.7
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod exterior_tests {
+    use super::*;
+    use crate::test_support::*;
+    #[test]
+    fn battery_fit_matches_compiled_shell_extents() {
+        let mut errors = vec![];
+        for i in 0..6 {
+            for (tilt, recess, follow, chin) in [
+                (false, false, false, None),
+                (true, false, false, None),
+                (true, true, false, None),
+                (true, true, true, Some(12.)),
+            ] {
+                let mut cfg = configuration("board");
+                match i {
+                    1 => {
+                        cfg.architecture = EnclosureArchitecture::TwoPiece {
+                            spec: two_piece_spec(6., None, None),
+                        }
+                    }
+                    2 => cfg = rectangle_gasket_fixture().0.mechanical.unwrap(),
+                    3 => cfg = rigid_configuration("board"),
+                    4 | 5 => {
+                        let mut layers = framed_sandwich_layers();
+                        layers[1].thickness = 14.;
+                        if i == 5 {
+                            layers.remove(2);
+                            layers[0].thickness = cfg.bottom_thickness;
+                        }
+                        cfg.architecture = EnclosureArchitecture::Sandwich { layers };
+                    }
+                    _ => {}
+                }
+                if tilt {
+                    cfg.exterior_profile.typing_angle_deg = 6.;
+                    cfg.exterior_profile.tenting_angle_deg = 3.;
+                    cfg.exterior_profile.front_chin_height_mm = chin;
+                }
+                let mut cell = battery();
+                cell.at = Vec2 { x: 50., y: 35. };
+                cell.angle_deg = 37.;
+                cell.cable_exit = Vec2 { x: 66., y: 45. };
+                cell.recess_in_wedge = recess;
+                cell.follow_underside = follow;
+                cfg.battery = Some(cell.clone());
+                let mut doc = switch_document(vec![], vec![]);
+                doc.mechanical = Some(cfg.clone());
+                let a = resolve(&doc, &[rectangle(0., 0., 100., 60.)]);
+                let lp = a.live_placement.as_ref().unwrap();
+                let live = lp.battery_fit.as_ref().unwrap();
+                let fit = solve_battery_fit(
+                    &BatteryFitContext {
+                        config: &cfg,
+                        nominal_floor_z: live.nominal_floor_z,
+                        occupied_floor_z: live.occupied_floor_z,
+                        min_pocket_floor_mm: live.min_pocket_floor_mm,
+                        board_contours: &lp.effective_board_contours,
+                        frame_bounds: live.frame_bounds,
+                        base_board_contours: live.base_board_contours.as_deref(),
+                        outer_contours: &lp.outer_shell_contours,
+                        mounts: &[],
+                        closure_mounts: &[],
+                        gasket_mode: i == 2,
+                    },
+                    Some(&cell),
+                    &KeepoutMap::from_configuration(&cfg),
+                );
+                let span = a.enclosure_z_span.unwrap();
+                let actual = (fit.deepest_bottom_z, fit.enclosure_top_z);
+                assert_eq!(live.accepted_floor_z, fit.floor_z);
+                assert_eq!(fit.enclosure_height_mm, actual.1 - actual.0);
+                if span != actual || fit.pose != a.battery_pose {
+                    errors.push((
+                        i,
+                        (tilt, recess, follow),
+                        span,
+                        actual,
+                        fit.pose.map(|p| p.origin.z),
+                        a.battery_pose.map(|p| p.origin.z),
+                    ));
+                }
+                assert_eq!(a.enclosure_height_mm, Some(span.1 - span.0));
+                assert_eq!(live.accepted_enclosure_height_mm, span.1 - span.0);
+                let wire = serde_json::to_value(live).unwrap();
+                assert_eq!(
+                    serde_json::from_value::<LiveBatteryFitContext>(wire).unwrap(),
+                    *live
+                );
+            }
+        }
+        assert!(errors.is_empty(), "{errors:?}");
     }
 }

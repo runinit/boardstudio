@@ -1407,6 +1407,7 @@ fn snapshot_battery_plane_offsets_origin_by_floor_offset_over_cos() {
     document.mechanical = Some(configuration("board"));
     let mut assembly = crate::mechanical::resolve(&document, &contours);
     assembly.live_placement = Some(LivePlacementContext {
+        battery_fit: None,
         effective_board_contours: contours.clone(),
         outer_shell_contours: contours.clone(),
         keepouts: vec![],
@@ -1456,6 +1457,7 @@ fn hand_built_live_placement_snapshot_without_compiler() {
     let mut assembly = crate::mechanical::resolve(&document, &contours);
     let keepout_points = rect(10.0, 10.0, 20.0, 20.0);
     assembly.live_placement = Some(LivePlacementContext {
+        battery_fit: None,
         effective_board_contours: contours.clone(),
         outer_shell_contours: outer.clone(),
         keepouts: vec![LiveKeepout {

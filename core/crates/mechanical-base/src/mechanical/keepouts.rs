@@ -14,7 +14,7 @@ pub enum Band {
     PcbBottom,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum KeepoutKind {
     SwitchCutout,
     SwitchHousing,
@@ -234,7 +234,12 @@ impl KeepoutMap {
     /// Skipped entries are exactly those whose stored bounds are disjoint
     /// from the query box: `clears_circle`/`overlaps` clear those via their
     /// own AABB prefilter, so indexed queries agree with the linear scan.
-    fn for_each_candidate(&self, lo: Vec2, hi: Vec2, mut visit: impl FnMut(&Keepout) -> bool) {
+    pub(super) fn for_each_candidate(
+        &self,
+        lo: Vec2,
+        hi: Vec2,
+        mut visit: impl FnMut(&Keepout) -> bool,
+    ) {
         for idx in &self.grid.overflow {
             if let Some(entry) = self.entries.get(*idx as usize)
                 && !visit(entry)
