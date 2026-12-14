@@ -10,6 +10,8 @@
 - Wave 3 landed through `6f38f123d`. Independent review passed. Formatting, repo tooling and quick passed at `c00d129ca` (3,283 native and 430 CAD passed, 10 and 3 skipped). Review follow-up added active-board switch access to Sandwich fit, provisional battery guidance and placement history coverage (391 focused tests passed, 3 skipped). Fixed daughterboards use the separate attachment path.
 - Wave 4 started with the fixed 5 mm offset control in `mutations.json`. Running `scripts/mutation-check.py` with `--only restore-fixed-mcu-standoff --command "cargo test -p boardstudio-footprints --test footprints_integration wave1_bundled_mcu_models_carry_only_the_pcb_origin_offset"` passed the baseline, killed the mutant and restored the original file.
 
+- Wave 4 prepared USB and skirt DFM merged at `d25399e4e`. The same mutation runner with `--only omit-top-usb-share --command "cargo test -p boardstudio-core-mechanical --lib overlapping_usb_prepared_passage_verifies_clear_and_omitted_cuts_block"` passed the baseline and caught remaining top-case stock at 0–3.5 mm. Restoration succeeded.
+
 **Base commit:** `b63b76be2` (`dev`)  
 **Originating planning thread:** Astra High (`gpt-6.3-astra`, `reasoningEffort: "high"`) — `thread:delegated-task:command%3Amcp%3A454e62e5-3155-414a-a2d7-5c1e562782b9%3Adelegate-task%3Aplan-mcu-sockets-usb-cutout-overlapping-case-astra-high-02`  
 **Implementation routing:** Top-level coordinator on `codex` / `gpt-6.3-astra` (`reasoningEffort: "low"`) delegating parallel wave lanes (`isolation: "worktree"`) to **Spark 1.3 Max via Muse** (`muse` / `muse-spark-1.3`, `reasoningEffort: "max"`).

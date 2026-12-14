@@ -9,5 +9,16 @@
         "new": "if p.flag(\"reverse_mount\") { 5.0 } else { 6.6 },"
       }
     ]
+  },
+  {
+    "name": "omit-top-usb-share",
+    "description": "Leave top shroud stock across the cable corridor.",
+    "edits": [
+      {
+        "file": "core/crates/mechanical-base/src/mechanical/ports.rs",
+        "old": "    let straddled = straddled_bodies(bodies, port);\n    if straddled.is_empty() {\n        return;\n    }\n    // Interrupt the seal through its full thickness to avoid a loose flap.",
+        "new": "    let straddled = straddled_bodies(bodies, port);\n    let straddled: Vec<_> = straddled.into_iter().filter(|(i, _, _)| bodies[*i].body.id != \"top-case\").collect();\n    if straddled.is_empty() {\n        return;\n    }\n    // Interrupt the seal through its full thickness to avoid a loose flap."
+      }
+    ]
   }
 ]
