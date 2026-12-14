@@ -1,5 +1,6 @@
 //! Deterministic placement in the material left after reserving fixed interfaces.
 
+use super::battery_fit::{BatteryBlockReason, BatteryFitContext, solve_battery_fit};
 use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
 use super::part_geometry::{
     battery_edge_exits, battery_keepout, effective_battery_envelope, effective_battery_keepout,
@@ -318,6 +319,114 @@ pub fn battery(
         })
 }
 
+struct PlacementHeightData {
+    limit_mm: f64,
+    nominal_floor_z: f64,
+    occupied_floor_z: f64,
+    min_pocket_floor_mm: f64,
+    outer_contours: Vec<Contour>,
+    closures: Vec<Mount>,
+    gasket_mode: bool,
+    occupied_bands: Vec<(f64, f64)>,
+}
+
+impl PlacementHeightData {
+    fn from_inputs(
+        config: &MechanicalConfiguration,
+        contours: &[Contour],
+        map: &KeepoutMap,
+    ) -> Option<Self> {
+        let limit_mm = config
+            .exterior_profile
+            .max_height_mm
+            .filter(|limit| limit.is_finite() && *limit > 0.0)?;
+        let mut occupied_bands = vec![(-config.pcb_thickness, 0.0)];
+        let mut occupied_floor_z = -config.pcb_thickness;
+        let mut port_floor_z = -config.pcb_thickness;
+        for entry in map.entries() {
+            if matches!(
+                entry.kind,
+                KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume
+            ) && !entry.courtyard_only
+                && entry.z_range.0.is_finite()
+                && entry.z_range.1.is_finite()
+                && entry.z_range.1 > entry.z_range.0
+            {
+                occupied_bands.push(entry.z_range);
+                occupied_floor_z = occupied_floor_z.min(entry.z_range.0);
+            } else if entry.kind == KeepoutKind::PortAccessCorridor && entry.z_range.0.is_finite() {
+                port_floor_z = port_floor_z.min(entry.z_range.0);
+            }
+        }
+        let bottom_foam_z = -config.pcb_thickness - config.bottom_foam_thickness;
+        let mut nominal_floor_z = bottom_foam_z.min(occupied_floor_z).min(port_floor_z);
+        if super::dfm::bottom_rules(config).is_some() {
+            nominal_floor_z = nominal_floor_z.min(-config.pcb_thickness - 2.5);
+        }
+        let min_pocket_floor_mm = super::dfm::bottom_rules(config)
+            .map_or(1.0, |rules| rules.min_pocket_floor.0)
+            .max(1.0);
+        let outer_contours =
+            super::types::expanded_outline(contours, config.wall_thickness + config.clearance, 0)
+                .unwrap_or_else(|_| contours.to_vec());
+        let closures = config
+            .active_closure_mounts()
+            .map(|closure| closure.mount.clone())
+            .collect();
+        let gasket_mode = super::rules::GasketSpec::of(&config.architecture).is_some();
+        Some(Self {
+            limit_mm,
+            nominal_floor_z,
+            occupied_floor_z,
+            min_pocket_floor_mm,
+            outer_contours,
+            closures,
+            gasket_mode,
+            occupied_bands,
+        })
+    }
+
+    fn fits(
+        &self,
+        config: &MechanicalConfiguration,
+        contours: &[Contour],
+        base: Option<&[Contour]>,
+        map: &KeepoutMap,
+        battery: &MechanicalBattery,
+    ) -> bool {
+        let fit = solve_battery_fit(
+            &BatteryFitContext {
+                config,
+                nominal_floor_z: self.nominal_floor_z,
+                occupied_floor_z: self.occupied_floor_z,
+                min_pocket_floor_mm: self.min_pocket_floor_mm,
+                board_contours: contours,
+                base_board_contours: base,
+                frame_bounds: None,
+                outer_contours: &self.outer_contours,
+                mounts: &config.mounts,
+                closure_mounts: &self.closures,
+                gasket_mode: self.gasket_mode,
+                occupied_bands: &self.occupied_bands,
+            },
+            Some(battery),
+            map,
+        );
+        fit.enclosure_height_mm.is_finite()
+            && fit.enclosure_height_mm <= self.limit_mm + 1e-6
+            && !fit.findings.iter().any(|finding| {
+                matches!(
+                    finding.reason,
+                    BatteryBlockReason::ExceedsMaxHeight { .. }
+                        | BatteryBlockReason::BelowBottom
+                        | BatteryBlockReason::SandwichLayer(_)
+                        | BatteryBlockReason::ClosureReach(_)
+                        | BatteryBlockReason::UnknownObstacle { .. }
+                )
+            })
+    }
+}
+
 /// The highest-Z, best-scored clear spot for `fit` in either orientation, with
 /// its cable exit a short stub past one edge. A spot is clear when the cell and
 /// cable envelope stay inside the outline, off every keepout in the battery's z
@@ -370,6 +479,7 @@ pub fn battery_fit(
         None
     };
     let sloped_for_footprint = follow_underside.then_some(wedge.as_ref()).flatten();
+    let height_check = PlacementHeightData::from_inputs(config, contours, map);
     let contour_rings = SearchRing::collect(contours);
     let body_clear =
         |at: Vec2, x: f64, y: f64, angle_deg: f64, allow_below_switches: bool| -> Option<f64> {
@@ -395,6 +505,9 @@ pub fn battery_fit(
                 return None;
             }
             let body_bounds = points_bounds(&body_points);
+            if map.overlaps_unknown_under_pcb(&body_points, body_bounds) {
+                return None;
+            }
             let top = if allow_below_switches {
                 map.battery_ceiling_z(&body_points, body_bounds, config.clearance)
             } else {
@@ -413,6 +526,12 @@ pub fn battery_fit(
             {
                 return None;
             }
+            if wedge.is_none()
+                && let Some(check) = &height_check
+                && !check.fits(config, contours, base, map, &probe)
+            {
+                return None;
+            }
             Some(top)
         };
     let fits_with_top = |battery: &MechanicalBattery, allow_below_switches: bool| -> Option<f64> {
@@ -421,6 +540,9 @@ pub fn battery_fit(
         }
         let points = effective_battery_keepout(battery, sloped_for_footprint, margin);
         let bounds = points_bounds(&points);
+        if map.overlaps_unknown_under_pcb(&points, bounds) {
+            return None;
+        }
         let top = if allow_below_switches {
             map.battery_ceiling_z(&points, bounds, config.clearance)
         } else {
@@ -436,7 +558,10 @@ pub fn battery_fit(
                     &effective_battery_keepout(battery, sloped_for_footprint, base_margin),
                     base,
                 )
-            }))
+            })
+            && height_check
+                .as_ref()
+                .is_none_or(|check| check.fits(config, contours, base, map, battery)))
         .then_some(top)
     };
     let Vec3 {
@@ -449,7 +574,9 @@ pub fn battery_fit(
     let max_pass2_top = map
         .entries()
         .iter()
-        .filter(|entry| entry.kind.is_switch_underside() && entry.z_range.0 < pcb_bottom - 1e-6)
+        .filter(|entry| {
+            entry.purpose == ObstaclePurpose::Stackable && entry.z_range.0 < pcb_bottom - 1e-6
+        })
         .map(|entry| entry.z_range.0 - clearance_z)
         .reduce(f64::max)
         .unwrap_or(pcb_bottom);
@@ -1443,5 +1570,56 @@ mod tests {
         }
         assert!(!expected.is_empty());
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn battery_placement_skips_unknown_keepouts_and_respects_max_height_mm() {
+        let board = [rectangle(0.0, 0.0, 120.0, 60.0)];
+        let mut config = crate::test_support::rigid_configuration("board");
+
+        // Left half of the board has an Unknown keepout below a Stackable switch:
+        // even though lowering under the switch clears the Z span, Unknown must
+        // exclude the left half so placement lands on the clear right half.
+        let mut map = KeepoutMap::from_configuration(&config);
+        map.add_with_purpose(
+            "sw-left",
+            KeepoutKind::HotswapSocket,
+            ObstaclePurpose::Stackable,
+            rectangle(5.0, 5.0, 55.0, 55.0).points,
+            (-3.6, -1.6),
+        );
+        map.add_with_purpose(
+            "unk-left",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Unknown(UnknownObstacleReason::AmbiguousPurpose),
+            rectangle(5.0, 5.0, 55.0, 55.0).points,
+            (-3.2, -1.6),
+        );
+        let placed = battery(&config, &board, None, &map).expect("places on clear right half");
+        assert!(
+            placed.at.x > 55.0,
+            "must skip Unknown keepout on left half, got {:?}",
+            placed.at
+        );
+
+        // With max_height_mm = 15.0 (rigid top=5.0, pcb_bottom=-1.6, bottom_thickness=3.0 =>
+        // 5.0 - (-1.6 - 6.0 - 3.0) = 15.6 mm for 6 mm cell; 14.6 mm for 5 mm cell),
+        // automatic placement picks the 25x15x5 reference cell instead of 30x20x6.
+        let clean_map = KeepoutMap::from_configuration(&config);
+        config.exterior_profile.max_height_mm = Some(15.0);
+        let fitted_5mm = battery(&config, &board, None, &clean_map)
+            .expect("falls back to 5 mm reference cell within max_height_mm");
+        assert_eq!(
+            fitted_5mm.size,
+            Vec3 {
+                x: 25.0,
+                y: 15.0,
+                z: 5.0
+            }
+        );
+
+        // Tighter than even the 5 mm cell (needs 14.6 mm) returns None.
+        config.exterior_profile.max_height_mm = Some(14.0);
+        assert!(battery(&config, &board, None, &clean_map).is_none());
     }
 }

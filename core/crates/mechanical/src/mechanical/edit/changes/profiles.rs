@@ -106,6 +106,7 @@ pub(super) fn try_apply(
                 supported_thickness: None,
                 switch_family: family,
                 socket: None,
+                underside_purpose: None,
                 definition_id: definition.id.clone(),
                 source: format!("KiCad {}", definition.name),
                 cutouts: Vec::new(),

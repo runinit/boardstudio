@@ -379,3 +379,89 @@ fn battery_follow_underside_change_round_trips() {
         );
     }
 }
+
+#[test]
+fn mechanical_part_profile_and_live_keepout_purpose_round_trip() {
+    use boardstudio_model::model::{
+        LiveKeepout, LiveKeepoutKind, MechanicalPartProfile, ObstaclePurpose,
+        UnknownObstacleReason, Vec2,
+    };
+
+    let minimal: MechanicalPartProfile = serde_json::from_value(json!({
+        "definitionId": "resistor-0603",
+        "source": "Parts library",
+        "cutouts": [],
+        "plateToPcb": 0.0
+    }))
+    .expect("minimal profile loads");
+    assert_eq!(minimal.underside_purpose, None);
+    let encoded_min = to_value(&minimal).expect("serializes");
+    assert!(encoded_min.get("undersidePurpose").is_none());
+
+    for purpose in [
+        ObstaclePurpose::Stackable,
+        ObstaclePurpose::Protected,
+        ObstaclePurpose::Unknown(UnknownObstacleReason::MissingGeometry),
+        ObstaclePurpose::Unknown(UnknownObstacleReason::AmbiguousPurpose),
+        ObstaclePurpose::Unknown(UnknownObstacleReason::UnverifiedAccess),
+    ] {
+        let mut with_purpose = minimal.clone();
+        with_purpose.underside_purpose = Some(purpose);
+        let encoded = to_value(&with_purpose).expect("serializes");
+        assert_eq!(
+            serde_json::from_value::<MechanicalPartProfile>(encoded).expect("round-trips"),
+            with_purpose
+        );
+    }
+
+    let legacy_keepout: LiveKeepout = serde_json::from_value(json!({
+        "owner": "u1",
+        "kind": "component",
+        "points": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
+        "bounds": [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 2.0}],
+        "zRange": [-3.0, -1.6]
+    }))
+    .expect("legacy keepout loads");
+    assert_eq!(legacy_keepout.kind, LiveKeepoutKind::Component);
+    assert_eq!(legacy_keepout.purpose, ObstaclePurpose::Protected);
+    let mut stackable_keepout = legacy_keepout;
+    stackable_keepout.purpose = ObstaclePurpose::Stackable;
+    let encoded = to_value(&stackable_keepout).expect("serializes");
+    assert_eq!(
+        serde_json::from_value::<LiveKeepout>(encoded).expect("round-trips"),
+        stackable_keepout
+    );
+    let _ = Vec2 { x: 0.0, y: 0.0 };
+}
+
+#[test]
+fn exterior_profile_max_height_mm_round_trips_and_validates() {
+    use boardstudio_model::model::ExteriorProfileSpec;
+
+    let default_profile = ExteriorProfileSpec::default();
+    assert!(default_profile.is_default());
+    let encoded_default = to_value(&default_profile).expect("serializes");
+    assert!(encoded_default.get("maxHeightMm").is_none());
+
+    let capped = ExteriorProfileSpec {
+        max_height_mm: Some(18.5),
+        ..ExteriorProfileSpec::default()
+    };
+    assert!(!capped.is_default());
+    capped.validate().expect("positive finite cap validates");
+    let encoded_capped = to_value(&capped).expect("serializes");
+    assert_eq!(encoded_capped["maxHeightMm"], json!(18.5));
+    assert_eq!(
+        serde_json::from_value::<ExteriorProfileSpec>(encoded_capped).expect("round-trips"),
+        capped
+    );
+
+    for invalid in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let bad = ExteriorProfileSpec {
+            max_height_mm: Some(invalid),
+            ..ExteriorProfileSpec::default()
+        };
+        let err = bad.validate().expect_err("invalid max_height_mm rejected");
+        assert!(err.contains("Maximum enclosure height"), "{err}");
+    }
+}

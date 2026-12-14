@@ -36,6 +36,21 @@ impl KeepoutKind {
         matches!(self, Self::HotswapSocket | Self::SwitchPin)
     }
 
+    pub fn default_purpose(self) -> ObstaclePurpose {
+        match self {
+            Self::HotswapSocket | Self::SwitchPin => ObstaclePurpose::Stackable,
+            Self::SwitchCutout
+            | Self::SwitchHousing
+            | Self::KeycapEnvelope
+            | Self::Stabilizer
+            | Self::ComponentBody
+            | Self::ModuleVolume
+            | Self::BatteryAndCable
+            | Self::PortAccessCorridor
+            | Self::ExistingHardware => ObstaclePurpose::Protected,
+        }
+    }
+
     pub fn to_live_kind(self) -> LiveKeepoutKind {
         match self {
             Self::SwitchCutout => LiveKeepoutKind::SwitchCutout,
@@ -57,6 +72,7 @@ impl KeepoutKind {
 pub struct Keepout {
     pub owner: String,
     pub kind: KeepoutKind,
+    pub purpose: ObstaclePurpose,
     pub points: Vec<Vec2>,
     pub z_range: (f64, f64),
     pub bounds: (Vec2, Vec2),
@@ -178,6 +194,7 @@ impl KeepoutMap {
             .map(|entry| LiveKeepout {
                 owner: entry.owner.clone(),
                 kind: entry.kind.to_live_kind(),
+                purpose: entry.purpose,
                 points: entry.points.clone(),
                 bounds: entry.bounds,
                 circle: entry.circle,
@@ -369,11 +386,20 @@ impl KeepoutMap {
         hit
     }
 
+    pub fn overlaps_unknown_under_pcb(&self, points: &[Vec2], bounds: (Vec2, Vec2)) -> bool {
+        let pcb_bottom = self.datums.pcb_bottom;
+        self.any_overlap(points, bounds, |entry| {
+            matches!(entry.purpose, ObstaclePurpose::Unknown(_))
+                && entry.z_range.0 < pcb_bottom - 1e-6
+        })
+    }
+
     /// Highest Z at which a battery covering `points` can sit without hitting
-    /// switch underside features (hotswap sockets or trimmed through-hole
-    /// leads). Returns `pcb_bottom` when clear so thin cells keep the case
-    /// shallow; drops below overlapping switch sockets/pins with `clearance`
-    /// vertical air gap so larger packs sit in a deeper cavity beneath them.
+    /// stackable underside features (hotswap sockets, trimmed switch leads, or
+    /// eligible stackable component bodies). Returns `pcb_bottom` when clear so
+    /// thin cells keep the case shallow; drops below overlapping stackable
+    /// features with `clearance` vertical air gap so larger packs sit in a
+    /// deeper cavity beneath them.
     pub fn battery_ceiling_z(&self, points: &[Vec2], bounds: (Vec2, Vec2), clearance: f64) -> f64 {
         let pcb_bottom = self.datums.pcb_bottom;
         let (lo, hi) = bounds;
@@ -386,19 +412,19 @@ impl KeepoutMap {
                 clearance,
             );
         }
-        let mut lowest_switch: Option<f64> = None;
+        let mut lowest_stackable: Option<f64> = None;
         self.for_each_candidate(lo, hi, |entry| {
-            if entry.kind.is_switch_underside()
+            if entry.purpose == ObstaclePurpose::Stackable
                 && entry.z_range.0 < pcb_bottom - 1e-6
                 && entry.overlaps(points, bounds)
             {
-                lowest_switch = Some(
-                    lowest_switch.map_or(entry.z_range.0, |best: f64| best.min(entry.z_range.0)),
+                lowest_stackable = Some(
+                    lowest_stackable.map_or(entry.z_range.0, |best: f64| best.min(entry.z_range.0)),
                 );
             }
             true
         });
-        match lowest_switch {
+        match lowest_stackable {
             Some(z) => z - clearance.max(0.0),
             None => pcb_bottom,
         }
@@ -411,16 +437,16 @@ impl KeepoutMap {
         pcb_bottom: f64,
         clearance: f64,
     ) -> f64 {
-        let lowest_switch = entries
+        let lowest_stackable = entries
             .iter()
             .filter(|entry| {
-                entry.kind.is_switch_underside()
+                entry.purpose == ObstaclePurpose::Stackable
                     && entry.z_range.0 < pcb_bottom - 1e-6
                     && entry.overlaps(points, bounds)
             })
             .map(|entry| entry.z_range.0)
             .reduce(f64::min);
-        match lowest_switch {
+        match lowest_stackable {
             Some(z) => z - clearance.max(0.0),
             None => pcb_bottom,
         }
@@ -433,7 +459,18 @@ impl KeepoutMap {
         points: Vec<Vec2>,
         z_range: (f64, f64),
     ) {
-        self.insert(owner, kind, points, z_range, None, false);
+        self.add_with_purpose(owner, kind, kind.default_purpose(), points, z_range);
+    }
+
+    pub fn add_with_purpose(
+        &mut self,
+        owner: &str,
+        kind: KeepoutKind,
+        purpose: ObstaclePurpose,
+        points: Vec<Vec2>,
+        z_range: (f64, f64),
+    ) {
+        self.insert(owner, kind, purpose, points, z_range, None, false);
     }
 
     fn add_courtyard_with_z(
@@ -443,13 +480,23 @@ impl KeepoutMap {
         points: Vec<Vec2>,
         z_range: (f64, f64),
     ) {
-        self.insert(owner, kind, points, z_range, None, true);
+        self.insert(
+            owner,
+            kind,
+            ObstaclePurpose::Unknown(UnknownObstacleReason::MissingGeometry),
+            points,
+            z_range,
+            None,
+            true,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert(
         &mut self,
         owner: &str,
         kind: KeepoutKind,
+        purpose: ObstaclePurpose,
         points: Vec<Vec2>,
         z_range: (f64, f64),
         circle: Option<(Vec2, f64)>,
@@ -465,6 +512,7 @@ impl KeepoutMap {
             self.entries.push(Keepout {
                 owner: owner.into(),
                 kind,
+                purpose,
                 bounds,
                 points,
                 z_range,
@@ -481,11 +529,23 @@ impl KeepoutMap {
         owner: &str,
         kind: KeepoutKind,
         volume: &CaseOpening,
+        config: &MechanicalConfiguration,
+    ) {
+        self.add_volume_with_purpose(owner, kind, kind.default_purpose(), volume, config);
+    }
+
+    pub fn add_volume_with_purpose(
+        &mut self,
+        owner: &str,
+        kind: KeepoutKind,
+        purpose: ObstaclePurpose,
+        volume: &CaseOpening,
         _config: &MechanicalConfiguration,
     ) {
-        self.add_with_z(
+        self.add_with_purpose(
             owner,
             kind,
+            purpose,
             volume.points.clone(),
             (volume.z, volume.z + volume.height),
         );
@@ -511,6 +571,7 @@ impl KeepoutMap {
         self.insert(
             &mount.id,
             KeepoutKind::ExistingHardware,
+            ObstaclePurpose::Protected,
             crate::geometry2d::regular_polygon(mount.at, radius, radius, 32, true),
             z_range,
             Some((mount.at, radius)),

@@ -734,6 +734,8 @@ pub struct ExteriorProfileSpec {
     pub bottom_chamfer_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cherry_lip: Option<CherryLipSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height_mm: Option<f64>,
 }
 
 impl ExteriorProfileSpec {
@@ -744,6 +746,7 @@ impl ExteriorProfileSpec {
             && self.top_chamfer_mm == 0.0
             && self.bottom_chamfer_mm == 0.0
             && self.cherry_lip.is_none()
+            && self.max_height_mm.is_none()
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -770,6 +773,9 @@ impl ExteriorProfileSpec {
             if !lip.angle_deg.is_finite() || lip.angle_deg <= 0.0 || lip.angle_deg >= 90.0 {
                 return Err("Cherry lip angle must be strictly between 0 and 90 degrees.".into());
             }
+        }
+        if let Some(limit) = self.max_height_mm {
+            require_finite_positive(limit, "Maximum enclosure height")?;
         }
         Ok(())
     }

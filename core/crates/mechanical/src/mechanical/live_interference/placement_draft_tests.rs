@@ -23,6 +23,7 @@ fn keepout(owner: &str, kind: KeepoutKind, points: Vec<Vec2>, z: (f64, f64)) -> 
         bounds: points_bounds(&points),
         owner: owner.into(),
         kind,
+        purpose: kind.default_purpose(),
         points,
         circle: None,
         z_range: z,

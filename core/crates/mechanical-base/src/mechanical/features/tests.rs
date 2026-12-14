@@ -671,6 +671,7 @@ fn pair_construction_round_trips_the_shared_subset_and_leaves_local_fields_untou
         top_chamfer_mm: 1.0,
         bottom_chamfer_mm: 1.5,
         cherry_lip: None,
+        max_height_mm: None,
     };
     // Local fields.
     configuration.battery = Some(battery());

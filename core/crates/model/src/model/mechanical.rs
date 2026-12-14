@@ -11,6 +11,23 @@ pub enum PlateMethod {
     CutSheet,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnknownObstacleReason {
+    MissingGeometry,
+    AmbiguousPurpose,
+    UnverifiedAccess,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "reason", rename_all = "camelCase")]
+pub enum ObstaclePurpose {
+    Stackable,
+    #[default]
+    Protected,
+    Unknown(UnknownObstacleReason),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalPartProfile {
@@ -30,6 +47,8 @@ pub struct MechanicalPartProfile {
     pub switch_family: Option<MechanicalSwitchFamily>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<SocketKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underside_purpose: Option<ObstaclePurpose>,
     pub definition_id: String,
     pub source: String,
     pub cutouts: Vec<Vec<Vec2>>,
@@ -349,6 +368,8 @@ pub enum LiveKeepoutKind {
 pub struct LiveKeepout {
     pub owner: String,
     pub kind: LiveKeepoutKind,
+    #[serde(default)]
+    pub purpose: ObstaclePurpose,
     pub points: Vec<Vec2>,
     pub bounds: (Vec2, Vec2),
     #[serde(default, skip_serializing_if = "Option::is_none")]
