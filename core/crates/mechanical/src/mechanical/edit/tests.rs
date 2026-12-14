@@ -1231,6 +1231,7 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
             depth_mm: 3.0,
             angle_deg: 30.0,
         }),
+        max_height_mm: None,
     };
 
     for change in [

@@ -1,5 +1,6 @@
 use super::super::battery_fit::{
-    BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstacleVisitor, solve_battery_fit,
+    BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstaclePurposeVisitor,
+    ObstacleVisitor, solve_battery_fit,
 };
 use super::super::keepouts::{KeepoutKind, compiled_mount_z_band_with_closure_mode, mount_z_band};
 use crate::mechanical::tilt::SlopedUnderside;
@@ -11,6 +12,7 @@ use boardstudio_model::mechanical::change::MountCollection;
 pub(super) struct SnapshotKeepout {
     pub(super) owner: String,
     pub(super) kind: KeepoutKind,
+    pub(super) purpose: ObstaclePurpose,
     pub(super) points: Vec<Vec2>,
     pub(super) bounds: (Vec2, Vec2),
     pub(super) circle: Option<(Vec2, f64)>,
@@ -115,6 +117,17 @@ impl BatteryObstacleQuery for LiveClearanceSnapshot {
         bounds: (Vec2, Vec2),
         visit: &mut ObstacleVisitor<'_>,
     ) {
+        self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, _, z_range| {
+            visit(owner, kind, z_range);
+        });
+    }
+
+    fn visit_overlaps_with_purpose(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstaclePurposeVisitor<'_>,
+    ) {
         let (min, max) = bounds;
         for entry in &self.keepouts {
             if entry.kind == KeepoutKind::ExistingHardware && entry.circle.is_some() {
@@ -131,7 +144,7 @@ impl BatteryObstacleQuery for LiveClearanceSnapshot {
                 crate::geometry2d::overlaps(points, &entry.points)
             };
             if hit {
-                visit(&entry.owner, entry.kind, entry.z_range);
+                visit(&entry.owner, entry.kind, entry.purpose, entry.z_range);
             }
         }
     }
@@ -227,6 +240,7 @@ impl SnapshotKeepout {
         Self {
             owner: e.owner.clone(),
             kind: map_live_kind(e.kind),
+            purpose: e.purpose,
             points: e.points.clone(),
             bounds: e.bounds,
             circle: e.circle,
@@ -238,6 +252,7 @@ impl SnapshotKeepout {
         Self {
             owner: e.owner.clone(),
             kind: e.kind,
+            purpose: e.purpose,
             points: e.points.clone(),
             bounds: e.bounds,
             circle: e.circle,

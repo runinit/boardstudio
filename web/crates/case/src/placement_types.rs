@@ -9,7 +9,7 @@ use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementObstacle, PlacementObstacleKind,
 };
-use boardstudio_model::model::{EnclosureArchitecture, Vec2};
+use boardstudio_model::model::{EnclosureArchitecture, UnknownObstacleReason, Vec2};
 use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -572,6 +572,57 @@ fn project_battery_conflict(
                         format!("Mount {name} overlaps battery or cable corridor.")
                     },
                 );
+            }
+            BatteryBlockReason::UnknownObstacle {
+                owner_id,
+                kind: _,
+                reason,
+            } => {
+                covered_blockers.insert(owner_id.clone());
+                let part_ref = part_references.get(owner_id).map(String::as_str);
+                let target = part_ref.unwrap_or(owner_id.as_str());
+                let detail = match reason {
+                    UnknownObstacleReason::MissingGeometry => {
+                        format!(
+                            "{target} has no 3D underside height; assign a profile or move battery."
+                        )
+                    }
+                    UnknownObstacleReason::AmbiguousPurpose => {
+                        format!(
+                            "{target} underside purpose is ambiguous; characterize it or move battery."
+                        )
+                    }
+                    UnknownObstacleReason::UnverifiedAccess => {
+                        format!(
+                            "{target} module access is unverified; qualify module or move battery."
+                        )
+                    }
+                };
+                push_unique(
+                    &mut headlines,
+                    format!("{target} uncharacterized · move battery"),
+                );
+                push_unique(&mut detail_lines, detail);
+            }
+            BatteryBlockReason::ExceedsMaxHeight {
+                limit_mm,
+                required_mm,
+                limiting_half,
+            } => {
+                covered_blockers.insert("max-height".to_owned());
+                let excess = (required_mm - limit_mm).max(0.0);
+                let headline =
+                    format!("Exceeds limit by {excess:.1} mm · needs {required_mm:.1} mm");
+                push_unique(&mut headlines, headline);
+                let detail = match limiting_half {
+                    Some(half) => {
+                        format!("{half} requires {required_mm:.2} mm (limit {limit_mm:.2} mm).")
+                    }
+                    None => {
+                        format!("Enclosure requires {required_mm:.2} mm (limit {limit_mm:.2} mm).")
+                    }
+                };
+                push_unique(&mut detail_lines, detail);
             }
             BatteryBlockReason::ObstacleIntersection(hit) => {
                 covered_blockers.insert(hit.owner_id.clone());

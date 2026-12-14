@@ -14,9 +14,50 @@ use std::collections::{HashMap, HashSet};
 pub struct PartGeometry {
     pub pcb_reference_contours: Vec<Contour>,
     pub component_volumes: Vec<(String, CaseOpening)>,
+    pub component_volume_purposes: Vec<ObstaclePurpose>,
     pub profile_openings: Vec<CaseOpening>,
     pub plate_foam_clearances: Vec<Contour>,
     pub bottom_foam_clearances: Vec<Contour>,
+}
+
+/// Typed obstacle purpose classification for a component body with a known 3D
+/// envelope (synthesized or authored `clearance_volumes`).
+pub(crate) fn classify_component_body_purpose(
+    part: &Part,
+    definition: &PartDefinition,
+    effective_profile: Option<&MechanicalPartProfile>,
+) -> ObstaclePurpose {
+    let top_interfaces = super::clearance::resolve_top_interfaces(part, definition);
+    if matches!(
+        definition.kind,
+        PartKind::Connector | PartKind::Encoder | PartKind::Utility
+    ) || definition.input_profile.is_some()
+        || top_interfaces
+            .iter()
+            .any(|interface| interface.face == TopInterfaceFace::Bottom)
+    {
+        return ObstaclePurpose::Protected;
+    }
+    if let Some(purpose) = effective_profile.and_then(|profile| profile.underside_purpose) {
+        return purpose;
+    }
+    let has_port_interfaces = !definition.port_interfaces.is_empty()
+        || !super::ports::registry_port_interfaces(part, definition).is_empty();
+    let has_profile_openings = effective_profile
+        .and_then(|profile| profile.openings.as_ref())
+        .is_some_and(|openings| !openings.is_empty());
+    if definition.kind == PartKind::Passive
+        && !has_port_interfaces
+        && top_interfaces.is_empty()
+        && !has_profile_openings
+        && definition.input_profile.is_none()
+    {
+        return ObstaclePurpose::Stackable;
+    }
+    if matches!(definition.kind, PartKind::Controller | PartKind::Switch) {
+        return ObstaclePurpose::Protected;
+    }
+    ObstaclePurpose::Unknown(UnknownObstacleReason::AmbiguousPurpose)
 }
 
 struct PartReporter<'r> {
@@ -54,6 +95,7 @@ struct PartGeometryAcc<'a> {
     plate_contours: Vec<Contour>,
     pcb_reference_contours: Vec<Contour>,
     component_volumes: Vec<(String, CaseOpening)>,
+    component_volume_purposes: Vec<ObstaclePurpose>,
     profile_openings: Vec<CaseOpening>,
     plate_foam_clearances: Vec<Contour>,
     bottom_foam_clearances: Vec<Contour>,
@@ -99,6 +141,7 @@ impl<'a> PartGeometryAcc<'a> {
             plate_contours,
             pcb_reference_contours: contours.to_vec(),
             component_volumes: Vec::new(),
+            component_volume_purposes: Vec::new(),
             profile_openings: Vec::new(),
             plate_foam_clearances: Vec::new(),
             bottom_foam_clearances: Vec::new(),
@@ -270,7 +313,10 @@ impl<'a> PartGeometryAcc<'a> {
             });
             super::keepouts::add_part(keepouts, self.config, part, definition, volume.is_some());
             if let Some(volume) = volume {
+                let effective_profile = profile.or(definition.mechanical_profile.as_ref());
+                let purpose = classify_component_body_purpose(part, definition, effective_profile);
                 self.component_volumes.push((part.id.clone(), volume));
+                self.component_volume_purposes.push(purpose);
             }
         }
         let explicit_clearances = profile.is_some_and(|profile| {
@@ -481,7 +527,18 @@ impl<'a> PartGeometryAcc<'a> {
             {
                 reporter.report("clearance-volume", Severity::Error, &message);
             }
+            let purpose = match definition {
+                Some(definition) => {
+                    classify_component_body_purpose(part, definition, Some(profile))
+                }
+                None => profile
+                    .underside_purpose
+                    .unwrap_or(ObstaclePurpose::Unknown(
+                        UnknownObstacleReason::AmbiguousPurpose,
+                    )),
+            };
             self.component_volumes.push((part.id.clone(), transformed));
+            self.component_volume_purposes.push(purpose);
         }
     }
 
@@ -818,6 +875,7 @@ pub(crate) fn collect_part_geometry_inner(
     PartGeometry {
         pcb_reference_contours: acc.pcb_reference_contours,
         component_volumes: acc.component_volumes,
+        component_volume_purposes: acc.component_volume_purposes,
         profile_openings: acc.profile_openings,
         plate_foam_clearances: acc.plate_foam_clearances,
         bottom_foam_clearances: acc.bottom_foam_clearances,

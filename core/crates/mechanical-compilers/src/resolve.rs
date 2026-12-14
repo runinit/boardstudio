@@ -250,6 +250,14 @@ fn resolve_outline<'doc, 'a>(
     })
 }
 
+struct ResolvedBatteryAndDatums {
+    datums: datums::EnclosureDatums,
+    physical_z_band: (f64, f64),
+    live_fit: LiveBatteryFitContext,
+    foam_exclusions: Vec<Contour>,
+    underside_tilt: Option<SlopedUnderside>,
+}
+
 /// Battery and datum phase: resolve the battery space, solve the canonical
 /// enclosure datums against the occupied/component floor, and report
 /// inconsistent datums. Returns the datums plus battery foam exclusions, or
@@ -262,12 +270,7 @@ fn resolve_battery_and_datums(
     contours: &[Contour],
     frame_contours: &[Contour],
     base_board_contours: Option<&[Contour]>,
-) -> Option<(
-    datums::EnclosureDatums,
-    LiveBatteryFitContext,
-    Vec<Contour>,
-    Option<SlopedUnderside>,
-)> {
+) -> Option<ResolvedBatteryAndDatums> {
     let foam_exclusions = resolve_battery_space(resolver, contours)?.foam_exclusions;
     resolver.result.battery = resolver.config.battery.clone();
     let mut occupied_bands = vec![(-resolver.config.pcb_thickness, 0.0)];
@@ -373,7 +376,13 @@ fn resolve_battery_and_datums(
             vec![],
         );
     }
-    Some((datums, live, foam_exclusions, fit.underside_tilt))
+    Some(ResolvedBatteryAndDatums {
+        datums,
+        physical_z_band: fit.physical_z_band,
+        live_fit: live,
+        foam_exclusions,
+        underside_tilt: fit.underside_tilt,
+    })
 }
 
 /// Mount-warning, component-clearance, and suspension-boss phase. Returns
@@ -384,6 +393,7 @@ fn check_mounts_clearances_and_bosses(
     component_volumes: &[(String, CaseOpening)],
     pcb_reference_contours: Vec<Contour>,
     datums: &datums::EnclosureDatums,
+    physical_z_band: (f64, f64),
 ) -> Vec<Mount> {
     if resolver.config.mounts.is_empty()
         && !resolver.config.architecture.is_gasket()
@@ -398,13 +408,19 @@ fn check_mounts_clearances_and_bosses(
             vec![],
         );
     }
+    let (battery_z, battery_height) =
+        if resolver.config.battery.is_some() && physical_z_band.1 > physical_z_band.0 {
+            (physical_z_band.0, physical_z_band.1 - physical_z_band.0)
+        } else {
+            (datums.battery_z, datums.battery_height)
+        };
     resolver.check_component_clearances_and_pcb_with_gasket(
         component_volumes,
         pcb_reference_contours,
         (
             datums.pcb_bottom,
-            datums.battery_z,
-            datums.battery_height,
+            battery_z,
+            battery_height,
             datums.floor_z,
             datums.battery_gasket_clearance,
         ),
@@ -739,11 +755,26 @@ fn populate_live_placement(
         && datums.is_some_and(datums::EnclosureDatums::is_valid)
         && let Some(live_fit) = battery_fit.as_mut()
     {
+        let actual_height = high - low;
         live_fit.accepted_bottom_z = low;
         live_fit.accepted_top_z = high;
-        live_fit.accepted_enclosure_height_mm = high - low;
+        live_fit.accepted_enclosure_height_mm = actual_height;
         resolver.result.enclosure_z_span = Some((low, high));
-        resolver.result.enclosure_height_mm = Some(high - low);
+        resolver.result.enclosure_height_mm = Some(actual_height);
+        if let Some(limit) = config.exterior_profile.max_height_mm
+            && limit.is_finite()
+            && limit > 0.0
+            && actual_height > limit + 1e-6
+        {
+            resolver.issue(
+                "enclosure-max-height",
+                Severity::Error,
+                &format!(
+                    "Enclosure height {actual_height:.2} mm exceeds the maximum height limit of {limit:.2} mm."
+                ),
+                vec![],
+            );
+        }
         if let Some(battery) = config.battery.as_ref()
             && live_fit.frame_bounds.is_some()
         {
@@ -947,6 +978,7 @@ fn resolve_pipeline(
             PartGeometry {
                 pcb_reference_contours,
                 component_volumes,
+                component_volume_purposes: _,
                 profile_openings,
                 plate_foam_clearances,
                 mut bottom_foam_clearances,
@@ -971,7 +1003,13 @@ fn resolve_pipeline(
         config: &effective_config,
         result,
     };
-    let Some((datums, live_fit, foam_exclusions, underside_tilt)) = resolve_battery_and_datums(
+    let Some(ResolvedBatteryAndDatums {
+        datums,
+        physical_z_band,
+        live_fit,
+        foam_exclusions,
+        underside_tilt,
+    }) = resolve_battery_and_datums(
         &mut resolver,
         &mut keepouts,
         &component_volumes,
@@ -979,7 +1017,8 @@ fn resolve_pipeline(
         contours,
         &frame_contours,
         base_board_contours,
-    ) else {
+    )
+    else {
         if run_finalize_and_live {
             populate_live_placement(
                 &mut resolver,
@@ -1023,6 +1062,7 @@ fn resolve_pipeline(
         &component_volumes,
         pcb_reference_contours,
         &datums,
+        physical_z_band,
     );
     let plate_contours = resolver.result.plate_contours.clone();
     let plate_foam_contours = resolver.resolve_foam(
@@ -1110,6 +1150,7 @@ fn resolve_pipeline(
         battery_underside_plane,
         Some(live_fit),
     );
+    let prepared = prepared.filter(|_| !resolver.result.generation_blocked);
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.
     (resolver.result, prepared, timings)
@@ -1913,5 +1954,547 @@ mod exterior_tests {
             fit.enclosure_height_mm,
             assembly.enclosure_height_mm
         );
+    }
+
+    #[test]
+    fn phase_2a_obstacle_purpose_classification_and_gasket_parity() {
+        let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
+
+        let make_part_def = |id: &str, kind: PartKind, z: f64, height: f64| {
+            let mut def = definition(id, "custom", None);
+            def.kind = kind;
+            def.courtyard = rectangle(-4.0, -4.0, 4.0, 4.0).points;
+            def.mechanical_profile = Some(MechanicalPartProfile {
+                clearance_volumes: Some(vec![CaseOpening {
+                    points: rectangle(-4.0, -4.0, 4.0, 4.0).points,
+                    z,
+                    height,
+                }]),
+                ..crate::test_support::profile(id)
+            });
+            def
+        };
+
+        // 1. Tall Passive with known 3D volume -> Stackable, battery lowers cleanly underneath.
+        let passive_def = make_part_def("tall-passive", PartKind::Passive, -3.5, 1.9);
+        let mut passive_part =
+            part_full("R_tall", "tall-passive", "R1", 50.0, 35.0, 0.0, Side::Front);
+        passive_part.side = Side::Front;
+        let mut doc = switch_document(vec![passive_part], vec![passive_def]);
+        let mut cfg = rigid_configuration("board");
+        let mut cell = battery();
+        cell.at = Vec2 { x: 50.0, y: 35.0 };
+        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        cfg.battery = Some(cell.clone());
+        doc.mechanical = Some(cfg);
+        let passive_res = resolve(&doc, &board);
+        assert!(
+            !passive_res.generation_blocked,
+            "battery should stack cleanly under tall passive: {:?}",
+            passive_res.diagnostics
+        );
+        let lp = passive_res.live_placement.as_ref().unwrap();
+        let r_keepout = lp
+            .keepouts
+            .iter()
+            .find(|k| k.owner == "R_tall")
+            .expect("R_tall keepout");
+        assert_eq!(r_keepout.purpose, ObstaclePurpose::Stackable);
+        assert!(
+            !lp.keepouts.is_empty(),
+            "keepouts preserved in live_placement"
+        );
+        let bat_band = lp.datums.battery_z_band.unwrap();
+        assert!((bat_band.1 - (-3.5 - 0.3)).abs() < 1e-6, "{bat_band:?}");
+
+        // 2. Shallow Encoder / Connector / input_profile / TopInterfaceFace::Bottom -> Protected.
+        for (label, kind, has_input, bottom_face) in [
+            ("enc", PartKind::Encoder, false, false),
+            ("conn", PartKind::Connector, false, false),
+            ("btn", PartKind::Passive, true, false),
+            ("pinhole", PartKind::Passive, false, true),
+        ] {
+            let mut def = make_part_def(label, kind, -2.0, 0.4);
+            if has_input {
+                def.input_profile = Some(InputProfile {
+                    press: Some(PressContacts {
+                        row: "1".into(),
+                        column: "2".into(),
+                        independent: true,
+                    }),
+                    rotary: None,
+                });
+            }
+            if bottom_face {
+                def.top_interfaces.push(TopInterface {
+                    id: "reset".into(),
+                    label: "Reset".into(),
+                    face: TopInterfaceFace::Bottom,
+                    body: rectangle(-1.0, -1.0, 1.0, 1.0).points,
+                    aperture: None,
+                    z_bottom: 0.0,
+                    height: 0.4,
+                    max_proud_mm: 0.0,
+                    recess: None,
+                });
+            }
+            let p = part_full("P1", label, "P1", 50.0, 35.0, 0.0, Side::Front);
+            let mut d = switch_document(vec![p], vec![def]);
+            let mut c = rigid_configuration("board");
+            c.battery = Some(cell.clone());
+            d.mechanical = Some(c);
+            let res = resolve(&d, &board);
+            let keepout = res
+                .live_placement
+                .as_ref()
+                .unwrap()
+                .keepouts
+                .iter()
+                .find(|k| k.owner == "P1" && k.kind == LiveKeepoutKind::Component)
+                .expect("P1 keepout");
+            assert_eq!(
+                keepout.purpose,
+                ObstaclePurpose::Protected,
+                "{label} must stay Protected even when shallow"
+            );
+            assert!(
+                res.diagnostics
+                    .iter()
+                    .any(|f| f.id == "mechanical:component-battery:P1"),
+                "{label} must collide with flush battery: {:?}",
+                res.diagnostics
+            );
+        }
+
+        // 3. Union of Stackable component body (underside_purpose: Stackable) + PortAccessCorridor (Protected):
+        // clear under body, blocked at access corridor.
+        let mut mcu_def = make_part_def("mcu-char", PartKind::Controller, -3.5, 1.9);
+        let prof = mcu_def.mechanical_profile.as_mut().unwrap();
+        prof.underside_purpose = Some(ObstaclePurpose::Stackable);
+        prof.openings = Some(vec![CaseOpening {
+            points: rectangle(15.0, -2.0, 22.0, 2.0).points,
+            z: -7.0,
+            height: 4.0,
+        }]);
+        let mut union_doc = switch_document(
+            vec![part_full(
+                "U1",
+                "mcu-char",
+                "U1",
+                50.0,
+                35.0,
+                0.0,
+                Side::Front,
+            )],
+            vec![mcu_def],
+        );
+        let mut union_cfg = rigid_configuration("board");
+        union_cfg.battery = Some(cell.clone());
+        union_doc.mechanical = Some(union_cfg);
+        let union_ok = resolve(&union_doc, &board);
+        let union_lp = union_ok.live_placement.as_ref().unwrap();
+        let u1_body = union_lp
+            .keepouts
+            .iter()
+            .find(|k| k.owner == "U1" && k.kind == LiveKeepoutKind::Component)
+            .unwrap();
+        assert_eq!(u1_body.purpose, ObstaclePurpose::Stackable);
+        let u1_port = union_lp
+            .keepouts
+            .iter()
+            .find(|k| k.kind == LiveKeepoutKind::PortCorridor)
+            .unwrap();
+        assert_eq!(u1_port.purpose, ObstaclePurpose::Protected);
+        assert!(
+            !union_ok.generation_blocked,
+            "clear under stackable body away from access corridor: {:?}",
+            union_ok.diagnostics
+        );
+        // Move cable exit onto the protected access corridor -> blocked!
+        let mut blocked_cell = cell.clone();
+        blocked_cell.cable_exit = Vec2 { x: 68.0, y: 35.0 };
+        let live_fit_blocked = union_ok.live_placement.as_ref().unwrap();
+        let snap_fit = solve_battery_fit(
+            &BatteryFitContext {
+                config: union_doc.mechanical.as_ref().unwrap(),
+                nominal_floor_z: live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .nominal_floor_z,
+                occupied_floor_z: live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .occupied_floor_z,
+                min_pocket_floor_mm: live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .min_pocket_floor_mm,
+                board_contours: &live_fit_blocked.effective_board_contours,
+                frame_bounds: None,
+                base_board_contours: None,
+                outer_contours: &live_fit_blocked.outer_shell_contours,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: false,
+                occupied_bands: &live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .occupied_bands,
+            },
+            Some(&blocked_cell),
+            &KeepoutMap::from_configuration(union_doc.mechanical.as_ref().unwrap()),
+        );
+        // Check against full KeepoutMap reconstructed from live_keepouts:
+        let mut full_map = KeepoutMap::from_configuration(union_doc.mechanical.as_ref().unwrap());
+        for lk in &live_fit_blocked.keepouts {
+            full_map.add_with_purpose(
+                &lk.owner,
+                match lk.kind {
+                    LiveKeepoutKind::Component => {
+                        crate::mechanical::keepouts::KeepoutKind::ComponentBody
+                    }
+                    LiveKeepoutKind::PortCorridor => {
+                        crate::mechanical::keepouts::KeepoutKind::PortAccessCorridor
+                    }
+                    _ => continue,
+                },
+                lk.purpose,
+                lk.points.clone(),
+                lk.z_range,
+            );
+        }
+        let _ = snap_fit;
+        let corridor_blocked = solve_battery_fit(
+            &BatteryFitContext {
+                config: union_doc.mechanical.as_ref().unwrap(),
+                nominal_floor_z: live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .nominal_floor_z,
+                occupied_floor_z: live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .occupied_floor_z,
+                min_pocket_floor_mm: live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .min_pocket_floor_mm,
+                board_contours: &live_fit_blocked.effective_board_contours,
+                frame_bounds: None,
+                base_board_contours: None,
+                outer_contours: &live_fit_blocked.outer_shell_contours,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: false,
+                occupied_bands: &live_fit_blocked
+                    .battery_fit
+                    .as_ref()
+                    .unwrap()
+                    .occupied_bands,
+            },
+            Some(&blocked_cell),
+            &full_map,
+        );
+        assert!(
+            corridor_blocked.findings.iter().any(|f| matches!(
+                f.reason,
+                boardstudio_core_mechanical_base::mechanical::battery_fit::BatteryBlockReason::ObstacleIntersection(ref hit)
+                    if hit.kind == crate::mechanical::keepouts::KeepoutKind::PortAccessCorridor
+            )),
+            "port access corridor must still block: {:?}",
+            corridor_blocked.findings
+        );
+
+        // 4. courtyard_only -> Unknown(MissingGeometry); Custom -> Unknown(AmbiguousPurpose);
+        //    qualified vs unqualified ModuleVolume -> Protected vs Unknown(UnverifiedAccess).
+        let mut courtyard_def = definition("courtyard-only", "custom", None);
+        courtyard_def.kind = PartKind::Passive;
+        courtyard_def.courtyard = rectangle(-4.0, -4.0, 4.0, 4.0).points;
+        let mut custom_def = make_part_def("custom-part", PartKind::Custom, -3.5, 1.9);
+        custom_def.kind = PartKind::Custom;
+        let mod_def = ModuleDefinition {
+            id: "mod-def".into(),
+            catalogue_row: None,
+            name: "Module".into(),
+            family: "radio".into(),
+            variant: "v1".into(),
+            source: boardstudio_model::hardware::HardwareSource {
+                repository: "test".into(),
+                revision: "1".into(),
+                path: "mod".into(),
+                license: "MIT".into(),
+                sha256: None,
+                upstream_status: None,
+            },
+            board: ModuleBoard {
+                contours: vec![rectangle(-5.0, -5.0, 5.0, 5.0)],
+                holes: vec![],
+                thickness: Some(1.6),
+                pcb_source: None,
+                round_drills: vec![],
+            },
+            mounts: vec![],
+            volumes: vec![
+                ModuleVolume {
+                    id: "qual".into(),
+                    geometry: CaseOpening {
+                        points: rectangle(-5.0, -5.0, 5.0, 5.0).points,
+                        z: 0.0,
+                        height: 2.0,
+                    },
+                    purpose: "radio".into(),
+                    source: "datasheet".into(),
+                    qualified: true,
+                },
+                ModuleVolume {
+                    id: "unqual".into(),
+                    geometry: CaseOpening {
+                        points: rectangle(10.0, -5.0, 20.0, 5.0).points,
+                        z: 0.0,
+                        height: 2.0,
+                    },
+                    purpose: "radio".into(),
+                    source: "estimate".into(),
+                    qualified: false,
+                },
+            ],
+            openings: vec![],
+            models: vec![],
+            candidate_models: vec![],
+            gates: vec![],
+            interfaces: vec![],
+            electrical: ModuleElectrical {
+                protocol: ModuleProtocol::Nonstandard,
+                required_signals: vec![],
+                logic_voltage: None,
+                current_ma: None,
+                i2c_address: None,
+                pullup_ohms: None,
+                driver: None,
+                rotary_profile: None,
+            },
+            constituents: vec![],
+            circuit: None,
+        };
+        let mut unk_doc = switch_document(
+            vec![
+                part_full("C1", "courtyard-only", "C1", 25.0, 35.0, 0.0, Side::Back),
+                part_full("X1", "custom-part", "X1", 80.0, 35.0, 0.0, Side::Front),
+            ],
+            vec![courtyard_def, custom_def],
+        );
+        unk_doc.module_definitions.push(mod_def);
+        unk_doc.modules.push(MountedModule {
+            id: "M1".into(),
+            definition_id: "mod-def".into(),
+            host_board_id: "board".into(),
+            host_instance_id: None,
+            host_face: Side::Back,
+            facing_face: Side::Back,
+            at: Vec2 { x: 110.0, y: 35.0 },
+            rotation: 0.0,
+            gap: 0.0,
+            attachment: ModuleAttachment::Board,
+            detached: false,
+            connection: None,
+            service_clearance: 0.0,
+            mount_supports: vec![],
+        });
+        unk_doc.mechanical = Some(rigid_configuration("board"));
+        let unk_res = resolve(&unk_doc, &board);
+        let unk_keepouts = &unk_res.live_placement.as_ref().unwrap().keepouts;
+        assert_eq!(
+            unk_keepouts
+                .iter()
+                .find(|k| k.owner == "C1")
+                .unwrap()
+                .purpose,
+            ObstaclePurpose::Unknown(UnknownObstacleReason::MissingGeometry)
+        );
+        assert_eq!(
+            unk_keepouts
+                .iter()
+                .find(|k| k.owner == "X1")
+                .unwrap()
+                .purpose,
+            ObstaclePurpose::Unknown(UnknownObstacleReason::AmbiguousPurpose)
+        );
+        let mod_keepouts: Vec<_> = unk_keepouts
+            .iter()
+            .filter(|k| k.owner == "M1" && k.kind == LiveKeepoutKind::Module)
+            .collect();
+        assert!(
+            mod_keepouts
+                .iter()
+                .any(|k| k.purpose == ObstaclePurpose::Protected),
+            "qualified module volume stays Protected: {mod_keepouts:?}"
+        );
+        assert!(
+            mod_keepouts
+                .iter()
+                .any(|k| k.purpose
+                    == ObstaclePurpose::Unknown(UnknownObstacleReason::UnverifiedAccess)),
+            "unqualified module volume becomes Unknown(UnverifiedAccess): {mod_keepouts:?}"
+        );
+
+        // 5. Gasket travel parity between solve_battery_fit and resolver::check_component_clearances_and_pcb_with_gasket.
+        let mut gasket_cfg = rectangle_gasket_fixture().0.mechanical.unwrap();
+        gasket_cfg.exterior_profile.typing_angle_deg = 6.0;
+        let mut tall_passive = make_part_def("tall-p", PartKind::Passive, -3.5, 1.9);
+        tall_passive
+            .mechanical_profile
+            .as_mut()
+            .unwrap()
+            .underside_purpose = Some(ObstaclePurpose::Stackable);
+        let mut gasket_doc = switch_document(
+            vec![part_full(
+                "R_g",
+                "tall-p",
+                "R1",
+                50.0,
+                35.0,
+                0.0,
+                Side::Front,
+            )],
+            vec![tall_passive],
+        );
+        let mut gasket_cell = battery();
+        gasket_cell.at = Vec2 { x: 50.0, y: 35.0 };
+        gasket_cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        gasket_cell.recess_in_wedge = true;
+        gasket_cfg.battery = Some(gasket_cell);
+        gasket_doc.mechanical = Some(gasket_cfg);
+        let gasket_board = [rectangle(0.0, 0.0, 100.0, 70.0)];
+        let gasket_res = resolve(&gasket_doc, &gasket_board);
+        assert!(
+            !gasket_res
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:component-battery:R_g"),
+            "gasket + tall Stackable passive must clear both solve_battery_fit and resolver: {:?}",
+            gasket_res.diagnostics
+        );
+        // Conversely, a Protected part right at the gasket sweep boundary blocks BOTH solve_battery_fit and resolver.
+        let mut prot_def = make_part_def("prot-g", PartKind::Connector, -3.5, 1.9);
+        prot_def.kind = PartKind::Connector;
+        let mut prot_gasket_doc = switch_document(
+            vec![part_full(
+                "J_g",
+                "prot-g",
+                "J1",
+                50.0,
+                35.0,
+                0.0,
+                Side::Front,
+            )],
+            vec![prot_def],
+        );
+        prot_gasket_doc.mechanical = gasket_doc.mechanical.clone();
+        let prot_res = resolve(&prot_gasket_doc, &gasket_board);
+        assert!(
+            prot_res
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:component-battery:J_g"),
+            "Protected part under gasket sweep must block resolver: {:?}",
+            prot_res.diagnostics
+        );
+        let prot_lp = prot_res.live_placement.as_ref().unwrap();
+        let prot_fit_ctx = prot_lp.battery_fit.as_ref().unwrap();
+        let mut prot_map =
+            KeepoutMap::from_configuration(prot_gasket_doc.mechanical.as_ref().unwrap());
+        for lk in &prot_lp.keepouts {
+            if lk.owner == "J_g" && lk.kind == LiveKeepoutKind::Component {
+                prot_map.add_with_purpose(
+                    &lk.owner,
+                    crate::mechanical::keepouts::KeepoutKind::ComponentBody,
+                    lk.purpose,
+                    lk.points.clone(),
+                    lk.z_range,
+                );
+            }
+        }
+        let prot_fit = solve_battery_fit(
+            &BatteryFitContext {
+                config: prot_gasket_doc.mechanical.as_ref().unwrap(),
+                nominal_floor_z: prot_fit_ctx.nominal_floor_z,
+                occupied_floor_z: prot_fit_ctx.occupied_floor_z,
+                min_pocket_floor_mm: prot_fit_ctx.min_pocket_floor_mm,
+                board_contours: &prot_lp.effective_board_contours,
+                frame_bounds: prot_fit_ctx.frame_bounds,
+                base_board_contours: prot_fit_ctx.base_board_contours.as_deref(),
+                outer_contours: &prot_lp.outer_shell_contours,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: true,
+                occupied_bands: &prot_fit_ctx.occupied_bands,
+            },
+            prot_gasket_doc
+                .mechanical
+                .as_ref()
+                .unwrap()
+                .battery
+                .as_ref(),
+            &prot_map,
+        );
+        assert!(
+            prot_fit.findings.iter().any(|f| matches!(
+                f.reason,
+                boardstudio_core_mechanical_base::mechanical::battery_fit::BatteryBlockReason::ObstacleIntersection(ref hit)
+                    if hit.owner_id == "J_g"
+            )),
+            "Protected part under gasket sweep must also block solve_battery_fit: {:?}",
+            prot_fit.findings
+        );
+    }
+
+    #[test]
+    fn compiler_emits_enclosure_max_height_error_and_blocks_accepted_ir() {
+        let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
+        let mut cfg = rigid_configuration("board");
+        let mut cell = battery();
+        cell.at = Vec2 { x: 50.0, y: 35.0 };
+        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        cfg.battery = Some(cell);
+        let mut doc = switch_document(vec![], vec![]);
+        doc.mechanical = Some(cfg.clone());
+        let baseline = resolve(&doc, &board);
+        let actual = baseline.enclosure_height_mm.expect("resolved height");
+
+        // Exact boundary passes without error.
+        let mut exact_cfg = cfg.clone();
+        exact_cfg.exterior_profile.max_height_mm = Some(actual);
+        doc.mechanical = Some(exact_cfg);
+        let mut cache = crate::mechanical::placement::ClosureProposalCache::default();
+        let (ok_assembly, ok_prepared) = resolve_accepted(&doc, &board, None, &mut cache);
+        assert!(
+            !ok_assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:enclosure-max-height")
+        );
+        assert!(ok_prepared.is_some());
+
+        // Over limit emits mechanical:enclosure-max-height Error, blocks generation, and withholds IR.
+        let mut over_cfg = cfg;
+        over_cfg.exterior_profile.max_height_mm = Some(actual - 0.5);
+        doc.mechanical = Some(over_cfg);
+        let (blocked_assembly, blocked_prepared) = resolve_accepted(&doc, &board, None, &mut cache);
+        assert!(blocked_assembly.generation_blocked);
+        assert!(blocked_prepared.is_none());
+        let finding = blocked_assembly
+            .diagnostics
+            .iter()
+            .find(|d| d.id == "mechanical:enclosure-max-height")
+            .expect("enclosure-max-height diagnostic");
+        assert_eq!(finding.severity, Severity::Error);
+        assert!(finding.message.contains(&format!("{actual:.2}")));
     }
 }

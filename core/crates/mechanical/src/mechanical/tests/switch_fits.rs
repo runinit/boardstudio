@@ -374,6 +374,7 @@ fn legacy_mx_stabilizer_profiles_are_recognized_only_by_reviewed_source_and_orig
             supported_thickness: None,
             switch_family: None,
             socket: None,
+            underside_purpose: None,
             definition_id: "stab".into(),
             source: "test".into(),
             cutouts: vec![],

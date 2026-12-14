@@ -128,6 +128,7 @@ pub fn initial_profile(
         supported_thickness: None,
         switch_family,
         socket: None,
+        underside_purpose: None,
         definition_id: definition.id.clone(),
         source: "Parts library".into(),
         cutouts: Vec::new(),

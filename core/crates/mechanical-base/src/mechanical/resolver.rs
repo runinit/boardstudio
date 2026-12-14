@@ -222,8 +222,8 @@ impl<'a> MechanicalResolver<'a> {
             }
             // Gasket compression drags the PCB and its soldered components
             // down by `battery_gasket_clearance` relative to the case pocket.
-            if volume.z - battery_gasket_clearance < battery_top.min(pcb_bottom)
-                && volume.z + volume.height > battery_z
+            if volume.z - battery_gasket_clearance < battery_top.min(pcb_bottom) - 1e-6
+                && volume.z + volume.height > battery_z + 1e-6
                 && battery_envelope
                     .as_ref()
                     .is_some_and(|envelope| crate::geometry2d::overlaps(&volume.points, envelope))
@@ -598,6 +598,7 @@ pub(crate) fn collect_module_and_hardware_inner(
     board: &Board,
     module_resolution: &crate::model::ModuleResolution,
     component_volumes: &mut Vec<(String, CaseOpening)>,
+    component_volume_purposes: &mut Vec<ObstaclePurpose>,
     profile_openings: &mut Vec<CaseOpening>,
     keepouts: &mut KeepoutMap,
     diagnostics: &mut Vec<Finding>,
@@ -684,16 +685,25 @@ pub(crate) fn collect_module_and_hardware_inner(
                 config,
             );
         }
-        for volume in module
+        for (volume, purpose) in module
             .board
             .iter()
-            .chain(module.volumes.iter().map(|v| &v.geometry))
+            .map(|geometry| (geometry, ObstaclePurpose::Protected))
+            .chain(module.volumes.iter().map(|v| {
+                let purpose = if v.qualified {
+                    ObstaclePurpose::Protected
+                } else {
+                    ObstaclePurpose::Unknown(UnknownObstacleReason::UnverifiedAccess)
+                };
+                (&v.geometry, purpose)
+            }))
         {
             let mut swept = volume.clone();
             swept.z -= travel + instance.service_clearance;
             swept.height += 2.0 * (travel + instance.service_clearance);
             module_floor = module_floor.min(swept.z);
             component_volumes.push((module.id.clone(), swept));
+            component_volume_purposes.push(purpose);
         }
         profile_openings.extend(module.openings.iter().map(|v| v.geometry.clone()));
         if module

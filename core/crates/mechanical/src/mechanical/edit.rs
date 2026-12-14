@@ -22,6 +22,7 @@ mod changes;
 mod closures;
 mod feature_lifecycle;
 mod gasket_tabs;
+mod height_limit;
 mod identity;
 mod metadata;
 mod ownership;
@@ -445,7 +446,9 @@ fn apply_staged(
     identities: &MechanicalIdentityLedger,
 ) -> Result<Vec<String>, String> {
     let board_id = target_board_id(doc, &edit.target)?;
-    match &edit.change {
+    let before_doc =
+        height_limit::any_target_has_limit(doc, board_contours, edit).then(|| doc.clone());
+    let changed = match &edit.change {
         MechanicalChange::Enable => enable(doc, board_contours, &edit.target, &board_id, edit),
         MechanicalChange::Disable => disable(doc, board_contours, &edit.target, &board_id, edit),
         MechanicalChange::ResetToDefaults => {
@@ -467,7 +470,9 @@ fn apply_staged(
             apply_feature_lifecycle(doc, board_contours, edit)
         }
         change => apply_settings(doc, board_contours, edit, change, &board_id, identities),
-    }
+    }?;
+    height_limit::enforce(before_doc.as_ref(), doc, board_contours, edit)?;
+    Ok(changed)
 }
 
 #[cfg(test)]

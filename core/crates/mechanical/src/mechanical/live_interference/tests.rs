@@ -29,6 +29,7 @@ fn keepout(owner: &str, kind: KeepoutKind, points: Vec<Vec2>, z: (f64, f64)) -> 
         bounds: points_bounds(&points),
         owner: owner.into(),
         kind,
+        purpose: kind.default_purpose(),
         points,
         circle: None,
         z_range: z,
@@ -1463,6 +1464,7 @@ fn hand_built_live_placement_snapshot_without_compiler() {
         keepouts: vec![LiveKeepout {
             owner: "hand-sw".into(),
             kind: LiveKeepoutKind::SwitchHousing,
+            purpose: ObstaclePurpose::Protected,
             points: keepout_points.clone(),
             bounds: points_bounds(&keepout_points),
             circle: None,

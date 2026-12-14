@@ -1169,3 +1169,263 @@ fn follow_underside_toggle_and_auto_place_keep_sloped_shadow_inside_outline() {
         battery_errors(&document, &target)
     );
 }
+
+#[test]
+fn max_height_mm_edit_enforcement_partial_repair_and_split_pair() {
+    use boardstudio_model::mechanical::change::MechanicalDimension;
+    use boardstudio_model::model::{
+        EnclosureArchitecture, ExteriorProfileSpec, MechanicalMirrorPair, Pose2,
+    };
+
+    let target = board_target();
+    let mut doc = outlined(&[(120.0, 90.0)], None);
+    doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let mut cfg = edit_configuration();
+    cfg.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: true,
+    };
+    cfg.closure_mounts = None;
+    doc.mechanical = Some(cfg);
+    let cell = enable_battery(&mut doc, target.clone());
+    // Move cell flush off the center switch so baseline is cleanly flush.
+    edit(
+        &mut doc,
+        &target,
+        move_battery(&cell, Vec2 { x: 80.0, y: 90.0 }),
+    )
+    .unwrap();
+    let baseline_height = resolved(&doc, &target)
+        .0
+        .enclosure_height_mm
+        .expect("resolved height");
+
+    // 1. Tighter impossible SetExteriorProfile { max_height_mm } is rejected and names required height.
+    let err = apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(baseline_height - 1.0),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .expect_err("tighter cap rejected");
+    assert!(
+        err.contains(&format!("{baseline_height:.1} mm")),
+        "error should name minimum required height: {err}"
+    );
+    // Within 0.05 mm uses 2 decimals.
+    let err_close = apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(baseline_height - 0.02),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .expect_err("near-boundary cap rejected");
+    assert!(
+        err_close.contains(&format!("{baseline_height:.2} mm")),
+        "error within 0.05 mm should use 2 decimals: {err_close}"
+    );
+
+    // Setting exact cap succeeds; non-battery height-increasing edit is then rejected.
+    apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(baseline_height),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    let grow_err = apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetDimension {
+                field: MechanicalDimension::BottomThickness,
+                value: 4.0,
+            },
+            mounting_hole: None,
+        },
+    )
+    .expect_err("height-increasing bottom thickness edit rejected");
+    assert!(grow_err.contains("mm"), "{grow_err}");
+
+    // 2. Loaded over-limit document partial-repair policy.
+    let mut loaded = doc.clone();
+    loaded
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .max_height_mm = Some(baseline_height - 2.0);
+    // Unrelated edit (wall thickness) does not worsen height -> permitted.
+    apply(
+        &mut loaded,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetDimension {
+                field: MechanicalDimension::WallThickness,
+                value: 2.5,
+            },
+            mounting_hole: None,
+        },
+    )
+    .expect("unrelated edit permitted on already over-limit document");
+    // Partial repair reducing battery height from 6.0 -> 5.0 (still > baseline - 2.0) -> permitted.
+    edit(
+        &mut loaded,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetSize(Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 5.0,
+        })),
+    )
+    .expect("partial repair strictly reducing height permitted");
+    // Worsening edit on already over-limit document -> rejected.
+    assert!(
+        edit(
+            &mut loaded,
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetSize(Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            })),
+        )
+        .is_err()
+    );
+    // Tightening cap on already over-limit document -> rejected.
+    assert!(
+        apply(
+            &mut loaded,
+            &[],
+            &MechanicalEdit {
+                target: target.clone(),
+                change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                    max_height_mm: Some(baseline_height - 2.5),
+                    ..ExteriorProfileSpec::default()
+                }),
+                mounting_hole: None,
+            },
+        )
+        .is_err()
+    );
+    // Raising/clearing cap -> permitted.
+    apply(
+        &mut loaded,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec::default()),
+            mounting_hole: None,
+        },
+    )
+    .expect("clearing cap permitted");
+
+    // 3. Split pair sharing max_height_mm with asymmetric batteries: Left (8 mm) > Right (5 mm).
+    let mut split_doc = outlined(&[(120.0, 90.0)], None);
+    split_doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let mut left_cfg = edit_configuration();
+    left_cfg.closure_mounts = None;
+    let mut left_cell = cell.clone();
+    left_cell.at = Vec2 { x: 80.0, y: 90.0 };
+    left_cell.cable_exit = Vec2 { x: 95.0, y: 90.0 };
+    left_cell.size.z = 8.0;
+    left_cfg.battery = Some(left_cell);
+
+    let mut right_cfg = edit_configuration();
+    right_cfg.closure_mounts = None;
+    let mut right_cell = cell;
+    right_cell.at = Vec2 { x: -80.0, y: 90.0 };
+    right_cell.cable_exit = Vec2 { x: -95.0, y: 90.0 };
+    right_cell.size.z = 5.0;
+    right_cfg.battery = Some(right_cell);
+
+    let mut left_inst = instance(
+        "left",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(left_cfg.clone()),
+    );
+    left_inst.name = "Left".into();
+    let mut right_inst = instance(
+        "right",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(right_cfg),
+    );
+    right_inst.name = "Right".into();
+    right_inst.flipped = true;
+
+    let mut hw = hardware(vec![left_inst, right_inst], HardwareTransport::Wired);
+    hw.pairs.push(MechanicalMirrorPair {
+        id: "pair-lr".into(),
+        members: ["left".into(), "right".into()],
+        mapping: Pose2 {
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        construction: SharedEnclosureSpec::from_configuration(&left_cfg),
+        construction_source: "left".into(),
+        halves: None,
+        features: Vec::<MechanicalFeature>::new(),
+    });
+    split_doc.hardware = Some(hw);
+
+    let right_target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    let left_target = MechanicalTarget::Instance {
+        instance_id: "left".into(),
+    };
+    let left_h = resolved(&split_doc, &left_target)
+        .0
+        .enclosure_height_mm
+        .unwrap();
+    let right_h = resolved(&split_doc, &right_target)
+        .0
+        .enclosure_height_mm
+        .unwrap();
+    assert!(
+        left_h > right_h + 2.0,
+        "Left ({left_h}) > Right ({right_h})"
+    );
+
+    // Editing Right to set a cap between Right and Left heights must fail and attribute Left!
+    let split_err = apply(
+        &mut split_doc,
+        &[],
+        &MechanicalEdit {
+            target: right_target,
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some((left_h + right_h) * 0.5),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .expect_err("split cap exceeding Left must fail");
+    assert!(
+        split_err.contains("Left"),
+        "split rejection must name limiting half Left: {split_err}"
+    );
+}

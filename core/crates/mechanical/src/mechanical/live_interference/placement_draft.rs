@@ -2755,6 +2755,61 @@ impl PlacementEvaluator {
                         });
                     }
                 }
+                BatteryBlockReason::UnknownObstacle {
+                    owner_id,
+                    kind,
+                    reason,
+                } => {
+                    let interference = LiveInterference {
+                        target_id: BATTERY_ITEM_ID.into(),
+                        blocker_id: owner_id.clone(),
+                        kind: match kind {
+                            KeepoutKind::SwitchCutout
+                            | KeepoutKind::SwitchHousing
+                            | KeepoutKind::SwitchPin => LiveBlockerKind::Switch,
+                            KeepoutKind::HotswapSocket => LiveBlockerKind::HotswapSocket,
+                            KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume => {
+                                LiveBlockerKind::Component
+                            }
+                            KeepoutKind::Stabilizer => LiveBlockerKind::Stabilizer,
+                            KeepoutKind::BatteryAndCable => LiveBlockerKind::Battery,
+                            KeepoutKind::PortAccessCorridor => LiveBlockerKind::Port,
+                            KeepoutKind::KeycapEnvelope => LiveBlockerKind::KeycapEnvelope,
+                            KeepoutKind::ExistingHardware => LiveBlockerKind::Component,
+                        },
+                        deficit_mm: 1.0,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: z_mid,
+                        },
+                    };
+                    let mut obs =
+                        Self::attribute_on(labels, snapshot, board_id, item, interference);
+                    obs.qualitative = true;
+                    if matches!(reason, UnknownObstacleReason::MissingGeometry) {
+                        obs.label = format!("{} (missing height)", obs.label);
+                    }
+                    obstacles.push(obs);
+                }
+                BatteryBlockReason::ExceedsMaxHeight {
+                    limit_mm,
+                    required_mm,
+                    ..
+                } => {
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "max-height".into(),
+                        kind: PlacementObstacleKind::CaseExterior,
+                        label: format!("exceeds {limit_mm:.1} mm height limit"),
+                        deficit_mm: (required_mm - limit_mm).max(1e-3),
+                        near: false,
+                        qualitative: false,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: fit.deepest_bottom_z,
+                        },
+                    });
+                }
                 BatteryBlockReason::ObstacleIntersection(hit) => {
                     if obstacles.iter().all(|o| o.near) {
                         let interference = LiveInterference {

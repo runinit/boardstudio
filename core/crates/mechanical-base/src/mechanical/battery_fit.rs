@@ -43,6 +43,8 @@ pub struct BatteryObstacleHit {
 }
 
 pub type ObstacleVisitor<'a> = dyn FnMut(&str, KeepoutKind, (f64, f64)) + 'a;
+pub type ObstaclePurposeVisitor<'a> =
+    dyn FnMut(&str, KeepoutKind, ObstaclePurpose, (f64, f64)) + 'a;
 
 /// Visit XY intersections only. Repeated grid hits are allowed. Skip mount circles
 /// because the caller supplies the current draft mounts separately.
@@ -54,6 +56,16 @@ pub trait BatteryObstacleQuery {
         bounds: (Vec2, Vec2),
         visit: &mut ObstacleVisitor<'_>,
     );
+    fn visit_overlaps_with_purpose(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstaclePurposeVisitor<'_>,
+    ) {
+        self.visit_overlaps(points, bounds, &mut |owner, kind, z_range| {
+            visit(owner, kind, kind.default_purpose(), z_range);
+        });
+    }
     fn battery_ceiling_z(
         &self,
         points: &[Vec2],
@@ -63,8 +75,8 @@ pub trait BatteryObstacleQuery {
         let pcb = self.pcb_bottom();
         let mut lowest = pcb;
         let mut limits = vec![];
-        self.visit_overlaps(points, bounds, &mut |owner, kind, (z, _)| {
-            if kind.is_switch_underside() && z < pcb - 1e-6 && z <= lowest {
+        self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, purpose, (z, _)| {
+            if purpose == ObstaclePurpose::Stackable && z < pcb - 1e-6 && z <= lowest {
                 if z < lowest {
                     limits.clear();
                     lowest = z;
@@ -87,6 +99,28 @@ pub trait BatteryObstacleQuery {
             limits,
         )
     }
+    fn unknown_obstacles_in_ranges(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        ranges: &[(f64, f64)],
+    ) -> Vec<(String, KeepoutKind, UnknownObstacleReason)> {
+        let mut unknowns = Vec::new();
+        self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, purpose, z_range| {
+            if owner != "battery"
+                && kind != KeepoutKind::BatteryAndCable
+                && let ObstaclePurpose::Unknown(reason) = purpose
+                && ranges
+                    .iter()
+                    .any(|&(z_min, z_max)| z_range.0 < z_max - 1e-6 && z_range.1 > z_min + 1e-6)
+            {
+                unknowns.push((owner.into(), kind, reason));
+            }
+        });
+        unknowns.sort();
+        unknowns.dedup();
+        unknowns
+    }
     fn overlaps_excluding_battery(
         &self,
         points: &[Vec2],
@@ -95,9 +129,10 @@ pub trait BatteryObstacleQuery {
         z_max: f64,
     ) -> Option<BatteryObstacleHit> {
         let mut hit: Option<BatteryObstacleHit> = None;
-        self.visit_overlaps(points, bounds, &mut |owner, kind, z_range| {
+        self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, purpose, z_range| {
             if owner != "battery"
                 && kind != KeepoutKind::BatteryAndCable
+                && !matches!(purpose, ObstaclePurpose::Unknown(_))
                 && z_range.0 < z_max - 1e-6
                 && z_range.1 > z_min + 1e-6
                 && hit.as_ref().is_none_or(|h| {
@@ -133,6 +168,21 @@ impl BatteryObstacleQuery for KeepoutMap {
             true
         });
     }
+    fn visit_overlaps_with_purpose(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstaclePurposeVisitor<'_>,
+    ) {
+        self.for_each_candidate(bounds.0, bounds.1, |e| {
+            if !(e.kind == KeepoutKind::ExistingHardware && e.circle.is_some())
+                && e.overlaps(points, bounds)
+            {
+                visit(&e.owner, e.kind, e.purpose, e.z_range);
+            }
+            true
+        });
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +198,16 @@ pub enum BatteryBlockReason {
     InvalidDimensions,
     MountOverlap(String),
     ObstacleIntersection(BatteryObstacleHit),
+    UnknownObstacle {
+        owner_id: String,
+        kind: KeepoutKind,
+        reason: UnknownObstacleReason,
+    },
+    ExceedsMaxHeight {
+        limit_mm: f64,
+        required_mm: f64,
+        limiting_half: Option<String>,
+    },
     PocketFloor {
         stock_mm: f64,
         required_mm: f64,
@@ -681,15 +741,54 @@ pub fn solve_battery_fit(
         physical_z_band.0,
         physical_z_band.1 + d.battery_gasket_clearance,
     );
-    if cell.is_some()
-        && let Some(hit) = query.overlaps_excluding_battery(
+    if let Some(b) = cell {
+        let keepout_bounds = points_bounds(&keepout_polygon);
+        let gasket_clear = c.architecture.gasket_compression().map_or(0.0, |comp| {
+            comp.downward_travel_mm.max(0.0) + comp.tolerance_mm.max(0.0)
+        });
+        let effective_h = b.size.z + gasket_clear;
+        let under_pcb_lo = ctx
+            .nominal_floor_z
+            .min(ctx.occupied_floor_z)
+            .min(-c.pcb_thickness - c.bottom_foam_thickness)
+            - effective_h;
+        let under_pcb_range = (under_pcb_lo, -c.pcb_thickness);
+        for (owner_id, kind, reason) in query.unknown_obstacles_in_ranges(
             &keepout_polygon,
-            points_bounds(&keepout_polygon),
+            keepout_bounds,
+            &[under_pcb_range, collision_z_band],
+        ) {
+            findings.push(
+                BatteryBlockReason::UnknownObstacle {
+                    owner_id,
+                    kind,
+                    reason,
+                }
+                .into(),
+            );
+        }
+        if let Some(hit) = query.overlaps_excluding_battery(
+            &keepout_polygon,
+            keepout_bounds,
             collision_z_band.0,
             collision_z_band.1,
-        )
+        ) {
+            findings.push(BatteryBlockReason::ObstacleIntersection(hit).into());
+        }
+    }
+    let enclosure_height_mm = top - bottom;
+    if let Some(limit_mm) = c.exterior_profile.max_height_mm
+        && enclosure_height_mm.is_finite()
+        && enclosure_height_mm > limit_mm + 1e-6
     {
-        findings.push(BatteryBlockReason::ObstacleIntersection(hit).into());
+        findings.push(
+            BatteryBlockReason::ExceedsMaxHeight {
+                limit_mm,
+                required_mm: enclosure_height_mm,
+                limiting_half: None,
+            }
+            .into(),
+        );
     }
     BatteryFitResult {
         pose,
@@ -702,7 +801,7 @@ pub fn solve_battery_fit(
         bottom_z: d.bottom_z,
         deepest_bottom_z: bottom,
         enclosure_top_z: top,
-        enclosure_height_mm: top - bottom,
+        enclosure_height_mm,
         recessed_in_wedge: d.battery_recessed,
         sloped: d.battery_sloped,
         gasket_clearance_mm: d.battery_gasket_clearance,
@@ -711,6 +810,15 @@ pub fn solve_battery_fit(
         datums: d,
         underside_tilt,
     }
+}
+
+/// Solves the battery-free enclosure height for `ctx` without duplicating solver logic.
+pub fn solve_battery_free_height_mm(
+    ctx: &BatteryFitContext<'_>,
+    obstacles: &impl BatteryObstacleQuery,
+) -> Option<f64> {
+    let height = solve_battery_fit(ctx, None, obstacles).enclosure_height_mm;
+    height.is_finite().then_some(height)
 }
 
 #[cfg(test)]
@@ -1141,5 +1249,95 @@ mod tests {
         assert!((fit.bottom_z - expected.bottom_z).abs() < 1e-9);
         assert!((fit.datums.floor_z - expected.floor_z).abs() < 1e-9);
         assert!(fit.floor_z < nominal_floor_z - downward_travel_mm);
+    }
+
+    #[test]
+    fn purpose_driven_stackable_unknown_and_max_height_boundaries() {
+        let mut c = rigid_configuration("board");
+        let board = [rectangle(0., 0., 140., 70.)];
+        let mut b = battery();
+        b.at = Vec2 { x: 50., y: 35. };
+        b.cable_exit = Vec2 { x: 65., y: 35. };
+        c.battery = Some(b.clone());
+
+        // 1. Stackable passive lowers cleanly; Unknown blocks before lowering.
+        let mut map = KeepoutMap::from_configuration(&c);
+        map.add_with_purpose(
+            "R1",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Stackable,
+            rectangle(40., 28., 60., 42.).points,
+            (-4.0, -1.6),
+        );
+        let fit = solve_battery_fit(&context(&c, &board), Some(&b), &map);
+        assert!(fit.findings.is_empty(), "{:?}", fit.findings);
+        assert_eq!(fit.battery_ceiling_z, -4.3);
+        assert_eq!(fit.enclosure_height_mm, 18.3);
+
+        // Battery-free height helper matches None-cell solve.
+        assert_eq!(
+            solve_battery_free_height_mm(&context(&c, &board), &map),
+            Some(solve_battery_fit(&context(&c, &board), None, &map).enclosure_height_mm)
+        );
+
+        // Unknown obstacle in under-PCB range blocks before lowering (never stackable).
+        for reason in [
+            UnknownObstacleReason::MissingGeometry,
+            UnknownObstacleReason::AmbiguousPurpose,
+            UnknownObstacleReason::UnverifiedAccess,
+        ] {
+            let mut u_map = KeepoutMap::from_configuration(&c);
+            u_map.add_with_purpose(
+                "U_unk",
+                KeepoutKind::ComponentBody,
+                ObstaclePurpose::Unknown(reason),
+                rectangle(40., 28., 60., 42.).points,
+                (-3.5, -1.6),
+            );
+            let blocked = solve_battery_fit(&context(&c, &board), Some(&b), &u_map);
+            assert!(
+                matches!(
+                    &blocked.findings[..],
+                    [BatteryFitFinding {
+                        reason: BatteryBlockReason::UnknownObstacle {
+                            owner_id,
+                            kind: KeepoutKind::ComponentBody,
+                            reason: actual_reason,
+                        },
+                        ..
+                    }] if owner_id == "U_unk" && *actual_reason == reason
+                ),
+                "unexpected findings for {reason:?}: {:?}",
+                blocked.findings
+            );
+            assert_eq!(blocked.battery_ceiling_z, -1.6);
+        }
+
+        // 2. max_height_mm exact boundary, inside tolerance, and just outside.
+        let base_height = fit.enclosure_height_mm;
+        for (limit, expect_blocked) in [
+            (base_height, false),
+            (base_height - 5e-7, false),
+            (base_height - 2e-6, true),
+        ] {
+            let mut capped = c.clone();
+            capped.exterior_profile.max_height_mm = Some(limit);
+            let res = solve_battery_fit(&context(&capped, &board), Some(&b), &map);
+            let has_limit_err = res.findings.iter().any(|f| {
+                matches!(
+                    f.reason,
+                    BatteryBlockReason::ExceedsMaxHeight {
+                        limit_mm,
+                        required_mm,
+                        limiting_half: None,
+                    } if (limit_mm - limit).abs() < 1e-12 && (required_mm - base_height).abs() < 1e-12
+                )
+            });
+            assert_eq!(
+                has_limit_err, expect_blocked,
+                "limit={limit}, base_height={base_height}, findings={:?}",
+                res.findings
+            );
+        }
     }
 }

@@ -232,6 +232,7 @@ fn build_base_keepouts_direct(
         board,
         &module_resolution,
         &mut geometry.component_volumes,
+        &mut geometry.component_volume_purposes,
         &mut geometry.profile_openings,
         &mut keepouts,
         diagnostics,
@@ -263,7 +264,12 @@ fn add_base_volumes(
         } else {
             keepouts::KeepoutKind::ModuleVolume
         };
-        keepouts.add_volume(owner, kind, volume, config);
+        let purpose = geometry
+            .component_volume_purposes
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| kind.default_purpose());
+        keepouts.add_volume_with_purpose(owner, kind, purpose, volume, config);
     }
     for opening in &geometry.profile_openings {
         keepouts.add_volume(
