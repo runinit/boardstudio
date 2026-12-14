@@ -599,14 +599,16 @@ fn live_frame_for_session(
     session: &PlacementDraftSession,
     selected: Option<&str>,
 ) -> (Option<Rc<LivePreviewBuffers>>, Option<LiveCallout>) {
-    let (buffers, callout) = build_placement_live_frame(
-        &mut cache.borrow_mut(),
+    let mut cache = cache.borrow_mut();
+    let (mut buffers, callout) = build_placement_live_frame(
+        &mut cache,
         &session.evaluations,
         session.mirror_transform,
         &session.part_references,
         selected,
     );
-    (Some(Rc::new(buffers)), callout)
+    let fit_callout = cache.add_battery_preview(session, selected, &mut buffers);
+    (Some(Rc::new(buffers)), callout.or(fit_callout))
 }
 
 fn use_placement_live_overlay(

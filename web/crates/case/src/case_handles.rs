@@ -5,7 +5,7 @@ use boardstudio_core_kernel::case::readers::BodyDetails;
 use boardstudio_core_mechanical::mechanical::battery_local_frame;
 use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementDraft, PlacementEvaluation, PlacementItem,
+    BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
 };
 use boardstudio_model::model::{
     BodyRole, CaseClosureSpec, EnclosureArchitecture, FeatureSemantic, MechanicalAssembly,
@@ -190,9 +190,21 @@ pub(crate) fn project_placement_handles(
     if let Some(battery) = draft.battery()
         && battery_constraints(scene).is_some()
     {
-        let z = battery_handle_z(assembly);
-        handles.push(battery_handle(battery, z));
-        handles.push(battery_rotate_handle(battery, z));
+        let evaluation = evaluations
+            .iter()
+            .find(|eval| eval.item_id == BATTERY_ITEM_ID);
+        let z = match evaluation.and_then(|eval| eval.geometry.as_ref()) {
+            Some(PlacementGeometry::Battery(cell)) => cell.z_band.1 + 0.7,
+            _ => battery_handle_z(assembly),
+        };
+        let invalid = evaluation.is_some_and(|eval| !eval.is_clear());
+        for mut handle in [
+            battery_handle(battery, z),
+            battery_rotate_handle(battery, z),
+        ] {
+            handle.invalid = invalid;
+            handles.push(handle);
+        }
     }
     handles
 }

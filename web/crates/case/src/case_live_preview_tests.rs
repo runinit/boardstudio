@@ -802,3 +802,36 @@ fn rigid_3d_delta_carries_the_authored_frame_onto_the_new_one() {
         .is_none()
     );
 }
+
+#[test]
+fn floor_guide_reuses_mesh_across_xyz_motion_and_clears_on_close() {
+    let mut cache = PlacementLiveCache::default();
+    let mut draw = |x, z| {
+        let mut buffers = LivePreviewBuffers::default();
+        cache.update_floor_guide(
+            &[v(x, 0.), v(x + 5., 0.), v(x + 5., 3.), v(x, 3.)],
+            z,
+            &mut buffers,
+        );
+        buffers
+    };
+    let first = draw(0., -10.);
+    let moved = draw(4., -11.);
+    assert_eq!(moved.ids, [FLOOR_GUIDE]);
+    assert_eq!(&moved.matrices[12..15], &[4., 0., -1.]);
+    assert!(Rc::ptr_eq(
+        &first.proxies[0].mesh.positions,
+        &moved.proxies[0].mesh.positions
+    ));
+    assert!(
+        first.proxies[0]
+            .mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|p| p[2] == -10. || p[2] == -10.15)
+    );
+    cache.clear();
+    assert!(cache.floor_guide.is_none());
+}

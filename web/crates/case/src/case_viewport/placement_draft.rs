@@ -238,7 +238,13 @@ impl PlacementDraftController {
 
     /// The draft pointer edits land in (see [`Self::target`]).
     pub(crate) fn with_target<R>(&self, f: impl FnOnce(&PlacementDraftSession) -> R) -> Option<R> {
-        self.target().read().as_ref().map(f)
+        // Subscribe even before an instant drag opens so its subsequent pose changes
+        // drive the layer slice without a deferred selection change.
+        if let Some(session) = self.instant.read().as_ref() {
+            Some(f(session))
+        } else {
+            self.with_session(f)
+        }
     }
 
     /// Open the ephemeral draft behind one handle drag of `item_id`. Refused

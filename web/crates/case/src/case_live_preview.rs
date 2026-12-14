@@ -526,14 +526,118 @@ struct CachedPlacementProxy {
 pub(crate) struct PlacementLiveCache {
     mirror_transform: Option<[f64; 16]>,
     proxies: Vec<CachedPlacementProxy>,
+    floor_guide: Option<FloorGuide>,
     #[cfg(test)]
     pub(crate) rebuild_calls: usize,
 }
 
+const FLOOR_GUIDE: &str = "live-proxy:battery-floor-guide";
+
+struct FloorGuide {
+    origin: Vec2,
+    outline: Vec<(u64, u64)>,
+    floor_z: f64,
+    mesh: SceneMeshEntry,
+}
+
 impl PlacementLiveCache {
+    fn update_floor_guide(
+        &mut self,
+        ring: &[Vec2],
+        floor_z: f64,
+        buffers: &mut LivePreviewBuffers,
+    ) {
+        let Some(&origin) = ring.first() else {
+            self.floor_guide = None;
+            return;
+        };
+        let outline: Vec<_> = ring
+            .iter()
+            .map(|p| (bits(p.x - origin.x), bits(p.y - origin.y)))
+            .collect();
+        if self
+            .floor_guide
+            .as_ref()
+            .is_none_or(|guide| guide.outline != outline)
+        {
+            self.floor_guide = convex_prism_proxy(FLOOR_GUIDE, ring, (floor_z - 0.15, floor_z))
+                .map(|mut mesh| {
+                    mesh.color = Some("#36C98F".into());
+                    FloorGuide {
+                        origin,
+                        outline,
+                        floor_z,
+                        mesh,
+                    }
+                });
+        }
+        if let Some(guide) = &self.floor_guide {
+            buffers.proxies.push(LiveProxy {
+                id: FLOOR_GUIDE.into(),
+                mesh: guide.mesh.clone(),
+            });
+            if guide.origin != origin || guide.floor_z != floor_z {
+                let mut matrix = live_translation_matrix(guide.origin, origin);
+                matrix[14] = (floor_z - guide.floor_z) as f32;
+                push_live_pose(buffers, FLOOR_GUIDE, matrix);
+            }
+        }
+    }
+
+    pub(crate) fn add_battery_preview(
+        &mut self,
+        session: &PlacementDraftSession,
+        selected: Option<&str>,
+        buffers: &mut LivePreviewBuffers,
+    ) -> Option<LiveCallout> {
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID;
+        let battery = session.evaluation_for(BATTERY_ITEM_ID);
+        let fit = battery.and_then(|eval| eval.battery_fit.as_ref());
+        if let Some(fit) = fit
+            && session
+                .evaluator
+                .accepted_floor_z()
+                .is_some_and(|z| fit.floor_z < z - 1e-3)
+        {
+            self.update_floor_guide(&fit.keepout_polygon, fit.floor_z, buffers);
+        } else {
+            self.floor_guide = None;
+        }
+        if selected != Some(BATTERY_ITEM_ID) || !battery?.obstacles.is_empty() {
+            return None;
+        }
+        let fit = fit?;
+        let height = fit.enclosure_height_mm;
+        let delta = height - session.evaluator.accepted_enclosure_height_mm()?;
+        let below = fit.limiting_obstacles.first().map(|limit| {
+            let label = session
+                .part_references
+                .get(&limit.owner_id)
+                .unwrap_or(&limit.owner_id);
+            format!("Below {label} · ")
+        });
+        let text = if delta.abs() >= 0.05 {
+            format!(
+                "{}{delta:+.1} mm · {height:.1} mm",
+                below.unwrap_or_default()
+            )
+        } else if fit.recessed_in_wedge {
+            format!("{}fits in wedge", below?)
+        } else {
+            return None;
+        };
+        Some(LiveCallout {
+            text,
+            at: session.draft.battery()?.at,
+            z: fit.physical_z_band.1,
+            red: false,
+        })
+    }
+
     pub(crate) fn clear(&mut self) {
         self.mirror_transform = None;
         self.proxies.clear();
+        self.floor_guide = None;
     }
 }
 

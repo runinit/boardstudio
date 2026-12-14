@@ -1629,3 +1629,143 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
     assert!(mirror_err.contains("unlink"), "{mirror_err}");
     assert_eq!(controller.error().as_deref(), Some(mirror_err.as_str()));
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
+    use boardstudio_web_host::accepted_mechanical::preview_bodies_packet;
+    use boardstudio_web_runtime::captured_case::publish_preview_packet;
+    fn app() -> Element {
+        let runtime = use_context::<Rc<Runtime>>();
+        let controller = use_placement_draft_controller();
+        use_context_provider(|| controller);
+        let view = use_signal(TransientView::default);
+        use_context_provider(|| view);
+        let _ =
+            crate::case_viewport::use_placement_mode_sync(&runtime.scope().unwrap(), view, None);
+        rsx! {}
+    }
+    fn settle(dom: &mut VirtualDom) {
+        for _ in 0..4 {
+            crate::case_viewport::tests::run_queued_tasks(dom);
+            dom.render_immediate_to_vec();
+        }
+    }
+    let doc = TestDoc::new("sw9-placement")
+        .board("board", &["sw9"])
+        .part("sw9", 80., 30.)
+        .rect_outline("board", Vec2 { x: 60., y: 30. }, Vec2 { x: 120., y: 60. })
+        .with(|doc| {
+            let mut config = default_mech_config("board");
+            config.battery = battery_test_doc().mechanical.unwrap().battery;
+            doc.mechanical = Some(config);
+            let generator = serde_json::json!({
+                "source": "ceoloide/switch_mx", "version": "1",
+                "parameters": {"hotswap": true}
+            });
+            doc.definitions[0].generator = Some(serde_json::from_value(generator).unwrap());
+        })
+        .build();
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).unwrap();
+    publish_preview_packet(
+        &accepted,
+        &scope,
+        &preview_bodies_packet(&assembly).unwrap(),
+    )
+    .unwrap();
+    let mut scene = runtime.case_fast_preview(&scope).unwrap();
+    // Fast previews carry display meshes only. Picking uses the prepared bottom body.
+    Rc::make_mut(&mut scene).prepared =
+        Rc::new(boardstudio_core_kernel::case::prepare(&assembly.case).unwrap());
+    let mut dom = VirtualDom::new(app);
+    dom.provide_root_context(runtime.clone());
+    dom.rebuild_to_vec();
+    settle(&mut dom);
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let original = view();
+    let pose = [5., 6., 30., 0., 0., 1., 1.];
+    let (bridge, commands, _) = mock_bridge_with_pose(pose);
+    controller
+        .enter(&runtime, &scope, 2, Some(view), Some(&bridge), None)
+        .unwrap();
+    let cache = RefCell::default();
+    let check = |top: f64, deep, blocked| {
+        assert_eq!(view().section_z_mm, Some((top + 0.6) as f32));
+        controller
+            .with_session(|s| {
+                let handles = crate::case_handles::project_placement_handles(
+                    &scene,
+                    &s.draft,
+                    &s.evaluations,
+                    &s.config,
+                );
+                assert_eq!(handles.len(), 2);
+                assert!(
+                    handles
+                        .iter()
+                        .all(|h| h.z == (top + 0.7) as f32 && h.invalid == blocked),
+                    "{handles:?} {:?}",
+                    s.evaluation_for("battery").unwrap().obstacles
+                );
+                let (frame, callout) =
+                    crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"));
+                assert_eq!(
+                    frame
+                        .unwrap()
+                        .proxies
+                        .iter()
+                        .any(|p| p.id == "live-proxy:battery-floor-guide"),
+                    deep
+                );
+                if blocked {
+                    assert!(callout.unwrap().red);
+                } else if deep {
+                    let hint = callout.unwrap();
+                    assert!(!hint.red && hint.text.contains("SW9"), "{hint:?}");
+                }
+            })
+            .unwrap();
+    };
+    settle(&mut dom);
+    check(-1.6, false, false);
+    controller.nudge_selected(40., 0.).unwrap();
+    settle(&mut dom);
+    // Socket underside at -3.6 mm plus the default 0.4 mm clearance.
+    check(-4.0, true, false);
+    controller.nudge_selected(-40., 0.).unwrap();
+    settle(&mut dom);
+    check(-1.6, false, false);
+    controller.nudge_selected(-39., 0.).unwrap();
+    settle(&mut dom);
+    check(-1.6, false, true);
+    controller.nudge_selected(79., 0.).unwrap();
+    controller.cancel(Some(view), Some(&bridge), None);
+    settle(&mut dom);
+    assert_eq!(view(), original);
+    assert_eq!(
+        commands.borrow().last(),
+        Some(&Viewport3dCommand::SetPose(pose))
+    );
+    assert!(!controller.is_active());
+
+    controller
+        .begin_instant(&accepted, &scope, "battery", Some(view), Some(&bridge))
+        .unwrap();
+    settle(&mut dom);
+    let mut moved = controller
+        .with_instant(|s| s.draft.battery().unwrap().clone())
+        .unwrap();
+    moved.at.x += 40.;
+    moved.cable_exit.x += 40.;
+    controller.set_battery(moved).unwrap();
+    settle(&mut dom);
+    assert_eq!(view().section_z_mm, Some(-3.4));
+    controller.discard_instant(Some(view), Some(&bridge));
+    settle(&mut dom);
+    assert_eq!(view(), original);
+}
