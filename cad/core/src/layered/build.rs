@@ -359,39 +359,32 @@ fn validate_constrained_unions(layered_ops: &[BodyOp], features: &[Feature]) -> 
     Ok(())
 }
 
-/// Removes ring-based subtracts whose 2D geometry exactly coincides with a hole
-/// already present in a covering Extrude (switchless flush lids extrude the
-/// window as a hole and also subtract the same cavity ring over the wall band).
-/// Coincidence is exact (`proven_coincident`, no tolerance) and the Extrude
-/// span must cover the subtract span, so removal cannot change any band
-/// profile: wherever the subtract is active, the Extrude is active with the
-/// same void already absent. Without this, the redundant pair trips band-cap
-/// booleans on shared hole/cavity boundaries.
+/// Only the initial single-region extrusion is known to leave its holes empty.
+/// A subsequent union can refill them, so retain all cuts after that point.
 fn dedupe_redundant_subtracts(features: &mut Vec<Feature>) {
-    let mut holes: Vec<(Ring, [f64; 2])> = Vec::new();
-    for f in features.iter() {
-        if !f.add || f.cone.is_some() {
-            continue;
-        }
-        let Some(profile) = &f.profile else {
-            continue;
-        };
-        for region in profile {
-            for hole in region.holes() {
-                holes.push((hole.clone(), [f.low, f.high]));
-            }
-        }
-    }
-    if holes.is_empty() {
+    let Some(base) = features.first() else { return };
+    let Some([region]) = base.profile.as_deref() else {
+        return;
+    };
+    if !base.add || base.cone.is_some() || region.holes().is_empty() {
         return;
     }
+    let (low, high) = (base.low, base.high);
+    let holes = region.holes().to_vec();
+    let mut additions = 0;
     features.retain(|f| {
-        if f.add || f.cone.is_some() || f.profile.is_some() {
+        if f.add {
+            additions += 1;
             return true;
         }
-        !holes.iter().any(|(hole, span)| {
-            span[0] <= f.low && f.high <= span[1] && contours::proven_coincident(&f.ring, hole)
-        })
+        additions != 1
+            || f.cone.is_some()
+            || f.profile.is_some()
+            || f.low < low
+            || f.high > high
+            || !holes
+                .iter()
+                .any(|hole| contours::proven_coincident(&f.ring, hole))
     });
 }
 

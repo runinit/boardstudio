@@ -1544,6 +1544,33 @@ fn ops_allow_multi_shell_gates_disconnected_extrusions() {
 }
 
 #[test]
+fn coincident_cavity_still_cuts_material_added_inside_the_hole() {
+    let hole = exact_rect(2., 2., 18., 14.);
+    let input = ops_case(
+        vec![
+            extrude_holed(
+                "frame",
+                exact_rect(0., 0., 20., 16.),
+                vec![hole.clone()],
+                0.,
+                4.,
+            ),
+            union_prism("tab", exact_rect(1., 6., 5., 10.), 0., 4., true),
+            subtract_prism("cavity", hole, 0., 2.),
+        ],
+        false,
+    );
+    verify(
+        &input,
+        128. * 4. + 3. * 4. * 2.,
+        [[0., 0., 0.], [20., 16., 4.]],
+        &[([3., 8., 1.], false), ([3., 8., 3.], true)],
+        0,
+        0,
+    );
+}
+
+#[test]
 fn redundant_coincident_cavity_hole_builds_one_frame() {
     // Switchless flush lids extrude the window as a hole and also subtract the
     // same cavity ring over the wall band (different vertex starts). The
