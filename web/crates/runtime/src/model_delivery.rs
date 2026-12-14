@@ -827,6 +827,7 @@ type DeliveryTask<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 enum MeshKey {
     Preview(String, ModelFormat, bool),
     Evidence(String),
+    Parametric(String),
 }
 
 impl MeshKey {
@@ -868,6 +869,24 @@ impl ModelDeliveryAdapter {
         self.meshes.borrow_mut().clear();
     }
 
+    /// Synchronous parametric socket mesh for one model path, cached by path.
+    /// `None` when the path is not a parametric socket model.
+    fn parametric_model(&self, path: &str) -> Option<ModelResult> {
+        let key = MeshKey::Parametric(path.to_owned());
+        if let Some(hit) = self.cached(&key) {
+            return Some(Ok(hit));
+        }
+        match crate::parametric_sockets::mesh_for_path(path) {
+            Some(Ok(mesh)) => {
+                let mesh = Rc::new(mesh);
+                self.cache(key, mesh.clone());
+                Some(Ok(mesh))
+            }
+            Some(Err(reason)) => Some(Err(reason)),
+            None => None,
+        }
+    }
+
     pub(crate) fn cached_board_models(
         &self,
         models: &[PcbModel],
@@ -875,6 +894,10 @@ impl ModelDeliveryAdapter {
     ) -> ModelDeliveryRows {
         let mut rows = ModelDeliveryRows::default();
         for model in models {
+            if let Some(result) = self.parametric_model(&model.path) {
+                rows.push_model(&model.id, &model.reference, None, Some(result));
+                continue;
+            }
             let result = selected_asset(selections.get(&model.id)).and_then(MeshKey::for_asset);
             let result = match result {
                 Ok(key) => self.cached(&key).map(Ok),
@@ -922,9 +945,14 @@ impl ModelDeliveryAdapter {
         is_current: Rc<dyn Fn() -> bool>,
     ) -> Option<ModelDeliveryRows> {
         self.deliver(
-            models
-                .iter()
-                .map(|model| (model.id.as_str(), model.reference.as_str(), None)),
+            models.iter().map(|model| {
+                (
+                    model.id.as_str(),
+                    model.reference.as_str(),
+                    None,
+                    Some(model.path.as_str()),
+                )
+            }),
             selections,
             ports,
             owner,
@@ -947,6 +975,7 @@ impl ModelDeliveryAdapter {
                     placement.id.as_str(),
                     placement.id.as_str(),
                     Some(placement.matrix),
+                    None,
                 )
             }),
             selections,
@@ -959,7 +988,7 @@ impl ModelDeliveryAdapter {
 
     async fn deliver<'a>(
         &self,
-        models: impl Iterator<Item = (&'a str, &'a str, Option<[f64; 16]>)>,
+        models: impl Iterator<Item = (&'a str, &'a str, Option<[f64; 16]>, Option<&'a str>)>,
         selections: &BTreeMap<String, AssetSelection>,
         ports: &ModelDeliveryPorts,
         owner: &ModelOwnerIdentity,
@@ -974,13 +1003,20 @@ impl ModelDeliveryAdapter {
 
         let mut assets = BTreeMap::new();
         let models = models
-            .map(|(id, reference, matrix)| {
+            .map(|(id, reference, matrix, path)| {
+                // Parametric socket meshes resolve synchronously from the
+                // model path: no asset selection, byte load, or decode port.
+                if let Some(path) = path
+                    && let Some(direct) = self.parametric_model(path)
+                {
+                    return (id, reference, matrix, Err(direct));
+                }
                 let key = selected_asset(selections.get(id)).and_then(|asset| {
                     let key = MeshKey::for_asset(asset)?;
                     assets.entry(key.clone()).or_insert(asset);
                     Ok(key)
                 });
-                (id, reference, matrix, key)
+                (id, reference, matrix, Ok(key))
             })
             .collect::<Vec<_>>();
 
@@ -1016,8 +1052,14 @@ impl ModelDeliveryAdapter {
         let results = results.into_inner();
         let mut rows = ModelDeliveryRows::default();
         for (id, reference, matrix, key) in models {
-            let result = key.and_then(|key| results[&key].clone());
-            rows.push_model(id, reference, matrix, Some(result));
+            let result = match key {
+                Err(direct) => Some(direct),
+                Ok(key) => match key {
+                    Ok(key) => results.get(&key).cloned(),
+                    Err(reason) => Some(Err(reason)),
+                },
+            };
+            rows.push_model(id, reference, matrix, result);
         }
         Some(rows)
     }

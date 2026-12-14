@@ -297,6 +297,7 @@ pub(crate) fn mechanical_fabrication_notes(
             .collect::<Vec<_>>()
             .join("; ")
     };
+    let mounting_notes = mounting_hardware_notes(document);
     let hardware_notes = if hardware.is_empty() {
         "- No hardware specifications recorded.".to_owned()
     } else {
@@ -478,7 +479,7 @@ pub(crate) fn mechanical_fabrication_notes(
         .find(|layer| layer.id == "bottom-foam")
         .map_or(0.0, |layer| layer.thickness);
     let mut notes = format!(
-        "# Mechanical fabrication specification\n\nRevision: {}\nProcess: {method}\nMount system: {mount}\nPlate finished thickness: {} mm\nPCB nominal thickness: {} mm\nPlate-to-PCB distance: {plate_to_pcb} mm\nPlate foam thickness: {plate_foam_emitted} mm\nBottom foam thickness: {bottom_foam_emitted} mm\nWall thickness: {} mm\n\n{pcb_note}\n## Material and hardware\n\n{material_note}\nPlate mounting holes: {mount_notes}.\nHardware specifications (metadata only; threads are not modeled):\n{hardware_notes}\nFastener compatibility, washers, inserts, torque, gasket material and adhesive specifications are not inferred from hole diameter. Review recorded hardware against the assembled stack before ordering.\n\nPer-part process specifications:\n{processes}\n{gasket_note}\n## Critical fit and process allowances\n\nPlate STEP, STL, SVG, DXF and KiCad geometry uses the same resolved millimetre design. Explicit radial opening allowance: {} mm. Foam retains nominal exclusions. No automatic shrinkage, kerf or tool-radius compensation has been applied. Account for the recorded opening allowance before applying any additional reviewed CAM compensation; preserve the nominal source. CNC internal corners require a compatible tool radius or explicitly reviewed relief. Printed shrinkage and cut-sheet kerf require a measured process coupon. Critical interfaces: switch retention, stabilizer cutouts, plate-to-PCB distance, fastener fit and battery clearance. Confirm each before fabrication.\n\nRecorded critical dimensions:\n{critical_fits}\n\nNominal opening extents (bounding dimensions, not replacement profiles):\n{openings}\n\nProfile sources:\n{profiles}\n\nDiagnostics:\n{diagnostics}\n",
+        "# Mechanical fabrication specification\n\nRevision: {}\nProcess: {method}\nMount system: {mount}\nPlate finished thickness: {} mm\nPCB nominal thickness: {} mm\nPlate-to-PCB distance: {plate_to_pcb} mm\nPlate foam thickness: {plate_foam_emitted} mm\nBottom foam thickness: {bottom_foam_emitted} mm\nWall thickness: {} mm\n\n{pcb_note}\n## Material and hardware\n\n{material_note}\nPlate mounting holes: {mount_notes}.\nHardware specifications (metadata only; threads are not modeled):\n{hardware_notes}\nFastener compatibility, washers, inserts, torque, gasket material and adhesive specifications are not inferred from hole diameter. Review recorded hardware against the assembled stack before ordering.\n\nElectronic mounting hardware (socketed MCUs; ordered separately from case bodies):\n{mounting_notes}\n\nPer-part process specifications:\n{processes}\n{gasket_note}\n## Critical fit and process allowances\n\nPlate STEP, STL, SVG, DXF and KiCad geometry uses the same resolved millimetre design. Explicit radial opening allowance: {} mm. Foam retains nominal exclusions. No automatic shrinkage, kerf or tool-radius compensation has been applied. Account for the recorded opening allowance before applying any additional reviewed CAM compensation; preserve the nominal source. CNC internal corners require a compatible tool radius or explicitly reviewed relief. Printed shrinkage and cut-sheet kerf require a measured process coupon. Critical interfaces: switch retention, stabilizer cutouts, plate-to-PCB distance, fastener fit and battery clearance. Confirm each before fabrication.\n\nRecorded critical dimensions:\n{critical_fits}\n\nNominal opening extents (bounding dimensions, not replacement profiles):\n{openings}\n\nProfile sources:\n{profiles}\n\nDiagnostics:\n{diagnostics}\n",
         assembly.revision,
         configuration.plate_thickness,
         configuration.pcb_thickness,
@@ -498,6 +499,49 @@ pub(crate) fn mechanical_fabrication_notes(
         }
     }
     notes
+}
+
+/// Typed electronic mounting BOM lines (socketed MCUs), separate from the
+/// fabricated case bodies and fastener hardware. A board whose mount data is
+/// invalid reports a warning line here; KiCad export still fails closed so
+/// corrupt mounts never ship silently.
+pub(crate) fn mounting_hardware_notes(document: &ProjectDoc) -> String {
+    let mut lines = Vec::new();
+    for board in &document.boards {
+        match boardstudio_core_artifact::artifact::kicad::mounting_bom_for_board(
+            document, &board.id,
+        ) {
+            Ok(items) => lines.extend(items.into_iter().map(|item| {
+                let extent = item
+                    .length_mm
+                    .map_or_else(String::new, |length| format!("; {:.2} mm", length));
+                let pitch = item
+                    .pitch_mm
+                    .map_or_else(String::new, |pitch| format!("; {:.2} mm pitch", pitch));
+                format!(
+                    "- {} ({}): {} × {} ({}){}{}; {}",
+                    item.reference,
+                    item.part_id,
+                    item.count,
+                    item.kind.as_str(),
+                    item.group_id,
+                    pitch,
+                    extent,
+                    item.description,
+                )
+            })),
+            Err(error) => lines.push(format!(
+                "- Board {}: socket mounting BOM unavailable ({}).",
+                board.id,
+                error.format_with_diagnostics()
+            )),
+        }
+    }
+    if lines.is_empty() {
+        "- No socketed mounting hardware.".to_owned()
+    } else {
+        lines.join("\n")
+    }
 }
 
 pub(crate) fn critical_fit_drawing(
@@ -797,6 +841,112 @@ mod tests {
                 .is_err()
         );
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn mounting_notes_list_socketed_hardware_separately_from_case_bodies() {
+        use boardstudio_model::model::{
+            Board, McuPinPreset, MechanicalPartProfile, Pad, PadShape, Part, PartDefinition,
+            PartKind, PcbSocketPreset, Pose2, ProjectDoc, Side, SocketKind, Vec2,
+        };
+
+        let mut document = ProjectDoc::empty("doc", "Document");
+        document.definitions.push(PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            mechanical_profile: Some(MechanicalPartProfile {
+                source_geometry: None,
+                pcb_holes: None,
+                clearance_volumes: None,
+                openings: None,
+                clearances: None,
+                supported_thickness: None,
+                switch_family: None,
+                socket: None,
+                socket_layout: None,
+                underside_purpose: None,
+                definition_id: "mcu-def".into(),
+                source: "test".into(),
+                cutouts: vec![],
+                plate_to_pcb: 0.0,
+            }),
+            port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
+            id: "mcu-def".into(),
+            name: "Test MCU".into(),
+            kind: PartKind::Controller,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: std::collections::BTreeMap::new(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![],
+            pads: ["D0", "D1"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| Pad {
+                    id: id.into(),
+                    number: format!("{}", i + 1),
+                    at: Vec2 {
+                        x: -7.62,
+                        y: -1.27 + i as f64 * 2.54,
+                    },
+                    size: Vec2 { x: 1.7, y: 1.7 },
+                    shape: PadShape::Circle,
+                    drill: Some(1.0),
+                    plated: None,
+                    side: None,
+                    rotation: None,
+                    net_id: None,
+                })
+                .collect(),
+            models: None,
+            generator: None,
+        });
+        let mut part = Part {
+            anchor: None,
+            id: "mcu".into(),
+            definition_id: "mcu-def".into(),
+            reference: "U1".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        };
+        part.set_socket_kind(Some(SocketKind::Assembly {
+            pcb: PcbSocketPreset::MillMax315,
+            mcu_pin: McuPinPreset::MachinedRoundPin,
+        }));
+        document.parts.push(part);
+        document.boards.push(Board {
+            id: "board".into(),
+            name: "Main board".into(),
+            outline_ids: vec![],
+            part_ids: vec!["mcu".into()],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+
+        let notes = mounting_hardware_notes(&document);
+        assert!(notes.contains("U1 (mcu): 2 × mcu-pin"), "{notes}");
+        assert!(notes.contains("Mill-Max 315"), "{notes}");
+        assert!(notes.contains("2.54 mm pitch"), "{notes}");
+
+        document.parts[0].set_socket_kind(None);
+        assert_eq!(
+            mounting_hardware_notes(&document),
+            "- No socketed mounting hardware."
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod polygon;
 mod primitives;
 pub mod qualification;
 mod ring_topology;
+mod socket_hardware;
 
 pub use self::export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
 pub use self::part_types::{
@@ -39,6 +40,15 @@ pub use self::case::{
     McuPinPreset, MountingTabInterface, PartStackSpec, PcbSocketPreset, PortInterface, Pose3,
     PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec, RingSegment,
     SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
+};
+pub use self::socket_hardware::{
+    DecodedSocketSpec, FEMALE_CONTACT_MM, KIPRJMOD_PREFIX, McuPinVisual, MountingBomItem,
+    PARAMETRIC_SOCKET_ASSET_PREFIX, PARAMETRIC_SOCKET_PATH_PREFIX, PARAMETRIC_SOCKET_PATH_SUFFIX,
+    SOCKET_TAIL_DIAMETER_MM, SocketHardwareKind, SocketHardwareOwner, SocketHardwarePiece,
+    decode_socket_spec, describe_mcu_pin, describe_pcb_preset, encode_mcu_spec, encode_pcb_spec,
+    is_parametric_socket_asset_id, is_parametric_socket_path, mcu_pin_visual,
+    parametric_socket_asset_id, parametric_socket_path, parametric_socket_spec_from_asset_id,
+    parametric_socket_spec_from_path, pin_style_from_token, pin_style_token,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pose2 {

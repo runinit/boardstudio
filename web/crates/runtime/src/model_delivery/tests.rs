@@ -175,6 +175,39 @@ fn batch_delivery_decodes_each_sha_once_and_keeps_model_row_ids() {
 }
 
 #[test]
+fn parametric_socket_rows_deliver_synchronously_without_asset_selection() {
+    use boardstudio_model::model::{McuPinPreset, encode_mcu_spec, parametric_socket_path};
+
+    let spec = encode_mcu_spec(
+        McuPinPreset::MachinedRoundPin,
+        (0.0, 5.0),
+        &[],
+        &[Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }],
+    )
+    .unwrap();
+    let socket = model("U1:0", "U1", &parametric_socket_path(&spec));
+    let corrupt = model("U1:1", "U1", "models/parametric/bogus.stl");
+    let adapter = ModelDeliveryAdapter::default();
+    // No selections at all: parametric rows never consult asset mappings.
+    let rows = adapter.cached_board_models(&[socket, corrupt], &BTreeMap::new());
+    assert_eq!(rows.delivered.len(), 1);
+    assert_eq!(rows.delivered[0].id, "U1:0");
+    assert_eq!(rows.delivered[0].mesh.positions.len(), 96 * 9);
+    assert_eq!(rows.failures.len(), 1);
+    assert_eq!(rows.failures[0].reference, "U1");
+    assert!(rows.pending.is_empty());
+
+    let again = adapter.cached_board_models(
+        &[model("U1:0", "U1", &parametric_socket_path(&spec))],
+        &BTreeMap::new(),
+    );
+    assert!(Rc::ptr_eq(
+        &rows.delivered[0].mesh,
+        &again.delivered[0].mesh
+    ));
+}
+
+#[test]
 fn cached_board_rows_rebind_only_matching_assets_to_current_descriptors() {
     let bytes = b"original-model".to_vec();
     let digest = sha256_hex(&bytes);

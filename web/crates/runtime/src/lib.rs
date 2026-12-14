@@ -30,6 +30,7 @@ pub(crate) mod native_model_mapping;
 #[cfg(test)]
 mod native_model_mapping_tests;
 pub mod operation_outcomes;
+pub mod parametric_sockets;
 pub mod parts_preview;
 pub mod perf;
 mod physical_pcb;

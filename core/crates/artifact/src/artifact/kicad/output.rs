@@ -588,11 +588,21 @@ struct BoardNetLookup<'a> {
     board_index: HashMap<&'a str, u32>,
 }
 
-struct BoardPartOutputs {
-    footprints: Vec<String>,
-    generated_objects: Vec<String>,
-    traces: Vec<CopperTrace>,
-    vias: Vec<CopperVia>,
+pub(super) struct BoardPartOutputs {
+    pub(super) footprints: Vec<String>,
+    pub(super) generated_objects: Vec<String>,
+    pub(super) traces: Vec<CopperTrace>,
+    pub(super) vias: Vec<CopperVia>,
+}
+
+/// Shared per-part emission context: the captured document, the board under
+/// export, and the model path table. Threaded through the part emitters so
+/// socket hardware (Wave 3F) resolves mounts without five separate refs.
+pub(super) struct PartEmitContext<'a> {
+    pub(super) document: &'a ProjectDoc,
+    pub(super) board: &'a Board,
+    pub(super) definitions: &'a HashMap<&'a str, &'a PartDefinition>,
+    pub(super) model_paths: &'a BTreeMap<String, String>,
 }
 
 fn finish_board(
@@ -681,6 +691,12 @@ fn emit_board_parts(
         traces: Vec::new(),
         vias: Vec::new(),
     };
+    let context = PartEmitContext {
+        document: doc,
+        board,
+        definitions,
+        model_paths: &plan.model_paths,
+    };
     for part_id in &board.part_ids {
         let stored = parts
             .get(part_id.as_str())
@@ -695,35 +711,60 @@ fn emit_board_parts(
         if is_generated(definition) {
             let forms = &results[generated_result_index];
             generated_result_index += 1;
-            emit_generated_part(forms, part, definition, &plan.model_paths, &mut out)?;
+            emit_generated_part(forms, part, definition, &context, &mut out)?;
             continue;
         }
         let scope = format!("{}:part:{part_id}", board.id);
         if is_imported(definition) {
             out.footprints
-                .push(emit_imported_part(plan, part, definition, scope, nets)?);
+                .push(emit_imported_part(part, definition, scope, nets, &context)?);
             continue;
         }
-        emit_authored_part(plan, part, definition, &scope, nets, diagnostics, &mut out)?;
+        emit_authored_part(
+            part,
+            definition,
+            &scope,
+            nets,
+            diagnostics,
+            &context,
+            &mut out,
+        )?;
     }
     Ok(out)
 }
 
-fn emit_generated_part(
+pub(super) fn emit_generated_part(
     forms: &[String],
     part: &Part,
     definition: &PartDefinition,
-    model_paths: &BTreeMap<String, String>,
+    context: &PartEmitContext<'_>,
     out: &mut BoardPartOutputs,
 ) -> Result<(), ArtifactError> {
+    let sockets = socket_hardware::socket_model_emissions(
+        context.document,
+        context.board,
+        part,
+        definition,
+        context.definitions,
+    )?;
     let mut board_objects_here = Vec::new();
+    let mut socketed = false;
     for form in forms {
         if form.starts_with("(footprint ") || form.starts_with("(module ") {
-            out.footprints.push(override_models(
+            let footprint = override_models(
                 normalize_generated_footprint(form),
                 definition,
-                model_paths,
-            )?);
+                context.model_paths,
+            )?;
+            // Socket hardware belongs to the part's primary footprint; helper
+            // footprints from the same job never duplicate it.
+            if socketed {
+                out.footprints.push(footprint);
+            } else {
+                socketed = true;
+                out.footprints
+                    .push(socket_hardware::append_socket_models(footprint, &sockets)?);
+            }
         } else {
             board_objects_here.push(form.clone());
         }
@@ -736,13 +777,13 @@ fn emit_generated_part(
 }
 
 fn emit_imported_part(
-    plan: &ExportPlan,
     part: &Part,
     definition: &PartDefinition,
     scope: String,
     nets: &BoardNetLookup<'_>,
+    context: &PartEmitContext<'_>,
 ) -> Result<String, ArtifactError> {
-    let doc = &plan.captured_document;
+    let doc = context.document;
     let kicad_source = &definition
         .kicad_source
         .as_ref()
@@ -773,7 +814,7 @@ fn emit_imported_part(
         }
     }
     validate_part_pin_pads(&part.id, &nets.pin_map, &imported.definition.pads)?;
-    override_models(
+    let footprint = override_models(
         source::patch_footprint(
             kicad_source,
             &FootprintPatch {
@@ -784,37 +825,54 @@ fn emit_imported_part(
                 side: part.side.clone(),
                 pad_nets,
                 uuid_scope: scope,
-                model_forms: managed_model_forms(definition, &plan.model_paths)?,
+                model_forms: managed_model_forms(definition, context.model_paths)?,
             },
         )?,
         definition,
-        &plan.model_paths,
-    )
+        context.model_paths,
+    )?;
+    let sockets = socket_hardware::socket_model_emissions(
+        context.document,
+        context.board,
+        part,
+        definition,
+        context.definitions,
+    )?;
+    socket_hardware::append_socket_models(footprint, &sockets)
 }
 
 fn emit_authored_part(
-    plan: &ExportPlan,
     part: &Part,
     definition: &PartDefinition,
     scope: &str,
     nets: &BoardNetLookup<'_>,
     diagnostics: &mut BTreeSet<String>,
+    context: &PartEmitContext<'_>,
     out: &mut BoardPartOutputs,
 ) -> Result<(), ArtifactError> {
-    let doc = &plan.captured_document;
+    let doc = context.document;
     let geometry = compile::authored_geometry(definition, part.side.clone(), part.keycap)
         .map_err(validation)?;
     diagnostics.extend(courtyard_warning(definition, Some(part)));
     let pad_net_map = authored_pad_nets(doc, part, definition, &geometry.pads, nets)?;
     validate_part_pin_pads(&part.id, &nets.pin_map, &geometry.pads)?;
-    out.footprints.push(native_footprint(
+    let footprint = native_footprint(
         definition,
         &geometry,
         scope,
         Some(part),
         &pad_net_map,
-        &plan.model_paths,
-    )?);
+        context.model_paths,
+    )?;
+    let sockets = socket_hardware::socket_model_emissions(
+        context.document,
+        context.board,
+        part,
+        definition,
+        context.definitions,
+    )?;
+    out.footprints
+        .push(socket_hardware::append_socket_models(footprint, &sockets)?);
     append_authored_copper(
         part,
         definition,
