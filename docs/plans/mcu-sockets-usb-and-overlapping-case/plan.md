@@ -1,12 +1,12 @@
 # Universal MCU Socket Mounting, Pluggable USB-C Openings, Adjustable Sandwich Top Case, and Overlapping Two-Piece Enclosure Plan
 
-**Status:** Wave 0 complete. Wave 1 in progress.
+**Status:** Waves 0 and 1 complete. Wave 2 in progress.
 
 ### Wave tracker
 
 - Wave 0 landed through `392497f20`. Independent review found no blockers. Follow-up fixes preserve socket presets and battery placement through edits, validate imported layouts and battery targets, and diagnose invalid cable envelopes. Formatting, repo/tooling and quick passed after provider refresh (3,108 native passes, 10 skipped, 430 CAD passes, 3 skipped). The five baseline defects remain intentionally reproduced until their owning waves.
-- Wave 1 uses lanes A and B below. A owns the footprint baseline tests and validates layouts before deriving geometry. B owns the port baseline tests and consumes the existing stack offset until the coordinator connects the shared mount resolver at merge. Keep the Sandwich and flush controls for Wave 2.
-- Waves 2–4 pending. Wave 2 must verify controller identity and same-board fit beyond the part existence check. Hardware measurements remain outstanding.
+- Wave 1 landed through `8a2dcec9e`. Independent review found no blockers. Provider refresh, formatting, repo tooling and quick passed (3,146 native and 430 CAD passed, 10 and 3 skipped). Wave 3 must expose imported USB cable opt-in and explicit contact population. Stacked tails still assume primary board thickness. Wave 4 must verify prepared stock independently.
+- Wave 2 must verify controller identity and same-board fit beyond the part existence check. Hardware measurements remain outstanding.
 **Base commit:** `b63b76be2` (`dev`)  
 **Originating planning thread:** Astra High (`gpt-6.3-astra`, `reasoningEffort: "high"`) — `thread:delegated-task:command%3Amcp%3A454e62e5-3155-414a-a2d7-5c1e562782b9%3Adelegate-task%3Aplan-mcu-sockets-usb-cutout-overlapping-case-astra-high-02`  
 **Implementation routing:** Top-level coordinator on `codex` / `gpt-6.3-astra` (`reasoningEffort: "low"`) delegating parallel wave lanes (`isolation: "worktree"`) to **Spark 1.3 Max via Muse** (`muse` / `muse-spark-1.3`, `reasoningEffort: "max"`).
