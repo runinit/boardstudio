@@ -10,9 +10,13 @@
 //!
 //! Moving bodies (`Plate`, `Foam`) ride the same gasket travel as a
 //! board-mounted corridor, so their relative clearance is travel-invariant and
-//! they are excluded; the swept corridor already unions both travel extremes
-//! against every fixed shell. Fixed case-mounted corridors (daughterboard bays)
-//! carry zero travel and verify against the same solids.
+//! [`verify_prepared_corridor_clear`] excludes them; the swept corridor already
+//! unions both travel extremes against every fixed shell. Fixed case-mounted
+//! corridors (daughterboard bays) carry zero travel but `Plate`/`Foam` still move
+//! relative to them, so [`verify_prepared_fixed_corridor_clear`] checks moving
+//! stock against the corridor expanded by the gasket envelope (down + tolerance
+//! below, up + tolerance above) while fixed shells still verify exact — no
+//! double-counted board travel, no enlarged fixed-shell apertures.
 //!
 //! `ClipPlane` trims (tilted overlapping skirts) apply as retained half-spaces;
 //! `CrossBore`, `SubtractSlopedPocket`, and `PerimeterChamfer` are conservatively
@@ -47,13 +51,21 @@ impl std::fmt::Display for PreparedStockBlock {
     }
 }
 
-/// Whether `role` is fixed shell stock a swept corridor must clear.
+/// Whether `role` rides gasket travel relative to a fixed case mount.
 ///
 /// `Plate` and `Foam` move with a board-mounted corridor (same gasket travel),
-/// so their relative clearance never changes across extremes; everything else
-/// is fixed and must clear the swept union.
+/// so their relative clearance never changes across extremes; against a fixed
+/// daughterboard corridor they sweep the full travel envelope instead.
+fn is_moving_stock(role: BodyRole) -> bool {
+    matches!(role, BodyRole::Plate | BodyRole::Foam)
+}
+
+/// Whether `role` is fixed shell stock a swept corridor must clear.
+///
+/// Everything except moving `Plate`/`Foam` is fixed and must clear the swept
+/// union (moving corridors) or the exact corridor (fixed corridors).
 fn is_fixed_stock(role: BodyRole) -> bool {
-    !matches!(role, BodyRole::Plate | BodyRole::Foam)
+    !is_moving_stock(role)
 }
 
 fn ring_path(ring: &ExactRing) -> FloatPath {
@@ -354,14 +366,40 @@ fn obstruction_area_closes_offset_rings_and_subtracts_holes() {
 
 /// Verifies zero remaining stock inside `corridor` across every fixed prepared body.
 ///
-/// `corridor` is the swept plug opening (already unioned across travel for
-/// moving mounts, exact for fixed mounts). Only op geometry feeds the check;
-/// a body with no Z overlap, or whose XY stock fully clears the corridor in
-/// every band, passes. Free air above an open-top notch, below an open bottom,
-/// or in gaps between bodies needs no cut.
+/// `corridor` is the swept plug opening for a board-mounted (moving) port: it
+/// already unions both gasket travel extremes, and `Plate`/`Foam` ride the same
+/// travel, so their relative clearance is travel-invariant and they are
+/// excluded. Only op geometry feeds the check; a body with no Z overlap, or
+/// whose XY stock fully clears the corridor in every band, passes. Free air
+/// above an open-top notch, below an open bottom, or in gaps between bodies
+/// needs no cut.
 pub fn verify_prepared_corridor_clear(
     prepared: &PreparedCaseAssemblyIR,
     corridor: &CaseOpening,
+) -> Result<(), PreparedStockBlock> {
+    verify_corridor_against_roles(prepared, corridor, (0.0, 0.0, 0.0), false)
+}
+
+/// Verifies a fixed case-mounted (daughterboard) corridor: fixed shells must
+/// clear the exact corridor, while moving `Plate`/`Foam` stock is checked
+/// against the corridor expanded by `travel` (`(down, up, tolerance)` from
+/// `effective_gasket_travel`) — down + tolerance below, up + tolerance above.
+/// The expansion covers the full relative sweep, so an intrusion present only
+/// at a travel extreme still blocks. Board travel is applied exactly once (here,
+/// for moving stock only); fixed-shell apertures stay exact.
+pub fn verify_prepared_fixed_corridor_clear(
+    prepared: &PreparedCaseAssemblyIR,
+    corridor: &CaseOpening,
+    travel: (f64, f64, f64),
+) -> Result<(), PreparedStockBlock> {
+    verify_corridor_against_roles(prepared, corridor, travel, true)
+}
+
+fn verify_corridor_against_roles(
+    prepared: &PreparedCaseAssemblyIR,
+    corridor: &CaseOpening,
+    travel: (f64, f64, f64),
+    include_moving: bool,
 ) -> Result<(), PreparedStockBlock> {
     if !corridor.z.is_finite() || !corridor.height.is_finite() || corridor.height <= 0.0 {
         return Err(PreparedStockBlock {
@@ -379,13 +417,46 @@ pub fn verify_prepared_corridor_clear(
             area_mm2: 0.0,
         });
     }
-    let corridor_lo = corridor.z;
-    let corridor_hi = corridor.z + corridor.height;
     let corridor_xy = vec![crate::geometry::ensure_ccw(&polygon_path(&corridor.points))];
     let mut clipper = OutlineClipper::default();
+    // Fixed shells verify against the exact corridor span.
+    check_span(
+        prepared,
+        &corridor_xy,
+        corridor.z,
+        corridor.z + corridor.height,
+        is_fixed_stock,
+        &mut clipper,
+    )?;
+    if include_moving {
+        // Moving stock sweeps relative to the fixed corridor: expand the span
+        // by the travel envelope so extreme-only intrusions still block.
+        let (down, up, tolerance) = travel;
+        let swept_lo = corridor.z - (down.max(0.0) + tolerance.max(0.0));
+        let swept_hi = corridor.z + corridor.height + (up.max(0.0) + tolerance.max(0.0));
+        check_span(
+            prepared,
+            &corridor_xy,
+            swept_lo,
+            swept_hi,
+            is_moving_stock,
+            &mut clipper,
+        )?;
+    }
+    Ok(())
+}
+
+fn check_span(
+    prepared: &PreparedCaseAssemblyIR,
+    corridor_xy: &[FloatPath],
+    corridor_lo: f64,
+    corridor_hi: f64,
+    eligible: fn(BodyRole) -> bool,
+    clipper: &mut OutlineClipper,
+) -> Result<(), PreparedStockBlock> {
     for part in &prepared.bodies {
         let body = &part.body;
-        if !is_fixed_stock(body.role) {
+        if !eligible(body.role) {
             continue;
         }
         // Split the corridor span at every op boundary so each band sees one
@@ -407,7 +478,7 @@ pub fn verify_prepared_corridor_clear(
             if band_hi - band_lo <= Z_EPSILON {
                 continue;
             }
-            let material = band_material(body, band_lo, band_hi, &mut clipper);
+            let material = band_material(body, band_lo, band_hi, clipper);
             if material.is_empty() {
                 continue;
             }
@@ -418,7 +489,7 @@ pub fn verify_prepared_corridor_clear(
             {
                 continue;
             }
-            let hit = clipper.intersect(&world, &corridor_xy);
+            let hit = clipper.intersect(&world, corridor_xy);
             let shapes: Vec<FloatPath> = hit.into_iter().flatten().collect();
             let area = shapes_area(&shapes);
             if area > AREA_EPSILON_MM2 {

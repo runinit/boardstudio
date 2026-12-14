@@ -46,12 +46,20 @@ pub(super) fn finalize_assembly(
             // ops-level `port-stock-blocked` check trusts `PortCutout` tags;
             // this re-proves zero remaining stock from finished solids alone,
             // across skirts, seams, tongues, bezels, and inserts, at both
-            // travel extremes (the swept corridor already unions them for
-            // moving mounts; fixed mounts verify exact). USB blocks; non-USB
-            // keeps its legacy skip warnings from Stage 2. Ports already
-            // blocked at Stage 2 (recess, missing wall, obstruction, insert,
-            // ops-level stock) keep their root cause without a duplicate.
-            for port in auto_ports.iter().chain(extra_ports) {
+            // travel extremes. Moving board ports sweep travel into the corridor
+            // once (`Plate`/`Foam` ride along, so they are excluded); fixed
+            // daughterboard bays verify exact against fixed shells but check
+            // moving `Plate`/`Foam` against the relative sweep (no
+            // double-counted board travel, no enlarged fixed apertures). USB
+            // blocks; non-USB keeps its legacy skip warnings from Stage 2.
+            // Ports already blocked at Stage 2 (recess, missing wall,
+            // obstruction, insert, ops-level stock) keep their root cause
+            // without a duplicate.
+            for (port, is_fixed) in auto_ports
+                .iter()
+                .map(|port| (port, false))
+                .chain(extra_ports.iter().map(|port| (port, true)))
+            {
                 if port.cable.is_none() {
                     continue;
                 }
@@ -74,9 +82,16 @@ pub(super) fn finalize_assembly(
                 // verifies against the same stock its cut crossed.
                 let corridor =
                     crate::mechanical::ports::fitted_corridor_opening(&result.case.bodies, port);
-                if let Err(block) =
+                let clear = if is_fixed {
+                    crate::case::readers::verify_prepared_fixed_corridor_clear(
+                        &prepared,
+                        &corridor,
+                        crate::mechanical::datums::effective_gasket_travel(config),
+                    )
+                } else {
                     crate::case::readers::verify_prepared_corridor_clear(&prepared, &corridor)
-                {
+                };
+                if let Err(block) = clear {
                     let mut targets = vec![port.part_id.clone()];
                     if !block.body_id.is_empty() {
                         targets.push(block.body_id.clone());

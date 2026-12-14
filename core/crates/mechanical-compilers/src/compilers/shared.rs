@@ -640,7 +640,6 @@ pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result
     builder.extrude_band("shell-stock", &contours, z, wall_top + thickness)?;
     // The stock holes span the full shell band, a superset of the cavity band
     // below, so a polygonal cavity coinciding with one removes nothing.
-    let stock_covers_cavity = thickness >= 0.0;
     if wall_top > z {
         for (i, (outer, holes)) in crate::case::group_outer_and_holes(&contours, id)?
             .into_iter()
@@ -650,7 +649,7 @@ pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result
                 .into_iter()
                 .enumerate()
             {
-                if stock_covers_cavity && cavity_duplicates_stock_hole(&ring, &holes) {
+                if cavity_duplicates_stock_hole(&ring, &holes) {
                     continue;
                 }
                 builder.subtract_prism(&format!("cavity:{i}:{j}"), ring, z, wall_top, None);

@@ -1105,6 +1105,11 @@ fn fitted_wall_reach(
 /// (skirt shrouds, bezels, tongues), so the check crosses the same stock the
 /// per-body cuts did. Falls back to the Stage 1 opening when the corridor is
 /// degenerate or straddles nothing.
+///
+/// The corridor is a quad `[inner-left, outer-left, outer-right, inner-right]`
+/// (see [`openings`] and `daughterboard.rs`); only the outer edge (`points[1]`,
+/// `points[2]`) moves, anchored from the jamb midpoints. Non-quad openings
+/// (rounded, malformed) fall back unextended.
 pub fn fitted_corridor_opening(bodies: &[CaseIR], port: &AutoPort) -> CaseOpening {
     let mut points = port.opening.points.clone();
     let straddled = straddled_bodies(bodies, port);
