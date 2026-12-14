@@ -64,6 +64,8 @@ mod exterior_profile;
 pub(crate) use exterior_profile::format_cap_summary_mm;
 mod gasket;
 mod part_mounting;
+mod sandwich_top;
+mod shell_joint;
 mod tray;
 mod visual_cards;
 

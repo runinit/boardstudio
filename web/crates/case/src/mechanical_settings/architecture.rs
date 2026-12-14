@@ -4,6 +4,7 @@
 //! keep current nested specs when the kind is unchanged and supply valid
 //! defaults when it changes.
 use super::gasket::{GasketSection, with_carrier};
+use super::shell_joint::ui::ExteriorJointSection;
 use super::tray::{TraySection, tray_with_profile};
 use super::visual_cards::{
     CaseSectionDiagram, VisualChoice, VisualChoicePicker, visual_choice_label,
@@ -717,8 +718,15 @@ pub(crate) fn construction_summary(config: &MechanicalConfiguration) -> String {
     )
 }
 
-/// Cross-section diagram for the case style of `config`.
+/// Cross-section diagram for the case style of `config`; overlapping
+/// two-piece and gasket shells show their telescoping section instead.
 pub(crate) fn construction_diagram(config: &MechanicalConfiguration) -> CaseSectionDiagram {
+    if let Some(overlap) = super::shell_joint::architecture_overlap(&config.architecture) {
+        return super::shell_joint::joint_diagram(
+            super::shell_joint::ExteriorJoint::Overlapping,
+            overlap.seam_gasket.is_some(),
+        );
+    }
     let (case_style, ..) = construction_axes(&config.architecture);
     CASE_STYLE_CARDS
         .iter()
@@ -914,15 +922,25 @@ fn TwoPieceSection(
                 }
             }))}
         }
+        ExteriorJointSection {
+            overlap: two_piece.overlap,
+            on_commit: two_piece_commit(send, &architecture, |spec, v| spec.overlap = v),
+        }
     }
 }
 
 #[component]
-fn SandwichSection(arch: EnclosureArchitecture, send: Sender) -> Element {
-    let EnclosureArchitecture::Sandwich { layers } = &arch else {
+fn SandwichSection(
+    config: Rc<MechanicalConfiguration>,
+    mounts: Rc<[super::part_mounting::PartMountingRow]>,
+    send: Sender,
+) -> Element {
+    let EnclosureArchitecture::Sandwich { layers } = &config.architecture else {
         return rsx! {};
     };
+    let arch = config.architecture.clone();
     rsx! {
+        super::sandwich_top::ui::SandwichTopSection { config: config.clone(), mounts, send }
         for (index, layer) in layers.iter().cloned().enumerate() {
             ItemCard { key: "{layer.id}", title: format!("Layer {}", index + 1),
                 SelectField::<StackLayerKind> {
@@ -1008,6 +1026,7 @@ pub(crate) fn ConstructionEditor(
     #[props(default = false)] compact: bool,
     #[props(default = true)] hydrated: bool,
     #[props(default = true)] editable: bool,
+    #[props(default)] mounts: Rc<[super::part_mounting::PartMountingRow]>,
 ) -> Element {
     let store = try_use_app_store();
     let accepted = store.and_then(|s| s.accepted_snapshot());
@@ -1232,7 +1251,7 @@ pub(crate) fn ConstructionEditor(
                             }
                         },
                         EnclosureArchitecture::Sandwich { .. } => {
-                            rsx! { SandwichSection { arch: config.architecture.clone(), send } }
+                            rsx! { SandwichSection { config: config.clone(), mounts: mounts.clone(), send } }
                         }
                     }
                 }

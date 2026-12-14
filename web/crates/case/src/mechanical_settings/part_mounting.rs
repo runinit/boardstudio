@@ -61,6 +61,8 @@ pub(crate) struct MountSummary {
     pub(crate) usb_center_z: Option<f64>,
     pub(crate) usb_interface_id: Option<String>,
     pub(crate) swept_usb_span_z: Option<(f64, f64)>,
+    /// Top Z of the mounted controller envelope (Sandwich fit input).
+    pub(crate) controller_top_z: Option<f64>,
     pub(crate) error: Option<String>,
 }
 
@@ -78,6 +80,7 @@ impl MountSummary {
             usb_center_z: None,
             usb_interface_id: None,
             swept_usb_span_z: None,
+            controller_top_z: None,
             error: Some(error),
         }
     }
@@ -164,6 +167,15 @@ pub(crate) fn summarize_mount(
             swept_usb_span(config, &mount, definition, &interface)
                 .map(|(_, bottom, top)| (bottom, top))
         });
+    // Top-mounted controllers rise above the seating plane; bottom-mounted
+    // ones hang below their support face, which caps their top.
+    let controller_top_z = mount.controller_height_mm().map(|height| {
+        if mount.support_face_z() > mount.seating_plane_z() {
+            mount.support_face_z()
+        } else {
+            mount.seating_plane_z() + height
+        }
+    });
     MountSummary {
         socket: mount.socket(),
         standoff_mm: mount.standoff_mm(),
@@ -175,6 +187,7 @@ pub(crate) fn summarize_mount(
         usb_center_z: mount.usb_center_z(),
         usb_interface_id,
         swept_usb_span_z,
+        controller_top_z,
         error: None,
     }
 }

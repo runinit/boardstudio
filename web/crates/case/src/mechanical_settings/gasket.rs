@@ -2,6 +2,7 @@
 //! compression/travel stack. Every control commits a whole-struct
 //! [`MechanicalSettingsPatch::SetArchitecture`] patch; the pure helpers below
 //! keep the untouched axes stable when one axis changes.
+use super::shell_joint::ui::ExteriorJointSection;
 use super::visual_cards::{
     CaseSectionDiagram, VisualChoice, VisualChoicePicker, visual_choice_label,
 };
@@ -489,6 +490,12 @@ pub(crate) fn GasketSection(
             {number("Preload", "%", (0.0, Some(45.0), 1.0), compression_spec.preload_ratio * 100.0, compression_commit(send, &architecture, |spec, v| spec.preload_ratio = v / 100.0))}
             {number("Downward travel", "mm", (MIN_GASKET_DOWNWARD_TRAVEL_MM, Some(2.0), 0.05), compression_spec.downward_travel_mm, compression_commit(send, &architecture, |spec, v| spec.downward_travel_mm = v))}
             {number("Upward travel", "mm", (0.0, Some(2.0), 0.05), compression_spec.upward_travel_mm, compression_commit(send, &architecture, |spec, v| spec.upward_travel_mm = v))}
+        }
+        ExteriorJointSection {
+            overlap: super::shell_joint::gasket_two_piece_of(&architecture).and_then(|spec| spec.overlap),
+            on_commit: send.arch_commit(&architecture, |arch, next| {
+                super::shell_joint::set_gasket_overlap(arch, next);
+            }),
         }
     }
 }

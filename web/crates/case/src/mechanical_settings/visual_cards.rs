@@ -32,6 +32,8 @@ pub(crate) enum CaseSectionDiagram {
     ProcessCnc,
     CutSheet,
     Fr4,
+    Overlap,
+    OverlapGasket,
 }
 
 const SHELL: &str = "case-section-shell";
@@ -165,6 +167,21 @@ fn diagram_paths(diagram: CaseSectionDiagram) -> &'static [(&'static str, &'stat
         Fr4 => &[
             (PCB, "M14 11h76M14 18h76M14 25h76"),
             ("", "M24 11v14m56-14v14"),
+        ],
+        Overlap => &[
+            (
+                SHELL,
+                "M9 8h7v20H9zM88 8h7v20h-7zM24 18h7v16h-7zM73 18h7v16h-7z",
+            ),
+            (PLATE, "M31 20h42"),
+        ],
+        OverlapGasket => &[
+            (
+                SHELL,
+                "M9 8h7v20H9zM88 8h7v20h-7zM24 18h7v16h-7zM73 18h7v16h-7z",
+            ),
+            (PLATE, "M31 20h42"),
+            (PAD, "M16 24h8v4h-8zM80 24h8v4h-8z"),
         ],
     }
 }
