@@ -468,6 +468,7 @@ fn render_emission(
 pub fn append_socket_models(
     source: String,
     emissions: &[SocketModelEmission],
+    model_paths: &BTreeMap<String, String>,
 ) -> Result<String, ArtifactError> {
     if emissions.is_empty() {
         return Ok(source);
@@ -476,10 +477,21 @@ pub fn append_socket_models(
     let at = result
         .rfind(')')
         .ok_or_else(|| validation("Invalid footprint"))?;
-    let forms: Vec<&str> = emissions
-        .iter()
-        .map(|emission| emission.form.as_str())
-        .collect();
+    let mut forms = Vec::with_capacity(emissions.len());
+    for emission in emissions {
+        if let Some(path) = model_paths.get(&emission.asset_id) {
+            if !safe_model_path(path) {
+                return Err(validation("Unsafe socket model archive path"));
+            }
+            forms.push(emission.form.replacen(
+                &q(&format!("${{KIPRJMOD}}/{}", emission.path))?,
+                &q(&format!("${{KIPRJMOD}}/{path}"))?,
+                1,
+            ));
+        } else {
+            forms.push(emission.form.clone());
+        }
+    }
     result.insert_str(at, &forms.join("\n"));
     Ok(result)
 }
@@ -849,6 +861,19 @@ mod tests {
         let socketed_doc = board_document(controller_definition(None, None), socketed);
         let direct_doc = board_document(controller_definition(None, None), placed_part("mcu-def"));
 
+        let models =
+            parametric_socket_models_for_board(&socketed_doc, &socketed_doc.boards[0].id).unwrap();
+        let paths = models
+            .iter()
+            .enumerate()
+            .map(|(i, model)| (model.asset_id.clone(), format!("models/{i}.stl")))
+            .collect();
+        let archived = export_board(&socketed_doc, paths);
+        assert_eq!(models.len(), 4);
+        for i in 0..models.len() {
+            assert!(archived.contains(&format!("${{KIPRJMOD}}/models/{i}.stl")));
+        }
+        assert!(!archived.contains("models/parametric/"));
         let socketed_board = export_board(&socketed_doc, BTreeMap::new());
         let direct_board = export_board(&direct_doc, BTreeMap::new());
         assert_eq!(

@@ -61,7 +61,7 @@ pub async fn build_handoff(
     let model_ids = crate::bundled_models::footprint_export_model_ids(&model_document).await;
     is_current()?;
     let model_ids = model_ids?;
-    let (model_paths, mut model_files) =
+    let (mut model_paths, mut model_files) =
         load_model_files(document, store, &model_ids, &is_current).await?;
     // Parametric socket STLs generate from their specs (no stored bytes).
     let socket_models =
@@ -85,7 +85,11 @@ pub async fn build_handoff(
                 )
             })?
             .map_err(|reason| format!("Parametric socket model failed: {reason}"))?;
-        push_file(&mut model_files, emission.path.clone(), bytes)?;
+        // Preview paths carry the full contact field. A large row can exceed
+        // the filesystem filename limit, so archive by content like STEP assets.
+        let path = format!("models/{}.stl", sha256_hex(&bytes));
+        model_paths.insert(emission.asset_id.clone(), path.clone());
+        push_file(&mut model_files, path, bytes)?;
     }
 
     let contours = snapshot

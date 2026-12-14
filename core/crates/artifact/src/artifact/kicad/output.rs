@@ -762,8 +762,11 @@ pub(super) fn emit_generated_part(
                 out.footprints.push(footprint);
             } else {
                 socketed = true;
-                out.footprints
-                    .push(socket_hardware::append_socket_models(footprint, &sockets)?);
+                out.footprints.push(socket_hardware::append_socket_models(
+                    footprint,
+                    &sockets,
+                    context.model_paths,
+                )?);
             }
         } else {
             board_objects_here.push(form.clone());
@@ -838,7 +841,7 @@ fn emit_imported_part(
         definition,
         context.definitions,
     )?;
-    socket_hardware::append_socket_models(footprint, &sockets)
+    socket_hardware::append_socket_models(footprint, &sockets, context.model_paths)
 }
 
 fn emit_authored_part(
@@ -871,8 +874,11 @@ fn emit_authored_part(
         definition,
         context.definitions,
     )?;
-    out.footprints
-        .push(socket_hardware::append_socket_models(footprint, &sockets)?);
+    out.footprints.push(socket_hardware::append_socket_models(
+        footprint,
+        &sockets,
+        context.model_paths,
+    )?);
     append_authored_copper(
         part,
         definition,
