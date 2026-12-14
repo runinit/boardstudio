@@ -441,6 +441,7 @@ fn MechanicalSettingsBody(
                     fit_parts: scene.fit_parts,
                     fit_parts_resolved: scene.fit_parts_resolved,
                     hardware_mounts: scene.hardware_mounts,
+                    part_mounting: source.part_mounting.clone(),
                     on_select_layer: state.on_select_layer,
                     wireless_battery,
                     editable,

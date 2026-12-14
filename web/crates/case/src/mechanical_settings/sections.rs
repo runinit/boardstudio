@@ -303,6 +303,7 @@ pub(super) fn OpeningsHardwareSection(
     fit_parts: Rc<[MechanicalFitPart]>,
     fit_parts_resolved: bool,
     hardware_mounts: Rc<[MountChoice]>,
+    part_mounting: Rc<[part_mounting::PartMountingRow]>,
     on_select_layer: EventHandler<String>,
     wireless_battery: Option<String>,
     editable: bool,
@@ -344,6 +345,7 @@ pub(super) fn OpeningsHardwareSection(
                 finding_key: "opening".to_owned(),
                 CaseOpeningsBody { config: config.clone(), auto_ports, editable, send }
             }
+            part_mounting::ui::PartMountingSection { rows: part_mounting, send }
             if !config.architecture.is_gasket() {
                 MountSection {
                     collection: MountCollection::Suspension,

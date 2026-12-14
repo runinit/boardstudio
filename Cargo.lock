@@ -528,6 +528,7 @@ dependencies = [
  "boardstudio-application",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
+ "boardstudio-core-mechanical-base",
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-host",

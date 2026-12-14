@@ -1353,7 +1353,8 @@ fn part_mounting_rows_cover_controllers_top_interfaces_and_mounted_parts() {
         traces: vec![],
         vias: vec![],
     });
-    let rows = part_mounting_rows(&doc, "board");
+    let config = boardstudio_web_runtime::test_support::default_mech_config("board");
+    let rows = part_mounting_rows(&doc, "board", &config);
     // Sorted by reference, then id; the plain switch is ineligible.
     assert_eq!(
         rows.iter()
@@ -1364,60 +1365,116 @@ fn part_mounting_rows_cover_controllers_top_interfaces_and_mounted_parts() {
     assert_eq!(rows[1].label, "U1 · nice!view");
     assert_eq!(rows[0].socket, Some(SocketKind::MillMaxLow));
     assert!(rows[1].socket.is_none() && rows[1].stacked_on.is_none());
-    assert!(part_mounting_rows(&doc, "ghost").is_empty());
+    // Legacy standoffs resolve exactly; library defaults ride along for the
+    // inherit selector label.
+    assert_eq!(rows[0].summary.standoff_mm, 2.5);
+    assert_eq!(rows[1].summary.standoff_mm, 0.0);
+    assert!(rows[0].definition_default.is_none());
+    assert!(part_mounting_rows(&doc, "ghost", &config).is_empty());
 }
 
 #[test]
-fn socket_choice_and_patch_round_trip_presets_and_custom_heights() {
+fn socket_choice_and_patch_round_trip_presets_assemblies_and_custom() {
     use super::part_mounting::*;
     use SocketKindChoice::*;
-    use boardstudio_model::model::SocketKind;
+    use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, SocketKind};
+    let assembly = |pcb| {
+        Some(SocketKind::Assembly {
+            pcb,
+            mcu_pin: McuPinPreset::SquareHeaderPin,
+        })
+    };
     for (socket, expected) in [
-        (None, (Direct, 0.0)),
-        (Some(SocketKind::Direct), (Direct, 0.0)),
-        (Some(SocketKind::MillMaxLow), (MillMaxLow, 2.5)),
-        (Some(SocketKind::PinHeader), (PinHeader, 5.0)),
-        (Some(SocketKind::Custom { height_mm: 3.5 }), (Custom, 3.5)),
+        (None, Inherit),
+        (Some(SocketKind::Direct), Direct),
+        (Some(SocketKind::MillMaxLow), MillMaxLow),
+        (Some(SocketKind::PinHeader), PinHeader),
+        (Some(SocketKind::Custom { height_mm: 3.5 }), Custom),
+        (
+            assembly(PcbSocketPreset::MillMax315),
+            AssemblyMillMax315,
+        ),
+        (
+            assembly(PcbSocketPreset::LowProfile45),
+            AssemblyLowProfile45,
+        ),
+        (
+            assembly(PcbSocketPreset::FemaleHeader254),
+            AssemblyFemaleHeader,
+        ),
+        (
+            assembly(PcbSocketPreset::Custom {
+                housing_height_mm: 2.0,
+                seating_datum_mm: 3.0,
+            }),
+            AssemblyCustom,
+        ),
     ] {
-        assert_eq!(socket_choice(socket), expected);
+        assert_eq!(socket_choice(socket).0, expected);
     }
-    // `Direct` clears the property; presets round-trip; `Custom` keeps the draft.
-    assert_eq!(socket_patch(Direct, 0.0), None);
-    assert_eq!(socket_patch(MillMaxLow, 2.5), Some(SocketKind::MillMaxLow));
-    assert_eq!(socket_patch(PinHeader, 5.0), Some(SocketKind::PinHeader));
+    // `Inherit` clears the part override; explicit `Direct` overrides a
+    // socketed library default down to 0 mm without hardware.
+    let (_, draft) = socket_choice(None);
+    assert_eq!(socket_patch(Inherit, draft), None);
+    assert_eq!(socket_patch(Direct, draft), Some(SocketKind::Direct));
+    // Drafts seed from the accepted socket so switching choices never jumps
+    // the resolved height or drops the pin preset.
+    let (_, custom) = socket_choice(Some(SocketKind::Custom { height_mm: 3.5 }));
+    assert_eq!(custom.height_mm, 3.5);
     assert_eq!(
-        socket_patch(Custom, 3.5),
+        socket_patch(Custom, custom),
         Some(SocketKind::Custom { height_mm: 3.5 })
+    );
+    let (_, seeded) = socket_choice(assembly(PcbSocketPreset::Custom {
+        housing_height_mm: 2.0,
+        seating_datum_mm: 3.0,
+    }));
+    assert_eq!(seeded.pin, McuPinPreset::SquareHeaderPin);
+    assert_eq!((seeded.housing_mm, seeded.datum_mm), (2.0, 3.0));
+    assert_eq!(
+        socket_patch(AssemblyCustom, seeded),
+        assembly(PcbSocketPreset::Custom {
+            housing_height_mm: 2.0,
+            seating_datum_mm: 3.0,
+        })
     );
     for socket in [
         None,
+        Some(SocketKind::Direct),
         Some(SocketKind::MillMaxLow),
         Some(SocketKind::PinHeader),
         Some(SocketKind::Custom { height_mm: 3.5 }),
+        assembly(PcbSocketPreset::MillMax315),
+        assembly(PcbSocketPreset::LowProfile45),
+        assembly(PcbSocketPreset::FemaleHeader254),
+        assembly(PcbSocketPreset::Custom {
+            housing_height_mm: 2.0,
+            seating_datum_mm: 3.0,
+        }),
     ] {
-        let (choice, height) = socket_choice(socket);
-        assert_eq!(socket_patch(choice, height), socket);
+        let (choice, draft) = socket_choice(socket);
+        assert_eq!(socket_patch(choice, draft), socket);
     }
+    assert!(socket_choice_is_assembly(AssemblyMillMax315));
+    assert!(!socket_choice_is_assembly(Custom));
 }
 
 #[test]
 fn stack_parent_options_offer_the_surface_and_other_eligible_parts() {
     use super::part_mounting::*;
     use boardstudio_model::model::PartStackSpec;
-    let rows = vec![
-        PartMountingRow {
-            part_id: "mcu".into(),
-            label: "U2 · nice!nano".into(),
-            socket: None,
-            stacked_on: None,
-        },
-        PartMountingRow {
-            part_id: "display".into(),
-            label: "U1 · nice!view".into(),
-            socket: None,
-            stacked_on: None,
-        },
-    ];
+    let row = |part_id: &str, label: &str| PartMountingRow {
+        part_id: part_id.into(),
+        label: label.into(),
+        socket: None,
+        stacked_on: None,
+        definition_default: None,
+        summary: MountSummary::unresolved(
+            boardstudio_model::model::SocketKind::Direct,
+            "test".into(),
+        ),
+    };
+    let rows = vec![row("mcu", "U2 · nice!nano"), row("display", "U1 · nice!view")];
     let options = stack_parent_options(&rows, "display");
     assert_eq!(
         options,
@@ -3374,6 +3431,7 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
                     fit_parts: scene.fit_parts,
                     fit_parts_resolved: scene.fit_parts_resolved,
                     hardware_mounts: scene.hardware_mounts,
+                    part_mounting: source.part_mounting.clone(),
                     on_select_layer: state.on_select_layer,
                     wireless_battery: None,
                     editable: status.editable,
