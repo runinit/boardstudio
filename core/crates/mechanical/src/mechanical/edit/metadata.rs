@@ -167,7 +167,8 @@ pub(super) fn change_metadata(change: &MechanicalChange) -> ChangeMetadata {
         MechanicalChange::Battery(battery) => ChangeMetadata {
             configures_battery: match battery {
                 BatteryChange::SetEnabled(_) => false,
-                BatteryChange::SetPreset(_)
+                BatteryChange::SetPlacementMode(_)
+                | BatteryChange::SetPreset(_)
                 | BatteryChange::AutoPlace
                 | BatteryChange::SetRecessInWedge(_)
                 | BatteryChange::SetFollowUnderside(_)

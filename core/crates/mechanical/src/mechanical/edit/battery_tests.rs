@@ -505,16 +505,22 @@ fn under_controller_auto_place_seats_at_the_socket_corridor() {
         })),
     )
     .unwrap();
-    document
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .placement = crate::model::BatteryPlacement::UnderController {
+    let set_mode = |mode| MechanicalChange::Battery(BatteryChange::SetPlacementMode(mode));
+    let mode = crate::model::BatteryPlacement::UnderController {
         part_id: "mcu".into(),
     };
+    let assigned = edit(&mut document, &target, set_mode(mode.clone())).unwrap();
+    assert_eq!(assigned.placement, mode);
+    let manual = edit(
+        &mut document,
+        &target,
+        set_mode(crate::model::BatteryPlacement::Manual),
+    )
+    .unwrap();
+    assert_eq!(manual.placement, crate::model::BatteryPlacement::Manual);
+    assert_eq!(manual.at, assigned.at);
+    assert_eq!(manual.cable_exit, assigned.cable_exit);
+    edit(&mut document, &target, set_mode(mode)).unwrap();
     let seated = edit(
         &mut document,
         &target,

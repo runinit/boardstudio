@@ -339,6 +339,13 @@ fn try_apply_battery(
             battery.cable_exit = rotated_battery_exit(battery, next);
             battery.angle_deg = next;
         }
+        MechanicalChange::Battery(BatteryChange::SetPlacementMode(mode)) => {
+            configuration
+                .battery
+                .as_mut()
+                .ok_or("Add a battery before selecting its mounting position.")?
+                .placement = mode.clone();
+        }
         MechanicalChange::Battery(BatteryChange::AutoPlace) => {
             let battery = configuration
                 .battery

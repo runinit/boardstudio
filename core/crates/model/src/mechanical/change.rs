@@ -58,6 +58,8 @@ pub struct MechanicalFeatureCorrespondence {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum BatteryChange {
+    /// Select a mounting constraint without discarding the authored pose.
+    SetPlacementMode(BatteryPlacement),
     SetEnabled(bool),
     SetPreset(Option<String>),
     AutoPlace,
