@@ -27,6 +27,66 @@ pub fn supports_solid_battery_pocket(config: &MechanicalConfiguration) -> bool {
         && !matches!(config.architecture, EnclosureArchitecture::Sandwich { .. })
 }
 
+/// Overlap spec for an architecture carrying a two-piece exterior skirt
+/// (`None` = existing flush seam). Read-only here; Lane C owns the shell
+/// section built from it.
+pub fn overlap_spec_for_architecture(
+    architecture: &EnclosureArchitecture,
+) -> Option<ShellOverlapSpec> {
+    match architecture {
+        EnclosureArchitecture::TwoPiece { spec } => spec.overlap,
+        EnclosureArchitecture::TopMount { two_piece } => two_piece.overlap,
+        EnclosureArchitecture::BottomMount { two_piece } => two_piece.overlap,
+        EnclosureArchitecture::IntegratedPlate { two_piece } => two_piece.overlap,
+        EnclosureArchitecture::Gasket { two_piece, .. } => {
+            two_piece.as_ref().and_then(|spec| spec.overlap)
+        }
+        _ => None,
+    }
+}
+
+/// Skirt lower edge Z below a structural parting line (plan C2:
+/// `structural_parting_z - drop_mm`).
+pub fn overlap_skirt_lower_z(parting_z: f64, overlap: &ShellOverlapSpec) -> f64 {
+    parting_z - overlap.drop_mm.max(0.0)
+}
+
+/// Skirt lower edge Z at one XY over a tilted underside: the drop line
+/// clipped cleanly along the tilt so it never runs closer than
+/// `edge_clearance_mm` to the sloped exterior (plan C2).
+pub fn clipped_skirt_edge_z_at(
+    point: Vec2,
+    plane: &SlopedUnderside,
+    parting_z: f64,
+    overlap: &ShellOverlapSpec,
+) -> f64 {
+    overlap_skirt_lower_z(parting_z, overlap)
+        .max(plane.height_at(point) + overlap.edge_clearance_mm.max(0.0))
+}
+
+/// Whether a recessed pocket ring keeps the overlap edge-clearance web from
+/// the shell outer contours, so the pocket never undercuts the skirt seat
+/// wall at partial or near-full coverage. Non-hole contours only (holes are
+/// interior cutouts, not seat walls); zero clearance always passes.
+pub fn pocket_clears_overlap_skirt(
+    pocket_points: &[Vec2],
+    shell_contours: &[Contour],
+    overlap: &ShellOverlapSpec,
+) -> bool {
+    let web = overlap.edge_clearance_mm.max(0.0);
+    if web <= 1e-9 || pocket_points.is_empty() {
+        return true;
+    }
+    pocket_points.iter().all(|point| {
+        shell_contours
+            .iter()
+            .filter(|contour| !contour.hole)
+            .all(|contour| {
+                crate::geometry2d::point_ring_distance(*point, &contour.points) >= web - 1e-6
+            })
+    })
+}
+
 impl SlopedUnderside {
     /// A rearward-dropping underside plane for a positive typing angle, anchored
     /// at the front edge (`origin_xy.y`) where the underside sits at `z_front`.
@@ -1031,5 +1091,141 @@ mod tests {
         );
         close(resolved.z_deepest, contour_min);
         close(resolved.stock_z_min, aabb_min - 1.0);
+    }
+
+    fn overlap_fixture() -> ShellOverlapSpec {
+        ShellOverlapSpec {
+            drop_mm: 6.0,
+            skirt_thickness_mm: 2.0,
+            radial_clearance_mm: 0.3,
+            edge_clearance_mm: 1.0,
+            seam_gasket: None,
+        }
+    }
+
+    fn gasket_with_two_piece(two_piece: Option<TwoPieceSpec>) -> EnclosureArchitecture {
+        let architecture = crate::test_support::rectangle_gasket_fixture()
+            .0
+            .mechanical
+            .as_ref()
+            .map(|config| config.architecture.clone())
+            .unwrap();
+        let EnclosureArchitecture::Gasket {
+            style,
+            carrier,
+            plate_mode,
+            compression,
+            closure,
+            tuning,
+            pad,
+            ..
+        } = architecture
+        else {
+            panic!("gasket fixture carries a gasket architecture");
+        };
+        EnclosureArchitecture::Gasket {
+            style,
+            carrier,
+            plate_mode,
+            compression,
+            closure,
+            tuning,
+            pad,
+            two_piece,
+        }
+    }
+
+    #[test]
+    fn overlap_spec_covers_every_two_piece_architecture() {
+        let overlap = overlap_fixture();
+        let mut spec = two_piece_spec(4.0, None, None);
+        spec.overlap = Some(overlap);
+        for architecture in [
+            EnclosureArchitecture::TwoPiece { spec: spec.clone() },
+            EnclosureArchitecture::TopMount {
+                two_piece: spec.clone(),
+            },
+            EnclosureArchitecture::BottomMount {
+                two_piece: spec.clone(),
+            },
+            EnclosureArchitecture::IntegratedPlate {
+                two_piece: spec.clone(),
+            },
+            gasket_with_two_piece(Some(spec.clone())),
+        ] {
+            assert_eq!(overlap_spec_for_architecture(&architecture), Some(overlap));
+        }
+        assert_eq!(
+            overlap_spec_for_architecture(&gasket_with_two_piece(None)),
+            None
+        );
+        assert_eq!(
+            overlap_spec_for_architecture(&EnclosureArchitecture::Tray {
+                profile: TrayProfile::Recessed,
+                rim_height_mm: None,
+            }),
+            None
+        );
+        assert_eq!(
+            overlap_spec_for_architecture(&EnclosureArchitecture::Rigid {
+                integrated_plate_frame: false,
+                bottom_style: MechanicalBottomStyle::Shell,
+                middle_frame: false,
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn skirt_edge_clips_cleanly_along_the_tilt() {
+        let overlap = overlap_fixture();
+        let plane = SlopedUnderside::from_tilt_angles(
+            8.0,
+            0.0,
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 100.0, y: 60.0 },
+            0.0,
+        )
+        .unwrap();
+        // The drop line sits 6 mm below parting wherever the tilt allows.
+        assert_eq!(overlap_skirt_lower_z(0.0, &overlap), -6.0);
+        // At the shallow front the surface rides above the drop line, so the
+        // edge clips to 1 mm above the surface instead of entering the tilt.
+        close(
+            clipped_skirt_edge_z_at(Vec2 { x: 50.0, y: 0.0 }, &plane, 0.0, &overlap),
+            1.0,
+        );
+        // Past the tilt the surface plus edge clearance drops below the drop
+        // line, so the deep rear edge follows the drop line exactly.
+        close(
+            clipped_skirt_edge_z_at(Vec2 { x: 50.0, y: 60.0 }, &plane, 0.0, &overlap),
+            -6.0,
+        );
+        assert!(plane.height_at(Vec2 { x: 50.0, y: 60.0 }) + 1.0 < -6.0);
+    }
+
+    #[test]
+    fn pocket_skirt_web_blocks_only_near_wall_pockets() {
+        let overlap = overlap_fixture();
+        let shell = [Contour {
+            points: crate::test_support::rect_points(0.0, 0.0, 60.0, 40.0),
+            hole: false,
+        }];
+        let interior = crate::test_support::rect_points(10.0, 10.0, 20.0, 20.0);
+        assert!(pocket_clears_overlap_skirt(&interior, &shell, &overlap));
+        let near_wall = crate::test_support::rect_points(0.2, 10.0, 2.0, 20.0);
+        assert!(!pocket_clears_overlap_skirt(&near_wall, &shell, &overlap));
+        // Zero edge clearance and empty pockets always pass; holes are
+        // interior cutouts, not seat walls.
+        let mut flush = overlap;
+        flush.edge_clearance_mm = 0.0;
+        assert!(pocket_clears_overlap_skirt(&near_wall, &shell, &flush));
+        assert!(pocket_clears_overlap_skirt(&[], &shell, &overlap));
+        let mut holed = shell.to_vec();
+        holed.push(Contour {
+            points: crate::test_support::rect_points(9.0, 9.0, 21.0, 21.0),
+            hole: true,
+        });
+        assert!(pocket_clears_overlap_skirt(&interior, &holed, &overlap));
     }
 }

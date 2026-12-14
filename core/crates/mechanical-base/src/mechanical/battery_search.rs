@@ -10,6 +10,7 @@ use super::part_geometry::{
     battery_edge_exits, battery_local_frame, effective_battery_envelope, effective_battery_keepout,
     mount_hits_battery_access,
 };
+use super::part_mount::{ResolvedPartMount, UnderMcuCorridor};
 use super::placement::{
     BatteryFit, SearchRing, battery_candidate_positions, candidate_battery_angles,
     local_refinement_positions, quantized,
@@ -1040,6 +1041,196 @@ pub fn search_best_battery_placement_excluding(
     }
 }
 
+/// Resolved search target for an under-controller seat: the controller part
+/// id plus its ready mount and corridor.
+pub struct UnderControllerSearchTarget<'a> {
+    pub part_id: &'a str,
+    pub mount: &'a ResolvedPartMount,
+    pub corridor: &'a UnderMcuCorridor,
+}
+
+/// Searches yaw/exit seats for one cell size inside a socket corridor.
+///
+/// Unlike [`search_best_battery_placement`], positions come from the corridor
+/// interior (bounded grid, deterministic order), each exact solve excludes
+/// the controller's own mount occupancy, and corridor fit appends mapped
+/// findings; seats rank by the shared [`cmp_ranked_candidate`] with the
+/// corridor wall web folded into the clearance signal.
+pub fn search_best_under_controller_placement(
+    ctx: &BatteryFitContext<'_>,
+    query: &(impl BatteryObstacleQuery + ?Sized),
+    options: &BatterySearchOptions,
+    target: &UnderControllerSearchTarget<'_>,
+    known_cable_route: Option<KnownCableRouteOracle<'_>>,
+) -> BatterySearchOutcome {
+    use super::battery_under_controller as under_controller;
+
+    let mut stats = BatterySearchStats::default();
+    if [options.size.x, options.size.y, options.size.z]
+        .iter()
+        .any(|v| !v.is_finite() || *v <= 0.0)
+        || options
+            .cable_width
+            .is_some_and(|w| !w.is_finite() || w <= 0.0)
+    {
+        return BatterySearchOutcome {
+            best: None,
+            finalists: Vec::new(),
+            stats,
+        };
+    }
+    let resolved = under_controller::UnderControllerMount {
+        mount: Some(target.mount.clone()),
+        corridor: Some(target.corridor.clone()),
+        mount_error: None,
+        no_corridor: None,
+    };
+    let clearance = ctx.config.clearance.max(0.0);
+    let margin = options.search_margin_mm.max(clearance);
+    let (lo, hi) = points_bounds(&target.corridor.polygon_board);
+    let mut step = (options.size.x.min(options.size.y) / 4.0).clamp(1.0, 4.0);
+    if !step.is_finite() || step <= 0.0 {
+        step = 2.0;
+    }
+    // Bound the grid (positions × angles × exits exact solves stay small).
+    while ((hi.x - lo.x) / step).ceil() * ((hi.y - lo.y) / step).ceil() > 64.0 {
+        step *= 2.0;
+    }
+    // The corridor center seats first (maximum wall web), then a bounded
+    // grid in deterministic order; near-duplicates of the center collapse.
+    let center = Vec2 {
+        x: (lo.x + hi.x) / 2.0,
+        y: (lo.y + hi.y) / 2.0,
+    };
+    let mut positions = vec![center];
+    let mut grid = Vec::new();
+    let mut y = lo.y;
+    while y <= hi.y + 1e-9 {
+        let mut x = lo.x;
+        while x <= hi.x + 1e-9 {
+            grid.push(Vec2 { x, y });
+            x += step;
+        }
+        y += step;
+    }
+    grid.sort_by(|a, b| {
+        quant_f(a.x)
+            .cmp(&quant_f(b.x))
+            .then_with(|| quant_f(a.y).cmp(&quant_f(b.y)))
+    });
+    for point in grid {
+        if distance(point, center) >= 1.0 - 1e-6 {
+            positions.push(point);
+        }
+    }
+    stats.coarse_positions_tested = positions.len();
+    let contour_rings = SearchRing::collect(ctx.board_contours);
+    let angles = resolve_candidate_angles(ctx, options);
+    let size_pairs: Vec<(f64, f64)> =
+        if options.allow_dimension_swap && (options.size.x - options.size.y).abs() > 1e-6 {
+            vec![
+                (options.size.x, options.size.y),
+                (options.size.y, options.size.x),
+            ]
+        } else {
+            vec![(options.size.x, options.size.y)]
+        };
+    let mut ranked = Vec::new();
+    let mut evaluated: HashSet<CandidateKey> = HashSet::new();
+    const MAX_UNDER_CONTROLLER_EXACT_SOLVES: usize = 96;
+    'search: for at in &positions {
+        for angle_deg in &angles {
+            for &(x, y) in &size_pairs {
+                for cable_exit in candidate_exits(*at, Vec2 { x, y }, *angle_deg, options) {
+                    if !SearchRing::contains(&contour_rings, cable_exit) {
+                        continue;
+                    }
+                    let candidate = MechanicalBattery {
+                        at: *at,
+                        cable_exit,
+                        size: Vec3 {
+                            x,
+                            y,
+                            z: options.size.z,
+                        },
+                        cable_width: options.cable_width,
+                        angle_deg: *angle_deg,
+                        recess_in_wedge: options.recess_in_wedge,
+                        follow_underside: options.follow_underside,
+                        recess_in_floor: options.recess_in_floor,
+                        preset: options.preset.clone(),
+                        placement: BatteryPlacement::UnderController {
+                            part_id: target.part_id.into(),
+                        },
+                    };
+                    if !evaluated.insert(candidate_key(&candidate)) {
+                        continue;
+                    }
+                    // Cheap corridor precheck before the exact solve.
+                    let sloped = super::battery::sloped_plane_for_battery(ctx.config, &candidate);
+                    let envelope = effective_battery_envelope(&candidate, sloped.as_ref(), margin);
+                    if under_controller::under_controller_corridor_web_mm(
+                        &envelope,
+                        target.corridor,
+                    ) < -1e-6
+                    {
+                        continue;
+                    }
+                    if stats.exact_solves >= MAX_UNDER_CONTROLLER_EXACT_SOLVES {
+                        break 'search;
+                    }
+                    stats.exact_solves += 1;
+                    let fit = under_controller::solve_under_controller_fit(
+                        ctx,
+                        &candidate,
+                        query,
+                        target.part_id,
+                        &resolved,
+                    );
+                    if !fit.findings.is_empty() || !fit.enclosure_height_mm.is_finite() {
+                        continue;
+                    }
+                    let web = under_controller::under_controller_corridor_web_mm(
+                        &fit.envelope_polygon,
+                        target.corridor,
+                    );
+                    let min_clearance_mm = horizontal_clearance_mm(
+                        ctx,
+                        query,
+                        &fit.keepout_polygon,
+                        fit.collision_z_band,
+                        fit.pocket_floor_stock_mm,
+                        fit.is_recessed(),
+                    )
+                    .min(web);
+                    let known_cable_route_mm = known_cable_route
+                        .and_then(|f| f(&candidate))
+                        .filter(|v| v.is_finite() && *v >= 0.0);
+                    ranked.push(RankedBatteryCandidate {
+                        battery: candidate,
+                        fit,
+                        known_cable_route_mm,
+                        in_controller_island: false,
+                        min_clearance_mm,
+                        displacement_mm: options
+                            .reference_pose
+                            .map_or(0.0, |ref_pose| distance(*at, ref_pose.at)),
+                    });
+                }
+            }
+        }
+    }
+    let ref_angle = options.reference_pose.map(|r| r.angle_deg);
+    stats.feasible_candidates = ranked.len();
+    ranked.sort_by(|a, b| cmp_ranked_candidate(a, b, ref_angle));
+    let best = ranked.first().cloned();
+    BatterySearchOutcome {
+        best,
+        finalists: ranked,
+        stats,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1679,5 +1870,124 @@ mod tests {
             "winner must move away from CNC_GUARD mount: {:?}",
             best.battery.at
         );
+    }
+
+    fn under_controller_search_fixture() -> (
+        ProjectDoc,
+        crate::mechanical::part_mount::ResolvedPartMount,
+        crate::mechanical::part_mount::UnderMcuCorridor,
+    ) {
+        use crate::mechanical::battery_under_controller::resolve_under_controller_mount;
+        use crate::test_support::{definition, part_at, profile, switch_document};
+        let groups = ["left", "right"]
+            .iter()
+            .map(|id| SocketContactGroup {
+                id: id.to_string(),
+                pad_ids: Vec::new(),
+                positions: (0..12)
+                    .map(|row| Vec2 {
+                        x: if *id == "left" { -7.62 } else { 7.62 },
+                        y: -12.7 + f64::from(row) * 2.54,
+                    })
+                    .collect(),
+                pitch_mm: 2.54,
+                orientation_deg: 90.0,
+                spacing_mm: None,
+                populated_count: 12,
+                construction: SocketConstruction::Strip,
+                requirement: SocketRequirement::Required,
+            })
+            .collect();
+        let mut mcu = definition("mcu", "controller", None);
+        let mut layout_profile = profile("mcu");
+        layout_profile.socket_layout = Some(SocketLayout { groups });
+        mcu.mechanical_profile = Some(layout_profile);
+        let mut part = part_at("mcu", "mcu", 20.0, 30.0);
+        part.side = Side::Back;
+        part.set_socket_kind(Some(SocketKind::Assembly {
+            pcb: PcbSocketPreset::FemaleHeader254,
+            mcu_pin: McuPinPreset::SquareHeaderPin,
+        }));
+        let document = switch_document(vec![part], vec![mcu]);
+        let resolved = resolve_under_controller_mount(
+            &document,
+            "board",
+            &document.parts[0],
+            &document.definitions[0],
+            1.6,
+        );
+        assert!(resolved.is_ready());
+        (
+            document,
+            resolved.mount.expect("mount"),
+            resolved.corridor.expect("corridor"),
+        )
+    }
+
+    #[test]
+    fn under_controller_search_seats_centered_and_ranks_by_corridor_web() {
+        let (_document, mount, corridor) = under_controller_search_fixture();
+        let config = rigid_configuration("board");
+        let board = [rectangle(0.0, 0.0, 60.0, 60.0)];
+        let map = KeepoutMap::from_configuration(&config);
+        let ctx = test_ctx(&config, &board, &board);
+        let options = BatterySearchOptions {
+            size: Vec3 {
+                x: 10.0,
+                y: 16.0,
+                z: 3.0,
+            },
+            cable_width: Some(2.0),
+            reference_pose: None,
+            allowed_angles_deg: Some(vec![0.0]),
+            locked_local_exit: None,
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: false,
+            search_margin_mm: 0.3,
+            preset: None,
+            allow_dimension_swap: false,
+        };
+        let target = UnderControllerSearchTarget {
+            part_id: "mcu",
+            mount: &mount,
+            corridor: &corridor,
+        };
+        let outcome = search_best_under_controller_placement(&ctx, &map, &options, &target, None);
+        let best = outcome
+            .best
+            .expect("the 3 mm cell seats in the 5 mm corridor");
+        assert_eq!(
+            best.battery.placement,
+            BatteryPlacement::UnderController {
+                part_id: "mcu".into(),
+            }
+        );
+        let (lo, hi) = points_bounds(&corridor.polygon_board);
+        assert_eq!(
+            best.battery.at,
+            Vec2 {
+                x: (lo.x + hi.x) / 2.0,
+                y: (lo.y + hi.y) / 2.0,
+            },
+            "maximum wall web wins",
+        );
+        assert!(best.fit.findings.is_empty(), "{:?}", best.fit.findings);
+        assert!(best.min_clearance_mm > 0.0);
+        // Deterministic across runs.
+        let rerun = search_best_under_controller_placement(&ctx, &map, &options, &target, None);
+        assert_eq!(rerun.best.map(|ranked| ranked.battery), Some(best.battery));
+        // A 6 mm cell fits nowhere in the 5 mm corridor.
+        let tall = BatterySearchOptions {
+            size: Vec3 {
+                x: 10.0,
+                y: 16.0,
+                z: 6.0,
+            },
+            ..options
+        };
+        let blocked = search_best_under_controller_placement(&ctx, &map, &tall, &target, None);
+        assert!(blocked.best.is_none());
+        assert_eq!(blocked.stats.feasible_candidates, 0);
     }
 }

@@ -5,7 +5,11 @@ use crate::mechanical::change::{BatteryChange, MechanicalChange};
 use crate::mechanical::inputs::effective_document;
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::{effective_inputs, resolve};
-use crate::model::{HardwareTransport, MechanicalConstructionOwnership, Severity, Vec2};
+use crate::model::{
+    HardwareTransport, McuPinPreset, MechanicalConstructionOwnership, PcbSocketPreset, Severity,
+    Side, SocketConstruction, SocketContactGroup, SocketKind, SocketLayout, SocketRequirement,
+    Vec2,
+};
 use crate::test_support::*;
 use serde_json::json;
 
@@ -345,13 +349,56 @@ fn wedge_recess_toggle_requires_an_envelope_and_updates_the_cell() {
     );
 }
 
+/// A 2×12 Mill-Max 315 controller definition plus its back-side part at
+/// `(at_x, at_y)`: the socket corridor every under-controller test seats in.
+fn under_controller_fixture(at_x: f64, at_y: f64) -> (PartDefinition, Part) {
+    let groups = ["left", "right"]
+        .iter()
+        .map(|id| SocketContactGroup {
+            id: id.to_string(),
+            pad_ids: Vec::new(),
+            positions: (0..12)
+                .map(|row| Vec2 {
+                    x: if *id == "left" { -7.62 } else { 7.62 },
+                    y: -12.7 + f64::from(row) * 2.54,
+                })
+                .collect(),
+            pitch_mm: 2.54,
+            orientation_deg: 90.0,
+            spacing_mm: None,
+            populated_count: 12,
+            construction: SocketConstruction::Strip,
+            requirement: SocketRequirement::Required,
+        })
+        .collect();
+    let mut definition = definition("mcu", "controller", None);
+    let mut layout_profile = profile("mcu");
+    layout_profile.socket_layout = Some(SocketLayout { groups });
+    definition.mechanical_profile = Some(layout_profile);
+    let mut part = part_at("mcu", "mcu", at_x, at_y);
+    part.side = Side::Back;
+    part.set_socket_kind(Some(SocketKind::Assembly {
+        pcb: PcbSocketPreset::MillMax315,
+        mcu_pin: McuPinPreset::MachinedRoundPin,
+    }));
+    (definition, part)
+}
+
+fn with_controller(document: &mut ProjectDoc, at_x: f64, at_y: f64) {
+    let (definition, part) = under_controller_fixture(at_x, at_y);
+    document.definitions.push(definition);
+    document.boards[0].part_ids.push(part.id.clone());
+    document.parts.push(part);
+}
+
 #[test]
 fn battery_refit_preserves_placement_and_rejects_missing_targets() {
     let target = board_target();
     let mut document = outlined(&[(120.0, 90.0)], None);
+    with_controller(&mut document, 120.0, 90.0);
     enable_battery(&mut document, target.clone());
     let placement = crate::model::BatteryPlacement::UnderController {
-        part_id: document.parts[0].id.clone(),
+        part_id: "mcu".into(),
     };
     document
         .mechanical
@@ -386,6 +433,268 @@ fn battery_refit_preserves_placement_and_rejects_missing_targets() {
         )
         .unwrap_err()
         .contains("missing")
+    );
+}
+
+#[test]
+fn under_controller_rejects_non_controller_and_other_board_targets() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    with_controller(&mut document, 120.0, 90.0);
+    enable_battery(&mut document, target.clone());
+    // A switch part is placed but offers no socket corridor.
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = crate::model::BatteryPlacement::UnderController {
+        part_id: "key-0".into(),
+    };
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetCableWidth(2.0))
+        )
+        .unwrap_err()
+        .contains("not a controller")
+    );
+    // A controller owned by another board fails same-board ownership.
+    document
+        .boards
+        .push(board("other", vec!["mcu".into()], 1.6));
+    document.boards[0].part_ids.retain(|id| id != "mcu");
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = crate::model::BatteryPlacement::UnderController {
+        part_id: "mcu".into(),
+    };
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetCableWidth(2.0))
+        )
+        .unwrap_err()
+        .contains("must share a board")
+    );
+}
+
+#[test]
+fn under_controller_auto_place_seats_at_the_socket_corridor() {
+    use boardstudio_core_mechanical_base::mechanical::battery_under_controller as under;
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    with_controller(&mut document, 120.0, 90.0);
+    enable_battery(&mut document, target.clone());
+    edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetSize(crate::model::Vec3 {
+            x: 10.0,
+            y: 16.0,
+            z: 1.0,
+        })),
+    )
+    .unwrap();
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = crate::model::BatteryPlacement::UnderController {
+        part_id: "mcu".into(),
+    };
+    let seated = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
+    assert_eq!(
+        seated.placement,
+        crate::model::BatteryPlacement::UnderController {
+            part_id: "mcu".into(),
+        }
+    );
+    let resolved = under::resolve_under_controller_mount(
+        &document,
+        "board",
+        document.parts.iter().find(|part| part.id == "mcu").unwrap(),
+        document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == "mcu")
+            .unwrap(),
+        1.6,
+    );
+    assert!(resolved.is_ready());
+    let (mount, corridor) = (
+        resolved.mount.as_ref().unwrap(),
+        resolved.corridor.as_ref().unwrap(),
+    );
+    assert_eq!(under::under_controller_drift_mm(&seated, corridor), 0.0);
+    let config = effective_inputs(&document, &[], &target)
+        .unwrap()
+        .configuration;
+    assert!(
+        under::check_under_controller_fit(&seated, mount, corridor, &config).is_feasible(),
+        "{seated:?}"
+    );
+}
+
+#[test]
+fn under_controller_auto_place_explains_unseatable_cells() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    with_controller(&mut document, 120.0, 90.0);
+    // The default 6 mm cell cannot fit a 2.41 mm corridor: explain, don't move.
+    enable_battery(&mut document, target.clone());
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = crate::model::BatteryPlacement::UnderController {
+        part_id: "mcu".into(),
+    };
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::Battery(BatteryChange::AutoPlace),
+        )
+        .unwrap_err()
+        .contains("socket corridor")
+    );
+    // A legacy socket has no corridor at all.
+    document
+        .parts
+        .iter_mut()
+        .find(|part| part.id == "mcu")
+        .unwrap()
+        .set_socket_kind(Some(SocketKind::PinHeader));
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::Battery(BatteryChange::AutoPlace),
+        )
+        .unwrap_err()
+        .contains("legacy")
+    );
+}
+
+#[test]
+fn under_controller_legacy_socket_reports_precise_resolve_diagnostic() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    with_controller(&mut document, 120.0, 90.0);
+    document
+        .parts
+        .iter_mut()
+        .find(|part| part.id == "mcu")
+        .unwrap()
+        .set_socket_kind(Some(SocketKind::PinHeader));
+    enable_battery(&mut document, target.clone());
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = crate::model::BatteryPlacement::UnderController {
+        part_id: "mcu".into(),
+    };
+    let (assembly, _) = resolved(&document, &target);
+    assert!(
+        assembly.diagnostics.iter().any(|finding| finding.id
+            == "mechanical:battery-under-controller-legacy-socket"
+            && finding.severity == Severity::Error),
+        "{:?}",
+        assembly.diagnostics
+    );
+    assert!(assembly.generation_blocked);
+}
+
+#[test]
+fn under_controller_moves_stay_editable_while_resolution_reports_the_corridor() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    with_controller(&mut document, 120.0, 90.0);
+    enable_battery(&mut document, target.clone());
+    edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetSize(crate::model::Vec3 {
+            x: 10.0,
+            y: 16.0,
+            z: 1.0,
+        })),
+    )
+    .unwrap();
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = crate::model::BatteryPlacement::UnderController {
+        part_id: "mcu".into(),
+    };
+    let seated = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
+    // Dragging the cell out of the corridor stays editable (resolution, not
+    // the edit, reports the breach) and preserves the placement.
+    let moved = edit(
+        &mut document,
+        &target,
+        move_battery(&seated, Vec2 { x: 80.0, y: 70.0 }),
+    )
+    .unwrap();
+    assert_eq!(moved.at, Vec2 { x: 80.0, y: 70.0 });
+    assert_eq!(
+        moved.placement,
+        crate::model::BatteryPlacement::UnderController {
+            part_id: "mcu".into(),
+        }
+    );
+    assert!(
+        battery_errors(&document, &target)
+            .iter()
+            .any(|id| id == "mechanical:battery-under-controller-corridor"),
+        "resolution must report the corridor breach",
+    );
+    // Re-seating clears the corridor error again.
+    edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
+    assert!(
+        !battery_errors(&document, &target)
+            .iter()
+            .any(|id| id.contains("under-controller")),
+        "re-seated cell resolves cleanly",
     );
 }
 
