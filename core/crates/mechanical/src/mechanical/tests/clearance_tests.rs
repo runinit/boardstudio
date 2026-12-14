@@ -1081,16 +1081,17 @@ fn wave1a_separate_occupancy_keeps_the_under_mcu_corridor_free() {
     assert_close(corridor.height_mm, 5.0);
     assert_eq!(corridor.z_range, (0.0, 5.0));
     for (actual, expected) in corridor.polygon_footprint.iter().zip([
-        Vec2 { x: -6.35, y: -12.7 },
-        Vec2 { x: 6.35, y: -12.7 },
-        Vec2 { x: 6.35, y: 15.24 },
-        Vec2 { x: -6.35, y: 15.24 },
+        Vec2 { x: -6.35, y: -15.24 },
+        Vec2 { x: 6.35, y: -15.24 },
+        Vec2 { x: 6.35, y: 12.7 },
+        Vec2 { x: -6.35, y: 12.7 },
     ]) {
         assert_close(actual.x, expected.x);
         assert_close(actual.y, expected.y);
     }
     // The corridor center clears every per-group strip.
-    let center = Vec2 { x: 20.0, y: 31.27 };
+    let center = Vec2 { x: 20.0, y: 28.73 };
+    assert!(polygon_contains(&corridor.polygon_board, center));
     assert!(
         occupancy
             .iter()

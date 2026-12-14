@@ -121,8 +121,8 @@ pub(crate) const JUMPER_PADS_PER_ROW: usize = 10;
 /// Socket pads per row (left plus right).
 pub(crate) const SOCKET_PADS_PER_ROW: usize = 2;
 
-/// Whether row `row` emits jumper pads, mirroring `emit_socket_row`.
-pub(crate) fn row_has_jumpers(reversible: bool, only_required: bool, row: usize) -> bool {
+/// Pad indexing and copper emission must agree about which rows carry jumpers.
+fn row_has_jumpers(reversible: bool, only_required: bool, row: usize) -> bool {
     reversible && (row < 4 || !only_required)
 }
 
@@ -314,11 +314,11 @@ fn emit_socket_row(
         pin_label(p, lr_pins.1),
     );
     let reversible = p.flag("reversible");
-    let jumpers_here = reversible && (r < 4.0 || !p.flag("only_required_jumpers"));
     let (extra, only_req) = (
         p.flag("include_extra_pins"),
         p.flag("only_required_jumpers"),
     );
+    let jumpers_here = row_has_jumpers(reversible, only_req, row);
 
     // Always allocate both row local nets in declaration order to match Ergogen's eager template evaluation.
     let (ll, lr) = (p.local_net(&sock_l)?, p.local_net(&sock_r)?);
