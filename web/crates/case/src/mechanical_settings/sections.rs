@@ -119,13 +119,31 @@ pub(super) fn CaseBuildSummary(
         }
         _ => process.to_owned(),
     };
+    let extra = case_height.map(|height| {
+        if let Some(limit) = config
+            .exterior_profile
+            .max_height_mm
+            .filter(|limit| limit.is_finite() && *limit > 0.0)
+        {
+            let excess = height - limit;
+            if excess > 1e-6 {
+                let h = crate::placement_types::format_mm_with_violation_precision(height, excess);
+                let l = crate::placement_types::format_mm_with_violation_precision(limit, excess);
+                format!("Case height {h} mm · max {l} mm")
+            } else {
+                format!("Case height {height:.1} mm · max {limit:.1} mm")
+            }
+        } else {
+            format!("Case height {height:.1} mm")
+        }
+    });
     rsx! {
         section { class: "od-panel-section case-build-summary", aria_label: "Case build summary",
             CaseSectionPreview {
                 diagram: architecture::construction_diagram(&config),
                 title: architecture::construction_summary(&config),
                 detail,
-                extra: case_height.map(|height| format!("Case height {height:.1} mm")),
+                extra,
             }
         }
     }

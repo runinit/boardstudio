@@ -230,6 +230,11 @@ fn exterior_profile_helpers_toggle_valid_features_and_count_them() {
     full.cherry_lip = lipped.cherry_lip.clone();
     full.validate().expect("valid combined profile");
     assert_eq!(active_feature_count(&full), 5);
+
+    full.max_height_mm = Some(21.5);
+    full.validate()
+        .expect("valid combined profile with max_height_mm");
+    assert_eq!(active_feature_count(&full), 6);
 }
 
 #[test]
@@ -3608,6 +3613,119 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
     let fallback = render_with_height(None);
     assert!(contains_rendered_text(&fallback, "Case height 18.0 mm"));
     assert!(contains_rendered_text(&fallback, "Total 18.0 mm"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn exterior_profile_and_summary_render_max_height_states_including_near_boundary() {
+    use super::exterior_profile::ExteriorProfileSection;
+    use super::sections::CaseBuildSummary;
+    use crate::cad_presentation::test_support::contains_rendered_text;
+    use boardstudio_model::model::{ExteriorProfileSpec, HardwareTransport, ProjectDoc, Vec2};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_ui_model::{
+        ScopedOwner, state::use_reactive_slot, store::use_app_store_test_provider,
+    };
+
+    #[derive(Clone)]
+    struct RenderCfg {
+        max_height_mm: Option<f64>,
+        resolved_height_mm: Option<f64>,
+    }
+
+    fn render_case(max_height_mm: Option<f64>, resolved_height_mm: Option<f64>) -> VirtualDom {
+        let mut mech = default_mech_config("board");
+        mech.exterior_profile.max_height_mm = max_height_mm;
+        let doc: ProjectDoc = TestDoc::new("max-height-ui")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|d| d.mechanical = Some(mech.clone()))
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(doc).unwrap();
+
+        fn host() -> Element {
+            let cfg_ctx = use_context::<RenderCfg>();
+            let runtime = use_context::<Rc<Runtime>>();
+            let _store = use_app_store_test_provider(runtime.clone());
+            let scope = runtime.scope().unwrap();
+            let accepted = runtime.model().accepted.unwrap();
+            let mut config = default_mech_config("board");
+            config.exterior_profile = ExteriorProfileSpec {
+                max_height_mm: cfg_ctx.max_height_mm,
+                ..ExteriorProfileSpec::default()
+            };
+            let identity = use_memo(move || {
+                ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
+            });
+            let sequence = use_hook(|| CopyValue::new(0u64));
+            let on_request = use_callback(|_| {});
+            let send = Sender {
+                identity: identity.into(),
+                sequence,
+                on_request,
+            };
+            let _ = HardwareTransport::Wired;
+            let _ = use_reactive_slot(());
+            rsx! {
+                CaseBuildSummary {
+                    config: Rc::new(config.clone()),
+                    case_height: cfg_ctx.resolved_height_mm,
+                }
+                ExteriorProfileSection {
+                    profile: config.exterior_profile,
+                    resolved_height_mm: cfg_ctx.resolved_height_mm,
+                    editable: true,
+                    send,
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(RenderCfg {
+            max_height_mm,
+            resolved_height_mm,
+        });
+        dom.rebuild_to_vec();
+        dom
+    }
+
+    // 1. Automatic (no max_height_mm).
+    let auto_dom = render_case(None, Some(18.0));
+    assert!(contains_rendered_text(&auto_dom, "Case height 18.0 mm"));
+    assert!(contains_rendered_text(&auto_dom, "Limit maximum height"));
+    assert!(contains_rendered_text(
+        &auto_dom,
+        "Resolved total: 18.0 mm · Automatic"
+    ));
+
+    // 2. Compliant cap shows limit in summary, accordion summary, and hint.
+    let compliant_dom = render_case(Some(20.0), Some(18.0));
+    assert!(contains_rendered_text(
+        &compliant_dom,
+        "Case height 18.0 mm · max 20.0 mm"
+    ));
+    assert!(contains_rendered_text(&compliant_dom, "Maximum height"));
+    assert!(contains_rendered_text(
+        &compliant_dom,
+        "Resolved total: 18.0 mm · within 20 mm limit"
+    ));
+
+    // 3. Imported over-limit state (0.02 mm excess) preserves 2-decimal precision in summary and destructive alert.
+    let over_dom = render_case(Some(18.0), Some(18.02));
+    assert!(contains_rendered_text(
+        &over_dom,
+        "Case height 18.02 mm · max 18.00 mm"
+    ));
+    assert!(contains_rendered_text(
+        &over_dom,
+        "Exceeds limit by 0.02 mm · needs 18.02 mm"
+    ));
+    assert!(contains_rendered_text(
+        &over_dom,
+        "Move the battery or raise the maximum height limit."
+    ));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

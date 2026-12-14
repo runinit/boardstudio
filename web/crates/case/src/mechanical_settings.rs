@@ -415,6 +415,7 @@ fn MechanicalSettingsBody(
                 }
                 exterior_profile::ExteriorProfileSection {
                     profile: config.exterior_profile.clone(),
+                    resolved_height_mm: enclosure_height,
                     editable,
                     send,
                 }

@@ -417,6 +417,19 @@ fn capitalize_first(text: &str) -> String {
     }
 }
 
+/// Format millimetre values while upgrading decimal precision whenever rounding
+/// would obscure a near-boundary height violation (`< 0.005 mm` -> 3 decimals,
+/// `< 0.05 mm` -> 2 decimals, otherwise 1 decimal).
+pub(crate) fn format_mm_with_violation_precision(value: f64, excess: f64) -> String {
+    if excess > 0.0 && excess < 0.005 {
+        format!("{value:.3}")
+    } else if excess < 0.05 {
+        format!("{value:.2}")
+    } else {
+        format!("{value:.1}")
+    }
+}
+
 fn push_unique(lines: &mut Vec<String>, line: String) {
     if !line.is_empty() && !lines.iter().any(|existing| existing == &line) {
         lines.push(line);
@@ -611,15 +624,21 @@ fn project_battery_conflict(
             } => {
                 covered_blockers.insert("max-height".to_owned());
                 let excess = (required_mm - limit_mm).max(0.0);
-                let headline =
-                    format!("Exceeds limit by {excess:.1} mm · needs {required_mm:.1} mm");
+                let excess_txt = format_mm_with_violation_precision(excess, excess);
+                let req_txt = format_mm_with_violation_precision(*required_mm, excess);
+                let lim_txt = format_mm_with_violation_precision(*limit_mm, excess);
+                let headline = format!("Exceeds limit by {excess_txt} mm · needs {req_txt} mm");
                 push_unique(&mut headlines, headline);
                 let detail = match limiting_half {
                     Some(half) => {
-                        format!("{half} requires {required_mm:.2} mm (limit {limit_mm:.2} mm).")
+                        format!(
+                            "{half} requires {req_txt} mm (limit {lim_txt} mm). Move the battery or raise the maximum height limit in Exterior profile."
+                        )
                     }
                     None => {
-                        format!("Enclosure requires {required_mm:.2} mm (limit {limit_mm:.2} mm).")
+                        format!(
+                            "Enclosure requires {req_txt} mm (limit {lim_txt} mm). Move the battery or raise the maximum height limit in Exterior profile."
+                        )
                     }
                 };
                 push_unique(&mut detail_lines, detail);

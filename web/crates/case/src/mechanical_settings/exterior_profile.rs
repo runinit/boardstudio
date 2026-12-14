@@ -1,15 +1,21 @@
 //! Exterior profile sculpting controls: typing angle, front chin height,
-//! top/bottom chamfers, and the front cherry lip. Every control commits a
-//! whole-struct [`MechanicalSettingsPatch::SetExteriorProfile`] patch; the
-//! pure helpers below supply valid defaults so enabling an optional feature
-//! never fails Core validation on commit.
-use super::{Fields, MechanicalSettingsPatch, Sender, number, parametric_slider};
+//! top/bottom chamfers, optional maximum total enclosure height, and the front
+//! cherry lip. Every control commits a whole-struct
+//! [`MechanicalSettingsPatch::SetExteriorProfile`] patch; the pure helpers below
+//! supply valid defaults so enabling an optional feature never fails Core
+//! validation on commit.
+use super::{Fields, MechanicalSettingsPatch, Sender, number, number_precision, parametric_slider};
 use crate::parametric_preview::CaseParametricPreviewController;
+use crate::placement_types::format_mm_with_violation_precision;
 use boardstudio_model::model::{CherryLipSpec, ExteriorProfileSpec};
 use boardstudio_web_runtime::MechanicalPreviewPatch;
-use boardstudio_web_ui_shared::inspector_fields::ToggleField;
+use boardstudio_web_ui_shared::inspector_fields::{ToggleField, format_numeric};
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, PanelAccordion};
+use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use dioxus::prelude::*;
+
+/// Minimum allowed finite positive cap for optional `max_height_mm` input.
+pub(crate) const MAX_HEIGHT_MIN_MM: f64 = 0.1;
 
 /// Steepest customizable typing angle the wedge compiler accepts; mirrors
 /// the `ExteriorProfileSpec::validate` bound in Core.
@@ -84,10 +90,80 @@ pub(crate) fn with_front_chin(profile: &ExteriorProfileSpec, enabled: bool) -> E
     next
 }
 
+pub(crate) fn default_max_height_mm(resolved_height_mm: Option<f64>) -> f64 {
+    resolved_height_mm
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .map(|h| (((h * 10.0) - 1e-9).ceil() / 10.0).max(MAX_HEIGHT_MIN_MM))
+        .unwrap_or(20.0)
+}
+
+pub(crate) fn with_max_height_enabled(
+    profile: &ExteriorProfileSpec,
+    enabled: bool,
+    resolved_height_mm: Option<f64>,
+) -> ExteriorProfileSpec {
+    let mut next = profile.clone();
+    next.max_height_mm = enabled.then(|| {
+        next.max_height_mm
+            .filter(|limit| limit.is_finite() && *limit > 0.0)
+            .unwrap_or_else(|| default_max_height_mm(resolved_height_mm))
+    });
+    next
+}
+
+pub(crate) fn with_max_height_value(
+    profile: &ExteriorProfileSpec,
+    value: f64,
+) -> ExteriorProfileSpec {
+    let mut next = profile.clone();
+    if value.is_finite() && value > 0.0 {
+        next.max_height_mm = Some(value);
+    }
+    next
+}
+
+pub(crate) fn height_violation_notice(
+    resolved_height_mm: Option<f64>,
+    max_height_mm: Option<f64>,
+) -> Option<String> {
+    let resolved = resolved_height_mm.filter(|v| v.is_finite() && *v > 0.0)?;
+    let limit = max_height_mm.filter(|v| v.is_finite() && *v > 0.0)?;
+    let excess = resolved - limit;
+    if excess <= 1e-6 {
+        return None;
+    }
+    let excess_txt = format_mm_with_violation_precision(excess, excess);
+    let req_txt = format_mm_with_violation_precision(resolved, excess);
+    Some(format!(
+        "Exceeds limit by {excess_txt} mm · needs {req_txt} mm"
+    ))
+}
+
+pub(crate) fn resolved_height_summary(
+    resolved_height_mm: Option<f64>,
+    max_height_mm: Option<f64>,
+) -> Option<String> {
+    let limit = max_height_mm.filter(|v| v.is_finite() && *v > 0.0);
+    let resolved = resolved_height_mm.filter(|v| v.is_finite() && *v > 0.0);
+    match (resolved, limit) {
+        (Some(h), None) => Some(format!("Resolved total: {h:.1} mm · Automatic")),
+        (Some(h), Some(l)) if h <= l + 1e-6 => Some(format!(
+            "Resolved total: {h:.1} mm · within {} mm limit",
+            format_numeric(l, 2)
+        )),
+        (None, Some(l)) => Some(format!(
+            "Maximum total height capped at {} mm",
+            format_numeric(l, 2)
+        )),
+        _ => None,
+    }
+}
+
 pub(crate) fn active_feature_count(profile: &ExteriorProfileSpec) -> usize {
     usize::from(profile.typing_angle_deg > 0.0)
         + usize::from(profile.tenting_angle_deg != 0.0)
         + usize::from(profile.front_chin_height_mm.is_some())
+        + usize::from(profile.max_height_mm.is_some())
         + usize::from(profile.top_chamfer_mm > 0.0)
         + usize::from(profile.bottom_chamfer_mm > 0.0)
         + usize::from(profile.cherry_lip.is_some())
@@ -124,15 +200,25 @@ fn angle_preset_row(
 #[component]
 pub(crate) fn ExteriorProfileSection(
     profile: ExteriorProfileSpec,
+    #[props(default)] resolved_height_mm: Option<f64>,
     editable: bool,
     send: Sender,
 ) -> Element {
     let preview = try_use_context::<CaseParametricPreviewController>();
     let count = active_feature_count(&profile);
+    let violation = height_violation_notice(resolved_height_mm, profile.max_height_mm);
+    let height_hint = resolved_height_summary(resolved_height_mm, profile.max_height_mm);
+    let mut summary = format!("{:.1}° typing angle", profile.typing_angle_deg).replace(".0°", "°");
+    if let Some(limit) = profile.max_height_mm.filter(|v| v.is_finite() && *v > 0.0) {
+        summary.push_str(&format!(" · max {limit:.1} mm"));
+    }
+    if violation.is_some() {
+        summary.push_str(" · over limit");
+    }
     rsx! {
         PanelAccordion {
             title: "Exterior profile".to_owned(),
-            summary: format!("{:.1}° typing angle", profile.typing_angle_deg).replace(".0°", "°"),
+            summary,
             badge: (count > 0).then(|| format!("{count} active")),
             default_open: false,
             Fields { editable,
@@ -173,6 +259,31 @@ pub(crate) fn ExteriorProfileSection(
                 }
                 if let Some(chin) = profile.front_chin_height_mm {
                     {parametric_slider("Front chin height", "mm", (1.0, Some(40.0), 0.5), chin, |value| MechanicalPreviewPatch::FrontChinHeightMm(Some(value)), profile_commit(send, &profile, |next, value| next.front_chin_height_mm = Some(value)), preview)}
+                }
+                ToggleField {
+                    label: "Limit maximum height",
+                    checked: profile.max_height_mm.is_some(),
+                    on_commit: profile_commit(send, &profile, move |next, enabled| *next = with_max_height_enabled(next, enabled, resolved_height_mm)),
+                }
+                if let Some(limit) = profile.max_height_mm {
+                    {number_precision(
+                        "Maximum height",
+                        Some("mm"),
+                        (MAX_HEIGHT_MIN_MM, None, 0.5),
+                        2,
+                        limit,
+                        profile_commit(send, &profile, |next, value| *next = with_max_height_value(next, value)),
+                    )}
+                }
+                if let Some(violation) = violation {
+                    Alert { variant: AlertVariant::Destructive,
+                        div { class: "grid min-w-0 gap-1",
+                            strong { "{violation}" }
+                            p { class: "m-0 text-xs", "Move the battery or raise the maximum height limit." }
+                        }
+                    }
+                } else if let Some(hint) = height_hint {
+                    p { class: "od-hint", "{hint}" }
                 }
                 div { class: "od-field-row",
                     {parametric_slider("Top chamfer", "mm", (0.0, Some(5.0), 0.1), profile.top_chamfer_mm, MechanicalPreviewPatch::TopChamferMm, profile_commit(send, &profile, |next, value| next.top_chamfer_mm = value), preview)}
@@ -321,5 +432,67 @@ mod tests {
                 .is_none()
         );
         assert!(with_front_chin(&tuned, false).is_default());
+    }
+
+    #[test]
+    fn max_height_helpers_round_up_validate_and_format_violations() {
+        assert_eq!(default_max_height_mm(Some(18.34)), 18.4);
+        assert_eq!(default_max_height_mm(Some(14.3)), 14.3);
+        assert_eq!(default_max_height_mm(None), 20.0);
+
+        let empty = ExteriorProfileSpec::default();
+        let enabled = with_max_height_enabled(&empty, true, Some(18.34));
+        assert_eq!(enabled.max_height_mm, Some(18.4));
+        enabled.validate().expect("default max_height_mm is valid");
+        assert_eq!(active_feature_count(&enabled), 1);
+
+        let mut tuned = enabled.clone();
+        tuned.max_height_mm = Some(19.25);
+        assert_eq!(
+            with_max_height_enabled(&tuned, true, Some(18.34)).max_height_mm,
+            Some(19.25)
+        );
+        let disabled = with_max_height_enabled(&tuned, false, Some(18.34));
+        assert!(disabled.max_height_mm.is_none());
+        assert!(disabled.is_default());
+
+        // Non-finite and non-positive values are ignored cleanly without corrupting valid limits.
+        for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+            assert_eq!(
+                with_max_height_value(&tuned, bad).max_height_mm,
+                Some(19.25)
+            );
+        }
+        assert_eq!(
+            with_max_height_value(&tuned, 17.5).max_height_mm,
+            Some(17.5)
+        );
+
+        assert_eq!(
+            height_violation_notice(Some(20.9), Some(20.0)).as_deref(),
+            Some("Exceeds limit by 0.9 mm · needs 20.9 mm")
+        );
+        assert_eq!(
+            height_violation_notice(Some(20.02), Some(20.0)).as_deref(),
+            Some("Exceeds limit by 0.02 mm · needs 20.02 mm")
+        );
+        assert_eq!(
+            height_violation_notice(Some(20.002), Some(20.0)).as_deref(),
+            Some("Exceeds limit by 0.002 mm · needs 20.002 mm")
+        );
+        assert!(height_violation_notice(Some(20.0 + 5e-7), Some(20.0)).is_none());
+
+        assert_eq!(
+            resolved_height_summary(Some(18.0), None).as_deref(),
+            Some("Resolved total: 18.0 mm · Automatic")
+        );
+        assert_eq!(
+            resolved_height_summary(Some(18.0), Some(20.0)).as_deref(),
+            Some("Resolved total: 18.0 mm · within 20 mm limit")
+        );
+        assert_eq!(
+            resolved_height_summary(None, Some(20.5)).as_deref(),
+            Some("Maximum total height capped at 20.5 mm")
+        );
     }
 }

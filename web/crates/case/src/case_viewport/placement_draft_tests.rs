@@ -4411,3 +4411,514 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
         );
     }
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected_unknown_and_max_height()
+ {
+    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
+    use crate::placement_types::format_mm_with_violation_precision;
+    use boardstudio_core_mechanical::mechanical::battery_fit::BatteryBlockReason;
+    use boardstudio_model::model::{
+        MechanicalBattery, MechanicalPartProfile, Part, PartDefinition, PartGenerator, PartKind,
+        Pose2, Side,
+    };
+
+    fn make_base_doc(id: &str) -> ProjectDoc {
+        let mut mech = default_mech_config("board");
+        mech.architecture = EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: boardstudio_model::model::MechanicalBottomStyle::Shell,
+            middle_frame: false,
+        };
+        mech.wall_thickness = 10.0;
+        mech.closure_mounts = None;
+        mech.battery = Some(MechanicalBattery {
+            cable_width: Some(2.0),
+            size: boardstudio_model::model::Vec3 {
+                x: 24.0,
+                y: 12.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 25.0, y: 20.0 },
+            cable_exit: Vec2 { x: 37.0, y: 20.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: false,
+            follow_underside: false,
+            preset: None,
+        });
+        TestDoc::new(id)
+            .board("board", &["sw9"])
+            .rect_outline(
+                "board",
+                Vec2 { x: 70.0, y: 35.0 },
+                Vec2 { x: 140.0, y: 70.0 },
+            )
+            .part("sw9", 95.0, 35.0)
+            .with(|d| {
+                d.definitions[0].kind = PartKind::Switch;
+                d.definitions[0].generator = Some(PartGenerator {
+                    source: "ceoloide/switch_mx".into(),
+                    version: "1".into(),
+                    parameters: Default::default(),
+                });
+                d.parts[0].generator_parameters = Some(std::collections::BTreeMap::from([(
+                    "hotswap".to_owned(),
+                    serde_json::json!(true),
+                )]));
+                d.mechanical = Some(mech);
+            })
+            .build()
+    }
+
+    fn mount_dom_with_view() -> (
+        VirtualDom,
+        PlacementDraftController,
+        Signal<TransientView>,
+        PlacementView,
+    ) {
+        fn app() -> Element {
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            use_context_provider(|| controller);
+            use_context_provider(|| transient);
+            use_placement_view_provider(controller);
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_to_vec();
+        let controller = dom.runtime().consume_context(ScopeId::APP).unwrap();
+        let view = dom.runtime().consume_context(ScopeId::APP).unwrap();
+        let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
+        (dom, controller, view, placement_view)
+    }
+
+    fn add_part_with_volume(
+        doc: &mut ProjectDoc,
+        part_id: &str,
+        def_id: &str,
+        kind: PartKind,
+        at: Vec2,
+        volume: Option<(f64, f64)>,
+        plate_to_pcb: f64,
+    ) {
+        doc.definitions.push(PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            id: def_id.into(),
+            name: def_id.into(),
+            kind,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: Default::default(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![
+                Vec2 { x: -3.0, y: -3.0 },
+                Vec2 { x: 3.0, y: -3.0 },
+                Vec2 { x: 3.0, y: 3.0 },
+                Vec2 { x: -3.0, y: 3.0 },
+            ],
+            pads: vec![],
+            models: None,
+            generator: None,
+            mechanical_profile: volume.map(|(z, height)| MechanicalPartProfile {
+                definition_id: def_id.into(),
+                source: "test".into(),
+                source_geometry: None,
+                switch_family: None,
+                socket: None,
+                plate_to_pcb,
+                supported_thickness: None,
+                cutouts: vec![],
+                pcb_holes: None,
+                openings: None,
+                clearances: None,
+                clearance_volumes: Some(vec![boardstudio_model::model::CaseOpening {
+                    points: vec![
+                        Vec2 { x: -3.0, y: -3.0 },
+                        Vec2 { x: 3.0, y: -3.0 },
+                        Vec2 { x: 3.0, y: 3.0 },
+                        Vec2 { x: -3.0, y: 3.0 },
+                    ],
+                    z,
+                    height,
+                }]),
+                underside_purpose: None,
+            }),
+            port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
+        });
+        doc.parts.push(Part {
+            keycap: None,
+            outline: None,
+            id: part_id.into(),
+            definition_id: def_id.into(),
+            reference: part_id.to_uppercase(),
+            pose: Pose2 { at, rotation: 0.0 },
+            side: Side::Back,
+            anchor: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        });
+        doc.boards[0].part_ids.push(part_id.into());
+    }
+
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+
+    // 1. Tall Stackable passive: fits underneath, allows Apply, 1 Undo restores, Redo reapplies, compiler matches.
+    let mut stack_doc = make_base_doc("stackable-fit");
+    let p2p = stack_doc.mechanical.as_ref().unwrap().plate_to_pcb;
+    add_part_with_volume(
+        &mut stack_doc,
+        "r_tall",
+        "tall-passive-def",
+        PartKind::Passive,
+        Vec2 { x: 55.0, y: 35.0 },
+        Some((-3.5, 1.9)),
+        p2p,
+    );
+    let stack_rt = new_native_runtime();
+    stack_rt.open_project(stack_doc).unwrap();
+    let stack_scope = stack_rt.scope().unwrap();
+    let stack_accepted = stack_rt.model().accepted.unwrap();
+    let initial_pos = stack_accepted
+        .document
+        .mechanical
+        .as_ref()
+        .unwrap()
+        .battery
+        .as_ref()
+        .unwrap()
+        .at;
+    let initial_height = resolved_mechanical_cached(&stack_accepted, &stack_scope)
+        .unwrap()
+        .0
+        .enclosure_height_mm
+        .unwrap();
+
+    let (mut dom, controller, view, placement_view) = mount_dom_with_view();
+    controller.set_mounting_hole(Some(hole.clone()));
+    controller
+        .enter_from_snapshot(&stack_accepted, &stack_scope, 1, None)
+        .expect("enter stackable session");
+    controller
+        .set_item_position("battery", Vec2 { x: 55.0, y: 35.0 })
+        .expect("move under tall Stackable passive");
+    dom.render_immediate_to_vec();
+    let pv = placement_view.read().clone().expect("placement view");
+    assert!(
+        pv.can_apply(),
+        "tall Stackable passive must allow Apply: {pv:#?}"
+    );
+    let summary = pv.battery_summary.as_ref().expect("battery summary");
+    assert!(!summary.blocked, "unexpected blocker: {summary:?}");
+    assert!(matches!(
+        controller.apply(&stack_rt, Some(view), None, None),
+        Ok(PlacementApplyOutcome::Applied)
+    ));
+    let applied_stack = stack_rt.model().accepted.unwrap();
+    let (applied_asm, _) = resolved_mechanical_cached(&applied_stack, &stack_scope).unwrap();
+    assert!(
+        !applied_asm.generation_blocked,
+        "compiler agrees Stackable fit succeeds: {:?}",
+        applied_asm.diagnostics
+    );
+    let undone = stack_rt.undo().expect("1 Undo restores battery");
+    assert_eq!(
+        undone
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap()
+            .at,
+        initial_pos
+    );
+    assert!(
+        (resolved_mechanical_cached(&undone, &stack_scope)
+            .unwrap()
+            .0
+            .enclosure_height_mm
+            .unwrap()
+            - initial_height)
+            .abs()
+            < 1e-6
+    );
+    let redone = stack_rt.redo().expect("Redo reapplies Stackable move");
+    assert_eq!(
+        redone
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap()
+            .at,
+        Vec2 { x: 55.0, y: 35.0 }
+    );
+
+    // 2. Shallow Protected control under neighboring SW9: solver, UI summary, can_apply, and compiler all block.
+    let mut prot_doc = make_base_doc("protected-under-sw9");
+    add_part_with_volume(
+        &mut prot_doc,
+        "enc1",
+        "shallow-enc-def",
+        PartKind::Encoder,
+        Vec2 { x: 95.0, y: 35.0 },
+        Some((-2.0, 0.4)),
+        p2p,
+    );
+    let prot_rt = new_native_runtime();
+    prot_rt.open_project(prot_doc).unwrap();
+    let prot_scope = prot_rt.scope().unwrap();
+    let prot_accepted = prot_rt.model().accepted.unwrap();
+    let (mut dom_prot, ctrl_prot, view_prot, pv_prot) = mount_dom_with_view();
+    ctrl_prot.set_mounting_hole(Some(hole.clone()));
+    ctrl_prot
+        .enter_from_snapshot(&prot_accepted, &prot_scope, 1, None)
+        .unwrap();
+    ctrl_prot
+        .set_item_position("battery", Vec2 { x: 95.0, y: 35.0 })
+        .unwrap();
+    dom_prot.render_immediate_to_vec();
+    let pv = pv_prot.read().clone().unwrap();
+    assert!(
+        !pv.can_apply(),
+        "shallow Protected under SW9 must block Apply"
+    );
+    let summary = pv.battery_summary.as_ref().unwrap();
+    assert!(summary.blocked);
+    assert!(summary.status_label.contains("ENC1"));
+    assert!(
+        ctrl_prot
+            .apply(&prot_rt, Some(view_prot), None, None)
+            .is_err()
+    );
+    let mut prot_check = (*prot_accepted.document).clone();
+    let bat = prot_check
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap();
+    bat.cable_exit.x += 95.0 - bat.at.x;
+    bat.at = Vec2 { x: 95.0, y: 35.0 };
+    let (prot_compiler, _) = boardstudio_core_mechanical::mechanical::resolve_accepted(
+        &prot_check,
+        &[],
+        None,
+        &mut Default::default(),
+    );
+    assert!(
+        prot_compiler.generation_blocked
+            && prot_compiler
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:component-battery:enc1"),
+        "compiler agrees shallow Protected under SW9 blocks: {:?}",
+        prot_compiler.diagnostics
+    );
+
+    // 3. UnknownObstacle (MissingGeometry courtyard-only): blocked across solver, UI summary, can_apply, and compiler.
+    let mut unk_doc = make_base_doc("unknown-obstacle");
+    add_part_with_volume(
+        &mut unk_doc,
+        "unk1",
+        "courtyard-only-def",
+        PartKind::Passive,
+        Vec2 { x: 60.0, y: 35.0 },
+        None,
+        p2p,
+    );
+    let unk_rt = new_native_runtime();
+    unk_rt.open_project(unk_doc).unwrap();
+    let unk_scope = unk_rt.scope().unwrap();
+    let unk_accepted = unk_rt.model().accepted.unwrap();
+    let (mut dom_unk, ctrl_unk, view_unk, pv_unk) = mount_dom_with_view();
+    ctrl_unk.set_mounting_hole(Some(hole.clone()));
+    ctrl_unk
+        .enter_from_snapshot(&unk_accepted, &unk_scope, 1, None)
+        .unwrap();
+    ctrl_unk
+        .set_item_position("battery", Vec2 { x: 60.0, y: 35.0 })
+        .unwrap();
+    dom_unk.render_immediate_to_vec();
+    let pv = pv_unk.read().clone().unwrap();
+    assert!(!pv.can_apply(), "Unknown obstacle must block Apply");
+    let summary = pv.battery_summary.as_ref().unwrap();
+    assert!(summary.blocked);
+    assert!(
+        summary.status_label.contains("uncharacterized"),
+        "unexpected Unknown status_label: {:?}",
+        summary.status_label
+    );
+    assert!(ctrl_unk.apply(&unk_rt, Some(view_unk), None, None).is_err());
+    let mut unk_check = (*unk_accepted.document).clone();
+    let bat = unk_check
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap();
+    bat.cable_exit.x += 60.0 - bat.at.x;
+    bat.at = Vec2 { x: 60.0, y: 35.0 };
+    let (unk_compiler, _) = boardstudio_core_mechanical::mechanical::resolve_accepted(
+        &unk_check,
+        &[],
+        None,
+        &mut Default::default(),
+    );
+    assert!(
+        unk_compiler.generation_blocked
+            && unk_compiler
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:battery-unknown-obstacle:unk1"),
+        "compiler agrees Unknown obstacle blocks: {:?}",
+        unk_compiler.diagnostics
+    );
+
+    // 4. ExceedsMaxHeight near-boundary (0.02 mm): 2-decimal precision, blocks Apply, moving clear succeeds + 1 Undo + save/reopen.
+    let mut sw9_probe = make_base_doc("sw9-probe");
+    {
+        let bat = sw9_probe
+            .mechanical
+            .as_mut()
+            .unwrap()
+            .battery
+            .as_mut()
+            .unwrap();
+        bat.cable_exit.x += 95.0 - bat.at.x;
+        bat.at = Vec2 { x: 95.0, y: 35.0 };
+    }
+    let sw9_rt = new_native_runtime();
+    sw9_rt.open_project(sw9_probe).unwrap();
+    let sw9_h =
+        resolved_mechanical_cached(&sw9_rt.model().accepted.unwrap(), &sw9_rt.scope().unwrap())
+            .unwrap()
+            .0
+            .enclosure_height_mm
+            .unwrap();
+    let limit = sw9_h - 0.02;
+
+    let mut cap_doc = make_base_doc("max-height-near-boundary");
+    cap_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .max_height_mm = Some(limit);
+    let cap_rt = new_native_runtime();
+    cap_rt.open_project(cap_doc).unwrap();
+    let cap_scope = cap_rt.scope().unwrap();
+    let cap_accepted = cap_rt.model().accepted.unwrap();
+    let (mut dom_cap, ctrl_cap, view_cap, pv_cap) = mount_dom_with_view();
+    ctrl_cap.set_mounting_hole(Some(hole));
+    ctrl_cap
+        .enter_from_snapshot(&cap_accepted, &cap_scope, 1, None)
+        .unwrap();
+
+    // Move under SW9 -> triggers ExceedsMaxHeight by exactly 0.02 mm.
+    ctrl_cap
+        .set_item_position("battery", Vec2 { x: 95.0, y: 35.0 })
+        .unwrap();
+    dom_cap.render_immediate_to_vec();
+    let blocked_pv = pv_cap.read().clone().unwrap();
+    assert!(
+        !blocked_pv.can_apply(),
+        "0.02 mm over-limit move must block Apply"
+    );
+    let req_txt = format_mm_with_violation_precision(sw9_h, 0.02);
+    let expected_headline = format!("Exceeds limit by 0.02 mm · needs {req_txt} mm");
+    assert_eq!(
+        blocked_pv.battery_summary.as_ref().unwrap().status_label,
+        expected_headline
+    );
+    assert!(ctrl_cap.apply(&cap_rt, Some(view_cap), None, None).is_err());
+    ctrl_cap
+        .with_session(|s| {
+            let eval = s.evaluation_for("battery").unwrap();
+            let fit = eval.battery_fit.as_ref().unwrap();
+            assert!(
+                fit.findings
+                    .iter()
+                    .any(|f| matches!(f.reason, BatteryBlockReason::ExceedsMaxHeight { .. }))
+            );
+        })
+        .unwrap();
+
+    // Compiler also rejects the over-limit SW9 pose with "enclosure-max-height".
+    let mut cap_over_check = (*cap_accepted.document).clone();
+    let bat = cap_over_check
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap();
+    bat.cable_exit.x += 95.0 - bat.at.x;
+    bat.at = Vec2 { x: 95.0, y: 35.0 };
+    let (cap_compiler_err, cap_ir_err) = boardstudio_core_mechanical::mechanical::resolve_accepted(
+        &cap_over_check,
+        &[],
+        None,
+        &mut Default::default(),
+    );
+    assert!(
+        cap_compiler_err.generation_blocked
+            && cap_ir_err.is_none()
+            && cap_compiler_err
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:enclosure-max-height")
+    );
+
+    // Move to compliant flush spot -> clears ExceedsMaxHeight, applies in 1 Undo step, survives JSON save/reopen.
+    ctrl_cap
+        .set_item_position("battery", Vec2 { x: 35.0, y: 20.0 })
+        .unwrap();
+    dom_cap.render_immediate_to_vec();
+    let ok_pv = pv_cap.read().clone().unwrap();
+    assert!(ok_pv.can_apply(), "compliant flush move restores Apply");
+    assert!(matches!(
+        ctrl_cap.apply(&cap_rt, Some(view_cap), None, None),
+        Ok(PlacementApplyOutcome::Applied)
+    ));
+    let cap_applied = cap_rt.model().accepted.unwrap();
+    let saved_json = serde_json::to_string(&*cap_applied.document).unwrap();
+    let reopened: ProjectDoc = serde_json::from_str(&saved_json).unwrap();
+    assert_eq!(
+        reopened
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(limit)
+    );
+    let undone_cap = cap_rt.undo().unwrap();
+    assert_eq!(
+        undone_cap
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap()
+            .at,
+        Vec2 { x: 25.0, y: 20.0 }
+    );
+}
