@@ -19,7 +19,7 @@ use i_overlay::mesh::float::{
 use crate::geometry2d::FloatShapes as Shapes;
 
 /// Signed (shoelace) area of a ring; positive is counter-clockwise.
-pub(super) fn signed_ring_area(path: &[[f64; 2]]) -> f64 {
+pub(crate) fn signed_ring_area(path: &[[f64; 2]]) -> f64 {
     let mut sum = 0.0;
     for index in 0..path.len() {
         let [x1, y1] = path[index];

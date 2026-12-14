@@ -1274,14 +1274,24 @@ fn resolve_pipeline(
         joints_and_ports_ms: (stage4_start - stage3_start).max(0.0),
         ..Default::default()
     };
+    // Stage 3 skips all port cuts on an already blocked assembly. Its uncut
+    // stock cannot diagnose a failed USB cut. Preserve the original finding.
+    let (board_ports, fixed_ports) = if resolver.result.generation_blocked {
+        (&[][..], &[][..])
+    } else {
+        (
+            auto_openings.as_slice(),
+            compiled_phase.extra_ports.as_slice(),
+        )
+    };
     let prepared = finalize_and_publish_plate(
         &mut resolver,
         contours,
         &pcb_requirements,
         &component_volumes,
         part_volume_count,
-        &auto_openings,
-        &compiled_phase.extra_ports,
+        board_ports,
+        fixed_ports,
         retain_preparation,
         &now_ms,
         stage4_start,

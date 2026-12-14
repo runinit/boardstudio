@@ -24,6 +24,7 @@ pub use projection::{
     BoardSceneGeometry, OutlineProjection, board_contours, board_outline_scenes,
     board_scene_geometry, outlines, outlines_with_board_reuse,
 };
+pub(crate) use rings::signed_ring_area;
 pub use rings::{
     ensure_ccw, ensure_cw, exact_ring_bounds, exact_ring_contains, exact_ring_contains_strict,
     exact_ring_overlaps_polygon, exact_ring_within_contours, miter_offset_path,

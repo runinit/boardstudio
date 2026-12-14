@@ -337,16 +337,19 @@ fn world_material(
 }
 
 fn shapes_area(shapes: &[FloatPath]) -> f64 {
+    // Overlay rings omit the closing vertex and wind holes opposite the exterior.
     shapes
         .iter()
-        .map(|ring| {
-            let mut area = 0.0;
-            for pair in ring.windows(2) {
-                area += pair[0][0] * pair[1][1] - pair[1][0] * pair[0][1];
-            }
-            (area / 2.0).abs()
-        })
-        .sum()
+        .map(|ring| crate::geometry::signed_ring_area(ring))
+        .sum::<f64>()
+        .abs()
+}
+
+#[test]
+fn obstruction_area_closes_offset_rings_and_subtracts_holes() {
+    let outer = vec![[30., 20.], [34., 20.], [34., 23.], [30., 23.]];
+    let hole = vec![[31., 21.], [31., 22.], [33., 22.], [33., 21.]];
+    assert_eq!(shapes_area(&[outer, hole]), 10.0);
 }
 
 /// Verifies zero remaining stock inside `corridor` across every fixed prepared body.
