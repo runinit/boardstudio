@@ -74,7 +74,7 @@ fn auto_seat_under_controller(
         .active_closure_mounts()
         .map(|mount| mount.mount.clone())
         .collect();
-    under_controller::auto_seat_under_controller(
+    match under_controller::auto_seat_under_controller(
         battery,
         mount,
         corridor,
@@ -82,8 +82,94 @@ fn auto_seat_under_controller(
         &contours,
         &configuration.mounts,
         &closures,
-    )
-    .map_err(|diagnostic| diagnostic.message)
+    ) {
+        Ok(seated) => Ok(seated),
+        Err(diagnostic) => {
+            // Geometric center + off-center grid failed: fall back to the
+            // exact off-center grid search (dimension swap + keepout-aware
+            // exact solves) before explaining. Uses configuration-level
+            // keepouts (mounts/openings); switch-aware placement needs full
+            // resolve context via `search_best_under_controller_placement`.
+            if let Some(seated) = grid_fallback_under_controller(
+                battery,
+                part_id,
+                mount,
+                corridor,
+                configuration,
+                &contours,
+                &closures,
+            ) {
+                return Ok(seated);
+            }
+            Err(diagnostic.message)
+        }
+    }
+}
+
+/// Exact off-center grid fallback for under-controller auto-place: runs
+/// `search_best_under_controller_placement` (bounded corridor grid,
+/// dimension swap, owner-filtered exact solves) with configuration-level
+/// keepouts. Returns the best feasible seat, or `None` when nothing fits.
+fn grid_fallback_under_controller(
+    battery: &MechanicalBattery,
+    part_id: &str,
+    mount: &boardstudio_core_mechanical_base::mechanical::part_mount::ResolvedPartMount,
+    corridor: &boardstudio_core_mechanical_base::mechanical::part_mount::UnderMcuCorridor,
+    configuration: &MechanicalConfiguration,
+    contours: &[Contour],
+    closures: &[Mount],
+) -> Option<MechanicalBattery> {
+    use boardstudio_core_mechanical_base::mechanical::battery_fit::BatteryFitContext;
+    use boardstudio_core_mechanical_base::mechanical::battery_search::{
+        BatterySearchOptions, UnderControllerSearchTarget, search_best_under_controller_placement,
+    };
+    use boardstudio_core_mechanical_base::mechanical::keepouts::KeepoutMap;
+
+    let map = KeepoutMap::from_configuration(configuration);
+    let floor = map.pcb_bottom() - 2.0;
+    let min_pocket_floor_mm =
+        boardstudio_core_mechanical_base::mechanical::dfm::bottom_rules(configuration)
+            .map_or(1.0, |rules| rules.min_pocket_floor.0)
+            .max(1.0);
+    let occupied_bands: Vec<(f64, f64)> = Vec::new();
+    let ctx = BatteryFitContext {
+        config: configuration,
+        nominal_floor_z: floor,
+        occupied_floor_z: floor,
+        min_pocket_floor_mm,
+        board_contours: contours,
+        base_board_contours: None,
+        frame_bounds: None,
+        outer_contours: contours,
+        mounts: &configuration.mounts,
+        closure_mounts: closures,
+        gasket_mode: boardstudio_core_mechanical_base::mechanical::rules::GasketSpec::of(
+            &configuration.architecture,
+        )
+        .is_some(),
+        occupied_bands: &occupied_bands,
+    };
+    let options = BatterySearchOptions {
+        size: battery.size,
+        cable_width: battery.cable_width,
+        reference_pose: None,
+        allowed_angles_deg: None,
+        locked_local_exit: None,
+        recess_in_wedge: battery.recess_in_wedge,
+        follow_underside: battery.follow_underside,
+        recess_in_floor: battery.recess_in_floor,
+        search_margin_mm: configuration.clearance.max(0.5),
+        preset: battery.preset.clone(),
+        allow_dimension_swap: true,
+    };
+    let target = UnderControllerSearchTarget {
+        part_id,
+        mount,
+        corridor,
+    };
+    search_best_under_controller_placement(&ctx, &map, &options, &target, None)
+        .best
+        .map(|ranked| ranked.battery)
 }
 
 /// Applies one change in this domain, or `None` when another domain owns it.

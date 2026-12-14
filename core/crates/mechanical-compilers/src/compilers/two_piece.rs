@@ -452,13 +452,17 @@ fn build_shells(
     // stock below the seam, the exterior shroud as the
     // live-placement/USB-reach perimeter, full-depth manual cuts through the
     // skirt, and the optional seam-gasket groove in the bottom structural
-    // wall. Bottom-up closures are untouched.
+    // wall. Bottom-up closures are untouched. Wave 3G preserves both the
+    // structural skeleton and the exterior shroud directly (no lossy inset).
+    out.structural_shell_contours = outer.clone();
     if let Some(section) = &overlap_section {
         overlap::apply_overlap_to_top(&mut top, section, top_z)
             .map_err(|message| ("shell-overlap", message))?;
         overlap::apply_seam_seat(&mut bottom, section, wall, ctx.document.revision)
             .map_err(|message| ("shell-overlap", message))?;
         out.outer_shell_contours = section.skirt_outer.clone();
+    } else {
+        out.outer_shell_contours = outer.clone();
     }
     if precise {
         add_blind_closure_seats(ctx, &mut top, &closures, seam, closure_depth)?;

@@ -897,6 +897,102 @@ fn wave2_overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
     );
 }
 
+// Wave 3G: live placement preserves the structural skeleton directly
+// alongside the exterior shroud (no lossy inset), on a nonrectangular
+// L-shaped board. Flush (no overlap) keeps both identical as the control.
+#[test]
+fn wave3g_live_placement_preserves_structural_skeleton_directly() {
+    let l_shape = Contour {
+        hole: false,
+        points: vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 60.0, y: 0.0 },
+            Vec2 { x: 60.0, y: 20.0 },
+            Vec2 { x: 20.0, y: 20.0 },
+            Vec2 { x: 20.0, y: 40.0 },
+            Vec2 { x: 0.0, y: 40.0 },
+        ],
+    };
+    let pcb = [l_shape];
+    let flush = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: TwoPieceSpec {
+                parting_seam_z: Some(3.0),
+                ..spec()
+            },
+        }),
+        &pcb,
+    );
+    assert!(!flush.generation_blocked, "{:?}", flush.diagnostics);
+    let flush_live = flush.live_placement.as_ref().expect("live placement");
+    // No-overlap control: structural and exterior coincide on the flush shell.
+    assert!(!flush_live.structural_shell_contours.is_empty());
+    assert_eq!(
+        flush_live.structural_shell_contours, flush_live.outer_shell_contours,
+        "flush structural must equal exterior directly"
+    );
+    assert_eq!(
+        flush_live.structural_shell_contours,
+        body(&flush, "bottom").contours,
+        "flush structural must be the bottom skeleton itself"
+    );
+
+    let overlapped = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: overlap_spec(4.0),
+        }),
+        &pcb,
+    );
+    assert!(
+        !overlapped.generation_blocked,
+        "{:?}",
+        overlapped.diagnostics
+    );
+    let live = overlapped.live_placement.as_ref().expect("live placement");
+    let bottom = body(&overlapped, "bottom");
+    let top = body(&overlapped, "top-case");
+    // Structural is the bottom skeleton itself (bit-identical, not an inset).
+    assert_eq!(
+        live.structural_shell_contours, bottom.contours,
+        "structural must preserve the bottom skeleton directly"
+    );
+    assert_eq!(
+        live.structural_shell_contours,
+        body(&flush, "bottom").contours,
+        "overlap must not shrink the structural skeleton"
+    );
+    // Exterior is the expanded shroud (USB reach + overall dimensions).
+    assert_eq!(
+        crate::geometry2d::contour_bounds(&live.outer_shell_contours),
+        crate::geometry2d::contour_bounds(&top.contours)
+    );
+    assert_ne!(
+        live.structural_shell_contours, live.outer_shell_contours,
+        "overlap must split structural from exterior"
+    );
+    // Region identity: the single L region stays single on both sides.
+    assert_eq!(
+        live.structural_shell_contours
+            .iter()
+            .filter(|c| !c.hole)
+            .count(),
+        1
+    );
+    assert_eq!(
+        live.outer_shell_contours.iter().filter(|c| !c.hole).count(),
+        1
+    );
+    // The concave notch survives on both (lossy insets round it off).
+    for contours in [&live.structural_shell_contours, &live.outer_shell_contours] {
+        let outer = contours.iter().find(|c| !c.hole).unwrap();
+        assert!(
+            outer.points.len() >= 6,
+            "L notch must survive, got {} points",
+            outer.points.len()
+        );
+    }
+}
+
 // Wave 2 (Lane C): a deep near-full-coverage drop still compiles with the skirt
 // band extended, while a drop past the edge-clearance limit blocks with the
 // maximum admissible drop.

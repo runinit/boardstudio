@@ -231,6 +231,7 @@ pub enum NoCorridorReason {
 /// Mount plus corridor classification for an under-controller battery.
 ///
 /// Both the hardware and the corridor use the evaluated board pose.
+#[derive(Clone, Debug)]
 pub struct UnderControllerMount {
     pub mount: Option<ResolvedPartMount>,
     pub corridor: Option<UnderMcuCorridor>,
@@ -713,13 +714,49 @@ pub fn solve_placed_battery_fit(
     solve_battery_fit(ctx, battery, query)
 }
 
+/// Off-center grid positions within a socket corridor, center first then
+/// nearest neighbors: the 3×3 grid at `step` clipped to the corridor
+/// polygon, sorted by distance to the corridor center. Deterministic.
+fn off_center_corridor_positions(corridor: &UnderMcuCorridor, center: Vec2) -> Vec<Vec2> {
+    let (lo, hi) = crate::geometry2d::points_bounds(&corridor.polygon_board);
+    let step = ((hi.x - lo.x).min(hi.y - lo.y) / 4.0).clamp(1.0, 4.0);
+    if !step.is_finite() || step <= 0.0 {
+        return vec![center];
+    }
+    let mut positions = vec![center];
+    for dy in [-1.0, 0.0, 1.0] {
+        for dx in [-1.0, 0.0, 1.0] {
+            if dx == 0.0 && dy == 0.0 {
+                continue;
+            }
+            let at = Vec2 {
+                x: center.x + dx * step,
+                y: center.y + dy * step,
+            };
+            if boardstudio_contracts::polygon_contains(&corridor.polygon_board, at) {
+                positions.push(at);
+            }
+        }
+    }
+    positions.sort_by(|a, b| {
+        let da = (a.x - center.x).hypot(a.y - center.y);
+        let db = (b.x - center.x).hypot(b.y - center.y);
+        da.total_cmp(&db)
+            .then(a.x.total_cmp(&b.x))
+            .then(a.y.total_cmp(&b.y))
+    });
+    positions.dedup_by(|a, b| (a.x - b.x).abs() <= 1e-6 && (a.y - b.y).abs() <= 1e-6);
+    positions
+}
+
 /// Seats one under-controller cell template at the corridor center, keeping
 /// the stored yaw when it fits and trying axis alternatives otherwise.
 ///
-/// Each yaw tries the four edge cable exits in placement order; the first
-/// candidate clearing corridor XY, height, pins, cable housings, board
-/// containment, and mounts wins. Returns the blocking diagnostic when nothing
-/// fits, so Auto-place can explain instead of mis-seating.
+/// Each position (center first, then the off-center grid fallback) tries each
+/// yaw with the four edge cable exits in placement order; the first candidate
+/// clearing corridor XY, height, pins, cable housings, board containment, and
+/// mounts wins. Returns the blocking diagnostic when nothing fits, so
+/// Auto-place can explain instead of mis-seating.
 #[allow(clippy::too_many_arguments)]
 pub fn auto_seat_under_controller(
     battery: &MechanicalBattery,
@@ -731,6 +768,7 @@ pub fn auto_seat_under_controller(
     closure_mounts: &[Mount],
 ) -> Result<MechanicalBattery, UnderControllerDiagnostic> {
     let centered = recenter_battery_in_corridor(battery, corridor);
+    let positions = off_center_corridor_positions(corridor, centered.at);
     let mut angles = vec![normalize_battery_angle_deg(battery.angle_deg)];
     for fallback in UNDER_CONTROLLER_SEAT_ANGLES_DEG {
         if !angles
@@ -741,63 +779,67 @@ pub fn auto_seat_under_controller(
         }
     }
     let mut blocked: Option<UnderControllerDiagnostic> = None;
-    for angle_deg in angles {
-        let exits = battery_edge_exits(
-            centered.at,
-            Vec2 {
-                x: battery.size.x,
-                y: battery.size.y,
-            },
-            angle_deg,
-            UNDER_CONTROLLER_CABLE_STUB_MM,
-        );
-        for cable_exit in exits {
-            let mut candidate = centered.clone();
-            candidate.angle_deg = angle_deg;
-            candidate.cable_exit = cable_exit;
-            let check = check_under_controller_fit(&candidate, mount, corridor, config);
-            if let Some(first) = check.diagnostics.iter().find(|diagnostic| {
-                diagnostic.severity == Severity::Error
-                    && diagnostic.code != "battery-under-controller-above-pcb"
-            }) {
-                // Above-PCB is reported once below; any other corridor
-                // failure blocks this pose.
-                if blocked.is_none() {
-                    blocked = Some(first.clone());
+    for at in &positions {
+        for angle_deg in &angles {
+            let angle_deg = *angle_deg;
+            let exits = battery_edge_exits(
+                *at,
+                Vec2 {
+                    x: battery.size.x,
+                    y: battery.size.y,
+                },
+                angle_deg,
+                UNDER_CONTROLLER_CABLE_STUB_MM,
+            );
+            for cable_exit in exits {
+                let mut candidate = centered.clone();
+                candidate.at = *at;
+                candidate.angle_deg = angle_deg;
+                candidate.cable_exit = cable_exit;
+                let check = check_under_controller_fit(&candidate, mount, corridor, config);
+                if let Some(first) = check.diagnostics.iter().find(|diagnostic| {
+                    diagnostic.severity == Severity::Error
+                        && diagnostic.code != "battery-under-controller-above-pcb"
+                }) {
+                    // Above-PCB is reported once below; any other corridor
+                    // failure blocks this pose.
+                    if blocked.is_none() {
+                        blocked = Some(first.clone());
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if !crate::geometry2d::polygon_within_contours(&check.access, board_contours) {
-                if blocked.is_none() {
-                    blocked = Some(UnderControllerDiagnostic::error(
-                        "battery-under-controller-corridor",
-                        format!(
-                            "Seated battery cable access under controller {:?} crosses the board outline; move the controller inward or narrow the cell.",
-                            mount.part_id(),
-                        ),
-                        vec!["battery".into(), mount.part_id().into()],
-                    ));
+                if !crate::geometry2d::polygon_within_contours(&check.access, board_contours) {
+                    if blocked.is_none() {
+                        blocked = Some(UnderControllerDiagnostic::error(
+                            "battery-under-controller-corridor",
+                            format!(
+                                "Seated battery cable access under controller {:?} crosses the board outline; move the controller inward or narrow the cell.",
+                                mount.part_id(),
+                            ),
+                            vec!["battery".into(), mount.part_id().into()],
+                        ));
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if mounts
-                .iter()
-                .chain(closure_mounts.iter())
-                .any(|mount| mount_hits_battery_access(&check.access, mount))
-            {
-                if blocked.is_none() {
-                    blocked = Some(UnderControllerDiagnostic::error(
-                        "battery-under-controller-corridor",
-                        format!(
-                            "Seated battery under controller {:?} overlaps a mount; move the mount or the controller.",
-                            mount.part_id(),
-                        ),
-                        vec!["battery".into(), mount.part_id().into()],
-                    ));
+                if mounts
+                    .iter()
+                    .chain(closure_mounts.iter())
+                    .any(|mount| mount_hits_battery_access(&check.access, mount))
+                {
+                    if blocked.is_none() {
+                        blocked = Some(UnderControllerDiagnostic::error(
+                            "battery-under-controller-corridor",
+                            format!(
+                                "Seated battery under controller {:?} overlaps a mount; move the mount or the controller.",
+                                mount.part_id(),
+                            ),
+                            vec!["battery".into(), mount.part_id().into()],
+                        ));
+                    }
+                    continue;
                 }
-                continue;
+                return Ok(candidate);
             }
-            return Ok(candidate);
         }
     }
     // Top-face corridors never seat: report the face rule, not a yaw failure.
@@ -1264,6 +1306,58 @@ mod tests {
             auto_seat_under_controller(&template, &mount, &corridor, &config, &board, &[], &[])
                 .unwrap_err();
         assert_eq!(blocked.code, "battery-under-controller-height");
+    }
+
+    #[test]
+    fn auto_seat_falls_back_to_off_center_grid_when_center_blocked() {
+        let document = two_row_controller();
+        let (mount, corridor) = ready_mount(&document);
+        let config = rigid_configuration("board");
+        let board = [rectangle(0.0, 0.0, 60.0, 60.0)];
+        let template = corridor_cell();
+        // Baseline: the center seats when unblocked.
+        let centered =
+            auto_seat_under_controller(&template, &mount, &corridor, &config, &board, &[], &[])
+                .unwrap();
+        let (lo, hi) = crate::geometry2d::points_bounds(&corridor.polygon_board);
+        let corridor_center = Vec2 {
+            x: (lo.x + hi.x) / 2.0,
+            y: (lo.y + hi.y) / 2.0,
+        };
+        assert_eq!(centered.at, corridor_center);
+        // A mount inside the centered body blocks every center yaw/exit, but
+        // the off-center grid (north) still seats inside the corridor.
+        let blocker = Mount {
+            id: "blocker".into(),
+            at: Vec2 {
+                x: corridor_center.x,
+                y: corridor_center.y - 9.0,
+            },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: None,
+            height: None,
+        };
+        let seated = auto_seat_under_controller(
+            &template,
+            &mount,
+            &corridor,
+            &config,
+            &board,
+            &[blocker],
+            &[],
+        )
+        .expect("off-center grid seats around the mount");
+        assert!(
+            (seated.at.x - corridor_center.x).abs() > 1e-6
+                || (seated.at.y - corridor_center.y).abs() > 1e-6,
+            "seat must move off-center, got {:?} vs center {:?}",
+            seated.at,
+            corridor_center
+        );
+        assert_eq!(under_controller_drift_mm(&seated, &corridor), 0.0);
+        let check = check_under_controller_fit(&seated, &mount, &corridor, &config);
+        assert!(check.is_feasible(), "{:?}", check.diagnostics);
     }
 
     #[test]

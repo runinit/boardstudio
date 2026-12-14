@@ -1094,6 +1094,8 @@ impl InternalGasket<'_> {
         // The exterior shroud — not the structural skeleton — is the
         // live-placement and USB-reach perimeter under overlap. On resolution
         // failure the build is already blocked, so fall back to structural.
+        // Wave 3G preserves the structural skeleton directly alongside it.
+        out.structural_shell_contours = self.outer.to_vec();
         out.outer_shell_contours = self
             .overlap_section()
             .ok()

@@ -1577,7 +1577,13 @@ impl ObstacleLabels {
     }
 
     fn owner(&self, id: &str) -> Option<&OwnerLabel> {
-        self.owners.get(id)
+        self.owners.get(id).or_else(|| {
+            // Under-controller solver findings tag the corridor failure mode
+            // (`{part}:corridor`, `{part}:seating`, `{part}:pins`,
+            // `{part}:housing`, `{part}:above-pcb`); attribute to the controller.
+            id.rsplit_once(':')
+                .and_then(|(part, _)| self.owners.get(part))
+        })
     }
 }
 
@@ -2436,10 +2442,12 @@ impl PlacementEvaluator {
                 self.snapshot.battery_fit_context.as_ref(),
             ) {
                 (Some(config), Some(fit_ctx)) => {
-                    let outer_contours = if self.snapshot.outer.is_empty() {
-                        &self.snapshot.base_rings
-                    } else {
+                    let outer_contours = if !self.snapshot.structural.is_empty() {
+                        &self.snapshot.structural
+                    } else if !self.snapshot.outer.is_empty() {
                         &self.snapshot.outer
+                    } else {
+                        &self.snapshot.base_rings
                     };
                     let (mounts, closure_mounts) =
                         split_mounts_by_collection(&self.snapshot.mounts);
@@ -2571,10 +2579,12 @@ impl PlacementEvaluator {
                     (Some(c), Some(f)) => (c, f),
                     _ => return HeightMapSampleKind::Blocked,
                 };
-                let outer_contours = if self.snapshot.outer.is_empty() {
-                    &self.snapshot.base_rings
-                } else {
+                let outer_contours = if !self.snapshot.structural.is_empty() {
+                    &self.snapshot.structural
+                } else if !self.snapshot.outer.is_empty() {
                     &self.snapshot.outer
+                } else {
+                    &self.snapshot.base_rings
                 };
                 let ctx = BatteryFitContext {
                     config,
@@ -3680,10 +3690,12 @@ impl PlacementEvaluator {
                 fit_owned = snapshot.solve_battery_fit(battery)?;
                 &fit_owned
             };
-            let outer_contours = if snapshot.outer.is_empty() {
-                &snapshot.base_rings
-            } else {
+            let outer_contours = if !snapshot.structural.is_empty() {
+                &snapshot.structural
+            } else if !snapshot.outer.is_empty() {
                 &snapshot.outer
+            } else {
+                &snapshot.base_rings
             };
             if let Some((pocket_ring, _, pocket_z)) =
                 recessed_cnc_pocket_for_fit(config, outer_contours, battery, fit)

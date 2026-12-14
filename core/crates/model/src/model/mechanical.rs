@@ -502,6 +502,11 @@ pub struct LivePlacementContext {
     pub battery_fit: Option<LiveBatteryFitContext>,
     pub effective_board_contours: Vec<Contour>,
     pub outer_shell_contours: Vec<Contour>,
+    /// Structural bottom-skeleton perimeter (mounts, lands, battery boundary).
+    /// Preserved directly from the compiler's structural outer (never a lossy
+    /// inset of the shroud); empty on bare fixtures falls back to `outer`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structural_shell_contours: Vec<Contour>,
     pub keepouts: Vec<LiveKeepout>,
     pub datums: LiveStackDatums,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -705,6 +705,26 @@ impl EnclosureDatums {
 /// [`sandwich_resolve_usb`] instead.
 pub const SANDWICH_USB_MIN_ROOF_MM: f64 = 1.5;
 
+/// Longest stock through-bolt (mm) a Sandwich stack auto-validates against
+/// (M2×30, the longest commonly stocked cheese-head machine screw). Stacks
+/// taller than this need custom fasteners; pass an explicit limit to
+/// [`sandwich_validate_bolt_length`] to override.
+pub const SANDWICH_MAX_THROUGH_BOLT_MM: f64 = 30.0;
+
+/// Switch access above the plate (mm) by family: MX/ChocV2 need 5.0 mm of
+/// stem travel + housing, ChocV1 needs 3.5 mm, Gateron LP needs 4.0 mm.
+/// Matches [`crate::mechanical::profiles::switch_mounting_datum`].
+pub fn sandwich_switch_access_above_plate_mm(family: crate::model::MechanicalSwitchFamily) -> f64 {
+    crate::mechanical::profiles::switch_mounting_datum(family)
+}
+
+/// Keycap travel clearance above the plate (mm): 12.0 mm for MX-height
+/// keycaps, 6.0 mm for Choc-height. Matches the keepout envelope in
+/// [`crate::mechanical::keepouts`] (choc vs full-height).
+pub fn sandwich_keycap_clearance_above_plate_mm(choc: bool) -> f64 {
+    if choc { 6.0 } else { 12.0 }
+}
+
 /// Index of the `SwitchPlate` anchor a Sandwich stack elevates from, or `None`
 /// for stacks without one (which start at the bottom instead).
 pub fn sandwich_anchor_index(layers: &[StackLayerSpec]) -> Option<usize> {
@@ -990,6 +1010,78 @@ pub fn sandwich_min_recommended_top_z(
         top += clearance_mm;
     }
     Some(top)
+}
+
+/// Computed Sandwich fit/headroom data for the Case consumer (Wave 3G C1):
+/// upper-bezel geometry, USB resolution, bolt span/validation, and the
+/// minimum recommended top. All elevations are absolute Z (mm).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SandwichFitReport {
+    /// Adjustable upper frame geometry, when the stack has one.
+    pub upper: Option<SandwichUpperGeometry>,
+    /// Finished stack top Z, when the layer list is non-empty.
+    pub stack_top_z: Option<f64>,
+    /// Through-bolt span (`low..high`), matching the compiler joint span.
+    pub bolt_span: Option<(f64, f64)>,
+    /// Bolt validation against `max_bolt_length_mm` (`Ok` fits).
+    pub bolt_validation: Result<(), String>,
+    /// USB-C headroom resolution against the current top, when a USB
+    /// corridor (`usb_bottom_z..usb_top_z`) was supplied.
+    pub usb: Option<SandwichUsbResolution>,
+    /// Minimum recommended stack top Z (switch access + USB + components).
+    pub min_recommended_top_z: Option<f64>,
+}
+
+/// Computes [`SandwichFitReport`] for `layers` at `datums`.
+///
+/// `usb` is the resolved USB corridor Z band (`None` skips USB resolution);
+/// `switch_access_above_plate_mm` is the max family datum (see
+/// [`sandwich_switch_access_above_plate_mm`]); `component_top_z` is the max
+/// occupied component top above the plate (`None` skips). `clearance_mm` pads
+/// the minimum recommended top; `max_bolt_length_mm` overrides
+/// [`SANDWICH_MAX_THROUGH_BOLT_MM`] when finite positive.
+#[allow(clippy::too_many_arguments)]
+pub fn sandwich_fit_report(
+    layers: &[StackLayerSpec],
+    datums: &EnclosureDatums,
+    usb: Option<(f64, f64)>,
+    switch_access_above_plate_mm: f64,
+    component_top_z: Option<f64>,
+    clearance_mm: f64,
+    max_bolt_length_mm: Option<f64>,
+) -> SandwichFitReport {
+    let upper = sandwich_upper_geometry(layers, datums);
+    let stack_top_z = sandwich_resolved_top_z(layers, datums.bottom_z, datums.plate_bottom);
+    let bolt_span = sandwich_bolt_span_mm(layers, datums);
+    let max_bolt = max_bolt_length_mm
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(SANDWICH_MAX_THROUGH_BOLT_MM);
+    let bolt_validation = match bolt_span {
+        Some(span) => sandwich_validate_bolt_length(span, max_bolt),
+        None => Err("This Sandwich stack has no layers to bolt.".into()),
+    };
+    let usb_resolution = usb.and_then(|(bottom, top)| {
+        sandwich_resolve_usb(layers, datums, bottom, top, SANDWICH_USB_MIN_ROOF_MM)
+    });
+    let usb_enclosed_top_z = usb_resolution.as_ref().map(|resolution| match resolution {
+        SandwichUsbResolution::FitsEnclosed { top_z, .. } => *top_z,
+        SandwichUsbResolution::RaiseTopCase { required_top_z, .. } => *required_top_z,
+    });
+    let min_recommended_top_z = sandwich_min_recommended_top_z(
+        datums.plate_top,
+        switch_access_above_plate_mm,
+        usb_enclosed_top_z,
+        component_top_z,
+        clearance_mm,
+    );
+    SandwichFitReport {
+        upper,
+        stack_top_z,
+        bolt_span,
+        bolt_validation,
+        usb: usb_resolution,
+        min_recommended_top_z,
+    }
 }
 
 fn two_piece_spec(architecture: &EnclosureArchitecture) -> Option<&TwoPieceSpec> {
@@ -1379,6 +1471,70 @@ mod tests {
         assert!(sandwich_validate_bolt_length((0.0, 0.0), 10.0).is_err());
         assert!(sandwich_validate_bolt_length(span, 0.0).is_err());
         assert_eq!(sandwich_bolt_span_mm(&[], &datums), None);
+    }
+
+    // Wave 3G C1: the Case fit report bundles upper geometry, USB headroom,
+    // bolt validation, and the minimum recommended top in one call.
+    #[test]
+    fn sandwich_fit_report_bundles_geometry_headroom_and_bolt_validation() {
+        use crate::test_support::framed_sandwich_layers;
+        let layers = framed_sandwich_layers();
+        let mut config = rigid_configuration("board");
+        config.architecture = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        // Fitting USB corridor (top 6.0 + 1.5 roof = 7.5 under the 8.0 top).
+        let fitting = sandwich_fit_report(&layers, &datums, Some((4.0, 6.0)), 5.0, None, 0.5, None);
+        assert_eq!(
+            fitting.upper.as_ref().map(|u| (u.top_z, u.thickness_mm)),
+            Some((8.0, 3.0))
+        );
+        assert_eq!(fitting.stack_top_z, Some(8.0));
+        assert!(fitting.bolt_span.is_some());
+        assert!(fitting.bolt_validation.is_ok());
+        assert!(matches!(
+            fitting.usb,
+            Some(SandwichUsbResolution::FitsEnclosed { .. })
+        ));
+        // Switch access (plate_top 5.0 + 5.0 MX) dominates the fitting USB top.
+        assert_eq!(fitting.min_recommended_top_z, Some(10.5));
+        // Tall USB corridor forces raise-to-fit with exact numbers.
+        let raised = sandwich_fit_report(&layers, &datums, Some((4.0, 9.0)), 5.0, None, 0.5, None);
+        assert!(matches!(
+            raised.usb,
+            Some(SandwichUsbResolution::RaiseTopCase {
+                required_top_z: 10.5,
+                raised_upper_thickness_mm: 5.5,
+                ..
+            })
+        ));
+        assert_eq!(raised.min_recommended_top_z, Some(11.0));
+        // A 40 mm stack exceeds the stock M2x30 bolt.
+        let mut tall = layers.clone();
+        tall[1].thickness = 30.0;
+        let bolted = sandwich_fit_report(&tall, &datums, None, 5.0, None, 0.5, None);
+        assert!(bolted.bolt_validation.is_err());
+        // Explicit longer bolts override the stock limit.
+        let custom = sandwich_fit_report(&tall, &datums, None, 5.0, None, 0.5, Some(50.0));
+        assert!(custom.bolt_validation.is_ok());
+        // Empty stacks report no geometry with a bolt error.
+        let empty = sandwich_fit_report(&[], &datums, None, 5.0, None, 0.5, None);
+        assert!(empty.upper.is_none());
+        assert!(empty.stack_top_z.is_none());
+        assert!(empty.bolt_span.is_none());
+        assert!(empty.bolt_validation.is_err());
+        // Switch/keycap helpers match the keepout envelopes.
+        assert_eq!(
+            sandwich_switch_access_above_plate_mm(crate::model::MechanicalSwitchFamily::Mx),
+            5.0
+        );
+        assert_eq!(
+            sandwich_switch_access_above_plate_mm(crate::model::MechanicalSwitchFamily::ChocV1),
+            3.5
+        );
+        assert_eq!(sandwich_keycap_clearance_above_plate_mm(true), 6.0);
+        assert_eq!(sandwich_keycap_clearance_above_plate_mm(false), 12.0);
     }
 
     // Lane B B1/B2: moving mounts take the gasket envelope once; fixed mounts

@@ -67,6 +67,8 @@ pub struct CompiledEnclosure {
     pub live_gasket: Option<LiveGasketContext>,
     pub live_magnetic_shell: Option<LiveMagneticShell>,
     pub outer_shell_contours: Vec<Contour>,
+    /// Preserved structural outer (bottom skeleton); empty means flush/no overlap.
+    pub structural_shell_contours: Vec<Contour>,
     pub generation_blocked: bool,
 }
 

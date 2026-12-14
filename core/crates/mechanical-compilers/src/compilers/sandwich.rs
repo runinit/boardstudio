@@ -40,6 +40,9 @@ impl ArchitectureCompiler for SandwichCompiler {
                 occupied_bands.push((volume.z, volume.z + volume.height));
             }
         }
+        // Wave 3G C1: keycap travel bands above the plate, so solid lids
+        // intersecting keycap envelopes fail via the occupied-band check.
+        occupied_bands.extend(sandwich_keycap_bands(ctx));
         let Ok(validation) = validate_sandwich_stack(&self.layers, ctx.datums, &occupied_bands)
         else {
             return blocked(
@@ -62,6 +65,7 @@ impl ArchitectureCompiler for SandwichCompiler {
         );
         let mut out = CompiledEnclosure::default();
         emit_usb_headroom_assistance(ctx, &self.layers, &mut out);
+        emit_sandwich_auto_validation(ctx, &self.layers, elevations, &mut out);
         let low = elevations[0];
         let high = elevations[self.layers.len()];
         if validation.battery_below_bottom {
@@ -285,6 +289,107 @@ fn emit_usb_headroom_assistance(
             ),
             vec![format!("layer:{upper_id}"), port.part_id.clone()],
         );
+    }
+}
+
+/// Keycap travel Z bands above the plate for parts with keycaps on the
+/// compiled board (6 mm Choc, 12 mm full-height). Solid Sandwich layers
+/// intersecting these fail via `validate_sandwich_stack` occupied bands.
+fn sandwich_keycap_bands(ctx: &CompileContext<'_>) -> Vec<(f64, f64)> {
+    use crate::mechanical::profiles::effective_family;
+    let Some(board) = ctx
+        .document
+        .boards
+        .iter()
+        .find(|board| board.id == ctx.config.board_id)
+    else {
+        return Vec::new();
+    };
+    let plate_top = ctx.datums.plate_top;
+    if !plate_top.is_finite() {
+        return Vec::new();
+    }
+    let mut bands = Vec::new();
+    for part in ctx
+        .document
+        .parts
+        .iter()
+        .filter(|part| board.part_ids.contains(&part.id))
+    {
+        let definition = ctx
+            .document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id);
+        let Some(keycap) = part.keycap.or(definition.and_then(|d| d.keycap)) else {
+            continue;
+        };
+        if ![keycap.x, keycap.y]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0)
+        {
+            continue;
+        }
+        let choc = definition.is_some_and(|definition| {
+            matches!(
+                effective_family(ctx.config, part, definition),
+                Some(MechanicalSwitchFamily::ChocV1 | MechanicalSwitchFamily::ChocV2)
+            )
+        });
+        let clearance = if choc { 6.0 } else { 12.0 };
+        bands.push((plate_top, plate_top + clearance));
+    }
+    bands
+}
+
+/// Wave 3G C1 auto-validation: through-bolt length against stock fasteners
+/// (error) and closed lids above the plate blocking switch access (warning).
+fn emit_sandwich_auto_validation(
+    ctx: &CompileContext<'_>,
+    layers: &[StackLayerSpec],
+    elevations: &[f64],
+    out: &mut CompiledEnclosure,
+) {
+    use crate::mechanical::datums::{
+        SANDWICH_MAX_THROUGH_BOLT_MM, sandwich_bolt_span_mm, sandwich_validate_bolt_length,
+    };
+    if let Some(span) = sandwich_bolt_span_mm(layers, ctx.datums)
+        && let Err(message) = sandwich_validate_bolt_length(span, SANDWICH_MAX_THROUGH_BOLT_MM)
+    {
+        push_issue(
+            out,
+            "sandwich-bolt-length",
+            Severity::Error,
+            &message,
+            vec!["bottom".into()],
+        );
+    }
+    let plate_top = ctx.datums.plate_top;
+    if plate_top.is_finite() {
+        let anchor = layers
+            .iter()
+            .position(|l| l.kind == StackLayerKind::SwitchPlate);
+        for (index, layer) in layers.iter().enumerate() {
+            let base = elevations.get(index).copied().unwrap_or(f64::NAN);
+            // Closed plates above the switch plate cover the switches: flag
+            // switch access (keycap travel bands already block Z collisions).
+            if layer.kind == StackLayerKind::ClosedPlate
+                && base.is_finite()
+                && base >= plate_top - 1e-6
+                && Some(index) != anchor
+            {
+                push_issue(
+                    out,
+                    "sandwich-switch-access",
+                    Severity::Warning,
+                    &format!(
+                        "Closed Sandwich layer '{}' sits above the switch plate ({base:.2} mm); switches under it cannot be accessed without removing the lid.",
+                        layer.name,
+                    ),
+                    vec![format!("layer:{}", layer.id)],
+                );
+            }
+        }
     }
 }
 
@@ -696,6 +801,80 @@ mod tests {
             warning.message.contains("top-edge notch"),
             "{}",
             warning.message
+        );
+    }
+
+    // Wave 3G C1: auto-validation errors when the stack exceeds stock M2x30
+    // bolts, warns when a closed lid covers switch access, and fails solid
+    // lids that intersect keycap travel bands.
+    #[test]
+    fn sandwich_auto_validation_covers_bolt_switch_access_and_keycap_travel() {
+        use crate::test_support::{definition, part_at};
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+
+        // 1. A 37.5 mm stack exceeds the stock 30 mm through-bolt: error.
+        let mut tall = crate::test_support::framed_sandwich_layers();
+        tall[1].thickness = 30.0;
+        let bolted = compile(
+            &document(EnclosureArchitecture::Sandwich {
+                layers: tall.clone(),
+            }),
+            &pcb,
+            SandwichCompiler { layers: tall },
+        );
+        assert!(bolted.generation_blocked, "{:?}", bolted.diagnostics);
+        assert!(
+            bolted.diagnostics.iter().any(|d| {
+                d.id == "mechanical:sandwich-bolt-length" && d.severity == Severity::Error
+            }),
+            "{:?}",
+            bolted.diagnostics
+        );
+
+        // 2. A closed lid above the switch plate covers switch access: warning
+        // only (no keycap parts, no Z collision with the PCB band).
+        let mut lidded = crate::test_support::framed_sandwich_layers();
+        lidded.push(layer("lid", StackLayerKind::ClosedPlate, 2.0, None));
+        let covered = compile(
+            &document(EnclosureArchitecture::Sandwich {
+                layers: lidded.clone(),
+            }),
+            &pcb,
+            SandwichCompiler { layers: lidded },
+        );
+        assert!(!covered.generation_blocked, "{:?}", covered.diagnostics);
+        assert!(
+            covered.diagnostics.iter().any(|d| {
+                d.id == "mechanical:sandwich-switch-access"
+                    && d.severity == Severity::Warning
+                    && d.target_ids.iter().any(|t| t == "layer:lid")
+            }),
+            "{:?}",
+            covered.diagnostics
+        );
+
+        // 3. The same lid intersects the 12 mm keycap travel band above the
+        // plate once a keycapped switch is placed: occupied-layer error.
+        let mut keyed = crate::test_support::framed_sandwich_layers();
+        keyed.push(layer("lid", StackLayerKind::ClosedPlate, 2.0, None));
+        let mut doc = document(EnclosureArchitecture::Sandwich {
+            layers: keyed.clone(),
+        });
+        let mut switch = part_at("sw", "sw-def", 30.0, 20.0);
+        switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        doc.boards[0].part_ids.push(switch.id.clone());
+        doc.parts.push(switch);
+        doc.definitions.push(definition("sw-def", "switch", None));
+        let blocked = compile(&doc, &pcb, SandwichCompiler { layers: keyed });
+        assert!(blocked.generation_blocked, "{:?}", blocked.diagnostics);
+        assert!(
+            blocked.diagnostics.iter().any(|d| {
+                d.id == "mechanical:sandwich-occupied-z"
+                    && d.severity == Severity::Error
+                    && d.target_ids.iter().any(|t| t == "layer:lid")
+            }),
+            "{:?}",
+            blocked.diagnostics
         );
     }
 }

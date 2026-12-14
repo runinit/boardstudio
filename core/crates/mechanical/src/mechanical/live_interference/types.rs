@@ -64,6 +64,9 @@ pub struct LiveClearanceSnapshot {
     pub(super) keepouts: Vec<SnapshotKeepout>,
     pub(super) base_rings: Vec<Contour>,
     pub(super) outer: Vec<Contour>,
+    /// Structural skeleton (mounts/lands/battery boundary, excluding the
+    /// overlap sliding gap). Empty on bare fixtures falls back to `outer`.
+    pub(super) structural: Vec<Contour>,
     pub(super) holes: Vec<Vec<Vec2>>,
     pub(super) supports: Vec<MechanicalGasketSupport>,
     pub(super) tracks: Vec<MechanicalGasketTrack>,
@@ -104,6 +107,13 @@ pub struct LiveClearanceSnapshot {
     /// matching persisted `SetClosureMounts` behavior.
     pub(super) materialize_closure_span: bool,
     pub(super) config: Option<MechanicalConfiguration>,
+    /// Evaluated under-controller mounts by part id (Wave 3G): resolved once
+    /// at snapshot build with `evaluated_part`, so draft battery fit uses the
+    /// same contacts/owner filtering as committed `solve_placed_battery_fit`.
+    pub(super) under_controller_mounts: std::collections::BTreeMap<
+        String,
+        boardstudio_core_mechanical_base::mechanical::battery_under_controller::UnderControllerMount,
+    >,
 }
 
 impl BatteryObstacleQuery for LiveClearanceSnapshot {
@@ -217,10 +227,13 @@ impl LiveClearanceSnapshot {
     ) -> Option<BatteryFitResult> {
         let config = self.config.as_ref()?;
         let fit_ctx = self.battery_fit_context.as_ref()?;
-        let outer_contours = if self.outer.is_empty() {
-            &self.base_rings
-        } else {
+        // Battery pocket/tilt lives in the structural tub, never the shroud.
+        let outer_contours = if !self.structural.is_empty() {
+            &self.structural
+        } else if !self.outer.is_empty() {
             &self.outer
+        } else {
+            &self.base_rings
         };
         let ctx = BatteryFitContext {
             config,
@@ -236,6 +249,27 @@ impl LiveClearanceSnapshot {
             gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture).is_some(),
             occupied_bands: &fit_ctx.occupied_bands,
         };
+        // Under-controller cells solve against the pre-resolved evaluated mount
+        // (owner-filtered + corridor findings), exactly like committed
+        // `solve_placed_battery_fit`; manual cells solve plainly. A missing
+        // mount (unknown part) solves plainly plus one unknown-obstacle
+        // finding so the draft blocks while edits report the precise cause.
+        if let BatteryPlacement::UnderController { part_id } = &battery.placement {
+            if let Some(resolved) = self.under_controller_mounts.get(part_id) {
+                return Some(
+                    boardstudio_core_mechanical_base::mechanical::battery_under_controller::solve_under_controller_fit(
+                        &ctx, battery, self, part_id, resolved,
+                    ),
+                );
+            }
+            let mut fit = solve_battery_fit(&ctx, Some(battery), self);
+            fit.findings.extend(
+                boardstudio_core_mechanical_base::mechanical::battery_under_controller::under_controller_unready_findings(
+                    part_id,
+                ),
+            );
+            return Some(fit);
+        }
         Some(solve_battery_fit(&ctx, Some(battery), self))
     }
 }

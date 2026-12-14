@@ -25,6 +25,8 @@ pub enum MechanicalPreviewPatch {
     BezelTopHeightMm(f64),
     TrayRimHeightMm(Option<f64>),
     BatteryAngleDeg(f64),
+    /// Sandwich upper bezel/frame thickness above the switch plate (C1).
+    SandwichUpperBezelThicknessMm(f64),
 }
 
 /// Preview-only compilation options for [`resolve_preview_bodies`].
@@ -138,11 +140,22 @@ pub fn resolve_preview_bodies_with_outline(
             (bat.cable_exit, bat.angle_deg) =
                 (part_geometry::rotated_battery_exit(bat, next), next);
         }
+        SandwichUpperBezelThicknessMm(h) => match &mut cfg.architecture {
+            EA::Sandwich { layers } => {
+                *layers = crate::mechanical::datums::sandwich_set_upper_thickness(layers, h)
+                    .map_err(|message| {
+                        format!("Sandwich upper bezel preview rejected: {message}")
+                    })?;
+            }
+            _ => return Err("Sandwich upper bezel requires a Sandwich architecture.".into()),
+        },
     }
     match patch {
         TypingAngleDeg(_) | TentingAngleDeg(_) | FrontChinHeightMm(_) | TopChamferMm(_)
         | BottomChamferMm(_) => cfg.exterior_profile.validate()?,
-        BezelTopHeightMm(_) | TrayRimHeightMm(_) => cfg.architecture.validate()?,
+        BezelTopHeightMm(_) | TrayRimHeightMm(_) | SandwichUpperBezelThicknessMm(_) => {
+            cfg.architecture.validate()?
+        }
         _ => {}
     }
     eff.mechanical = Some(cfg);
@@ -399,5 +412,56 @@ mod tests {
                 .len()
         };
         assert!(bot_n(P::WallThickness(2.5)) < n && bot_n(P::TypingAngleDeg(6.0)) >= n);
+    }
+
+    #[test]
+    fn preview_sandwich_upper_bezel_moves_only_the_stack_top() {
+        let (mut doc, bc) = fixture(false);
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.architecture = m::EnclosureArchitecture::Sandwich {
+            layers: framed_sandwich_layers(),
+        };
+        // The bezel slider test needs no battery; the fixture cell would sit
+        // below the sandwich base and block the preview. Flat underside too:
+        // tilt sculpting anchors the wedge clip to stack geometry, which the
+        // bezel legitimately moves.
+        cfg.battery = None;
+        cfg.exterior_profile = m::ExteriorProfileSpec::default();
+        let (target, opts) = (
+            MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+            PreviewCompileOptions::default(),
+        );
+        let run = |d, c, p| resolve_preview_bodies(d, c, &target, &p, &opts);
+        let base = run(&doc, &bc, P::SandwichUpperBezelThicknessMm(3.0)).unwrap();
+        assert!(!base.blocked, "{:?}", base.summary_diagnostic);
+        let raised = run(&doc, &bc, P::SandwichUpperBezelThicknessMm(5.0)).unwrap();
+        assert!(!raised.blocked, "{:?}", raised.summary_diagnostic);
+        // Only the bezel stack entry moves; PCB/plate/bottom entries are identical.
+        assert_eq!(base.stack.len(), raised.stack.len());
+        for (before, after) in base.stack.iter().zip(&raised.stack) {
+            if before.id == "layer:bezel" {
+                assert_eq!((before.thickness, after.thickness), (3.0, 5.0));
+                assert!((after.z - before.z).abs() < 1e-9);
+            } else {
+                assert_eq!((before.z, before.thickness), (after.z, after.thickness));
+            }
+        }
+        // Only the bezel body rebuilds; the bottom skeleton is untouched.
+        assert_eq!(ops(&base.bodies, "bottom"), ops(&raised.bodies, "bottom"));
+        assert_ne!(
+            ops(&base.bodies, "layer:bezel"),
+            ops(&raised.bodies, "layer:bezel")
+        );
+        // Rejects non-Sandwich architectures and non-positive thickness.
+        let (rigid, _) = fixture(false);
+        assert!(run(&rigid, &bc, P::SandwichUpperBezelThicknessMm(3.0)).is_err());
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                run(&doc, &bc, P::SandwichUpperBezelThicknessMm(bad)).is_err(),
+                "thickness {bad} must be rejected"
+            );
+        }
     }
 }
