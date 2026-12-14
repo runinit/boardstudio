@@ -1,6 +1,7 @@
 //! Renders the generator jobs of an export plan in process: net allocation,
 //! model-path rewriting, arc upgrades and the split into footprints and board
 //! objects, which the page used to delegate to a worker.
+use boardstudio_footprints::Expr;
 use boardstudio_footprints::bundled;
 use boardstudio_footprints::export::export_forms;
 use boardstudio_footprints::models::{model_bindings, preview_model_paths};
@@ -45,7 +46,7 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
             }
         };
         let part: PartRef = convert(&job.part).map_err(conversion)?;
-        let forms = bundled()
+        let mut forms = bundled()
             .render(
                 &job.definition.id,
                 &generator,
@@ -53,6 +54,40 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
                 &mut nets as &mut dyn NetIndexer,
             )
             .map_err(generator_error)?;
+        if matches!(
+            generator.source.as_str(),
+            "ceoloide/mcu_nice_nano" | "ceoloide/mcu_supermini_nrf52840"
+        ) && job.definition.models.is_none()
+            && job
+                .part
+                .generator_parameter(&job.definition, "mcu_3dmodel_xyz_offset")
+                .is_none_or(|v| v.is_null())
+            && let ExportTarget::Board { board_id } = &plan.target
+        {
+            let doc = &plan.captured_document;
+            let board = doc
+                .boards
+                .iter()
+                .find(|b| &b.id == board_id)
+                .ok_or_else(|| validation("Missing MCU board"))?;
+            let definitions = doc.definitions.iter().map(|d| (d.id.as_str(), d)).collect();
+            let mount = socket_hardware::resolve_mount(
+                doc,
+                board,
+                &job.part,
+                &job.definition,
+                &definitions,
+            )?;
+            let back = job.part.side == Side::Back;
+            let face_back = mount.mounting_face()
+                == boardstudio_core_mechanical_base::mechanical::keepouts::Band::PcbBottom;
+            let lift = if back == face_back {
+                mount.board_offset_mm()
+            } else {
+                -mount.board_offset_mm()
+            };
+            lift_default_mcu_model(&mut forms, lift)?;
+        }
         let bindings = model_bindings(&forms).map_err(generator_error)?;
         let paths = preview_model_paths(&bindings, &plan.model_paths).map_err(generator_error)?;
         let exported = export_forms(forms, &paths).map_err(generator_error)?;
@@ -77,6 +112,37 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
         });
     }
     Ok(results)
+}
+
+// Both MCU generators emit one controller model. Keep its authored origin,
+// rotations and layer flip, applying only the additional seating distance.
+fn lift_default_mcu_model(forms: &mut [Expr], lift: f64) -> Result<(), ArtifactError> {
+    if lift == 0.0 {
+        return Ok(());
+    }
+    fn child_mut<'a>(items: &'a mut [Expr], name: &str) -> Option<&'a mut Vec<Expr>> {
+        items.iter_mut().find_map(|item| match item {
+            Expr::List(nodes) if matches!(nodes.first(), Some(Expr::Atom(head)) if head == name) => Some(nodes),
+            _ => None,
+        })
+    }
+    for form in forms {
+        let Expr::List(nodes) = form else { continue };
+        let Some(model) = child_mut(nodes, "model") else {
+            continue;
+        };
+        let Some(Expr::Atom(z)) = child_mut(model, "offset")
+            .and_then(|offset| child_mut(offset, "xyz"))
+            .and_then(|xyz| xyz.get_mut(3))
+        else {
+            return Err(validation("Generated MCU model has no Z offset"));
+        };
+        *z = num(z
+            .parse::<f64>()
+            .map_err(|_| validation("Invalid MCU model Z offset"))?
+            + lift)?;
+    }
+    Ok(())
 }
 
 /// Prepare, render and assemble a board preview in one step.
@@ -163,6 +229,28 @@ fn needs_arc_upgrade(form: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seating_preserves_generated_origin_and_layer_direction() {
+        for (origin, lift, expected) in [(1.6, 2.41, 4.01), (-3.2, -4.5, -7.7), (0.0, 0.0, 0.0)] {
+            let mut forms = boardstudio_footprints::sexpr::parse_forms(&format!(
+                "(footprint mcu (model test (offset (xyz 1 2 {origin})) (rotate (xyz 0 180 0))))"
+            ))
+            .unwrap();
+            lift_default_mcu_model(&mut forms, lift).unwrap();
+            let model = &model_bindings(&forms).unwrap()[0];
+            assert_eq!(
+                model.offset,
+                Vec3 {
+                    x: 1.0,
+                    // Model bindings convert KiCad Y-down to board Y-up.
+                    y: -2.0,
+                    z: expected
+                }
+            );
+            assert_eq!(model.rotation.y, 180.0);
+        }
+    }
 
     #[test]
     fn arc_scan_matches_upgrade_triggers() {

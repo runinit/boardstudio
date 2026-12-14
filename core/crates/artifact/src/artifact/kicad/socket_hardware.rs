@@ -64,7 +64,7 @@ fn rect_len(rect: &[Vec2; 2]) -> f64 {
     ((rect[1].x - rect[0].x).max(rect[1].y - rect[0].y)).max(0.0)
 }
 
-fn resolve_mount(
+pub(super) fn resolve_mount(
     document: &ProjectDoc,
     board: &Board,
     part: &Part,
@@ -359,12 +359,32 @@ pub fn socket_model_emissions(
     let (housing_h, carrier_h, pin_top, _) = mount_z_spans(socket, standoff_mm);
     let pins = part_mount::has_pins(socket);
     let mut emissions = Vec::new();
+    // KiCad already reflects B-side models. Convert the support plane to
+    // that footprint frame and reverse only Z for a face/layer mismatch.
+    let back = part.side == Side::Back;
+    let support = if back {
+        -board.thickness - mount.support_face_z()
+    } else {
+        mount.support_face_z()
+    };
+    let reversed = back
+        != (mount.mounting_face()
+            == boardstudio_core_mechanical_base::mechanical::keepouts::Band::PcbBottom);
+    let lower = |start: f64, height: f64| {
+        if reversed {
+            support - start - height
+        } else {
+            support + start
+        }
+    };
     let mut seen = BTreeSet::new();
     for group in mount.groups() {
         let rects: Vec<([Vec2; 2], f64, f64)> = group
             .housing_footprint
             .iter()
-            .filter_map(|polygon| polygon_rect(polygon).map(|rect| (rect, 0.0, housing_h)))
+            .filter_map(|polygon| {
+                polygon_rect(polygon).map(|rect| (rect, lower(0.0, housing_h), housing_h))
+            })
             .filter(|(_, _, height)| *height > 1e-9)
             .collect();
         let contacts = group.positions_footprint.clone();
@@ -373,7 +393,10 @@ pub fn socket_model_emissions(
         }
         let tails = if pins {
             (
-                -(mount.pcb_thickness_mm() + TAIL_PROTRUSION_MM),
+                lower(
+                    -(mount.pcb_thickness_mm() + TAIL_PROTRUSION_MM),
+                    TAIL_PROTRUSION_MM,
+                ),
                 TAIL_PROTRUSION_MM,
             )
         } else {
@@ -396,13 +419,21 @@ pub fn socket_model_emissions(
                     .housing_footprint
                     .iter()
                     .filter_map(|polygon| {
-                        polygon_rect(polygon).map(|rect| (rect, standoff_mm - carrier_h, carrier_h))
+                        polygon_rect(polygon).map(|rect| {
+                            (rect, lower(standoff_mm - carrier_h, carrier_h), carrier_h)
+                        })
                     })
                     .collect()
             } else {
                 Vec::new()
             };
-            let Some(spec) = encode_mcu_spec(mcu_pin, (0.0, pin_top), &carriers, &contacts) else {
+            let pin_start = lower(0.0, pin_top);
+            let Some(spec) = encode_mcu_spec(
+                mcu_pin,
+                (pin_start, pin_start + pin_top),
+                &carriers,
+                &contacts,
+            ) else {
                 continue;
             };
             if seen.insert(spec.clone()) {
@@ -1092,6 +1123,21 @@ mod tests {
         let board = &document.boards[0];
         let child = &document.parts[1];
         let child_definition = &document.definitions[1];
+        let mount = resolve_mount(&document, board, child, child_definition, &definitions).unwrap();
+        assert!(mount.support_face_z() > 1.0);
+        for emission in
+            socket_model_emissions(&document, board, child, child_definition, &definitions).unwrap()
+        {
+            let spec = decode_socket_spec(
+                parametric_socket_spec_from_asset_id(&emission.asset_id).unwrap(),
+            )
+            .unwrap();
+            let base = match emission.owner {
+                SocketHardwareOwner::Pcb => spec.rect_spans[0].0,
+                SocketHardwareOwner::Mcu => spec.pin_span.unwrap().0,
+            };
+            assert!((base - mount.support_face_z()).abs() < 1e-6);
+        }
         let pieces =
             socket_hardware_pieces(&document, board, child, child_definition, &definitions)
                 .expect("stacked pieces");
