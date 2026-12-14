@@ -2921,6 +2921,7 @@ mod magnetic_rail_placement_case {
                 },
             }],
             mirrored: None,
+            battery_fit: None,
         }];
         let rows = placement_blocker_rows(&draft, &evaluations, |_| PlacementHalf::Left);
         assert_eq!(rows.len(), 1);

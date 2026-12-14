@@ -71,12 +71,14 @@ fn placement_live_frame_builds_primary_and_mirrored_proxies_reuses_buffers_and_t
                 },
             ],
             mirrored: Some(PlacementGeometry::ScrewBore(mirrored_bore.clone())),
+            battery_fit: None,
         },
         PlacementEvaluation {
             item_id: "g1".into(),
             geometry: Some(PlacementGeometry::GasketSolid(solid.clone())),
             obstacles: vec![],
             mirrored: Some(PlacementGeometry::GasketSolid(solid)),
+            battery_fit: None,
         },
     ];
     let mut refs = BTreeMap::new();
@@ -194,6 +196,7 @@ fn tadpole_eval(primary: Vec2, mirrored: Option<Vec2>) -> PlacementEvaluation {
             },
         }],
         mirrored: mirrored.map(|at| PlacementGeometry::GasketSolid(tadpole_solid(at))),
+        battery_fit: None,
     }
 }
 
@@ -357,6 +360,7 @@ fn magnet_pocket_and_magnetic_rail_build_opposed_proxies_mirror_and_reuse_buffer
             },
         }],
         mirrored: Some(PlacementGeometry::MagnetPocket(pocket.clone())),
+        battery_fit: None,
     };
     let (frame1, _) = build_placement_live_frame(
         &mut cache,
@@ -481,12 +485,14 @@ fn magnet_pocket_and_magnetic_rail_build_opposed_proxies_mirror_and_reuse_buffer
                 },
             }],
             mirrored: Some(PlacementGeometry::MagneticRail(bar_rail)),
+            battery_fit: None,
         },
         PlacementEvaluation {
             item_id: "rail-disc".into(),
             geometry: Some(PlacementGeometry::MagneticRail(disc_rail.clone())),
             obstacles: vec![],
             mirrored: Some(PlacementGeometry::MagneticRail(disc_rail)),
+            battery_fit: None,
         },
     ];
     let (rframe1, _) = build_placement_live_frame(
@@ -679,6 +685,7 @@ fn battery_eval(at: Vec2, angle_deg: f64, size_x: f64) -> PlacementEvaluation {
         })),
         obstacles: vec![],
         mirrored: None,
+        battery_fit: None,
     }
 }
 

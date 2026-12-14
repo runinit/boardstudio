@@ -840,6 +840,7 @@ mod tests {
                 },
             }],
             mirrored: None,
+            battery_fit: None,
         }];
         let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
             "revision": 1,

@@ -615,6 +615,7 @@ mod tests {
                 },
             }],
             mirrored: None,
+            battery_fit: None,
         }
     }
 
@@ -654,6 +655,7 @@ mod tests {
                 geometry: None,
                 obstacles: Vec::new(),
                 mirrored: None,
+                battery_fit: None,
             },
         ];
         let rows = placement_blocker_rows(&draft, &evaluations, |_| PlacementHalf::Right);
