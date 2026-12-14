@@ -85,11 +85,12 @@ pub async fn build_handoff(
                 )
             })?
             .map_err(|reason| format!("Parametric socket model failed: {reason}"))?;
-        // Preview paths carry the full contact field. A large row can exceed
-        // the filesystem filename limit, so archive by content like STEP assets.
-        let path = format!("models/{}.stl", sha256_hex(&bytes));
-        model_paths.insert(emission.asset_id.clone(), path.clone());
-        push_file(&mut model_files, path, bytes)?;
+        insert_socket_stl(
+            &mut model_paths,
+            &mut model_files,
+            &emission.asset_id,
+            bytes,
+        )?;
     }
 
     let contours = snapshot
@@ -263,6 +264,29 @@ fn push_file(
     Ok(())
 }
 
+/// Archive one generated socket STL by content hash, deduplicated across
+/// spec IDs: different asset IDs with identical bytes share one file.
+///
+/// Preview paths carry the full contact field. A large row can exceed the
+/// filesystem filename limit, so archive by content like STEP assets.
+fn insert_socket_stl(
+    model_paths: &mut BTreeMap<String, String>,
+    model_files: &mut Vec<(String, Vec<u8>)>,
+    asset_id: &str,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    let path = format!("models/{}.stl", sha256_hex(&bytes));
+    model_paths.insert(asset_id.to_owned(), path.clone());
+    match model_files.iter().find(|(existing, _)| existing == &path) {
+        None => {
+            model_files.push((path, bytes));
+            Ok(())
+        }
+        Some((_, existing)) if *existing == bytes => Ok(()),
+        Some(_) => Err(format!("KiCad handoff path repeats: {path}")),
+    }
+}
+
 /// The wiring report, including Core's non-blocking export notices so they
 /// travel with the download instead of being discarded.
 fn wiring_report(
@@ -401,6 +425,47 @@ mod tests {
             peripheral_pins: BTreeMap::new(),
             peripheral_terminals: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn identical_socket_stls_deduplicate_across_asset_ids() {
+        let mut paths = BTreeMap::new();
+        let mut files = Vec::new();
+        insert_socket_stl(
+            &mut paths,
+            &mut files,
+            "parametric-socket:aaa",
+            b"stl-a".to_vec(),
+        )
+        .unwrap();
+        // A different spec ID with identical bytes reuses the same archive
+        // file instead of failing the handoff on a repeated path.
+        insert_socket_stl(
+            &mut paths,
+            &mut files,
+            "parametric-socket:bbb",
+            b"stl-a".to_vec(),
+        )
+        .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            paths["parametric-socket:aaa"],
+            paths["parametric-socket:bbb"]
+        );
+        assert!(paths["parametric-socket:aaa"].starts_with("models/"));
+        assert!(paths["parametric-socket:aaa"].ends_with(".stl"));
+        insert_socket_stl(
+            &mut paths,
+            &mut files,
+            "parametric-socket:ccc",
+            b"stl-b".to_vec(),
+        )
+        .unwrap();
+        assert_eq!(files.len(), 2);
+        assert_ne!(
+            paths["parametric-socket:aaa"],
+            paths["parametric-socket:ccc"]
+        );
     }
 
     #[test]

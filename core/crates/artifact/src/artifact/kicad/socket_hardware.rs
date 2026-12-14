@@ -10,10 +10,13 @@
 //! placement-specific: part socket overrides, reverse mounts, and stacks only
 //! exist on a board). Explicitly disabled models (`models: Some([])`) stay
 //! disabled, explicit model transforms are never rewritten, and legacy
-//! non-assembly sockets keep exact Z datums with no hardware.
+//! non-assembly sockets keep exact Z datums with no hardware. Disabling 3D
+//! models hides visuals only: the physical mounting BOM still lists the
+//! hardware an explicitly selected assembly requires.
 use super::*;
 use boardstudio_core_mechanical_base::mechanical::part_mount::{
-    self, CARRIER_HEIGHT_MM, MCU_BOARD_THICKNESS_MM, TAIL_PROTRUSION_MM,
+    self, CARRIER_HEIGHT_MM, GAP_SPLIT_MULTIPLIER, HOUSING_WIDTH_MM, MCU_BOARD_THICKNESS_MM,
+    TAIL_PROTRUSION_MM,
 };
 use boardstudio_footprints::models::{parametric_socket_asset_id, parametric_socket_path};
 
@@ -44,24 +47,108 @@ fn mount_z_spans(socket: SocketKind, standoff_mm: f64) -> (f64, f64, f64, f64) {
     (housing_h, carrier_h, pin_top, standoff_mm)
 }
 
-fn polygon_rect(polygon: &[Vec2]) -> Option<[Vec2; 2]> {
-    if polygon.len() < 3 || !crate::geometry2d::is_finite_polygon(polygon) {
-        return None;
+fn is_axis_orientation(orientation_deg: f64) -> bool {
+    // Matches `part_mount`'s non-finite fallback to the +X row direction.
+    if !orientation_deg.is_finite() {
+        return true;
     }
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for at in polygon {
-        min_x = min_x.min(at.x);
-        min_y = min_y.min(at.y);
-        max_x = max_x.max(at.x);
-        max_y = max_y.max(at.y);
-    }
-    (max_x > min_x && max_y > min_y)
-        .then_some([Vec2 { x: min_x, y: min_y }, Vec2 { x: max_x, y: max_y }])
+    let reduced = orientation_deg.rem_euclid(90.0);
+    reduced < 1e-9 || 90.0 - reduced < 1e-9
 }
 
-fn rect_len(rect: &[Vec2; 2]) -> f64 {
-    ((rect[1].x - rect[0].x).max(rect[1].y - rect[0].y)).max(0.0)
+fn is_usable_outline(polygon: &[Vec2]) -> bool {
+    polygon.len() >= 3 && crate::geometry2d::is_finite_polygon(polygon)
+}
+
+/// Oriented housing outlines for one resolved group, in footprint frame.
+///
+/// Upstream footprints are exact for axis-aligned and `Individual` rows and
+/// are preserved verbatim (never collapsed to bounding boxes). Non-axis
+/// strips recompute tight oriented quads from contacts + row direction with
+/// the same gap-split rule, so oblique BOM lengths stay exact.
+fn housing_outlines(group: &part_mount::ResolvedSocketGroup) -> Vec<Vec<Vec2>> {
+    if group.construction == SocketConstruction::Individual
+        || is_axis_orientation(group.orientation_deg)
+    {
+        return group
+            .housing_footprint
+            .iter()
+            .filter(|polygon| is_usable_outline(polygon))
+            .cloned()
+            .collect();
+    }
+    oriented_strip_outlines(
+        &group.positions_footprint,
+        group.pitch_mm,
+        group.orientation_deg,
+    )
+}
+
+/// Tight oriented quads for one non-axis strip group: sort along the row,
+/// split on gaps wider than `pitch * GAP_SPLIT_MULTIPLIER` (mirroring
+/// `part_mount`), expand half a pitch along the row and half the strip
+/// width across it. Corners run CCW from `(min along, min across)`.
+fn oriented_strip_outlines(
+    positions: &[Vec2],
+    pitch_mm: f64,
+    orientation_deg: f64,
+) -> Vec<Vec<Vec2>> {
+    if positions.is_empty() {
+        return Vec::new();
+    }
+    let (sin, cos) = orientation_deg.to_radians().sin_cos();
+    let (dx, dy) = (cos, sin);
+    let mut ordered = positions.to_vec();
+    ordered.sort_by(|a, b| {
+        (a.x * dx + a.y * dy)
+            .total_cmp(&(b.x * dx + b.y * dy))
+            .then_with(|| (-a.x * dy + a.y * dx).total_cmp(&(-b.x * dy + b.y * dx)))
+    });
+    let mut segments: Vec<Vec<Vec2>> = Vec::new();
+    let mut current: Vec<Vec2> = Vec::new();
+    let mut prev_along: Option<f64> = None;
+    for at in ordered {
+        let along = at.x * dx + at.y * dy;
+        if let Some(prev) = prev_along
+            && (along - prev).abs() > pitch_mm.max(1e-9) * GAP_SPLIT_MULTIPLIER
+            && !current.is_empty()
+        {
+            segments.push(std::mem::take(&mut current));
+        }
+        prev_along = Some(along);
+        current.push(at);
+    }
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    let half_w = HOUSING_WIDTH_MM / 2.0;
+    let half_pitch = pitch_mm.max(0.0) / 2.0;
+    segments
+        .into_iter()
+        .map(|segment| {
+            let (mut min_along, mut max_along) = (f64::INFINITY, f64::NEG_INFINITY);
+            let (mut min_across, mut max_across) = (f64::INFINITY, f64::NEG_INFINITY);
+            for at in &segment {
+                let along = at.x * dx + at.y * dy;
+                let across = -at.x * dy + at.y * dx;
+                min_along = min_along.min(along);
+                max_along = max_along.max(along);
+                min_across = min_across.min(across);
+                max_across = max_across.max(across);
+            }
+            let corner = |along: f64, across: f64| Vec2 {
+                x: dx * along - dy * across,
+                y: dy * along + dx * across,
+            };
+            vec![
+                corner(min_along - half_pitch, min_across - half_w),
+                corner(max_along + half_pitch, min_across - half_w),
+                corner(max_along + half_pitch, max_across + half_w),
+                corner(min_along - half_pitch, max_across + half_w),
+            ]
+        })
+        .filter(|quad| is_usable_outline(quad))
+        .collect()
 }
 
 pub(super) fn resolve_mount(
@@ -96,6 +183,18 @@ pub fn socket_hardware_pieces(
     if definition.models.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Vec::new());
     }
+    socket_hardware_pieces_inner(document, board, part, definition, definitions)
+}
+
+/// Unfiltered pieces: the physical mounting BOM reads through here so
+/// explicitly disabled 3D models never erase real mounting hardware.
+fn socket_hardware_pieces_inner(
+    document: &ProjectDoc,
+    board: &Board,
+    part: &Part,
+    definition: &PartDefinition,
+    definitions: &HashMap<&str, &PartDefinition>,
+) -> Result<Vec<SocketHardwarePiece>, ArtifactError> {
     let mount = resolve_mount(document, board, part, definition, definitions)?;
     if !mount.has_hardware() {
         return Ok(Vec::new());
@@ -114,19 +213,15 @@ pub fn socket_hardware_pieces(
     };
     let mut pieces = Vec::new();
     for group in mount.groups() {
-        let rects: Vec<[Vec2; 2]> = group
-            .housing_footprint
-            .iter()
-            .filter_map(|polygon| polygon_rect(polygon))
-            .collect();
+        let outlines = housing_outlines(group);
         let contacts = group.positions_footprint.clone();
         #[allow(clippy::cast_possible_truncation)]
         let count = contacts.len() as u32;
         if housing_h > 1e-9 {
-            for (segment, rect) in rects.iter().enumerate() {
+            for (segment, outline) in outlines.iter().enumerate() {
                 #[allow(clippy::cast_possible_truncation)]
                 let segment_id = segment as u32;
-                pieces.push(SocketHardwarePiece {
+                let mut piece = SocketHardwarePiece {
                     id: format!("{}:{}:pcb-strip:{segment}", part.id, group.id),
                     part_id: part.id.clone(),
                     group_id: group.id.clone(),
@@ -134,19 +229,22 @@ pub fn socket_hardware_pieces(
                     kind: SocketHardwareKind::PcbStrip,
                     segment: Some(segment_id),
                     contacts: Vec::new(),
-                    rect: Some(*rect),
+                    rect: None,
+                    polygon: Some(outline.clone()),
                     z_mm: 0.0,
                     height_mm: housing_h,
                     count: 1,
                     pitch_mm: Some(group.pitch_mm),
-                    description: format!(
-                        "{pcb_phrase} · group {} · strip {}/{} · {:.2} mm",
-                        group.id,
-                        segment + 1,
-                        rects.len(),
-                        rect_len(rect),
-                    ),
-                });
+                    description: String::new(),
+                };
+                piece.description = format!(
+                    "{pcb_phrase} · group {} · strip {}/{} · {:.2} mm",
+                    group.id,
+                    segment + 1,
+                    outlines.len(),
+                    piece.housing_length_mm().unwrap_or(0.0),
+                );
+                pieces.push(piece);
             }
             if !contacts.is_empty() {
                 pieces.push(SocketHardwarePiece {
@@ -158,6 +256,7 @@ pub fn socket_hardware_pieces(
                     segment: None,
                     contacts: contacts.clone(),
                     rect: None,
+                    polygon: None,
                     z_mm: 0.0,
                     height_mm: housing_h,
                     count,
@@ -179,6 +278,7 @@ pub fn socket_hardware_pieces(
                 segment: None,
                 contacts: contacts.clone(),
                 rect: None,
+                polygon: None,
                 z_mm: -(mount.pcb_thickness_mm() + TAIL_PROTRUSION_MM),
                 height_mm: TAIL_PROTRUSION_MM,
                 count,
@@ -194,6 +294,7 @@ pub fn socket_hardware_pieces(
                 segment: None,
                 contacts,
                 rect: None,
+                polygon: None,
                 z_mm: 0.0,
                 height_mm: pin_top,
                 count,
@@ -202,10 +303,10 @@ pub fn socket_hardware_pieces(
             });
         }
         if pins && carrier_h > 1e-9 {
-            for (segment, rect) in rects.iter().enumerate() {
+            for (segment, outline) in outlines.iter().enumerate() {
                 #[allow(clippy::cast_possible_truncation)]
                 let segment_id = segment as u32;
-                pieces.push(SocketHardwarePiece {
+                let mut piece = SocketHardwarePiece {
                     id: format!("{}:{}:mcu-carrier:{segment}", part.id, group.id),
                     part_id: part.id.clone(),
                     group_id: group.id.clone(),
@@ -213,19 +314,22 @@ pub fn socket_hardware_pieces(
                     kind: SocketHardwareKind::McuCarrier,
                     segment: Some(segment_id),
                     contacts: Vec::new(),
-                    rect: Some(*rect),
+                    rect: None,
+                    polygon: Some(outline.clone()),
                     z_mm: standoff_mm - carrier_h,
                     height_mm: carrier_h,
                     count: 1,
                     pitch_mm: Some(group.pitch_mm),
-                    description: format!(
-                        "Retained header carrier · group {} · strip {}/{} · {:.2} mm",
-                        group.id,
-                        segment + 1,
-                        rects.len(),
-                        rect_len(rect),
-                    ),
-                });
+                    description: String::new(),
+                };
+                piece.description = format!(
+                    "Retained header carrier · group {} · strip {}/{} · {:.2} mm",
+                    group.id,
+                    segment + 1,
+                    outlines.len(),
+                    piece.housing_length_mm().unwrap_or(0.0),
+                );
+                pieces.push(piece);
             }
         }
     }
@@ -238,6 +342,8 @@ pub fn socket_hardware_pieces(
 /// Typed mounting BOM rows for one evaluated placement: strip/carrier rows
 /// aggregate split segments per group (count = segments, length = total),
 /// contact/pin/tail rows carry populated counts. Separate from case bodies.
+/// Reads unfiltered pieces so explicitly disabled 3D models never erase the
+/// physical BOM of a selected assembly.
 pub fn mounting_bom_items(
     document: &ProjectDoc,
     board: &Board,
@@ -245,7 +351,7 @@ pub fn mounting_bom_items(
     definition: &PartDefinition,
     definitions: &HashMap<&str, &PartDefinition>,
 ) -> Result<Vec<MountingBomItem>, ArtifactError> {
-    let pieces = socket_hardware_pieces(document, board, part, definition, definitions)?;
+    let pieces = socket_hardware_pieces_inner(document, board, part, definition, definitions)?;
     let mut items: Vec<MountingBomItem> = Vec::new();
     let mut strips: BTreeMap<(String, SocketHardwareKind), Vec<&SocketHardwarePiece>> =
         BTreeMap::new();
@@ -277,7 +383,7 @@ pub fn mounting_bom_items(
     for ((group_id, kind), segments) in &strips {
         let total: f64 = segments
             .iter()
-            .filter_map(|piece| piece.rect.as_ref().map(rect_len))
+            .filter_map(|piece| piece.housing_length_mm())
             .sum();
         #[allow(clippy::cast_possible_truncation)]
         let count = segments.len() as u32;
@@ -379,12 +485,10 @@ pub fn socket_model_emissions(
     };
     let mut seen = BTreeSet::new();
     for group in mount.groups() {
-        let rects: Vec<([Vec2; 2], f64, f64)> = group
-            .housing_footprint
+        let outlines = housing_outlines(group);
+        let housings: Vec<(Vec<Vec2>, f64, f64)> = outlines
             .iter()
-            .filter_map(|polygon| {
-                polygon_rect(polygon).map(|rect| (rect, lower(0.0, housing_h), housing_h))
-            })
+            .map(|outline| (outline.clone(), lower(0.0, housing_h), housing_h))
             .filter(|(_, _, height)| *height > 1e-9)
             .collect();
         let contacts = group.positions_footprint.clone();
@@ -402,8 +506,26 @@ pub fn socket_model_emissions(
         } else {
             (0.0, 0.0)
         };
-        if !rects.is_empty() || tails.1 > 0.0 {
-            let spec = encode_pcb_spec(&rects, &contacts, tails);
+        if !housings.is_empty() || tails.1 > 0.0 {
+            let spec = DecodedSocketSpec {
+                owner: SocketHardwareOwner::Pcb,
+                pin_style: None,
+                rects: Vec::new(),
+                rect_spans: Vec::new(),
+                quads: housings
+                    .iter()
+                    .map(|(outline, _, _)| outline.clone())
+                    .collect(),
+                quad_spans: housings
+                    .iter()
+                    .map(|(_, z0, height)| (*z0, *height))
+                    .collect(),
+                contacts: contacts.clone(),
+                contact_size_mm: FEMALE_CONTACT_MM,
+                pin_span: Some(tails),
+            }
+            .encode_spec()
+            .ok_or_else(|| validation("Parametric socket housing spec is out of range"))?;
             if seen.insert(spec.clone()) {
                 emissions.push(render_emission(
                     part,
@@ -414,28 +536,40 @@ pub fn socket_model_emissions(
             }
         }
         if pins {
-            let carriers: Vec<([Vec2; 2], f64, f64)> = if carrier_h > 1e-9 {
-                group
-                    .housing_footprint
+            let carriers: Vec<(Vec<Vec2>, f64, f64)> = if carrier_h > 1e-9 {
+                outlines
                     .iter()
-                    .filter_map(|polygon| {
-                        polygon_rect(polygon).map(|rect| {
-                            (rect, lower(standoff_mm - carrier_h, carrier_h), carrier_h)
-                        })
+                    .map(|outline| {
+                        (
+                            outline.clone(),
+                            lower(standoff_mm - carrier_h, carrier_h),
+                            carrier_h,
+                        )
                     })
                     .collect()
             } else {
                 Vec::new()
             };
             let pin_start = lower(0.0, pin_top);
-            let Some(spec) = encode_mcu_spec(
-                mcu_pin,
-                (pin_start, pin_start + pin_top),
-                &carriers,
-                &contacts,
-            ) else {
-                continue;
-            };
+            let spec = DecodedSocketSpec {
+                owner: SocketHardwareOwner::Mcu,
+                pin_style: Some(mcu_pin),
+                rects: Vec::new(),
+                rect_spans: Vec::new(),
+                quads: carriers
+                    .iter()
+                    .map(|(outline, _, _)| outline.clone())
+                    .collect(),
+                quad_spans: carriers
+                    .iter()
+                    .map(|(_, z0, height)| (*z0, *height))
+                    .collect(),
+                contacts,
+                contact_size_mm: 0.0,
+                pin_span: Some((pin_start, pin_start + pin_top)),
+            }
+            .encode_spec()
+            .ok_or_else(|| validation("Parametric socket pin spec is out of range"))?;
             if seen.insert(spec.clone()) {
                 emissions.push(render_emission(
                     part,
@@ -1058,6 +1192,190 @@ mod tests {
     }
 
     #[test]
+    fn oblique_rows_keep_oriented_housings_carriers_and_lengths() {
+        const OBLIQUE: SocketKind = SocketKind::Assembly {
+            pcb: PcbSocketPreset::LowProfile45,
+            mcu_pin: McuPinPreset::SquareHeaderPin,
+        };
+        // Asymmetric 30-degree rows over non-zero origins: 6 continuous plus
+        // a gapped 2+2, with 0/90-degree axis controls.
+        let angled = |id: &str, ox: f64, oy: f64, count: usize, gap_after: Option<usize>| {
+            let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+            let mut positions = Vec::new();
+            let mut shift = 0.0;
+            for i in 0..count {
+                if Some(i) == gap_after {
+                    shift += 2.0 * 2.54;
+                }
+                let along = i as f64 * 2.54 + shift;
+                positions.push(Vec2 {
+                    x: ox + cos * along,
+                    y: oy + sin * along,
+                });
+            }
+            SocketContactGroup {
+                id: id.into(),
+                pad_ids: vec![],
+                positions,
+                pitch_mm: 2.54,
+                orientation_deg: 30.0,
+                spacing_mm: None,
+                populated_count: count as u32,
+                construction: SocketConstruction::Strip,
+                requirement: SocketRequirement::Required,
+            }
+        };
+        let axis = |id: &str, ox: f64, oy: f64, orientation_deg: f64| {
+            let (sin, cos) = orientation_deg.to_radians().sin_cos();
+            SocketContactGroup {
+                id: id.into(),
+                pad_ids: vec![],
+                positions: (0..3)
+                    .map(|i| Vec2 {
+                        x: ox + cos * i as f64 * 2.54,
+                        y: oy + sin * i as f64 * 2.54,
+                    })
+                    .collect(),
+                pitch_mm: 2.54,
+                orientation_deg,
+                spacing_mm: None,
+                populated_count: 3,
+                construction: SocketConstruction::Strip,
+                requirement: SocketRequirement::Required,
+            }
+        };
+        let layout = SocketLayout {
+            groups: vec![
+                angled("diag_a", 3.0, -5.0, 6, None),
+                angled("diag_b", -9.0, 4.0, 4, Some(2)),
+                axis("horiz", -4.0, 8.0, 0.0),
+                axis("vert", 6.0, -9.0, 90.0),
+            ],
+        };
+        layout.validate().expect("layout");
+        let mut part = placed_part("mcu-def");
+        part.set_socket_kind(Some(OBLIQUE));
+        let document = board_document(controller_definition(None, Some(layout)), part);
+        let definitions = definitions_map(&document);
+        let (board, part, definition) = (
+            &document.boards[0],
+            &document.parts[0],
+            &document.definitions[0],
+        );
+
+        let pieces = socket_hardware_pieces(&document, board, part, definition, &definitions)
+            .expect("pieces");
+        let strips = |group: &str, kind: SocketHardwareKind| {
+            pieces
+                .iter()
+                .filter(|piece| piece.group_id == group && piece.kind == kind)
+                .collect::<Vec<_>>()
+        };
+        // Continuous oblique housing + carrier: oriented quads, never rects,
+        // with the true 6 x 2.54 along-row length (an axis box would read
+        // ~14.5 mm instead of 15.24 mm).
+        for kind in [SocketHardwareKind::PcbStrip, SocketHardwareKind::McuCarrier] {
+            let found = strips("diag_a", kind);
+            assert_eq!(found.len(), 1);
+            let outline = found[0].polygon.as_ref().expect("oriented polygon");
+            assert!(found[0].rect.is_none());
+            assert_eq!(outline.len(), 4);
+            assert!(
+                (outline[0].x - outline[1].x).abs() > 1.0
+                    && (outline[0].y - outline[1].y).abs() > 1.0,
+                "first edge runs diagonally: {outline:?}"
+            );
+            let mut edges: Vec<f64> = outline
+                .iter()
+                .chain(outline.first())
+                .collect::<Vec<_>>()
+                .windows(2)
+                .map(|edge| (edge[1].x - edge[0].x).hypot(edge[1].y - edge[0].y))
+                .collect();
+            edges.sort_by(f64::total_cmp);
+            assert!((edges[0] - 2.54).abs() < 1e-6, "{edges:?}");
+            assert!((edges[3] - 15.24).abs() < 1e-6, "{edges:?}");
+            assert!((found[0].housing_length_mm().expect("length") - 15.24).abs() < 1e-6);
+        }
+        // The gapped oblique row splits into two 2 x 2.54 segments.
+        assert_eq!(strips("diag_b", SocketHardwareKind::PcbStrip).len(), 2);
+        assert_eq!(strips("diag_b", SocketHardwareKind::McuCarrier).len(), 2);
+
+        // Axis controls preserve the upstream footprints verbatim.
+        let mount = resolve_mount(&document, board, part, definition, &definitions).unwrap();
+        for group_id in ["horiz", "vert"] {
+            let resolved = mount
+                .groups()
+                .iter()
+                .find(|group| group.id == group_id)
+                .expect("resolved group");
+            let found = strips(group_id, SocketHardwareKind::PcbStrip);
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].polygon.as_ref().expect("polygon"),
+                &resolved.housing_footprint[0]
+            );
+            assert!((found[0].housing_length_mm().expect("length") - 7.62).abs() < 1e-9);
+        }
+
+        let bom =
+            mounting_bom_items(&document, board, part, definition, &definitions).expect("bom");
+        let bom_len = |group: &str, kind: SocketHardwareKind| {
+            bom.iter()
+                .find(|item| item.group_id == group && item.kind == kind)
+                .expect("bom row")
+        };
+        assert!(
+            (bom_len("diag_a", SocketHardwareKind::PcbStrip)
+                .length_mm
+                .expect("length")
+                - 15.24)
+                .abs()
+                < 1e-6
+        );
+        let split = bom_len("diag_b", SocketHardwareKind::PcbStrip);
+        assert_eq!(split.count, 2);
+        assert!((split.length_mm.expect("length") - 10.16).abs() < 1e-6);
+        let split_carrier = bom_len("diag_b", SocketHardwareKind::McuCarrier);
+        assert_eq!(split_carrier.count, 2);
+        assert!((split_carrier.length_mm.expect("length") - 10.16).abs() < 1e-6);
+
+        // Emissions carry the oriented outlines verbatim with face-relative
+        // spans (4.5 standoff: 1.96 housing below a 2.54 carrier at 1.96).
+        let emissions = socket_model_emissions(&document, board, part, definition, &definitions)
+            .expect("emissions");
+        assert_eq!(emissions.len(), 8);
+        for (owner, kind, spans) in [
+            (
+                SocketHardwareOwner::Pcb,
+                SocketHardwareKind::PcbStrip,
+                (0.0, 1.96),
+            ),
+            (
+                SocketHardwareOwner::Mcu,
+                SocketHardwareKind::McuCarrier,
+                (1.96, 2.54),
+            ),
+        ] {
+            let emission = emissions
+                .iter()
+                .find(|emission| emission.group_id == "diag_a" && emission.owner == owner)
+                .expect("emission");
+            let decoded = decode_socket_spec(
+                parametric_socket_spec_from_asset_id(&emission.asset_id).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                decoded.quads,
+                vec![strips("diag_a", kind)[0].polygon.clone().expect("polygon")]
+            );
+            assert_eq!(decoded.quad_spans.len(), 1);
+            assert!((decoded.quad_spans[0].0 - spans.0).abs() < 1e-9);
+            assert!((decoded.quad_spans[0].1 - spans.1).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn back_side_and_stacked_mounts_keep_face_relative_hardware() {
         // Reverse (back-side) mounts mirror the board frame; face-relative
         // hardware spans stay identical.
@@ -1133,7 +1451,7 @@ mod tests {
             )
             .unwrap();
             let base = match emission.owner {
-                SocketHardwareOwner::Pcb => spec.rect_spans[0].0,
+                SocketHardwareOwner::Pcb => spec.quad_spans[0].0,
                 SocketHardwareOwner::Mcu => spec.pin_span.unwrap().0,
             };
             assert!((base - mount.support_face_z()).abs() < 1e-6);
@@ -1221,7 +1539,22 @@ mod tests {
                 .expect("pieces")
                 .is_empty()
         );
+        assert!(
+            socket_model_emissions(&document, board, part, definition, &definitions)
+                .expect("emissions")
+                .is_empty()
+        );
         assert!(!export_board(&document, BTreeMap::new()).contains("(model "));
+        // Hiding visuals never erases the physical mounting BOM of an
+        // explicitly selected assembly.
+        let bom =
+            mounting_bom_items(&document, board, part, definition, &definitions).expect("bom");
+        assert_eq!(bom.len(), 8);
+        assert!(
+            bom.iter()
+                .any(|item| item.kind == SocketHardwareKind::PcbStrip
+                    && (item.length_mm.expect("length") - 30.48).abs() < 1e-9)
+        );
 
         // Explicit Direct overrides a socketed definition default to zero.
         let mut part = placed_part("mcu-def");
