@@ -4,7 +4,87 @@ use crate::mechanical::inputs::fit_battery;
 use crate::mechanical::part_geometry::{resized_battery_exit, rotated_battery_exit};
 use crate::mechanical::placement::BatteryFit;
 use crate::model::*;
+use boardstudio_core_mechanical_base::mechanical::battery_under_controller as under_controller;
 use boardstudio_model::mechanical::change::{BatteryChange, MechanicalChange, MechanicalTarget};
+
+/// Validates an under-controller battery target: identity, controller kind,
+/// and same-board ownership. Manual batteries always pass.
+fn validate_under_controller_target(
+    configuration: &MechanicalConfiguration,
+    document: &ProjectDoc,
+) -> Result<(), String> {
+    let Some(battery) = configuration.battery.as_ref() else {
+        return Ok(());
+    };
+    let BatteryPlacement::UnderController { part_id } = &battery.placement else {
+        return Ok(());
+    };
+    under_controller::resolve_under_controller_target(document, &configuration.board_id, part_id)
+        .map(|_| ())
+        .map_err(|error| error.message())
+}
+
+/// Auto-seats an under-controller cell template at its socket corridor
+/// center, or explains why the cell cannot seat there.
+fn auto_seat_under_controller(
+    battery: &MechanicalBattery,
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+    configuration: &MechanicalConfiguration,
+) -> Result<MechanicalBattery, String> {
+    let BatteryPlacement::UnderController { part_id } = &battery.placement else {
+        return Err(
+            "Auto-place reached under-controller seating without a controller target.".into(),
+        );
+    };
+    let resolved_target = under_controller::resolve_under_controller_target(
+        document,
+        &configuration.board_id,
+        part_id,
+    )
+    .map_err(|error| error.message())?;
+    let resolved = under_controller::resolve_under_controller_mount(
+        document,
+        &configuration.board_id,
+        resolved_target.part,
+        resolved_target.definition,
+        configuration.pcb_thickness,
+    );
+    if let Some(diagnostic) = under_controller::mount_diagnostic(
+        part_id,
+        resolved.mount_error.as_ref(),
+        resolved.no_corridor.as_ref(),
+    ) {
+        return Err(diagnostic.message);
+    }
+    let (Some(mount), Some(corridor)) = (resolved.mount.as_ref(), resolved.corridor.as_ref())
+    else {
+        return Err(format!(
+            "Controller {part_id:?} has no socket corridor to seat the battery in."
+        ));
+    };
+    let contours = crate::mechanical::inputs::effective_document_with_contours(
+        document,
+        target,
+        board_contours,
+    )
+    .map(|(_, contours)| contours)?;
+    let closures: Vec<Mount> = configuration
+        .active_closure_mounts()
+        .map(|mount| mount.mount.clone())
+        .collect();
+    under_controller::auto_seat_under_controller(
+        battery,
+        mount,
+        corridor,
+        configuration,
+        &contours,
+        &configuration.mounts,
+        &closures,
+    )
+    .map_err(|diagnostic| diagnostic.message)
+}
 
 /// Applies one change in this domain, or `None` when another domain owns it.
 pub(super) fn try_apply(
@@ -264,35 +344,46 @@ fn try_apply_battery(
                 .battery
                 .clone()
                 .ok_or("Add a battery envelope before auto-placing it.")?;
-            let fit = BatteryFit {
-                size: battery.size,
-                cable_width: battery.cable_width,
-                near: None,
-                preferred_angle_deg: None,
-                recess_in_wedge: battery.recess_in_wedge,
-                follow_underside: battery.follow_underside,
-                recess_in_floor: battery.recess_in_floor,
-            };
-            let placed = fit_battery(document, board_contours, target, configuration, &fit)?
-                .ok_or_else(|| {
-                    format!(
-                        "No clear underside fits a {} × {} mm battery on this board.",
-                        battery.size.x, battery.size.y
-                    )
-                })?;
-            configuration.battery = Some(MechanicalBattery {
-                preset: battery.preset,
-                recess_in_wedge: battery.recess_in_wedge,
-                follow_underside: battery.follow_underside,
-                recess_in_floor: battery.recess_in_floor,
-                placement: battery.placement.clone(),
-                ..placed
-            });
+            if matches!(battery.placement, BatteryPlacement::UnderController { .. }) {
+                // Under-controller cells seat at their socket corridor, not
+                // the open underside.
+                let seated = auto_seat_under_controller(
+                    &battery,
+                    document,
+                    board_contours,
+                    target,
+                    configuration,
+                )?;
+                configuration.battery = Some(seated);
+            } else {
+                let fit = BatteryFit {
+                    size: battery.size,
+                    cable_width: battery.cable_width,
+                    near: None,
+                    preferred_angle_deg: None,
+                    recess_in_wedge: battery.recess_in_wedge,
+                    follow_underside: battery.follow_underside,
+                    recess_in_floor: battery.recess_in_floor,
+                };
+                let placed = fit_battery(document, board_contours, target, configuration, &fit)?
+                    .ok_or_else(|| {
+                        format!(
+                            "No clear underside fits a {} × {} mm battery on this board.",
+                            battery.size.x, battery.size.y
+                        )
+                    })?;
+                configuration.battery = Some(MechanicalBattery {
+                    preset: battery.preset,
+                    recess_in_wedge: battery.recess_in_wedge,
+                    follow_underside: battery.follow_underside,
+                    recess_in_floor: battery.recess_in_floor,
+                    placement: battery.placement.clone(),
+                    ..placed
+                });
+            }
         }
         _ => return Ok(None),
     }
-    if let Some(battery) = &configuration.battery {
-        battery.placement.validate_target(document)?;
-    }
+    validate_under_controller_target(configuration, document)?;
     Ok(Some(()))
 }

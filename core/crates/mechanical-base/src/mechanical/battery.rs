@@ -177,6 +177,9 @@ pub fn resolve_battery_space(
                 vec!["battery".into(), "bottom-foam".into()],
             );
         }
+        if let BatteryPlacement::UnderController { part_id } = &battery.placement {
+            emit_under_controller_diagnostics(resolver, config, battery, part_id);
+        }
         resolver.issue(
             "battery-fit",
             Severity::Warning,
@@ -506,6 +509,65 @@ pub fn effective_battery_keepout(
         battery.cable_width.unwrap_or(2.0),
         margin,
     )
+}
+
+/// Precise under-controller diagnostics: identity, controller kind,
+/// same-board ownership, mount/corridor existence, then corridor fit.
+fn emit_under_controller_diagnostics(
+    resolver: &mut MechanicalResolver<'_>,
+    config: &MechanicalConfiguration,
+    battery: &MechanicalBattery,
+    part_id: &str,
+) {
+    use super::battery_under_controller as under;
+    let target = match under::resolve_under_controller_target(
+        resolver.document,
+        &config.board_id,
+        part_id,
+    ) {
+        Ok(target) => target,
+        Err(error) => {
+            let diagnostic = error.diagnostic(part_id);
+            resolver.issue(
+                diagnostic.code,
+                diagnostic.severity,
+                &diagnostic.message,
+                diagnostic.targets,
+            );
+            return;
+        }
+    };
+    let resolved = under::resolve_under_controller_mount(
+        resolver.document,
+        &config.board_id,
+        target.part,
+        target.definition,
+        config.pcb_thickness,
+    );
+    if let Some(diagnostic) = under::mount_diagnostic(
+        part_id,
+        resolved.mount_error.as_ref(),
+        resolved.no_corridor.as_ref(),
+    ) {
+        resolver.issue(
+            diagnostic.code,
+            diagnostic.severity,
+            &diagnostic.message,
+            diagnostic.targets,
+        );
+        return;
+    }
+    if let (Some(mount), Some(corridor)) = (resolved.mount.as_ref(), resolved.corridor.as_ref()) {
+        let check = under::check_under_controller_fit(battery, mount, corridor, config);
+        for diagnostic in &check.diagnostics {
+            resolver.issue(
+                diagnostic.code,
+                diagnostic.severity.clone(),
+                &diagnostic.message,
+                diagnostic.targets.clone(),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

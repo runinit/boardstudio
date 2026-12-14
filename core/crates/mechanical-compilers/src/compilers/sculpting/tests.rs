@@ -3,8 +3,9 @@ use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::resolve;
 use crate::test_support::{
-    BodyDetails, assert_close, assert_prepares, body, body_by_role, configuration,
-    framed_sandwich_layers, rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
+    BodyDetails, assert_close, assert_prepares, body, body_by_role, configuration, definition,
+    framed_sandwich_layers, part_at, profile, rectangle, rectangle_gasket_fixture, switch_document,
+    two_piece_spec,
 };
 use boardstudio_core_mechanical_base::mechanical::shell_builder::has_arcs;
 
@@ -2756,4 +2757,194 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     assert!(!clear_asm.generation_blocked, "{:?}", clear_asm.diagnostics);
     assert!(battery_pocket(body(&clear_asm, "bottom")).is_some());
     assert_prepares(&clear_asm);
+}
+
+fn overlap_two_piece_doc(edge_clearance_mm: f64) -> ProjectDoc {
+    let mut spec = two_piece_spec(4.0, None, None);
+    spec.overlap = Some(ShellOverlapSpec {
+        drop_mm: 6.0,
+        skirt_thickness_mm: 2.0,
+        radial_clearance_mm: 0.3,
+        edge_clearance_mm,
+        seam_gasket: None,
+    });
+    let mut doc = arch_doc(
+        EnclosureArchitecture::TwoPiece { spec },
+        ExteriorProfileSpec::default(),
+    );
+    doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
+    doc
+}
+
+#[test]
+fn overlap_edge_clearance_blocks_pockets_undercutting_the_skirt_seat() {
+    // A narrow cell hugging the frame edge: its pocket ring clears the shell
+    // by a few mm, inside a wide seat web but fine at zero clearance. (The
+    // exact web math is unit-tested in tilt; this pins the sculpting gate.)
+    let near_edge = |doc: &mut ProjectDoc| {
+        doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
+            at: Vec2 { x: 52.0, y: 20.0 },
+            cable_exit: Vec2 { x: 58.0, y: 20.0 },
+            size: Vec3 {
+                x: 10.0,
+                y: 10.0,
+                z: 6.0,
+            },
+            cable_width: Some(2.0),
+            angle_deg: 0.0,
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: true,
+            preset: None,
+            placement: BatteryPlacement::Manual,
+        });
+    };
+    let mut breached = overlap_two_piece_doc(30.0);
+    near_edge(&mut breached);
+    let blocked = resolve(&breached, &pcb());
+    assert!(
+        blocked.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:battery-pocket-skirt-clearance"
+                && finding.severity == Severity::Error
+        }),
+        "{:?}",
+        blocked.diagnostics
+    );
+    assert!(blocked.generation_blocked);
+    assert!(battery_pocket(body(&blocked, "bottom")).is_none());
+
+    let mut clear = overlap_two_piece_doc(0.0);
+    near_edge(&mut clear);
+    let cut = resolve(&clear, &pcb());
+    assert!(
+        !cut.diagnostics
+            .iter()
+            .any(|finding| { finding.id == "mechanical:battery-pocket-skirt-clearance" }),
+        "{:?}",
+        cut.diagnostics
+    );
+    assert!(battery_pocket(body(&cut, "bottom")).is_some());
+    assert_prepares(&cut);
+}
+
+#[test]
+fn tilted_overlap_pocket_cuts_cleanly_when_the_seat_web_holds() {
+    // Interior wedge pockets keep the seat web, so tilt + drop compose.
+    let mut doc = overlap_two_piece_doc(1.0);
+    doc.mechanical.as_mut().unwrap().exterior_profile = angle_profile(6.0);
+    doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
+        at: Vec2 { x: 30.0, y: 20.0 },
+        cable_exit: Vec2 { x: 46.0, y: 20.0 },
+        size: Vec3 {
+            x: 24.0,
+            y: 16.0,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        follow_underside: false,
+        recess_in_floor: false,
+        preset: None,
+        placement: BatteryPlacement::Manual,
+    });
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:battery-pocket-skirt-clearance"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    assert!(battery_pocket(body(&assembly, "bottom")).is_some());
+    assert_prepares(&assembly);
+}
+
+fn socketed_controller_definition() -> PartDefinition {
+    let groups = ["left", "right"]
+        .iter()
+        .map(|id| SocketContactGroup {
+            id: id.to_string(),
+            pad_ids: Vec::new(),
+            positions: (0..12)
+                .map(|row| Vec2 {
+                    x: if *id == "left" { -7.62 } else { 7.62 },
+                    y: -12.7 + f64::from(row) * 2.54,
+                })
+                .collect(),
+            pitch_mm: 2.54,
+            orientation_deg: 90.0,
+            spacing_mm: None,
+            populated_count: 12,
+            construction: SocketConstruction::Strip,
+            requirement: SocketRequirement::Required,
+        })
+        .collect();
+    let mut definition = definition("mcu", "controller", None);
+    let mut layout_profile = profile("mcu");
+    layout_profile.socket_layout = Some(SocketLayout { groups });
+    // Profile validation needs access geometry: a socket keepout strip just
+    // outside the right housing row (footprint frame), clear of the corridor
+    // the cell tucks into.
+    layout_profile.clearances = Some(vec![vec![
+        Vec2 { x: 9.0, y: -14.0 },
+        Vec2 { x: 12.0, y: -14.0 },
+        Vec2 { x: 12.0, y: 14.0 },
+        Vec2 { x: 9.0, y: 14.0 },
+    ]]);
+    definition.mechanical_profile = Some(layout_profile);
+    definition
+}
+
+#[test]
+fn under_controller_seated_cell_resolves_without_false_pocket_blocks() {
+    // A narrow 1 mm cell seated in a 2.41 mm socket corridor: the MCU-driven
+    // floor already clears the thin cell, so no pocket forms and neither the
+    // corridor diagnostics nor the socket-hardware pocket gate may fire.
+    // (The hardware gate's block branch is unit-tested in wedge.rs.)
+    let mut doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    let mut mcu = part_at("mcu", "mcu", 30.0, 20.0);
+    mcu.side = Side::Back;
+    mcu.set_socket_kind(Some(SocketKind::Assembly {
+        pcb: PcbSocketPreset::MillMax315,
+        mcu_pin: McuPinPreset::MachinedRoundPin,
+    }));
+    doc.definitions.push(socketed_controller_definition());
+    doc.boards[0].part_ids.push("mcu".into());
+    doc.parts.push(mcu);
+    let config = doc.mechanical.as_mut().unwrap();
+    config.bottom_thickness = 3.0;
+    config.battery = Some(MechanicalBattery {
+        at: Vec2 { x: 30.0, y: 21.27 },
+        cable_exit: Vec2 { x: 30.0, y: 31.27 },
+        size: Vec3 {
+            x: 8.0,
+            y: 16.0,
+            z: 1.0,
+        },
+        cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        recess_in_floor: true,
+        preset: None,
+        placement: BatteryPlacement::UnderController {
+            part_id: "mcu".into(),
+        },
+    });
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        !assembly.diagnostics.iter().any(|finding| {
+            finding.id.contains("under-controller") && finding.severity == Severity::Error
+        }),
+        "{:?}",
+        assembly.diagnostics
+    );
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        battery_pocket(body(&assembly, "bottom")).is_none(),
+        "the thin cell tucks above the MCU-driven floor with nothing to recess",
+    );
+    assert_prepares(&assembly);
 }

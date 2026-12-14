@@ -601,7 +601,58 @@ mod tests {
             let exact = solve_battery_fit(&ctx, Some(&job.battery_at(cell.center)), &map);
             assert_eq!(cell.kind, classify_fit(&exact, false, accepted));
         }
+    }
 
+    #[test]
+    fn under_controller_mapped_findings_classify_as_unknown_or_blocked() {
+        use crate::mechanical::battery_fit::{
+            BatteryBlockReason, BatteryFitContext as Ctx, BatteryObstacleHit,
+        };
+        use crate::mechanical::battery_under_controller::under_controller_unready_findings;
+        let config = rigid_configuration("board");
+        let board = [rectangle(0.0, 0.0, 120.0, 60.0)];
+        let map = KeepoutMap::from_configuration(&config);
+        let ctx = Ctx {
+            config: &config,
+            nominal_floor_z: -2.0,
+            occupied_floor_z: -1.6,
+            min_pocket_floor_mm: 1.0,
+            board_contours: &board,
+            base_board_contours: None,
+            frame_bounds: None,
+            outer_contours: &board,
+            mounts: &[],
+            closure_mounts: &[],
+            gasket_mode: false,
+            occupied_bands: &[],
+        };
+        // Identity/corridor-existence failures surface as unknown obstacles.
+        let mut unready = solve_battery_fit(&ctx, None, &map);
+        unready
+            .findings
+            .extend(under_controller_unready_findings("mcu"));
+        assert!(matches!(
+            classify_fit(&unready, false, 18.0),
+            HeightMapSampleKind::Unknown { .. }
+        ));
+        // Corridor fit failures (mapped intersections) surface as blocked.
+        let mut breached = solve_battery_fit(&ctx, None, &map);
+        breached.findings.push(
+            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
+                owner_id: "mcu:corridor".into(),
+                kind: KeepoutKind::ModuleVolume,
+                z_range: (-4.01, -1.6),
+            })
+            .into(),
+        );
+        assert!(matches!(
+            classify_fit(&breached, false, 18.0),
+            HeightMapSampleKind::Blocked
+        ));
+    }
+
+    #[test]
+    fn growth_band_thresholds() {
         // Growth band derived cleanly from displayed mm thresholds.
         assert_eq!(
             HeightGrowthBand::from_delta_mm(0.004),

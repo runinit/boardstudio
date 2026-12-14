@@ -380,6 +380,75 @@ impl BatteryObstacleQuery for KeepoutMap {
     }
 }
 
+/// Obstacle view minus one part's own volumes (the part id plus its
+/// `part:*` occupancy children: housings, carriers, pins, tails).
+///
+/// Under-controller cells tuck into the corridor their controller owns, so
+/// the controller's volumes must not self-block the standard solve; the
+/// corridor check (`battery_under_controller`) verifies the exact fit instead.
+/// Only the blocking paths filter; the horizontal-clearance ranking signal
+/// still sees the owner (conservative near the controller).
+pub struct OwnerExcludingQuery<'a, Q: BatteryObstacleQuery + ?Sized> {
+    pub query: &'a Q,
+    pub owner_id: &'a str,
+}
+
+impl<Q: BatteryObstacleQuery + ?Sized> OwnerExcludingQuery<'_, Q> {
+    fn excluded(&self, owner: &str) -> bool {
+        owner == self.owner_id
+            || (owner.len() > self.owner_id.len()
+                && owner.starts_with(self.owner_id)
+                && owner.as_bytes().get(self.owner_id.len()) == Some(&b':'))
+    }
+}
+
+impl<Q: BatteryObstacleQuery + ?Sized> BatteryObstacleQuery for OwnerExcludingQuery<'_, Q> {
+    fn pcb_bottom(&self) -> f64 {
+        self.query.pcb_bottom()
+    }
+    fn visit_overlaps(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstacleVisitor<'_>,
+    ) {
+        self.query
+            .visit_overlaps(points, bounds, &mut |owner, kind, z_range| {
+                if !self.excluded(owner) {
+                    visit(owner, kind, z_range);
+                }
+            });
+    }
+    fn visit_overlaps_with_purpose(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstaclePurposeVisitor<'_>,
+    ) {
+        self.query.visit_overlaps_with_purpose(
+            points,
+            bounds,
+            &mut |owner, kind, purpose, z_range| {
+                if !self.excluded(owner) {
+                    visit(owner, kind, purpose, z_range);
+                }
+            },
+        );
+    }
+    fn min_obstacle_clearance_mm(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_range: (f64, f64),
+    ) -> f64 {
+        // Ranking signal only: deliberately unfiltered (conservative near the
+        // controller) because the exact corridor web ranks under-controller
+        // seats separately.
+        self.query
+            .min_obstacle_clearance_mm(points, bounds, z_range)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SandwichSpacerSuggestion {
     pub layer_id: String,
@@ -2625,5 +2694,42 @@ mod tests {
             "{:?}",
             bulge_clear.findings
         );
+    }
+
+    #[test]
+    fn owner_excluding_query_hides_only_the_part_and_its_colon_children() {
+        let c = rigid_configuration("board");
+        let mut map = KeepoutMap::from_configuration(&c);
+        let area = rectangle(10., 10., 30., 30.).points;
+        for owner in [
+            "mcu",
+            "mcu:housing:left:0",
+            "mcu:pins:left:p0",
+            "mcu2",
+            "other",
+        ] {
+            map.add_with_z(owner, KeepoutKind::ComponentBody, area.clone(), (-4., -1.6));
+        }
+        // An excluded low stackable obstacle no longer drags the ceiling down.
+        map.add_with_z("mcu", KeepoutKind::HotswapSocket, area.clone(), (-6., -1.6));
+        let filtered = OwnerExcludingQuery {
+            query: &map,
+            owner_id: "mcu",
+        };
+        let mut seen = Vec::new();
+        filtered.visit_overlaps(&area, points_bounds(&area), &mut |owner, _, _| {
+            seen.push(owner.to_owned());
+        });
+        seen.sort();
+        seen.dedup();
+        // `mcu2` shares a prefix but no colon boundary, so it survives.
+        assert_eq!(seen, ["mcu2", "other"]);
+        let (ceiling, limits) =
+            filtered.battery_ceiling_z(&area, points_bounds(&area), c.clearance);
+        assert_eq!(ceiling, map.pcb_bottom());
+        assert!(limits.is_empty());
+        let (plain_ceiling, _) =
+            BatteryObstacleQuery::battery_ceiling_z(&map, &area, points_bounds(&area), c.clearance);
+        assert!(plain_ceiling < map.pcb_bottom());
     }
 }
