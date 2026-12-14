@@ -162,10 +162,9 @@ pub(crate) fn highest_controller_top(rows: &[PartMountingRow]) -> Option<f64> {
 }
 
 /// Minimum recommended stack top Z: clears the enclosed USB corridor top and
-/// mounted-controller tops with clearance. The switch-access term stays 0
-/// (switch/keycap access validates compiler-side); `None` only when the plate
-/// top itself is not finite.
+/// mounted-controller tops and the tallest switch family on the active board.
 pub(crate) fn sandwich_min_top_z(
+    switch_access_mm: f64,
     plate_top_z: f64,
     usb_enclosed_top_z: Option<f64>,
     component_top_z: Option<f64>,
@@ -173,7 +172,7 @@ pub(crate) fn sandwich_min_top_z(
 ) -> Option<f64> {
     sandwich_min_recommended_top_z(
         plate_top_z,
-        0.0,
+        switch_access_mm,
         usb_enclosed_top_z,
         component_top_z,
         clearance_mm,
@@ -206,6 +205,7 @@ pub(crate) mod ui {
     /// adjustable upper frame above the switch plate.
     #[component]
     pub(crate) fn SandwichTopSection(
+        #[props(default)] switch_access_mm: f64,
         config: Rc<MechanicalConfiguration>,
         mounts: Rc<[PartMountingRow]>,
         send: Sender,
@@ -226,6 +226,7 @@ pub(crate) mod ui {
         let controller_top = highest_controller_top(&mounts);
         let usb_enclosed_top = usb_span.map(|(_, top)| top + SANDWICH_USB_MIN_ROOF_MM);
         let min_top = sandwich_min_top_z(
+            switch_access_mm,
             plate_top,
             usb_enclosed_top,
             controller_top,
@@ -234,14 +235,13 @@ pub(crate) mod ui {
         // Through-bolt span/validation from Core's fit report. Anchored stacks
         // elevate from the switch plate, so the nominal floor only feeds
         // below-anchor datums the report ignores here; the view above already
-        // guarantees an anchor. Switch access stays 0 (it validates
-        // compiler-side, as in `sandwich_min_top_z`).
+        // guarantees an anchor.
         let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -config.pcb_thickness));
         let fit = sandwich_fit_report(
             layers,
             &datums,
             usb_span,
-            0.0,
+            switch_access_mm,
             controller_top,
             config.clearance,
             None,

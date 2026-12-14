@@ -125,8 +125,7 @@ pub(crate) fn remove_group(layout: &SocketLayout, group_id: &str) -> SocketLayou
 }
 
 /// Through-hole pads with MCU-class drill/copper that no group claims yet.
-/// Mirrors the auto-grouping candidate filter so the picker only offers pads
-/// the resolver would accept.
+/// Manual selection permits smaller copper lands than automatic grouping.
 pub(crate) fn ungrouped_pads<'a>(
     definition: &'a PartDefinition,
     layout: &SocketLayout,

@@ -518,7 +518,7 @@ pub(crate) mod ui {
             },
             |corridor| {
                 format!(
-                    "{:.1} × {:.1} mm, {:.1} mm tall",
+                    "Bounds {:.1} × {:.1} mm, {:.1} mm tall",
                     corridor.width_mm, corridor.depth_mm, corridor.height_mm
                 )
             },

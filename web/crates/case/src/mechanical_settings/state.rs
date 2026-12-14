@@ -216,6 +216,7 @@ pub(crate) struct Source {
     pub(super) mechanical_state: MechanicalState,
     pub(super) auto_ports: Rc<[AutoPortRow]>,
     pub(super) hole_loaded: bool,
+    pub(super) switch_access_mm: f64,
     pub(super) part_mounting: Rc<[part_mounting::PartMountingRow]>,
 }
 
@@ -226,6 +227,7 @@ impl PartialEq for Source {
             && self.mechanical_state == other.mechanical_state
             && self.auto_ports == other.auto_ports
             && self.hole_loaded == other.hole_loaded
+            && self.switch_access_mm == other.switch_access_mm
             && self.part_mounting == other.part_mounting
     }
 }

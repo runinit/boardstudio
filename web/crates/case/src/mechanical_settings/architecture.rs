@@ -931,6 +931,7 @@ fn TwoPieceSection(
 
 #[component]
 fn SandwichSection(
+    switch_access_mm: f64,
     config: Rc<MechanicalConfiguration>,
     mounts: Rc<[super::part_mounting::PartMountingRow]>,
     send: Sender,
@@ -940,7 +941,7 @@ fn SandwichSection(
     };
     let arch = config.architecture.clone();
     rsx! {
-        super::sandwich_top::ui::SandwichTopSection { config: config.clone(), mounts, send }
+        super::sandwich_top::ui::SandwichTopSection { config: config.clone(), mounts, switch_access_mm, send }
         for (index, layer) in layers.iter().cloned().enumerate() {
             ItemCard { key: "{layer.id}", title: format!("Layer {}", index + 1),
                 SelectField::<StackLayerKind> {
@@ -1026,6 +1027,7 @@ pub(crate) fn ConstructionEditor(
     #[props(default = false)] compact: bool,
     #[props(default = true)] hydrated: bool,
     #[props(default = true)] editable: bool,
+    #[props(default)] switch_access_mm: f64,
     #[props(default)] mounts: Rc<[super::part_mounting::PartMountingRow]>,
 ) -> Element {
     let store = try_use_app_store();
@@ -1251,7 +1253,7 @@ pub(crate) fn ConstructionEditor(
                             }
                         },
                         EnclosureArchitecture::Sandwich { .. } => {
-                            rsx! { SandwichSection { config: config.clone(), mounts: mounts.clone(), send } }
+                            rsx! { SandwichSection { config: config.clone(), mounts: mounts.clone(), switch_access_mm, send } }
                         }
                     }
                 }

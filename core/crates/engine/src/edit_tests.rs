@@ -689,7 +689,11 @@ mod mechanical_edit_engine_tests {
             }))
             .unwrap(),
         );
-        doc.mechanical = Some(configuration("board"));
+        let mut config = configuration("board");
+        config.battery = Some(serde_json::from_value(serde_json::json!({
+            "size":{"x":10.0,"y":20.0,"z":2.0},"at":{"x":0.0,"y":0.0},"cableExit":{"x":0.0,"y":10.0}
+        })).unwrap());
+        doc.mechanical = Some(config);
         let mut engine = CoreEngine::new();
         open(&mut engine, doc);
         let socket = SocketKind::Assembly {
@@ -733,6 +737,14 @@ mod mechanical_edit_engine_tests {
             (
                 doc.parts[0].socket_kind(),
                 doc.mechanical.as_ref().unwrap().architecture.clone(),
+                doc.mechanical
+                    .as_ref()
+                    .unwrap()
+                    .battery
+                    .as_ref()
+                    .unwrap()
+                    .placement
+                    .clone(),
             )
         };
         for change in [
@@ -740,6 +752,11 @@ mod mechanical_edit_engine_tests {
                 part_id: "mcu".into(),
                 socket: Some(socket),
             }),
+            MechanicalChange::Battery(crate::mechanical::change::BatteryChange::SetPlacementMode(
+                BatteryPlacement::UnderController {
+                    part_id: "mcu".into(),
+                },
+            )),
             MechanicalChange::SetArchitecture(sandwich),
             MechanicalChange::SetArchitecture(raised),
             MechanicalChange::SetArchitecture(overlap),

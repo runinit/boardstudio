@@ -133,7 +133,27 @@ fn project_source(
                 .map(Rc::new)
         })
         .flatten();
+    let switch_access_mm = configuration.as_ref().map_or(0.0, |config| {
+        use boardstudio_core_mechanical_base::mechanical::{datums, profiles};
+        let Some(board) = effective.boards.iter().find(|b| b.id == config.board_id) else {
+            return 0.0;
+        };
+        let ids: std::collections::HashSet<_> = board.part_ids.iter().collect();
+        let definitions: std::collections::HashMap<_, _> =
+            effective.definitions.iter().map(|d| (&d.id, d)).collect();
+        effective
+            .parts
+            .iter()
+            .filter(|part| ids.contains(&part.id))
+            .filter_map(|part| {
+                let definition = definitions.get(&part.definition_id)?;
+                profiles::effective_family(config, part, definition)
+            })
+            .map(datums::sandwich_switch_access_above_plate_mm)
+            .fold(0.0, f64::max)
+    });
     Some(Source {
+        switch_access_mm,
         part_mounting: configuration
             .as_ref()
             .map_or_else(Vec::new, |config| {

@@ -1,6 +1,6 @@
 # Universal MCU Socket Mounting, Pluggable USB-C Openings, Adjustable Sandwich Top Case, and Overlapping Two-Piece Enclosure Plan
 
-**Status:** Waves 0–2 complete. Wave 3 in progress.
+**Status:** Waves 0–3 complete. Wave 4 in progress.
 
 ### Wave tracker
 

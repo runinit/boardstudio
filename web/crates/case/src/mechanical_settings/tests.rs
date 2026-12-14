@@ -3871,6 +3871,7 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
                 mechanical_state: MechanicalState::Authored,
                 hole_loaded: true,
                 auto_ports: Rc::from([]),
+                switch_access_mm: 0.0,
                 part_mounting: Rc::from([]),
             };
             let scene = MechanicalSceneData {
@@ -5738,7 +5739,11 @@ fn sandwich_usb_view_agrees_with_core_resolution() {
     assert_eq!(worst_usb_span(&[]), None);
     assert_eq!(highest_controller_top(&[]), None);
     assert_eq!(
-        sandwich_min_top_z(5.0, Some(9.0), Some(7.0), 0.5),
+        sandwich_min_top_z(5.0, 5.0, Some(9.0), Some(7.0), 0.5),
+        Some(10.5)
+    );
+    assert_eq!(
+        sandwich_min_top_z(0.0, 5.0, Some(9.0), Some(7.0), 0.5),
         Some(9.5)
     );
 }

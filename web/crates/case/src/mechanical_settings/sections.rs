@@ -93,6 +93,7 @@ pub(super) fn ConstructionSection(
                     hydrated: show_secondary,
                     editable,
                     mounts: source.part_mounting.clone(),
+                    switch_access_mm: source.switch_access_mm,
                 }
             }
             if source.mechanical_state == MechanicalState::Authored {
@@ -519,6 +520,9 @@ fn BatteryBody(
                 SelectField::<Option<String>> { label: "Battery size", value: battery.preset.clone(), options: battery_size_options(),
                     on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetPreset(v))) }
                 Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::Battery(BatteryChange::AutoPlace)), "Auto-place" }
+                if matches!(&battery.placement, BatteryPlacement::UnderController { .. }) {
+                    p { class: "od-hint", "Auto-place proposes a position. Check the fit findings for switches and gasket supports before accepting it." }
+                }
                 SelectField::<BatteryPlacement> {
                     label: "Placement",
                     value: battery.placement.clone(),
