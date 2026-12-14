@@ -12,7 +12,7 @@ use crate::case_gesture_math::{
     MountMoveConstraints, move_battery_with_plane, move_case_mount, rotate_battery_with_plane,
 };
 use crate::case_handles::{battery_constraints, mechanical_mounts, mount_constraints};
-use crate::case_live_preview::format_blocked_obstacle;
+use crate::case_live_preview::format_obstacle_summary;
 use crate::mechanical_settings::{
     MechanicalSettingsState as Settings, MountCollection as Collection,
 };
@@ -567,12 +567,7 @@ fn drag_obstacle_prompt(obstacle: &PlacementObstacle, release: &str) -> String {
             obstacle.label, -obstacle.deficit_mm
         );
     }
-    let issue = format_blocked_obstacle(
-        obstacle.kind,
-        &obstacle.blocker_id,
-        Some(&obstacle.label),
-        obstacle.deficit_mm,
-    );
+    let issue = format_obstacle_summary(obstacle);
     format!("{issue} \u{2014} {release}")
 }
 
@@ -586,12 +581,7 @@ fn format_drag_obstacle(obstacle: &PlacementObstacle, during_drag: bool) -> Stri
             -obstacle.deficit_mm, obstacle.label
         );
     }
-    let mut issue = format_blocked_obstacle(
-        obstacle.kind,
-        &obstacle.blocker_id,
-        Some(&obstacle.label),
-        obstacle.deficit_mm,
-    );
+    let mut issue = format_obstacle_summary(obstacle);
     if let Some(first) = issue.get_mut(0..1) {
         first.make_ascii_lowercase();
     }
@@ -611,6 +601,7 @@ mod tests {
             label: label.into(),
             deficit_mm: 1.5,
             near: false,
+            qualitative: false,
             marker_pose: MarkerPose {
                 at: Vec2 { x: 0.0, y: 0.0 },
                 z: 0.0,

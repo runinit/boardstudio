@@ -99,6 +99,7 @@ pub fn placement_blocker_rows(
                 label: worst.label.clone(),
                 deficit_mm: worst.deficit_mm,
                 near: worst.near,
+                qualitative: worst.qualitative,
                 blocked: !evaluation.is_clear(),
             })
         })
@@ -675,6 +676,7 @@ mod tests {
                 label: label.into(),
                 deficit_mm: 0.42,
                 near,
+                qualitative: false,
                 marker_pose: MarkerPose {
                     at: Vec2 { x: 0.0, y: 0.0 },
                     z: 0.0,
@@ -754,6 +756,7 @@ mod tests {
             half: PlacementHalf::Left,
             at: Vec2::default(),
             near: false,
+            qualitative: false,
             kind: PlacementObstacleKind::Switch,
             blocker_id: "sw1".into(),
             location: "Closure screw at 0.0, 0.0".into(),
@@ -807,6 +810,7 @@ mod tests {
                 half: PlacementHalf::Left,
                 at: Vec2::default(),
                 near: false,
+                qualitative: false,
                 kind: PlacementObstacleKind::PortOpening,
                 blocker_id: "usb".into(),
                 location: "Closure screw at 1.0, 2.0".into(),
@@ -1113,6 +1117,7 @@ mod tests {
             half: PlacementHalf::Left,
             at: Vec2::default(),
             near: false,
+            qualitative: false,
             kind,
             blocker_id: blocker_id.into(),
             location: "Magnetic rail at 10.0, 0.0".into(),

@@ -66,6 +66,8 @@ pub struct PlacementBlockerRow {
     pub deficit_mm: f64,
     /// `true` for an amber clearance shortfall; `false` for a red obstruction.
     pub near: bool,
+    /// Qualitative conflict (e.g. closure reach or stack layer) with no scalar depth.
+    pub qualitative: bool,
     /// The item has a red obstruction, so Apply is blocked; amber-only items
     /// do not block.
     pub blocked: bool,
@@ -80,6 +82,14 @@ impl PlacementBlockerRow {
         let depth = self.deficit_mm.abs();
         if !self.blocked {
             return format!("Inside clearance · {depth:.1} mm gap");
+        }
+        if self.qualitative {
+            let text = self.label.trim();
+            return if text.is_empty() {
+                "Blocked".to_owned()
+            } else {
+                text.to_owned()
+            };
         }
         crate::case_live_preview::format_blocked_obstacle(
             self.kind,
@@ -358,17 +368,11 @@ fn format_spacer_suggestion(
     architecture: &EnclosureArchitecture,
     suggestion: &SandwichSpacerSuggestion,
 ) -> String {
-    let add_two_decimals = suggestion.additional_mm.abs() >= ZERO_DELTA_EPS_MM
-        && suggestion.additional_mm.abs() < EXTRA_PRECISION_THRESHOLD_MM;
-    let add_str = if add_two_decimals {
-        format!("{:.2}", suggestion.additional_mm)
-    } else {
-        format!("{:.1}", suggestion.additional_mm)
-    };
+    let add = ((suggestion.additional_mm * 10.0 - 1e-9).ceil() / 10.0).max(0.1);
+    let add_str = format!("{add:.1}");
     if let Some((name, current)) = sandwich_layer_info(architecture, &suggestion.layer_id) {
-        let new_mm = current + suggestion.additional_mm;
-        let new_two_decimals =
-            add_two_decimals || format!("{new_mm:.1}") == format!("{current:.1}");
+        let new_mm = current + add;
+        let new_two_decimals = format!("{new_mm:.1}") == format!("{current:.1}");
         let new_str = if new_two_decimals {
             format!("{new_mm:.2}")
         } else {
@@ -434,12 +438,7 @@ fn obstacle_headline(
         PlacementObstacleKind::CaseExterior
         | PlacementObstacleKind::CutoutHole
         | PlacementObstacleKind::CaseWall
-        | PlacementObstacleKind::Pcb => crate::case_live_preview::format_blocked_obstacle(
-            obstacle.kind,
-            &obstacle.blocker_id,
-            Some(&obstacle.label),
-            obstacle.deficit_mm,
-        ),
+        | PlacementObstacleKind::Pcb => crate::case_live_preview::format_obstacle_summary(obstacle),
         PlacementObstacleKind::SiblingGasket
         | PlacementObstacleKind::SiblingMagneticRail
         | PlacementObstacleKind::StepLip
@@ -646,12 +645,7 @@ fn project_battery_conflict(
         push_unique(&mut headlines, headline);
         push_unique(
             &mut detail_lines,
-            crate::case_live_preview::format_blocked_obstacle(
-                obstacle.kind,
-                &obstacle.blocker_id,
-                Some(&obstacle.label),
-                obstacle.deficit_mm,
-            ),
+            crate::case_live_preview::format_obstacle_summary(obstacle),
         );
     }
 

@@ -324,6 +324,9 @@ impl PlacementDraftController {
         if let Some(reason) = evaluate_freshness(&session, &accepted, &session.scope) {
             return Err(reason.message);
         }
+        if let Some(reason) = session.commit_block_reason() {
+            return Err(reason);
+        }
         commit_session(runtime, &session, self.mounting_hole.peek().as_deref())
     }
 
@@ -637,6 +640,8 @@ impl PlacementDraftController {
                     if let Some(reason) = evaluate_freshness(session, &accepted, &live_scope) {
                         session.stale = Some(reason.clone());
                         Err(reason.message)
+                    } else if let Some(reason) = session.commit_block_reason() {
+                        Err(reason)
                     } else {
                         Ok(session.clone())
                     }

@@ -5,7 +5,7 @@ use crate::case_gesture_math::{
     resize_magnetic_rail,
 };
 use crate::mechanical_settings::MountCollection as Collection;
-use crate::placement_types::PlacementStaleReason;
+use crate::placement_types::{BatteryPlacementSummary, PlacementDiffSummary, PlacementStaleReason};
 use crate::runtime::Runtime;
 use crate::shared_viewer::TransientViewSnapshot;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
@@ -13,8 +13,8 @@ use boardstudio_core_mechanical::mechanical::gasket::{
     current_straight_rail_run, straight_rail_runs,
 };
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    MirrorPartner, PlacementDraft, PlacementEvaluation, PlacementEvaluator, PlacementItem,
-    PlacementObstacleKind,
+    BATTERY_ITEM_ID, MirrorPartner, PlacementDraft, PlacementEvaluation, PlacementEvaluator,
+    PlacementItem, PlacementObstacleKind,
 };
 use boardstudio_core_mechanical::mechanical::{
     MechanicalInputs,
@@ -590,6 +590,44 @@ impl PlacementDraftSession {
         self.refresh_from(accepted, scope, loaded, Some(regenerated));
         Ok(())
     }
+
+    /// Enforce one shared affected-edit commit eligibility gate across instant
+    /// drag release and deferred Apply: untouched pre-existing blockers never
+    /// hold up unrelated edits, while added/moved conflicts or incomplete
+    /// battery fits block submission.
+    pub(crate) fn commit_block_reason(&self) -> Option<String> {
+        if let Some(stale) = &self.stale {
+            return Some(stale.message.clone());
+        }
+        let diff = PlacementDiffSummary::between(&self.base_draft, &self.draft);
+        let is_touched = |id: &str| {
+            diff.added.iter().any(|item| item == id) || diff.moved.iter().any(|item| item == id)
+        };
+        if is_touched(BATTERY_ITEM_ID) {
+            let summary = BatteryPlacementSummary::project(
+                &self.draft,
+                &self.evaluations,
+                self.evaluator.accepted_enclosure_height_mm(),
+                &self.part_references,
+                &self.config.architecture,
+                self.stale.as_ref(),
+            );
+            if summary.as_ref().is_none_or(|s| s.blocked || s.incomplete) {
+                return Some(summary.map_or_else(
+                    || "Battery fit evaluation is incomplete.".to_owned(),
+                    |s| s.status_label,
+                ));
+            }
+        }
+        for eval in &self.evaluations {
+            if is_touched(&eval.item_id)
+                && let Some(obstacle) = eval.obstacles.iter().find(|o| !o.near)
+            {
+                return Some(crate::case_live_preview::format_obstacle_summary(obstacle));
+            }
+        }
+        None
+    }
 }
 
 /// Capture the accepted case inputs for `scope` into a fresh draft.
@@ -619,6 +657,9 @@ pub(super) fn commit_session(
     session: &PlacementDraftSession,
     mounting_hole: Option<&PartDefinition>,
 ) -> Result<PlacementApplyOutcome, String> {
+    if let Some(reason) = session.commit_block_reason() {
+        return Err(reason);
+    }
     let edits = session
         .draft
         .commit_edits(&session.base_draft, &session.target, mounting_hole)?;

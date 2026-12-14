@@ -53,6 +53,7 @@ fn placement_live_frame_builds_primary_and_mirrored_proxies_reuses_buffers_and_t
                     label: "USB-C opening".into(),
                     deficit_mm: 0.7,
                     near: false,
+                    qualitative: false,
                     marker_pose: MarkerPose {
                         at: v(20.0, 20.0),
                         z: 1.0,
@@ -64,6 +65,7 @@ fn placement_live_frame_builds_primary_and_mirrored_proxies_reuses_buffers_and_t
                     label: "PCB".into(),
                     deficit_mm: -0.2,
                     near: true,
+                    qualitative: false,
                     marker_pose: MarkerPose {
                         at: v(21.0, 20.0),
                         z: 1.0,
@@ -190,6 +192,7 @@ fn tadpole_eval(primary: Vec2, mirrored: Option<Vec2>) -> PlacementEvaluation {
             label: "g2 gasket".into(),
             deficit_mm: 0.4,
             near: false,
+            qualitative: false,
             marker_pose: MarkerPose {
                 at: primary,
                 z: 2.0,
@@ -354,6 +357,7 @@ fn magnet_pocket_and_magnetic_rail_build_opposed_proxies_mirror_and_reuse_buffer
             label: "USB-C opening".into(),
             deficit_mm: 0.4,
             near: false,
+            qualitative: false,
             marker_pose: MarkerPose {
                 at: pocket.at,
                 z: 1.0,
@@ -479,6 +483,7 @@ fn magnet_pocket_and_magnetic_rail_build_opposed_proxies_mirror_and_reuse_buffer
                 label: "alignment step lip".into(),
                 deficit_mm: -0.15,
                 near: true,
+                qualitative: false,
                 marker_pose: MarkerPose {
                     at: bar_rail.channel_center,
                     z: 1.0,
@@ -834,4 +839,47 @@ fn floor_guide_reuses_mesh_across_xyz_motion_and_clears_on_close() {
     );
     cache.clear();
     assert!(cache.floor_guide.is_none());
+}
+
+#[test]
+fn qualitative_obstacle_omits_synthetic_deficit_in_callout_summary_and_blocker_row() {
+    use crate::placement_types::{PlacementBlockerRow, PlacementHalf};
+
+    let obs = PlacementObstacle {
+        blocker_id: "closure-reach".into(),
+        kind: PlacementObstacleKind::CaseWall,
+        label: "Closure screw reach exceeded".into(),
+        deficit_mm: 1.0,
+        near: false,
+        qualitative: true,
+        marker_pose: MarkerPose {
+            at: v(10.0, 20.0),
+            z: -3.0,
+        },
+    };
+    let refs = BTreeMap::new();
+    let callout = placement_callout_text(&obs, &refs);
+    assert_eq!(callout, "\u{26a0} Closure screw reach exceeded");
+    assert!(!callout.contains("1.0"), "{callout}");
+
+    let summary = format_obstacle_summary(&obs);
+    assert_eq!(summary, "Closure screw reach exceeded");
+    assert!(!summary.contains("1.0"), "{summary}");
+
+    let row = PlacementBlockerRow {
+        item_id: "battery".into(),
+        half: PlacementHalf::Left,
+        at: v(40.0, 30.0),
+        blocker_id: obs.blocker_id.clone(),
+        kind: obs.kind,
+        location: "Battery at 40.0, 30.0".into(),
+        label: obs.label.clone(),
+        deficit_mm: obs.deficit_mm,
+        near: obs.near,
+        qualitative: obs.qualitative,
+        blocked: true,
+    };
+    let detail = row.detail();
+    assert_eq!(detail, "Closure screw reach exceeded");
+    assert!(!detail.contains("1.0"), "{detail}");
 }

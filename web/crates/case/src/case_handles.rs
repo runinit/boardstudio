@@ -846,6 +846,7 @@ mod tests {
                 label: "USB opening".into(),
                 deficit_mm: 0.4,
                 near: false,
+                qualitative: false,
                 marker_pose: MarkerPose {
                     at: mount.at,
                     z: 0.0,

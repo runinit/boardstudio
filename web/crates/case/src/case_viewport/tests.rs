@@ -1394,8 +1394,8 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
     let start_revision = revision();
     let support = &assembly.gasket_supports[0];
     let target = [
-        (support.at.x + support.tangent.x * 12.0) as f32,
-        (support.at.y + support.tangent.y * 12.0) as f32,
+        (support.at.x + support.tangent.x * 3.0) as f32,
+        (support.at.y + support.tangent.y * 3.0) as f32,
         1.0,
     ];
 

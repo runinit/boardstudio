@@ -2915,6 +2915,7 @@ mod magnetic_rail_placement_case {
                 label: "USB-C opening".into(),
                 deficit_mm: 0.42,
                 near: false,
+                qualitative: false,
                 marker_pose: MarkerPose {
                     at: rail.at,
                     z: 0.0,
@@ -3656,6 +3657,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         underside_tilt: None,
         pose: None,
         physical_z_band: (-7.6, -1.6),
+        collision_z_band: (-7.6, -1.3),
         envelope_polygon: Vec::new(),
         keepout_polygon: Vec::new(),
         battery_ceiling_z: -1.6,
@@ -3933,11 +3935,99 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         label: String::new(),
         deficit_mm: 0.0,
         near: false,
+        qualitative: false,
         marker_pose: MarkerPose {
             at: Vec2::default(),
             z: 0.0,
         },
     };
+}
+
+#[test]
+fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
+    use super::architecture::{ArchitectureKind, default_architecture};
+    use crate::placement_types::BatteryPlacementSummary;
+    use boardstudio_core_mechanical::mechanical::battery_fit::{
+        BatteryBlockReason, BatteryFitFinding, BatteryFitResult, SandwichSpacerSuggestion,
+    };
+    use boardstudio_core_mechanical::mechanical::datums::{DatumSolveInput, EnclosureDatums};
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+        BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
+    };
+    use boardstudio_model::model::{MechanicalBattery, Vec2, Vec3};
+    use boardstudio_web_runtime::test_support::default_mech_config;
+    use std::collections::BTreeMap;
+
+    let battery = MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 40.0, y: 30.0 },
+        cable_exit: Vec2 { x: 52.0, y: 30.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    };
+    let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
+        item: PlacementItem::Battery { battery },
+        pinned: false,
+    }]);
+    let base_config = default_mech_config("board");
+    let sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let refs = BTreeMap::new();
+
+    for (raw_add, expected_add, unexpected_add) in
+        [(0.14, "+0.2 mm", "+0.1 mm"), (0.004, "+0.1 mm", "+0.0 mm")]
+    {
+        let fit = BatteryFitResult {
+            datums: EnclosureDatums::solve(DatumSolveInput::new(&base_config, -2.0)),
+            underside_tilt: None,
+            pose: None,
+            physical_z_band: (-7.6, -1.6),
+            collision_z_band: (-7.6, -1.6),
+            envelope_polygon: Vec::new(),
+            keepout_polygon: Vec::new(),
+            battery_ceiling_z: -1.6,
+            floor_z: -8.0,
+            bottom_z: -9.5,
+            deepest_bottom_z: -9.5,
+            enclosure_top_z: 8.9,
+            enclosure_height_mm: 18.4,
+            recessed_in_wedge: false,
+            sloped: false,
+            gasket_clearance_mm: 0.0,
+            limiting_obstacles: Vec::new(),
+            findings: vec![BatteryFitFinding {
+                reason: BatteryBlockReason::SandwichLayer("bottom".into()),
+                suggestion: Some(SandwichSpacerSuggestion {
+                    layer_id: "mid".into(),
+                    additional_mm: raw_add,
+                }),
+            }],
+        };
+        let evals = vec![PlacementEvaluation {
+            item_id: BATTERY_ITEM_ID.into(),
+            geometry: None,
+            obstacles: Vec::new(),
+            mirrored: None,
+            battery_fit: Some(fit),
+        }];
+        let summary =
+            BatteryPlacementSummary::project(&draft, &evals, Some(15.6), &refs, &sandwich, None)
+                .expect("sandwich summary");
+        assert!(
+            summary
+                .detail_lines
+                .iter()
+                .any(|line| line.contains(expected_add) && !line.contains(unexpected_add)),
+            "expected {expected_add} without {unexpected_add} for {raw_add} in {:?}",
+            summary.detail_lines
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

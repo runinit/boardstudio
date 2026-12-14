@@ -41,6 +41,22 @@ pub(crate) struct LiveCallout {
     pub red: bool,
 }
 
+pub(crate) fn format_obstacle_summary(obstacle: &PlacementObstacle) -> String {
+    if obstacle.qualitative {
+        let label = obstacle.label.trim();
+        if label.is_empty() {
+            return "Blocked".to_owned();
+        }
+        return label.to_owned();
+    }
+    format_blocked_obstacle(
+        obstacle.kind,
+        &obstacle.blocker_id,
+        Some(&obstacle.label),
+        obstacle.deficit_mm,
+    )
+}
+
 /// Shared blocked-obstacle phrasing for the inspector, drag, and live guidance.
 pub(crate) fn format_blocked_obstacle(
     kind: PlacementObstacleKind,
@@ -603,35 +619,59 @@ impl PlacementLiveCache {
         } else {
             self.floor_guide = None;
         }
-        if selected != Some(BATTERY_ITEM_ID) || !battery?.obstacles.is_empty() {
+        if selected != Some(BATTERY_ITEM_ID) {
             return None;
         }
+        let summary = crate::placement_types::BatteryPlacementSummary::project(
+            &session.draft,
+            &session.evaluations,
+            session.evaluator.accepted_enclosure_height_mm(),
+            &session.part_references,
+            &session.config.architecture,
+            session.stale.as_ref(),
+        )?;
+        let cell_at = session.draft.battery()?.at;
+        let cell_top = battery
+            .and_then(|eval| match eval.geometry.as_ref()? {
+                PlacementGeometry::Battery(geom) => Some(geom.z_band.1),
+                _ => None,
+            })
+            .or_else(|| fit.map(|f| f.physical_z_band.1))
+            .unwrap_or(-1.6);
+        if summary.blocked {
+            let (at, z) = battery
+                .and_then(|eval| eval.obstacles.iter().find(|o| !o.near))
+                .map_or((cell_at, cell_top), |obs| {
+                    (obs.marker_pose.at, obs.marker_pose.z)
+                });
+            return Some(LiveCallout {
+                text: format!("\u{26a0} {}", summary.status_label),
+                at,
+                z,
+                red: true,
+            });
+        }
+        if summary.incomplete {
+            return Some(LiveCallout {
+                text: summary.status_label,
+                at: cell_at,
+                z: cell_top,
+                red: false,
+            });
+        }
         let fit = fit?;
-        let height = fit.enclosure_height_mm;
-        let delta = height - session.evaluator.accepted_enclosure_height_mm()?;
-        let below = fit.limiting_obstacles.first().map(|limit| {
-            let label = session
-                .part_references
-                .get(&limit.owner_id)
-                .unwrap_or(&limit.owner_id);
-            format!("Below {label} · ")
-        });
-        let text = if delta.abs() >= 0.05 {
-            format!(
-                "{}{delta:+.1} mm · {height:.1} mm",
-                below.unwrap_or_default()
-            )
-        } else if fit.recessed_in_wedge {
-            format!("{}fits in wedge", below?)
+        let accepted = session.evaluator.accepted_enclosure_height_mm()?;
+        let delta = fit.enclosure_height_mm - accepted;
+        if delta.abs() >= 0.005 || (fit.recessed_in_wedge && !fit.limiting_obstacles.is_empty()) {
+            Some(LiveCallout {
+                text: summary.status_label,
+                at: cell_at,
+                z: fit.physical_z_band.1,
+                red: false,
+            })
         } else {
-            return None;
-        };
-        Some(LiveCallout {
-            text,
-            at: session.draft.battery()?.at,
-            z: fit.physical_z_band.1,
-            red: false,
-        })
+            None
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -854,7 +894,9 @@ fn placement_callout_text(
             )
         })
         .map_or(obstacle.label.as_str(), String::as_str);
-    if !obstacle.near {
+    if !obstacle.near && obstacle.qualitative {
+        format!("\u{26a0} {label}")
+    } else if !obstacle.near {
         format!("\u{26a0} -{:.1} mm \u{b7} {label}", obstacle.deficit_mm)
     } else {
         format!("{:.1} mm clear \u{b7} {label}", -obstacle.deficit_mm)

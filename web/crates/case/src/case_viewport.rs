@@ -608,7 +608,12 @@ fn live_frame_for_session(
         selected,
     );
     let fit_callout = cache.add_battery_preview(session, selected, &mut buffers);
-    (Some(Rc::new(buffers)), callout.or(fit_callout))
+    let callout = if selected == Some(boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID) {
+        fit_callout.or(callout)
+    } else {
+        callout.or(fit_callout)
+    };
+    (Some(Rc::new(buffers)), callout)
 }
 
 fn use_placement_live_overlay(

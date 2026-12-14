@@ -251,7 +251,7 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
     use boardstudio_core_mechanical::mechanical::change::{BatteryChange, MechanicalChange};
 
     let runtime = new_native_runtime();
-    runtime.open_project(battery_test_doc()).unwrap();
+    runtime.open_project(centered_battery_doc()).unwrap();
     let scope = runtime.scope().unwrap();
     let (_dom, controller, view) = mount_controller_dom();
     let original = view();
@@ -1460,6 +1460,7 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
                     label: "SELF-FIT-LABEL-SHOULD-NOT-APPEAR".into(),
                     deficit_mm: 2.0,
                     near: false,
+                    qualitative: false,
                     marker_pose: boardstudio_core_mechanical::mechanical::MarkerPose {
                         at: Vec2 { x: 0.0, y: 0.0 },
                         z: 0.0,
@@ -1474,6 +1475,7 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
                     label: "NEAR-LABEL-SHOULD-NOT-APPEAR".into(),
                     deficit_mm: -0.2,
                     near: true,
+                    qualitative: false,
                     marker_pose: boardstudio_core_mechanical::mechanical::MarkerPose {
                         at: Vec2 { x: 0.0, y: 0.0 },
                         z: 0.0,
@@ -1768,4 +1770,317 @@ fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
     controller.discard_instant(Some(view), Some(&bridge));
     settle(&mut dom);
     assert_eq!(view(), original);
+}
+
+fn centered_battery_doc() -> ProjectDoc {
+    let mut doc = battery_test_doc();
+    doc.outline = vec![boardstudio_model::model::OutlineFeature::Rect {
+        id: "board-outline".into(),
+        center: Vec2 { x: 50.0, y: 35.0 },
+        size: Vec2 { x: 100.0, y: 70.0 },
+        radius: 0.0,
+        operation: boardstudio_model::model::Operation::Add,
+        rotation: None,
+        anchor_part_id: None,
+    }];
+    let mech = doc.mechanical.as_mut().unwrap();
+    mech.mounts[0].at = Vec2 { x: 20.0, y: 20.0 };
+    mech.mounts[1].at = Vec2 { x: 80.0, y: 50.0 };
+    if let Some(closures) = mech.closure_mounts.as_mut() {
+        closures[0].mount.at = Vec2 { x: 50.0, y: 62.0 };
+    }
+    if let Some(bat) = mech.battery.as_mut() {
+        bat.at = Vec2 { x: 50.0, y: 35.0 };
+        bat.cable_exit = Vec2 { x: 62.0, y: 35.0 };
+    }
+    doc
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn instant_battery_commit_rejects_blocked_and_incomplete_fit_while_restoring_view() {
+    let runtime = new_native_runtime();
+    runtime.open_project(centered_battery_doc()).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    let (_dom, controller, mut view) = mount_controller_dom();
+    view.set(TransientView {
+        show_hidden: true,
+        ..Default::default()
+    });
+    let original_view = *view.peek();
+    let pose = [12.0, 8.0, 45.0, 0.0, 0.0, 1.0, 1.0];
+    let (bridge, commands, _reg) = mock_bridge_with_pose(pose);
+
+    // 1. Blocked instant drag onto mount m1 at (20, 20) rejects commit and restores view/camera.
+    controller
+        .begin_instant(&accepted, &scope, "battery", Some(view), Some(&bridge))
+        .expect("begin instant drag");
+    controller
+        .set_item_position("battery", Vec2 { x: 20.0, y: 20.0 })
+        .expect("stage blocked battery position");
+    let blocked_err = controller
+        .commit_instant(&runtime, Some(view), Some(&bridge))
+        .expect_err("blocked battery instant commit must fail");
+    assert!(
+        blocked_err.contains("m1") || blocked_err.contains("blocks"),
+        "{blocked_err}"
+    );
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+    assert!(controller.with_instant(|_| ()).is_none());
+    assert!(!controller.is_active());
+    assert_eq!(*view.peek(), original_view);
+    assert_eq!(
+        commands.borrow().last(),
+        Some(&Viewport3dCommand::SetPose(pose))
+    );
+
+    // 2. Incomplete battery fit (battery_fit == None) rejects commit and restores view/camera.
+    controller
+        .begin_instant(&accepted, &scope, "battery", Some(view), Some(&bridge))
+        .expect("begin second instant drag");
+    controller
+        .set_item_position("battery", Vec2 { x: 52.0, y: 35.0 })
+        .expect("stage shifted clear battery position");
+    {
+        let mut instant_slot = controller.instant;
+        let mut guard = instant_slot.write();
+        let session = guard.as_mut().unwrap();
+        let eval = session
+            .evaluations
+            .iter_mut()
+            .find(|e| e.item_id == "battery")
+            .unwrap();
+        eval.battery_fit = None;
+    }
+    let incomplete_err = controller
+        .commit_instant(&runtime, Some(view), Some(&bridge))
+        .expect_err("incomplete battery instant commit must fail");
+    assert!(
+        incomplete_err.contains("Checking fit") || incomplete_err.contains("incomplete"),
+        "{incomplete_err}"
+    );
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+    assert!(controller.with_instant(|_| ()).is_none());
+    assert!(!controller.is_active());
+    assert_eq!(*view.peek(), original_view);
+    assert_eq!(
+        commands.borrow().last(),
+        Some(&Viewport3dCommand::SetPose(pose))
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelated_mount_edit() {
+    let runtime = new_native_runtime();
+    runtime.open_project(centered_battery_doc()).unwrap();
+    let scope = runtime.scope().unwrap();
+    let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
+
+    let (_dom, controller, view) = mount_controller_dom();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+    let pose = [4.0, 5.0, 35.0, 0.0, 0.0, 1.0, 1.0];
+    let (bridge, _commands, _reg) = mock_bridge_with_pose(pose);
+
+    // Direct controller.apply() rejects a blocked or incomplete moved battery.
+    controller
+        .enter(&runtime, &scope, 2, Some(view), Some(&bridge), None)
+        .expect("enter deferred session");
+    controller
+        .set_item_position("battery", Vec2 { x: 20.0, y: 20.0 })
+        .expect("move battery onto mount m1");
+    let blocked_err = controller
+        .apply(&runtime, Some(view), Some(&bridge), None)
+        .expect_err("direct apply must block conflicting battery move");
+    assert!(
+        blocked_err.contains("m1") || blocked_err.contains("blocks"),
+        "{blocked_err}"
+    );
+    assert!(controller.is_active());
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+    controller
+        .set_item_position("battery", Vec2 { x: 52.0, y: 35.0 })
+        .expect("move battery to clear position before clearing battery_fit");
+    {
+        let mut session_slot = controller.session;
+        let mut guard = session_slot.write();
+        let session = guard.as_mut().unwrap();
+        let eval = session
+            .evaluations
+            .iter_mut()
+            .find(|e| e.item_id == "battery")
+            .unwrap();
+        eval.battery_fit = None;
+    }
+    let incomplete_err = controller
+        .apply(&runtime, Some(view), Some(&bridge), None)
+        .expect_err("direct apply must reject incomplete battery fit");
+    assert!(
+        incomplete_err.contains("Checking fit") || incomplete_err.contains("incomplete"),
+        "{incomplete_err}"
+    );
+    assert!(controller.is_active());
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+    controller.cancel(Some(view), Some(&bridge), None);
+
+    // Pre-existing blocked battery in saved doc must not block moving unrelated mount m2.
+    let mut preblocked_doc = centered_battery_doc();
+    preblocked_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .at = Vec2 { x: 20.0, y: 20.0 };
+    preblocked_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .cable_exit = Vec2 { x: 32.0, y: 20.0 };
+    runtime.open_project(preblocked_doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let preblocked_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
+
+    controller
+        .enter(&runtime, &scope, 0, Some(view), Some(&bridge), None)
+        .expect("enter mount placement");
+    controller
+        .set_mount_position("m2", Collection::Suspension, Vec2 { x: 75.0, y: 48.0 })
+        .expect("move unrelated mount m2");
+    let outcome = controller
+        .apply(&runtime, Some(view), Some(&bridge), None)
+        .expect("moving unrelated mount succeeds despite untouched blocked battery");
+    assert!(matches!(outcome, PlacementApplyOutcome::Applied));
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        preblocked_rev + 1
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrelated_mount() {
+    use crate::placement_types::BatteryPlacementSummary;
+    use boardstudio_core_mechanical::mechanical::MarkerPose;
+    use boardstudio_core_mechanical::mechanical::battery_fit::LimitingObstacle;
+    use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
+
+    let runtime = new_native_runtime();
+    runtime.open_project(centered_battery_doc()).unwrap();
+    let scope = runtime.scope().unwrap();
+    let (_dom, controller, view) = mount_controller_dom();
+    controller
+        .enter(&runtime, &scope, 2, Some(view), None, None)
+        .expect("enter battery session");
+
+    {
+        let mut session_slot = controller.session;
+        let mut guard = session_slot.write();
+        let session = guard.as_mut().unwrap();
+        let accepted_height = session
+            .evaluator
+            .accepted_enclosure_height_mm()
+            .expect("accepted enclosure height");
+        session
+            .part_references
+            .insert("part-a".into(), "SW2".into());
+        session
+            .part_references
+            .insert("part-b".into(), "SW9".into());
+
+        // Inject an unrelated red obstacle on mount m1 so we confirm it cannot preempt battery callout.
+        let m1_eval = session
+            .evaluations
+            .iter_mut()
+            .find(|e| e.item_id == "m1")
+            .unwrap();
+        m1_eval.obstacles = vec![PlacementObstacle {
+            blocker_id: "pcb".into(),
+            kind: PlacementObstacleKind::Pcb,
+            label: "PCB".into(),
+            deficit_mm: 0.9,
+            near: false,
+            qualitative: false,
+            marker_pose: MarkerPose {
+                at: Vec2 { x: 20.0, y: 20.0 },
+                z: 0.0,
+            },
+        }];
+
+        let bat_eval = session
+            .evaluations
+            .iter_mut()
+            .find(|e| e.item_id == "battery")
+            .unwrap();
+        bat_eval.obstacles.clear();
+        let fit = bat_eval.battery_fit.as_mut().unwrap();
+        fit.findings.clear();
+        fit.enclosure_height_mm = accepted_height + 0.02;
+        fit.limiting_obstacles = vec![
+            LimitingObstacle {
+                owner_id: "part-b".into(),
+                kind: KeepoutKind::HotswapSocket,
+                z_bottom_mm: -3.6,
+            },
+            LimitingObstacle {
+                owner_id: "part-a".into(),
+                kind: KeepoutKind::SwitchPin,
+                z_bottom_mm: -3.6,
+            },
+        ];
+    }
+
+    let cache = RefCell::default();
+    controller
+        .with_session(|s| {
+            let summary = BatteryPlacementSummary::project(
+                &s.draft,
+                &s.evaluations,
+                s.evaluator.accepted_enclosure_height_mm(),
+                &s.part_references,
+                &s.config.architecture,
+                s.stale.as_ref(),
+            )
+            .expect("battery summary");
+            let (_frame, callout) =
+                crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"));
+            let callout = callout.expect("focused battery callout");
+            assert_eq!(callout.text, summary.status_label);
+            assert!(!callout.red);
+            assert!(
+                callout.text.contains("SW2, SW9"),
+                "expected sorted refs SW2, SW9 in {}",
+                callout.text
+            );
+            assert!(
+                callout.text.contains("+0.02 mm"),
+                "expected 2-decimal precision in {}",
+                callout.text
+            );
+            assert!(!callout.text.contains("PCB"), "{}", callout.text);
+        })
+        .unwrap();
 }
