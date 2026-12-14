@@ -1,0 +1,13 @@
+[
+  {
+    "name": "restore-fixed-mcu-standoff",
+    "description": "Reintroduce the five millimetre socket offset into the Nice Nano source model.",
+    "edits": [
+      {
+        "file": "footprints/src/generators/ceoloide/mcu_nice_nano.rs",
+        "old": "if p.flag(\"reverse_mount\") { 0.0 } else { 1.6 },",
+        "new": "if p.flag(\"reverse_mount\") { 5.0 } else { 6.6 },"
+      }
+    ]
+  }
+]
