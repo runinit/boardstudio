@@ -368,11 +368,15 @@ fn format_spacer_suggestion(
     architecture: &EnclosureArchitecture,
     suggestion: &SandwichSpacerSuggestion,
 ) -> String {
-    let add = ((suggestion.additional_mm * 10.0 - 1e-9).ceil() / 10.0).max(0.1);
+    let add = boardstudio_core_mechanical::mechanical::battery_fit::round_up_tenth_mm(
+        suggestion.additional_mm,
+    );
     let add_str = format!("{add:.1}");
     if let Some((name, current)) = sandwich_layer_info(architecture, &suggestion.layer_id) {
         let new_mm = current + add;
-        let new_two_decimals = format!("{new_mm:.1}") == format!("{current:.1}");
+        let rounded_tenth = (new_mm * 10.0).round() / 10.0;
+        let new_two_decimals =
+            format!("{new_mm:.1}") == format!("{current:.1}") || rounded_tenth + 1e-9 < new_mm;
         let new_str = if new_two_decimals {
             format!("{new_mm:.2}")
         } else {
@@ -486,10 +490,32 @@ fn project_battery_conflict(
                     );
                 }
             }
+            BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
+                covered_blockers.insert(format!("sandwich-layer:{layer_id}"));
+                let layer_name = sandwich_layer_info(architecture, layer_id)
+                    .map(|(name, _)| name)
+                    .unwrap_or(layer_id.as_str());
+                let headline = if finding.suggestion.is_some() {
+                    format!("{layer_name} intersects PCB/components · review spacer")
+                } else {
+                    format!("{layer_name} intersects PCB/components · adjust stack")
+                };
+                push_unique(&mut headlines, headline);
+                push_unique(
+                    &mut detail_lines,
+                    format!("Solid layer '{layer_name}' intersects the PCB or component stack."),
+                );
+                if let Some(suggestion) = &finding.suggestion {
+                    push_unique(
+                        &mut detail_lines,
+                        format_spacer_suggestion(architecture, suggestion),
+                    );
+                }
+            }
             BatteryBlockReason::BelowBottom => {
                 covered_blockers.insert("sandwich-bottom".to_owned());
                 let headline = if finding.suggestion.is_some() {
-                    "Bottom plate intersects cell · review spacer".to_owned()
+                    "Cell extends below bottom · review spacer".to_owned()
                 } else {
                     "Cell extends below bottom · adjust stack".to_owned()
                 };

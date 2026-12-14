@@ -608,8 +608,18 @@ fn live_frame_for_session(
         selected,
     );
     let fit_callout = cache.add_battery_preview(session, selected, &mut buffers);
-    let callout = if selected == Some(boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID) {
-        fit_callout.or(callout)
+    let battery_id =
+        boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID;
+    let callout = if selected == Some(battery_id) {
+        fit_callout.or_else(|| {
+            session.evaluation_for(battery_id).and_then(|eval| {
+                crate::case_live_preview::placement_worst_callout(
+                    std::slice::from_ref(eval),
+                    Some(battery_id),
+                    &session.part_references,
+                )
+            })
+        })
     } else {
         callout.or(fit_callout)
     };

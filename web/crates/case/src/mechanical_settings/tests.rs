@@ -3954,7 +3954,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
     };
-    use boardstudio_model::model::{MechanicalBattery, Vec2, Vec3};
+    use boardstudio_model::model::{EnclosureArchitecture, MechanicalBattery, Vec2, Vec3};
     use boardstudio_web_runtime::test_support::default_mech_config;
     use std::collections::BTreeMap;
 
@@ -4028,6 +4028,104 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
             summary.detail_lines
         );
     }
+
+    // L1 target thickness precision: 11.04 + 0.1 = 11.14 must never round down to 11.1 mm.
+    let mut precision_sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let EnclosureArchitecture::Sandwich { layers } = &mut precision_sandwich else {
+        panic!("expected sandwich");
+    };
+    layers[1].thickness = 11.04;
+    let base_fit = BatteryFitResult {
+        datums: EnclosureDatums::solve(DatumSolveInput::new(&base_config, -2.0)),
+        underside_tilt: None,
+        pose: None,
+        physical_z_band: (-7.6, -1.6),
+        collision_z_band: (-7.6, -1.6),
+        envelope_polygon: Vec::new(),
+        keepout_polygon: Vec::new(),
+        battery_ceiling_z: -1.6,
+        floor_z: -8.0,
+        bottom_z: -9.5,
+        deepest_bottom_z: -9.5,
+        enclosure_top_z: 8.9,
+        enclosure_height_mm: 18.4,
+        recessed_in_wedge: false,
+        sloped: false,
+        gasket_clearance_mm: 0.0,
+        limiting_obstacles: Vec::new(),
+        findings: vec![BatteryFitFinding {
+            reason: BatteryBlockReason::SandwichOccupiedLayer("bottom".into()),
+            suggestion: Some(SandwichSpacerSuggestion {
+                layer_id: "mid".into(),
+                additional_mm: 0.1,
+            }),
+        }],
+    };
+    let occ_evals = vec![PlacementEvaluation {
+        item_id: BATTERY_ITEM_ID.into(),
+        geometry: None,
+        obstacles: Vec::new(),
+        mirrored: None,
+        battery_fit: Some(base_fit.clone()),
+    }];
+    let occ_summary = BatteryPlacementSummary::project(
+        &draft,
+        &occ_evals,
+        Some(15.6),
+        &refs,
+        &precision_sandwich,
+        None,
+    )
+    .expect("occupied summary");
+    assert!(
+        occ_summary
+            .status_label
+            .contains("intersects PCB/components"),
+        "{}",
+        occ_summary.status_label
+    );
+    assert!(
+        occ_summary
+            .detail_lines
+            .iter()
+            .any(|l| l.contains("to 11.14 mm")),
+        "{:?}",
+        occ_summary.detail_lines
+    );
+
+    let mut below_fit = base_fit;
+    below_fit.findings = vec![BatteryFitFinding {
+        reason: BatteryBlockReason::BelowBottom,
+        suggestion: Some(SandwichSpacerSuggestion {
+            layer_id: "mid".into(),
+            additional_mm: 0.5,
+        }),
+    }];
+    let below_evals = vec![PlacementEvaluation {
+        item_id: BATTERY_ITEM_ID.into(),
+        geometry: None,
+        obstacles: Vec::new(),
+        mirrored: None,
+        battery_fit: Some(below_fit),
+    }];
+    let below_summary = BatteryPlacementSummary::project(
+        &draft,
+        &below_evals,
+        Some(15.6),
+        &refs,
+        &precision_sandwich,
+        None,
+    )
+    .expect("below bottom summary");
+    assert_eq!(
+        below_summary.status_label,
+        "Cell extends below bottom · review spacer"
+    );
+    assert!(
+        !below_summary
+            .status_label
+            .contains("Bottom plate intersects cell")
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -1418,7 +1418,39 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
     assert!(controller.with_instant(|_| ()).is_none());
     assert_eq!(revision(), start_revision);
 
-    // Release commits the drag as exactly one revision.
+    // Blocked instant drag (12 mm into sibling overlap) refuses commit and surfaces message.
+    let blocked_target = [
+        (support.at.x + support.tangent.x * 12.0) as f32,
+        (support.at.y + support.tangent.y * 12.0) as f32,
+        1.0,
+    ];
+    handle_case_gesture(
+        make_ctx(),
+        HandleGesturePhase::Start,
+        &handle_id,
+        Some([support.at.x as f32, support.at.y as f32, 1.0]),
+    );
+    handle_case_gesture(
+        make_ctx(),
+        HandleGesturePhase::Move,
+        &handle_id,
+        Some(blocked_target),
+    );
+    handle_case_gesture(
+        make_ctx(),
+        HandleGesturePhase::End,
+        &handle_id,
+        Some(blocked_target),
+    );
+    assert_eq!(revision(), start_revision);
+    assert!(controller.with_instant(|_| ()).is_none());
+    let blocked_msg = gesture_msg().expect("blocked instant drag surfaces overlap error");
+    assert!(
+        blocked_msg.contains("Overlaps gasket support"),
+        "{blocked_msg}"
+    );
+
+    // Clear release commits the drag as exactly one revision.
     for phase in [HandleGesturePhase::Start, HandleGesturePhase::Move] {
         let point = match phase {
             HandleGesturePhase::Start => [support.at.x as f32, support.at.y as f32, 1.0],

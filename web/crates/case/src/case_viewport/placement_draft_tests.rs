@@ -2083,4 +2083,33 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
             assert!(!callout.text.contains("PCB"), "{}", callout.text);
         })
         .unwrap();
+
+    // Zero-delta / returned-to-accepted battery pose must not fall back to unrelated red mount m1.
+    let zero_accepted = {
+        let mut session_slot = controller.session;
+        let mut guard = session_slot.write();
+        let session = guard.as_mut().unwrap();
+        let accepted_height = session
+            .evaluator
+            .accepted_enclosure_height_mm()
+            .expect("accepted height");
+        let bat_eval = session
+            .evaluations
+            .iter_mut()
+            .find(|e| e.item_id == "battery")
+            .unwrap();
+        bat_eval.battery_fit.as_mut().unwrap().enclosure_height_mm = accepted_height;
+        accepted_height
+    };
+    let _ = zero_accepted;
+    controller
+        .with_session(|s| {
+            let (_frame, callout) =
+                crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"));
+            assert!(
+                callout.is_none(),
+                "zero-delta focused battery fit must not leak unrelated mount callout: {callout:?}"
+            );
+        })
+        .unwrap();
 }

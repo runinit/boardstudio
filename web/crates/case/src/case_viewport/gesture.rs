@@ -445,10 +445,26 @@ fn handle_move(mut ctx: CaseGestureContext<'_>, point: Option<Vec2>) {
             Ok(()) if !ctx.live_preview => {
                 "Release to place; fit is checked after placement.".to_owned()
             }
-            Ok(()) => first_obstacle(ctx.placement, drag).map_or_else(
-                || "Release to save position.".to_owned(),
-                |obstacle| drag_obstacle_prompt(&obstacle, "release to save position."),
-            ),
+            Ok(()) => {
+                let block_reason = ctx
+                    .placement
+                    .with_target(|s| s.commit_block_reason())
+                    .flatten();
+                first_obstacle(ctx.placement, drag).map_or_else(
+                    || match block_reason {
+                        Some(reason) => format!("{reason} \u{2014} waiting to validate."),
+                        None => "Release to save position.".to_owned(),
+                    },
+                    |obstacle| {
+                        let release = if obstacle.near {
+                            "release to save position."
+                        } else {
+                            "move to a clear position."
+                        };
+                        drag_obstacle_prompt(&obstacle, release)
+                    },
+                )
+            }
         }
     } else {
         match moved {
@@ -585,7 +601,7 @@ fn format_drag_obstacle(obstacle: &PlacementObstacle, during_drag: bool) -> Stri
     if let Some(first) = issue.get_mut(0..1) {
         first.make_ascii_lowercase();
     }
-    format!("Draft updated ({issue}) \u{2014} adjust or Apply.")
+    format!("Draft updated ({issue}) \u{2014} adjust before applying.")
 }
 
 #[cfg(test)]
@@ -726,7 +742,7 @@ mod tests {
             }
             assert_eq!(
                 format_drag_obstacle(&obstacle, false),
-                format!("Draft updated ({lower}) \u{2014} adjust or Apply."),
+                format!("Draft updated ({lower}) \u{2014} adjust before applying."),
                 "{:?}/{}",
                 obstacle.kind,
                 obstacle.blocker_id
@@ -736,5 +752,35 @@ mod tests {
                 assert!(!format_drag_obstacle(&obstacle, true).contains("1.5"));
             }
         }
+    }
+
+    #[test]
+    fn drag_guidance_prompts_derive_from_commit_eligibility() {
+        let red_obs = obstacle(
+            PlacementObstacleKind::CaseExterior,
+            "case-exterior",
+            "case exterior",
+        );
+        let red_instant = drag_obstacle_prompt(&red_obs, "move to a clear position.");
+        assert!(!red_instant.contains("save"), "{red_instant}");
+        assert!(
+            red_instant.contains("move to a clear position"),
+            "{red_instant}"
+        );
+
+        let amber_obs = PlacementObstacle {
+            near: true,
+            deficit_mm: -0.2,
+            ..red_obs.clone()
+        };
+        let amber_instant = drag_obstacle_prompt(&amber_obs, "release to save position.");
+        assert!(amber_instant.contains("release to save"), "{amber_instant}");
+
+        let red_deferred = format_drag_obstacle(&red_obs, false);
+        assert!(
+            red_deferred.contains("adjust before applying"),
+            "{red_deferred}"
+        );
+        assert!(!red_deferred.contains("Apply"), "{red_deferred}");
     }
 }
