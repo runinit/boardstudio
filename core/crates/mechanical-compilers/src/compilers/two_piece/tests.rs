@@ -941,8 +941,9 @@ fn wave2_overlap_deep_drop_succeeds_and_over_limit_drop_blocks() {
     );
 }
 
-// Wave 2 (Lane C): the optional seam gasket cuts its seat into the bezel stock
-// above the seam while plate stock and closure joints stay untouched.
+// Wave 2 (Lane C): the optional seam gasket cuts its partitioned seat into
+// the bottom structural wall below the seam while plate stock, closure
+// joints, and the exact drop stay untouched. The top carries the skirt only.
 #[test]
 fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
@@ -959,32 +960,51 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
     );
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert!(crate::case::prepare(&assembly.case).is_ok());
-    let top = body(&assembly, "top-case");
-    let groove = top
+    let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
+    let seats: Vec<_> = bottom
         .body
         .ops
         .iter()
-        .find(|op| matches!(op, BodyOp::SubtractPrism { id, .. } if id == "seam-gasket-seat:0"))
-        .expect("gasket seat groove");
-    match groove {
-        BodyOp::SubtractPrism {
-            z_min,
-            z_max,
-            semantic,
-            ..
-        } => {
-            assert_eq!((*z_min, *z_max), (3.0, 3.8));
-            assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
+        .filter(|op| op.id().starts_with("seam-gasket-seat:"))
+        .collect();
+    assert!(!seats.is_empty(), "bottom must carry the gasket seat");
+    for seat in seats {
+        match seat {
+            BodyOp::SubtractPrism {
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => {
+                assert!(
+                    (z_min - 2.2).abs() < 1e-9 && (z_max - 3.0).abs() < 1e-9,
+                    "seat band drifted: ({z_min}, {z_max})"
+                );
+                assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
+            }
+            op => panic!("seat must be a pure subtraction, got {op:?}"),
         }
-        op => panic!("expected a gasket groove, got {op:?}"),
+    }
+    for id in ["bottom", "top-case"] {
+        assert!(
+            !body(&assembly, id)
+                .body
+                .ops
+                .iter()
+                .any(|op| op.id().starts_with("seam-gasket-seat-restore")),
+            "{id} must not restore the seat interior"
+        );
     }
     assert!(
-        top.body.ops.iter().any(
-            |op| matches!(op, BodyOp::UnionPrism { id, z_min, z_max, .. }
-                if id == "seam-gasket-seat-restore:0" && (*z_min, *z_max) == (3.0, 3.8))
-        ),
-        "the groove annulus must restore its inner disc"
+        !top.body
+            .ops
+            .iter()
+            .any(|op| op.id().starts_with("seam-gasket-seat")),
+        "top carries the skirt only, never the seat"
     );
+    // Exact drop preserved: skirt band and spans match the plain overlap.
+    assert_eq!(top.body.z, Some(-1.0));
+    assert_eq!(top.body.thickness, 9.0);
     let plain = resolve(
         &document(EnclosureArchitecture::TwoPiece {
             spec: overlap_spec(4.0),
@@ -995,6 +1015,19 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
         body(&assembly, "plate").body.ops,
         body(&plain, "plate").body.ops
     );
+    let (lo, hi) = cavity_bounds(bottom);
+    let (plain_lo, plain_hi) = cavity_bounds(body(&plain, "bottom"));
+    for (actual, expected) in [
+        (lo.x, plain_lo.x),
+        (lo.y, plain_lo.y),
+        (hi.x, plain_hi.x),
+        (hi.y, plain_hi.y),
+    ] {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "cavity drifted: {actual} vs {expected}"
+        );
+    }
     let compiled_joints = |spec: TwoPieceSpec| {
         compile(
             &document(EnclosureArchitecture::TwoPiece { spec: spec.clone() }),
@@ -1007,6 +1040,145 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
         compiled_joints(gasketed),
         compiled_joints(overlap_spec(4.0))
     );
+}
+
+// Wave 2 (Lane C): the partitioned seat never refills the cavity. An empty
+// cavity decoy point at the groove Z stays outside every seat cut, and no
+// union op exists to restore interior stock.
+#[test]
+fn wave2_overlap_seam_seat_leaves_empty_cavity_void() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut gasketed = overlap_spec(4.0);
+    gasketed.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
+        thickness_mm: 0.8,
+        width_mm: 1.0,
+    });
+    let assembly = resolve(
+        &document(EnclosureArchitecture::TwoPiece { spec: gasketed }),
+        &pcb,
+    );
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    let seats: Vec<_> = bottom
+        .body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractPrism { id, ring, .. } if id.starts_with("seam-gasket-seat:") => {
+                Some(crate::geometry::tessellate_exact_ring(ring, 0.005))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!seats.is_empty());
+    // Empty cavity decoy: the cavity center at groove Z is void.
+    let (lo, hi) = cavity_bounds(bottom);
+    let decoy = Vec2 {
+        x: (lo.x + hi.x) / 2.0,
+        y: (lo.y + hi.y) / 2.0,
+    };
+    assert!(
+        !seats
+            .iter()
+            .any(|poly| boardstudio_contracts::polygon_contains(poly, decoy)),
+        "seat must not cover the empty cavity decoy"
+    );
+    assert!(
+        !bottom.body.ops.iter().any(|op| matches!(
+            op,
+            BodyOp::UnionPrism { id, .. } if id.starts_with("seam-gasket")
+        )),
+        "no seat union may refill the cavity"
+    );
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+}
+
+// Wave 2 (Lane C): the rigid path emits a separate soft seal matched to the
+// groove plus its BOM entry, as the gasket path does. The seal carries no
+// suspension load and never affects motion validation.
+#[test]
+fn wave2_overlap_seam_seal_matches_groove_and_bom() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut gasketed = overlap_spec(4.0);
+    gasketed.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
+        thickness_mm: 0.8,
+        width_mm: 1.0,
+    });
+    let assembly = resolve(
+        &document(EnclosureArchitecture::TwoPiece { spec: gasketed }),
+        &pcb,
+    );
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let seal = body(&assembly, "gasket:seam");
+    assert_eq!(seal.body.role, BodyRole::GasketElement);
+    assert_eq!(seal.body.explosion_group, None);
+    assert!(
+        seal.body.z.is_some_and(|z| (z - 2.2).abs() < 1e-9)
+            && (seal.body.thickness - 0.8).abs() < 1e-9,
+        "seal band drifted: {:?} + {}",
+        seal.body.z,
+        seal.body.thickness
+    );
+    // Annular band: one outer ring plus its inner hole, spanning the groove
+    // offsets (outer +0.3, inner -0.7) around the structural wall.
+    let (outer, holes): (Vec<_>, Vec<_>) = seal.contours.iter().partition(|ring| !ring.hole);
+    assert_eq!(outer.len(), 1);
+    assert_eq!(holes.len(), 1);
+    let (outer_lo, outer_hi) = crate::geometry2d::points_bounds(&outer[0].points);
+    let (bottom_lo, bottom_hi) =
+        crate::geometry2d::contour_bounds(&body(&assembly, "bottom").contours);
+    for (actual, expected) in [
+        (outer_lo.x, bottom_lo.x - 0.3),
+        (outer_lo.y, bottom_lo.y - 0.3),
+        (outer_hi.x, bottom_hi.x + 0.3),
+        (outer_hi.y, bottom_hi.y + 0.3),
+    ] {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "seal outer drifted: {actual} vs {expected}"
+        );
+    }
+    let material = assembly
+        .generated_materials
+        .iter()
+        .find(|entry| entry.id == "seam-gasket:perimeter")
+        .expect("seam gasket BOM entry");
+    assert_eq!(material.feature_id, "gasket:seam");
+    assert_eq!(material.quantity, 1);
+    assert_eq!(material.material.as_deref(), Some("Silicone seam gasket"));
+    assert!((material.size.y - 1.0).abs() < 1e-9);
+    assert!((material.size.z - 0.8).abs() < 1e-9);
+    assert!(material.size.x > 0.0);
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+}
+
+// Wave 2 (Lane C): seam gaskets that cannot span the sliding gap or that
+// break through the wall block with actionable shell-overlap diagnostics.
+#[test]
+fn wave2_overlap_seam_gasket_validates_span_and_wall() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    for (width, fragment) in [
+        (0.3, "must exceed the overlap radial clearance"),
+        (20.0, "breaks through"),
+    ] {
+        let mut bad = overlap_spec(4.0);
+        bad.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
+            thickness_mm: 0.8,
+            width_mm: width,
+        });
+        let blocked = resolve(
+            &document(EnclosureArchitecture::TwoPiece { spec: bad }),
+            &pcb,
+        );
+        assert!(blocked.generation_blocked, "width {width}");
+        let finding = blocked
+            .diagnostics
+            .iter()
+            .find(|finding| finding.id == "mechanical:shell-overlap")
+            .unwrap();
+        assert_eq!(finding.severity, Severity::Error);
+        assert!(finding.message.contains(fragment), "{}", finding.message);
+    }
 }
 
 // Wave 2 (Lane C): an explicit alignment lip is suppressed loudly under overlap
