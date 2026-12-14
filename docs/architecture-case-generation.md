@@ -303,6 +303,30 @@ flowchart TD
       reductions, and raising/clearing `max_height_mm` are allowed even while still
       over limit, whereas worsening height or tightening an already-violated cap is
       rejected (live battery drags remain blocked until `<= limit + 1e-6`).
+  - **Shared battery-fit contract (`mechanical-base battery_fit.rs`, `outline_prep.rs`)**:
+    `BatteryFitContext`, `solve_battery_fit`, and `BatteryFitResult` provide one
+    canonical contract for battery cavity floor, wedge recess/sloped pocket Z
+    bands, winning closure-driven bezel expansion parity, enclosure height
+    (`enclosure_height_mm`), and typed obstacle checks shared across
+    `mechanical-compilers` and live `PlacementEvaluator`.
+  - **Unified placement search & off-pointer height-map overlay (`mechanical-base battery_search.rs`, `battery_height_map.rs`, `web/crates/case/src/battery_height_map_overlay.rs`, `case_viewport/placement_draft.rs`)**:
+    deterministic `battery_search.rs` ranking (feasible-first, lower
+    `enclosure_height_mm`, greater clearance, smaller displacement, stable tie-break)
+    backs explicit `Find thinner placement` / `Find a fit` preview proposals
+    (never silent auto-move) and the opt-in cell-center `BatteryHeightMapOverlay`
+    (keyed without `battery.at` so drags reuse the map, stepped in bounded
+    off-pointer RAF chunks, paused during drags, and auto-degrading from `Standard`
+    to `Degraded` on independent sync-frame and RAF-frame streaks without spurious
+    signal invalidations).
+  - **Collapsible vertical section preview (`mechanical live_interference/battery_section.rs`, `web/crates/case/src/mechanical_settings/battery_section.rs`)**:
+    collapsible (`keep_mounted = false`) 2D SVG vertical cross-section with
+    accessible text summary, 3D cut-plane guide proxy
+    (`live-proxy:battery-section-cut`) independent of the `XY` placement slice
+    and camera, global `deepest_bottom_z` non-schematic height bracket, and exact
+    recessed/sloped pocket profiles.
+  - **Engineering caveat**: geometric clearance calculations, height-map sampling,
+    vertical section previews, and digital DFM checks validate modeled geometry
+    only and do not establish physical battery retention or manufacturing approval.
 - In `web/crates/case`, `ExteriorProfileSection` (`mechanical_settings/exterior_profile.rs`)
   exposes `"Tenting angle"` (`[-20°, 20°]`, presets `-10°`, `-5°`, `Flat 0°`, `+5°`,
   `+10°`) and `"Limit maximum height"` (`max_height_mm` + resolved total and
