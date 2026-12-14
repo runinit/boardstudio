@@ -1,10 +1,14 @@
 //! Deterministic placement in the material left after reserving fixed interfaces.
 
-use super::battery_fit::BatteryFitContext;
+use super::battery_fit::{
+    BatteryFitContext, BatteryFitResult, HEIGHT_TOLERANCE_MM, solve_battery_fit,
+};
 use super::battery_search::{
-    BatteryReferencePose, BatterySearchOptions, search_best_battery_placement,
+    BatteryReferencePose, BatterySearchOptions, RankedBatteryCandidate, cmp_ranked_candidate,
+    search_best_battery_placement,
 };
 use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
+use super::part_geometry::{battery_edge_exits, resized_battery_exit};
 use crate::geometry2d::{contour_bounds, distance, points_bounds, ring_edge_lengths};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -420,6 +424,76 @@ impl PreparedFitInputs {
     }
 }
 
+fn select_preferred_or_all_candidate(
+    pref_best: Option<RankedBatteryCandidate>,
+    all_best: Option<RankedBatteryCandidate>,
+    pref_angle_deg: f64,
+) -> Option<RankedBatteryCandidate> {
+    match (pref_best, all_best) {
+        (Some(pref_cand), Some(all_cand)) => {
+            if cmp_ranked_candidate(&pref_cand, &all_cand, Some(pref_angle_deg)).is_le() {
+                Some(pref_cand)
+            } else {
+                Some(all_cand)
+            }
+        }
+        (Some(pref_cand), None) => Some(pref_cand),
+        (None, Some(all_cand)) => Some(all_cand),
+        (None, None) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn in_place_refit_candidate(
+    ctx: &BatteryFitContext<'_>,
+    map: &KeepoutMap,
+    existing: Option<&MechanicalBattery>,
+    near: Vec2,
+    angle_deg: f64,
+    size: Vec3,
+    cable_width: Option<f64>,
+    recess_in_wedge: bool,
+    follow_underside: bool,
+) -> Option<(MechanicalBattery, BatteryFitResult)> {
+    let mut exits = Vec::with_capacity(5);
+    if let Some(prev) = existing {
+        let mut at_near = prev.clone();
+        at_near.at = near;
+        at_near.cable_exit = Vec2 {
+            x: near.x + (prev.cable_exit.x - prev.at.x),
+            y: near.y + (prev.cable_exit.y - prev.at.y),
+        };
+        at_near.angle_deg = angle_deg;
+        exits.push(resized_battery_exit(&at_near, size));
+    }
+    exits.extend(battery_edge_exits(
+        near,
+        Vec2 {
+            x: size.x,
+            y: size.y,
+        },
+        angle_deg,
+        2.0,
+    ));
+    for cable_exit in exits {
+        let cand = MechanicalBattery {
+            at: near,
+            cable_exit,
+            size,
+            cable_width,
+            angle_deg,
+            recess_in_wedge,
+            follow_underside,
+            preset: None,
+        };
+        let fit_res = solve_battery_fit(ctx, Some(&cand), map);
+        if fit_res.findings.is_empty() && fit_res.enclosure_height_mm.is_finite() {
+            return Some((cand, fit_res));
+        }
+    }
+    None
+}
+
 /// The highest-Z, best-scored clear spot for `fit` in either orientation, with
 /// its cable exit a short stub past one edge. A spot is clear when the cell and
 /// cable envelope stay inside the outline, off every keepout in the battery's z
@@ -502,26 +576,41 @@ pub fn battery_fit_with_height_inputs(
         preset: None,
         allow_dimension_swap: true,
     };
-    // Preset/sloped refits preserve the user's explicit yaw whenever it
-    // achieves the minimum achievable enclosure height.
-    if fit.near.is_some()
+    // Refits with an explicit user pose + yaw keep that location and yaw when
+    // valid at the minimum achievable enclosure height; when relocated, both
+    // preferred-yaw and unrestricted candidates compete via `cmp_ranked_candidate`
+    // while preserving a sole feasible preferred-angle result.
+    if let Some(near) = fit.near
         && let Some(pref) = fit.preferred_angle_deg.filter(|a| a.is_finite())
     {
-        options.allowed_angles_deg = Some(vec![normalize_battery_angle_deg(pref)]);
+        let normalized_pref = normalize_battery_angle_deg(pref);
+        let in_place = in_place_refit_candidate(
+            &ctx,
+            map,
+            config.battery.as_ref(),
+            near,
+            normalized_pref,
+            fit.size,
+            fit.cable_width,
+            recess_in_wedge,
+            follow_underside,
+        );
+        options.allowed_angles_deg = Some(vec![normalized_pref]);
         let pref_outcome =
             search_best_battery_placement(&ctx, map, &options, map.controllers(), None);
         options.allowed_angles_deg = None;
         let all_outcome =
             search_best_battery_placement(&ctx, map, &options, map.controllers(), None);
-        return match (pref_outcome.best, all_outcome.best) {
-            (Some(pref_cand), Some(all_cand))
-                if all_cand.fit.enclosure_height_mm
-                    >= pref_cand.fit.enclosure_height_mm
-                        - super::battery_fit::HEIGHT_TOLERANCE_MM =>
+        let searched = select_preferred_or_all_candidate(pref_outcome.best, all_outcome.best, pref);
+        return match (in_place, searched) {
+            (Some((in_place_bat, in_place_fit)), Some(searched_cand))
+                if in_place_fit.enclosure_height_mm
+                    <= searched_cand.fit.enclosure_height_mm + HEIGHT_TOLERANCE_MM =>
             {
-                Some(pref_cand.battery)
+                Some(in_place_bat)
             }
-            (_, all_best) => all_best.map(|cand| cand.battery),
+            (Some((in_place_bat, _)), None) => Some(in_place_bat),
+            (_, searched_cand) => searched_cand.map(|cand| cand.battery),
         };
     }
     search_best_battery_placement(&ctx, map, &options, map.controllers(), None)
@@ -1406,5 +1495,134 @@ mod tests {
             "lowering under SW9 must never bypass shallow Protected control on left: {:?}",
             placed_clear.at
         );
+    }
+
+    #[test]
+    fn preferred_angle_refit_preserves_sole_fit_and_ranks_equal_height_candidates() {
+        let board = [rectangle(0.0, 0.0, 140.0, 80.0)];
+        let mut config = crate::test_support::rigid_configuration("board");
+        config.clearance = 0.5;
+        let mut map = KeepoutMap::from_configuration(&config);
+        // Near (35, 40) at 45 deg sits cleanly inside a rotated clear pocket, whereas 0/90 deg
+        // fits at (35, 40) are blocked by vertical/horizontal pins so 0/90 must displace or swap.
+        // Putting symmetric square battery (size.x == size.y) ensures dimension swap cannot alter 0/90,
+        // forcing equal-height alternate yaw (45 deg) to win on lower displacement / higher clearance!
+        map.add_with_purpose(
+            "pin-n",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Protected,
+            rectangle(31.0, 52.0, 39.0, 56.0).points,
+            (-8.0, -1.6),
+        );
+        map.add_with_purpose(
+            "pin-s",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Protected,
+            rectangle(31.0, 24.0, 39.0, 28.0).points,
+            (-8.0, -1.6),
+        );
+        let fit = BatteryFit {
+            size: Vec3 {
+                x: 24.0,
+                y: 24.0,
+                z: 6.0,
+            },
+            cable_width: Some(2.0),
+            near: Some(Vec2 { x: 35.0, y: 40.0 }),
+            preferred_angle_deg: Some(0.0),
+            recess_in_wedge: false,
+            follow_underside: false,
+        };
+        let chosen = battery_fit(&config, &board, None, &map, &fit).expect("finds clear placement");
+        // Both candidates achieve flat rigid enclosure height, so higher-clearance right-half (0 or 90)
+        // or 45-deg placement with strictly better clearance/displacement must rank via cmp_ranked_candidate.
+        assert!(
+            chosen.at.x > 50.0 || (chosen.angle_deg - 45.0).abs() < 1e-6,
+            "equal-height refit must not force blocked preferred pose/angle without ranking: {chosen:?}"
+        );
+
+        // Verify direct selector helper preserves (Some(pref), None) and respects cmp_ranked_candidate ties.
+        let fit_result = super::super::battery_fit::solve_battery_fit(
+            &BatteryFitContext {
+                config: &config,
+                nominal_floor_z: -2.0,
+                occupied_floor_z: -1.6,
+                min_pocket_floor_mm: 1.0,
+                board_contours: &board,
+                base_board_contours: None,
+                frame_bounds: None,
+                outer_contours: &board,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: false,
+                occupied_bands: &[],
+            },
+            Some(&chosen),
+            &map,
+        );
+        let pref_cand = RankedBatteryCandidate {
+            battery: MechanicalBattery {
+                at: Vec2 { x: 90.0, y: 40.0 },
+                cable_exit: Vec2 { x: 104.0, y: 40.0 },
+                size: fit.size,
+                cable_width: fit.cable_width,
+                angle_deg: 25.0,
+                recess_in_wedge: false,
+                follow_underside: false,
+                preset: None,
+            },
+            fit: fit_result.clone(),
+            known_cable_route_mm: None,
+            in_controller_island: false,
+            min_clearance_mm: 2.0,
+            displacement_mm: 15.0,
+        };
+        let better_clear_alt = RankedBatteryCandidate {
+            battery: MechanicalBattery {
+                at: Vec2 { x: 50.0, y: 40.0 },
+                cable_exit: Vec2 { x: 64.0, y: 40.0 },
+                size: fit.size,
+                cable_width: fit.cable_width,
+                angle_deg: 0.0,
+                recess_in_wedge: false,
+                follow_underside: false,
+                preset: None,
+            },
+            fit: fit_result,
+            known_cable_route_mm: None,
+            in_controller_island: false,
+            min_clearance_mm: 8.0,
+            displacement_mm: 5.0,
+        };
+        // (Some(pref), None) must preserve pref rather than returning None.
+        assert_eq!(
+            select_preferred_or_all_candidate(Some(pref_cand.clone()), None, 25.0)
+                .map(|c| c.battery),
+            Some(pref_cand.battery.clone())
+        );
+        // Equal-height alt with better clearance/displacement beats pref via cmp_ranked_candidate.
+        assert_eq!(
+            select_preferred_or_all_candidate(
+                Some(pref_cand.clone()),
+                Some(better_clear_alt.clone()),
+                25.0,
+            )
+            .map(|c| c.battery),
+            Some(better_clear_alt.battery)
+        );
+        // Unobstructed in-place refit at explicit yaw (30 deg) keeps both location and yaw.
+        let clean_map = KeepoutMap::from_configuration(&config);
+        let in_place_fit = BatteryFit {
+            size: fit.size,
+            cable_width: fit.cable_width,
+            near: Some(Vec2 { x: 60.0, y: 40.0 }),
+            preferred_angle_deg: Some(30.0),
+            recess_in_wedge: false,
+            follow_underside: false,
+        };
+        let kept = battery_fit(&config, &board, None, &clean_map, &in_place_fit)
+            .expect("in-place refit succeeds");
+        assert_eq!(kept.at, Vec2 { x: 60.0, y: 40.0 });
+        assert_eq!(kept.angle_deg, 30.0);
     }
 }

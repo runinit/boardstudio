@@ -6661,3 +6661,96 @@ fn battery_height_map_matches_exact_evaluate_item_across_holes_unknowns_and_draf
         );
     }
 }
+
+#[test]
+fn find_best_battery_placement_continues_past_draft_peer_blocked_finalists() {
+    use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
+    use crate::test_support::{battery, rectangle_gasket_fixture};
+
+    let (mut doc, contours) = rectangle_gasket_fixture();
+    let (lo, hi) = crate::geometry2d::contour_bounds(&contours);
+    let cx = 0.5 * (lo.x + hi.x);
+    let front_y = lo.y + 18.0;
+    let rear_band_y = hi.y - 18.0;
+
+    let mut cell = battery();
+    cell.size = Vec3 {
+        x: 24.0,
+        y: 12.0,
+        z: 6.0,
+    };
+    cell.at = Vec2 { x: cx, y: front_y };
+    cell.cable_exit = Vec2 {
+        x: cx + 15.0,
+        y: front_y,
+    };
+    cell.recess_in_wedge = true;
+    {
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.exterior_profile.typing_angle_deg = 8.0;
+        cfg.battery = Some(cell.clone());
+    }
+    let cfg = doc.mechanical.clone().unwrap();
+    let asm = crate::mechanical::resolve(&doc, &contours);
+    let mut ev = PlacementEvaluator::new(&doc, &inputs_for_doc(&doc, &cfg, &contours), &asm);
+    let mut draft = PlacementDraft::from_resolved(&cfg, &asm);
+
+    // Move multiple draft gasket supports into the deep rear band overlapping the battery Z range.
+    // `search_best_battery_placement` only sees snapshot keepouts (not draft supports), so Round 1
+    // finalists land in the deep band, fail full-draft validation, and continuation rounds recover
+    // a clear front spot.
+    let mut support_template = draft
+        .supports()
+        .next()
+        .cloned()
+        .expect("gasket fixture produces default supports");
+    support_template.z = -10.0;
+    support_template.thickness = 8.4;
+    support_template.width = 16.0;
+    support_template.length = 22.0;
+    for idx in 0..5 {
+        let mut s = support_template.clone();
+        s.id = format!("rear-draft-support-{idx}");
+        s.pair_id = None;
+        s.at = Vec2 {
+            x: lo.x + 16.0 + idx as f64 * ((hi.x - lo.x - 32.0) / 4.0),
+            y: rear_band_y,
+        };
+        s.tangent = v(1.0, 0.0);
+        s.normal = v(0.0, 1.0);
+        draft.place(PlacementItem::GasketSupport { support: s });
+    }
+
+    let options = BatterySearchOptions {
+        size: cell.size,
+        cable_width: cell.cable_width,
+        reference_pose: Some(BatteryReferencePose {
+            at: cell.at,
+            angle_deg: 0.0,
+            cable_exit: cell.cable_exit,
+        }),
+        allowed_angles_deg: Some(vec![0.0]),
+        locked_local_exit: Some(Vec2 { x: 15.0, y: 0.0 }),
+        recess_in_wedge: true,
+        follow_underside: false,
+        search_margin_mm: cfg.clearance,
+        preset: None,
+        allow_dimension_swap: false,
+    };
+    let outcome = ev.find_best_battery_placement(&draft, &options, None);
+    let best = outcome.best.expect(
+        "bounded continuation must discover clear placement after Round 1 draft-peer rejections",
+    );
+    let mut check_draft = draft.clone();
+    check_draft.place(PlacementItem::Battery {
+        battery: best.battery.clone(),
+    });
+    let evals = ev.evaluate_draft(&check_draft);
+    assert!(
+        evals
+            .iter()
+            .find(|e| e.item_id == BATTERY_ITEM_ID)
+            .is_some_and(PlacementEvaluation::is_clear),
+        "recovered battery placement must clear draft gasket supports: evals={evals:?}"
+    );
+}

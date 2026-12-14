@@ -886,6 +886,24 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
         .configuration
         .battery
         .unwrap();
+    let mut auto_shifted = doc.clone();
+    for part in &mut auto_shifted.parts {
+        part.pose.at.x += 20.;
+    }
+    let auto_moved = effective_inputs(&auto_shifted, &[], &target)
+        .unwrap()
+        .configuration
+        .battery
+        .unwrap();
+    assert!(
+        (auto_moved.at.x - first.at.x - 20.).abs() < 0.001,
+        "first={first:?}, auto_moved={auto_moved:?}"
+    );
+    assert!(
+        (auto_moved.at.y - first.at.y).abs() < 0.001,
+        "first={first:?}, auto_moved={auto_moved:?}"
+    );
+
     edit::apply(
         &mut doc,
         &[],
@@ -929,7 +947,7 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
         (moved.at.y - before_move.at.y).abs() < 0.001,
         "before_move={before_move:?}, moved={moved:?}"
     );
-    assert!(first.size.z > 0.0 && moved.at.x > first.at.x + 10.0);
+    assert!(first.size.z > 0.0);
 }
 
 #[test]

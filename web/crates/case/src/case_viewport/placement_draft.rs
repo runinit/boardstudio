@@ -72,6 +72,10 @@ pub(crate) fn use_placement_draft_controller() -> PlacementDraftController {
     let height_map = use_signal(BatteryHeightMapOverlayState::default);
     let height_map_runner =
         use_hook(|| CopyValue::new(Rc::new(RefCell::new(BatteryHeightMapRunner::default()))));
+    let runner_for_drop = height_map_runner.read().clone();
+    use_drop(move || {
+        runner_for_drop.borrow_mut().retire_scope();
+    });
     PlacementDraftController {
         session,
         instant,
@@ -487,6 +491,8 @@ impl PlacementDraftController {
             let reason = evaluate_freshness(session, accepted, scope);
             if reason.is_some() {
                 session.battery_proposal = BatteryProposalState::Idle;
+                session.battery_section = None;
+                session.battery_section_open = false;
             }
             session.stale = reason.clone();
             reason
@@ -595,11 +601,21 @@ impl PlacementDraftController {
         self.height_map.read().legend_view()
     }
 
+    #[cfg(test)]
+    pub(crate) fn height_map_runner_rc(&self) -> Option<Rc<RefCell<BatteryHeightMapRunner>>> {
+        self.height_map_runner.try_read().ok().map(|r| r.clone())
+    }
+
     fn reset_height_map(mut self) {
-        let runner_rc = self.height_map_runner.read().clone();
+        let Ok(runner_rc) = self.height_map_runner.try_read().map(|r| r.clone()) else {
+            return;
+        };
         let mut runner = runner_rc.borrow_mut();
-        let mut state = self.height_map.write();
-        runner.reset_all(&mut state);
+        if let Ok(mut state) = self.height_map.try_write() {
+            runner.reset_all(&mut state);
+        } else {
+            runner.retire_scope();
+        }
     }
 
     /// Toggle the optional cell-center height-map overlay on or off.
@@ -641,104 +657,184 @@ impl PlacementDraftController {
         if self.height_map.peek().key.as_ref() == Some(&key) {
             return;
         }
-        let incomplete = {
-            let runner_rc = self.height_map_runner.read().clone();
+        let Ok(runner_rc) = self.height_map_runner.try_read().map(|r| r.clone()) else {
+            return;
+        };
+        let (incomplete, paused) = {
             let mut runner = runner_rc.borrow_mut();
             let mut state = self.height_map.write();
-            runner.start_job(key, evaluator, draft, max_height_mm, &mut state)
+            if runner.drag_active {
+                // Keep completed-map peer drags paused cleanly until release rather than
+                // starting a background job mid-gesture.
+                if state.key.is_some() || !state.paused_for_drag || runner.has_pending_work() {
+                    runner.clear_for_rebuild(&mut state);
+                    state.paused_for_drag = true;
+                }
+                return;
+            }
+            let incomplete = runner.start_job(key, evaluator, draft, max_height_mm, &mut state);
+            (incomplete, state.paused_for_drag)
         };
-        if incomplete && !self.height_map.peek().paused_for_drag {
-            self.schedule_height_map_frame();
+        if incomplete && !paused {
+            self.schedule_height_map_frame_with(runner_rc);
         }
     }
 
     /// Step up to `max_samples` cells synchronously; returns `true` if more remain.
+    #[cfg(test)]
     pub(crate) fn step_battery_height_map(mut self, max_samples: usize) -> bool {
-        let more = {
-            let runner_rc = self.height_map_runner.read().clone();
+        let Ok(runner_rc) = self.height_map_runner.try_read().map(|r| r.clone()) else {
+            return false;
+        };
+        let (more, paused) = {
             let mut runner = runner_rc.borrow_mut();
             let mut state = self.height_map.write();
-            runner.step(max_samples, &mut state)
+            let more = runner.step(max_samples, &mut state);
+            (more, state.paused_for_drag)
         };
-        if more && !self.height_map.peek().paused_for_drag {
-            self.schedule_height_map_frame();
+        if more && !paused {
+            self.schedule_height_map_frame_with(runner_rc);
         }
         more
     }
 
-    /// Pause off-pointer stepping while dragging so pointer moves never compete for frames.
+    /// Pause off-pointer stepping and background rebuilds while dragging.
     pub(crate) fn set_height_map_drag_paused(mut self, paused: bool) {
+        let Ok(runner_rc) = self.height_map_runner.try_read().map(|r| r.clone()) else {
+            return;
+        };
+        let (has_pending, runner_resolution) = {
+            let mut runner = runner_rc.borrow_mut();
+            runner.drag_active = paused;
+            (runner.has_pending_work(), runner.resolution)
+        };
         if !self.height_map.peek().enabled {
             return;
         }
-        let (has_pending, was_paused) = {
-            let runner_rc = self.height_map_runner.read().clone();
-            let runner = runner_rc.borrow();
-            (
-                runner.has_pending_work(),
-                self.height_map.peek().paused_for_drag,
-            )
+        let (was_paused, key_missing, state_resolution) = {
+            let state = self.height_map.peek();
+            (state.paused_for_drag, state.key.is_none(), state.resolution)
         };
-        let needs_rebuild = {
-            let runner_rc = self.height_map_runner.read().clone();
-            let runner = runner_rc.borrow();
-            self.height_map.peek().key.is_none()
-                || runner.resolution != self.height_map.peek().resolution
-        };
-        if paused != was_paused && (has_pending || !paused) {
+        let needs_rebuild = key_missing || runner_resolution != state_resolution;
+        if paused != was_paused && (has_pending || needs_rebuild || !paused) {
             self.height_map.write().paused_for_drag = paused;
         }
         if !paused {
             if needs_rebuild {
                 self.sync_battery_height_map();
             } else if has_pending {
-                self.schedule_height_map_frame();
+                self.schedule_height_map_frame_with(runner_rc);
             }
         }
     }
 
-    /// Record drag frame timing and downgrade to coarse grid resolution if drag frames stall.
+    /// Record synchronous drag frame timing and downgrade to coarse grid resolution if drag frames stall.
     pub(crate) fn record_drag_frame_ms(mut self, elapsed_ms: f64) {
         if !self.height_map.peek().enabled {
             return;
         }
-        let degraded = {
-            let runner_rc = self.height_map_runner.read().clone();
-            let mut runner = runner_rc.borrow_mut();
-            runner.record_drag_frame_ms(elapsed_ms, true)
+        let Ok(runner_rc) = self.height_map_runner.try_read().map(|r| r.clone()) else {
+            return;
         };
-        if degraded {
-            let mut state = self.height_map.write();
-            let runner_rc = self.height_map_runner.read().clone();
+        let degraded = runner_rc
+            .borrow_mut()
+            .record_drag_frame_ms(elapsed_ms, true);
+        if degraded && let Ok(mut state) = self.height_map.try_write() {
+            runner_rc.borrow_mut().clear_for_rebuild(&mut state);
+        }
+    }
+
+    /// Schedule one post-render `request_frame` probe per move batch so sustained
+    /// render/upload stalls also trigger coarse fallback cleanly.
+    pub(crate) fn schedule_drag_frame_probe(self, move_started_ms: f64) {
+        if !self.height_map.peek().enabled {
+            return;
+        }
+        let Ok(runner_rc) = self.height_map_runner.try_read().map(|r| r.clone()) else {
+            return;
+        };
+        let expected_gen = {
             let mut runner = runner_rc.borrow_mut();
+            if runner.drag_probe_pending {
+                return;
+            }
+            runner.drag_probe_pending = true;
+            runner.generation
+        };
+        let runner_for_cb = runner_rc.clone();
+        boardstudio_web_ui_shared::dom::request_frame(move || {
+            self.run_drag_frame_probe_callback(
+                runner_for_cb,
+                expected_gen,
+                move_started_ms,
+                boardstudio_web_runtime::perf::now(),
+            );
+        });
+    }
+
+    /// Executes one queued post-render drag-timing probe without dereferencing disposed Dioxus state.
+    pub(crate) fn run_drag_frame_probe_callback(
+        mut self,
+        runner_rc: Rc<RefCell<BatteryHeightMapRunner>>,
+        expected_gen: u64,
+        move_started_ms: f64,
+        frame_now_ms: f64,
+    ) {
+        let mut runner = runner_rc.borrow_mut();
+        if runner.generation != expected_gen {
+            return;
+        }
+        runner.drag_probe_pending = false;
+        let elapsed_ms = (frame_now_ms - move_started_ms).max(0.0);
+        let Ok(mut state) = self.height_map.try_write() else {
+            runner.clear_active_work();
+            return;
+        };
+        if runner.record_raf_frame_ms(elapsed_ms, state.enabled) {
             runner.clear_for_rebuild(&mut state);
         }
     }
 
-    fn schedule_height_map_frame(self) {
+    fn schedule_height_map_frame_with(self, runner_rc: Rc<RefCell<BatteryHeightMapRunner>>) {
         let expected_gen = {
-            let runner_rc = self.height_map_runner.read().clone();
             let mut runner = runner_rc.borrow_mut();
-            if runner.frame_scheduled || !runner.has_pending_work() {
+            if runner.frame_scheduled || runner.drag_active || !runner.has_pending_work() {
                 return;
             }
             runner.frame_scheduled = true;
             runner.generation
         };
+        let runner_for_cb = runner_rc.clone();
         boardstudio_web_ui_shared::dom::request_frame(move || {
-            let current_gen = {
-                let runner_rc = self.height_map_runner.read().clone();
-                let mut runner = runner_rc.borrow_mut();
-                if runner.generation != expected_gen {
-                    return;
-                }
-                runner.frame_scheduled = false;
-                runner.generation
-            };
-            if current_gen == expected_gen {
-                let _ = self.step_battery_height_map(HEIGHT_MAP_BATCH_SAMPLES);
-            }
+            self.run_height_map_frame_callback(runner_for_cb, expected_gen);
         });
+    }
+
+    /// Steps one queued height-map batch safely even if the owning scope has torn down.
+    pub(crate) fn run_height_map_frame_callback(
+        mut self,
+        runner_rc: Rc<RefCell<BatteryHeightMapRunner>>,
+        expected_gen: u64,
+    ) {
+        let should_reschedule = {
+            let mut runner = runner_rc.borrow_mut();
+            if runner.generation != expected_gen {
+                return;
+            }
+            runner.frame_scheduled = false;
+            if runner.drag_active || !runner.has_pending_work() {
+                return;
+            }
+            let Ok(mut state) = self.height_map.try_write() else {
+                runner.clear_active_work();
+                return;
+            };
+            let more = runner.step(HEIGHT_MAP_BATCH_SAMPLES, &mut state);
+            more && !state.paused_for_drag
+        };
+        if should_reschedule {
+            self.schedule_height_map_frame_with(runner_rc);
+        }
     }
 
     /// Move a specific mount (disambiguated by collection + id) in the draft and re-evaluate.

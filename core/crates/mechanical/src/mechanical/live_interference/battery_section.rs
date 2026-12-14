@@ -58,7 +58,7 @@ pub struct OffCutObstacle {
     pub role: SectionObstacleRole,
     pub z_min_mm: f64,
     pub z_max_mm: f64,
-    pub clearance_mm: Option<f64>,
+    pub cut_plane_offset_mm: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -806,7 +806,7 @@ pub fn project_battery_section(
                 role: cand.role,
                 z_min_mm: cand.z_range.0,
                 z_max_mm: cand.z_range.1,
-                clearance_mm: plane_dist.is_finite().then_some(plane_dist),
+                cut_plane_offset_mm: plane_dist.is_finite().then_some(plane_dist),
             });
         }
     }
@@ -845,12 +845,13 @@ pub fn project_battery_section(
     let schematic_reason = (!schematic_reasons.is_empty())
         .then(|| format!("Schematic ({})", schematic_reasons.join("; ")));
 
-    let inner_floor_z = fit.map_or_else(|| battery_z_band.0 - 0.5, |f| f.floor_z);
-    let fallback_bottom_z =
-        inner_floor_z - snapshot.config.as_ref().map_or(3.0, |c| c.bottom_thickness);
-    let bottom_z = fit.map_or(fallback_bottom_z, |f| f.bottom_z);
-    let deepest_bottom_z = fit.map_or(fallback_bottom_z, |f| f.deepest_bottom_z);
-    let enclosure_top_z = fit.map_or(pcb_z_band.1 + 3.0, |f| f.enclosure_top_z);
+    let inner_floor_z = fit.map_or(f64::NAN, |f| f.floor_z);
+    let schematic_floor_z = fit.map_or_else(|| battery_z_band.0 - 0.5, |f| f.floor_z);
+    let schematic_bottom_z =
+        schematic_floor_z - snapshot.config.as_ref().map_or(3.0, |c| c.bottom_thickness);
+    let bottom_z = fit.map_or(schematic_bottom_z, |f| f.bottom_z);
+    let deepest_bottom_z = fit.map_or(schematic_bottom_z, |f| f.deepest_bottom_z);
+    let enclosure_top_z = fit.map_or(f64::NAN, |f| f.enclosure_top_z);
     let enclosure_height_mm = fit.map_or(f64::NAN, |f| f.enclosure_height_mm);
 
     let outer_bottom_profile_sz = if is_schematic {
@@ -872,8 +873,10 @@ pub fn project_battery_section(
         vec![(start_s_mm, bottom_z), (end_s_mm, bottom_z)]
     };
 
-    let pocket_floor_profile_sz = if fit.is_some_and(|f| f.recessed_in_wedge) {
-        let sloped = fit.is_some_and(|f| f.sloped);
+    let pocket_floor_profile_sz = fit.and_then(|f| {
+        if !f.recessed_in_wedge {
+            return None;
+        }
         let b_min_s = battery_outline_sz
             .iter()
             .map(|&(s, _)| s)
@@ -884,31 +887,45 @@ pub fn project_battery_section(
             .map(|&(s, _)| s)
             .reduce(f64::max)
             .unwrap_or(end_s_mm);
-        if sloped && !is_schematic {
-            let z_lo = battery_outline_sz
-                .iter()
-                .map(|&(_, z)| z)
-                .reduce(f64::min)
-                .unwrap_or(inner_floor_z);
-            let left_z = battery_outline_sz
-                .iter()
-                .filter(|&&(s, _)| (s - b_min_s).abs() <= 1.0)
-                .map(|&(_, z)| z)
-                .reduce(f64::min)
-                .unwrap_or(z_lo);
-            let right_z = battery_outline_sz
-                .iter()
-                .filter(|&&(s, _)| (s - b_max_s).abs() <= 1.0)
-                .map(|&(_, z)| z)
-                .reduce(f64::min)
-                .unwrap_or(z_lo);
-            Some(vec![(b_min_s, left_z), (b_max_s, right_z)])
+        if f.sloped {
+            let p0 = Vec2 {
+                x: origin.x + direction.x * b_min_s,
+                y: origin.y + direction.y * b_min_s,
+            };
+            let p1 = Vec2 {
+                x: origin.x + direction.x * b_max_s,
+                y: origin.y + direction.y * b_max_s,
+            };
+            if let (Some(plane), Some(stock)) = (
+                f.resolved_underside_plane.as_ref(),
+                f.pocket_floor_stock_mm.filter(|s| s.is_finite()),
+            ) && plane.cos.abs() > 1e-9
+            {
+                let z0 = plane.height_at(p0) + stock / plane.cos;
+                let z1 = plane.height_at(p1) + stock / plane.cos;
+                Some(vec![(b_min_s, z0), (b_max_s, z1)])
+            } else if let Some(pose) = f.pose.as_ref()
+                && pose.z_axis.z.abs() > 1e-9
+            {
+                let half_h = battery.size.z * 0.5;
+                let c = Vec3 {
+                    x: pose.origin.x - pose.z_axis.x * half_h,
+                    y: pose.origin.y - pose.z_axis.y * half_h,
+                    z: pose.origin.z - pose.z_axis.z * half_h,
+                };
+                let n = pose.z_axis;
+                let z_at = |p: Vec2| c.z - ((p.x - c.x) * n.x + (p.y - c.y) * n.y) / n.z;
+                Some(vec![(b_min_s, z_at(p0)), (b_max_s, z_at(p1))])
+            } else {
+                None
+            }
         } else {
-            Some(vec![(b_min_s, inner_floor_z), (b_max_s, inner_floor_z)])
+            f.datums
+                .battery_z
+                .is_finite()
+                .then(|| vec![(b_min_s, f.datums.battery_z), (b_max_s, f.datums.battery_z)])
         }
-    } else {
-        None
-    };
+    });
 
     let sandwich_layers = snapshot
         .config
@@ -1264,7 +1281,106 @@ mod tests {
             section.battery_outline_sz.len() >= 4,
             "3D OBB plane intersection must form polygon"
         );
-        assert!(section.pocket_floor_profile_sz.is_some());
+        let fit = item_eval.battery_fit.as_ref().expect("sloped fit");
+        let plane = fit.resolved_underside_plane.as_ref().expect("plane");
+        let stock = fit.pocket_floor_stock_mm.expect("pocket stock");
+        let pocket = section
+            .pocket_floor_profile_sz
+            .as_ref()
+            .expect("pocket profile");
+        assert_eq!(pocket.len(), 2);
+        assert!(
+            (pocket[1].1 - pocket[0].1).abs() > 0.05,
+            "sloped pocket floor must slope along cut plane: {pocket:?}"
+        );
+        let cut = &section.cut_line;
+        for &(s, pz) in pocket {
+            let world = Vec2 {
+                x: cut.origin.x + cut.direction.x * s,
+                y: cut.origin.y + cut.direction.y * s,
+            };
+            let expected = plane.height_at(world) + stock / plane.cos;
+            assert!(
+                (pz - expected).abs() < 1e-5,
+                "sloped pocket floor at s={s} must equal solved plane ({expected}), got {pz}"
+            );
+            assert!(
+                pz > plane.height_at(world) + 0.5,
+                "pocket floor must lie at least pocket stock above outer underside"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_section_flat_recessed_pocket_uses_battery_z_below_inner_floor() {
+        let mut doc = ProjectDoc::empty("flat-pocket", "Flat Pocket");
+        doc.boards.push(board("board", vec![], 1.6));
+        let contours = vec![rectangle(10.0, 20.0, 130.0, 90.0)];
+        let mut cfg = rigid_configuration("board");
+        cfg.exterior_profile.typing_angle_deg = 8.0;
+        doc.mechanical = Some(cfg);
+
+        let mut bat = battery();
+        bat.at = Vec2 { x: 70.0, y: 72.0 };
+        bat.cable_exit = Vec2 { x: 84.0, y: 72.0 };
+        bat.angle_deg = 0.0;
+        bat.recess_in_wedge = true;
+        bat.follow_underside = false;
+
+        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
+        let item_eval = eval.evaluate_item(
+            &draft,
+            &PlacementItem::Battery {
+                battery: bat.clone(),
+            },
+        );
+        let fit = item_eval.battery_fit.as_ref().expect("flat pocket fit");
+        assert!(fit.recessed_in_wedge && !fit.sloped);
+        assert!(fit.floor_z > fit.datums.battery_z + 1e-6);
+
+        let section = eval
+            .project_battery_section(&draft, &item_eval)
+            .expect("flat recessed section");
+        let pocket = section
+            .pocket_floor_profile_sz
+            .as_ref()
+            .expect("flat recessed pocket profile");
+        assert_eq!(pocket.len(), 2);
+        for &(_, pz) in pocket {
+            assert!(
+                (pz - fit.datums.battery_z).abs() < 1e-5,
+                "flat recessed pocket floor must equal battery_z ({}), got {pz}",
+                fit.datums.battery_z
+            );
+            assert!(pz < section.inner_floor_z - 1e-3);
+        }
+    }
+
+    #[test]
+    fn vertical_section_omits_fabricated_floor_when_fit_missing() {
+        let mut doc = ProjectDoc::empty("no-fit", "No Fit");
+        doc.boards.push(board("board", vec![], 1.6));
+        let contours = vec![rectangle(0.0, 0.0, 120.0, 70.0)];
+        doc.mechanical = Some(rigid_configuration("board"));
+
+        let bat = battery();
+        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
+        let mut item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        item_eval.battery_fit = None;
+        let section = eval
+            .project_battery_section(&draft, &item_eval)
+            .expect("section without fit");
+        assert!(section.is_schematic);
+        assert!(!section.inner_floor_z.is_finite());
+        assert!(!section.enclosure_top_z.is_finite());
+        assert!(
+            section
+                .text_summary
+                .iter()
+                .all(|(term, _)| term != "Inner floor Z"),
+            "fabricated Inner floor Z must be omitted when fit is missing: {:?}",
+            section.text_summary
+        );
     }
 
     #[test]

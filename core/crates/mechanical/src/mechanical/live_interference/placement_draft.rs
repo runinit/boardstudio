@@ -14,7 +14,7 @@
 //! [`commit_placement_draft`] or the engine's single
 //! `EditOperation::ApplyMechanicalEdits` operation: one revision, one Undo.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::battery_section::{BatteryVerticalSection, project_battery_section};
 use super::geometry::{evaluate, lower_peer, magnetic_target, peer_gaps, signed_gap};
@@ -37,7 +37,8 @@ use crate::mechanical::battery_height_map::{
     BatteryHeightMapJob, HeightMapResolution, HeightMapSampleKind, classify_fit,
 };
 use crate::mechanical::battery_search::{
-    BatterySearchOptions, BatterySearchOutcome, search_best_battery_placement,
+    BatterySearchOptions, BatterySearchOutcome, BatterySearchStats, CandidateKey,
+    battery_candidate_key, search_best_battery_placement_excluding,
 };
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
@@ -2422,79 +2423,101 @@ impl PlacementEvaluator {
             .map(|eval| eval.item_id)
             .collect();
 
-        let peer_swap = self.swap_draft_peers(draft);
-        let outcome = match (
-            self.snapshot.config.as_ref(),
-            self.snapshot.battery_fit_context.as_ref(),
-        ) {
-            (Some(config), Some(fit_ctx)) => {
-                let outer_contours = if self.snapshot.outer.is_empty() {
-                    &self.snapshot.base_rings
-                } else {
-                    &self.snapshot.outer
-                };
-                let (mounts, closure_mounts) = split_mounts_by_collection(&self.snapshot.mounts);
-                let controllers = self.controller_centroids();
-                let ctx = BatteryFitContext {
-                    config,
-                    nominal_floor_z: fit_ctx.nominal_floor_z,
-                    occupied_floor_z: fit_ctx.occupied_floor_z,
-                    min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
-                    board_contours: &self.snapshot.base_rings,
-                    base_board_contours: fit_ctx.base_board_contours.as_deref(),
-                    frame_bounds: fit_ctx.frame_bounds,
-                    outer_contours,
-                    mounts: &mounts,
-                    closure_mounts: &closure_mounts,
-                    gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture)
-                        .is_some(),
-                    occupied_bands: &fit_ctx.occupied_bands,
-                };
-                let query = SnapshotQueryIgnoringRetired {
-                    snapshot: &self.snapshot,
-                    retired: &peer_swap.retired_mounts,
-                };
-                search_best_battery_placement(
-                    &ctx,
-                    &query,
-                    options,
-                    &controllers,
-                    known_cable_route,
-                )
-            }
-            _ => BatterySearchOutcome {
-                best: None,
-                finalists: Vec::new(),
-                stats: Default::default(),
-            },
-        };
-        self.restore_draft_peers(peer_swap);
+        const MAX_FULL_DRAFT_ROUNDS: usize = 3;
+        let mut excluded: HashSet<CandidateKey> = HashSet::new();
+        let mut total_stats = BatterySearchStats::default();
+        let mut validated = Vec::new();
 
-        let mut validated = Vec::with_capacity(outcome.finalists.len());
-        for cand in outcome.finalists {
-            let mut candidate_draft = draft.clone();
-            candidate_draft.place(PlacementItem::Battery {
-                battery: cand.battery.clone(),
-            });
-            let evals = self.evaluate_draft(&candidate_draft);
-            let battery_clear = evals
-                .iter()
-                .find(|eval| eval.item_id == BATTERY_ITEM_ID)
-                .is_some_and(PlacementEvaluation::is_clear);
-            let peers_clear = evals.iter().all(|eval| {
-                eval.item_id == BATTERY_ITEM_ID
-                    || eval.is_clear()
-                    || baseline_blocked_peers.contains(&eval.item_id)
-            });
-            if battery_clear && peers_clear {
-                validated.push(cand);
+        for _ in 0..MAX_FULL_DRAFT_ROUNDS {
+            let peer_swap = self.swap_draft_peers(draft);
+            let outcome = match (
+                self.snapshot.config.as_ref(),
+                self.snapshot.battery_fit_context.as_ref(),
+            ) {
+                (Some(config), Some(fit_ctx)) => {
+                    let outer_contours = if self.snapshot.outer.is_empty() {
+                        &self.snapshot.base_rings
+                    } else {
+                        &self.snapshot.outer
+                    };
+                    let (mounts, closure_mounts) =
+                        split_mounts_by_collection(&self.snapshot.mounts);
+                    let controllers = self.controller_centroids();
+                    let ctx = BatteryFitContext {
+                        config,
+                        nominal_floor_z: fit_ctx.nominal_floor_z,
+                        occupied_floor_z: fit_ctx.occupied_floor_z,
+                        min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
+                        board_contours: &self.snapshot.base_rings,
+                        base_board_contours: fit_ctx.base_board_contours.as_deref(),
+                        frame_bounds: fit_ctx.frame_bounds,
+                        outer_contours,
+                        mounts: &mounts,
+                        closure_mounts: &closure_mounts,
+                        gasket_mode: crate::mechanical::gasket::GasketSpec::of(
+                            &config.architecture,
+                        )
+                        .is_some(),
+                        occupied_bands: &fit_ctx.occupied_bands,
+                    };
+                    let query = SnapshotQueryIgnoringRetired {
+                        snapshot: &self.snapshot,
+                        retired: &peer_swap.retired_mounts,
+                    };
+                    search_best_battery_placement_excluding(
+                        &ctx,
+                        &query,
+                        options,
+                        &controllers,
+                        known_cable_route,
+                        &excluded,
+                    )
+                }
+                _ => BatterySearchOutcome {
+                    best: None,
+                    finalists: Vec::new(),
+                    stats: Default::default(),
+                },
+            };
+            self.restore_draft_peers(peer_swap);
+
+            total_stats.coarse_positions_tested += outcome.stats.coarse_positions_tested;
+            total_stats.refined_positions_tested += outcome.stats.refined_positions_tested;
+            total_stats.exact_solves += outcome.stats.exact_solves;
+
+            if outcome.finalists.is_empty() {
+                break;
+            }
+            for cand in outcome.finalists {
+                excluded.insert(battery_candidate_key(&cand.battery));
+                let mut candidate_draft = draft.clone();
+                candidate_draft.place(PlacementItem::Battery {
+                    battery: cand.battery.clone(),
+                });
+                let evals = self.evaluate_draft(&candidate_draft);
+                let battery_clear = evals
+                    .iter()
+                    .find(|eval| eval.item_id == BATTERY_ITEM_ID)
+                    .is_some_and(PlacementEvaluation::is_clear);
+                let peers_clear = evals.iter().all(|eval| {
+                    eval.item_id == BATTERY_ITEM_ID
+                        || eval.is_clear()
+                        || baseline_blocked_peers.contains(&eval.item_id)
+                });
+                if battery_clear && peers_clear {
+                    validated.push(cand);
+                }
+            }
+            if !validated.is_empty() {
+                break;
             }
         }
+        total_stats.feasible_candidates = validated.len();
         let best = validated.first().cloned();
         BatterySearchOutcome {
             best,
             finalists: validated,
-            stats: outcome.stats,
+            stats: total_stats,
         }
     }
 

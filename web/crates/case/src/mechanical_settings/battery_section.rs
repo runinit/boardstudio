@@ -278,8 +278,8 @@ pub fn BatterySectionCard(
                                             "{item.label} ({role_label(item.role)})"
                                         }
                                         span { class: "text-muted-foreground",
-                                            if let Some(clear) = item.clearance_mm.filter(|v| v.is_finite()) {
-                                                "{clear:.2} mm clear · Z {item.z_min_mm:.1}..{item.z_max_mm:.1} mm"
+                                            if let Some(offset) = item.cut_plane_offset_mm.filter(|v| v.is_finite()) {
+                                                "{offset:.1} mm off cut plane · Z {item.z_min_mm:.1}..{item.z_max_mm:.1} mm"
                                             } else {
                                                 "Z {item.z_min_mm:.1}..{item.z_max_mm:.1} mm"
                                             }
@@ -636,7 +636,7 @@ mod tests {
                     role: SectionObstacleRole::Hardware,
                     z_min_mm: -6.0,
                     z_max_mm: -1.6,
-                    clearance_mm: Some(1.2),
+                    cut_plane_offset_mm: Some(1.2),
                 }]
             } else {
                 vec![]
@@ -716,6 +716,8 @@ mod tests {
             "battery-section-off-cut"
         ));
         assert!(contains_rendered_substring(&open, "Mount M1"));
+        assert!(contains_rendered_substring(&open, "1.2 mm off cut plane"));
+        assert!(!contains_rendered_substring(&open, "1.20 mm clear"));
         assert!(contains_rendered_text(&open, "20.0 mm (+1.0 mm)"));
         assert!(contains_rendered_text(&open, "0.45 mm"));
 

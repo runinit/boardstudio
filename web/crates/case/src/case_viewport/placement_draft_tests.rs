@@ -5505,3 +5505,209 @@ fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismisse
     flush(&mut dom);
     assert!(contains_rendered_text(&dom, "Find a fit"));
 }
+
+#[test]
+fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades() {
+    use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
+
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    let runtime = new_native_runtime();
+    let doc = centered_battery_doc();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (_dom, controller, view) = mount_controller_dom();
+    controller.set_mounting_hole(Some(hole));
+    controller
+        .enter_from_snapshot(&accepted, &scope, 2, None)
+        .unwrap();
+    controller.sync_placement_view(Some(view));
+
+    controller.toggle_battery_height_map();
+    while controller.step_battery_height_map(32) {}
+    let completed = controller.height_map_state();
+    assert!(completed.complete);
+    let completed_key = completed.key.clone().expect("completed key");
+
+    // Dragging a peer after map completion invalidates the key, clears the map,
+    // marks paused_for_drag, and defers rebuilding until pointer release.
+    controller.set_height_map_drag_paused(true);
+    let runner_rc = controller.height_map_runner_rc().expect("runner");
+    assert!(runner_rc.borrow().drag_active);
+
+    let (mount_item, mount_collection) = controller
+        .with_session(|s| {
+            s.draft.candidates.iter().find_map(|c| match &c.item {
+                PlacementItem::Mount { mount, collection } => Some((mount.clone(), *collection)),
+                _ => None,
+            })
+        })
+        .flatten()
+        .expect("mount present");
+    controller
+        .set_mount_position(
+            &mount_item.id,
+            mount_collection,
+            Vec2 {
+                x: mount_item.at.x + 2.0,
+                y: mount_item.at.y,
+            },
+        )
+        .unwrap();
+    controller.sync_battery_height_map();
+    let mid_drag = controller.height_map_state();
+    assert!(mid_drag.paused_for_drag);
+    assert!(mid_drag.key.is_none());
+    assert!(!mid_drag.complete);
+    assert!(!runner_rc.borrow().has_pending_work());
+
+    controller.set_height_map_drag_paused(false);
+    let resumed = controller.height_map_state();
+    assert!(!resumed.paused_for_drag);
+    assert!(resumed.key.is_some());
+    assert_ne!(resumed.key.as_ref(), Some(&completed_key));
+
+    // Three sustained slow post-render RAF probes auto-degrade Standard -> Degraded.
+    while controller.step_battery_height_map(32) {}
+    for step in 0..3 {
+        let expected_gen = {
+            let mut r = runner_rc.borrow_mut();
+            r.drag_probe_pending = true;
+            r.generation
+        };
+        controller.run_drag_frame_probe_callback(
+            runner_rc.clone(),
+            expected_gen,
+            100.0 * (step + 1) as f64,
+            100.0 * (step + 1) as f64 + 26.0,
+        );
+    }
+    let degraded = controller.height_map_state();
+    assert_eq!(degraded.resolution, HeightMapResolution::Degraded);
+    assert!(degraded.degraded_notice.is_some());
+}
+
+#[test]
+fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    let runtime = new_native_runtime();
+    let doc = centered_battery_doc();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (dom, controller, view) = mount_controller_dom();
+    controller.set_mounting_hole(Some(hole));
+    controller
+        .enter_from_snapshot(&accepted, &scope, 2, None)
+        .unwrap();
+    controller.sync_placement_view(Some(view));
+    controller.toggle_battery_height_map();
+
+    let runner_rc = controller.height_map_runner_rc().expect("runner");
+    let pre_drop_gen = runner_rc.borrow().generation;
+    assert!(runner_rc.borrow().has_pending_work());
+
+    // Simulate project close / controller owner teardown while frame callbacks remain queued.
+    drop(dom);
+    let post_drop_gen = runner_rc.borrow().generation;
+    assert_ne!(
+        post_drop_gen, pre_drop_gen,
+        "use_drop must advance generation on controller unmount"
+    );
+    assert!(!runner_rc.borrow().has_pending_work());
+
+    // Exercise both stale-gen and worst-case forced-matching-gen invocation against disposed signal.
+    controller.run_height_map_frame_callback(runner_rc.clone(), pre_drop_gen);
+    controller.run_height_map_frame_callback(runner_rc.clone(), post_drop_gen);
+    controller.run_drag_frame_probe_callback(runner_rc.clone(), pre_drop_gen, 0.0, 30.0);
+    controller.run_drag_frame_probe_callback(runner_rc, post_drop_gen, 0.0, 30.0);
+}
+
+#[test]
+fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    let runtime = new_native_runtime();
+    let doc = centered_battery_doc();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    runtime
+        .commit_with("bump wall for undo", |accepted| {
+            let mut next = (*accepted.document).clone();
+            next.mechanical.as_mut().unwrap().wall_thickness += 0.5;
+            Resolution::submit(
+                vec!["board".into()],
+                EditOperation::ReplaceDocument {
+                    document: Box::new(next),
+                },
+            )
+        })
+        .unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (_dom, controller, view) = mount_controller_dom();
+    controller.set_mounting_hole(Some(hole));
+    controller
+        .enter_from_snapshot(&accepted, &scope, 2, None)
+        .unwrap();
+    controller.sync_placement_view(Some(view));
+    controller.set_battery_section_open(true);
+    controller.toggle_battery_height_map();
+
+    let cache = RefCell::new(crate::case_live_preview::PlacementLiveCache::default());
+    let fresh_hm = controller.height_map_state();
+    let fresh_frame = controller
+        .with_session(|s| {
+            crate::case_viewport::live_frame_for_session(
+                &cache,
+                s,
+                Some("battery"),
+                Some(&fresh_hm),
+            )
+            .0
+            .unwrap()
+        })
+        .unwrap();
+    assert!(
+        fresh_frame
+            .proxies
+            .iter()
+            .any(|p| p.id == "live-proxy:battery-section-cut")
+    );
+
+    // External Undo reverts revision -> draft becomes stale, clearing section & cut ribbon.
+    let after_undo = runtime.undo().unwrap();
+    let reason = controller.check_freshness(&after_undo, &scope);
+    assert!(reason.is_some());
+
+    let stale_hm = controller.height_map_state();
+    assert!(!stale_hm.enabled);
+    let stale_frame = controller
+        .with_session(|s| {
+            assert!(s.stale.is_some());
+            assert!(s.battery_section.is_none());
+            assert!(!s.battery_section_open);
+            crate::case_viewport::live_frame_for_session(
+                &cache,
+                s,
+                Some("battery"),
+                Some(&stale_hm),
+            )
+            .0
+            .unwrap()
+        })
+        .unwrap();
+    assert!(
+        !stale_frame
+            .proxies
+            .iter()
+            .any(|p| p.id.starts_with("live-proxy:battery-"))
+    );
+}

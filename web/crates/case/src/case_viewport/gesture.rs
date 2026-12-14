@@ -472,6 +472,7 @@ fn handle_move(mut ctx: CaseGestureContext<'_>, point: Option<Vec2>) {
     ctx.message.set(Some(message));
     let elapsed_ms = (boardstudio_web_runtime::perf::now() - started_ms).max(0.0);
     ctx.placement.record_drag_frame_ms(elapsed_ms);
+    ctx.placement.schedule_drag_frame_probe(started_ms);
 }
 
 /// End: apply the release pose. An instant drag then commits its draft as one

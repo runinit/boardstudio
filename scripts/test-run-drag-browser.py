@@ -327,18 +327,180 @@ class DragBrowserTests(unittest.TestCase):
         source = Path(drag.__file__).read_text(encoding="utf-8")
         self.assertIn("orbit did not move cameraPose before Escape test", source)
 
-    def test_battery_tour_selectors_and_keep_mounted_assertions_exist(self):
-        self.assertEqual(drag.BATTERY_FIND, '[data-testid="battery-find-placement"]')
-        self.assertEqual(drag.BATTERY_PROPOSAL_CARD, '[data-testid="battery-proposal-card"]')
-        self.assertEqual(drag.BATTERY_PROPOSAL_DISMISS, '[data-testid="battery-proposal-dismiss"]')
-        self.assertEqual(drag.BATTERY_HEIGHT_MAP_TOGGLE, '[data-testid="battery-height-map-toggle"] button')
-        self.assertEqual(drag.BATTERY_HEIGHT_MAP_LEGEND, '[data-testid="battery-height-map-legend"]')
-        self.assertEqual(drag.BATTERY_SECTION_TOGGLE, '[data-testid="battery-section-toggle"]')
-        self.assertEqual(drag.BATTERY_SECTION_SVG, '[data-testid="battery-section-svg"]')
-        self.assertEqual(drag.BATTERY_SECTION_TEXT, '[data-testid="battery-section-text"]')
-        source = Path(drag.__file__).read_text(encoding="utf-8")
-        self.assertIn("Edit battery", source)
-        self.assertIn("collapsed vertical section must not mount SVG before opening", source)
+    def test_case_battery_tour_verifies_section_height_map_accept_and_proxy_cleanup(self):
+        class BatteryTourHarness:
+            def __init__(self, accept_available=True):
+                self.accept_available = accept_available
+                self.battery_enabled = False
+                self.revision = 10
+                self.section_open = False
+                self.height_map_open = False
+                self.height_map_polls = 0
+                self.battery_blocked = False
+                self.proposal_open = False
+                self.proposal_accepted = False
+                self.frames = []
+                self.events = []
+
+            def current_proxies(self):
+                proxies = []
+                if self.section_open:
+                    proxies.append("live-proxy:battery-section-cut")
+                if self.height_map_open:
+                    proxies.append("live-proxy:battery-height-map")
+                if self.proposal_open:
+                    proxies.append("live-proxy:battery-proposal")
+                return proxies
+
+            def push_frame(self, cleared=False):
+                self.frames.append({
+                    "cleared": cleared,
+                    "proxies": [] if cleared else self.current_proxies(),
+                    "pointer": [120, 120],
+                    "callout": None,
+                    "guidance": None,
+                })
+
+            def drag_battery(self):
+                self.battery_blocked = True
+                self.push_frame()
+                return [{"frame_count": 2}]
+
+            def eval_js(self, script):
+                if drag.BATTERY_SECTION_TOGGLE in script and ".click()" in script:
+                    self.section_open = not self.section_open
+                    self.events.append(("section_toggle", self.section_open))
+                    self.push_frame()
+                    return None
+                if drag.BATTERY_HEIGHT_MAP_TOGGLE in script and ".click()" in script:
+                    self.height_map_open = not self.height_map_open
+                    if self.height_map_open:
+                        self.height_map_polls = 0
+                    self.events.append(("height_map_toggle", self.height_map_open))
+                    self.push_frame()
+                    return None
+                if drag.BATTERY_FIND in script and ".click()" in script:
+                    self.proposal_open = True
+                    self.events.append(("find_click",))
+                    self.push_frame()
+                    return None
+                if drag.BATTERY_PROPOSAL_ACCEPT in script and ".click()" in script:
+                    self.proposal_open = False
+                    self.battery_blocked = False
+                    self.proposal_accepted = True
+                    self.events.append(("proposal_accept",))
+                    self.push_frame()
+                    return None
+                if drag.PLACEMENT_CANCEL in script and ".click()" in script:
+                    self.section_open = False
+                    self.height_map_open = False
+                    self.proposal_open = False
+                    self.battery_blocked = False
+                    self.proposal_accepted = False
+                    self.events.append(("placement_cancel",))
+                    self.push_frame(cleared=True)
+                    return None
+                if "cells sampled" in script:
+                    self.height_map_polls += 1
+                    done = self.height_map_open and self.height_map_polls >= 2
+                    if done:
+                        self.events.append(("height_map_completed",))
+                    return done
+                if drag.BATTERY_SECTION_SVG in script and drag.BATTERY_SECTION_TEXT in script:
+                    return self.section_open
+                if drag.BATTERY_SECTION_SVG in script:
+                    return self.section_open
+                if drag.BATTERY_HEIGHT_MAP_LEGEND in script and "aria-pressed" in script:
+                    if "'true'" in script:
+                        return self.height_map_open
+                    return not self.height_map_open
+                if "Find a fit" in script:
+                    return self.battery_blocked
+                if drag.BATTERY_PROPOSAL_CARD in script and drag.BATTERY_PROPOSAL_ACCEPT in script:
+                    return self.proposal_open and self.accept_available
+                if drag.BATTERY_PROPOSAL_CARD in script and "Find thinner placement" in script:
+                    return (not self.proposal_open) and (not self.battery_blocked) and self.proposal_accepted
+                if drag.BATTERY_FIND in script or drag.BATTERY_HEIGHT_MAP_TOGGLE in script or drag.BATTERY_SECTION_TOGGLE in script:
+                    return True
+                return True
+
+        harness = BatteryTourHarness(accept_available=True)
+        smoke = drag.Smoke(Mock())
+        smoke.project = Mock(side_effect=lambda: {
+            "revision": harness.revision,
+            "mechanical": {"battery": {"size": [30, 20, 6]} if harness.battery_enabled else None},
+        })
+
+        def toggle_battery(expected):
+            harness.battery_enabled = expected
+            harness.revision += 1
+
+        smoke._toggle_battery_envelope = Mock(side_effect=toggle_battery)
+        smoke.placement_open = Mock(side_effect=lambda target=None: harness.events.append(("open", target)))
+        smoke.placement_close_panel = Mock(side_effect=lambda: harness.events.append(("close",)))
+        smoke.arm_case_live = Mock(side_effect=lambda: harness.frames.clear())
+        smoke.case_live_state = Mock(side_effect=lambda: {
+            "frames": list(harness.frames),
+            "state": {"sectionPlane": "XY", "sectionZMm": -2.0},
+            "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0],
+        })
+        smoke.case_handle_point = Mock(return_value={"id": "case-battery", "x": 320, "y": 240})
+        smoke.case_canvas_rect = Mock(return_value={"left": 0, "top": 0, "width": 800, "height": 600})
+        smoke.drag_legs = Mock(side_effect=lambda start, legs, **kw: harness.drag_battery())
+        smoke.exact_geometry_ready = Mock(return_value=True)
+        smoke.evaluate = Mock(side_effect=harness.eval_js)
+
+        with patch.object(drag, "input_actions") as mock_actions, patch("sys.stdout", new=io.StringIO()):
+            smoke.case_battery_tour()
+
+        self.assertGreaterEqual(mock_actions.call_count, 1)
+        self.assertIn(("open", "Edit battery"), harness.events)
+        self.assertIn(("section_toggle", True), harness.events)
+        self.assertIn(("section_toggle", False), harness.events)
+        self.assertIn(("height_map_toggle", True), harness.events)
+        self.assertIn(("height_map_toggle", False), harness.events)
+        self.assertIn(("height_map_completed",), harness.events)
+        self.assertGreaterEqual(harness.height_map_polls, 2)
+        self.assertIn(("find_click",), harness.events)
+        self.assertIn(("proposal_accept",), harness.events)
+        self.assertIn(("placement_cancel",), harness.events)
+        self.assertEqual(harness.frames[-1]["proxies"], [])
+        self.assertFalse(harness.battery_enabled)
+
+        # Missing Accept button after Find must fail rather than silently bypassing via Dismiss.
+        missing_accept = BatteryTourHarness(accept_available=False)
+        failing_smoke = drag.Smoke(Mock())
+        failing_smoke.project = Mock(side_effect=lambda: {
+            "revision": missing_accept.revision,
+            "mechanical": {"battery": {"size": [30, 20, 6]} if missing_accept.battery_enabled else None},
+        })
+        failing_smoke._toggle_battery_envelope = Mock(side_effect=lambda v: setattr(missing_accept, "battery_enabled", v))
+        failing_smoke.placement_open = Mock()
+        failing_smoke.placement_close_panel = Mock()
+        failing_smoke.arm_case_live = Mock(side_effect=lambda: missing_accept.frames.clear())
+        failing_smoke.case_live_state = Mock(side_effect=lambda: {
+            "frames": list(missing_accept.frames),
+            "state": {"sectionPlane": "XY", "sectionZMm": -2.0},
+            "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0],
+        })
+        failing_smoke.case_handle_point = Mock(return_value={"id": "case-battery", "x": 320, "y": 240})
+        failing_smoke.case_canvas_rect = Mock(return_value={"left": 0, "top": 0, "width": 800, "height": 600})
+        failing_smoke.drag_legs = Mock(side_effect=lambda *a, **kw: missing_accept.drag_battery())
+        failing_smoke.exact_geometry_ready = Mock(return_value=True)
+        failing_smoke.evaluate = Mock(side_effect=missing_accept.eval_js)
+
+        orig_wait_for = drag.wait_for
+
+        def fast_timeout_wait_for(fn, desc, timeout=10):
+            return orig_wait_for(fn, desc, min(timeout, 0.05))
+
+        with (
+            patch.object(drag, "input_actions"),
+            patch.object(drag, "wait_for", side_effect=fast_timeout_wait_for),
+            patch("sys.stdout", new=io.StringIO()),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Accept button"):
+                failing_smoke.case_battery_tour()
 
 
 if __name__ == "__main__":

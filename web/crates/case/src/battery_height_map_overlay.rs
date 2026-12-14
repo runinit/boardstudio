@@ -34,6 +34,7 @@ pub(crate) const BATTERY_HEIGHT_MAP_PROXY_ID: &str = "live-proxy:battery-height-
 pub(crate) const HEIGHT_MAP_BATCH_SAMPLES: usize = 16;
 
 const SLOW_DRAG_FRAME_MS: f64 = 14.0;
+const SLOW_RAF_FRAME_MS: f64 = 22.0;
 const SLOW_DRAG_STREAK_LIMIT: u8 = 3;
 const CELL_INSET_SCALE: f32 = 0.94;
 const HATCH_Z_LIFT_MM: f32 = 0.015;
@@ -279,6 +280,8 @@ struct ActiveHeightMapJob {
 pub struct BatteryHeightMapRunner {
     pub generation: u64,
     pub frame_scheduled: bool,
+    pub drag_active: bool,
+    pub drag_probe_pending: bool,
     slow_drag_frames: u8,
     pub resolution: HeightMapResolution,
     pub degraded_notice: Option<String>,
@@ -290,6 +293,8 @@ impl Default for BatteryHeightMapRunner {
         Self {
             generation: 0,
             frame_scheduled: false,
+            drag_active: false,
+            drag_probe_pending: false,
             slow_drag_frames: 0,
             resolution: HeightMapResolution::Standard,
             degraded_notice: None,
@@ -303,6 +308,8 @@ impl BatteryHeightMapRunner {
     pub fn reset_all(&mut self, state: &mut BatteryHeightMapOverlayState) {
         self.generation = self.generation.wrapping_add(1);
         self.frame_scheduled = false;
+        self.drag_active = false;
+        self.drag_probe_pending = false;
         self.slow_drag_frames = 0;
         self.resolution = HeightMapResolution::Standard;
         self.degraded_notice = None;
@@ -310,10 +317,12 @@ impl BatteryHeightMapRunner {
         state.reset_all();
     }
 
-    /// Clear active job on key invalidation while preserving auto-degraded resolution.
+    /// Clear active job on key invalidation while preserving auto-degraded resolution
+    /// and active drag state.
     pub fn clear_for_rebuild(&mut self, state: &mut BatteryHeightMapOverlayState) {
         self.generation = self.generation.wrapping_add(1);
         self.frame_scheduled = false;
+        self.drag_probe_pending = false;
         self.active = None;
         state.key = None;
         state.cells = Rc::from([]);
@@ -323,6 +332,20 @@ impl BatteryHeightMapRunner {
         state.total = 0;
         state.complete = false;
         state.degraded_notice = self.degraded_notice.clone();
+    }
+
+    /// Drops buffered job data without touching reactive signals.
+    pub(crate) fn clear_active_work(&mut self) {
+        self.frame_scheduled = false;
+        self.drag_probe_pending = false;
+        self.active = None;
+    }
+
+    /// Cancels all pending callbacks and clears buffers when the controller scope tears down.
+    pub(crate) fn retire_scope(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.drag_active = false;
+        self.clear_active_work();
     }
 
     /// Initialize a fresh [`BatteryHeightMapJob`] for `key` and publish initial state.
@@ -386,14 +409,30 @@ impl BatteryHeightMapRunner {
             .is_some_and(|active| !active.job.is_complete())
     }
 
-    /// Track drag frame duration and downgrade from `Standard` to `Degraded`
+    /// Track synchronous drag frame duration and downgrade from `Standard` to `Degraded`
     /// after sustained slow frames while the overlay is active.
     pub fn record_drag_frame_ms(&mut self, elapsed_ms: f64, enabled: bool) -> bool {
+        self.record_drag_frame_ms_with_threshold(elapsed_ms, SLOW_DRAG_FRAME_MS, enabled)
+    }
+
+    /// Track full move-to-paint animation frame duration and downgrade from `Standard`
+    /// to `Degraded` after sustained slow frames while the overlay is active.
+    pub fn record_raf_frame_ms(&mut self, elapsed_ms: f64, enabled: bool) -> bool {
+        self.record_drag_frame_ms_with_threshold(elapsed_ms, SLOW_RAF_FRAME_MS, enabled)
+    }
+
+    /// Compare one drag frame sample against `threshold_ms`, downgrading after sustained slow frames.
+    pub fn record_drag_frame_ms_with_threshold(
+        &mut self,
+        elapsed_ms: f64,
+        threshold_ms: f64,
+        enabled: bool,
+    ) -> bool {
         if !enabled || !elapsed_ms.is_finite() || self.resolution == HeightMapResolution::Degraded {
             self.slow_drag_frames = 0;
             return false;
         }
-        if elapsed_ms >= SLOW_DRAG_FRAME_MS {
+        if elapsed_ms >= threshold_ms {
             self.slow_drag_frames = self.slow_drag_frames.saturating_add(1);
             if self.slow_drag_frames >= SLOW_DRAG_STREAK_LIMIT {
                 self.resolution = HeightMapResolution::Degraded;

@@ -1557,16 +1557,26 @@ class Smoke:
                  "battery Height map toggle", 15)
         wait_for(lambda: self.evaluate(f"!!document.querySelector('{BATTERY_SECTION_TOGGLE}')"),
                  "battery vertical section toggle", 15)
+        self.arm_case_live()
 
-        # Collapsible section uses keep_mounted=false and preserves XY slice + camera when opened.
+        def latest_active_proxies():
+            frames = [f for f in self.case_live_state()["frames"] if not f.get("cleared")]
+            return frames[-1].get("proxies", []) if frames else []
+
+        # Collapsible section uses keep_mounted=false, emits/removes cut-plane proxy,
+        # and preserves XY slice + camera when opened.
         require(not self.evaluate(f"!!document.querySelector('{BATTERY_SECTION_SVG}')"),
                 "collapsed vertical section must not mount SVG before opening")
+        require("live-proxy:battery-section-cut" not in latest_active_proxies(),
+                "collapsed vertical section must not emit cut-plane proxy")
         slice_before = self.case_live_state().get("state", {}).get("sectionZMm")
         pose_before = self.case_live_state().get("cameraPose")
         self.evaluate(f"document.querySelector('{BATTERY_SECTION_TOGGLE}')?.click()")
         wait_for(lambda: self.evaluate(
             f"!!document.querySelector('{BATTERY_SECTION_SVG}') && !!document.querySelector('{BATTERY_SECTION_TEXT}')"),
             "expanded vertical section SVG and accessible summary", 15)
+        wait_for(lambda: "live-proxy:battery-section-cut" in latest_active_proxies(),
+                 "vertical section cut-plane proxy visible", 15)
         open_state = self.case_live_state()
         require(open_state.get("state", {}).get("sectionPlane") == "XY"
                 and open_state.get("state", {}).get("sectionZMm") == slice_before,
@@ -1578,14 +1588,24 @@ class Smoke:
         self.evaluate(f"document.querySelector('{BATTERY_SECTION_TOGGLE}')?.click()")
         wait_for(lambda: not self.evaluate(f"!!document.querySelector('{BATTERY_SECTION_SVG}')"),
                  "collapsed vertical section unmounted SVG", 15)
-        print("PASS Case battery vertical section toggle and slice independence", flush=True)
+        wait_for(lambda: "live-proxy:battery-section-cut" not in latest_active_proxies(),
+                 "collapsed vertical section cleared cut-plane proxy", 15)
+        print("PASS Case battery vertical section toggle, cut proxy, and slice independence", flush=True)
 
-        # Height-map toggle displays legend, reuses non-XY state, and clears cleanly on toggle off.
+        # Height-map toggle reaches full completion, renders proxy, and clears cleanly on toggle off.
         self.evaluate(f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.click()")
         wait_for(lambda: self.evaluate(
             f"!!document.querySelector('{BATTERY_HEIGHT_MAP_LEGEND}') && "
             f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.getAttribute('aria-pressed') === 'true'"),
             "battery height-map legend visible", 15)
+        wait_for(lambda: self.evaluate(f"""(() => {{
+            const el = document.querySelector('{BATTERY_HEIGHT_MAP_LEGEND}');
+            if (!el) return false;
+            const txt = el.textContent || '';
+            return txt.includes('cells sampled') && !txt.includes('Sampling');
+        }})()"""), "battery height-map completion", 30)
+        wait_for(lambda: "live-proxy:battery-height-map" in latest_active_proxies(),
+                 "battery height-map proxy rendered", 15)
         require(self.project()["revision"] == enabled_project["revision"],
                 "toggling height map wrote an IndexedDB revision")
         self.evaluate(f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.click()")
@@ -1593,31 +1613,71 @@ class Smoke:
             f"!document.querySelector('{BATTERY_HEIGHT_MAP_LEGEND}') && "
             f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.getAttribute('aria-pressed') === 'false'"),
             "battery height-map cleared on toggle off", 15)
-        print("PASS Case battery height-map toggle and legend cleanup", flush=True)
+        wait_for(lambda: "live-proxy:battery-height-map" not in latest_active_proxies(),
+                 "battery height-map proxy removed on toggle off", 15)
+        print("PASS Case battery height-map completion, proxy, and cleanup", flush=True)
 
-        # Explicit search previews candidate/reason without writing revision, dismisses cleanly,
-        # and Cancel restores clean viewport & clears session without committing rotation.
+        # Drag battery handle toward the outer edge/corner of the canvas so the draft battery
+        # becomes blocked ("Find a fit"), ensuring explicit Find proposes a real feasible recovery,
+        # test Accept without premature revision, and Cancel cleans up proxies.
+        handle = self.case_handle_point(("case-battery",))
+        require(handle is not None, "no battery handle available in Edit battery mode")
+        rect = self.case_canvas_rect()
+        target_x = round(
+            rect["left"] + 40
+            if handle["x"] > rect["left"] + rect["width"] * 0.5
+            else rect["left"] + rect["width"] - 40
+        )
+        target_y = round(
+            rect["top"] + 40
+            if handle["y"] > rect["top"] + rect["height"] * 0.5
+            else rect["top"] + rect["height"] - 40
+        )
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        self.arm_case_live()
+        self.drag_legs((handle["x"], handle["y"]), [(target_x, target_y)], steps=4, step_duration_ms=40)
+        input_actions(self.browser, "pointer", UP)
+        wait_for(lambda: self.evaluate(
+            f"(document.querySelector('{BATTERY_FIND}')?.textContent || '').includes('Find a fit')"),
+            "battery Find copy switched to Find a fit after blocked drag", 15)
+        require(self.project()["revision"] == enabled_project["revision"],
+                "dragging battery handle wrote an IndexedDB revision before Apply")
+
         self.evaluate(f"document.querySelector('{BATTERY_FIND}')?.click()")
-        wait_for(lambda: self.evaluate(f"!!document.querySelector('{BATTERY_PROPOSAL_CARD}')"),
-                 "battery placement proposal card", 15)
+        wait_for(lambda: self.evaluate(
+            f"!!document.querySelector('{BATTERY_PROPOSAL_CARD}') && "
+            f"!!document.querySelector('{BATTERY_PROPOSAL_ACCEPT}')"),
+            "feasible battery placement proposal card with Accept button", 15)
+        wait_for(lambda: "live-proxy:battery-proposal" in latest_active_proxies(),
+                 "battery proposal ghost proxy rendered", 15)
         require(self.project()["revision"] == enabled_project["revision"],
                 "Find placement committed before Accept/Apply")
-        if self.evaluate(f"!!document.querySelector('{BATTERY_PROPOSAL_DISMISS}')"):
-            self.evaluate(f"document.querySelector('{BATTERY_PROPOSAL_DISMISS}')?.click()")
-            wait_for(lambda: not self.evaluate(f"!!document.querySelector('{BATTERY_PROPOSAL_CARD}')"),
-                     "dismissed battery proposal card", 15)
+
+        self.evaluate(f"document.querySelector('{BATTERY_PROPOSAL_ACCEPT}')?.click()")
+        wait_for(lambda: self.evaluate(
+            f"!document.querySelector('{BATTERY_PROPOSAL_CARD}') && "
+            f"(document.querySelector('{BATTERY_FIND}')?.textContent || '').includes('Find thinner placement')"),
+            "Accept closed proposal card and cleared blocked battery state", 15)
+        wait_for(lambda: "live-proxy:battery-proposal" not in latest_active_proxies(),
+                 "Accept removed proposal ghost proxy", 15)
+        require(self.project()["revision"] == enabled_project["revision"],
+                "Accept proposal committed before Apply")
 
         self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
         self.placement_close_panel()
+        wait_for(lambda: (
+            (frames := self.case_live_state().get("frames") or [])
+            and not any(p.startswith("live-proxy:battery-") for p in (frames[-1].get("proxies") or []))
+        ), "Cancel cleared battery live proxies", 15)
         require(without_revision(self.project()) == without_revision(enabled_project),
-                "Cancel after battery checks changed saved project content")
+                "Cancel after battery Accept changed saved project content")
 
         self._toggle_battery_envelope(False)
         wait_for(lambda: without_revision(self.project()) == without_revision(before_battery),
                  "restored fixture after battery tour", 30)
         wait_for(lambda: self.exact_geometry_ready(),
                  "exact geometry restored after battery tour", 120)
-        print("PASS Case battery placement tour and clean restore", flush=True)
+        print("PASS Case battery placement tour, proposal Accept, and clean restore", flush=True)
 
     def case_placement(self):
         """Standalone entry point for `--suite case-placement`: boots the Gasket

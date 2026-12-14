@@ -708,20 +708,24 @@ impl PlacementLiveCache {
         } else {
             self.floor_guide = None;
         }
-        self.update_height_map_proxy(session, fit, height_map, buffers);
-        if let BatteryProposalState::Candidate(preview) = &session.battery_proposal
-            && let Some(ghost) = build_battery_proposal_proxy(preview)
-        {
-            buffers.proxies.push(ghost);
-        }
-        if session.battery_section_open
-            && let Some(section) = session.battery_section.as_ref()
-        {
-            let z_mm = fit
-                .map(|f| f.physical_z_band.1 + 0.15)
-                .unwrap_or(section.battery_z_band.1 + 0.15);
-            if let Some(ribbon) = build_section_cut_proxy(section, z_mm) {
-                buffers.proxies.push(ribbon);
+        if session.stale.is_some() {
+            self.height_map_proxy = None;
+        } else {
+            self.update_height_map_proxy(session, fit, height_map, buffers);
+            if let BatteryProposalState::Candidate(preview) = &session.battery_proposal
+                && let Some(ghost) = build_battery_proposal_proxy(preview)
+            {
+                buffers.proxies.push(ghost);
+            }
+            if session.battery_section_open
+                && let Some(section) = session.battery_section.as_ref()
+            {
+                let z_mm = fit
+                    .map(|f| f.physical_z_band.1 + 0.15)
+                    .unwrap_or(section.battery_z_band.1 + 0.15);
+                if let Some(ribbon) = build_section_cut_proxy(section, z_mm) {
+                    buffers.proxies.push(ribbon);
+                }
             }
         }
         if selected != Some(BATTERY_ITEM_ID) {

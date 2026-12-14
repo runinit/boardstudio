@@ -550,7 +550,8 @@ pub fn HardwarePlacementPanel(
                 if let Some(legend) = view.battery_height_map.clone() {
                     BatteryHeightMapLegend { legend }
                 }
-                if let Some(section) = view.battery_section.clone()
+                if view.stale.is_none()
+                    && let Some(section) = view.battery_section.clone()
                     && (selected_id.as_deref() == Some(BATTERY_ITEM_ID)
                         || view.diff.affects(BATTERY_ITEM_ID)
                         || view.battery_section_open

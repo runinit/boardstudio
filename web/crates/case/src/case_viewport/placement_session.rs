@@ -523,6 +523,10 @@ impl PlacementDraftSession {
     }
 
     pub(super) fn set_battery_section_open(&mut self, open: bool) {
+        if self.stale.is_some() {
+            self.battery_section_open = false;
+            return;
+        }
         self.battery_section_open = open;
     }
 

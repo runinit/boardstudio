@@ -525,8 +525,11 @@ fn placement_view(
         );
         let battery_proposal = session.battery_proposal.clone();
         let battery_height_map = placement.height_map_legend_view();
-        let battery_section = session.battery_section.clone();
-        let battery_section_open = session.battery_section_open;
+        let battery_section = stale
+            .is_none()
+            .then(|| session.battery_section.clone())
+            .flatten();
+        let battery_section_open = stale.is_none() && session.battery_section_open;
         sections::hardware_placement::HardwarePlacementView {
             blockers: Rc::from(blockers),
             selected,
