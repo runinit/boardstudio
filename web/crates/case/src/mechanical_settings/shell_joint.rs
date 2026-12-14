@@ -115,47 +115,26 @@ pub(crate) fn joint_diagram(joint: ExteriorJoint, seam_gasket: bool) -> CaseSect
 }
 
 pub(crate) mod ui {
+    use super::super::controls::parametric_slider;
     use super::super::visual_cards::CaseSectionPreview;
     use super::{ExteriorJoint, default_seam_gasket, joint_diagram, joint_of, with_joint};
+    use crate::parametric_preview::CaseParametricPreviewController;
     use boardstudio_model::model::ShellOverlapSpec;
-    use boardstudio_web_ui_shared::inspector_fields::{ParametricSliderField, ToggleField};
+    use boardstudio_web_runtime::MechanicalPreviewPatch;
+    use boardstudio_web_ui_shared::inspector_fields::ToggleField;
     use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, ChoiceStyle};
     use dioxus::prelude::*;
 
-    /// Commit-only slider: live overlap preview needs a core preview patch the
-    /// preview lane has not added yet, so drags commit on release like the
-    /// setup-guide fallback instead of previewing through the viewport.
-    fn joint_slider(
-        label: &str,
-        value: f64,
-        min: f64,
-        max: f64,
-        step: f64,
-        on_commit: impl FnMut(f64) + 'static,
-    ) -> Element {
-        rsx! {
-            ParametricSliderField {
-                key: "{label}",
-                label: label.to_owned(),
-                unit: "mm",
-                value,
-                min,
-                max,
-                step,
-                on_preview: move |_: f64| {},
-                on_commit,
-                on_cancel: move |_| {},
-            }
-        }
-    }
-
     /// Shared Flush / Overlapping editor. The caller owns the architecture
     /// commit; this component only translates joint edits to the next overlap.
+    /// Dimension drags preview through the shared latest-wins controller and
+    /// commit on release; without a controller they commit on release.
     #[component]
     pub(crate) fn ExteriorJointSection(
         overlap: Option<ShellOverlapSpec>,
         on_commit: EventHandler<Option<ShellOverlapSpec>>,
     ) -> Element {
+        let preview = try_use_context::<CaseParametricPreviewController>();
         let joint = joint_of(overlap.as_ref());
         let gasket_on = overlap.is_some_and(|spec| spec.seam_gasket.is_some());
         let detail = match (joint, gasket_on) {
@@ -185,26 +164,26 @@ pub(crate) mod ui {
                 detail: detail.to_owned(),
             }
             if let Some(spec) = overlap {
-                {joint_slider("Skirt drop", spec.drop_mm, 0.5, 20.0, 0.5, move |value| {
+                {parametric_slider("Skirt drop", "mm", (0.5, Some(20.0), 0.5), spec.drop_mm, MechanicalPreviewPatch::OverlapDropMm, move |value| {
                     let mut next = spec;
                     next.drop_mm = value;
                     on_commit.call(Some(next));
-                })}
-                {joint_slider("Skirt thickness", spec.skirt_thickness_mm, 1.0, 6.0, 0.1, move |value| {
+                }, preview)}
+                {parametric_slider("Skirt thickness", "mm", (1.0, Some(6.0), 0.1), spec.skirt_thickness_mm, MechanicalPreviewPatch::OverlapSkirtThicknessMm, move |value| {
                     let mut next = spec;
                     next.skirt_thickness_mm = value;
                     on_commit.call(Some(next));
-                })}
-                {joint_slider("Radial clearance", spec.radial_clearance_mm, 0.0, 2.0, 0.05, move |value| {
+                }, preview)}
+                {parametric_slider("Radial clearance", "mm", (0.0, Some(2.0), 0.05), spec.radial_clearance_mm, MechanicalPreviewPatch::OverlapRadialClearanceMm, move |value| {
                     let mut next = spec;
                     next.radial_clearance_mm = value;
                     on_commit.call(Some(next));
-                })}
-                {joint_slider("Edge clearance", spec.edge_clearance_mm, 0.0, 2.0, 0.05, move |value| {
+                }, preview)}
+                {parametric_slider("Edge clearance", "mm", (0.0, Some(2.0), 0.05), spec.edge_clearance_mm, MechanicalPreviewPatch::OverlapEdgeClearanceMm, move |value| {
                     let mut next = spec;
                     next.edge_clearance_mm = value;
                     on_commit.call(Some(next));
-                })}
+                }, preview)}
                 ToggleField {
                     label: "Seam gasket",
                     checked: gasket_on,
@@ -215,20 +194,20 @@ pub(crate) mod ui {
                     },
                 }
                 if let Some(gasket) = spec.seam_gasket {
-                    {joint_slider("Gasket thickness", gasket.thickness_mm, 0.2, 2.0, 0.1, move |value| {
+                    {parametric_slider("Gasket thickness", "mm", (0.2, Some(2.0), 0.1), gasket.thickness_mm, MechanicalPreviewPatch::OverlapSeamGasketThicknessMm, move |value| {
                         let mut next = spec;
                         if let Some(gasket) = next.seam_gasket.as_mut() {
                             gasket.thickness_mm = value;
                         }
                         on_commit.call(Some(next));
-                    })}
-                    {joint_slider("Gasket width", gasket.width_mm, 0.5, 4.0, 0.1, move |value| {
+                    }, preview)}
+                    {parametric_slider("Gasket width", "mm", (0.5, Some(4.0), 0.1), gasket.width_mm, MechanicalPreviewPatch::OverlapSeamGasketWidthMm, move |value| {
                         let mut next = spec;
                         if let Some(gasket) = next.seam_gasket.as_mut() {
                             gasket.width_mm = value;
                         }
                         on_commit.call(Some(next));
-                    })}
+                    }, preview)}
                 }
             }
         }
