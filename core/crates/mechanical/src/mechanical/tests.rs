@@ -22,6 +22,8 @@ mod part_geometry;
 mod stack;
 #[path = "tests/switch_fits.rs"]
 mod switch_fits;
+#[path = "tests/usb_prepared_passage_tests.rs"]
+mod usb_prepared_passage_tests;
 
 use super::*;
 

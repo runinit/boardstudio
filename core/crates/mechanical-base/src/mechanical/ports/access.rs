@@ -221,8 +221,10 @@ pub fn missing_wall_finding(part_id: &str, max_reach: f64) -> Finding {
 /// gap and no sub-floor film against its own faces (per-body
 /// `min_pocket_floor`). Free air — above an open-top notch, below an open
 /// bottom, or in gaps between bodies — is not stock and needs no cut.
-/// Ops-level only (no prepared IR); Wave 4 wires the prepared-geometry motion
-/// validation (travel extremes against mesh stock).
+/// Ops-level only (trusts `PortCutout` tags); Wave 4 re-proves the same
+/// corridor from finished solids via
+/// `kernel::case::readers::verify_prepared_corridor_clear` in finalization
+/// (`usb-prepared-stock-blocked`), covering both travel extremes.
 pub fn verify_corridor_clear(
     bodies: &[CaseIR],
     port: &super::AutoPort,

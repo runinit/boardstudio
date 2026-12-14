@@ -7,11 +7,14 @@ pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
     crate::mechanical::rules::uses_sheet_bottom(config)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_assembly(
     resolver: &mut crate::mechanical::types::MechanicalResolver<'_>,
     contours: &[Contour],
     compiled_pcb_requirements: &[crate::mechanical::joints::CompiledPcbRequirement],
     component_volumes: &[(String, CaseOpening)],
+    auto_ports: &[crate::mechanical::ports::AutoPort],
+    extra_ports: &[crate::mechanical::ports::AutoPort],
     retain_prepared: bool,
     now_ms: &dyn Fn() -> f64,
     timings: &mut crate::resolve::MechanicalStageTimings,
@@ -39,6 +42,57 @@ pub(super) fn finalize_assembly(
             let (dfm_findings, quick_fixes) = dfm::check_with_fixes(config, result, &prepared);
             result.diagnostics.extend(dfm_findings);
             result.dfm_quick_fixes = quick_fixes;
+            // Wave 4 B3: independent prepared-stock USB passage proof. The
+            // ops-level `port-stock-blocked` check trusts `PortCutout` tags;
+            // this re-proves zero remaining stock from finished solids alone,
+            // across skirts, seams, tongues, bezels, and inserts, at both
+            // travel extremes (the swept corridor already unions them for
+            // moving mounts; fixed mounts verify exact). USB blocks; non-USB
+            // keeps its legacy skip warnings from Stage 2. Ports already
+            // blocked at Stage 2 (recess, missing wall, obstruction, insert,
+            // ops-level stock) keep their root cause without a duplicate.
+            for port in auto_ports.iter().chain(extra_ports) {
+                if port.cable.is_none() {
+                    continue;
+                }
+                let already_blocked = result.diagnostics.iter().any(|finding| {
+                    finding.id == format!("mechanical:usb-recess-blocked:{}", port.part_id)
+                        || finding.id == format!("mechanical:usb-wall-blocked:{}", port.part_id)
+                        || finding.id == format!("mechanical:usb-obstructed:{}", port.part_id)
+                        || finding.id == format!("mechanical:port-stock-blocked:{}", port.part_id)
+                        || config.attachments.port_inserts.iter().any(|insert| {
+                            insert.port_id == port.part_id
+                                && finding.id
+                                    == format!("mechanical:port-insert-blocked:{}", insert.id)
+                        })
+                });
+                if already_blocked {
+                    continue;
+                }
+                // Fitted corridor: extend to the deepest finished wall (skirt
+                // shrouds sit beyond the Stage 1 frame wall) so the skirt share
+                // verifies against the same stock its cut crossed.
+                let corridor =
+                    crate::mechanical::ports::fitted_corridor_opening(&result.case.bodies, port);
+                if let Err(block) =
+                    crate::case::readers::verify_prepared_corridor_clear(&prepared, &corridor)
+                {
+                    let mut targets = vec![port.part_id.clone()];
+                    if !block.body_id.is_empty() {
+                        targets.push(block.body_id.clone());
+                    }
+                    result.diagnostics.push(Finding {
+                        id: format!("mechanical:usb-prepared-stock-blocked:{}", port.part_id),
+                        severity: Severity::Error,
+                        scope: Scope::Case,
+                        message: format!(
+                            "USB-C port '{}' leaves prepared stock inside its cable corridor after compilation: {block} Re-cut the missing skirt, seam, tongue, bezel, or insert share so the boot seats.",
+                            port.part_id,
+                        ),
+                        target_ids: targets,
+                    });
+                }
+            }
             timings.finalize_manufacturing_checks_ms = lap();
             let (findings, markers) = crate::modules::case_findings(
                 document,
