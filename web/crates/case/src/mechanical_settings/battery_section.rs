@@ -94,7 +94,9 @@ impl SectionTransform {
             push_z(obs.z_max_mm);
         }
         push_z(section.inner_floor_z);
-        push_z(section.deepest_bottom_z);
+        if !section.is_schematic {
+            push_z(section.deepest_bottom_z);
+        }
         if let Some(af) = section.accepted_floor_z {
             push_z(af);
         }
@@ -335,11 +337,10 @@ fn SectionSvgDiagram(
         .map(|&(_, z)| z)
         .filter(|z| z.is_finite())
         .fold(f64::INFINITY, f64::min);
-    let deepest_y = section
-        .deepest_bottom_z
-        .is_finite()
+    let deepest_y = (!section.is_schematic && section.deepest_bottom_z.is_finite())
         .then(|| tf.map_z(section.deepest_bottom_z));
-    let show_global_bottom_ref = section.deepest_bottom_z.is_finite()
+    let show_global_bottom_ref = !section.is_schematic
+        && section.deepest_bottom_z.is_finite()
         && outer_bottom_min_z.is_finite()
         && section.deepest_bottom_z < outer_bottom_min_z - 0.05;
     let bracket_x = SVG_WIDTH - MARGIN_RIGHT + 10.0;
@@ -543,6 +544,7 @@ fn SectionSvgDiagram(
             // Enclosure height dimension bracket + signed change.
             if let (Some(ty), Some(by), Some(label)) = (top_y, deepest_y, total_height_label.as_ref()) {
                 line {
+                    "data-testid": "battery-section-height-bracket",
                     x1: "{bracket_x:.2}",
                     y1: "{ty:.2}",
                     x2: "{bracket_x:.2}",
@@ -782,11 +784,68 @@ mod tests {
         assert!(!contains_rendered_text(&dom, "0.45 mm"));
     }
 
+    fn rendered_attr_for_testid(dom: &VirtualDom, testid: &str, attr_name: &str) -> Option<String> {
+        use crate::cad_presentation::test_support::element_attr;
+        use dioxus::core::{DynamicNode, TemplateNode, VNode};
+
+        fn visit(
+            dom: &VirtualDom,
+            node: &VNode,
+            roots: &[TemplateNode],
+            testid: &str,
+            attr_name: &str,
+        ) -> Option<String> {
+            for root in roots {
+                match root {
+                    TemplateNode::Element {
+                        attrs, children, ..
+                    } => {
+                        if element_attr(node, attrs, "data-testid").as_deref() == Some(testid)
+                            && let Some(val) = element_attr(node, attrs, attr_name)
+                        {
+                            return Some(val);
+                        }
+                        if let Some(val) = visit(dom, node, children, testid, attr_name) {
+                            return Some(val);
+                        }
+                    }
+                    TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                        DynamicNode::Fragment(nodes) => {
+                            for child in nodes {
+                                if let Some(val) =
+                                    visit(dom, child, child.template.roots, testid, attr_name)
+                                {
+                                    return Some(val);
+                                }
+                            }
+                        }
+                        DynamicNode::Component(child) => {
+                            if let Some(scope) = child.mounted_scope(*id, node, dom) {
+                                let root = scope.root_node();
+                                if let Some(val) =
+                                    visit(dom, root, root.template.roots, testid, attr_name)
+                                {
+                                    return Some(val);
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    TemplateNode::Text { .. } => {}
+                }
+            }
+            None
+        }
+
+        let root = dom.base_scope().root_node();
+        visit(dom, root, root.template.roots, testid, attr_name)
+    }
+
     #[test]
     fn height_bracket_uses_global_deepest_bottom_distinct_from_local_cut_profile() {
         #[component]
-        fn Harness() -> Element {
-            let mut section = sample_section(false, false);
+        fn Harness(is_schematic: bool) -> Element {
+            let mut section = sample_section(is_schematic, false);
             section.outer_bottom_profile_sz = vec![(-20.0, -8.5), (20.0, -8.5)];
             section.deepest_bottom_z = -12.5;
             section.enclosure_top_z = 7.5;
@@ -799,7 +858,12 @@ mod tests {
                 }
             }
         }
-        let mut dom = VirtualDom::new(Harness);
+        let mut dom = VirtualDom::new_with_props(
+            Harness,
+            HarnessProps {
+                is_schematic: false,
+            },
+        );
         dom.rebuild_to_vec();
         assert!(has_rendered_attr(
             &dom,
@@ -814,9 +878,31 @@ mod tests {
             s
         })
         .unwrap();
+        let expected_y1 = format!("{:.2}", tf.map_z(7.5));
         let expected_y2 = format!("{:.2}", tf.map_z(-12.5));
         let local_y = format!("{:.2}", tf.map_z(-8.5));
         assert_ne!(expected_y2, local_y);
-        assert!(has_rendered_attr(&dom, "y2", &expected_y2));
+        assert_eq!(
+            rendered_attr_for_testid(&dom, "battery-section-height-bracket", "y1").as_deref(),
+            Some(expected_y1.as_str())
+        );
+        assert_eq!(
+            rendered_attr_for_testid(&dom, "battery-section-height-bracket", "y2").as_deref(),
+            Some(expected_y2.as_str())
+        );
+
+        let mut schematic =
+            VirtualDom::new_with_props(Harness, HarnessProps { is_schematic: true });
+        schematic.rebuild_to_vec();
+        assert!(!has_rendered_attr(
+            &schematic,
+            "data-testid",
+            "battery-section-global-bottom"
+        ));
+        assert!(!has_rendered_attr(
+            &schematic,
+            "data-testid",
+            "battery-section-height-bracket"
+        ));
     }
 }

@@ -851,7 +851,11 @@ pub fn project_battery_section(
     let schematic_bottom_z =
         schematic_floor_z - snapshot.config.as_ref().map_or(3.0, |c| c.bottom_thickness);
     let bottom_z = fit.map_or(schematic_bottom_z, |f| f.bottom_z);
-    let deepest_bottom_z = fit.map_or(f64::NAN, |f| f.deepest_bottom_z);
+    let deepest_bottom_z = if is_schematic {
+        f64::NAN
+    } else {
+        fit.map_or(f64::NAN, |f| f.deepest_bottom_z)
+    };
     let enclosure_top_z = fit.map_or(f64::NAN, |f| f.enclosure_top_z);
     let enclosure_height_mm = fit.map_or(f64::NAN, |f| f.enclosure_height_mm);
 
@@ -1518,5 +1522,31 @@ mod tests {
             section.enclosure_height_mm,
             fit.enclosure_height_mm
         );
+    }
+
+    #[test]
+    fn vertical_section_suppresses_deepest_bottom_when_schematic_with_present_fit() {
+        let mut doc = ProjectDoc::empty("schematic-fit", "Schematic Fit");
+        doc.boards.push(board("board", vec![], 1.6));
+        let contours = vec![rectangle(0.0, 0.0, 120.0, 90.0)];
+        let mut cfg = rigid_configuration("board");
+        cfg.exterior_profile.typing_angle_deg = 8.0;
+        doc.mechanical = Some(cfg);
+
+        // Place the battery off the board contours so `battery_fit` is still present with a
+        // finite `deepest_bottom_z`, while the projected section falls back to schematic mode.
+        let mut bat = battery();
+        bat.at = Vec2 { x: 200.0, y: 200.0 };
+        bat.cable_exit = Vec2 { x: 212.0, y: 200.0 };
+        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
+        let item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        let fit = item_eval.battery_fit.as_ref().expect("fit present");
+        let section = eval
+            .project_battery_section(&draft, &item_eval)
+            .expect("schematic section projected");
+
+        assert!(fit.deepest_bottom_z.is_finite());
+        assert!(section.is_schematic);
+        assert!(!section.deepest_bottom_z.is_finite());
     }
 }
