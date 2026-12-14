@@ -48,7 +48,20 @@ impl ArchitectureCompiler for SandwichCompiler {
             );
         };
         let elevations = &validation.elevations;
+        // Wave 2 (Lane C) unity check: the anchored stack elevations must match
+        // the canonical datum path exactly; any drift means `battery_fit` and
+        // `datums` diverged and the coordinator merge must reunite them.
+        debug_assert_eq!(
+            validation.elevations,
+            crate::mechanical::datums::sandwich_stack_elevations(
+                &self.layers,
+                ctx.datums.bottom_z,
+                ctx.datums.plate_bottom
+            ),
+            "Sandwich elevations drifted from the canonical datum path"
+        );
         let mut out = CompiledEnclosure::default();
+        emit_usb_headroom_assistance(ctx, &self.layers, &mut out);
         let low = elevations[0];
         let high = elevations[self.layers.len()];
         if validation.battery_below_bottom {
@@ -217,6 +230,61 @@ impl ArchitectureCompiler for SandwichCompiler {
         // there is no second re-extrude pass here.
         apply_opening_allowance(ctx, &mut out);
         out
+    }
+}
+
+/// Wave 2 (Lane C) USB fit assistance: when a resolved port corridor needs
+/// more headroom than the current Sandwich top provides, name both explicit
+/// choices with exact numbers instead of silently clipping the connector.
+fn emit_usb_headroom_assistance(
+    ctx: &CompileContext<'_>,
+    layers: &[StackLayerSpec],
+    out: &mut CompiledEnclosure,
+) {
+    use crate::mechanical::datums::{
+        SANDWICH_USB_MIN_ROOF_MM, SandwichUsbResolution, sandwich_resolve_usb,
+        sandwich_upper_geometry,
+    };
+    let Some(upper) = sandwich_upper_geometry(layers, ctx.datums) else {
+        return;
+    };
+    for port in ctx.auto_openings {
+        let usb_bottom = port.opening.z;
+        let usb_top = port.opening.z + port.opening.height;
+        if !usb_bottom.is_finite() || !usb_top.is_finite() || usb_top <= usb_bottom {
+            continue;
+        }
+        let Some(SandwichUsbResolution::RaiseTopCase {
+            required_top_z,
+            raised_upper_thickness_mm,
+            notch_feasible,
+            ..
+        }) = sandwich_resolve_usb(
+            layers,
+            ctx.datums,
+            usb_bottom,
+            usb_top,
+            SANDWICH_USB_MIN_ROOF_MM,
+        )
+        else {
+            continue;
+        };
+        let upper_id = &layers[upper.layer_index].id;
+        let alternative = if notch_feasible {
+            ", or open the port as a top-edge notch to keep the lower profile"
+        } else {
+            "; the corridor clears the bezel stock, so a top-edge notch cannot release it"
+        };
+        push_issue(
+            out,
+            "sandwich-usb-headroom",
+            Severity::Warning,
+            &format!(
+                "USB corridor '{}' reaches {usb_top:.2} mm, above the Sandwich top ({:.2} mm). Raise the '{upper_id}' layer to {raised_upper_thickness_mm:.2} mm (top {required_top_z:.2} mm) for an enclosed roof{alternative}.",
+                port.part_id, upper.top_z,
+            ),
+            vec![format!("layer:{upper_id}"), port.part_id.clone()],
+        );
     }
 }
 
@@ -527,6 +595,107 @@ mod tests {
             }),
             "{:?}",
             a2.diagnostics
+        );
+    }
+
+    // Wave 2 (Lane C): USB fit assistance stays silent for enclosed corridors
+    // and names the exact raise plus the notch alternative past the bezel top.
+    #[test]
+    fn sandwich_usb_headroom_warns_with_raise_and_notch_options() {
+        use crate::mechanical::datums::{DatumSolveInput, EnclosureDatums};
+        use crate::mechanical::keepouts::KeepoutMap;
+        use crate::mechanical::ports::AutoPort;
+        use crate::mechanical::types::expanded_outline;
+
+        let layers = vec![
+            layer("base", StackLayerKind::ClosedPlate, 3.0, None),
+            layer("mid", StackLayerKind::OpenMidFrame, 8.1, None),
+            layer("plate", StackLayerKind::SwitchPlate, 1.5, None),
+            layer("bezel", StackLayerKind::OpenMidFrame, 3.0, None),
+        ];
+        let doc = document(EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        });
+        let config = doc.mechanical.as_ref().unwrap();
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let frame =
+            expanded_outline(&pcb, config.wall_thickness + config.clearance, doc.revision).unwrap();
+        let datums = EnclosureDatums::solve(DatumSolveInput {
+            config,
+            nominal_floor_z: -config.pcb_thickness,
+            occupied_floor_z: -config.pcb_thickness,
+            battery_top_z: -config.pcb_thickness,
+            battery_height: config.battery_height(),
+            wedge_gain_mm: 0.0,
+            battery_sloped: false,
+        });
+        let keepouts = KeepoutMap::from_configuration(config);
+        let run = |opening: CaseOpening| {
+            let auto = vec![AutoPort {
+                part_id: "usb".into(),
+                max_reach: 18.0,
+                corner_radius: 0.0,
+                opening,
+                cable: None,
+            }];
+            SandwichCompiler {
+                layers: layers.clone(),
+            }
+            .compile(&CompileContext {
+                document: &doc,
+                config,
+                contours: &pcb,
+                plate_contours: &frame,
+                frame_contours: &frame,
+                plate_foam_contours: &pcb,
+                bottom_foam_contours: &pcb,
+                profile_openings: &[],
+                auto_openings: &auto,
+                component_volumes: &[],
+                keepouts: &keepouts,
+                datums: &datums,
+                suspension_bosses: &[],
+                prior_blocked: false,
+                underside_tilt: None,
+            })
+        };
+        let corridor = |z: f64, height: f64| CaseOpening {
+            points: rectangle(28.0, 35.0, 32.0, 45.0).points,
+            z,
+            height,
+        };
+        // Fitting corridor (top 4.0 + 1.5 roof below the 8.0 bezel top).
+        let fitting = run(corridor(0.0, 4.0));
+        assert!(!fitting.generation_blocked, "{:?}", fitting.diagnostics);
+        assert!(
+            fitting
+                .diagnostics
+                .iter()
+                .all(|finding| finding.id != "mechanical:sandwich-usb-headroom"),
+            "{:?}",
+            fitting.diagnostics
+        );
+        // Tall corridor (top 8.0) needs a 9.5 mm enclosed top: raise the bezel
+        // to 4.5 mm, or keep the profile with a top-edge notch.
+        let tall = run(corridor(4.0, 4.0));
+        assert!(!tall.generation_blocked, "{:?}", tall.diagnostics);
+        let warning = tall
+            .diagnostics
+            .iter()
+            .find(|finding| finding.id == "mechanical:sandwich-usb-headroom")
+            .unwrap();
+        assert_eq!(warning.severity, Severity::Warning);
+        assert!(
+            warning
+                .message
+                .contains("Raise the 'bezel' layer to 4.50 mm (top 9.50 mm)"),
+            "{}",
+            warning.message
+        );
+        assert!(
+            warning.message.contains("top-edge notch"),
+            "{}",
+            warning.message
         );
     }
 }
