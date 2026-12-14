@@ -456,13 +456,23 @@ fn case_height(layers: &[MechanicalLayerRow]) -> Option<f64> {
     (high > low).then_some(high - low)
 }
 
-#[component]
-fn HardwarePlacementDockPanel() -> Element {
-    let Some(placement) = try_use_context::<crate::case_viewport::PlacementDraftController>()
-    else {
-        return rsx! {};
-    };
-    let view = placement.with_session(|session| {
+pub(crate) use sections::hardware_placement::{SUGGEST_ID, testid};
+
+pub(crate) type PlacementView = Memo<Option<sections::hardware_placement::HardwarePlacementView>>;
+
+// The floating toolbar and inspector share one diff and blocker projection.
+// Only those leaves subscribe to the result during a drag.
+pub(crate) fn use_placement_view_provider(
+    placement: crate::case_viewport::PlacementDraftController,
+) {
+    let view = use_memo(move || placement_view(placement));
+    use_context_provider(|| view);
+}
+
+fn placement_view(
+    placement: crate::case_viewport::PlacementDraftController,
+) -> Option<sections::hardware_placement::HardwarePlacementView> {
+    placement.with_session(|session| {
         let half = PlacementHalf::from_label(&session.half_label);
         let blockers = sections::hardware_placement::placement_blocker_rows(
             &session.draft,
@@ -497,32 +507,29 @@ fn HardwarePlacementDockPanel() -> Element {
             stale,
             error: placement.error(),
         }
-    });
-    let Some(view) = view else {
-        return rsx! {};
-    };
-    let runtime = use_context::<Rc<Runtime>>();
-    let transient =
-        try_use_context::<crate::cad_presentation::CaseTransientView>().map(|slot| slot.0);
-    let bridge = try_use_context::<crate::shared_viewer::Viewport3dControlBridge>();
-    let edit_mode =
-        try_use_context::<crate::workspace::CaseWorkspaceState>().map(|state| state.edit_mode());
+    })
+}
+
+#[component]
+fn HardwarePlacementDockPanel() -> Element {
+    let placement = try_use_context::<crate::case_viewport::PlacementDraftController>();
+    let case_selection = try_use_context::<CaseSelection>();
     let live_scope = try_use_context::<MechanicalSettingsSlot>()
         .and_then(|slot| slot.current().status)
         .map(|status| status.identity.scope);
-    let case_selection = try_use_context::<CaseSelection>();
-    let rt_suggest = runtime.clone();
-    let rt_apply = runtime.clone();
-    let bridge_apply = bridge.clone();
-    let scope_select = live_scope.clone();
-    let scope_suggest = live_scope.clone();
-    let scope_apply = live_scope;
+    let review = try_use_context::<PlacementView>();
+    let (Some(placement), Some(review)) = (placement, review) else {
+        return rsx! {};
+    };
+    let Some(view) = review() else {
+        return rsx! {};
+    };
     rsx! {
         sections::hardware_placement::HardwarePlacementPanel {
             view,
             on_select: move |id: String| {
                 placement.select_item(Some(id.clone()));
-                if let (Some(selection), Some(scope)) = (case_selection, scope_select.as_ref())
+                if let (Some(selection), Some(scope)) = (case_selection, live_scope.as_ref())
                     && placement.candidate(&id).is_some_and(|candidate| {
                         matches!(
                             candidate.item,
@@ -562,22 +569,6 @@ fn HardwarePlacementDockPanel() -> Element {
             },
             on_unlink_gasket: move |id: String| {
                 let _ = placement.unlink_gasket_support(&id);
-            },
-            on_suggest: move |()| {
-                dock_suggest(placement, &rt_suggest, scope_suggest.as_ref());
-            },
-            on_apply: move |()| {
-                dock_apply(
-                    placement,
-                    &rt_apply,
-                    scope_apply.as_ref(),
-                    transient,
-                    bridge_apply.as_ref(),
-                    edit_mode,
-                );
-            },
-            on_cancel: move |()| {
-                placement.cancel(transient, bridge.as_ref(), edit_mode);
             },
         }
     }

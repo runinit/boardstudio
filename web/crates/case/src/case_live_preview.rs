@@ -5,6 +5,7 @@
 //! reuses the GPU upload. No CAD job, document clone, or debounce sits on the
 //! path.
 
+use crate::case_viewport::PlacementDraftSession;
 use crate::draft_mesh::{boss_cylinder_proxy, convex_prism_proxy, oriented_box_proxy};
 use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
@@ -792,6 +793,34 @@ pub(crate) fn placement_worst_callout(
     })
 }
 
+/// Leave a little clearance above the active layer so its top face stays visible.
+pub(crate) fn geometry_slice_z_mm(geometry: &PlacementGeometry) -> Option<f32> {
+    let top = match geometry {
+        PlacementGeometry::Battery(cell) => cell.z_band.1,
+        PlacementGeometry::GasketSolid(solid) => solid.upper_z_band.unwrap_or(solid.z_band).1,
+        PlacementGeometry::ScrewBore(bore) => bore.z_band.1,
+        PlacementGeometry::MagnetPocket(pocket) => pocket.lower_z_band.1,
+        PlacementGeometry::MagneticRail(rail) => rail.lower_z_band.1.max(rail.land_z_band.1),
+    };
+    let z = (top + 0.6) as f32;
+    z.is_finite().then_some(z)
+}
+
+pub(crate) fn session_layer_slice_z_mm(
+    session: &PlacementDraftSession,
+    focus_item_id: Option<&str>,
+) -> Option<f32> {
+    let default_id;
+    let id = match focus_item_id {
+        Some(id) => id,
+        None => {
+            default_id = session.default_item_id_for_group(session.entry_edit_group)?;
+            &default_id
+        }
+    };
+    geometry_slice_z_mm(session.evaluation_for(id)?.geometry.as_ref()?)
+}
+
 /// Build full-size primary + mirrored-partner proxies and per-obstruction
 /// highlights (`HighlightSeverity::Red` / `Amber`) for a placement draft.
 pub(crate) fn build_placement_live_frame(
@@ -894,6 +923,18 @@ pub(crate) fn build_placement_live_frame(
                         }
                     })
                     .or_insert(severity);
+            }
+        }
+    }
+    if let Some(focus) = focus_item_id {
+        for (id, proxies) in item_proxy_ids {
+            let tint = if id == focus {
+                HighlightSeverity::Active
+            } else {
+                HighlightSeverity::Dim
+            };
+            for proxy in proxies {
+                tints.entry(proxy).or_insert(tint);
             }
         }
     }

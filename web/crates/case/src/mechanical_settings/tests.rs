@@ -3034,9 +3034,6 @@ mod magnetic_rail_placement_case {
                         on_set_position: |_| {},
                         on_nudge: |_| {},
                         on_toggle_pin: |_| {},
-                        on_suggest: |_| {},
-                        on_apply: |_| {},
-                        on_cancel: |_| {},
                     }
                 }
             },
@@ -3152,9 +3149,6 @@ mod magnetic_rail_placement_case {
                         on_set_position: |_| {},
                         on_nudge: |_| {},
                         on_toggle_pin: |_| {},
-                        on_suggest: |_| {},
-                        on_apply: |_| {},
-                        on_cancel: |_| {},
                     }
                 }
             },
@@ -3392,6 +3386,7 @@ fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_ap
         let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
         let placement = use_placement_draft_controller();
         use_context_provider(|| placement);
+        use_placement_view_provider(placement);
         *slot.borrow_mut() = Some(placement);
         rsx! { HardwarePlacementDockPanel {} }
     }

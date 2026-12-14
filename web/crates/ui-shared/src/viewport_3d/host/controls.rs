@@ -122,6 +122,8 @@ impl TransientView {
     /// Configure translucent two-half placement mode without mutating `CaseDisplay`.
     #[must_use]
     pub const fn with_translucent_placement(mut self, show_both_halves: bool) -> Self {
+        self.assembly = AssemblyView::Assembled;
+        self.section_z_mm = None;
         self.translucent_assembly = true;
         self.dim_non_selected = true;
         self.show_companion_half = show_both_halves;
@@ -138,22 +140,13 @@ impl TransientView {
         slice_z_mm: Option<f32>,
         show_both_halves: bool,
     ) -> Self {
-        self.dim_non_selected = true;
-        self.show_companion_half = show_both_halves;
-        self.force_show_hardware = true;
-        match slice_z_mm {
-            Some(z_mm) => {
-                self.assembly = AssemblyView::Section;
-                self.section_plane = "XY";
-                self.section_z_mm = Some(z_mm);
-                self.show_section_plane = false;
-                self.translucent_assembly = false;
-            }
-            None => {
-                self.assembly = AssemblyView::Assembled;
-                self.section_z_mm = None;
-                self.translucent_assembly = true;
-            }
+        self = self.with_translucent_placement(show_both_halves);
+        if let Some(z_mm) = slice_z_mm {
+            self.assembly = AssemblyView::Section;
+            self.section_plane = "XY";
+            self.section_z_mm = Some(z_mm);
+            self.show_section_plane = false;
+            self.translucent_assembly = false;
         }
         self
     }

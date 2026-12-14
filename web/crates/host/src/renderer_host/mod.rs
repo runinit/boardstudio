@@ -419,11 +419,12 @@ pub struct TransientBoardOutline {
     pub keep_holes: bool,
 }
 
-/// Interference severity a live frame tints a render object with. The web
-/// backend resolves it to the `--destructive` / `--warning` theme tokens at
-/// forward time, so `web/tailwind.css` stays the single colour authority.
+/// Live object tint. Interference uses the destructive/warning theme tokens
+/// and takes priority over placement focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HighlightSeverity {
+    Active,
+    Dim,
     Red,
     Amber,
 }

@@ -176,7 +176,6 @@ impl PlacementDraftController {
         self.mounting_hole.set(hole);
     }
 
-    #[cfg(test)]
     pub(crate) fn selected_id(&self) -> Option<String> {
         self.session
             .read()
@@ -250,8 +249,10 @@ impl PlacementDraftController {
         accepted: &AcceptedSnapshot,
         scope: &Scope,
         item_id: &str,
+        transient: Option<Signal<TransientView>>,
+        bridge: Option<&Viewport3dControlBridge>,
     ) -> Result<(), String> {
-        if self.session.peek().is_some() {
+        if self.session.peek().is_some() || self.instant.peek().is_some() {
             return Err("A placement session is already open.".to_owned());
         }
         let mut session = open_session(
@@ -260,7 +261,7 @@ impl PlacementDraftController {
             accepted,
             scope,
             0,
-            None,
+            capture_view(transient, bridge),
         )?;
         let Some(candidate) = session.draft.get(item_id) else {
             return Err("The selected hardware item is no longer available.".to_owned());
@@ -273,23 +274,38 @@ impl PlacementDraftController {
         }
         self.clear_error();
         self.instant.set(Some(session));
+        self.sync_placement_view(transient);
         Ok(())
     }
 
-    /// Drop the instant drag without touching the document.
-    pub(crate) fn discard_instant(mut self) {
-        if self.instant.peek().is_some() {
-            self.instant.set(None);
-        }
+    // Restore before any early return, including unchanged and rejected drops.
+    fn take_instant(
+        mut self,
+        mut transient: Option<Signal<TransientView>>,
+        bridge: Option<&Viewport3dControlBridge>,
+    ) -> Option<PlacementDraftSession> {
+        let session = self.instant.write().take()?;
+        restore_view_and_mode(session.view_snapshot, transient.as_mut(), bridge, None);
+        Some(session)
+    }
+
+    pub(crate) fn discard_instant(
+        self,
+        transient: Option<Signal<TransientView>>,
+        bridge: Option<&Viewport3dControlBridge>,
+    ) {
+        self.take_instant(transient, bridge);
     }
 
     /// Commit the instant drag as one `ApplyMechanicalEdits` batch and close
     /// it. A drag that ends where it started commits nothing.
     pub(crate) fn commit_instant(
-        mut self,
+        self,
         runtime: &Rc<Runtime>,
+        transient: Option<Signal<TransientView>>,
+        bridge: Option<&Viewport3dControlBridge>,
     ) -> Result<PlacementApplyOutcome, String> {
-        let Some(session) = self.instant.write().take() else {
+        let Some(session) = self.take_instant(transient, bridge) else {
             return Ok(PlacementApplyOutcome::Unchanged);
         };
         // Pins alone are no edit: a drag that returns to its start commits nothing.
@@ -310,14 +326,57 @@ impl PlacementDraftController {
         self.mutate_target(None, |session| session.set_battery(battery))
     }
 
-    /// Enter placement mode from the runtime's current accepted snapshot, capturing
-    /// transient visibility + camera pose first and enabling translucent two-half preview.
+    pub(crate) fn rotate_battery_by(self, delta_deg: f64) -> Result<(), String> {
+        self.mutate_session(None, |session| session.rotate_battery_by(delta_deg))
+    }
+
+    pub(crate) fn sync_placement_view(&self, transient: Option<Signal<TransientView>>) {
+        let Some(mut view) = transient else { return };
+        let target = self.target();
+        let guard = target.peek();
+        let Some(session) = guard.as_ref() else {
+            return;
+        };
+        let z = if session.layer_slice_enabled {
+            session.active_layer_z_mm()
+        } else {
+            None
+        };
+        let both = session.mode == DraftCommitMode::SessionDeferred && session.has_companion_half();
+        let current = *view.peek();
+        let next = current.with_layer_slice_placement(z, both);
+        if current != next {
+            view.set(next);
+        }
+    }
+
+    pub(crate) fn toggle_layer_slice(mut self, transient: Option<Signal<TransientView>>) {
+        if let Some(session) = self.session.write().as_mut() {
+            session.layer_slice_enabled = !session.layer_slice_enabled;
+        }
+        self.sync_placement_view(transient);
+    }
+
+    pub(crate) fn switch_edit_group(
+        mut self,
+        edit_group: usize,
+        transient: Option<Signal<TransientView>>,
+    ) {
+        if let Some(session) = self.session.write().as_mut() {
+            session.entry_edit_group = edit_group;
+            session.selected_id = session.default_item_id_for_group(edit_group);
+        }
+        self.clear_error();
+        self.sync_placement_view(transient);
+    }
+
+    /// Capture visibility and camera pose before applying placement overrides.
     pub(crate) fn enter(
         self,
         runtime: &Runtime,
         scope: &Scope,
         edit_group: usize,
-        mut transient: Option<Signal<TransientView>>,
+        transient: Option<Signal<TransientView>>,
         bridge: Option<&Viewport3dControlBridge>,
         captured_snapshot: Option<TransientViewSnapshot>,
     ) -> Result<(), String> {
@@ -325,31 +384,13 @@ impl PlacementDraftController {
         let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
             return Err(self.store_error("No accepted project snapshot is open.".to_owned(), None));
         };
-        let view_snapshot = captured_snapshot.or_else(|| {
-            transient.as_ref().map(|sig| {
-                let current = *sig.read();
-                match bridge {
-                    Some(bridge) => current.capture_session(bridge),
-                    None => TransientViewSnapshot {
-                        transient: current,
-                        camera_pose: None,
-                    },
-                }
-            })
-        });
-        let result = self.enter_from_snapshot(&accepted, scope, edit_group, view_snapshot);
-        if result.is_ok()
-            && let Some(sig) = transient.as_mut()
-        {
-            let show_both_halves = self
-                .session
-                .read()
-                .as_ref()
-                .is_some_and(PlacementDraftSession::has_companion_half);
-            let next = sig.read().with_translucent_placement(show_both_halves);
-            sig.set(next);
+        if self.instant.peek().is_some() {
+            self.discard_instant(transient, bridge);
         }
-        result
+        let view_snapshot = captured_snapshot.or_else(|| capture_view(transient, bridge));
+        self.enter_from_snapshot(&accepted, scope, edit_group, view_snapshot)?;
+        self.sync_placement_view(transient);
+        Ok(())
     }
 
     /// Pure/test-friendly entry from a known `AcceptedSnapshot`.
@@ -371,7 +412,6 @@ impl PlacementDraftController {
             Ok(session) => session,
             Err(err) => return Err(self.store_error(err, None)),
         };
-        self.discard_instant();
         self.session.set(Some(session));
         self.clear_error();
         Ok(())
@@ -618,6 +658,20 @@ impl PlacementDraftController {
     }
 }
 
+fn capture_view(
+    transient: Option<Signal<TransientView>>,
+    bridge: Option<&Viewport3dControlBridge>,
+) -> Option<TransientViewSnapshot> {
+    let current = *transient?.peek();
+    Some(match bridge {
+        Some(bridge) => current.capture_session(bridge),
+        None => TransientViewSnapshot {
+            transient: current,
+            camera_pose: None,
+        },
+    })
+}
+
 fn restore_view_and_mode(
     view_snapshot: Option<TransientViewSnapshot>,
     transient: Option<&mut Signal<TransientView>>,
@@ -634,6 +688,10 @@ fn restore_view_and_mode(
                 None => next.apply_snapshot(snapshot.transient),
             }
         } else {
+            if next.section_z_mm.take().is_some() {
+                next.assembly = crate::shared_viewer::AssemblyView::Assembled;
+            }
+            next.dim_non_selected = false;
             next.translucent_assembly = false;
             next.show_companion_half = false;
             next.force_show_hardware = false;
@@ -641,7 +699,7 @@ fn restore_view_and_mode(
         transient_sig.set(next);
     }
     if let Some(edit_sig) = edit_mode
-        && matches!(*edit_sig.read(), Some(0 | 1))
+        && matches!(*edit_sig.read(), Some(0..=2))
     {
         edit_sig.set(None);
     }

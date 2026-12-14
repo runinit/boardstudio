@@ -118,6 +118,7 @@ pub fn use_case_workspace_state() -> CaseWorkspaceState {
     use_context_provider(|| state.selection);
     use_context_provider(|| state.target_selection());
     use_context_provider(|| placement_draft);
+    crate::mechanical_settings::use_placement_view_provider(placement_draft);
     use_context_provider(|| preview);
     state
 }

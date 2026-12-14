@@ -585,7 +585,7 @@ impl Renderer {
     pub fn pick(&self, x: f32, y: f32) -> Option<String> {
         let (origin, direction) = self.camera_rig.ray(x, y);
         let (view, amount) = (&self.scene.state.view, self.scene.state.explode_amount);
-        let mut hits = PickHits::new(self.scene.section_clip);
+        let mut hits = PickHits::new(self.scene.state.handle_clip(self.scene.section_clip));
         // Handles win outright; their tie order is the index among visible handles.
         for (order, object) in self.scene.handles.iter().filter(|o| o.visible).enumerate() {
             let offset = exploded_view_offset(view, object.explode, amount);
@@ -601,6 +601,7 @@ impl Renderer {
             return hits.picked.map(str::to_owned);
         }
 
+        let mut hits = PickHits::new(self.scene.section_clip);
         let mut candidates = self.pick_candidates(origin, direction, hits.nearest);
         candidates.sort_unstable_by(|a, b| {
             a.t_min

@@ -164,7 +164,7 @@ pub(crate) struct PlacementDraftSession {
     pub mode: DraftCommitMode,
     /// Items an instant drag evaluates: the dragged one and its linked gasket
     /// pair. A deferred session evaluates the whole draft.
-    focus_ids: Vec<String>,
+    pub(super) focus_ids: Vec<String>,
     pub scope: Scope,
     pub base_token: SnapshotToken,
     pub base_revision: u64,
@@ -185,6 +185,7 @@ pub(crate) struct PlacementDraftSession {
     pub stale: Option<PlacementStaleReason>,
     pub view_snapshot: Option<TransientViewSnapshot>,
     pub entry_edit_group: usize,
+    pub layer_slice_enabled: bool,
 }
 
 fn current_gasket_supports(draft: &PlacementDraft) -> Vec<MechanicalGasketSupport> {
@@ -257,6 +258,7 @@ impl PlacementDraftSession {
             stale: None,
             view_snapshot: None,
             entry_edit_group: 0,
+            layer_slice_enabled: true,
         };
         session.re_evaluate();
         session
@@ -280,9 +282,47 @@ impl PlacementDraftSession {
             draft_override,
         );
         next.entry_edit_group = self.entry_edit_group;
+        next.layer_slice_enabled = self.layer_slice_enabled;
         next.view_snapshot = self.view_snapshot.take();
         next.selected_id = selected_id.filter(|id| next.draft.get(id).is_some());
         *self = next;
+    }
+
+    pub(super) fn active_layer_z_mm(&self) -> Option<f32> {
+        let focus = self.selected_id.as_ref().or_else(|| self.focus_ids.first());
+        crate::case_live_preview::session_layer_slice_z_mm(self, focus.map(String::as_str))
+    }
+
+    pub(crate) fn default_item_id_for_group(&self, edit_group: usize) -> Option<String> {
+        self.draft
+            .candidates
+            .iter()
+            .find(|candidate| {
+                matches!(
+                    (edit_group, &candidate.item),
+                    (0, PlacementItem::GasketSupport { .. })
+                        | (
+                            1,
+                            PlacementItem::Mount { .. } | PlacementItem::MagneticRail { .. }
+                        )
+                        | (2, PlacementItem::Battery { .. })
+                )
+            })
+            .map(|candidate| candidate.item.id().to_owned())
+    }
+
+    pub(super) fn rotate_battery_by(&mut self, delta_deg: f64) -> Result<(), String> {
+        let Some(battery) = self.draft.battery() else {
+            return Err("The battery is no longer part of this case.".to_owned());
+        };
+        if !self
+            .draft
+            .set_battery_pose(battery.at, battery.angle_deg + delta_deg)
+        {
+            return Err("Battery rotation must be finite.".to_owned());
+        }
+        self.re_evaluate();
+        Ok(())
     }
 
     pub(super) fn add_focus(&mut self, id: String) {
@@ -566,6 +606,9 @@ pub(super) fn open_session(
     let mut session =
         PlacementDraftSession::from_inputs(mode, focus_ids, accepted, scope, inputs, None);
     session.entry_edit_group = edit_group;
+    if mode == DraftCommitMode::SessionDeferred {
+        session.selected_id = session.default_item_id_for_group(edit_group);
+    }
     session.view_snapshot = view_snapshot;
     Ok(session)
 }

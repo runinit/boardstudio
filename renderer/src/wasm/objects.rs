@@ -552,6 +552,17 @@ pub(super) struct DisplayState {
 }
 
 impl DisplayState {
+    pub(super) fn exact_section_z_mm(&self) -> Option<f32> {
+        self.section_z_mm
+            .filter(|z| self.section_plane == "XY" && z.is_finite())
+    }
+
+    // Placement handles sit above the part they manipulate. Keep them visible
+    // and pickable through its exact layer cut, but respect manual sections.
+    pub(super) fn handle_clip(&self, clip: Option<Vec4>) -> Option<Vec4> {
+        clip.filter(|_| self.exact_section_z_mm().is_none())
+    }
+
     pub(super) fn is_translucent_assembly(&self) -> bool {
         self.translucent_assembly || self.mode == "translucent"
     }

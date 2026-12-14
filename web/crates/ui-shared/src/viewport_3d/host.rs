@@ -1620,6 +1620,28 @@ mod host_tests {
     }
 
     #[test]
+    fn layer_slice_and_full_placement_publish_distinct_display_states() {
+        let state = |view| display_state(&CaseDisplay::default(), "", &[], "dark", view).unwrap();
+        let original = TransientView::default();
+        let sliced = original.with_layer_slice_placement(Some(-2.75), true);
+        let layer = state(sliced);
+        assert_eq!(layer["view"], "section");
+        assert_eq!(layer["sectionPlane"], "XY");
+        assert_eq!(layer["sectionZMm"], -2.75);
+        assert_eq!(layer["showSectionPlane"], false);
+        assert_eq!(layer["dimNonSelected"], true);
+        assert_eq!(layer["translucentAssembly"], false);
+        let full = state(sliced.with_translucent_placement(true));
+        assert!(full["sectionZMm"].is_null());
+        assert_eq!(full["view"], "assembled");
+        assert_eq!(full["translucentAssembly"], true);
+        assert_eq!(full["dimNonSelected"], true);
+        assert_eq!(full["showCompanionHalf"], true);
+        assert_eq!(state(original)["dimNonSelected"], false);
+        assert!(!only_selection_changed(Some(&layer), &full));
+    }
+
+    #[test]
     fn selection_highlight_rides_beside_the_saved_display_without_mutating_it() {
         let display = CaseDisplay {
             hidden: vec!["Keycaps".into()],

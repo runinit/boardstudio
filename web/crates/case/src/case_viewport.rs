@@ -427,6 +427,17 @@ fn use_placement_mode_sync(
     let mut edit_mode = try_use_context::<crate::workspace::CaseWorkspaceState>()
         .map_or(fallback_edit_mode, |state| state.edit_mode());
     let sync_state = use_hook(|| Rc::new(RefCell::new(PlacementSyncState::default())));
+    // Moving or rotating a cell on a sloped floor changes its top even when
+    // selection stays put. Track only that height and selection, never camera revisions.
+    use_effect(use_reactive(
+        (
+            &placement.selected_id(),
+            &placement
+                .with_target(PlacementDraftSession::active_layer_z_mm)
+                .flatten(),
+        ),
+        move |_| placement.sync_placement_view(Some(transient_signal)),
+    ));
     use_effect(use_reactive(
         (
             scope,
@@ -450,7 +461,7 @@ fn use_placement_mode_sync(
                         &sync_state,
                         Some(placement),
                         edit_mode,
-                        matches!(edit_val, Some(0 | 1)),
+                        matches!(edit_val, Some(0..=2)),
                     );
                     return;
                 }
@@ -463,7 +474,7 @@ fn use_placement_mode_sync(
                 // Direct controller entry syncs edit_mode cleanly without fighting toggles.
                 if placement_active && !prev_active {
                     let group = placement.with_session(|s| s.entry_edit_group).unwrap_or(1);
-                    if !matches!(edit_val, Some(0 | 1)) {
+                    if !matches!(edit_val, Some(0..=2)) {
                         state.last_edit_mode = Some(group);
                         drop(state);
                         edit_mode.set(Some(group));
@@ -482,15 +493,22 @@ fn use_placement_mode_sync(
                 // Direct controller cancel/apply clears Escape listener.
                 if !placement_active && prev_active {
                     state.escape_listener = None;
-                    if matches!(edit_val, Some(0 | 1)) {
+                    if matches!(edit_val, Some(0..=2)) {
                         drop(state);
                         PlacementSyncState::clear_and_unpress(&sync_state, None, edit_mode, true);
                         return;
                     }
                 }
 
-                // Toolbar toggle into Gasket(0) or Mount(1) enters placement draft mode.
-                if matches!(edit_val, Some(0 | 1))
+                if placement_active
+                    && prev_edit != edit_val
+                    && let Some(group @ 0..=2) = edit_val
+                {
+                    placement.switch_edit_group(group, Some(transient_signal));
+                }
+
+                // Capture the user's pose before changing to the top view.
+                if matches!(edit_val, Some(0..=2))
                     && prev_edit != edit_val
                     && !placement_active
                     && let Some(group) = edit_val
@@ -509,6 +527,9 @@ fn use_placement_mode_sync(
                         )
                         .is_ok()
                     {
+                        if let Some(bridge) = &bridge {
+                            let _ = bridge.view(crate::shared_viewer::CameraViewPreset::Top);
+                        }
                         let mut sync_ref = sync_state.borrow_mut();
                         sync_ref.last_placement_active = true;
                         sync_ref.arm_escape(placement, transient_signal, bridge.clone(), edit_mode);
@@ -519,7 +540,7 @@ fn use_placement_mode_sync(
                 }
 
                 // Toolbar toggle off exits placement draft mode and restores camera/visibility.
-                if edit_val.is_none() && matches!(prev_edit, Some(0 | 1)) && placement_active {
+                if edit_val.is_none() && matches!(prev_edit, Some(0..=2)) && placement_active {
                     state.escape_listener = None;
                     state.last_placement_active = false;
                     drop(state);
@@ -662,8 +683,13 @@ fn use_placement_live_overlay(
         // Outside placement mode only a handle drag in flight has proxies.
         let instant = placement
             .with_instant(|session| {
-                (live_preview && session.scope == *scope)
-                    .then(|| live_frame_for_session(&placement_live_cache, session, None))
+                (live_preview && session.scope == *scope).then(|| {
+                    live_frame_for_session(
+                        &placement_live_cache,
+                        session,
+                        session.focus_ids.first().map(String::as_str),
+                    )
+                })
             })
             .flatten();
         match instant {
@@ -754,6 +780,7 @@ impl SignalLive {
 }
 
 fn use_stage_signal_callbacks(
+    transient: Signal<TransientView>,
     snapshot: SignalLive,
     placement_session: Option<&PlacementDraftSession>,
 ) -> (
@@ -767,6 +794,7 @@ fn use_stage_signal_callbacks(
     let placement = use_context::<PlacementDraftController>();
     let instance_selection = use_context::<InstanceSelection>();
     let selection_adapter = use_context::<SelectionAdapter>();
+    let bridge = try_use_context::<Viewport3dControlBridge>();
     let gesture = use_hook(|| Rc::new(RefCell::new(CaseDrag::default())));
     let mut handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
     let mut gesture_message = use_signal(|| None::<String>);
@@ -775,9 +803,10 @@ fn use_stage_signal_callbacks(
     let last_drag_key = use_hook(|| Rc::new(Cell::new(drag_key)));
     use_effect(use_reactive(&drag_key, {
         let gesture = gesture.clone();
+        let bridge = bridge.clone();
         move |next_key| {
             if last_drag_key.replace(next_key) != next_key {
-                retire_drag(&gesture, placement);
+                retire_drag(&gesture, placement, Some(transient), bridge.as_ref());
                 handle_preview.set(None);
                 gesture_message.set(None);
             }
@@ -785,8 +814,9 @@ fn use_stage_signal_callbacks(
     }));
     use_drop({
         let gesture = gesture.clone();
+        let bridge = bridge.clone();
         move || {
-            retire_drag(&gesture, placement);
+            retire_drag(&gesture, placement, Some(transient), bridge.as_ref());
         }
     });
     let live = use_hook(|| Rc::new(RefCell::new(SignalLive::default())));
@@ -861,6 +891,8 @@ fn use_stage_signal_callbacks(
                                 runtime: &runtime,
                                 live_preview: live_ref.live_preview,
                                 placement,
+                                transient: Some(transient),
+                                bridge: bridge.as_ref(),
                             },
                             phase,
                             &handle_id,
@@ -975,6 +1007,7 @@ fn CaseViewportStage(
     let handles = viewport_handles(&live_overlay.handles);
     let (on_signal, on_display_change, handle_preview, gesture_message) =
         use_stage_signal_callbacks(
+            transient_signal,
             SignalLive {
                 displayed_scene: displayed_scene.clone(),
                 exact_scene: exact_scene.clone(),
