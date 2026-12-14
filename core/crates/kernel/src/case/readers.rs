@@ -9,8 +9,10 @@ use std::borrow::Cow;
 const Z_EPSILON: f64 = 1e-7;
 
 mod types;
+mod usb_passage;
 
 pub use types::*;
+pub use usb_passage::{PreparedStockBlock, verify_prepared_corridor_clear};
 
 pub fn body_mount_drills(body: &CaseBody) -> Vec<MountDrill<'_>> {
     body.ops

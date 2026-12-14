@@ -1101,6 +1101,29 @@ fn fitted_wall_reach(
     deepest
 }
 
+/// Finished-shell corridor for prepared-stock validation: `port.opening`
+/// extended outward to the deepest fitted wall across every straddled body
+/// (skirt shrouds, bezels, tongues), so the check crosses the same stock the
+/// per-body cuts did. Falls back to the Stage 1 opening when the corridor is
+/// degenerate or straddles nothing.
+pub fn fitted_corridor_opening(bodies: &[CaseIR], port: &AutoPort) -> CaseOpening {
+    let mut points = port.opening.points.clone();
+    let straddled = straddled_bodies(bodies, port);
+    if let Some(reach) = fitted_wall_reach(bodies, &straddled, port)
+        && let Some((out, anchors)) = corridor_anchors(&points)
+        && points.len() == 4
+    {
+        let through = scale(out, reach + THROUGH_WALL);
+        points[1] = add(anchors[0], through);
+        points[2] = add(anchors[2], through);
+    }
+    CaseOpening {
+        points,
+        z: port.opening.z,
+        height: port.opening.height,
+    }
+}
+
 /// Extend a cut span to a body face when it would otherwise leave a film of
 /// stock thinner than `min_floor` against that face. Returns the adjusted
 /// `(z, height)`; spans already reaching a face, or leaving at least
