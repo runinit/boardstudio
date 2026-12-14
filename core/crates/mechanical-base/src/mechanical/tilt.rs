@@ -412,6 +412,79 @@ impl SlopedUnderside {
     }
 }
 
+/// Chin-clamped wedge front Z: the requested `enclosure_top_z - chin`, capped so
+/// at least 1.0 mm of flat floor stays above `floor_top`. Without a positive
+/// finite chin the nominal `old_base` passes through unchanged. Pure shared
+/// core: [`ResolvedUnderside::resolve`] warns on the clamp while the silent
+/// shell resolution below reuses the exact same value.
+pub fn chin_clamped_front_z(
+    profile: &ExteriorProfileSpec,
+    enclosure_top_z: f64,
+    old_base: f64,
+    floor_top: f64,
+) -> f64 {
+    let Some(chin) = profile
+        .front_chin_height_mm
+        .filter(|chin| chin.is_finite() && *chin > 0.0)
+    else {
+        return old_base;
+    };
+    (enclosure_top_z - chin).min(floor_top - 1.0)
+}
+
+/// Non-hole XY bounds of shell contours, or `None` when empty or non-finite.
+/// Holes are interior cutouts and never anchor the underside plane.
+fn outer_bounds(contours: &[Contour]) -> Option<(Vec2, Vec2)> {
+    let mut lo = Vec2 {
+        x: f64::INFINITY,
+        y: f64::INFINITY,
+    };
+    let mut hi = Vec2 {
+        x: f64::NEG_INFINITY,
+        y: f64::NEG_INFINITY,
+    };
+    let mut any = false;
+    for contour in contours {
+        if contour.hole {
+            continue;
+        }
+        for p in &contour.points {
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
+            any = true;
+        }
+    }
+    (any && lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+/// Silent shell-builder underside shared by the rigid two-piece and gasket
+/// overlap paths: the same clamped plane [`ResolvedUnderside::resolve`]
+/// computes (same bounds, same chin clamp, same deepest/stock derivation),
+/// minus datums, battery front limits, and diagnostics. The rigid path passes
+/// its solved enclosure top; the gasket path passes its built top
+/// (`parting + top_height`) since it resolves without datums. Sculpting
+/// re-resolves the authoritative plane (chin plus battery limits) for the
+/// bottom wedge clip and the XY-varying skirt clip.
+///
+/// Returns `None` on flat profiles and degenerate contours so callers fall
+/// back to the flat bottom exterior.
+pub fn resolve_shell_underside(
+    profile: &ExteriorProfileSpec,
+    bottom_outer: &[Contour],
+    bottom_z: f64,
+    floor_z: f64,
+    enclosure_top_z: f64,
+) -> Option<ResolvedUnderside> {
+    if !SlopedUnderside::has_underside_tilt(profile) {
+        return None;
+    }
+    let (lo, hi) = outer_bounds(bottom_outer)?;
+    let z_front = chin_clamped_front_z(profile, enclosure_top_z, bottom_z, floor_z);
+    ResolvedUnderside::from_front(profile, bottom_outer, lo, hi, z_front)
+}
+
 /// Finalized underside tilt plane and stock extension computed from a shell's
 /// actual outer bounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -429,6 +502,35 @@ pub struct ResolvedUnderside {
 }
 
 impl ResolvedUnderside {
+    /// Plane, deepest contour exterior, and AABB stock for an explicit front Z
+    /// over `lo`/`hi`. Shared by [`resolve_shell_underside`] and [`Self::resolve`]
+    /// so shell limits and sculpting clips derive from one plane core.
+    fn from_front(
+        profile: &ExteriorProfileSpec,
+        outer_contours: &[Contour],
+        lo: Vec2,
+        hi: Vec2,
+        z_front: f64,
+    ) -> Option<Self> {
+        let sloped = SlopedUnderside::from_tilt_angles(
+            profile.typing_angle_deg,
+            profile.tenting_angle_deg,
+            lo,
+            hi,
+            z_front,
+        )?;
+        let z_deepest = sloped.min_height_over_contours(outer_contours);
+        let stock_z_min = sloped.min_height_over_bounds(lo, hi) - 1.0;
+        Some(Self {
+            plane: sloped,
+            lo,
+            hi,
+            z_front,
+            z_deepest,
+            stock_z_min,
+        })
+    }
+
     /// Resolve the clamped underside plane for `outer_contours` and nominal
     /// `[old_base, floor_top]`. Emits chin-clamp / battery-tilt warnings into
     /// `diagnostics` once, without mutating any ops.
@@ -446,42 +548,17 @@ impl ResolvedUnderside {
         if !SlopedUnderside::has_underside_tilt(&config.exterior_profile) {
             return None;
         }
-        // Bounds from outer contours.
-        let mut lo = Vec2 {
-            x: f64::INFINITY,
-            y: f64::INFINITY,
-        };
-        let mut hi = Vec2 {
-            x: f64::NEG_INFINITY,
-            y: f64::NEG_INFINITY,
-        };
-        let mut any = false;
-        for contour in outer_contours {
-            if contour.hole {
-                continue;
-            }
-            for p in &contour.points {
-                lo.x = lo.x.min(p.x);
-                lo.y = lo.y.min(p.y);
-                hi.x = hi.x.max(p.x);
-                hi.y = hi.y.max(p.y);
-                any = true;
-            }
-        }
-        if !any || !lo.is_finite() || !hi.is_finite() {
-            return None;
-        }
+        let (lo, hi) = outer_bounds(outer_contours)?;
 
         let profile = &config.exterior_profile;
         let enclosure_top = datums.enclosure_top_for_config(config);
-        let mut z_front = old_base;
+        let mut z_front = chin_clamped_front_z(profile, enclosure_top, old_base, floor_top);
         if let Some(chin) = profile
             .front_chin_height_mm
             .filter(|chin| chin.is_finite() && *chin > 0.0)
         {
             let requested = enclosure_top - chin;
             let max_front = floor_top - 1.0;
-            z_front = requested.min(max_front);
             if requested > max_front {
                 diagnostics.push(super::types::case_finding(
                     "mechanical:typing-wedge-chin",
@@ -509,23 +586,7 @@ impl ResolvedUnderside {
             }
         }
 
-        let sloped = SlopedUnderside::from_tilt_angles(
-            profile.typing_angle_deg,
-            profile.tenting_angle_deg,
-            lo,
-            hi,
-            z_front,
-        )?;
-        let z_deepest = sloped.min_height_over_contours(outer_contours);
-        let stock_z_min = sloped.min_height_over_bounds(lo, hi) - 1.0;
-        Some(Self {
-            plane: sloped,
-            lo,
-            hi,
-            z_front,
-            z_deepest,
-            stock_z_min,
-        })
+        Self::from_front(profile, outer_contours, lo, hi, z_front)
     }
 }
 
@@ -1227,5 +1288,112 @@ mod tests {
             hole: true,
         });
         assert!(pocket_clears_overlap_skirt(&interior, &holed, &overlap));
+    }
+
+    #[test]
+    fn shell_underside_matches_resolve_without_battery_or_diagnostics() {
+        // The silent shell resolution is bit-identical to the full sculpting
+        // resolution without a battery limit, with or without a chin clamp.
+        let shell = [Contour {
+            points: crate::test_support::rect_points(0.0, 0.0, 60.0, 40.0),
+            hole: false,
+        }];
+        for chin in [None, Some(12.0), Some(2.0)] {
+            let mut cfg = rigid_configuration("board");
+            cfg.exterior_profile.typing_angle_deg = 6.0;
+            cfg.exterior_profile.tenting_angle_deg = 4.0;
+            cfg.exterior_profile.front_chin_height_mm = chin;
+            let datums =
+                EnclosureDatums::solve(crate::mechanical::datums::DatumSolveInput::new(&cfg, -3.0));
+            let mut diags = Vec::new();
+            let resolved = ResolvedUnderside::resolve(
+                &cfg,
+                &datums,
+                &shell,
+                datums.bottom_z,
+                datums.floor_z,
+                None,
+                "bottom",
+                &mut diags,
+            )
+            .expect("tilted resolve");
+            let shelled = resolve_shell_underside(
+                &cfg.exterior_profile,
+                &shell,
+                datums.bottom_z,
+                datums.floor_z,
+                datums.enclosure_top_for_config(&cfg),
+            )
+            .expect("tilted shell underside");
+            assert_eq!(shelled, resolved, "chin {chin:?}");
+        }
+        // Flat profiles and degenerate contours fall back to the flat exterior.
+        let mut flat = rigid_configuration("board");
+        assert!(resolve_shell_underside(&flat.exterior_profile, &shell, -4.0, -2.0, 8.0).is_none());
+        flat.exterior_profile.typing_angle_deg = 6.0;
+        assert!(resolve_shell_underside(&flat.exterior_profile, &[], -4.0, -2.0, 8.0).is_none());
+        let holed = [Contour {
+            points: crate::test_support::rect_points(0.0, 0.0, 60.0, 40.0),
+            hole: true,
+        }];
+        assert!(resolve_shell_underside(&flat.exterior_profile, &holed, -4.0, -2.0, 8.0).is_none());
+        // The chin clamp caps the front 1.0 mm below the floor; absent or
+        // invalid chins pass the nominal base through.
+        let mut profile = ExteriorProfileSpec::default();
+        assert_eq!(chin_clamped_front_z(&profile, 8.0, -4.0, -2.0), -4.0);
+        profile.front_chin_height_mm = Some(12.0);
+        assert_eq!(chin_clamped_front_z(&profile, 8.0, -4.0, -2.0), -4.0);
+        profile.front_chin_height_mm = Some(2.0);
+        assert_eq!(chin_clamped_front_z(&profile, 8.0, -4.0, -2.0), -3.0);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            profile.front_chin_height_mm = Some(bad);
+            assert_eq!(
+                chin_clamped_front_z(&profile, 8.0, -4.0, -2.0),
+                -4.0,
+                "chin {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_underside_tracks_opposite_tenting_corners() {
+        // Tenting sign flips the deepest corner across the shell: the resolved
+        // deepest exterior follows the low side so the skirt limit never pins
+        // the wrong (high) corner.
+        let shell = [Contour {
+            points: crate::test_support::rect_points(0.0, 0.0, 60.0, 40.0),
+            hole: false,
+        }];
+        let resolve_tent = |tenting: f64| {
+            let profile = ExteriorProfileSpec {
+                typing_angle_deg: 5.0,
+                tenting_angle_deg: tenting,
+                ..ExteriorProfileSpec::default()
+            };
+            resolve_shell_underside(&profile, &shell, -4.0, -2.0, 8.0).expect("tilted shell")
+        };
+        let right = resolve_tent(8.0);
+        let left = resolve_tent(-8.0);
+        // Symmetric shell: equal depth, mirrored low corners and normals.
+        close(right.z_deepest, left.z_deepest);
+        close(right.plane.normal.x, -left.plane.normal.x);
+        close(
+            right.plane.height_at(Vec2 { x: 60.0, y: 40.0 }),
+            right.z_deepest,
+        );
+        close(
+            left.plane.height_at(Vec2 { x: 0.0, y: 40.0 }),
+            left.z_deepest,
+        );
+        assert!(right.plane.height_at(Vec2 { x: 0.0, y: 40.0 }) > right.z_deepest + 1.0);
+        assert!(left.plane.height_at(Vec2 { x: 60.0, y: 40.0 }) > left.z_deepest + 1.0);
+        // The skirt limit rides the low corner on both sides.
+        for resolved in [&right, &left] {
+            close(
+                resolved.z_deepest + overlap_fixture().edge_clearance_mm,
+                resolved.plane.min_height_over_contours(&shell)
+                    + overlap_fixture().edge_clearance_mm,
+            );
+        }
     }
 }

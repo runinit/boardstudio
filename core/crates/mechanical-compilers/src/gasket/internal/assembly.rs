@@ -9,6 +9,7 @@ use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{add, inside_outline, overlaps, points_bounds, scale};
 use crate::mechanical::dfm;
 use crate::mechanical::shell_builder::{LipStepSpec, ShellBuilder};
+use crate::mechanical::tilt::ResolvedUnderside;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -757,11 +758,28 @@ impl InternalGasket<'_> {
         Ok(())
     }
 
+    /// Common tilted shell underside for the bottom stock extension and the
+    /// overlap skirt limit: the same silent resolution the rigid path uses,
+    /// with the built top (`parting + top_height`) as the chin reference since
+    /// this path resolves without datums. `None` on flat profiles (flat stock,
+    /// flat limit). Sculpting re-resolves the authoritative plane for the
+    /// bottom wedge clip and the XY-varying skirt clip.
+    fn shell_underside(&self) -> Option<ResolvedUnderside> {
+        crate::mechanical::tilt::resolve_shell_underside(
+            &self.config.exterior_profile,
+            self.outer,
+            self.env.bottom_z,
+            self.env.floor_z,
+            self.env.parting + self.env.top_height,
+        )
+    }
+
     /// Shared Wave 2 overlapping section from the preserved structural
     /// perimeter, or `None` for the flush seam. The bottom tub, cavity,
     /// suspension, and closures keep building from structural `self.outer`;
     /// only the top band exterior and the descending skirt below read the
-    /// section's expanded shroud.
+    /// section's expanded shroud. Drops past the tilted lower limit fail here
+    /// with the maximum admissible drop.
     fn overlap_section(&self) -> Result<Option<ShellSection>, String> {
         self.two_piece
             .and_then(|two_piece| two_piece.overlap.as_ref())
@@ -772,6 +790,7 @@ impl InternalGasket<'_> {
                     self.env.parting,
                     self.env.bottom_z,
                     self.document.revision,
+                    self.shell_underside(),
                 )
             })
             .transpose()
@@ -791,6 +810,9 @@ impl InternalGasket<'_> {
         let bottom_top = step
             .as_ref()
             .map_or(env.parting, |s| env.parting + s.height);
+        // The tub stock extends below the deepest wedge corner under tilt (as
+        // the rigid shells do) so sculpting clips a real tilted exterior down
+        // to the structural bottom datum instead of a flat slab claiming it.
         let mut bottom = ShellBuilder::walled_tub(
             self.document.revision,
             "bottom",
@@ -801,7 +823,7 @@ impl InternalGasket<'_> {
             bottom_top,
             env.wall,
             dfm::cavity_corner_radius(self.config, "bottom", env.parting - env.floor_z),
-            None,
+            self.shell_underside(),
             self.outer.to_vec(),
         )?;
         let outer_contours = self.outer.to_vec();

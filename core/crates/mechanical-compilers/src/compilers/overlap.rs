@@ -12,10 +12,12 @@
 //!   sliding relief gap empty by construction;
 //! - `skirt_outer = offset(skirt_inner, skirt_thickness)` is the expanded
 //!   exterior shroud carrying real top-owned stock below the seam;
-//! - `skirt_lower_z = structural_parting_z - drop`, clipped to a caller
+//! - `skirt_lower_z = structural_parting_z - drop`, blocked below a caller
 //!   lower limit (flat: exterior bottom + `edge_clearance_mm`; wedge: deepest
-//!   underside corner + `edge_clearance_mm`, with XY-varying clipping owned by
-//!   Lane E sculpting).
+//!   underside corner + `edge_clearance_mm` from the common shell underside).
+//!   Under tilt sculpting trims the band XY-varying to
+//!   `max(parting - drop, height_at(xy) + edge_clearance)` with a `ClipPlane`
+//!   on the resolved bottom underside, after all 2.5D cuts.
 //!
 //! Closures keep bottom-up screw installation into blind top receivers, and an
 //! optional [`SeamGasketSpec`] cuts a [`FeatureSemantic::GasketSeat`] groove
@@ -122,7 +124,10 @@ pub fn skirt_lower_limit_z(bottom_exterior_z: f64, edge_clearance_mm: f64) -> f6
 
 /// Descending exterior skirt stock: one `{id_prefix}:{i}` ring extrusion per
 /// structural contour over `[skirt_lower_z, parting]`, with the sliding gap
-/// left empty between the bottom wall and the skirt inner face.
+/// left empty between the bottom wall and the skirt inner face. The band is
+/// deliberately unclipped (the deepest corner reaches the drop line); under
+/// tilt sculpting appends the XY-varying `ClipPlane` trim once every 2.5D cut
+/// has landed, since CAD requires 3D ops last.
 pub fn descending_skirt_ops(
     section: &ShellSection,
     id_prefix: &str,
