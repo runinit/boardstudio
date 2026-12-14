@@ -245,8 +245,9 @@ impl Cutter<'_> {
         };
         let bridged = bridge.is_some();
 
-        // Lane B: a display bridge covering a swept USB footprint blocks the
-        // cable path. Warn (coordinator/Wave 2 moves hardware); never brick.
+        // A display bridge covering a swept USB footprint blocks the cable
+        // path (the boot cannot seat under solid roof stock), so fail loudly;
+        // Wave 2 moves hardware. Never silently clip the connector.
         if bridged && !self.usb_footprints.is_empty() {
             let hits = usb_relief::bridge_usb_overlaps(
                 &cover_rings,
@@ -257,7 +258,7 @@ impl Cutter<'_> {
             for usb_part in hits {
                 self.diagnostics.push(case_finding(
                     format!("mechanical:usb-bridge-overlap:{usb_part}:{}", part.id),
-                    Severity::Warning,
+                    Severity::Error,
                     format!(
                         "Display '{}' roof bridge overlaps the USB-C cable corridor of '{usb_part}'; move one of them so the boot seats.",
                         part.id,

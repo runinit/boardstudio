@@ -258,10 +258,10 @@ fn mcu_usb_c_standoff_uses_the_effective_mounting_face() {
     let [interface] = nano.port_interfaces.as_slice() else {
         panic!("nice!nano must declare its USB-C port");
     };
-    // Lane B: bundled MCU USB sweeps the 13.35 x 7.5 mm overmold default
-    // centered on the receptacle center (1.5 + 4.5/2 = 3.75), so the swept span
-    // is 0.0..7.5 mm before standoff/clearance; the stack seam (`z_offset`)
-    // still positions it until `ResolvedPartMount` lands.
+    // Bundled MCU USB settles exactly to the 13.35 x 7.5 mm finished
+    // overmold (centered on the receptacle center 3.75 => 0.0..7.5) with no
+    // duplicate fit pad; the stack seam (`z_offset`) still positions it until
+    // `ResolvedPartMount` lands.
     let (swept_width, swept_bottom, swept_height) = access::swept_dimensions(
         interface.width,
         interface.z_bottom,
@@ -307,10 +307,12 @@ fn mcu_usb_c_standoff_uses_the_effective_mounting_face() {
             } else {
                 standoff + swept_bottom
             };
-            assert_close(port.opening.z, bottom - config.clearance);
-            assert_close(port.opening.height, swept_height + 2.0 * config.clearance);
+            // Finished overmold: no duplicate clearance pad on USB.
+            assert_close(port.opening.z, bottom);
+            assert_close(port.opening.height, swept_height);
+            assert_close(port.corner_radius, 0.0);
             let (lo, hi) = points_bounds(&port.opening.points);
-            assert_close(hi.x - lo.x, swept_width + 2.0 * config.clearance);
+            assert_close(hi.x - lo.x, swept_width);
         }
     }
 }
@@ -1100,18 +1102,18 @@ fn wave0_unset_socket_resolves_to_zero_while_bundled_models_assume_five_mm() {
         let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
         assert!(findings.is_empty(), "{source}: {findings:?}");
         assert_eq!(ports.len(), 1, "{source} one USB-C opening");
-        // Lane B sweep: overmold centered on the receptacle center (3.75) gives
-        // 0.0..7.5 mm before clearance; 0.0 - 0.2 clearance; 7.5 + 2*0.2.
-        assert_close(ports[0].opening.z, -0.2);
-        assert_close(ports[0].opening.height, 7.9);
+        // Finished overmold centered on 3.75 gives exactly 0.0..7.5 mm; no
+        // duplicate clearance pad on USB.
+        assert_close(ports[0].opening.z, 0.0);
+        assert_close(ports[0].opening.height, 7.5);
     }
 }
 
-// Wave 1 inversion (Lane B): bundled MCU USB-C corridors sweep the 13.35 x 7.5 mm
-// practical overmold default (USB-IF 12.35 x 6.5 mm + 0.5 mm/side) centered on
-// the receptacle center, plus fit clearance (+ gasket travel on gasket builds).
-// The declarative spec stays the receptacle datum; the swept opening proves
-// the boot seats through actual outputs.
+// Wave 1 inversion: bundled MCU USB-C corridors settle exactly to the
+// 13.35 x 7.5 mm finished overmold (USB-IF 12.35 x 6.5 + 0.5/side, already
+// including clearance) centered on the receptacle center; only gasket travel
+// grows it. The declarative spec stays the receptacle datum; the opening
+// proves the boot seats through actual outputs.
 #[test]
 fn wave1_usb_c_corridor_sweeps_the_overmold_default() {
     for source in ["ceoloide/mcu_nice_nano", "ceoloide/mcu_supermini_nrf52840"] {
@@ -1141,16 +1143,17 @@ fn wave1_usb_c_corridor_sweeps_the_overmold_default() {
         let opening = &ports[0].opening;
         let (lo, hi) = crate::geometry2d::points_bounds(&opening.points);
         let width = hi.x - lo.x;
-        // 13.35 mm overmold + 2*0.2 mm clearance; 7.5 mm + 2*0.2 mm.
-        assert_close(width, 13.75);
-        assert_close(opening.height, 7.9);
-        assert_close(opening.z, -0.2);
+        // Exactly the finished 13.35 x 7.5 overmold; rectangular (no pinch).
+        assert_close(width, 13.35);
+        assert_close(opening.height, 7.5);
+        assert_close(opening.z, 0.0);
+        assert_close(ports[0].corner_radius, 0.0);
         assert!(
-            width >= 13.35,
+            width >= 13.35 - 1e-9,
             "{source} width {width} must cover the 13.35 mm overmold default"
         );
         assert!(
-            opening.height >= 7.5,
+            opening.height >= 7.5 - 1e-9,
             "{source} height {} must cover the 7.5 mm overmold default",
             opening.height
         );
@@ -1323,8 +1326,9 @@ fn usb_cable_recognition_explicit_mcu_default_and_non_usb_passthrough() {
     let _ = custom_part;
 }
 
-// Lane B B1: custom overmold override resizes the swept corridor through actual
-// openings (16 x 9 mm centered on the 9 x 4.5 mm receptacle at z 1.5).
+// Custom overmold override (finished envelope, like the default) resizes the
+// corridor through actual openings: 16 x 9 centered on the 9 x 4.5 receptacle
+// at z 1.5 settles exactly, with no duplicate pad.
 #[test]
 fn custom_overmold_override_resizes_the_swept_corridor() {
     let mut def = definition("usb-c", "connector", None);
@@ -1356,11 +1360,12 @@ fn custom_overmold_override_resizes_the_swept_corridor() {
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(ports.len(), 1);
     assert!(ports[0].cable.is_some());
-    // Center 3.75 ± 4.5 => -0.75..8.25 before 0.2 clearance.
-    assert_close(ports[0].opening.z, -0.95);
-    assert_close(ports[0].opening.height, 9.4);
+    // Center 3.75 ± 4.5 => exactly -0.75..8.25; rectangular.
+    assert_close(ports[0].opening.z, -0.75);
+    assert_close(ports[0].opening.height, 9.0);
+    assert_close(ports[0].corner_radius, 0.0);
     let (lo, hi) = points_bounds(&ports[0].opening.points);
-    assert_close(hi.x - lo.x, 16.4);
+    assert_close(hi.x - lo.x, 16.0);
 }
 
 // Lane B B1/B3: a wall deeper than `max_recess_mm` blocks with an actionable
@@ -1388,8 +1393,8 @@ fn usb_recess_beyond_max_blocks_with_an_actionable_error() {
     assert!(findings[0].message.contains("recess"));
 }
 
-// Lane B B1/B2: moving board mounts apply gasket travel exactly once; fixed
-// case mounts resolve zero travel so corridors never grow twice.
+// Moving board mounts apply gasket travel exactly once; fixed case mounts
+// resolve zero travel so corridors never grow twice.
 #[test]
 fn moving_mounts_apply_gasket_travel_once_while_fixed_mounts_resolve_zero() {
     let mut config = configuration("board");
@@ -1420,7 +1425,9 @@ fn moving_mounts_apply_gasket_travel_once_while_fixed_mounts_resolve_zero() {
         crate::mechanical::datums::port_vertical_travel(&config, true),
         (0.0, 0.0, 0.0)
     );
-    // Moving MCU USB: nominal 0.0..7.5, pad 0.50, travel applied once.
+    // Moving MCU USB: finished 0.0..7.5 plus travel once (0.40 down, 0.25
+    // up, 0.10 tolerance); the 0.50 fit pad applies to the receptacle only and
+    // the overmold still wins, so width stays 13.35.
     let def = definition(
         "mcu-def",
         "controller",
@@ -1434,11 +1441,13 @@ fn moving_mounts_apply_gasket_travel_once_while_fixed_mounts_resolve_zero() {
     let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(ports.len(), 1);
-    assert_close(ports[0].opening.z, 0.0 - 0.50 - 0.40 - 0.10);
+    assert_close(ports[0].opening.z, 0.0 - 0.40 - 0.10);
     assert_close(
         ports[0].opening.z + ports[0].opening.height,
-        7.5 + 0.50 + 0.25 + 0.10,
+        7.5 + 0.25 + 0.10,
     );
+    let (lo, hi) = points_bounds(&ports[0].opening.points);
+    assert_close(hi.x - lo.x, 13.35);
 }
 
 // Lane B B2: three-layer splits snap each share independently (top snaps to its
@@ -1516,8 +1525,8 @@ fn undersize_insert_marks_a_blank_and_blocks() {
     }
 }
 
-// Lane B B2: USB corridors cut modular side panels; TRRS/switches keep the
-// legacy walled-only set.
+// USB corridors cut modular side panels; TRRS/switches keep the legacy
+// walled-only set.
 #[test]
 fn usb_cuts_side_panels_while_non_usb_skips_them() {
     fn panel_housing() -> Vec<CaseIR> {
@@ -1527,12 +1536,17 @@ fn usb_cuts_side_panels_while_non_usb_skips_them() {
             walled_body("side", BodyRole::SidePanel, 0.0, None, 6.0),
         ]
     }
+    // Roomy recess (fitted reach ~14.95 mm) so the side-panel cut proves
+    // through without tripping the 12.0 mm default block.
     let usb = AutoPort {
         part_id: "mcu".into(),
         max_reach: MAX_REACH,
         corner_radius: 0.0,
         opening: seam_port(),
-        cable: Some(CableAccessSpec::usb_c_default()),
+        cable: Some(CableAccessSpec {
+            max_recess_mm: 20.0,
+            ..CableAccessSpec::usb_c_default()
+        }),
     };
     let mut bodies = panel_housing();
     let mut findings = Vec::new();
@@ -1614,17 +1628,18 @@ fn usb_missing_wall_blocks_while_non_usb_warns() {
     assert_eq!(findings[0].severity, Severity::Warning);
 }
 
-// Lane B B3: the independent stock check passes on snapped splits and fails on
-// missing cuts and sub-floor films.
+// The independent stock check passes on snapped splits (single and multi) and
+// fails on missing cuts and sub-floor films, using each body's own floor.
 #[test]
 fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
+    let config = configuration("board");
     let mut bodies = vec![
         walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
         walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
     ];
     let port = auto_port("mcu", seam_port());
     assert!(
-        access::verify_corridor_clear(&bodies, &port, 0.8).is_err(),
+        access::verify_corridor_clear(&bodies, &port, &config).is_err(),
         "uncut bodies must fail verification"
     );
     let mut findings = Vec::new();
@@ -1633,13 +1648,40 @@ fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
         &[port.clone()],
         &[],
         &[],
-        &configuration("board"),
+        &config,
         &mut findings,
     );
     assert!(findings.is_empty(), "{findings:?}");
     assert!(
-        access::verify_corridor_clear(&bodies, &port, 0.8).is_ok(),
+        access::verify_corridor_clear(&bodies, &port, &config).is_ok(),
         "snapped split must verify clear"
+    );
+    // Single-body production control: one tall shell cut via `apply_ports`
+    // verifies clear through the same unified path.
+    let mut single = vec![walled_body(
+        "bottom",
+        BodyRole::BottomCase,
+        -4.0,
+        Some(13.0),
+        2.0,
+    )];
+    assert!(
+        access::verify_corridor_clear(&single, &port, &config).is_err(),
+        "uncut single body must fail verification"
+    );
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut single,
+        &[port.clone()],
+        &[],
+        &[],
+        &config,
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        access::verify_corridor_clear(&single, &port, &config).is_ok(),
+        "cut single body must verify clear"
     );
     // A cut stopping 0.3 mm short of the top face fails the film guard.
     let mut filmed = vec![walled_body(
@@ -1659,12 +1701,109 @@ fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
         10.7,
     );
     let filmed_port = auto_port("mcu", short);
-    let err = access::verify_corridor_clear(&filmed, &filmed_port, 0.8)
+    let err = access::verify_corridor_clear(&filmed, &filmed_port, &config)
         .expect_err("0.3 mm film must fail verification");
     assert!(err.contains("film"), "film message: {err}");
 }
 
-// Lane B: TRRS and side switches keep receptacle-only geometry (no cable sweep).
+// A decoy `PortCutout` at the same Z but elsewhere in XY must not satisfy
+// verification; only cuts overlapping the actual corridor count.
+#[test]
+fn verify_corridor_clear_ignores_decoy_cuts_at_the_same_z() {
+    let config = configuration("board");
+    let port = auto_port("mcu", seam_port());
+    // Decoy far from the corridor (x 50..60 vs corridor x -5..5).
+    let mut decoyed = vec![walled_body(
+        "bottom",
+        BodyRole::BottomCase,
+        -4.0,
+        Some(13.0),
+        2.0,
+    )];
+    push_port_cut(
+        &mut decoyed[0].body,
+        ExactRing::from_polygon(&[
+            Vec2 { x: 50.0, y: -5.0 },
+            Vec2 { x: 50.0, y: 10.05 },
+            Vec2 { x: 60.0, y: 10.05 },
+            Vec2 { x: 60.0, y: -5.0 },
+        ]),
+        1.5,
+        6.0,
+    );
+    let err = access::verify_corridor_clear(&decoyed, &port, &config)
+        .expect_err("decoy cut must not verify");
+    assert!(
+        err.contains("overlapping the corridor"),
+        "decoy message: {err}"
+    );
+    // Adding the real corridor cut (same Z, overlapping XY) verifies.
+    push_port_cut(
+        &mut decoyed[0].body,
+        ExactRing::from_polygon(&seam_port().points),
+        1.5,
+        6.0,
+    );
+    assert!(
+        access::verify_corridor_clear(&decoyed, &port, &config).is_ok(),
+        "real cut plus decoy must verify"
+    );
+}
+
+// Free air is not stock: a port breaching the shell top (open notch) or
+// spanning a gap between bodies verifies once each body's own share is cut.
+#[test]
+fn verify_corridor_clear_allows_open_notches_and_gaps_between_bodies() {
+    let config = configuration("board");
+    // Open-top notch: port 1.5..12.0 on a single shell spanning -4..11. The
+    // share 1.5..11.0 is cut; 11.0..12.0 is air above the shell.
+    let mut notched = vec![walled_body(
+        "bottom",
+        BodyRole::BottomCase,
+        -4.0,
+        Some(13.0),
+        2.0,
+    )];
+    let mut findings = Vec::new();
+    let mut tall = seam_port();
+    tall.z = 1.5;
+    tall.height = 10.5;
+    apply_ports(
+        &mut notched,
+        &[auto_port("mcu", tall.clone())],
+        &[],
+        &[],
+        &config,
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        access::verify_corridor_clear(&notched, &auto_port("mcu", tall), &config).is_ok(),
+        "open-top notch must verify (air above the shell)"
+    );
+    // Gap between bodies: bottom -4..3.5, top 4.5..11.0 (1.0 mm air at the
+    // seam). The port 1.5..6.0 crosses both plus air; both shares cut.
+    let mut gapped = vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+        walled_body("top-case", BodyRole::TopCase, 4.5, Some(4.5), 2.0),
+    ];
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut gapped,
+        &[auto_port("mcu", seam_port())],
+        &[],
+        &[],
+        &config,
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        access::verify_corridor_clear(&gapped, &auto_port("mcu", seam_port()), &config).is_ok(),
+        "air gap between bodies must verify"
+    );
+}
+
+// TRRS and side switches keep receptacle-only geometry (no cable sweep).
 #[test]
 fn trrs_and_switches_keep_receptacle_geometry() {
     for (source, params, at, width, bottom, height) in [
@@ -1712,4 +1851,323 @@ fn trrs_and_switches_keep_receptacle_geometry() {
         let narrow = (hi.x - lo.x).min(hi.y - lo.y);
         assert_close(narrow, width + 2.0 * config.clearance);
     }
+}
+
+// USB cable cuts stay rectangular even with a nonzero corner radius (rounding
+// would pinch the plug entry); non-USB keeps its rounded aperture.
+#[test]
+fn usb_cuts_stay_rectangular_while_non_usb_keeps_rounding() {
+    fn housing() -> Vec<CaseIR> {
+        vec![walled_body(
+            "bottom",
+            BodyRole::BottomCase,
+            -4.0,
+            Some(13.0),
+            2.0,
+        )]
+    }
+    let config = configuration("board");
+    let has_arc = |ring: &ExactRing| {
+        ring.segments
+            .iter()
+            .any(|seg| matches!(seg, RingSegment::Arc { .. }))
+    };
+    // USB with a 1.5 mm radius still cuts a line-only rectangle. Roomy
+    // recess so the ~14.95 mm fitted reach does not block the shape proof.
+    let usb = AutoPort {
+        part_id: "mcu".into(),
+        max_reach: MAX_REACH,
+        corner_radius: 1.5,
+        opening: seam_port(),
+        cable: Some(CableAccessSpec {
+            max_recess_mm: 20.0,
+            ..CableAccessSpec::usb_c_default()
+        }),
+    };
+    let mut bodies = housing();
+    let mut findings = Vec::new();
+    apply_ports(&mut bodies, &[usb], &[], &[], &config, &mut findings);
+    assert!(findings.is_empty(), "{findings:?}");
+    let usb_cuts = cuts(&bodies[0]);
+    assert_eq!(usb_cuts.len(), 1);
+    assert!(!has_arc(usb_cuts[0].0), "USB cut must be rectangular");
+    // Non-USB with the same radius keeps its arcs.
+    let plain = AutoPort {
+        part_id: "jack".into(),
+        max_reach: MAX_REACH,
+        corner_radius: 1.5,
+        opening: seam_port(),
+        cable: None,
+    };
+    let mut bodies = housing();
+    let mut findings = Vec::new();
+    apply_ports(&mut bodies, &[plain], &[], &[], &config, &mut findings);
+    assert!(findings.is_empty(), "{findings:?}");
+    let plain_cuts = cuts(&bodies[0]);
+    assert_eq!(plain_cuts.len(), 1);
+    assert!(has_arc(plain_cuts[0].0), "non-USB keeps rounding");
+}
+
+// Single-body ports settle inserts through the same unified path as splits:
+// the housing widens to the pocket and the plug cuts its through-aperture.
+#[test]
+fn single_body_ports_settle_inserts_like_splits() {
+    let config = configuration("board");
+    let mut bodies = vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(13.0), 2.0),
+        insert_body(),
+    ];
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut bodies,
+        &[auto_port("mcu", seam_port())],
+        &[],
+        &[insert_spec()],
+        &config,
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    // Housing pocket widened to the 14 mm insert (corridor is 10 mm).
+    let housing = cuts(&bodies[0]);
+    assert_eq!(housing.len(), 1);
+    let points = ring_points(housing[0].0);
+    let xs: Vec<f64> = points.iter().map(|p| p.x).collect();
+    assert_close(xs.iter().cloned().fold(f64::INFINITY, f64::min), -7.0);
+    assert_close(xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max), 7.0);
+    // Plug settled with its through-aperture (extrusion + slot).
+    assert_eq!(bodies[1].body.ops.len(), 2);
+    assert!(matches!(bodies[1].body.ops[0], BodyOp::Extrude { .. }));
+    assert!(matches!(
+        bodies[1].body.ops[1],
+        BodyOp::SubtractPrism {
+            semantic: Some(FeatureSemantic::PortCutout),
+            ..
+        }
+    ));
+}
+
+// USB inserts need side cheeks plus top/bottom bridges to stay connected: a
+// 13.35 x 7.5 corridor in a 14 x 7.5 plug blocks (no bridges), while a
+// 14 x 9 plug cuts a corridor-height aperture retaining both bridges.
+#[test]
+fn usb_insert_aperture_needs_bridges_to_stay_connected() {
+    fn usb_port() -> AutoPort {
+        // 13.35 wide corridor (x -6.675..6.675) spanning z 0..7.5. Roomy
+        // recess so the insert fit (not the wall depth) is under test.
+        let mut opening = seam_port();
+        opening.points = vec![
+            Vec2 { x: -6.675, y: -5.0 },
+            Vec2 {
+                x: -6.675,
+                y: 10.05,
+            },
+            Vec2 { x: 6.675, y: 10.05 },
+            Vec2 { x: 6.675, y: -5.0 },
+        ];
+        opening.z = 0.0;
+        opening.height = 7.5;
+        AutoPort {
+            part_id: "mcu".into(),
+            max_reach: MAX_REACH,
+            corner_radius: 0.0,
+            opening,
+            cable: Some(CableAccessSpec {
+                max_recess_mm: 20.0,
+                ..CableAccessSpec::usb_c_default()
+            }),
+        }
+    }
+    fn housing() -> Vec<CaseIR> {
+        vec![
+            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
+            insert_body(),
+        ]
+    }
+    let config = configuration("board");
+    // Flush-height plug: no room for bridges, so it stays a blank and blocks.
+    let flush = PortInsertSpec {
+        width: 14.0,
+        height: 7.5,
+        ..insert_spec()
+    };
+    let mut bodies = housing();
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut bodies,
+        &[usb_port()],
+        &[],
+        &[flush],
+        &config,
+        &mut findings,
+    );
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "mechanical:port-insert-blocked:usb-insert");
+    assert_eq!(findings[0].severity, Severity::Error);
+    assert_eq!(bodies[2].body.ops.len(), 1, "blank stays solid");
+    // Tall plug: aperture spans the 7.5 corridor inside the 9.0 plug, leaving
+    // 0.75 mm bridges top and bottom.
+    let tall = PortInsertSpec {
+        width: 14.0,
+        height: 9.0,
+        ..insert_spec()
+    };
+    let mut bodies = housing();
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut bodies,
+        &[usb_port()],
+        &[],
+        &[tall],
+        &config,
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    let slot = &bodies[2];
+    assert_eq!(slot.body.thickness, 9.0);
+    let aperture = slot
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::SubtractPrism {
+                z_min,
+                z_max,
+                semantic: Some(FeatureSemantic::PortCutout),
+                ..
+            } => Some((*z_min, *z_max)),
+            _ => None,
+        })
+        .expect("tall USB plug cuts its aperture");
+    assert_close(aperture.0, 0.0);
+    assert_close(aperture.1, 7.5);
+}
+
+// A finished wall deeper than `max_recess_mm` blocks at Stage 2 even when the
+// pre-placement frame wall passed: the boot cannot seat through deep shells.
+#[test]
+fn fitted_wall_beyond_max_recess_blocks_at_stage_two() {
+    // seam_port anchors at y -4.95; body walls at y 10 give ~14.95 mm fitted
+    // reach, beyond the 12.0 default but within the 18 mm max reach.
+    let usb = AutoPort {
+        part_id: "mcu".into(),
+        max_reach: MAX_REACH,
+        corner_radius: 0.0,
+        opening: seam_port(),
+        cable: Some(CableAccessSpec::usb_c_default()),
+    };
+    let mut bodies = vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
+    ];
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut bodies,
+        &[usb],
+        &[],
+        &[],
+        &configuration("board"),
+        &mut findings,
+    );
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "mechanical:usb-recess-blocked:mcu");
+    assert_eq!(findings[0].severity, Severity::Error);
+    assert!(bodies.iter().all(|body| cuts(body).is_empty()));
+    // Control: a generous recess limit (20 mm) cuts both shares.
+    let roomy = AutoPort {
+        part_id: "mcu".into(),
+        max_reach: MAX_REACH,
+        corner_radius: 0.0,
+        opening: seam_port(),
+        cable: Some(CableAccessSpec {
+            max_recess_mm: 20.0,
+            ..CableAccessSpec::usb_c_default()
+        }),
+    };
+    let mut bodies = vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
+    ];
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut bodies,
+        &[roomy],
+        &[],
+        &[],
+        &configuration("board"),
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(cuts(&bodies[0]).len(), 1);
+    assert_eq!(cuts(&bodies[1]).len(), 1);
+}
+
+// A switch volume crossing the USB corridor blocks with an Error; the same
+// obstruction on a TRRS port keeps the legacy skip warning.
+#[test]
+fn usb_obstruction_blocks_while_trrs_warns() {
+    let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
+    // USB control via production `openings`: MCU plus a switch body dropped
+    // directly onto the corridor centerline.
+    let mcu_def = definition(
+        "mcu-def",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", json!({}))),
+    );
+    let mcu = part_at("mcu", "mcu-def", 36.0, 30.0);
+    let doc = switch_document(vec![mcu], vec![mcu_def]);
+    let config = configuration("board");
+    let mut floor = -4.1;
+    let mut map = KeepoutMap::from_configuration(&config);
+    map.add_with_z(
+        "switch",
+        KeepoutKind::SwitchHousing,
+        vec![
+            Vec2 { x: 30.0, y: 44.0 },
+            Vec2 { x: 42.0, y: 44.0 },
+            Vec2 { x: 42.0, y: 50.0 },
+            Vec2 { x: 30.0, y: 50.0 },
+        ],
+        (0.0, 7.5),
+    );
+    let mut findings = Vec::new();
+    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    assert!(ports.is_empty(), "obstructed USB cuts no opening");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "mechanical:usb-obstructed:mcu");
+    assert_eq!(findings[0].severity, Severity::Error);
+    // TRRS control: same obstruction shape on its own corridor warns only.
+    let trrs_def = definition(
+        "trrs-def",
+        "connector",
+        Some(("ceoloide/trrs_pj320a", json!({}))),
+    );
+    let trrs = part_at("jack", "trrs-def", 36.0, 40.0);
+    let trrs_doc = switch_document(vec![trrs], vec![trrs_def]);
+    let mut floor = -4.1;
+    let mut map = KeepoutMap::from_configuration(&config);
+    map.add_with_z(
+        "switch",
+        KeepoutKind::SwitchHousing,
+        vec![
+            Vec2 { x: 30.0, y: 44.0 },
+            Vec2 { x: 42.0, y: 44.0 },
+            Vec2 { x: 42.0, y: 50.0 },
+            Vec2 { x: 30.0, y: 50.0 },
+        ],
+        (0.0, 6.5),
+    );
+    let mut findings = Vec::new();
+    let ports = openings(
+        &trrs_doc,
+        &config,
+        &wall,
+        &mut floor,
+        &mut map,
+        &mut findings,
+    );
+    assert!(ports.is_empty(), "obstructed TRRS cuts no opening");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "mechanical:auto-port-skipped:jack");
+    assert_eq!(findings[0].severity, Severity::Warning);
 }

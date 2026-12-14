@@ -364,24 +364,31 @@ pub fn openings(
         };
         let band = component_band(&part, definition);
         // Board parts ride the moving PCB/plate stack, so gasket travel applies
-        // exactly once here; fixed case-mounted daughterboards bypass this path
-        // (see `daughterboard.rs`, which resolves zero travel explicitly).
-        let (travel_down, travel_up, travel_tol) =
-            super::datums::port_vertical_travel(config, false);
-        let sweep = PortVerticalSweep {
-            down: travel_down,
-            up: travel_up,
-            tolerance: travel_tol,
-        };
-        let pad = if sweep.is_active() {
-            config.clearance.max(0.50)
+        // exactly once via the shared sweep; fixed case-mounted daughterboards
+        // bypass this path (see `daughterboard.rs`, zero travel explicitly).
+        let travel = super::datums::port_vertical_travel(config, false);
+        let pad = access::fit_pad(config.clearance, travel);
+        // Stack seam: `z_offset` is the existing part-stack elevation; the
+        // coordinator swaps in `ResolvedPartMount` board datum after merge.
+        let is_underside = band == Band::PcbBottom;
+        let base_z = if is_underside {
+            -config.pcb_thickness - z_offset
         } else {
-            config.clearance.max(0.2)
+            z_offset
         };
-        // USB-C sweeps receptacle + overmold; non-USB keeps receptacle dims.
-        let (swept_width, swept_bottom, swept_height) =
-            access::swept_dimensions(spec.width, spec.bottom, spec.height, spec.cable);
-        let half_width = swept_width / 2.0 + pad;
+        // One shared sweep: receptacle + fit allowance union finished USB
+        // overmold (no duplicate pad), travel once, underside mirrored.
+        let (swept_width, swept_bottom, swept_top) = access::swept_aperture(
+            spec.width,
+            spec.bottom,
+            spec.height,
+            spec.cable,
+            pad,
+            travel,
+            is_underside,
+            base_z,
+        );
+        let half_width = swept_width / 2.0;
         // Check both jambs as well as the center, so an oblique cut actually
         // crosses the wall for its full width, even on a chamfered outline.
         let anchors = [-half_width, 0., half_width].map(|shift| add(at, scale(lateral, shift)));
@@ -410,19 +417,7 @@ pub fn openings(
         // Gasket walls are built after the support layout. Reserve the full
         // bounded continuation so a later lobe or tower cannot close the port.
         let reserved_reach = if extends_wall { spec.max_reach } else { reach };
-        // Stack seam: `z_offset` is the existing part-stack elevation; the
-        // coordinator swaps in `ResolvedPartMount` board datum after merge.
-        let offset_bottom = z_offset + swept_bottom;
-        let (mut bottom, mut top) = if band == Band::PcbBottom {
-            let top = -config.pcb_thickness - offset_bottom + pad;
-            (top - swept_height - 2.0 * pad, top)
-        } else {
-            (offset_bottom - pad, offset_bottom + swept_height + pad)
-        };
-        if sweep.is_active() {
-            bottom -= sweep.down + sweep.tolerance;
-            top += sweep.up + sweep.tolerance;
-        }
+        let (bottom, top) = (swept_bottom, swept_top);
         let wall_top = enclosure_wall_top(config);
         if bottom >= wall_top {
             skip("the access opening is above the perimeter wall.");
@@ -438,7 +433,13 @@ pub fn openings(
                 && obstacle.kind != KeepoutKind::BatteryAndCable
                 && obstacle.overlaps(&swept, bounds)
         }) {
-            skip("a switch or component obstructs the access path.");
+            // A real USB obstruction blocks (the boot cannot seat); non-USB
+            // keeps the legacy skip warning.
+            if spec.cable.is_some() {
+                findings.push(access::obstruction_blocked_finding(&part.id));
+            } else {
+                skip("a switch or component obstructs the access path.");
+            }
             continue;
         }
         // A connector mounted under the PCB may set the enclosure depth.
@@ -455,10 +456,17 @@ pub fn openings(
         }
         *floor = candidate_floor;
         let max_corner = ((top - z) / 2.0).min(half_width);
+        // Cable corridors cut rectangular prisms (plan B2): rounding the
+        // plan-view corridor would pinch the plug entry. Non-USB keeps it.
+        let corner_radius = if spec.cable.is_some() {
+            0.0
+        } else {
+            spec.corner_radius.min(max_corner).max(0.0)
+        };
         openings.push(AutoPort {
             part_id: part.id.clone(),
             max_reach: spec.max_reach,
-            corner_radius: spec.corner_radius.min(max_corner).max(0.0),
+            corner_radius,
             opening: CaseOpening {
                 points,
                 z,
@@ -682,6 +690,10 @@ fn rounded_opening_ring(points: &[Vec2], corner_radius: f64) -> ExactRing {
     ExactRing { start, segments }
 }
 
+/// Cut one port across every straddled body (single or seam-split): each share
+/// snaps to its own faces, widens to the insert pocket when present, settles
+/// the plug once, then verifies per-body stock. Single and multi-body share
+/// this path so inserts and verification never diverge.
 fn split_port_across_bodies_with_radius(
     bodies: &mut [CaseIR],
     port: &AutoPort,
@@ -690,7 +702,7 @@ fn split_port_across_bodies_with_radius(
     diagnostics: &mut Vec<Finding>,
 ) {
     let straddled = straddled_bodies(bodies, port);
-    if straddled.len() < 2 {
+    if straddled.is_empty() {
         return;
     }
     let mut fitted_reference: Option<CaseOpening> = None;
@@ -726,21 +738,34 @@ fn split_port_across_bodies_with_radius(
         if let Some(insert) = insert.filter(|insert| valid_insert(insert)) {
             widen_to_pocket(&mut opening, insert);
         }
+        // Cable corridors stay rectangular (plan B2); rounding would pinch the
+        // plug entry. Non-USB keeps its corner radius.
+        let ring = if port.cable.is_some() {
+            ExactRing::from_polygon(&opening.points)
+        } else {
+            rounded_opening_ring(&opening.points, port.corner_radius)
+        };
         push_port_cut(
             &mut bodies[index].body,
-            rounded_opening_ring(&opening.points, port.corner_radius),
+            ring,
             opening.z,
             opening.z + opening.height,
         );
     }
     if let Some(insert) = insert {
         let insert_ref = fitted_reference.as_ref().unwrap_or(&port.opening);
-        emit_port_insert(bodies, &straddled, insert_ref, insert, config, diagnostics);
+        emit_port_insert(
+            bodies,
+            &straddled,
+            insert_ref,
+            insert,
+            port.cable.is_some(),
+            config,
+            diagnostics,
+        );
     }
-    // Independent stock check: the split shares must cover the swept span.
-    if let Err(message) =
-        access::verify_corridor_clear(bodies, port, min_split_floor(bodies, &straddled, config))
-    {
+    // Independent stock check per intersected body (XY + own Z share + own floor).
+    if let Err(message) = access::verify_corridor_clear(bodies, port, config) {
         diagnostics.push(super::types::case_finding(
             format!("mechanical:port-stock-blocked:{}", port.part_id),
             Severity::Error,
@@ -751,24 +776,6 @@ fn split_port_across_bodies_with_radius(
             vec![port.part_id.clone()],
         ));
     }
-}
-
-/// Conservative floor threshold across a split: the largest printable film
-/// among the straddled bodies, so verification never passes a film that one
-/// body's process would have snapped.
-fn min_split_floor(
-    bodies: &[CaseIR],
-    straddled: &[(usize, f64, f64)],
-    config: &MechanicalConfiguration,
-) -> f64 {
-    straddled
-        .iter()
-        .map(|(index, _, _)| {
-            bodies
-                .get(*index)
-                .map_or(0.8, |body| min_pocket_floor(body, config))
-        })
-        .fold(0.8_f64, f64::max)
 }
 
 /// Whether an insert spec carries usable pocket dimensions.
@@ -823,6 +830,7 @@ fn emit_port_insert(
     straddled: &[(usize, f64, f64)],
     port: &CaseOpening,
     insert: &PortInsertSpec,
+    is_usb: bool,
     config: &MechanicalConfiguration,
     diagnostics: &mut Vec<Finding>,
 ) {
@@ -842,7 +850,9 @@ fn emit_port_insert(
         ));
         return;
     }
-    if insert.height > port.height {
+    // USB inserts must stand taller than the corridor to keep printable top
+    // and bottom bridges; only non-USB oversize warns as a misfit.
+    if !is_usb && insert.height > port.height {
         diagnostics.push(super::types::case_finding(
             format!("mechanical:port-insert-misfit:{}", insert.id),
             Severity::Warning,
@@ -912,6 +922,7 @@ fn emit_port_insert(
         slot,
         port,
         insert,
+        is_usb,
         lateral,
         outward,
         center,
@@ -922,14 +933,16 @@ fn emit_port_insert(
     );
 }
 
-/// Cut the swept cable corridor through the settled insert plug as a full-depth
-/// slot (leaving DFM side cheeks); when the pocket cannot contain the corridor
-/// the plug stays a solid blank and a blocking diagnostic fires instead.
+/// Cut the swept corridor through the settled insert plug as a full-depth slot
+/// along the insertion axis (leaving DFM side cheeks, plus top/bottom bridges
+/// when the plug stands taller); when the pocket cannot contain the corridor
+/// plus walls the plug stays a solid blank and a blocking diagnostic fires.
 #[allow(clippy::too_many_arguments)]
 fn cut_insert_aperture(
     slot: &mut CaseIR,
     port: &CaseOpening,
     insert: &PortInsertSpec,
+    is_usb: bool,
     lateral: Vec2,
     outward: Vec2,
     center: Vec2,
@@ -951,7 +964,8 @@ fn cut_insert_aperture(
     }
     let corridor_width = 2.0 * corridor_half;
     let min_wall = super::dfm::minimum_wall(config).max(0.2);
-    let (fits, _, _) = access::insert_fits_port(insert, corridor_width, port.height, min_wall);
+    let (fits, _, _) =
+        access::insert_fits_port(insert, corridor_width, port.height, min_wall, is_usb);
     if !fits {
         let mut blank_targets = targets;
         blank_targets.push(slot.body.id.clone());
@@ -963,8 +977,14 @@ fn cut_insert_aperture(
         ));
         return;
     }
-    // Full-depth slot across the plug: the vertical prism spans the insert Z
-    // so the horizontal cable passes between the remaining side cheeks.
+    // Aperture spans the corridor Z clipped to the plug (not the full plug),
+    // so taller USB plugs keep printable top/bottom bridges connecting the
+    // side cheeks; equal-height non-USB plugs cut edge to edge as before.
+    let aperture_lo = port.z.max(z);
+    let aperture_hi = (port.z + port.height).min(z + insert.height);
+    if aperture_hi <= aperture_lo {
+        return;
+    }
     let half_corridor = scale(lateral, corridor_half);
     let through = scale(outward, insert.depth / 2.0 + THROUGH_WALL);
     let ring = ExactRing::from_polygon(&[
@@ -973,7 +993,7 @@ fn cut_insert_aperture(
         add(add(center, half_corridor), through),
         sub(add(center, through), half_corridor),
     ]);
-    push_port_cut(&mut slot.body, ring, z, z + insert.height);
+    push_port_cut(&mut slot.body, ring, aperture_lo, aperture_hi);
 }
 
 /// Cut automatic board ports and attachment-emitted ports (such as a
@@ -1022,38 +1042,40 @@ fn cut_port(
         }
         return;
     }
+    // Final fitted recess: the finished shells (bezel growth, skirts) can sit
+    // deeper than the pre-placement frame wall. The outermost fitted wall
+    // across all straddled bodies must still seat the boot.
+    if let Some(cable) = port.cable
+        && let Some(fitted_reach) = fitted_wall_reach(bodies, &straddled, port)
+        && let Some(blocked) = access::check_recess(&port.part_id, fitted_reach, cable)
+    {
+        findings.push(blocked);
+        return;
+    }
     let insert = port_inserts
         .iter()
         .find(|spec| spec.port_id == port.part_id);
-    if straddled.len() >= 2 {
-        split_port_across_bodies_with_radius(bodies, port, insert, config, findings);
-        return;
+    // Single and multi-body share one path (per-body snap, pocket widening,
+    // plug settle, stock verify) so inserts never diverge.
+    split_port_across_bodies_with_radius(bodies, port, insert, config, findings);
+}
+
+/// Deepest fitted wall reach across `straddled` bodies: the outer-face distance
+/// the boot must cross on the finished shells. `None` when the corridor is
+/// degenerate (the per-body fit then skips, preserving legacy behavior).
+fn fitted_wall_reach(
+    bodies: &[CaseIR],
+    straddled: &[(usize, f64, f64)],
+    port: &AutoPort,
+) -> Option<f64> {
+    let (out, anchors) = corridor_anchors(&port.opening.points)?;
+    let mut deepest: Option<f64> = None;
+    for (index, _, _) in straddled {
+        let body = bodies.get(*index)?;
+        let reach = wall_reach(anchors, out, &body.contours, port.max_reach)?;
+        deepest = Some(deepest.map_or(reach, |best: f64| best.max(reach)));
     }
-    let (index, overlap_lo, overlap_hi) = straddled[0];
-    // A port stopping a film short of a body face opens at that face instead
-    // of leaving an unprintable film of stock there.
-    let (z, height) =
-        body_z_span(&bodies[index]).map_or((overlap_lo, overlap_hi - overlap_lo), |(lo, hi)| {
-            snap_span_to_faces(
-                overlap_lo,
-                overlap_hi - overlap_lo,
-                lo,
-                hi,
-                min_pocket_floor(&bodies[index], config),
-            )
-        });
-    let mut opening = CaseOpening {
-        points: port.opening.points.clone(),
-        z,
-        height,
-    };
-    fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
-    push_port_cut(
-        &mut bodies[index].body,
-        rounded_opening_ring(&opening.points, port.corner_radius),
-        z,
-        z + height,
-    );
+    deepest
 }
 
 /// Extend a cut span to a body face when it would otherwise leave a film of

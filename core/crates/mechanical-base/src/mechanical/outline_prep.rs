@@ -797,11 +797,11 @@ mod tests {
         }
     }
 
-    // Lane B B2 Stage 1: the swept USB corridor plus DFM web reserves keepout
-    // space that a receptacle-only corridor would clear. An MCU at (30, 25) on
-    // a 60x50 board puts its USB anchor near (29.87, 43.03); a tab solid just
-    // outside the 13.75 mm swept jamb but inside the +0.8 mm web reserve must
-    // still block.
+    // Stage 1: the finished 13.35 mm USB corridor plus DFM web reserves
+    // keepout space that a receptacle-only corridor would clear. An MCU at
+    // (30, 25) on a 60x50 board puts its USB anchor near (29.87, 43.03); a tab
+    // solid just outside the swept jamb but inside the +0.8 mm web reserve
+    // must still block.
     #[test]
     fn usb_keepout_reserve_covers_overmold_plus_web() {
         use serde_json::json;
@@ -826,10 +826,10 @@ mod tests {
             !obstacles.clears(&rect_points(29.0, anchor_y - 1.0, 31.0, anchor_y + 1.0)),
             "centerline solid must hit the USB corridor"
         );
-        // Swept jamb at 29.873 + 6.875 = 36.748; web reserve to 37.548. A solid
-        // at 36.8..37.4 clears the opening but must hit the web keepout.
+        // Swept jamb at 29.873 + 6.675 = 36.548; web reserve to 37.348. A
+        // solid at 36.6..37.2 clears the opening but must hit the web keepout.
         assert!(
-            !obstacles.clears(&rect_points(36.8, anchor_y - 1.0, 37.4, anchor_y + 1.0)),
+            !obstacles.clears(&rect_points(36.6, anchor_y - 1.0, 37.2, anchor_y + 1.0)),
             "DFM web reserve must block the tab solid"
         );
     }

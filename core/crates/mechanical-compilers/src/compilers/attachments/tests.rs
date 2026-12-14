@@ -775,14 +775,15 @@ fn daughterboard_emits_a_rear_usb_c_corridor() {
     let (lo, hi) = crate::geometry2d::points_bounds(&port.opening.points);
     assert!(lo.y < 30.0);
     assert!(hi.y > 40.0);
-    // Lane B sweep: 13.35 mm overmold + 2*0.2 clearance (was 12.0 receptacle).
-    assert!((hi.x - lo.x - (13.35 + 2.0 * 0.2)).abs() < 1e-9);
+    // Finished 13.35 overmold (was 12.0 receptacle); rectangular, zero travel.
+    assert!((hi.x - lo.x - 13.35).abs() < 1e-9);
     assert!((lo.x + hi.x - 80.0).abs() < 1e-9);
+    assert_eq!(port.corner_radius, 0.0);
     let floor_z = harness.datums.floor_z;
-    // Swept bottom -0.5 (overmold centered on the 12x6.5 datum at 3.25) minus
-    // clearance; height 7.5 + 2*0.2. Fixed mount: zero gasket travel.
-    assert!((port.opening.z - (floor_z + 1.6 - 0.5 - 0.2)).abs() < 1e-9);
-    assert!((port.opening.height - (7.5 + 2.0 * 0.2)).abs() < 1e-9);
+    // Bottom -0.5 (overmold centered on the 12x6.5 datum at 3.25); exactly
+    // 7.5 tall. Fixed mount: zero gasket travel.
+    assert!((port.opening.z - (floor_z + 1.6 - 0.5)).abs() < 1e-9);
+    assert!((port.opening.height - 7.5).abs() < 1e-9);
 }
 
 #[test]
@@ -795,10 +796,35 @@ fn daughterboard_usb_c_corridor_ignores_gasket_travel() {
     compile_attachments(&harness.context(&[]), &mut out);
     assert_eq!(out.extra_ports.len(), 1);
     let port = &out.extra_ports[0];
-    // Rigid-equivalent span (no 0.2 mm travel): the bay is screwed to the floor.
-    assert!((port.opening.height - (7.5 + 2.0 * 0.2)).abs() < 1e-9);
+    // Rigid-equivalent span: the bay is screwed to the floor, so gasket travel
+    // adds nothing to the finished 7.5 mm envelope.
+    assert!((port.opening.height - 7.5).abs() < 1e-9);
     let floor_z = harness.datums.floor_z;
-    assert!((port.opening.z - (floor_z + 1.6 - 0.5 - 0.2)).abs() < 1e-9);
+    assert!((port.opening.z - (floor_z + 1.6 - 0.5)).abs() < 1e-9);
+}
+
+// A daughterboard bay deeper than `max_recess_mm` from the rear wall blocks
+// with an Error and emits no corridor, like the board ports.
+#[test]
+fn daughterboard_bay_beyond_max_recess_blocks() {
+    use crate::model::DaughterboardSpec;
+    let mut config = configuration("board");
+    // Bay pushed 30 mm forward (offset y -30): anchor y = 20 - 30 + 10 = 0,
+    // reach to the rear wall (y 40) is 40 mm, beyond the 12.0 default.
+    config.attachments.daughterboard = Some(DaughterboardSpec {
+        offset: crate::model::Vec2 { x: 0.0, y: -30.0 },
+        ..daughterboard_spec(DaughterboardPreset::UnifiedC3)
+    });
+    let harness = Harness::new(config);
+    let mut out = CompiledEnclosure::default();
+    compile_attachments(&harness.context(&[]), &mut out);
+    assert!(out.extra_ports.is_empty(), "blocked bay emits no corridor");
+    assert_eq!(out.diagnostics.len(), 1);
+    assert_eq!(
+        out.diagnostics[0].id,
+        "mechanical:usb-recess-blocked:db1:usb-c"
+    );
+    assert_eq!(out.diagnostics[0].severity, crate::model::Severity::Error);
 }
 
 fn port_insert_spec(id: &str, port_id: &str) -> PortInsertSpec {
@@ -812,16 +838,18 @@ fn port_insert_spec(id: &str, port_id: &str) -> PortInsertSpec {
 }
 
 #[test]
-fn port_insert_without_a_seam_warns_and_omits_the_shell() {
+fn port_insert_for_a_missing_port_warns_and_omits_the_shell() {
     let (assembly, _) = resolve_with(|config| {
         config
             .attachments
             .port_inserts
             .push(port_insert_spec("usb-insert", "mcu"));
     });
+    // No MCU part means no "mcu" port; single-body housings now settle real
+    // ports, so the unknown reference (not the body count) warns.
     assert!(has_diagnostic(
         &assembly,
-        "mechanical:port-insert-single-body"
+        "mechanical:port-insert-unknown-port"
     ));
     assert!(
         assembly
@@ -829,9 +857,81 @@ fn port_insert_without_a_seam_warns_and_omits_the_shell() {
             .bodies
             .iter()
             .all(|body| body.body.role != BodyRole::PortInsert),
-        "no unsettled shell without a seam"
+        "no unsettled shell without a port"
     );
     assert_prepares(&assembly);
+}
+
+// Single-body housings settle inserts through the unified Stage 3 path: the
+// shell allocates, the pocket widens, and the plug cuts its aperture.
+#[test]
+fn port_insert_settles_on_a_single_body_housing() {
+    let mut config = configuration("board");
+    config.attachments.port_inserts.push(PortInsertSpec {
+        height: 8.0,
+        ..port_insert_spec("usb-insert", "mcu")
+    });
+    let harness = Harness::new(config);
+    let automatic = vec![AutoPort {
+        part_id: "mcu".into(),
+        max_reach: 24.0,
+        corner_radius: 0.0,
+        cable: None,
+        opening: CaseOpening {
+            points: vec![
+                Vec2 { x: 35.0, y: 20.0 },
+                Vec2 { x: 35.0, y: 40.05 },
+                Vec2 { x: 45.0, y: 40.05 },
+                Vec2 { x: 45.0, y: 20.0 },
+            ],
+            z: -6.0,
+            height: 8.0,
+        },
+    }];
+    let mut out = CompiledEnclosure {
+        bodies: vec![walled_seed(
+            harness.document.revision,
+            "bottom",
+            BodyRole::BottomCase,
+            -10.0,
+            8.0,
+            &harness.contours,
+        )],
+        ..CompiledEnclosure::default()
+    };
+    compile_attachments(&harness.context(&automatic), &mut out);
+    assert!(
+        out.bodies.iter().any(|body| body.body.id == "usb-insert"),
+        "single-body housing allocates the insert shell: {:?}",
+        out.diagnostics
+    );
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut out.bodies,
+        &automatic,
+        &[],
+        &harness.config.attachments.port_inserts,
+        &harness.config,
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    let shell = out
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "usb-insert")
+        .expect("settled single-body plug");
+    assert_eq!(shell.body.thickness, 8.0);
+    assert!(
+        shell.body.ops.iter().any(|op| matches!(
+            op,
+            BodyOp::SubtractPrism {
+                semantic: Some(FeatureSemantic::PortCutout),
+                ..
+            }
+        )),
+        "single-body plug cuts its aperture: {:?}",
+        shell.body.ops
+    );
 }
 
 /// Walled two-body housing sharing the harness frame contours.

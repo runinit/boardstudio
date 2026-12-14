@@ -3,14 +3,15 @@
 //! Edge USB-C cable corridors cut side walls via `ports`; top windows bridge
 //! solid roof stock over displays. When a display bridge would cover a swept
 //! USB footprint the cable path blocks, so [`usb_footprints`] exposes the
-//! swept USB XY + Z for the bridge to warn (coordinator/Wave 2 resolves the
-//! overlap by moving hardware; Lane B never silently bricks the cable).
+//! swept USB XY + Z for the bridge to fail loudly (Wave 2 resolves the overlap
+//! by moving hardware; never silently clip the connector).
 //!
 //! Stack seam: swept Z uses the existing `clearance::part_z_offset_mm` offset;
 //! the coordinator swaps in `ResolvedPartMount` after merge.
 
 use crate::mechanical::clearance::part_z_offset_mm;
 use crate::mechanical::datums::port_vertical_travel;
+use crate::mechanical::keepouts::{Band, component_band};
 use crate::mechanical::ports::access as port_access;
 use crate::model::*;
 use std::collections::HashMap;
@@ -35,13 +36,8 @@ pub fn usb_footprints(
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
     let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
-    let (travel_down, travel_up, travel_tol) = port_vertical_travel(config, false);
-    let sweep_active = travel_down > 0.0 || travel_up > 0.0 || travel_tol > 0.0;
-    let pad = if sweep_active {
-        config.clearance.max(0.50)
-    } else {
-        config.clearance.max(0.2)
-    };
+    let travel = port_vertical_travel(config, false);
+    let pad = port_access::fit_pad(config.clearance, travel);
     let mut out = Vec::new();
     for part in document
         .parts
@@ -60,6 +56,14 @@ pub fn usb_footprints(
             continue;
         };
         let evaluated = poses.evaluated_part(part);
+        // One shared sweep with the board ports, including the underside sign
+        // (back/reversed parts mirror below the PCB while travel stays world).
+        let is_underside = component_band(&evaluated, definition) == Band::PcbBottom;
+        let base_z = if is_underside {
+            -config.pcb_thickness - z_offset
+        } else {
+            z_offset
+        };
         for interface in &interfaces {
             let Some(cable) = port_access::effective_cable_access(interface, definition) else {
                 continue;
@@ -70,11 +74,15 @@ pub fn usb_footprints(
             {
                 continue;
             }
-            let (swept_width, swept_bottom, swept_height) = port_access::swept_dimensions(
+            let (swept_width, bottom, top) = port_access::swept_aperture(
                 interface.width,
                 interface.z_bottom,
                 interface.height,
                 Some(cable),
+                pad,
+                travel,
+                is_underside,
+                base_z,
             );
             let world = |point: Vec2| {
                 crate::geometry::part_to_world(point, &evaluated.pose, evaluated.side.clone())
@@ -102,7 +110,7 @@ pub fn usb_footprints(
                 x: -out_unit.y,
                 y: out_unit.x,
             };
-            let half = swept_width / 2.0 + pad;
+            let half = swept_width / 2.0;
             // Footprint from 1 mm inside the face (receptacle body) to the
             // overmold shoulder so the bridge overlap test covers the boot entry.
             let inner = Vec2 {
@@ -131,8 +139,6 @@ pub fn usb_footprints(
                     y: inner.y + lateral.y * half,
                 },
             ];
-            let bottom = z_offset + swept_bottom - pad - travel_down - travel_tol;
-            let top = z_offset + swept_bottom + swept_height + pad + travel_up + travel_tol;
             out.push((part.id.clone(), footprint, bottom, top));
         }
     }
