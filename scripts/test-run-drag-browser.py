@@ -250,8 +250,19 @@ class DragBrowserTests(unittest.TestCase):
         smoke.case_placement_tour = Mock(side_effect=lambda: events.append("tour"))
         smoke.case_magnetic_tour = Mock(side_effect=lambda: events.append("magnetic"))
         smoke.case_battery_tour = Mock(side_effect=lambda: events.append("battery"))
+        smoke.case_construction_tours = Mock(side_effect=lambda: events.append("construction"))
         smoke.case_placement()
-        self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour", "magnetic", "battery"])
+        self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour", "magnetic",
+                                  "battery", "construction"])
+
+    def test_construction_tours_run_overlap_sandwich_and_socket_in_order(self):
+        smoke = drag.Smoke(Mock())
+        events = []
+        smoke.case_overlap_tour = Mock(side_effect=lambda: events.append("overlap"))
+        smoke.case_sandwich_tour = Mock(side_effect=lambda: events.append("sandwich"))
+        smoke.case_socket_tour = Mock(side_effect=lambda: events.append("socket"))
+        smoke.case_construction_tours()
+        self.assertEqual(events, ["overlap", "sandwich", "socket"])
 
     def test_magnetic_closure_helpers_read_persisted_architecture(self):
         rails = {"mechanical": {"architecture": {"style": "o-ring", "closure": {
@@ -544,6 +555,465 @@ class DragBrowserTests(unittest.TestCase):
 
         source = Path(drag.__file__).read_text(encoding="utf-8")
         self.assertIn('self.assert_idle_handles_hidden("with magnetic rails outside edit mode")', source)
+
+    def test_overlap_sandwich_and_socket_persisted_helpers(self):
+        overlap = {"dropMm": 4.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
+                   "edgeClearanceMm": 0.5}
+        gasket = {"mechanical": {"architecture": {"kind": "gasket"}}}
+        self.assertEqual(drag.architecture_of(gasket)["kind"], "gasket")
+        self.assertIsNone(drag.overlap_of(gasket))
+        self.assertIsNone(drag.overlap_of({}))
+        gasket["mechanical"]["architecture"]["twoPiece"] = {"overlap": overlap}
+        self.assertEqual(drag.overlap_of(gasket), overlap)
+        self.assertEqual(drag.overlap_of({"mechanical": {"architecture": {
+            "kind": "two-piece", "spec": {"overlap": overlap}}}}), overlap)
+        for kind in ("top-mount", "bottom-mount", "integrated-plate"):
+            with self.subTest(kind=kind):
+                self.assertEqual(drag.overlap_of({"mechanical": {"architecture": {
+                    "kind": kind, "twoPiece": {"overlap": overlap}}}}), overlap)
+        for kind in ("rigid", "tray", "sandwich"):
+            with self.subTest(kind=kind):
+                self.assertIsNone(drag.overlap_of({"mechanical": {"architecture": {
+                    "kind": kind, "twoPiece": {"overlap": overlap}}}}))
+
+        layers = [{"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
+                  {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
+                  {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
+                  {"id": "bezel", "kind": "open-mid-frame", "thickness": 3.0}]
+        sandwich = {"mechanical": {"architecture": {"kind": "sandwich", "layers": layers}}}
+        self.assertEqual(drag.sandwich_layers(sandwich), layers)
+        self.assertEqual(drag.sandwich_upper_thickness(sandwich), 3.0)
+        # Frames below the SwitchPlate anchor never win, diffusers do.
+        below = {"mechanical": {"architecture": {"kind": "sandwich", "layers": [
+            {"id": "frame", "kind": "open-mid-frame", "thickness": 8.1},
+            {"id": "plate", "kind": "switch-plate", "thickness": 1.5}]}}}
+        self.assertIsNone(drag.sandwich_upper_thickness(below))
+        diffuser = {"mechanical": {"architecture": {"kind": "sandwich", "layers": [
+            {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
+            {"id": "glow", "kind": "diffuser", "thickness": 2.0}]}}}
+        self.assertEqual(drag.sandwich_upper_thickness(diffuser), 2.0)
+        self.assertEqual(drag.sandwich_layers(gasket), [])
+        self.assertIsNone(drag.sandwich_upper_thickness(gasket))
+
+        doc = {"parts": [{"id": "m1", "properties": {}},
+                         {"id": "m2", "properties": {"socket": {"kind": "direct"}}}]}
+        self.assertIsNone(drag.part_socket_of(doc, "m1"))
+        self.assertEqual(drag.part_socket_of(doc, "m2"), {"kind": "direct"})
+        self.assertIsNone(drag.part_socket_of(doc, "ghost"))
+        moved = {"parts": [{"id": "m1", "properties": {"socket": {"kind": "assembly"}}},
+                            {"id": "m2", "properties": {"socket": {"kind": "direct"}}}]}
+        self.assertEqual(drag.changed_sockets(doc, moved), ["m1"])
+        self.assertEqual(drag.changed_sockets(doc, doc), [])
+
+        self.assertEqual(drag.MOUNT_STYLE_KINDS,
+                         {"Tray": "tray", "Top mount": "top-mount", "Bottom mount": "bottom-mount",
+                          "Gasket": "gasket", "Rigid": "rigid", "Sandwich": "sandwich",
+                          "Clamped": "two-piece"})
+        self.assertEqual(drag.SOCKET_LABELS["assembly-mill-max315"],
+                         "Mill-Max 315 + pins (2.41 mm)")
+        self.assertEqual(drag.SOCKET_LABELS["assembly-low-profile45"],
+                         "4.5 mm machined + pins")
+        self.assertEqual(drag.SOCKET_LABELS["direct"], "Direct solder (0 mm)")
+        self.assertEqual(drag.PIN_LABELS["spring-pin"], "Spring pins")
+        self.assertEqual(drag.PIN_LABELS["machined-round-pin"], "Machined round pins")
+        self.assertEqual(drag.OVERLAP_DROP_SLIDER,
+                         '[role="slider"][aria-label="Skirt drop slider"]')
+        self.assertEqual(drag.SANDWICH_HEIGHT_SLIDER,
+                         '[role="slider"][aria-label="Top case height slider"]')
+        self.assertEqual(drag.MOUNTING_SECTION, '[data-case-finding="mounting"]')
+
+    def test_select_mounting_style_skips_apply_and_handles_staged_preview(self):
+        sandwich = {"revision": 7, "mechanical": {"architecture": {"kind": "sandwich"}}}
+        smoke = drag.Smoke(Mock())
+        smoke.project = Mock(return_value=sandwich)
+        smoke.select_option = Mock()
+        self.assertEqual(smoke.select_mounting_style("Sandwich"), sandwich)
+        smoke.select_option.assert_not_called()
+
+        # Direct commit: no Construction preview appears.
+        gasket = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}}}
+        direct = drag.Smoke(Mock())
+        direct.project = Mock(return_value=gasket)
+        direct.select_option = Mock()
+        direct.persisted_after = Mock(return_value=sandwich)
+        direct.evaluate = Mock(return_value=False)
+        direct.click = Mock()
+        self.assertEqual(direct.select_mounting_style("Sandwich"), sandwich)
+        direct.select_option.assert_called_once_with("Mounting style", "Sandwich")
+        direct.click.assert_not_called()
+
+        # Staged draft: the preview appears, Apply lands the single revision.
+        staged = drag.Smoke(Mock())
+        staged.project = Mock(return_value=gasket)
+        staged.select_option = Mock()
+        staged.persisted_after = Mock(side_effect=[None, sandwich, sandwich])
+        staged.evaluate = Mock(return_value=True)
+        staged.click = Mock()
+        self.assertEqual(staged.select_mounting_style("Sandwich"), sandwich)
+        staged.click.assert_called_once_with(f"{drag.CONSTRUCTION_PREVIEW} button", "Apply")
+
+    def test_slider_preview_moves_value_without_revision_and_enter_commits_once(self):
+        parse = drag.Smoke(Mock())
+        parse.evaluate = Mock(side_effect=["4.5", None, "bogus"])
+        self.assertEqual(parse.slider_value_now(drag.OVERLAP_DROP_SLIDER), 4.5)
+        self.assertIsNone(parse.slider_value_now(drag.OVERLAP_DROP_SLIDER))
+        self.assertIsNone(parse.slider_value_now(drag.OVERLAP_DROP_SLIDER))
+        parse.evaluate = Mock(return_value="3.3")
+        self.assertEqual(parse.slider_value(drag.SANDWICH_HEIGHT_SLIDER), 3.3)
+
+        smoke = drag.Smoke(Mock())
+        smoke.project = Mock(return_value={"revision": 10})
+        smoke.slider_value_now = Mock(side_effect=[4.0, 4.5])
+        smoke.focus_slider = Mock()
+        with patch.object(drag, "key") as mock_key:
+            self.assertEqual(smoke.slider_preview(drag.OVERLAP_DROP_SLIDER, 1), (4.0, 4.5))
+            mock_key.assert_called_once_with(smoke.browser, drag.ARROW_RIGHT,
+                                             "keyDown", "keyUp")
+        self.assertEqual(smoke.slider_value_now.call_count, 2)
+
+        committed = {"revision": 11}
+        smoke.persisted_after = Mock(return_value=committed)
+        with patch.object(drag, "key") as mock_key:
+            self.assertEqual(smoke.slider_commit_enter(drag.OVERLAP_DROP_SLIDER, 10),
+                             committed)
+            mock_key.assert_called_once_with(smoke.browser, drag.ENTER, "keyDown", "keyUp")
+
+        # A preview that moves the revision fails instead of silently committing.
+        bad_preview = drag.Smoke(Mock())
+        bad_preview.project = Mock(side_effect=[{"revision": 10}, {"revision": 11}])
+        bad_preview.slider_value_now = Mock(side_effect=[4.0, 4.5])
+        bad_preview.focus_slider = Mock()
+        with patch.object(drag, "key"), \
+                self.assertRaisesRegex(RuntimeError, "committed before Enter"):
+            bad_preview.slider_preview(drag.OVERLAP_DROP_SLIDER, 1)
+
+        # A commit landing anywhere but the next revision fails.
+        bad_commit = drag.Smoke(Mock())
+        bad_commit.persisted_after = Mock(return_value={"revision": 12})
+        with patch.object(drag, "key"), \
+                self.assertRaisesRegex(RuntimeError, "single revision"):
+            bad_commit.slider_commit_enter(drag.OVERLAP_DROP_SLIDER, 10)
+
+    def test_set_toggle_field_skips_click_when_already_set_and_waits_for_save(self):
+        smoke = drag.Smoke(Mock())
+        smoke.project = Mock(return_value={"revision": 10})
+        smoke.evaluate = Mock(return_value="true")
+        smoke.persisted_after = Mock()
+        self.assertEqual(smoke.set_toggle_field("Seam gasket", True), {"revision": 10})
+        smoke.persisted_after.assert_not_called()
+        state_js = smoke.evaluate.call_args.args[0]
+        self.assertIn('aria-checked', state_js)
+
+        toggled = drag.Smoke(Mock())
+        toggled.project = Mock(return_value={"revision": 10})
+        toggled.persisted_after = Mock(return_value={"revision": 11})
+        clicks = []
+
+        def eval_js(script, *args):
+            if "ctrl.click()" in script:
+                clicks.append(args[0])
+                return None
+            return "true" if clicks else "false"
+
+        toggled.evaluate = Mock(side_effect=eval_js)
+        self.assertEqual(toggled.set_toggle_field("Seam gasket", True), {"revision": 11})
+        self.assertEqual(clicks, ["Seam gasket"])
+
+    def test_choice_kv_and_select_helpers_use_stable_contracts(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(return_value="Overlapping")
+        self.assertEqual(smoke.choice_pressed(drag.OVERLAP_JOINT_GROUP), "Overlapping")
+        js, group = smoke.evaluate.call_args.args
+        self.assertIn('button[aria-pressed="true"]', js)
+        self.assertEqual(group, drag.OVERLAP_JOINT_GROUP)
+
+        smoke.click = Mock()
+        smoke.click_choice(drag.OVERLAP_JOINT_GROUP, "Flush")
+        smoke.click.assert_called_once_with(f"{drag.OVERLAP_JOINT_GROUP} button", "Flush")
+
+        smoke.evaluate = Mock(return_value="1.50 – 4.50 mm")
+        self.assertEqual(smoke.kv_value("Top case elevation"), "1.50 – 4.50 mm")
+        js, label, root = smoke.evaluate.call_args.args
+        self.assertIn(".od-kv", js)
+        self.assertEqual((label, root), ("Top case elevation", None))
+
+        smoke.evaluate = Mock(return_value="Mill-Max 315 + pins (2.41 mm)")
+        self.assertEqual(smoke.select_text("Socket"), "Mill-Max 315 + pins (2.41 mm)")
+        self.assertIn("aria-label", smoke.evaluate.call_args.args[0])
+
+    def test_restore_project_undos_to_exact_content_within_its_bound(self):
+        target = {"revision": 10, "mechanical": {"kind": "gasket"}}
+        smoke = drag.Smoke(Mock())
+        smoke.project = Mock(return_value=dict(target, revision=14))
+        smoke.exact_geometry_ready = Mock(return_value=True)
+        smoke.undo = Mock()
+        smoke.restore_project(target)
+        smoke.undo.assert_not_called()
+
+        mid = {"revision": 13, "mechanical": {"kind": "sandwich"}}
+        changed = {"revision": 12, "mechanical": {"kind": "sandwich", "layers": []}}
+        looping = drag.Smoke(Mock())
+        states = [changed, mid, dict(target, revision=15)]
+        progress = {"index": 0}
+        looping.project = Mock(side_effect=lambda: states[progress["index"]])
+        looping.undo = Mock(side_effect=lambda: progress.update(
+            index=min(progress["index"] + 1, len(states) - 1)))
+        looping.persisted_after = Mock(return_value=mid)
+        looping.exact_geometry_ready = Mock(return_value=True)
+        looping.restore_project(target)
+        self.assertEqual(looping.undo.call_count, 2)
+
+        stuck = drag.Smoke(Mock())
+        stuck.project = Mock(return_value=changed)
+        stuck.undo = Mock()
+        stuck.persisted_after = Mock(return_value=changed)
+        with self.assertRaisesRegex(RuntimeError, "did not revert"):
+            stuck.restore_project(target, max_undos=2)
+        self.assertEqual(stuck.undo.call_count, 2)
+
+    def test_case_overlap_tour_toggles_joint_previews_drop_and_restores(self):
+        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}}}
+        overlapped = {"revision": 11, "mechanical": {"architecture": {
+            "kind": "gasket", "twoPiece": {"overlap": {
+                "dropMm": 4.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
+                "edgeClearanceMm": 0.5}}}}}
+        committed = {"revision": 12, "mechanical": {"architecture": {
+            "kind": "gasket", "twoPiece": {"overlap": {
+                "dropMm": 5.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
+                "edgeClearanceMm": 0.5}}}}}
+        gasketed = {"revision": 13, "mechanical": {"architecture": {
+            "kind": "gasket", "twoPiece": {"overlap": {
+                "dropMm": 5.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
+                "edgeClearanceMm": 0.5,
+                "seamGasket": {"thicknessMm": 0.8, "widthMm": 1.0}}}}}}
+        ungasketed = {"revision": 14, "mechanical": {"architecture": {
+            "kind": "gasket", "twoPiece": {"overlap": {
+                "dropMm": 5.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
+                "edgeClearanceMm": 0.5}}}}}
+        flushed = {"revision": 15, "mechanical": {"architecture": {
+            "kind": "gasket", "twoPiece": {"overlap": None}}}}
+        chain = [tour_before, overlapped, committed, gasketed, ungasketed, flushed]
+        holder = {"current": tour_before, "phase": "flush"}
+
+        def make_smoke():
+            smoke = drag.Smoke(Mock())
+            smoke.open_construction_settings = Mock()
+            smoke.select_mounting_style = Mock()
+            smoke.exact_geometry_ready = Mock(return_value=True)
+            smoke.project = Mock(side_effect=lambda: holder["current"])
+            smoke.persisted_after = Mock(
+                side_effect=lambda rev: next((p for p in chain if p["revision"] > rev), None))
+
+            def click_choice(group, option):
+                holder["phase"] = "overlapping" if option == "Overlapping" else "flush"
+                holder["current"] = overlapped if option == "Overlapping" else flushed
+
+            smoke.click_choice = Mock(side_effect=click_choice)
+            smoke.choice_pressed = Mock(side_effect=["Flush", "Overlapping", "Flush"])
+            smoke.slider_preview = Mock(side_effect=[(4.0, 4.5), (4.0, 5.0)])
+            smoke.slider_commit_enter = Mock(
+                side_effect=lambda selector, rev: holder.update(current=committed) or committed)
+            smoke.slider_value_now = Mock(return_value=4.0)
+
+            def toggle(label, enabled):
+                holder["current"] = gasketed if enabled else ungasketed
+                return holder["current"]
+
+            smoke.set_toggle_field = Mock(side_effect=toggle)
+            smoke.restore_project = Mock()
+
+            def eval_js(script, *args):
+                target = args[0] if args else ""
+                if target == drag.OVERLAP_JOINT_GROUP:
+                    return True
+                if target == drag.SEAM_GASKET_THICKNESS_SLIDER:
+                    return holder["current"] is gasketed
+                if target in (drag.OVERLAP_DROP_SLIDER, drag.OVERLAP_THICKNESS_SLIDER,
+                              drag.OVERLAP_RADIAL_SLIDER, drag.OVERLAP_EDGE_SLIDER):
+                    return holder["phase"] == "overlapping"
+                return True
+
+            smoke.evaluate = Mock(side_effect=eval_js)
+            return smoke
+
+        smoke = make_smoke()
+        with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()) as stdout:
+            smoke.case_overlap_tour()
+        out = stdout.getvalue()
+        self.assertIn("PASS Case overlap joint switch with shared defaults", out)
+        self.assertIn("PASS Case overlap Skirt drop preview, Escape revert, and Enter commit", out)
+        self.assertIn("PASS Case overlap seam gasket toggle and defaults", out)
+        self.assertIn("PASS Case overlap Flush and exact restore", out)
+        smoke.select_mounting_style.assert_not_called()
+        smoke.restore_project.assert_called_once_with(tour_before)
+        self.assertEqual(smoke.slider_preview.call_args_list,
+                         [call(drag.OVERLAP_DROP_SLIDER, 1), call(drag.OVERLAP_DROP_SLIDER, 2)])
+
+        # Negative control: an overlap that skips the shared defaults fails loudly.
+        bad_chain = [dict(tour_before, revision=20)]
+        bad_overlap = {"revision": 21, "mechanical": {"architecture": {
+            "kind": "gasket", "twoPiece": {"overlap": {
+                "dropMm": 9.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
+                "edgeClearanceMm": 0.5}}}}}
+        bad_chain.append(bad_overlap)
+        bad = drag.Smoke(Mock())
+        bad.open_construction_settings = Mock()
+        bad.exact_geometry_ready = Mock(return_value=True)
+        bad.project = Mock(side_effect=lambda: bad_chain[0])
+        bad.persisted_after = Mock(return_value=bad_overlap)
+        bad.click_choice = Mock()
+        bad.choice_pressed = Mock(return_value="Flush")
+        bad.evaluate = Mock(side_effect=lambda script, *args:
+                                        not (args and args[0] == drag.OVERLAP_DROP_SLIDER))
+        with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "shared defaults"):
+            bad.case_overlap_tour()
+
+    def test_case_sandwich_tour_covers_readouts_height_and_fit_branches(self):
+        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}}}
+        sandwich = {"revision": 11, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
+            {"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
+            {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
+            {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
+            {"id": "bezel", "kind": "open-mid-frame", "thickness": 3.0}]}}}
+        committed = {"revision": 12, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
+            {"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
+            {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
+            {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
+            {"id": "bezel", "kind": "open-mid-frame", "thickness": 3.3}]}}}
+        fitted = {"revision": 13, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
+            {"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
+            {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
+            {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
+            {"id": "bezel", "kind": "open-mid-frame", "thickness": 4.0}]}}}
+        readouts = {"Top case elevation": "1.50 – 4.50 mm",
+                    "Top case wall thickness": "2.0 mm",
+                    "Minimum recommended height": "0.30 mm above plate"}
+
+        def make_smoke(fit_disabled):
+            holder = {"current": tour_before}
+            smoke = drag.Smoke(Mock())
+            smoke.open_construction_settings = Mock()
+            smoke.select_mounting_style = Mock(
+                side_effect=lambda style: holder.update(current=sandwich) or sandwich)
+            smoke.exact_geometry_ready = Mock(return_value=True)
+            smoke.project = Mock(side_effect=lambda: holder["current"])
+            smoke.kv_value = Mock(side_effect=lambda label: readouts[label])
+            smoke.slider_preview = Mock(return_value=(3.0, 3.3))
+            smoke.slider_commit_enter = Mock(
+                side_effect=lambda selector, rev: holder.update(current=committed) or committed)
+            smoke.persisted_after = Mock(return_value=fitted)
+            smoke.button = Mock(side_effect=lambda name: holder.update(current=fitted))
+            smoke.restore_project = Mock()
+
+            def eval_js(script, *args):
+                if "Fit to components" in script and "find(" in script:
+                    return fit_disabled
+                return True
+
+            smoke.evaluate = Mock(side_effect=eval_js)
+            return smoke, holder
+
+        smoke, _ = make_smoke(fit_disabled=True)
+        with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()) as stdout:
+            smoke.case_sandwich_tour()
+        out = stdout.getvalue()
+        self.assertIn("PASS Case sandwich controls and assistance readouts", out)
+        self.assertIn("PASS Case sandwich Top case height preview and Enter commit", out)
+        self.assertIn("PASS Case sandwich Fit to components already-fit guard", out)
+        self.assertIn("PASS Case sandwich exact restore", out)
+        smoke.select_mounting_style.assert_called_once_with("Sandwich")
+        smoke.button.assert_not_called()
+        smoke.restore_project.assert_called_once_with(tour_before)
+
+        smoke, _ = make_smoke(fit_disabled=False)
+        with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()) as stdout:
+            smoke.case_sandwich_tour()
+        self.assertIn("PASS Case sandwich Fit to components", stdout.getvalue())
+        smoke.button.assert_called_once_with("Fit to components")
+
+        # Negative control: a commit that drops the bezel delta fails loudly.
+        thin = {"revision": 12, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
+            {"id": "bezel", "kind": "open-mid-frame", "thickness": 3.0}]}}}
+        bad, _ = make_smoke(fit_disabled=True)
+        bad.slider_commit_enter = Mock(return_value=thin)
+        with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "previewed height delta"):
+            bad.case_sandwich_tour()
+
+    def test_case_socket_tour_covers_empty_and_rows_branches(self):
+        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}}}
+        empty = drag.Smoke(Mock())
+        empty.open_openings_section = Mock()
+        empty.project = Mock(return_value=tour_before)
+        empty.mounting_card_count = Mock(return_value=0)
+        empty.select_option = Mock()
+
+        def empty_eval(script, *args):
+            if "querySelector('h3')" in script:
+                return "MCU mounting"
+            if "p.od-hint" in script:
+                return "Place a controller, display or socketed part to edit its mounting."
+            return True
+
+        empty.evaluate = Mock(side_effect=empty_eval)
+        with patch("sys.stdout", new=io.StringIO()) as stdout:
+            empty.case_socket_tour()
+        self.assertIn("PASS Case MCU mounting empty wiring", stdout.getvalue())
+        empty.select_option.assert_not_called()
+
+        # Controller branch: two Socket switches move one part socket, readouts
+        # track the assembly, and Mating pins retarget the same part.
+        rows_before = {"revision": 20, "mechanical": {"architecture": {"kind": "gasket"}},
+                       "parts": [{"id": "m1", "properties": {}}]}
+        after_first = {"revision": 21, "mechanical": rows_before["mechanical"],
+                       "parts": [{"id": "m1", "properties": {"socket": {"kind": "direct"}}}]}
+        after_second = {"revision": 22, "mechanical": rows_before["mechanical"],
+                        "parts": [{"id": "m1", "properties": {"socket": {
+                            "kind": "assembly", "pcb": {"kind": "mill-max315"},
+                            "mcuPin": "machined-round-pin"}}}]}
+        after_pin = {"revision": 23, "mechanical": rows_before["mechanical"],
+                     "parts": [{"id": "m1", "properties": {"socket": {
+                         "kind": "assembly", "pcb": {"kind": "mill-max315"},
+                         "mcuPin": "spring-pin"}}}]}
+        chain = [after_first, after_second, after_pin]
+        rows = drag.Smoke(Mock())
+        rows.open_openings_section = Mock()
+        rows.project = Mock(return_value=rows_before)
+        rows.mounting_card_count = Mock(return_value=1)
+        rows.evaluate = Mock(return_value="MCU mounting")
+        rows.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
+        rows.select_option = Mock()
+        rows.persisted_after = Mock(side_effect=chain)
+        rows.kv_value = Mock(side_effect=lambda label, root=None: {
+            "Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
+            "Populated pins": "24", "Under-MCU clearance": "12.7 × 27.9 mm, 2.4 mm tall",
+        }[label])
+        rows.restore_project = Mock()
+        with patch("sys.stdout", new=io.StringIO()) as stdout:
+            rows.case_socket_tour()
+        out = stdout.getvalue()
+        self.assertIn("PASS Case MCU mounting Socket switch and readouts", out)
+        self.assertIn("PASS Case MCU mounting Mating pins switch", out)
+        self.assertIn("PASS Case MCU mounting exact restore", out)
+        self.assertEqual(rows.select_option.call_args_list,
+                         [call("Socket", "Direct solder (0 mm)"),
+                          call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
+                          call("Mating pins", "Spring pins")])
+        rows.restore_project.assert_called_once_with(rows_before)
+
+        # Negative control: a Socket switch that moves zero parts fails loudly.
+        stuck = drag.Smoke(Mock())
+        stuck.open_openings_section = Mock()
+        stuck.project = Mock(return_value=rows_before)
+        stuck.mounting_card_count = Mock(return_value=1)
+        stuck.evaluate = Mock(return_value="MCU mounting")
+        stuck.select_text = Mock(return_value="Library default · direct")
+        stuck.select_option = Mock()
+        stuck.persisted_after = Mock(return_value=rows_before)
+        with patch("sys.stdout", new=io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "exactly one part socket"):
+            stuck.case_socket_tour()
 
 
 if __name__ == "__main__":

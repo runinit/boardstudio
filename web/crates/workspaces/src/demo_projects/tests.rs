@@ -319,21 +319,46 @@ fn tagged_cuts(body: &boardstudio_model::model::CaseBody) -> Vec<TaggedCut> {
 /// Whether a port cutout sits along the exit ray from `from` toward `out`.
 /// The asserted rays run 25+ mm apart while cutouts span under 9 mm, so a
 /// match unambiguously attributes the cutout to its part.
-fn has_cut_along_ray(cuts: &[TaggedCut], from: Vec2, out: Vec2, reach: f64) -> bool {
+fn cut_hits_ray(cut: &TaggedCut, from: Vec2, out: Vec2, reach: f64) -> bool {
     use boardstudio_model::model::FeatureSemantic;
-    cuts.iter().any(|cut| {
-        cut.semantic == FeatureSemantic::PortCutout
-            && (0..=(reach as usize)).any(|step| {
-                let point = Vec2 {
-                    x: from.x + out.x * step as f64,
-                    y: from.y + out.y * step as f64,
-                };
-                point.x >= cut.min.x
-                    && point.x <= cut.max.x
-                    && point.y >= cut.min.y
-                    && point.y <= cut.max.y
-            })
-    })
+    cut.semantic == FeatureSemantic::PortCutout
+        && (0..=(reach as usize)).any(|step| {
+            let point = Vec2 {
+                x: from.x + out.x * step as f64,
+                y: from.y + out.y * step as f64,
+            };
+            point.x >= cut.min.x
+                && point.x <= cut.max.x
+                && point.y >= cut.min.y
+                && point.y <= cut.max.y
+        })
+}
+
+fn has_cut_along_ray(cuts: &[TaggedCut], from: Vec2, out: Vec2, reach: f64) -> bool {
+    cuts.iter().any(|cut| cut_hits_ray(cut, from, out, reach))
+}
+
+/// Sorted Z bands of the port cutouts sampled along an exit ray.
+fn cut_z_along_ray(cuts: &[TaggedCut], from: Vec2, out: Vec2, reach: f64) -> Vec<f64> {
+    let mut hits: Vec<f64> = cuts
+        .iter()
+        .filter(|cut| cut_hits_ray(cut, from, out, reach))
+        .map(|cut| cut.z)
+        .collect();
+    hits.sort_by(f64::total_cmp);
+    hits
+}
+
+/// USB-C exit ray of the left Split 42 nice!nano (USB faces +Y at the top-rear edge).
+fn mcu_left_usb_ray(doc: &ProjectDoc) -> (Vec2, Vec2) {
+    let at = doc
+        .parts
+        .iter()
+        .find(|part| part.id == "mcu-left")
+        .expect("mcu-left")
+        .pose
+        .at;
+    (at, Vec2 { x: 0.0, y: 1.0 })
 }
 
 #[test]
@@ -2073,4 +2098,447 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
         CoreEngine::prepare_case(&assembly.case)
             .unwrap_or_else(|e| panic!("seam {parting_seam_z:?}: prepare_case: {e}"));
     }
+}
+
+/// Wave 4 integrated socket proof: seating the Split 42 MCU on a Mill-Max 315
+/// paired assembly persists through save/reload and raises the shared USB-C
+/// datum end to end — the datum-driven corridor cutout along the MCU exit ray
+/// shifts by the 2.41 mm standoff while fixed-height cuts, the plate MCU
+/// opening, and the error-free resolve hold.
+#[test]
+fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
+    use boardstudio_core_mechanical_compilers::mechanical::change::PartMountingChange;
+    use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, Severity, SocketKind};
+
+    let target = MechanicalTarget::Board {
+        board_id: "demo-board".into(),
+    };
+    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: None,
+        }),
+    };
+    let resolve_all = |doc: &ProjectDoc| {
+        let (eff_doc, eff_contours) =
+            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
+                &doc, &target,
+            )
+            .expect("effective_document");
+        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        let prepared = CoreEngine::prepare_case(&assembly.case).expect("prepare_case");
+        (assembly, prepared)
+    };
+    let port_cuts = |prepared: &boardstudio_model::model::PreparedCaseAssemblyIR| {
+        prepared
+            .bodies
+            .iter()
+            .flat_map(|entry| tagged_cuts(&entry.body))
+            .collect::<Vec<_>>()
+    };
+
+    let doc = build_demo("Split 42");
+    let (from, out) = mcu_left_usb_ray(&doc);
+    let (baseline_assembly, baseline_prepared) = resolve_all(&doc);
+    assert!(
+        !baseline_assembly.generation_blocked
+            && baseline_assembly
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Severity::Error),
+        "baseline Split 42 must resolve cleanly: {:?}",
+        baseline_assembly.diagnostics
+    );
+    let baseline_z = cut_z_along_ray(&port_cuts(&baseline_prepared), from, out, 30.0);
+    assert!(
+        !baseline_z.is_empty(),
+        "baseline Split 42 must cut USB along the mcu-left ray"
+    );
+
+    let socket = SocketKind::Assembly {
+        pcb: PcbSocketPreset::MillMax315,
+        mcu_pin: McuPinPreset::MachinedRoundPin,
+    };
+    let mut builder = DemoBuilder::open(doc).expect("open");
+    let (seated_doc, _) = builder
+        .commit(change(MechanicalChange::PartMounting(
+            PartMountingChange::SetSocket {
+                part_id: "mcu-left".into(),
+                socket: Some(socket),
+            },
+        )))
+        .expect("seat mcu-left on Mill-Max 315");
+    let seated_part = seated_doc
+        .parts
+        .iter()
+        .find(|part| part.id == "mcu-left")
+        .expect("mcu-left");
+    assert_eq!(seated_part.socket_kind(), Some(socket));
+
+    let (seated_assembly, seated_prepared) = resolve_all(&seated_doc);
+    let seated_errors: Vec<_> = seated_assembly
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        !seated_assembly.generation_blocked && seated_errors.is_empty(),
+        "socketed Split 42 must resolve cleanly: {:?}",
+        seated_assembly.diagnostics
+    );
+    let seated_z = cut_z_along_ray(&port_cuts(&seated_prepared), from, out, 30.0);
+    assert_eq!(
+        seated_z.len(),
+        baseline_z.len(),
+        "socketing must move USB cuts, not add or drop them: {baseline_z:?} -> {seated_z:?}"
+    );
+    // The datum-driven corridor cut rides the 2.41 mm standoff exactly; the
+    // fixed-height case cuts stay put.
+    assert!(
+        (seated_z[0] - baseline_z[0] - 2.41).abs() < 0.05,
+        "the corridor USB cut must ride the 2.41 mm seating datum: {baseline_z:?} -> {seated_z:?}"
+    );
+    for (before, after) in baseline_z.iter().zip(&seated_z).skip(1) {
+        assert!(
+            (after - before).abs() < 1e-9,
+            "fixed-height USB cuts must not move with the socket: {baseline_z:?} -> {seated_z:?}"
+        );
+    }
+    for x in [from.x, -from.x] {
+        let at = Vec2 { x, y: from.y };
+        assert!(
+            !boardstudio_core_kernel::geometry2d::inside_outline(
+                at,
+                &seated_assembly.plate_contours
+            ),
+            "socketed Split 42 must keep the MCU plate opening cut at {at:?}"
+        );
+    }
+
+    // Save/reload preserves the socket and the clean resolve.
+    let reloaded: ProjectDoc =
+        serde_json::from_value(serde_json::to_value(&seated_doc).expect("serialize"))
+            .expect("deserialize");
+    let reloaded_part = reloaded
+        .parts
+        .iter()
+        .find(|part| part.id == "mcu-left")
+        .expect("mcu-left");
+    assert_eq!(reloaded_part.socket_kind(), Some(socket));
+    let (reloaded_assembly, _) = resolve_all(&reloaded);
+    assert!(
+        !reloaded_assembly.generation_blocked
+            && reloaded_assembly
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Severity::Error),
+        "reloaded socketed Split 42 must resolve cleanly: {:?}",
+        reloaded_assembly.diagnostics
+    );
+}
+
+/// Wave 4 integrated overlap proof: an overlapping gasket shell on Split 42
+/// preserves the interior cavity exactly (plate contours identical to Flush)
+/// and expands the exterior bodies. The shroud pushes the demo's deep USB
+/// wall past the cable max recess, so the default skirt reports exactly that
+/// documented DFM conflict and withholds the unseat-able opening; a tighter
+/// skirt clears the limit and cuts USB again.
+#[test]
+fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
+    use boardstudio_model::model::{SeamGasketSpec, Severity, ShellOverlapSpec, TwoPieceSpec};
+
+    let target = MechanicalTarget::Board {
+        board_id: "demo-board".into(),
+    };
+    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: None,
+        }),
+    };
+    let resolve_all = |doc: &ProjectDoc| {
+        let (eff_doc, eff_contours) =
+            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
+                &doc, &target,
+            )
+            .expect("effective_document");
+        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        let prepared = CoreEngine::prepare_case(&assembly.case).expect("prepare_case");
+        (assembly, prepared)
+    };
+
+    let doc = build_demo("Split 42");
+    let (from, out) = mcu_left_usb_ray(&doc);
+    let (baseline_assembly, baseline_prepared) = resolve_all(&doc);
+    let baseline_json = serde_json::to_value(&baseline_prepared).expect("serialize");
+    let gasket_with_overlap = |doc: &ProjectDoc, overlap: ShellOverlapSpec| {
+        let mut arch = doc
+            .mechanical
+            .as_ref()
+            .expect("demo mechanical")
+            .architecture
+            .clone();
+        match &mut arch {
+            EnclosureArchitecture::Gasket { two_piece, .. } => {
+                *two_piece = Some(TwoPieceSpec {
+                    bezel_top_height: 8.0,
+                    bezel_margin: 2.0,
+                    bezel_overhang: 2.0,
+                    parting_seam_z: None,
+                    lip: None,
+                    blocker: None,
+                    overlap: Some(overlap),
+                });
+            }
+            other => panic!("Split 42 must stay Gasket, got {other:?}"),
+        }
+        arch
+    };
+    let overlap = ShellOverlapSpec {
+        drop_mm: 4.0,
+        skirt_thickness_mm: 2.0,
+        radial_clearance_mm: 0.3,
+        edge_clearance_mm: 0.5,
+        seam_gasket: None,
+    };
+
+    let overlap_arch = gasket_with_overlap(&doc, overlap);
+    let mut builder = DemoBuilder::open(doc).expect("open");
+    let (overlapped_doc, _) = builder
+        .commit(change(MechanicalChange::SetArchitecture(overlap_arch)))
+        .expect("overlap");
+    assert!(
+        matches!(
+            &overlapped_doc.mechanical.as_ref().expect("mech").architecture,
+            EnclosureArchitecture::Gasket {
+                two_piece: Some(spec),
+                ..
+            } if spec.overlap == Some(overlap)
+        ),
+        "overlap switch must persist the skirt spec"
+    );
+    let (overlapped_assembly, overlapped_prepared) = resolve_all(&overlapped_doc);
+    let overlap_errors: Vec<_> = overlapped_assembly
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        !overlap_errors.is_empty()
+            && overlap_errors
+                .iter()
+                .all(|d| d.id.starts_with("mechanical:usb-recess-blocked:")),
+        "the default skirt must report only the USB-recess DFM conflict: {:?}",
+        overlapped_assembly.diagnostics
+    );
+    assert_eq!(
+        overlapped_assembly.plate_contours, baseline_assembly.plate_contours,
+        "the overlapping shroud must preserve the interior cavity exactly"
+    );
+    assert_ne!(
+        serde_json::to_value(&overlapped_prepared).expect("serialize"),
+        baseline_json,
+        "the overlapping shroud must expand the exterior bodies"
+    );
+    let port_cuts: Vec<TaggedCut> = overlapped_prepared
+        .bodies
+        .iter()
+        .flat_map(|entry| tagged_cuts(&entry.body))
+        .collect();
+    assert!(
+        !has_cut_along_ray(&port_cuts, from, out, 30.0),
+        "a recess-blocked opening must be withheld, not cut: {port_cuts:?}"
+    );
+
+    // The 0.8 x 1.0 seam gasket groove breaks the demo's 2 mm minimum wall
+    // to the interior cavity, so it reports exactly that DFM conflict.
+    let sealed_overlap = ShellOverlapSpec {
+        seam_gasket: Some(SeamGasketSpec {
+            thickness_mm: 0.8,
+            width_mm: 1.0,
+        }),
+        ..overlap
+    };
+    let sealed_arch = gasket_with_overlap(&overlapped_doc, sealed_overlap);
+    let (sealed_doc, _) = builder
+        .commit(change(MechanicalChange::SetArchitecture(sealed_arch)))
+        .expect("seam gasket");
+    let (sealed_assembly, _) = resolve_all(&sealed_doc);
+    let sealed_errors: Vec<_> = sealed_assembly
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        sealed_errors.len() == 1 && sealed_errors[0].id == "mechanical:gasket-layout",
+        "the seam gasket must report only the min-wall DFM conflict: {:?}",
+        sealed_assembly.diagnostics
+    );
+
+    // A tighter skirt pulls the wall back inside the cable max recess.
+    let tight_overlap = ShellOverlapSpec {
+        drop_mm: 2.0,
+        skirt_thickness_mm: 1.0,
+        radial_clearance_mm: 0.2,
+        edge_clearance_mm: 0.3,
+        seam_gasket: None,
+    };
+    let tight_arch = gasket_with_overlap(&overlapped_doc, tight_overlap);
+    let (tight_doc, _) = builder
+        .commit(change(MechanicalChange::SetArchitecture(tight_arch)))
+        .expect("tight skirt");
+    let (tight_assembly, tight_prepared) = resolve_all(&tight_doc);
+    assert!(
+        !tight_assembly.generation_blocked
+            && tight_assembly
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Severity::Error),
+        "a tighter skirt must clear the recess limit: {:?}",
+        tight_assembly.diagnostics
+    );
+    assert_eq!(
+        tight_assembly.plate_contours, baseline_assembly.plate_contours,
+        "the tighter shroud must preserve the interior cavity exactly"
+    );
+    let tight_cuts: Vec<TaggedCut> = tight_prepared
+        .bodies
+        .iter()
+        .flat_map(|entry| tagged_cuts(&entry.body))
+        .collect();
+    assert!(
+        has_cut_along_ray(&tight_cuts, from, out, 30.0),
+        "the tighter shell must still cut USB along the mcu-left ray"
+    );
+}
+
+/// Wave 4 integrated Sandwich proof: a thin upper bezel warns with explicit
+/// raise guidance while keeping the USB opening (top-edge notch path), and
+/// raising the bezel clears the warning with an enclosed USB cutout.
+#[test]
+fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb() {
+    use boardstudio_model::model::{Severity, StackLayerKind, StackLayerSpec};
+
+    let target = MechanicalTarget::Board {
+        board_id: "demo-board".into(),
+    };
+    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: None,
+        }),
+    };
+    let resolve_all = |doc: &ProjectDoc| {
+        let (eff_doc, eff_contours) =
+            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
+                &doc, &target,
+            )
+            .expect("effective_document");
+        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        let prepared = CoreEngine::prepare_case(&assembly.case).expect("prepare_case");
+        (assembly, prepared)
+    };
+    let layers_with_bezel = |thickness: f64| {
+        vec![
+            StackLayerSpec {
+                id: "bottom".into(),
+                name: "Bottom plate".into(),
+                kind: StackLayerKind::ClosedPlate,
+                thickness: 3.0,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "mid".into(),
+                name: "Mid frame".into(),
+                kind: StackLayerKind::OpenMidFrame,
+                thickness: 8.1,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "plate".into(),
+                name: "Switch plate".into(),
+                kind: StackLayerKind::SwitchPlate,
+                thickness: 1.5,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "bezel".into(),
+                name: "Upper bezel".into(),
+                kind: StackLayerKind::OpenMidFrame,
+                thickness,
+                inset: None,
+            },
+        ]
+    };
+
+    let doc = build_demo("Split 42");
+    let (from, out) = mcu_left_usb_ray(&doc);
+    let mut builder = DemoBuilder::open(doc).expect("open");
+    let (thin_doc, _) = builder
+        .commit(change(MechanicalChange::SetArchitecture(
+            EnclosureArchitecture::Sandwich {
+                layers: layers_with_bezel(1.0),
+            },
+        )))
+        .expect("thin bezel");
+    let (thin_assembly, thin_prepared) = resolve_all(&thin_doc);
+    let headroom: Vec<_> = thin_assembly
+        .diagnostics
+        .iter()
+        .filter(|d| d.id == "mechanical:sandwich-usb-headroom")
+        .collect();
+    assert!(
+        !headroom.is_empty()
+            && headroom
+                .iter()
+                .all(|d| d.severity == Severity::Warning && d.message.contains("bezel")),
+        "a thin bezel must warn with bezel raise guidance: {:?}",
+        thin_assembly.diagnostics
+    );
+    assert!(
+        thin_assembly
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error),
+        "a thin bezel must warn, not error: {:?}",
+        thin_assembly.diagnostics
+    );
+    let thin_cuts: Vec<TaggedCut> = thin_prepared
+        .bodies
+        .iter()
+        .flat_map(|entry| tagged_cuts(&entry.body))
+        .collect();
+    assert!(
+        has_cut_along_ray(&thin_cuts, from, out, 30.0),
+        "a thin bezel must keep the USB opening (notch path)"
+    );
+
+    let (thick_doc, _) = builder
+        .commit(change(MechanicalChange::SetArchitecture(
+            EnclosureArchitecture::Sandwich {
+                layers: layers_with_bezel(8.0),
+            },
+        )))
+        .expect("thick bezel");
+    let (thick_assembly, thick_prepared) = resolve_all(&thick_doc);
+    assert!(
+        thick_assembly
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error && d.id != "mechanical:sandwich-usb-headroom"),
+        "raising the bezel must enclose USB with no headroom warning: {:?}",
+        thick_assembly.diagnostics
+    );
+    let thick_cuts: Vec<TaggedCut> = thick_prepared
+        .bodies
+        .iter()
+        .flat_map(|entry| tagged_cuts(&entry.body))
+        .collect();
+    assert!(
+        has_cut_along_ray(&thick_cuts, from, out, 30.0),
+        "a raised bezel must keep the enclosed USB cutout"
+    );
 }
