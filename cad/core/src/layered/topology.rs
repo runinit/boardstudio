@@ -427,63 +427,210 @@ fn ring_wire(
     }
     Ok(edges)
 }
-fn profile_area(profile: &Profile) -> f64 {
-    profile
-        .iter()
-        .map(|r| r.outer().area().abs() - r.holes().iter().map(|h| h.area().abs()).sum::<f64>())
-        .sum()
-}
-
-fn profile_bounds(profile: &Profile) -> Option<[f64; 4]> {
-    let mut bounds: Option<[f64; 4]> = None;
-    for region in profile {
-        if let Some(b) = region.outer().cached_bounds() {
-            bounds = Some(match bounds {
-                None => b,
-                Some([x0, y0, x1, y1]) => [x0.min(b[0]), y0.min(b[1]), x1.max(b[2]), y1.max(b[3])],
-            });
-        }
-    }
-    bounds
-}
-
-/// Whether `minuend - subtrahend` is empty without running the boolean: equal
-/// outer bounds with smaller-or-equal area indicates a subset with a notch or
-/// hole difference (e.g., a C-shape frame after a partial-Z USB cut versus the
-/// full frame below). Cavalier fails on such empty subsets with shared notch
-/// boundaries, so caps skip the boolean and return empty directly.
-fn is_subset_empty(minuend: &Profile, subtrahend: &Profile) -> bool {
-    if minuend.is_empty() {
-        return true;
-    }
-    if subtrahend.is_empty() {
+/// Whether two ordered-CSG profiles are exactly identical (same regions in
+/// order, same rings by `same_path`). Matches identical Extrude/StepRabbet
+/// bases across a band interface; `from_rings` is deterministic, so order
+/// matters. Fails closed (false) on reordered holes; the caller falls back to
+/// the exact boolean.
+fn profiles_identical(a: &Profile, b: &Profile) -> bool {
+    if a.len() != b.len() {
         return false;
     }
-    if profile_area(minuend) > profile_area(subtrahend) + 1e-9 {
+    for (ra, rb) in a.iter().zip(b) {
+        if !ra.outer().same_path(rb.outer()) {
+            return false;
+        }
+        if ra.holes().len() != rb.holes().len() {
+            return false;
+        }
+        for (ha, hb) in ra.holes().iter().zip(rb.holes()) {
+            if !ha.same_path(hb) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether two features add/subtract identical 2D geometry (same polarity,
+/// same rings/profiles by `same_path`, neither conical). Spans and ids are
+/// ignored: only the 2D shape at the shared interface Z matters.
+fn features_identical(a: &Feature, b: &Feature) -> bool {
+    if a.add != b.add || a.cone.is_some() || b.cone.is_some() {
         return false;
     }
-    match (profile_bounds(minuend), profile_bounds(subtrahend)) {
-        (Some(a), Some(b)) => {
-            (a[0] - b[0]).abs() <= 1e-9
-                && (a[1] - b[1]).abs() <= 1e-9
-                && (a[2] - b[2]).abs() <= 1e-9
-                && (a[3] - b[3]).abs() <= 1e-9
-        }
+    match (&a.profile, &b.profile) {
+        (Some(pa), Some(pb)) => profiles_identical(pa, pb),
+        (None, None) => a.ring.same_path(&b.ring),
         _ => false,
     }
 }
 
-fn subtract_or_empty(minuend: &Profile, subtrahend: &Profile, context: &str) -> Result<Profile> {
-    match contours::subtract_profile(minuend, subtrahend) {
-        Ok(profile) => Ok(profile),
-        Err(error) => {
-            if is_subset_empty(minuend, subtrahend) {
-                Ok(Vec::new())
-            } else {
-                Err(format!("{context}: {error}"))
+/// Whether the active features in `mask` apply all adds before all subs (no
+/// interleaving). Ordered unions/differences are monotone, but interleaved
+/// adds/subs make subset reasoning order-dependent, so the proof fails closed.
+fn adds_before_subs(features: &[Feature], mask: &[bool]) -> bool {
+    let mut seen_sub = false;
+    for (f, &active) in features.iter().zip(mask) {
+        if !active {
+            continue;
+        }
+        if f.add {
+            if seen_sub {
+                return false;
             }
+        } else {
+            seen_sub = true;
         }
     }
+    true
+}
+
+/// Whether every feature in `need` matches a distinct identical feature in
+/// `have` (multiset inclusion by `features_identical`). Proves add-subset
+/// (minuend adds ⊆ subtrahend adds) and sub-superset (each subtrahend sub has
+/// a matching minuend sub).
+fn multiset_included(need: &[&Feature], have: &[&Feature]) -> bool {
+    if need.len() > have.len() {
+        return false;
+    }
+    let mut used = vec![false; have.len()];
+    'outer: for n in need {
+        for (i, h) in have.iter().enumerate() {
+            if !used[i] && features_identical(n, h) {
+                used[i] = true;
+                continue 'outer;
+            }
+        }
+        return false;
+    }
+    true
+}
+
+/// Sound feature-level proof that `minuend - subtrahend` is empty at a band
+/// interface, without running the 2D boolean.
+///
+/// `minuend_band`/`subtrahend_band` are the bands that built the profiles
+/// (`None` past the stack ends means empty: no initial, no active features).
+/// When the minuend side's active adds are a subset of the subtrahend's
+/// (identical geometry, adds-before-subs on both sides, no conical features
+/// active on either side) and its subs are a superset, ordered-CSG
+/// monotonicity guarantees containment: union is commutative (equal multisets
+/// give equal bases, subsets give sub-bases) and differences after the base
+/// equal base-minus-union (a superset of subs removes more). Identical Extrude
+/// swaps (lower-skirt off, same-profile top-bezel on) cancel as equal
+/// multisets, so a partial-Z USB notch (an extra sub on the C-shape side)
+/// proves the C-shape ⊆ frame without touching Cavalier's shared-notch
+/// degeneracy. Anything else fails closed (returns false; the caller runs the
+/// exact boolean and fails closed on error). Equal bounds with smaller area do
+/// NOT prove containment (see the unequal-notch counterexample below).
+fn proves_subset(
+    features: &[Feature],
+    minuend_band: Option<&Band>,
+    subtrahend_band: Option<&Band>,
+) -> bool {
+    let empty: Vec<bool> = vec![false; features.len()];
+    let (mask_m, init_m) = minuend_band.map_or((empty.as_slice(), false), |b| {
+        (b.active.as_slice(), b.initial)
+    });
+    let (mask_s, init_s) = subtrahend_band.map_or((empty.as_slice(), false), |b| {
+        (b.active.as_slice(), b.initial)
+    });
+    // Conical features vary with Z; their rings at the interface need geometric
+    // proof, so fail closed whenever any cone is active on either side.
+    if features
+        .iter()
+        .zip(mask_m)
+        .any(|(f, &a)| a && f.cone.is_some())
+        || features
+            .iter()
+            .zip(mask_s)
+            .any(|(f, &a)| a && f.cone.is_some())
+    {
+        return false;
+    }
+    // Identical active sets + identical initial at the same interface Z give
+    // identical deterministic builds, hence equal profiles and empty difference.
+    if init_m == init_s && mask_m == mask_s {
+        return true;
+    }
+    let minuend_has_base = init_m || features.iter().zip(mask_m).any(|(f, &a)| a && f.add);
+    if !minuend_has_base {
+        // No base and no adds builds empty by construction, hence empty ⊆ anything.
+        return true;
+    }
+    let subtrahend_has_base = init_s || features.iter().zip(mask_s).any(|(f, &a)| a && f.add);
+    if !subtrahend_has_base {
+        // Non-empty minuend cannot sit inside an empty subtrahend.
+        return false;
+    }
+    if init_m && !init_s {
+        // Minuend's PCB base has no proven cover in the subtrahend's adds.
+        return false;
+    }
+    if !adds_before_subs(features, mask_m) || !adds_before_subs(features, mask_s) {
+        return false;
+    }
+    let adds_m: Vec<&Feature> = features
+        .iter()
+        .zip(mask_m)
+        .filter(|item| *item.1 && item.0.add)
+        .map(|(f, _)| f)
+        .collect();
+    let adds_s: Vec<&Feature> = features
+        .iter()
+        .zip(mask_s)
+        .filter(|item| *item.1 && item.0.add)
+        .map(|(f, _)| f)
+        .collect();
+    let subs_m: Vec<&Feature> = features
+        .iter()
+        .zip(mask_m)
+        .filter(|item| *item.1 && !item.0.add)
+        .map(|(f, _)| f)
+        .collect();
+    let subs_s: Vec<&Feature> = features
+        .iter()
+        .zip(mask_s)
+        .filter(|item| *item.1 && !item.0.add)
+        .map(|(f, _)| f)
+        .collect();
+    // Minuend base ⊆ subtrahend base (adds subset) and minuend subtracts ⊇
+    // (each subtrahend sub matched in the minuend) imply minuend ⊆ subtrahend.
+    multiset_included(&adds_m, &adds_s) && multiset_included(&subs_s, &subs_m)
+}
+
+/// Computes `minuend - subtrahend` for a cap at `z`, proving empty via ordered-
+/// CSG features when possible and failing closed otherwise.
+///
+/// `minuend_band`/`subtrahend_band` built the profiles (`None` past the stack
+/// ends). Trivially empty/equal profiles and feature-proven containment return
+/// without running Cavalier; anything else runs the exact boolean and
+/// propagates its error. There is no bounds/area fallback: equal bounds with
+/// smaller-or-equal area do not prove containment.
+#[allow(clippy::too_many_arguments)]
+fn cap_difference(
+    minuend: &Rc<Profile>,
+    subtrahend: &Rc<Profile>,
+    features: &[Feature],
+    minuend_band: Option<&Band>,
+    subtrahend_band: Option<&Band>,
+    context: &str,
+    z: f64,
+) -> Result<Profile> {
+    if minuend.is_empty() {
+        return Ok(Vec::new());
+    }
+    if subtrahend.is_empty() {
+        return Ok((**minuend).clone());
+    }
+    if Rc::ptr_eq(minuend, subtrahend) {
+        return Ok(Vec::new());
+    }
+    if proves_subset(features, minuend_band, subtrahend_band) {
+        return Ok(Vec::new());
+    }
+    contours::subtract_profile(minuend, subtrahend).map_err(|e| format!("{context} at z={z}: {e}"))
 }
 
 fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
@@ -533,14 +680,14 @@ fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
         if shrinks {
             caps.push(Cap {
                 z,
-                profile: subtract_or_empty(&below, &above, &format!("upper cap at z={z}"))?,
+                profile: cap_difference(&below, &above, features, previous, next, "upper cap", z)?,
                 up: true,
             });
         }
         if grows {
             caps.push(Cap {
                 z,
-                profile: subtract_or_empty(&above, &below, &format!("lower cap at z={z}"))?,
+                profile: cap_difference(&above, &below, features, next, previous, "lower cap", z)?,
                 up: false,
             });
         }
@@ -1252,5 +1399,124 @@ mod tests {
             assert_eq!(a.lines, b.lines);
             assert_eq!(a.circles, b.circles);
         }
+    }
+
+    #[test]
+    fn equal_bounds_unequal_notches_do_not_prove_containment() {
+        // Same outer bounds (0,0..10,10) and same area (92), but notches on
+        // opposite sides: C1 lacks the top middle, C2 lacks the bottom middle.
+        // The old bounds+area heuristic claimed C1 ⊆ C2 (empty difference);
+        // the true difference is the 2x4 bottom notch (non-empty).
+        let c1 = poly(&[
+            [0., 0.],
+            [10., 0.],
+            [10., 10.],
+            [6., 10.],
+            [6., 6.],
+            [4., 6.],
+            [4., 10.],
+            [0., 10.],
+        ]);
+        let c2 = poly(&[
+            [0., 0.],
+            [4., 0.],
+            [4., 4.],
+            [6., 4.],
+            [6., 0.],
+            [10., 0.],
+            [10., 10.],
+            [0., 10.],
+        ]);
+        let p1 = contours::from_rings(vec![(c1, true)]).unwrap();
+        let p2 = contours::from_rings(vec![(c2, true)]).unwrap();
+        assert_eq!(p1.len(), 1);
+        assert_eq!(p2.len(), 1);
+        for p in [&p1, &p2] {
+            let area: f64 = p
+                .iter()
+                .map(|r| {
+                    r.outer().area().abs() - r.holes().iter().map(|h| h.area().abs()).sum::<f64>()
+                })
+                .sum();
+            assert!((area - 92.0).abs() < 1e-9, "area {area} != 92");
+            assert_eq!(
+                p[0].outer().cached_bounds(),
+                Some([0., 0., 10., 10.]),
+                "counterexample needs equal bounds"
+            );
+        }
+        let diff = contours::subtract_profile(&p1, &p2).expect("distinct notches subtract cleanly");
+        assert!(
+            !diff.is_empty(),
+            "equal bounds + equal area must not claim empty"
+        );
+        let diff_area: f64 = diff
+            .iter()
+            .map(|r| r.outer().area().abs() - r.holes().iter().map(|h| h.area().abs()).sum::<f64>())
+            .sum();
+        assert!(
+            (diff_area - 8.0).abs() < 1e-9,
+            "diff area {diff_area} != 8 (bottom notch)"
+        );
+    }
+
+    #[test]
+    fn feature_subset_proof_accepts_identical_swap_plus_notch_and_rejects_swapped_notches() {
+        // Base frame: outer 0,0..10,10 with hole 2,2..8,8 (two identical
+        // Extrudes with different ids, as lower-skirt/top-bezel). Notches are
+        // 2-wide rects joining the outer to the hole on opposite sides.
+        let outer = poly(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.]]);
+        let hole = poly(&[[2., 2.], [2., 8.], [8., 8.], [8., 2.]]);
+        let frame =
+            || contours::from_rings(vec![(outer.clone(), true), (hole.clone(), false)]).unwrap();
+        let notch_top = poly(&[[4., 6.], [6., 6.], [6., 10.], [4., 10.]]);
+        let notch_bottom = poly(&[[4., 0.], [6., 0.], [6., 4.], [4., 4.]]);
+        let feature = |id: &str, ring: Ring, profile: Option<Profile>, add: bool| Feature {
+            id: id.into(),
+            ring,
+            low: 0.,
+            high: 1.,
+            add,
+            cone: None,
+            profile,
+        };
+        let base1 = feature("lower", outer.clone(), Some(frame()), true);
+        let base2 = feature("upper", outer.clone(), Some(frame()), true);
+        let top = feature("notch-top", notch_top, None, false);
+        let bottom = feature("notch-bottom", notch_bottom, None, false);
+        let band = |active: Vec<bool>| Band {
+            low: 0.,
+            high: 1.,
+            initial: false,
+            active,
+            lower: Rc::new(Vec::new()),
+            upper: Rc::new(Vec::new()),
+        };
+        // True subset (Wave 4 C-shape ⊆ frame): minuend swaps in the identical
+        // upper base plus the top notch; subtrahend keeps the lower base alone.
+        // Features: [base1, base2, top, bottom].
+        let features = vec![base1, base2, top, bottom];
+        let c_shape = band(vec![false, true, true, false]);
+        let full_frame = band(vec![true, false, false, false]);
+        assert!(
+            proves_subset(&features, Some(&c_shape), Some(&full_frame)),
+            "identical Extrude swap + extra notch must prove C-shape ⊆ frame"
+        );
+        assert!(
+            !proves_subset(&features, Some(&full_frame), Some(&c_shape)),
+            "frame ⊈ C-shape (missing notch sub)"
+        );
+        // Counterexample: same base, notches on opposite sides. Neither side's
+        // subs cover the other's, so neither direction proves.
+        let c_top = band(vec![true, false, true, false]);
+        let c_bottom = band(vec![true, false, false, true]);
+        assert!(
+            !proves_subset(&features, Some(&c_top), Some(&c_bottom)),
+            "top-notch C-shape ⊈ bottom-notch C-shape"
+        );
+        assert!(
+            !proves_subset(&features, Some(&c_bottom), Some(&c_top)),
+            "bottom-notch C-shape ⊈ top-notch C-shape"
+        );
     }
 }

@@ -285,7 +285,7 @@ fn same_circle(a: &CircleSource, b: &CircleSource) -> bool {
     a.center == b.center && a.radius == b.radius
 }
 
-fn proven_coincident(a: &Ring, b: &Ring) -> bool {
+pub(super) fn proven_coincident(a: &Ring, b: &Ring) -> bool {
     let circle = |ring: &Ring| -> Option<([f64; 2], f64)> {
         let Some(Some(Source::Circle(first))) = ring.sources().first() else {
             return None;

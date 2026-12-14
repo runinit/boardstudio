@@ -359,6 +359,42 @@ fn validate_constrained_unions(layered_ops: &[BodyOp], features: &[Feature]) -> 
     Ok(())
 }
 
+/// Removes ring-based subtracts whose 2D geometry exactly coincides with a hole
+/// already present in a covering Extrude (switchless flush lids extrude the
+/// window as a hole and also subtract the same cavity ring over the wall band).
+/// Coincidence is exact (`proven_coincident`, no tolerance) and the Extrude
+/// span must cover the subtract span, so removal cannot change any band
+/// profile: wherever the subtract is active, the Extrude is active with the
+/// same void already absent. Without this, the redundant pair trips band-cap
+/// booleans on shared hole/cavity boundaries.
+fn dedupe_redundant_subtracts(features: &mut Vec<Feature>) {
+    let mut holes: Vec<(Ring, [f64; 2])> = Vec::new();
+    for f in features.iter() {
+        if !f.add || f.cone.is_some() {
+            continue;
+        }
+        let Some(profile) = &f.profile else {
+            continue;
+        };
+        for region in profile {
+            for hole in region.holes() {
+                holes.push((hole.clone(), [f.low, f.high]));
+            }
+        }
+    }
+    if holes.is_empty() {
+        return;
+    }
+    features.retain(|f| {
+        if f.add || f.cone.is_some() || f.profile.is_some() {
+            return true;
+        }
+        !holes.iter().any(|(hole, span)| {
+            span[0] <= f.low && f.high <= span[1] && contours::proven_coincident(&f.ring, hole)
+        })
+    });
+}
+
 fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>), String> {
     let mut features = Vec::with_capacity(layered_ops.len());
     let mut spans = Vec::with_capacity(layered_ops.len());
@@ -376,6 +412,7 @@ fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>),
         feature.high = high;
     }
     validate_constrained_unions(layered_ops, &features)?;
+    dedupe_redundant_subtracts(&mut features);
     Ok((features, heights))
 }
 
