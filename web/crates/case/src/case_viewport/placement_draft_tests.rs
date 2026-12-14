@@ -5736,3 +5736,109 @@ fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
             .any(|p| p.id.starts_with("live-proxy:battery-"))
     );
 }
+
+#[test]
+fn non_degrading_raf_drag_probes_do_not_dirty_height_map_signal_and_degraded_skips_probe() {
+    use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
+    use std::cell::Cell;
+
+    #[derive(Clone)]
+    struct RenderCounter(Rc<Cell<usize>>);
+    impl PartialEq for RenderCounter {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[component]
+    fn HeightMapSubscriber(counter: RenderCounter) -> Element {
+        let controller = use_context::<PlacementDraftController>();
+        let _state = controller.height_map_state();
+        counter.0.set(counter.0.get() + 1);
+        rsx! {}
+    }
+
+    let renders = Rc::new(Cell::new(0));
+    fn app() -> Element {
+        let controller = use_placement_draft_controller();
+        let transient = use_signal(TransientView::default);
+        let counter = use_context::<RenderCounter>();
+        use_context_provider(|| controller);
+        use_context_provider(|| transient);
+        rsx! {
+            HeightMapSubscriber { counter }
+        }
+    }
+
+    let mut dom = VirtualDom::new(app);
+    dom.provide_root_context(RenderCounter(renders.clone()));
+    dom.rebuild_to_vec();
+
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    let runtime = new_native_runtime();
+    let doc = centered_battery_doc();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+
+    controller.set_mounting_hole(Some(hole));
+    controller
+        .enter_from_snapshot(&accepted, &scope, 2, None)
+        .unwrap();
+    controller.sync_placement_view(Some(view));
+    controller.toggle_battery_height_map();
+    while controller.step_battery_height_map(32) {}
+    dom.render_immediate_to_vec();
+
+    let runner_rc = controller.height_map_runner_rc().expect("runner");
+    let baseline_renders = renders.get();
+
+    // Fast probes and sub-streak slow probes must not write `height_map` or re-render subscribers.
+    for elapsed_ms in [5.0, 26.0, 26.0, 8.0, 26.0, 26.0] {
+        controller.schedule_drag_frame_probe(100.0);
+        let expected_gen = {
+            let runner = runner_rc.borrow();
+            assert!(runner.drag_probe_pending);
+            runner.generation
+        };
+        controller.run_drag_frame_probe_callback(
+            runner_rc.clone(),
+            expected_gen,
+            100.0,
+            100.0 + elapsed_ms,
+        );
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            renders.get(),
+            baseline_renders,
+            "non-degrading RAF drag probe at {elapsed_ms} ms dirtied height_map signal"
+        );
+        assert_eq!(runner_rc.borrow().resolution, HeightMapResolution::Standard);
+    }
+
+    // Three consecutive slow RAF probes trigger degradation and update the signal once.
+    for _ in 0..3 {
+        controller.schedule_drag_frame_probe(200.0);
+        let expected_gen = runner_rc.borrow().generation;
+        controller.run_drag_frame_probe_callback(runner_rc.clone(), expected_gen, 200.0, 226.0);
+    }
+    dom.render_immediate_to_vec();
+    assert_eq!(runner_rc.borrow().resolution, HeightMapResolution::Degraded);
+    assert!(
+        renders.get() > baseline_renders,
+        "confirm subscriber reacts when height_map genuinely degrades"
+    );
+
+    // Once degraded, further drag probes and sync-frame recordings are no-ops.
+    let post_degrade_renders = renders.get();
+    controller.record_drag_frame_ms(50.0);
+    controller.schedule_drag_frame_probe(300.0);
+    assert!(!runner_rc.borrow().drag_probe_pending);
+    dom.render_immediate_to_vec();
+    assert_eq!(renders.get(), post_degrade_renders);
+}

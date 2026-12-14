@@ -28,6 +28,7 @@ use crate::placement_types::{
 use crate::runtime::Runtime;
 use crate::shared_viewer::{TransientView, TransientViewSnapshot, Viewport3dControlBridge};
 use boardstudio_application::{AcceptedSnapshot, Scope};
+use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementEvaluation, PlacementItem,
 };
@@ -738,6 +739,9 @@ impl PlacementDraftController {
         };
         let restart_now = {
             let mut runner = runner_rc.borrow_mut();
+            if runner.resolution == HeightMapResolution::Degraded {
+                return;
+            }
             if runner.record_drag_frame_ms(elapsed_ms, true)
                 && let Ok(mut state) = self.height_map.try_write()
             {
@@ -763,7 +767,7 @@ impl PlacementDraftController {
         };
         let expected_gen = {
             let mut runner = runner_rc.borrow_mut();
-            if runner.drag_probe_pending {
+            if runner.drag_probe_pending || runner.resolution == HeightMapResolution::Degraded {
                 return;
             }
             runner.drag_probe_pending = true;
@@ -795,11 +799,13 @@ impl PlacementDraftController {
             }
             runner.drag_probe_pending = false;
             let elapsed_ms = (frame_now_ms - move_started_ms).max(0.0);
-            let Ok(mut state) = self.height_map.try_write() else {
+            let Ok(enabled) = self.height_map.try_peek().map(|state| state.enabled) else {
                 runner.clear_active_work();
                 return;
             };
-            if runner.record_raf_frame_ms(elapsed_ms, state.enabled) {
+            if runner.record_raf_frame_ms(elapsed_ms, enabled)
+                && let Ok(mut state) = self.height_map.try_write()
+            {
                 runner.clear_for_rebuild(&mut state);
                 !runner.drag_active && state.enabled
             } else {
