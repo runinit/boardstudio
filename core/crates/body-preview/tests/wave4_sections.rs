@@ -661,15 +661,33 @@ fn sandwich_keep_height_notch_vs_raised_roof() {
 #[test]
 #[ignore]
 fn dump_wave4_cad_fixtures() {
+    wave4_cad_fixtures(true);
+}
+
+#[test]
+fn exact_cad_fixtures_match_live_preparation() {
+    wave4_cad_fixtures(false);
+}
+
+fn wave4_cad_fixtures(update: bool) {
     let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .join("cad/core/tests/fixtures/layered/wave4");
-    std::fs::create_dir_all(&out_dir).unwrap();
+    if update {
+        std::fs::create_dir_all(&out_dir).unwrap();
+    }
     let dump = |name: &str, assembly: &MechanicalAssembly| {
         let prepared = prepare_case(&assembly.case).expect("prepare dump");
         let path = out_dir.join(format!("{name}.prepared.json"));
-        std::fs::write(&path, serde_json::to_vec_pretty(&prepared).unwrap()).unwrap();
-        eprintln!("dumped {}", path.display());
+        let bytes = serde_json::to_vec_pretty(&prepared).unwrap();
+        if update {
+            std::fs::write(&path, bytes).unwrap();
+        } else {
+            assert!(
+                std::fs::read(&path).unwrap() == bytes,
+                "{name} differs from live preparation. Review geometry before running dump_wave4_cad_fixtures."
+            );
+        }
     };
     dump(
         "rigid-overlap-usb",

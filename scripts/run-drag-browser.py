@@ -2237,7 +2237,7 @@ class Smoke:
         require(seating is not None
                 and ("2.41" in seating if "315" in second_target else "4.50" in seating),
                 f"Seating height readout did not track the assembly: {seating!r}")
-        for label in ("Socket groups", "Populated pins", "Under-MCU clearance"):
+        for label in ("Socket groups", "Populated pins", "Under-MCU clearance", "USB-C center Z"):
             require(wait_for(lambda l=label: self.kv_value(l, MOUNTING_SECTION),
                              f"{label} readout", 15),
                     f"missing mounting readout {label}")
@@ -2257,8 +2257,23 @@ class Smoke:
                                          else "machined-round-pin"),
                 f"persisted mating pin is not the selected preset: {pinned}")
         print("PASS Case MCU mounting Mating pins switch", flush=True)
+        self.raise_usb_roof()
         self.restore_project(tour_before)
         print("PASS Case MCU mounting exact restore", flush=True)
+
+    def raise_usb_roof(self):
+        """Use the mounted controller to exercise the enclosed-roof alternative."""
+        self.open_construction_settings()
+        before = self.select_mounting_style("Sandwich")
+        self.button("Raise top case to fit")
+        raised = wait_for(lambda: self.persisted_after(before["revision"]),
+                          "USB roof height save", 60)
+        require(sandwich_upper_thickness(raised) > sandwich_upper_thickness(before),
+                "USB assistance did not raise the upper bezel")
+        wait_for(lambda: self.evaluate("""![...document.querySelectorAll('button')]
+                 .some(b => b.textContent.trim() === 'Raise top case to fit')"""),
+                 "USB headroom warning cleared", 15)
+        print("PASS Case sandwich raised roof over socketed USB", flush=True)
 
     def case_construction_tours(self):
         """Wave 4 construction coverage: overlap joint, Sandwich top case, and

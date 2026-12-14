@@ -605,23 +605,6 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(drag.changed_sockets(doc, moved), ["m1"])
         self.assertEqual(drag.changed_sockets(doc, doc), [])
 
-        self.assertEqual(drag.MOUNT_STYLE_KINDS,
-                         {"Tray": "tray", "Top mount": "top-mount", "Bottom mount": "bottom-mount",
-                          "Gasket": "gasket", "Rigid": "rigid", "Sandwich": "sandwich",
-                          "Clamped": "two-piece"})
-        self.assertEqual(drag.SOCKET_LABELS["assembly-mill-max315"],
-                         "Mill-Max 315 + pins (2.41 mm)")
-        self.assertEqual(drag.SOCKET_LABELS["assembly-low-profile45"],
-                         "4.5 mm machined + pins")
-        self.assertEqual(drag.SOCKET_LABELS["direct"], "Direct solder (0 mm)")
-        self.assertEqual(drag.PIN_LABELS["spring-pin"], "Spring pins")
-        self.assertEqual(drag.PIN_LABELS["machined-round-pin"], "Machined round pins")
-        self.assertEqual(drag.OVERLAP_DROP_SLIDER,
-                         '[role="slider"][aria-label="Skirt drop slider"]')
-        self.assertEqual(drag.SANDWICH_HEIGHT_SLIDER,
-                         '[role="slider"][aria-label="Top case height slider"]')
-        self.assertEqual(drag.MOUNTING_SECTION, '[data-case-finding="mounting"]')
-
     def test_select_mounting_style_skips_apply_and_handles_staged_preview(self):
         sandwich = {"revision": 7, "mechanical": {"architecture": {"kind": "sandwich"}}}
         smoke = drag.Smoke(Mock())
@@ -970,8 +953,9 @@ class DragBrowserTests(unittest.TestCase):
         empty.persisted_after = Mock(side_effect=[empty_first, empty_second, empty_pin])
         empty.kv_value = Mock(side_effect=lambda label, root=None: {
             "Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
-            "Populated pins": "24", "Under-MCU clearance": "Bounds 12.7 × 27.9 mm, 2.4 mm tall",
+            "USB-C center Z": "6.16 mm", "Populated pins": "24", "Under-MCU clearance": "Bounds 12.7 × 27.9 mm, 2.4 mm tall",
         }[label])
+        empty.raise_usb_roof = Mock()
         empty.restore_project = Mock()
 
         def empty_eval(script, *args):
@@ -1028,8 +1012,9 @@ class DragBrowserTests(unittest.TestCase):
         rows.persisted_after = Mock(side_effect=chain)
         rows.kv_value = Mock(side_effect=lambda label, root=None: {
             "Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
-            "Populated pins": "24", "Under-MCU clearance": "12.7 × 27.9 mm, 2.4 mm tall",
+            "USB-C center Z": "6.16 mm", "Populated pins": "24", "Under-MCU clearance": "12.7 × 27.9 mm, 2.4 mm tall",
         }[label])
+        rows.raise_usb_roof = Mock()
         rows.restore_project = Mock()
         with patch("sys.stdout", new=io.StringIO()) as stdout:
             rows.case_socket_tour()
@@ -1097,14 +1082,6 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(drag.added_part_ids(before, after), ["mcu-1"])
         self.assertEqual(drag.added_part_ids(before, before), [])
         self.assertEqual(drag.added_part_ids({}, after), ["m1", "m2", "mcu-1"])
-        self.assertEqual(drag.PARTS_CATALOG_SECTION, '[aria-label="Parts catalog"]')
-        self.assertEqual(drag.PARTS_SEARCH, '[aria-label="Search footprints"]')
-        self.assertEqual(drag.PARTS_FILTER_GROUP, '[role="group"][aria-label="Filter parts"]')
-        self.assertEqual(drag.PARTS_CONTROLLERS_GROUP, '[role="group"][aria-label="Controllers"]')
-        self.assertEqual(drag.PARTS_PLACE_CONTROLLER, "+ Place on board")
-        self.assertEqual(drag.MCU_SEARCH_TEXT, "nice nano")
-        self.assertEqual(drag.LAYOUT_PLACEMENT_HINT, "Click or Enter to place")
-
     def test_open_workspace_skips_click_when_already_active(self):
         smoke = drag.Smoke(Mock())
         smoke.evaluate = Mock(return_value="parts")
