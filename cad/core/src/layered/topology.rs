@@ -427,6 +427,65 @@ fn ring_wire(
     }
     Ok(edges)
 }
+fn profile_area(profile: &Profile) -> f64 {
+    profile
+        .iter()
+        .map(|r| r.outer().area().abs() - r.holes().iter().map(|h| h.area().abs()).sum::<f64>())
+        .sum()
+}
+
+fn profile_bounds(profile: &Profile) -> Option<[f64; 4]> {
+    let mut bounds: Option<[f64; 4]> = None;
+    for region in profile {
+        if let Some(b) = region.outer().cached_bounds() {
+            bounds = Some(match bounds {
+                None => b,
+                Some([x0, y0, x1, y1]) => [x0.min(b[0]), y0.min(b[1]), x1.max(b[2]), y1.max(b[3])],
+            });
+        }
+    }
+    bounds
+}
+
+/// Whether `minuend - subtrahend` is empty without running the boolean: equal
+/// outer bounds with smaller-or-equal area indicates a subset with a notch or
+/// hole difference (e.g., a C-shape frame after a partial-Z USB cut versus the
+/// full frame below). Cavalier fails on such empty subsets with shared notch
+/// boundaries, so caps skip the boolean and return empty directly.
+fn is_subset_empty(minuend: &Profile, subtrahend: &Profile) -> bool {
+    if minuend.is_empty() {
+        return true;
+    }
+    if subtrahend.is_empty() {
+        return false;
+    }
+    if profile_area(minuend) > profile_area(subtrahend) + 1e-9 {
+        return false;
+    }
+    match (profile_bounds(minuend), profile_bounds(subtrahend)) {
+        (Some(a), Some(b)) => {
+            (a[0] - b[0]).abs() <= 1e-9
+                && (a[1] - b[1]).abs() <= 1e-9
+                && (a[2] - b[2]).abs() <= 1e-9
+                && (a[3] - b[3]).abs() <= 1e-9
+        }
+        _ => false,
+    }
+}
+
+fn subtract_or_empty(minuend: &Profile, subtrahend: &Profile, context: &str) -> Result<Profile> {
+    match contours::subtract_profile(minuend, subtrahend) {
+        Ok(profile) => Ok(profile),
+        Err(error) => {
+            if is_subset_empty(minuend, subtrahend) {
+                Ok(Vec::new())
+            } else {
+                Err(format!("{context}: {error}"))
+            }
+        }
+    }
+}
+
 fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Caps);
@@ -474,16 +533,14 @@ fn caps(bands: &[Band], features: &[Feature]) -> Result<Vec<Cap>> {
         if shrinks {
             caps.push(Cap {
                 z,
-                profile: contours::subtract_profile(&below, &above)
-                    .map_err(|e| format!("upper cap at z={z}: {e}"))?,
+                profile: subtract_or_empty(&below, &above, &format!("upper cap at z={z}"))?,
                 up: true,
             });
         }
         if grows {
             caps.push(Cap {
                 z,
-                profile: contours::subtract_profile(&above, &below)
-                    .map_err(|e| format!("lower cap at z={z}: {e}"))?,
+                profile: subtract_or_empty(&above, &below, &format!("lower cap at z={z}"))?,
                 up: false,
             });
         }

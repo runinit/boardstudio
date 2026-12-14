@@ -345,3 +345,365 @@ fn rotated_notched_wall_is_one_authored_plane() {
     let exact = crate::export::export_step(&model).unwrap();
     retain_evidence("rotated-step.step", &exact);
 }
+
+// Wave 4 section parity: real generated overlap/USB/wedge/seam/Sandwich bodies
+// (dumped from mechanical resolve + kernel prepare via body-preview's
+// `dump_wave4_cad_fixtures`) must build exact closed solids with matching USB
+// air corridors, seam grooves, wedge clips, and Sandwich notch vs roof
+// sections, exporting clean STEP (no B-splines) and watertight STL.
+
+fn wave4_assembly(name: &str) -> PreparedCaseAssemblyIR {
+    let path = format!(
+        "{}/tests/fixtures/layered/wave4/{name}.prepared.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("parse {path}: {e}"))
+}
+
+fn ring_center(ring: &ExactRing) -> Vec2 {
+    let mut pts = vec![ring.start];
+    for seg in &ring.segments {
+        match seg {
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => pts.push(*end),
+        }
+    }
+    Vec2 {
+        x: pts.iter().map(|p| p.x).sum::<f64>() / pts.len() as f64,
+        y: pts.iter().map(|p| p.y).sum::<f64>() / pts.len() as f64,
+    }
+}
+
+// Wall-band USB probe: center X, 1 mm inside the outer face (the ring center
+// falls inside the interior opening air, which stays air with or without the
+// cut; the wall band proves the cut removed stock).
+fn wall_usb_probe(ring: &ExactRing, z0: f64, z1: f64) -> [f64; 3] {
+    let mut pts = vec![ring.start];
+    for seg in &ring.segments {
+        match seg {
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => pts.push(*end),
+        }
+    }
+    let cx = pts.iter().map(|p| p.x).sum::<f64>() / pts.len() as f64;
+    let wall_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - 1.0;
+    [cx, wall_y, (z0 + z1) / 2.0]
+}
+
+// Wall-band seam probe: quadrant mid-X, 0.5 mm inside the outer wall face
+// (bottom quadrants probe the bottom wall, top quadrants the top wall).
+fn wall_seam_probe(ring: &ExactRing, z0: f64, z1: f64) -> [f64; 3] {
+    let mut pts = vec![ring.start];
+    for seg in &ring.segments {
+        match seg {
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => pts.push(*end),
+        }
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for p in &pts {
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    let cx = (x0 + x1) / 2.0;
+    // Top quadrants (max_y near outer top 54.5) probe 0.5 below the outer face;
+    // bottom quadrants probe 0.5 above it.
+    let wall_y = if y1 > 50.0 { y1 - 0.5 } else { y0 + 0.5 };
+    [cx, wall_y, (z0 + z1) / 2.0]
+}
+
+fn port_cuts(input: &PreparedCaseIR) -> Vec<(&ExactRing, f64, f64)> {
+    input
+        .body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic: Some(FeatureSemantic::PortCutout),
+                ..
+            } => Some((ring, *z_min, *z_max)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn seam_cuts(input: &PreparedCaseIR) -> Vec<(&ExactRing, f64, f64)> {
+    input
+        .body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic: Some(FeatureSemantic::GasketSeat),
+                ..
+            } => Some((ring, *z_min, *z_max)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn check_exact_body(input: &PreparedCaseIR) -> crate::profile::ExactModel {
+    let model = build_layered_case(input).expect("wave4 exact build");
+    assert_eq!(model.test_solids().len(), 1, "one material solid");
+    let solid = &model.test_solids()[0];
+    check_solid(solid);
+    crate::profile::mesh_profile(&model).expect("production mesh path");
+    let step = step_text(&model);
+    assert!(
+        !step.contains("B_SPLINE_SURFACE"),
+        "rectangular USB/seam sections stay analytic"
+    );
+    let stl = crate::export::export_stl_with_report(&model, Default::default())
+        .expect("watertight STL")
+        .1;
+    assert!(stl.watertight_f32 && stl.manifold_f32 && stl.triangles > 0);
+    assert!(stl.volume_cm3 > 0.0);
+    model
+}
+
+fn tessellated(input_mesh: &crate::profile::ExactModel) -> Vec<PolygonMesh> {
+    input_mesh
+        .test_solids()
+        .iter()
+        .flat_map(|solid| solid.boundaries().iter())
+        .map(|shell| shell_to_polygon_strict(shell, 1e-3).expect("tessellate"))
+        .collect()
+}
+
+#[test]
+fn wave4_overlap_usb_wedge_and_seam_sections_are_exact() {
+    for name in [
+        "rigid-overlap-usb",
+        "gasket-overlap-usb",
+        "wedge-overlap-usb",
+        "seam-overlap-usb",
+    ] {
+        let assembly = wave4_assembly(name);
+        assert!(!assembly.bodies.is_empty(), "{name}: no bodies");
+        for input in &assembly.bodies {
+            let model = check_exact_body(input);
+            let meshes = tessellated(&model);
+            // Every USB wall band is air in the exact solid.
+            for (ring, z0, z1) in port_cuts(input) {
+                let probe = wall_usb_probe(ring, z0, z1);
+                let winding = mesh_winding(&meshes, Point3::from(probe));
+                assert!(
+                    winding.abs() < 1e-8,
+                    "{name}/{} usb air winding {winding}",
+                    input.body.id
+                );
+            }
+            // Every seam groove wall band is air (centroids fall in cavity air).
+            for (ring, z0, z1) in seam_cuts(input) {
+                let probe = wall_seam_probe(ring, z0, z1);
+                let winding = mesh_winding(&meshes, Point3::from(probe));
+                assert!(
+                    winding.abs() < 1e-8,
+                    "{name}/{} seam air winding {winding}",
+                    input.body.id
+                );
+            }
+        }
+        // Structural assertions per fixture.
+        let top = assembly
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "top-case")
+            .unwrap_or_else(|| panic!("{name}: no top-case"));
+        assert!(
+            top.body.ops.iter().any(|op| matches!(op,
+                BodyOp::Extrude { id, holes, .. } if id == "overlap-skirt:0" && holes.len() == 1)),
+            "{name}: missing skirt ring"
+        );
+        assert!(
+            !port_cuts(top).is_empty(),
+            "{name}: skirt carries no USB cut"
+        );
+        if name == "wedge-overlap-usb" {
+            assert!(
+                top.body.ops.iter().any(|op| matches!(op,
+                    BodyOp::ClipPlane { id, .. } if id.contains("overlap-skirt-clip"))),
+                "wedged skirt carries no ClipPlane trim"
+            );
+        }
+        if name == "seam-overlap-usb" {
+            let bottom = assembly
+                .bodies
+                .iter()
+                .find(|b| b.body.id == "bottom")
+                .expect("seamed bottom");
+            assert!(!seam_cuts(bottom).is_empty(), "bottom carries no seam seat");
+        }
+    }
+}
+
+#[test]
+fn wave4_sandwich_low_notch_vs_raised_roof_sections() {
+    let low = wave4_assembly("sandwich-low-notch");
+    let raised = wave4_assembly("sandwich-raised-roof");
+    for (label, assembly) in [("low", &low), ("raised", &raised)] {
+        for input in &assembly.bodies {
+            check_exact_body(input);
+        }
+        let _ = label;
+    }
+    let low_bezel = low
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "layer:bezel")
+        .expect("low bezel");
+    let raised_bezel = raised
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "layer:bezel")
+        .expect("raised bezel");
+    // Wall-band probes: 1 mm inside the outer face so the sample sits in the
+    // 2 mm top wall (the ring center falls inside the frame opening air).
+    let wall_probe = |ring: &ExactRing| {
+        let mut pts = vec![ring.start];
+        for seg in &ring.segments {
+            match seg {
+                RingSegment::Line { end } | RingSegment::Arc { end, .. } => pts.push(*end),
+            }
+        }
+        let cx = pts.iter().map(|p| p.x).sum::<f64>() / pts.len() as f64;
+        let wall_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - 1.0;
+        (cx, wall_y)
+    };
+    // Low profile opens the USB to the top edge (no roof film).
+    if let Some((ring, _, cz1)) = port_cuts(low_bezel).first() {
+        let top = low_bezel.body.z.unwrap() + low_bezel.body.thickness;
+        assert!(
+            (cz1 - top).abs() < 0.05 || *cz1 >= top - 0.05,
+            "low cut {cz1} vs top {top}: must open to the top edge"
+        );
+        let model = build_layered_case(low_bezel).unwrap();
+        let meshes = tessellated(&model);
+        let (cx, wall_y) = wall_probe(ring);
+        material(&meshes[0], [cx, wall_y, top - 0.1], false);
+    }
+    // Raised profile keeps a printable roof above the corridor.
+    if let Some((ring, _, cz1)) = port_cuts(raised_bezel).first() {
+        let top = raised_bezel.body.z.unwrap() + raised_bezel.body.thickness;
+        if *cz1 < top - 0.05 {
+            let model = build_layered_case(raised_bezel).unwrap();
+            let meshes = tessellated(&model);
+            let (cx, wall_y) = wall_probe(ring);
+            material(&meshes[0], [cx, wall_y, (cz1 + top) / 2.0], true);
+        }
+    }
+}
+
+#[test]
+fn wave4_mcu_socket_usb_datums_differ_by_5mm_in_exact_solids() {
+    let direct = wave4_assembly("mcu-direct");
+    let header = wave4_assembly("mcu-header");
+    let usb_center_z = |assembly: &PreparedCaseAssemblyIR| {
+        assembly
+            .bodies
+            .iter()
+            .flat_map(|b| port_cuts(b).into_iter().map(|(_, z0, z1)| (z0 + z1) / 2.0))
+            .next()
+            .expect("mcu usb cut")
+    };
+    let (z_direct, z_header) = (usb_center_z(&direct), usb_center_z(&header));
+    assert!(
+        (z_header - z_direct - 5.0).abs() < 0.35,
+        "socket USB datum {z_direct} vs {z_header} must differ by 5 mm"
+    );
+    for assembly in [&direct, &header] {
+        for input in &assembly.bodies {
+            let model = check_exact_body(input);
+            let meshes = tessellated(&model);
+            for (ring, z0, z1) in port_cuts(input) {
+                let probe = wall_usb_probe(ring, z0, z1);
+                let winding = mesh_winding(&meshes, Point3::from(probe));
+                assert!(winding.abs() < 1e-8, "mcu usb air {winding}");
+            }
+        }
+    }
+}
+
+#[test]
+fn wave4_omitting_usb_or_seam_cuts_fails_section_probes() {
+    // Mutation control: stripping PortCutout/GasketSeat ops must turn the
+    // corridor/groove from air to material, so a CAD that ignored cuts fails.
+    let assembly = wave4_assembly("seam-overlap-usb");
+    let top = assembly
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "top-case")
+        .expect("top-case");
+    let (ring, z0, z1) = port_cuts(top)[0];
+    let probe = wall_usb_probe(ring, z0, z1);
+    let intact = tessellated(&build_layered_case(top).unwrap());
+    assert!(mesh_winding(&intact, Point3::from(probe)).abs() < 1e-8);
+    let mut stripped = top.clone();
+    stripped.body.ops.retain(|op| {
+        !matches!(
+            op,
+            BodyOp::SubtractPrism {
+                semantic: Some(FeatureSemantic::PortCutout),
+                ..
+            }
+        )
+    });
+    stripped.body.id = "stripped-usb".into();
+    let filled = tessellated(&build_layered_case(&stripped).unwrap());
+    assert!((mesh_winding(&filled, Point3::from(probe)) - 1.0).abs() < 1e-8);
+    let bottom = assembly
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "bottom")
+        .expect("bottom");
+    // Pick the groove piece farthest from the USB corridor (the top-wall piece
+    // overlaps the USB cut, which keeps it air even with the seat stripped).
+    let usb_xy = {
+        let (uring, _, _) = port_cuts(top)[0];
+        let c = ring_center(uring);
+        (c.x, c.y)
+    };
+    let (seam_ring, sz0, sz1) = seam_cuts(bottom)
+        .into_iter()
+        .max_by(|(a, _, _), (b, _, _)| {
+            let da = {
+                let c = ring_center(a);
+                (c.x - usb_xy.0).powi(2) + (c.y - usb_xy.1).powi(2)
+            };
+            let db = {
+                let c = ring_center(b);
+                (c.x - usb_xy.0).powi(2) + (c.y - usb_xy.1).powi(2)
+            };
+            da.total_cmp(&db)
+        })
+        .expect("seam seat");
+    let seam_probe = wall_seam_probe(seam_ring, sz0, sz1);
+    let intact_bottom = tessellated(&build_layered_case(bottom).unwrap());
+    assert!(mesh_winding(&intact_bottom, Point3::from(seam_probe)).abs() < 1e-8);
+    let mut stripped_bottom = bottom.clone();
+    stripped_bottom.body.ops.retain(|op| {
+        !matches!(
+            op,
+            BodyOp::SubtractPrism {
+                semantic: Some(FeatureSemantic::GasketSeat),
+                ..
+            }
+        )
+    });
+    stripped_bottom.body.id = "stripped-seam".into();
+    let filled_bottom = tessellated(&build_layered_case(&stripped_bottom).unwrap());
+    assert!((mesh_winding(&filled_bottom, Point3::from(seam_probe)) - 1.0).abs() < 1e-8);
+}

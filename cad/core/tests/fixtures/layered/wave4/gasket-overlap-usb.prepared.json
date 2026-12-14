@@ -1,0 +1,1641 @@
+{
+  "revision": 0,
+  "bodies": [
+    {
+      "revision": 0,
+      "body": {
+        "role": "plate",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.0,
+                    "y": 0.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.0,
+                    "y": 52.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 52.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              ]
+            },
+            "zMin": 3.5,
+            "zMax": 5.0
+          }
+        ],
+        "id": "plate",
+        "name": "plate",
+        "boardId": "board",
+        "thickness": 1.5,
+        "z": 3.5
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "bottom-case",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "shell-stock:0",
+            "outer": {
+              "start": {
+                "x": -7.902,
+                "y": 59.902
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -7.902,
+                    "y": -7.902
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.902,
+                    "y": -7.902
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.902,
+                    "y": 59.902
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -7.902,
+                    "y": 59.902
+                  }
+                }
+              ]
+            },
+            "zMin": -4.4,
+            "zMax": 6.7
+          },
+          {
+            "op": "subtract-prism",
+            "id": "cavity:0:0",
+            "ring": {
+              "start": {
+                "x": -5.902,
+                "y": 57.902
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -5.902,
+                    "y": -5.902
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 78.902,
+                    "y": -5.902
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 78.902,
+                    "y": 57.902
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -5.902,
+                    "y": 57.902
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 6.7
+          },
+          {
+            "op": "union-prism",
+            "id": "tower:outline-0:0:0",
+            "ring": {
+              "start": {
+                "x": 4.0,
+                "y": -0.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 55.0,
+                    "y": -0.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 55.0,
+                    "y": -7.852
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.0,
+                    "y": -7.852
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.0,
+                    "y": -0.5
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 1.7999999999999998
+          },
+          {
+            "op": "union-prism",
+            "id": "tower:outline-0:1:1",
+            "ring": {
+              "start": {
+                "x": 65.99999999999999,
+                "y": 52.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 44.999999999999986,
+                    "y": 52.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 44.999999999999986,
+                    "y": 59.852000000000004
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 65.99999999999999,
+                    "y": 59.852000000000004
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 65.99999999999999,
+                    "y": 52.5
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 1.7999999999999998
+          },
+          {
+            "op": "union-prism",
+            "id": "tower:outline-0:2:2",
+            "ring": {
+              "start": {
+                "x": 73.5,
+                "y": 3.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.5,
+                    "y": 34.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.852,
+                    "y": 34.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.852,
+                    "y": 3.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.5,
+                    "y": 3.5
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 1.7999999999999998
+          },
+          {
+            "op": "union-prism",
+            "id": "tower:outline-0:3:3",
+            "ring": {
+              "start": {
+                "x": -0.5,
+                "y": 48.50000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.5,
+                    "y": 17.500000000000007
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -7.852,
+                    "y": 17.500000000000007
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -7.852,
+                    "y": 48.50000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.5,
+                    "y": 48.50000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 1.7999999999999998
+          },
+          {
+            "op": "union-prism",
+            "id": "magnet-rail-land:outline-0:rail:0:4",
+            "ring": {
+              "start": {
+                "x": 55.400000000000006,
+                "y": -0.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.0,
+                    "y": -0.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.0,
+                    "y": -7.852
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 55.400000000000006,
+                    "y": -7.852
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 55.400000000000006,
+                    "y": -0.5
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 6.700000000000001
+          },
+          {
+            "op": "union-prism",
+            "id": "magnet-rail-land:outline-0:rail:1:6",
+            "ring": {
+              "start": {
+                "x": 73.5,
+                "y": 34.900000000000006
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.5,
+                    "y": 52.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.852,
+                    "y": 52.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.852,
+                    "y": 34.900000000000006
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.5,
+                    "y": 34.900000000000006
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 6.700000000000001
+          },
+          {
+            "op": "union-prism",
+            "id": "magnet-rail-land:outline-0:rail:2:8",
+            "ring": {
+              "start": {
+                "x": -0.5,
+                "y": 17.10000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.5,
+                    "y": 0.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -7.852,
+                    "y": 0.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -7.852,
+                    "y": 17.10000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.5,
+                    "y": 17.10000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": -1.9000000000000004,
+            "zMax": 6.700000000000001
+          },
+          {
+            "op": "subtract-prism",
+            "id": "magnet-rail-lower:outline-0:rail:0:5",
+            "ring": {
+              "start": {
+                "x": 56.400000000000006,
+                "y": -1.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.400000000000006,
+                    "y": -4.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 72.0,
+                    "y": -4.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 72.0,
+                    "y": -1.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.400000000000006,
+                    "y": -1.5
+                  }
+                }
+              ]
+            },
+            "zMin": 4.6,
+            "zMax": 6.699999999999999,
+            "semantic": "magnet-rail"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "magnet-rail-lower:outline-0:rail:1:7",
+            "ring": {
+              "start": {
+                "x": 74.5,
+                "y": 35.900000000000006
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.69999999999999,
+                    "y": 35.900000000000006
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.69999999999999,
+                    "y": 51.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.5,
+                    "y": 51.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.5,
+                    "y": 35.900000000000006
+                  }
+                }
+              ]
+            },
+            "zMin": 4.6,
+            "zMax": 6.699999999999999,
+            "semantic": "magnet-rail"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "magnet-rail-lower:outline-0:rail:2:9",
+            "ring": {
+              "start": {
+                "x": -1.5,
+                "y": 16.10000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.7,
+                    "y": 16.10000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.7,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.5,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.5,
+                    "y": 16.10000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": 4.6,
+            "zMax": 6.699999999999999,
+            "semantic": "magnet-rail"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening:0:10",
+            "ring": {
+              "start": {
+                "x": 3.8000000000000007,
+                "y": 0.6
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 55.2,
+                    "y": 0.6
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 55.2,
+                    "y": -4.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 3.8000000000000007,
+                    "y": -4.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 3.8000000000000007,
+                    "y": 0.6
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 6.7,
+            "semantic": "gasket-seat"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening:1:11",
+            "ring": {
+              "start": {
+                "x": 66.19999999999999,
+                "y": 51.4
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 44.79999999999998,
+                    "y": 51.4
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 44.79999999999998,
+                    "y": 56.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 66.19999999999999,
+                    "y": 56.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 66.19999999999999,
+                    "y": 51.4
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 6.7,
+            "semantic": "gasket-seat"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening:2:12",
+            "ring": {
+              "start": {
+                "x": 72.4,
+                "y": 3.3000000000000007
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 72.4,
+                    "y": 34.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.7,
+                    "y": 34.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.7,
+                    "y": 3.3000000000000007
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 72.4,
+                    "y": 3.3000000000000007
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 6.7,
+            "semantic": "gasket-seat"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening:3:13",
+            "ring": {
+              "start": {
+                "x": 0.6,
+                "y": 48.7
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0.6,
+                    "y": 17.300000000000008
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.7,
+                    "y": 17.300000000000008
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.7,
+                    "y": 48.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0.6,
+                    "y": 48.7
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 6.7,
+            "semantic": "gasket-seat"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "port:16",
+            "ring": {
+              "start": {
+                "x": 42.675,
+                "y": 49.46000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 59.952
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 59.952
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 49.46000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 49.46000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": -0.3,
+            "zMax": 6.700000000000001,
+            "semantic": "port-cutout"
+          }
+        ],
+        "id": "bottom",
+        "name": "bottom",
+        "boardId": "board",
+        "thickness": 2.5,
+        "z": -4.4
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "top-case",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "top-stock:0",
+            "outer": {
+              "start": {
+                "x": -10.202,
+                "y": 62.202
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -10.202,
+                    "y": -10.202
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 83.202,
+                    "y": -10.202
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 83.202,
+                    "y": 62.202
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -10.202,
+                    "y": 62.202
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": 73.5,
+                  "y": 52.5
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.5,
+                      "y": -0.5
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.5,
+                      "y": -0.5
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.5,
+                      "y": 52.5
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.5,
+                      "y": 52.5
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": 6.7,
+            "zMax": 10.8
+          },
+          {
+            "op": "extrude",
+            "id": "overlap-skirt:0",
+            "outer": {
+              "start": {
+                "x": -10.202,
+                "y": 62.202
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -10.202,
+                    "y": -10.202
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 83.202,
+                    "y": -10.202
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 83.202,
+                    "y": 62.202
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -10.202,
+                    "y": 62.202
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": -8.202,
+                  "y": 60.202
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -8.202,
+                      "y": -8.202
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 81.202,
+                      "y": -8.202
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 81.202,
+                      "y": 60.202
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -8.202,
+                      "y": 60.202
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": 2.7,
+            "zMax": 6.7
+          },
+          {
+            "op": "subtract-prism",
+            "id": "key-window:0",
+            "ring": {
+              "start": {
+                "x": -0.5,
+                "y": 52.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.5,
+                    "y": -0.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.5,
+                    "y": -0.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.5,
+                    "y": 52.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.5,
+                    "y": 52.5
+                  }
+                }
+              ]
+            },
+            "zMin": 6.7,
+            "zMax": 10.8
+          },
+          {
+            "op": "subtract-prism",
+            "id": "magnet-rail-upper:outline-0:rail:0:0",
+            "ring": {
+              "start": {
+                "x": 56.400000000000006,
+                "y": -1.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.400000000000006,
+                    "y": -4.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 72.0,
+                    "y": -4.7
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 72.0,
+                    "y": -1.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.400000000000006,
+                    "y": -1.5
+                  }
+                }
+              ]
+            },
+            "zMin": 6.7,
+            "zMax": 8.8,
+            "semantic": "magnet-rail"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "magnet-rail-upper:outline-0:rail:1:1",
+            "ring": {
+              "start": {
+                "x": 74.5,
+                "y": 35.900000000000006
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.69999999999999,
+                    "y": 35.900000000000006
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.69999999999999,
+                    "y": 51.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.5,
+                    "y": 51.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.5,
+                    "y": 35.900000000000006
+                  }
+                }
+              ]
+            },
+            "zMin": 6.7,
+            "zMax": 8.8,
+            "semantic": "magnet-rail"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "magnet-rail-upper:outline-0:rail:2:2",
+            "ring": {
+              "start": {
+                "x": -1.5,
+                "y": 16.10000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.7,
+                    "y": 16.10000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.7,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.5,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.5,
+                    "y": 16.10000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": 6.7,
+            "zMax": 8.8,
+            "semantic": "magnet-rail"
+          },
+          {
+            "op": "subtract-prism",
+            "id": "port:6",
+            "ring": {
+              "start": {
+                "x": 42.675,
+                "y": 49.46000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 62.251999999999995
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 62.251999999999995
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 49.46000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 49.46000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": 2.7,
+            "zMax": 7.750000000000001,
+            "semantic": "port-cutout"
+          }
+        ],
+        "id": "top-case",
+        "name": "Top case",
+        "boardId": "board",
+        "thickness": 8.100000000000001,
+        "z": 2.7
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "lower-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": 4.5,
+                "y": -4.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 54.5,
+                    "y": -4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 54.5,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.5,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.5,
+                    "y": -4.0
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 3.5
+          }
+        ],
+        "id": "gasket:outline-0:0:lower",
+        "name": "gasket outline-0 0 lower",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 1.8
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "upper-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": 4.5,
+                "y": -4.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 54.5,
+                    "y": -4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 54.5,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.5,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.5,
+                    "y": -4.0
+                  }
+                }
+              ]
+            },
+            "zMin": 5.0,
+            "zMax": 6.7
+          }
+        ],
+        "id": "gasket:outline-0:0:upper",
+        "name": "gasket outline-0 0 upper",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 5.0
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "lower-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": 65.49999999999999,
+                "y": 56.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 45.499999999999986,
+                    "y": 56.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 45.499999999999986,
+                    "y": 53.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 65.49999999999999,
+                    "y": 53.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 65.49999999999999,
+                    "y": 56.0
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 3.5
+          }
+        ],
+        "id": "gasket:outline-0:1:lower",
+        "name": "gasket outline-0 1 lower",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 1.8
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "upper-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": 65.49999999999999,
+                "y": 56.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 45.499999999999986,
+                    "y": 56.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 45.499999999999986,
+                    "y": 53.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 65.49999999999999,
+                    "y": 53.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 65.49999999999999,
+                    "y": 56.0
+                  }
+                }
+              ]
+            },
+            "zMin": 5.0,
+            "zMax": 6.7
+          }
+        ],
+        "id": "gasket:outline-0:1:upper",
+        "name": "gasket outline-0 1 upper",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 5.0
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "lower-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": 77.0,
+                "y": 4.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.0,
+                    "y": 34.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.0,
+                    "y": 34.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.0,
+                    "y": 4.0
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 3.5
+          }
+        ],
+        "id": "gasket:outline-0:2:lower",
+        "name": "gasket outline-0 2 lower",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 1.8
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "upper-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": 77.0,
+                "y": 4.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.0,
+                    "y": 34.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.0,
+                    "y": 34.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 74.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.0,
+                    "y": 4.0
+                  }
+                }
+              ]
+            },
+            "zMin": 5.0,
+            "zMax": 6.7
+          }
+        ],
+        "id": "gasket:outline-0:2:upper",
+        "name": "gasket outline-0 2 upper",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 5.0
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "lower-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": -4.0,
+                "y": 48.00000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.0,
+                    "y": 18.000000000000007
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.0,
+                    "y": 18.000000000000007
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.0,
+                    "y": 48.00000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.0,
+                    "y": 48.00000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": 1.8,
+            "zMax": 3.5
+          }
+        ],
+        "id": "gasket:outline-0:3:lower",
+        "name": "gasket outline-0 3 lower",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 1.8
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "gasket-element",
+        "explosionGroup": "upper-gasket",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": -4.0,
+                "y": 48.00000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.0,
+                    "y": 18.000000000000007
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.0,
+                    "y": 18.000000000000007
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -1.0,
+                    "y": 48.00000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.0,
+                    "y": 48.00000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": 5.0,
+            "zMax": 6.7
+          }
+        ],
+        "id": "gasket:outline-0:3:upper",
+        "name": "gasket outline-0 3 upper",
+        "boardId": "board",
+        "thickness": 1.7,
+        "z": 5.0
+      },
+      "regions": []
+    }
+  ]
+}
