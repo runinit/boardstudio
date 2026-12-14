@@ -1490,6 +1490,19 @@ fn part_mounting_rows_cover_controllers_top_interfaces_and_mounted_parts() {
     });
     let config = boardstudio_web_runtime::test_support::default_mech_config("board");
     let rows = part_mounting_rows(&doc, "board", &config);
+    use boardstudio_model::model::BatteryPlacement;
+    assert_eq!(
+        super::sections::battery_placement_options(&rows),
+        vec![
+            (BatteryPlacement::Manual, "Manual".to_owned()),
+            (
+                BatteryPlacement::UnderController {
+                    part_id: "mcu".into()
+                },
+                "Under U2 · nice!nano".to_owned()
+            ),
+        ]
+    );
     // Sorted by reference, then id; the plain switch is ineligible.
     assert_eq!(
         rows.iter()
@@ -1596,6 +1609,7 @@ fn stack_parent_options_offer_the_surface_and_other_eligible_parts() {
     use super::part_mounting::*;
     use boardstudio_model::model::PartStackSpec;
     let row = |part_id: &str, label: &str| PartMountingRow {
+        is_controller: true,
         part_id: part_id.into(),
         label: label.into(),
         socket: None,

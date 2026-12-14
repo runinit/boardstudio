@@ -20,6 +20,7 @@ use boardstudio_model::model::{
 /// the resolved mount summary (Wave 3G display data, projected once).
 #[derive(Clone, PartialEq)]
 pub(crate) struct PartMountingRow {
+    pub(crate) is_controller: bool,
     pub(crate) part_id: String,
     pub(crate) label: String,
     pub(crate) socket: Option<SocketKind>,
@@ -97,6 +98,7 @@ pub(crate) fn part_mounting_rows(
     candidates
         .into_iter()
         .map(|(part, definition)| PartMountingRow {
+            is_controller: definition.kind == boardstudio_model::model::PartKind::Controller,
             part_id: part.id.clone(),
             label: format!("{} · {}", part.reference, definition.name),
             socket: part.socket_kind(),

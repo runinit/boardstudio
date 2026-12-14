@@ -11,7 +11,6 @@ use boardstudio_model::model::{
     BATTERY_PRESETS, BatteryPlacement, CaseClosureSpec, ClosureMount, EnclosureArchitecture, Vec3,
 };
 use boardstudio_web_runtime::MechanicalPreviewPatch;
-use boardstudio_web_ui_shared::inspector_primitives::KeyValueRow;
 
 type SizeAxis = fn(&mut Vec3) -> &mut f64;
 const SIZE_X: SizeAxis = |size| &mut size.x;
@@ -339,7 +338,7 @@ pub(super) fn OpeningsHardwareSection(
                 title: "Battery".to_owned(),
                 badge: config.battery.is_some().then(|| "Enabled".to_owned()),
                 finding_key: "battery".to_owned(),
-                BatteryBody { config: config.clone(), wireless_battery, editable, send }
+                BatteryBody { config: config.clone(), mounts: part_mounting.clone(), wireless_battery, editable, send }
             }
             SubSection {
                 title: "Case openings".to_owned(),
@@ -487,9 +486,25 @@ fn battery_size_options() -> Vec<(Option<String>, String)> {
         .collect()
 }
 
+pub(super) fn battery_placement_options(
+    mounts: &[part_mounting::PartMountingRow],
+) -> Vec<(BatteryPlacement, String)> {
+    std::iter::once((BatteryPlacement::Manual, "Manual".to_owned()))
+        .chain(mounts.iter().filter(|row| row.is_controller).map(|row| {
+            (
+                BatteryPlacement::UnderController {
+                    part_id: row.part_id.clone(),
+                },
+                format!("Under {}", row.label),
+            )
+        }))
+        .collect()
+}
+
 #[component]
 fn BatteryBody(
     config: Rc<MechanicalConfiguration>,
+    mounts: Rc<[part_mounting::PartMountingRow]>,
     wireless_battery: Option<String>,
     editable: bool,
     send: Sender,
@@ -504,15 +519,12 @@ fn BatteryBody(
                 SelectField::<Option<String>> { label: "Battery size", value: battery.preset.clone(), options: battery_size_options(),
                     on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetPreset(v))) }
                 Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::Battery(BatteryChange::AutoPlace)), "Auto-place" }
-                // Under-controller placement mode has no battery edit yet
-                // (coordinator gap: a `BatteryChange` placement-mode variant);
-                // the accepted mode stays visible until the selector lands.
-                KeyValueRow {
-                    label: "Placement".to_owned(),
-                    value: match &battery.placement {
-                        BatteryPlacement::Manual => "Manual".to_owned(),
-                        BatteryPlacement::UnderController { part_id } => format!("Under controller {part_id}"),
-                    },
+                SelectField::<BatteryPlacement> {
+                    label: "Placement",
+                    value: battery.placement.clone(),
+                    options: battery_placement_options(&mounts),
+                    placeholder: "Controller unavailable",
+                    on_commit: move |placement| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetPlacementMode(placement))),
                 }
                 for (label, axis) in [("Width", SIZE_X), ("Depth", SIZE_Y), ("Height", SIZE_Z)] {
                     {number(label, "mm", SIZE, *axis(&mut battery.size.clone()), { let size = battery.size; move |value| {
