@@ -813,3 +813,116 @@ fn recess_pocket_keeps_retention_lip_on_thin_roofs() {
     let plain = test_iface("button", TopInterfaceFace::Top, false);
     assert_eq!(recess_pocket(&plain, 5.0, 8.0), None);
 }
+
+// Lane B B1/B2: swept USB footprints expose the overmold XY + traveled Z so
+// display bridges can test overlap (13.75 mm wide, 7.5 mm deep, -0.2..7.7 mm).
+#[test]
+fn usb_footprints_sweep_mcu_overmold_with_travel() {
+    let config = configuration("board");
+    let mcu_def = definition(
+        "mcu",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", serde_json::json!({}))),
+    );
+    assert!(mcu_def.port_interfaces.is_empty());
+    let document = switch_document(vec![part_at("mcu", "mcu", 50.0, 20.0)], vec![mcu_def]);
+    let footprints = usb_relief::usb_footprints(&document, &config);
+    assert_eq!(footprints.len(), 1);
+    let (part_id, footprint, lo, hi) = &footprints[0];
+    assert_eq!(part_id, "mcu");
+    assert_eq!(footprint.len(), 4);
+    let (min, max) = points_bounds(footprint);
+    assert!((max.x - min.x - 13.75).abs() < 0.01, "overmold width");
+    assert!(
+        (max.y - min.y - 7.5).abs() < 0.01,
+        "1 mm inside + 6.5 seating"
+    );
+    assert!((lo - -0.2).abs() < 1e-9);
+    assert!((hi - 7.7).abs() < 1e-9);
+    // TRRS-only boards expose no USB footprints.
+    let trrs_def = definition(
+        "trrs",
+        "connector",
+        Some(("ceoloide/trrs_pj320a", serde_json::json!({}))),
+    );
+    let trrs_doc = switch_document(vec![part_at("j", "trrs", 50.0, 20.0)], vec![trrs_def]);
+    assert!(usb_relief::usb_footprints(&trrs_doc, &config).is_empty());
+}
+
+// Lane B B2: a display bridge covering a swept USB footprint warns (the cable
+// path blocks); a clear bridge stays quiet.
+#[test]
+fn display_bridge_over_usb_warns_while_clear_bridge_stays_quiet() {
+    fn framed_top_case() -> CaseIR {
+        CaseIR {
+            revision: 7,
+            body: CaseBody {
+                id: "top-case".into(),
+                name: "top-case".into(),
+                role: BodyRole::TopCase,
+                board_id: "board".into(),
+                thickness: 3.0,
+                z: Some(5.0),
+                ..CaseBody::default()
+            },
+            contours: vec![
+                rectangle(0.0, 0.0, 100.0, 70.0),
+                Contour {
+                    points: rect_points(20.0, 20.0, 80.0, 50.0),
+                    hole: true,
+                },
+            ],
+        }
+    }
+    fn framed_bodies() -> Vec<CaseIR> {
+        let mut plain = plain_bodies();
+        plain[1] = framed_top_case();
+        plain
+    }
+    let display_def = iface_definition(
+        "disp",
+        vec![test_iface("display-x", TopInterfaceFace::Top, true)],
+    );
+    let mcu_def = definition(
+        "mcu",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", serde_json::json!({}))),
+    );
+    let config = configuration("board");
+
+    // Overlapping: display at (50, 35), MCU at (50, 20) puts its USB footprint
+    // (x 43..57, y 37..44.5) under the display cover (x 41..59, y 28..42).
+    let overlapping = switch_document(
+        vec![
+            part_at("display", "disp", 50.0, 35.0),
+            part_at("mcu", "mcu", 50.0, 20.0),
+        ],
+        vec![display_def.clone(), mcu_def.clone()],
+    );
+    let mut bodies = framed_bodies();
+    let mut diagnostics = Vec::new();
+    apply(&overlapping, &config, &mut bodies, &mut diagnostics);
+    let hit = diagnostics
+        .iter()
+        .find(|finding| finding.id == "mechanical:usb-bridge-overlap:mcu:display")
+        .expect("bridge over USB must warn");
+    assert_eq!(hit.severity, Severity::Warning);
+
+    // Clear: MCU far from the display cover emits no USB warning.
+    let clear = switch_document(
+        vec![
+            part_at("display", "disp", 50.0, 35.0),
+            part_at("mcu", "mcu", 10.0, 10.0),
+        ],
+        vec![display_def, mcu_def],
+    );
+    let mut bodies = framed_bodies();
+    let mut diagnostics = Vec::new();
+    apply(&clear, &config, &mut bodies, &mut diagnostics);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|finding| !finding.id.starts_with("mechanical:usb-bridge-overlap")),
+        "clear bridge must stay quiet: {diagnostics:?}"
+    );
+}

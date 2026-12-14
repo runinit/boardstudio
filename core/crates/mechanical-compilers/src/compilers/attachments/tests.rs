@@ -765,17 +765,40 @@ fn daughterboard_emits_a_rear_usb_c_corridor() {
     assert_eq!(out.extra_ports.len(), 1);
     let port = &out.extra_ports[0];
     assert_eq!(port.part_id, "db1:usb-c");
+    assert!(
+        port.cable.is_some(),
+        "fixed daughterboard USB must still sweep the overmold"
+    );
     // Bay center (40, 20), rear edge y = 30; the corridor runs from just
     // inside the bay through the rear wall face (y = 40).
     assert_eq!(port.opening.points.len(), 4);
     let (lo, hi) = crate::geometry2d::points_bounds(&port.opening.points);
     assert!(lo.y < 30.0);
     assert!(hi.y > 40.0);
-    assert!((hi.x - lo.x - (12.0 + 2.0 * 0.2)).abs() < 1e-9);
+    // Lane B sweep: 13.35 mm overmold + 2*0.2 clearance (was 12.0 receptacle).
+    assert!((hi.x - lo.x - (13.35 + 2.0 * 0.2)).abs() < 1e-9);
     assert!((lo.x + hi.x - 80.0).abs() < 1e-9);
     let floor_z = harness.datums.floor_z;
-    assert!((port.opening.z - (floor_z + 1.6 - 0.2)).abs() < 1e-9);
-    assert!((port.opening.height - (6.5 + 2.0 * 0.2)).abs() < 1e-9);
+    // Swept bottom -0.5 (overmold centered on the 12x6.5 datum at 3.25) minus
+    // clearance; height 7.5 + 2*0.2. Fixed mount: zero gasket travel.
+    assert!((port.opening.z - (floor_z + 1.6 - 0.5 - 0.2)).abs() < 1e-9);
+    assert!((port.opening.height - (7.5 + 2.0 * 0.2)).abs() < 1e-9);
+}
+
+#[test]
+fn daughterboard_usb_c_corridor_ignores_gasket_travel() {
+    let mut config = configuration("board");
+    config.attachments.daughterboard = Some(daughterboard_spec(DaughterboardPreset::UnifiedC3));
+    config.architecture = crate::test_support::snug_plate_tab_gasket();
+    let harness = Harness::new(config);
+    let mut out = CompiledEnclosure::default();
+    compile_attachments(&harness.context(&[]), &mut out);
+    assert_eq!(out.extra_ports.len(), 1);
+    let port = &out.extra_ports[0];
+    // Rigid-equivalent span (no 0.2 mm travel): the bay is screwed to the floor.
+    assert!((port.opening.height - (7.5 + 2.0 * 0.2)).abs() < 1e-9);
+    let floor_z = harness.datums.floor_z;
+    assert!((port.opening.z - (floor_z + 1.6 - 0.5 - 0.2)).abs() < 1e-9);
 }
 
 fn port_insert_spec(id: &str, port_id: &str) -> PortInsertSpec {
@@ -878,10 +901,12 @@ fn two_ops_body_seed(harness: &Harness) -> Vec<CaseIR> {
 #[test]
 fn port_insert_settles_across_a_straddled_seam() {
     let mut config = configuration("board");
-    config
-        .attachments
-        .port_inserts
-        .push(port_insert_spec("usb-insert", "mcu"));
+    // Lane B: the pocket must contain the 10 x 8 mm corridor plus DFM walls,
+    // so the insert is 14 x 8 mm (the 4.5 mm helper would mark a blank).
+    config.attachments.port_inserts.push(PortInsertSpec {
+        height: 8.0,
+        ..port_insert_spec("usb-insert", "mcu")
+    });
     let harness = Harness::new(config);
     // Port corridor through the shared wall (y = 40) spanning z = [-6, 2]:
     // bottom covers [-10, 0], top-case covers [0, 8].
@@ -889,6 +914,7 @@ fn port_insert_settles_across_a_straddled_seam() {
         part_id: "mcu".into(),
         max_reach: 24.0,
         corner_radius: 0.0,
+        cable: None,
         opening: CaseOpening {
             points: vec![
                 Vec2 { x: 35.0, y: 20.0 },
@@ -930,16 +956,30 @@ fn port_insert_settles_across_a_straddled_seam() {
         .expect("settled insert shell");
     assert_eq!(shell.contours.len(), 1);
     assert_eq!(shell.contours[0].points.len(), 4);
-    // The settled plug spans the corridor middle: z = -6 + (8 - 4.5) / 2.
-    assert_eq!(shell.body.z, Some(-4.25));
-    assert_eq!(shell.body.thickness, 4.5);
+    // The settled plug spans the full corridor: z = -6 + (8 - 8) / 2.
+    assert_eq!(shell.body.z, Some(-6.0));
+    assert_eq!(shell.body.thickness, 8.0);
     assert!(
         shell.body.ops.iter().any(|op| matches!(
             op,
             BodyOp::Extrude { z_min, z_max, .. }
-            if (*z_min - -4.25).abs() < 1e-9 && (*z_max - 0.25).abs() < 1e-9
+            if (*z_min - -6.0).abs() < 1e-9 && (*z_max - 2.0).abs() < 1e-9
         )),
         "settled plug extrudes its stock: {:?}",
+        shell.body.ops
+    );
+    // Lane B through-aperture: the 10 mm corridor slots the 14 mm plug.
+    assert!(
+        shell.body.ops.iter().any(|op| matches!(
+            op,
+            BodyOp::SubtractPrism {
+                semantic: Some(FeatureSemantic::PortCutout),
+                z_min,
+                z_max,
+                ..
+            } if (*z_min - -6.0).abs() < 1e-9 && (*z_max - 2.0).abs() < 1e-9
+        )),
+        "settled plug cuts its through-aperture: {:?}",
         shell.body.ops
     );
     // Both housings take exact Z-clipped shares of the corridor.
