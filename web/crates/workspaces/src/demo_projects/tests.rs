@@ -2123,7 +2123,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     let resolve_all = |doc: &ProjectDoc| {
         let (eff_doc, eff_contours) =
             boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                &doc, &target,
+                doc, &target,
             )
             .expect("effective_document");
         let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
@@ -2261,7 +2261,7 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
     let resolve_all = |doc: &ProjectDoc| {
         let (eff_doc, eff_contours) =
             boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                &doc, &target,
+                doc, &target,
             )
             .expect("effective_document");
         let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
@@ -2434,7 +2434,7 @@ fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb(
     let resolve_all = |doc: &ProjectDoc| {
         let (eff_doc, eff_contours) =
             boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                &doc, &target,
+                doc, &target,
             )
             .expect("effective_document");
         let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
