@@ -679,9 +679,43 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
         rsx! {}
     }
 
+    use boardstudio_core_mechanical::mechanical::features;
+    use boardstudio_model::model::{
+        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
+        MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
+    };
+
     let runtime = new_native_runtime();
     let mut doc = placement_test_doc();
-    let construction = SharedEnclosureSpec::from_configuration(doc.mechanical.as_ref().unwrap());
+    let base_mech = doc.mechanical.as_ref().unwrap().clone();
+    let m1 = base_mech.mounts[0].clone();
+    let m2 = base_mech.mounts[1].clone();
+    let closure_1 = base_mech.closure_mounts.as_ref().unwrap()[0].clone();
+    let mut member_mech = base_mech.clone();
+    member_mech.mounts = Vec::new();
+    member_mech.closure_mounts = Some(Vec::new());
+    let construction = SharedEnclosureSpec::from_configuration(&member_mech);
+    let linked_pair_feature =
+        |id: &str, kind: MechanicalFeatureKind, feature_id: &str, value: MechanicalFeatureValue| {
+            MechanicalFeature {
+                id: id.into(),
+                kind,
+                author: "left".into(),
+                value,
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: feature_id.into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: feature_id.into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                ],
+            }
+        };
     let hardware = HardwareConfiguration {
         instances: vec![
             PhysicalBoardInstance {
@@ -692,9 +726,9 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
                 role: String::new(),
                 flipped: false,
                 controller_part_id: None,
-                mechanical: doc.mechanical.clone(),
+                mechanical: Some(member_mech.clone()),
                 mechanical_disabled: false,
-                construction_ownership: Default::default(),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
                 mechanical_identity_reservation: None,
             },
             PhysicalBoardInstance {
@@ -705,9 +739,9 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
                 role: String::new(),
                 flipped: true,
                 controller_part_id: None,
-                mechanical: doc.mechanical.clone(),
+                mechanical: Some(member_mech),
                 mechanical_disabled: false,
-                construction_ownership: Default::default(),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
                 mechanical_identity_reservation: None,
             },
         ],
@@ -721,11 +755,31 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
             },
             construction_source: "left".into(),
             halves: None,
-            features: vec![],
+            features: vec![
+                linked_pair_feature(
+                    "pair-m1",
+                    MechanicalFeatureKind::Mount,
+                    "m1",
+                    MechanicalFeatureValue::Mount { mount: m1 },
+                ),
+                linked_pair_feature(
+                    "pair-m2",
+                    MechanicalFeatureKind::Mount,
+                    "m2",
+                    MechanicalFeatureValue::Mount { mount: m2 },
+                ),
+                linked_pair_feature(
+                    "pair-closure-1",
+                    MechanicalFeatureKind::ClosureMount,
+                    "closure-1",
+                    MechanicalFeatureValue::ClosureMount { closure: closure_1 },
+                ),
+            ],
         }],
         ..Default::default()
     };
     doc.hardware = Some(hardware);
+    features::validate(&doc).expect("valid mirrored pair fixture");
     runtime.open_project(doc).unwrap();
     let left_scope = Scope {
         instance_id: Some("left".into()),
@@ -2117,7 +2171,7 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
-    use boardstudio_core_mechanical::mechanical::effective_inputs;
+    use boardstudio_core_mechanical::mechanical::{effective_inputs, features};
     use boardstudio_model::model::{
         MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
         MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
@@ -2140,7 +2194,31 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         boss_diameter: Some(4.5),
         height: Some(3.0),
     };
-    left_mech.mounts = vec![local_mount.clone()];
+    let right_linked_other = Mount {
+        id: "m-local-right".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: 25.0, y: -20.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    let omitted_mount = Mount {
+        id: "m-omitted-left".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: -15.0, y: -25.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    let plain_local_mount = Mount {
+        id: "m-plain-local".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: 30.0, y: 20.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    left_mech.mounts = vec![local_mount, plain_local_mount];
     left_mech.closure_mounts = Some(Vec::new());
     left_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
         preset: None,
@@ -2241,8 +2319,10 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
                 MechanicalFeature {
                     id: "pair-local".into(),
                     kind: MechanicalFeatureKind::Mount,
-                    author: "left".into(),
-                    value: MechanicalFeatureValue::Mount { mount: local_mount },
+                    author: "right".into(),
+                    value: MechanicalFeatureValue::Mount {
+                        mount: right_linked_other,
+                    },
                     members: vec![
                         MechanicalFeatureMember {
                             instance_id: "left".into(),
@@ -2252,6 +2332,26 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
                         MechanicalFeatureMember {
                             instance_id: "right".into(),
                             feature_id: "m-local-right".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                    ],
+                },
+                MechanicalFeature {
+                    id: "pair-omitted".into(),
+                    kind: MechanicalFeatureKind::Mount,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::Mount {
+                        mount: omitted_mount,
+                    },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "m-omitted-left".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "m-omitted-right".into(),
                             state: MechanicalFeatureState::Omitted,
                         },
                     ],
@@ -2260,6 +2360,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         }],
         ..Default::default()
     });
+    features::validate(&doc).expect("valid split pair fixture");
 
     let runtime = new_native_runtime();
     runtime.open_project(doc).unwrap();
@@ -2334,13 +2435,13 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         .commit_instant(&runtime, Some(view), None)
         .expect("clear pose on both halves commits");
     assert!(matches!(outcome, PlacementApplyOutcome::Applied));
-    let accepted_after_linked = runtime.model().accepted.unwrap();
-    assert_eq!(accepted_after_linked.document.revision, initial_rev + 1);
+    let mut current_accepted = runtime.model().accepted.unwrap();
+    assert_eq!(current_accepted.document.revision, initial_rev + 1);
     let right_target =
         boardstudio_core_mechanical::mechanical::change::MechanicalTarget::Instance {
             instance_id: "right".into(),
         };
-    let right_inputs = effective_inputs(&accepted_after_linked.document, &[], &right_target)
+    let right_inputs = effective_inputs(&current_accepted.document, &[], &right_target)
         .expect("effective inputs for right half");
     let right_counterpart = right_inputs
         .configuration
@@ -2351,53 +2452,65 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     assert!((right_counterpart.at.x - (-20.0)).abs() < 1e-6);
     assert!((right_counterpart.at.y - (-15.0)).abs() < 1e-6);
 
-    // Local/Omitted negative control: drag m-local-left to (20, 10) (the exact XY whose mirror
-    // hits right's battery) -> no partner preview or blocker, commits cleanly, and right's mounts
-    // stay unchanged.
-    controller
-        .begin_instant(
-            &accepted_after_linked,
-            &left_scope,
-            "m-local-left",
-            Some(view),
-            None,
-        )
-        .expect("begin local mount instant drag");
-    controller
-        .set_item_position("m-local-left", Vec2 { x: 20.0, y: 10.0 })
-        .expect("stage local mount pose");
-    controller
-        .with_instant(|s| {
-            let eval = s
-                .evaluation_for("m-local-left")
-                .expect("m-local-left evaluation");
-            assert!(eval.mirrored.is_none());
-            assert!(
-                eval.is_clear(),
-                "unexpected obstacles: {:?}",
-                eval.obstacles
-            );
-            assert_eq!(s.commit_block_reason(), None);
-        })
-        .unwrap();
-    let local_outcome = controller
-        .commit_instant(&runtime, Some(view), None)
-        .expect("local/omitted mount must commit cleanly without partner blocking");
-    assert!(matches!(local_outcome, PlacementApplyOutcome::Applied));
-    let accepted_after_local = runtime.model().accepted.unwrap();
-    assert_eq!(accepted_after_local.document.revision, initial_rev + 2);
-    let right_after_local = effective_inputs(&accepted_after_local.document, &[], &right_target)
-        .expect("effective inputs for right half after local edit");
-    assert_eq!(right_after_local.configuration.mounts.len(), 1);
-    assert_eq!(right_after_local.configuration.mounts[0].id, "m1-right");
-    assert!((right_after_local.configuration.mounts[0].at.x - (-20.0)).abs() < 1e-6);
-    assert!((right_after_local.configuration.mounts[0].at.y - (-15.0)).abs() < 1e-6);
+    // Valid negative controls (Local/Linked, Linked/Omitted, and plain local mount without a pair
+    // record): each moves onto an XY whose mirror hits right's battery yet commits cleanly without
+    // partner blocking or altering right's mounts.
+    for (idx, (item_id, target_at)) in [
+        ("m-local-left", Vec2 { x: 20.0, y: 4.5 }),
+        ("m-omitted-left", Vec2 { x: 20.0, y: 10.5 }),
+        ("m-plain-local", Vec2 { x: 20.0, y: 16.0 }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        controller
+            .begin_instant(&current_accepted, &left_scope, item_id, Some(view), None)
+            .expect("begin negative-control mount instant drag");
+        controller
+            .set_item_position(item_id, target_at)
+            .expect("stage negative-control mount pose");
+        controller
+            .with_instant(|s| {
+                let eval = s.evaluation_for(item_id).expect("evaluation");
+                assert!(eval.mirrored.is_none(), "{item_id} must not mirror");
+                assert!(eval.is_clear(), "{item_id} obstacles: {:?}", eval.obstacles);
+                assert_eq!(s.commit_block_reason(), None);
+            })
+            .unwrap();
+        let outcome = controller
+            .commit_instant(&runtime, Some(view), None)
+            .expect("unlinked/local control commits cleanly");
+        assert!(matches!(outcome, PlacementApplyOutcome::Applied));
+        current_accepted = runtime.model().accepted.unwrap();
+        assert_eq!(
+            current_accepted.document.revision,
+            initial_rev + 2 + idx as u64
+        );
+        let right_after = effective_inputs(&current_accepted.document, &[], &right_target)
+            .expect("effective inputs for right half after unlinked edit");
+        let right_m1 = right_after
+            .configuration
+            .mounts
+            .iter()
+            .find(|m| m.id == "m1-right")
+            .unwrap();
+        assert!((right_m1.at.x - (-20.0)).abs() < 1e-6);
+        assert!((right_m1.at.y - (-15.0)).abs() < 1e-6);
+        assert!(
+            !right_after
+                .configuration
+                .mounts
+                .iter()
+                .any(|m| m.id == "m-omitted-right" || m.id == "m-plain-local")
+        );
+    }
 }
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
+    use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{
         MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
         MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
@@ -2420,9 +2533,42 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
         boss_diameter: Some(4.5),
         height: Some(3.0),
     };
-    left_mech.mounts = vec![local_mount.clone()];
+    let right_linked_other = Mount {
+        id: "m-local-right".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: -25.0, y: -15.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    let omitted_mount = Mount {
+        id: "m-omitted-left".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: -15.0, y: -25.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    let plain_local_mount = Mount {
+        id: "m-plain-local".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: 30.0, y: 20.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    left_mech.mounts = vec![local_mount, plain_local_mount];
     left_mech.closure_mounts = Some(Vec::new());
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+    let mut right_mech = left_mech.clone();
+    right_mech.mounts = vec![Mount {
+        id: "invalid-partner-mount".into(),
+        kind: MountKind::Hole,
+        at: Vec2 { x: 999.0, y: 999.0 },
+        hole_diameter: 0.0,
+        boss_diameter: None,
+        height: None,
+    }];
 
     let mut doc = TestDoc::new("split-missing-partner-clearance")
         .board("board", &[])
@@ -2452,8 +2598,8 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
                 role: String::new(),
                 flipped: true,
                 controller_part_id: None,
-                mechanical: None,
-                mechanical_disabled: true,
+                mechanical: Some(right_mech),
+                mechanical_disabled: false,
                 construction_ownership: MechanicalConstructionOwnership::Pair,
                 mechanical_identity_reservation: None,
             },
@@ -2490,8 +2636,10 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
                 MechanicalFeature {
                     id: "pair-local".into(),
                     kind: MechanicalFeatureKind::Mount,
-                    author: "left".into(),
-                    value: MechanicalFeatureValue::Mount { mount: local_mount },
+                    author: "right".into(),
+                    value: MechanicalFeatureValue::Mount {
+                        mount: right_linked_other,
+                    },
                     members: vec![
                         MechanicalFeatureMember {
                             instance_id: "left".into(),
@@ -2501,6 +2649,26 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
                         MechanicalFeatureMember {
                             instance_id: "right".into(),
                             feature_id: "m-local-right".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                    ],
+                },
+                MechanicalFeature {
+                    id: "pair-omitted".into(),
+                    kind: MechanicalFeatureKind::Mount,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::Mount {
+                        mount: omitted_mount,
+                    },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "m-omitted-left".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "m-omitted-right".into(),
                             state: MechanicalFeatureState::Omitted,
                         },
                     ],
@@ -2509,6 +2677,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
         }],
         ..Default::default()
     });
+    features::validate(&doc).expect("valid split pair fixture");
 
     let runtime = new_native_runtime();
     runtime.open_project(doc).unwrap();
@@ -2547,6 +2716,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
         .expect("stage linked mount move");
     controller
         .with_instant(|s| {
+            assert!(s.evaluator.partner_validation_error().is_some());
             let eval = s.evaluation_for("m1-left").expect("m1-left evaluation");
             assert!(eval.mirrored.is_none());
             assert!(eval.obstacles.iter().any(|o| !o.near
@@ -2564,40 +2734,44 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
         initial_rev
     );
 
-    // 2. Instant drag on local mount m-local-left stays unblocked and commits cleanly.
-    controller
-        .begin_instant(&accepted, &left_scope, "m-local-left", Some(view), None)
-        .expect("begin instant drag for local mount");
-    controller
-        .set_item_position("m-local-left", Vec2 { x: 20.0, y: -15.0 })
-        .expect("stage local mount move");
-    controller
-        .with_instant(|s| {
-            let eval = s
-                .evaluation_for("m-local-left")
-                .expect("m-local-left evaluation");
-            assert!(
-                eval.is_clear(),
-                "unexpected obstacles: {:?}",
-                eval.obstacles
-            );
-            assert_eq!(s.commit_block_reason(), None);
-        })
-        .unwrap();
-    let local_instant_outcome = controller
-        .commit_instant(&runtime, Some(view), None)
-        .expect("local instant commit succeeds without partner clearance");
-    assert!(matches!(
-        local_instant_outcome,
-        PlacementApplyOutcome::Applied
-    ));
-    let accepted = runtime.model().accepted.unwrap();
-    assert_eq!(accepted.document.revision, initial_rev + 1);
+    // 2. Instant drags on Local/Linked, Linked/Omitted, and plain local mount stay unblocked.
+    let mut current_accepted = accepted;
+    for (idx, (item_id, target_at)) in [
+        ("m-local-left", Vec2 { x: 20.0, y: -15.0 }),
+        ("m-omitted-left", Vec2 { x: -10.0, y: -25.0 }),
+        ("m-plain-local", Vec2 { x: 25.0, y: 20.0 }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        controller
+            .begin_instant(&current_accepted, &left_scope, item_id, Some(view), None)
+            .expect("begin instant drag for local/omitted mount");
+        controller
+            .set_item_position(item_id, target_at)
+            .expect("stage local/omitted mount move");
+        controller
+            .with_instant(|s| {
+                let eval = s.evaluation_for(item_id).expect("evaluation");
+                assert!(eval.is_clear(), "{item_id} obstacles: {:?}", eval.obstacles);
+                assert_eq!(s.commit_block_reason(), None);
+            })
+            .unwrap();
+        let outcome = controller
+            .commit_instant(&runtime, Some(view), None)
+            .expect("local/omitted instant commit succeeds without partner clearance");
+        assert!(matches!(outcome, PlacementApplyOutcome::Applied));
+        current_accepted = runtime.model().accepted.unwrap();
+        assert_eq!(
+            current_accepted.document.revision,
+            initial_rev + 1 + idx as u64
+        );
+    }
 
     // 3. Deferred Apply: moving linked m1-left blocks both UI `can_apply()` and `apply()`, while
-    // moving only local m-local-left keeps `can_apply() == true` and applies cleanly.
+    // moving only local m-plain-local keeps `can_apply() == true` and applies cleanly.
     controller
-        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .enter_from_snapshot(&current_accepted, &left_scope, 1, None)
         .expect("open deferred placement session");
     controller
         .set_item_position("m1-left", Vec2 { x: -18.0, y: 15.0 })
@@ -2622,16 +2796,16 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     assert!(deferred_err.contains("Partner half"), "{deferred_err}");
     assert_eq!(
         runtime.model().accepted.as_ref().unwrap().document.revision,
-        initial_rev + 1
+        initial_rev + 3
     );
 
     controller.cancel(Some(view), None, None);
     controller
-        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .enter_from_snapshot(&current_accepted, &left_scope, 1, None)
         .expect("reopen clean deferred placement session");
     controller
-        .set_item_position("m-local-left", Vec2 { x: 15.0, y: -15.0 })
-        .expect("stage local move in deferred session");
+        .set_item_position("m-plain-local", Vec2 { x: 18.0, y: 20.0 })
+        .expect("stage ordinary local move in deferred session");
     dom.render_immediate_to_vec();
     controller
         .with_session(|s| {
@@ -2642,17 +2816,386 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     let local_view = view_snapshot.as_ref().expect("local placement view");
     assert!(
         local_view.can_apply(),
-        "can_apply must allow local edit even when pre-existing linked item lacks partner clearance: {:?}",
+        "can_apply must allow ordinary local edit even when linked item lacks partner clearance: {:?}",
         local_view.blockers
     );
     drop(view_snapshot);
     let deferred_ok = controller
         .apply(&runtime, Some(view), None, None)
-        .expect("deferred Apply allows unrelated local edit");
+        .expect("deferred Apply allows ordinary local edit");
     assert!(matches!(deferred_ok, PlacementApplyOutcome::Applied));
     assert_eq!(
         runtime.model().accepted.as_ref().unwrap().document.revision,
-        initial_rev + 2
+        initial_rev + 4
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply() {
+    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
+    use crate::placement_types::PlacementDiffSummary;
+    use boardstudio_core_mechanical::mechanical::features;
+    use boardstudio_model::model::MechanicalConstructionOwnership;
+
+    let mut left_mech = default_mech_config("board");
+    left_mech.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: boardstudio_model::model::MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    };
+    left_mech.wall_thickness = 10.0;
+    left_mech.closure_mounts = None;
+    left_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
+        preset: None,
+        cable_width: Some(2.0),
+        size: boardstudio_model::model::Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 15.0, y: 0.0 },
+        cable_exit: Vec2 { x: 29.0, y: 0.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+    });
+    let mut right_mech = left_mech.clone();
+    right_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
+        preset: None,
+        cable_width: Some(2.0),
+        size: boardstudio_model::model::Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 10.0,
+        },
+        at: Vec2 { x: 40.0, y: 0.0 },
+        cable_exit: Vec2 { x: 54.0, y: 0.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+    });
+
+    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+    let mut doc = TestDoc::new("split-removal-only-closure")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 70.0 })
+        .build();
+    doc.mechanical = Some(left_mech.clone());
+    doc.hardware = Some(HardwareConfiguration {
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                half: "right".into(),
+                role: String::new(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: Some(right_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            construction,
+            mapping: boardstudio_model::model::Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: "left".into(),
+            halves: None,
+            features: vec![],
+        }],
+        ..Default::default()
+    });
+    features::validate(&doc).expect("valid split closure fixture");
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let left_scope = Scope {
+        instance_id: Some("left".into()),
+        ..runtime.scope().unwrap()
+    };
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    fn app_with_placement_view() -> Element {
+        let controller = use_placement_draft_controller();
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| controller);
+        use_context_provider(|| transient);
+        use_placement_view_provider(controller);
+        rsx! {}
+    }
+    let mut dom = VirtualDom::new(app_with_placement_view);
+    dom.rebuild_to_vec();
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("enter deferred placement session");
+    let closure_id = controller
+        .with_session(|s| {
+            s.draft
+                .candidates
+                .iter()
+                .find_map(|c| match &c.item {
+                    PlacementItem::Mount {
+                        mount,
+                        collection: boardstudio_core_mechanical::mechanical::change::MountCollection::Closure,
+                    } => Some(mount.id.clone()),
+                    _ => None,
+                })
+                .expect("seeded unauthored closure")
+        })
+        .unwrap();
+    {
+        let mut slot = controller.session;
+        let mut guard = slot.write();
+        let session = guard.as_mut().unwrap();
+        assert!(session.draft.remove(&closure_id));
+        session.re_evaluate();
+    }
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            assert!(diff.added.is_empty());
+            assert!(diff.moved.is_empty());
+            assert_eq!(diff.removed, vec![closure_id.clone()]);
+            assert!(!diff.materialized.is_empty());
+            let reason = s
+                .commit_block_reason()
+                .expect("removal-only materialization must block commit");
+            assert!(reason.contains("Partner half"), "{reason}");
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false for removal-only asymmetric unauthored closure materialization"
+    );
+    let err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("deferred apply must reject removal-only asymmetric closure materialization");
+    assert!(err.contains("Partner half"), "{err}");
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_session() {
+    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
+    use boardstudio_core_mechanical::mechanical::features;
+    use boardstudio_model::model::{
+        GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalConstructionOwnership,
+        PlateMode,
+    };
+
+    let mut left_mech = default_mech_config("board");
+    left_mech.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    };
+    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+    let mut right_mech = left_mech.clone();
+    right_mech.mounts = vec![Mount {
+        id: "invalid-partner-mount".into(),
+        kind: MountKind::Hole,
+        at: Vec2 { x: 999.0, y: 999.0 },
+        hole_diameter: 0.0,
+        boss_diameter: None,
+        height: None,
+    }];
+    let mut doc = TestDoc::new("split-rail-partner-missing")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .build();
+    doc.mechanical = Some(left_mech.clone());
+    doc.hardware = Some(HardwareConfiguration {
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                half: "right".into(),
+                role: String::new(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: Some(right_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            construction,
+            mapping: boardstudio_model::model::Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: "left".into(),
+            halves: None,
+            features: vec![],
+        }],
+        ..Default::default()
+    });
+    features::validate(&doc).expect("valid split magnetic-rail fixture");
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let left_scope = Scope {
+        instance_id: Some("left".into()),
+        ..runtime.scope().unwrap()
+    };
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    fn app_with_placement_view() -> Element {
+        let controller = use_placement_draft_controller();
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| controller);
+        use_context_provider(|| transient);
+        use_placement_view_provider(controller);
+        rsx! {}
+    }
+    let mut dom = VirtualDom::new(app_with_placement_view);
+    dom.rebuild_to_vec();
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    // 1. Pin-only change on linked magnetic rail blocks Apply + can_apply when partner clearance is unavailable.
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("enter deferred rail session");
+    let rail_id = controller
+        .with_session(|s| {
+            s.draft
+                .candidates
+                .iter()
+                .find_map(|c| match &c.item {
+                    PlacementItem::MagneticRail { rail } if !c.pinned => Some(rail.id.clone()),
+                    _ => None,
+                })
+                .expect("seeded unpinned magnetic rail")
+        })
+        .unwrap();
+    assert!(controller.toggle_pin(&rail_id));
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert!(s.evaluator.partner_validation_error().is_some());
+            let reason = s
+                .commit_block_reason()
+                .expect("pin-only linked rail edit must block without partner clearance");
+            assert!(reason.contains("Partner half"), "{reason}");
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false for pin-only linked rail edit when partner clearance is unavailable"
+    );
+    let pin_err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("apply must reject pin-only linked rail edit without partner clearance");
+    assert!(pin_err.contains("Partner half"), "{pin_err}");
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+
+    // 2. Remove-only change on linked magnetic rail blocks Apply + can_apply when partner clearance is unavailable.
+    controller.cancel(Some(view), None, None);
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("reenter deferred rail session");
+    controller.remove_rail(&rail_id).expect("remove rail");
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert!(s.evaluator.partner_validation_error().is_some());
+            let reason = s
+                .commit_block_reason()
+                .expect("removed linked rail edit must block without partner clearance");
+            assert!(reason.contains("Partner half"), "{reason}");
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false for removed linked rail when partner clearance is unavailable"
+    );
+    let remove_err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("apply must reject removed linked rail without partner clearance");
+    assert!(remove_err.contains("Partner half"), "{remove_err}");
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
     );
 }
 

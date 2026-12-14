@@ -527,6 +527,7 @@ fn placement_view(
             diff,
             stale,
             error: placement.error(),
+            block_reason: session.commit_block_reason(),
         }
     })
 }

@@ -220,22 +220,25 @@ pub struct HardwarePlacementView {
     pub diff: PlacementDiffSummary,
     pub stale: Option<PlacementStaleReason>,
     pub error: Option<String>,
+    /// Authoritative commit eligibility block reason from
+    /// [`PlacementDraftSession::commit_block_reason`], kept in sync with
+    /// Apply-time validation across pair-syncable pin/remove/partner checks.
+    pub block_reason: Option<String>,
 }
 
 impl HardwarePlacementView {
-    /// Only red rows (or blocked/incomplete battery states) for items this
-    /// draft added or moved block Apply: an obstruction already in the saved
-    /// design (an always-pinned battery, say) must not hold up an unrelated
-    /// edit. Its row and summary still show.
+    /// Only red rows (or blocked/incomplete battery states or commit-level
+    /// pair blockers) for items this draft affects block Apply: an obstruction
+    /// already in the saved design (an always-pinned battery, say) must not
+    /// hold up an unrelated edit. Its row and summary still show.
     pub fn can_apply(&self) -> bool {
-        let battery_touched = self.diff.added.iter().any(|id| id == BATTERY_ITEM_ID)
-            || self.diff.moved.iter().any(|id| id == BATTERY_ITEM_ID);
+        let battery_touched = self.diff.affects(BATTERY_ITEM_ID);
         self.stale.is_none()
-            && !self.blockers.iter().any(|row| {
-                row.blocked
-                    && (self.diff.added.contains(&row.item_id)
-                        || self.diff.moved.contains(&row.item_id))
-            })
+            && self.block_reason.is_none()
+            && !self
+                .blockers
+                .iter()
+                .any(|row| row.blocked && self.diff.affects(&row.item_id))
             && !self
                 .battery_summary
                 .as_ref()
@@ -707,6 +710,7 @@ mod tests {
                 moved: vec!["b".into()],
                 kept: vec!["a".into()],
                 removed: vec!["gone".into()],
+                materialized: Vec::new(),
             }
         );
         assert!(diff.has_changes());
@@ -831,9 +835,11 @@ mod tests {
                 moved: vec!["b".into(), "c".into()],
                 kept: vec!["d".into(), "e".into(), "f".into()],
                 removed: Vec::new(),
+                materialized: Vec::new(),
             },
             stale: Some(stale_reason(true)),
             error: None,
+            block_reason: None,
         };
         rsx! {
             HardwarePlacementPanel {

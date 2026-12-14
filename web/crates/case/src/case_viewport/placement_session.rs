@@ -604,10 +604,7 @@ impl PlacementDraftSession {
             return Some(stale.message.clone());
         }
         let diff = PlacementDiffSummary::between(&self.base_draft, &self.draft);
-        let is_touched = |id: &str| {
-            diff.added.iter().any(|item| item == id) || diff.moved.iter().any(|item| item == id)
-        };
-        if is_touched(BATTERY_ITEM_ID) {
+        if diff.affects(BATTERY_ITEM_ID) {
             let summary = BatteryPlacementSummary::project(
                 &self.draft,
                 &self.evaluations,
@@ -624,7 +621,7 @@ impl PlacementDraftSession {
             }
         }
         for eval in &self.evaluations {
-            if is_touched(&eval.item_id)
+            if diff.affects(&eval.item_id)
                 && let Some(obstacle) = eval.obstacles.iter().find(|o| !o.near)
             {
                 return Some(crate::case_live_preview::format_obstacle_summary(obstacle));
@@ -633,9 +630,8 @@ impl PlacementDraftSession {
         if let (Some(mirror), Some(err)) = (
             self.evaluator.mirror(),
             self.evaluator.partner_validation_error(),
-        ) && self.draft.candidates.iter().any(|candidate| {
-            is_touched(candidate.item.id()) && mirror.project_for_partner(&candidate.item).is_some()
-        }) {
+        ) && self.draft.pair_affects_partner(&self.base_draft, mirror)
+        {
             return Some(partner_unavailable_label(err));
         }
         None
