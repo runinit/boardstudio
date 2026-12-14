@@ -48,6 +48,7 @@ TOOLING_TESTS = (
     "scripts/test-chrome-for-testing.py",
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
     "scripts/test-with-build-lock.py",
+    "scripts/test-worktree-status.py",
     "scripts/test-run-drag-browser.py", "scripts/test-run-offline-browser.py",
     "scripts/test-serve-web.py",
     "scripts/ergogen-parity/test_sandbox_entry.py",

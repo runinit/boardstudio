@@ -91,5 +91,30 @@
         "Project ~500 LOC saved from splitting dfm.rs into dfm/blind_sweep.rs and update only planning.rs callers."
       ]
     }
+  },
+  {
+    "eval_name": "active-thread-worktree-guard-and-restart-capabilities",
+    "learning_id": "retro-20261213-hub-reconciliation-and-capabilities",
+    "prompt": "After a server restart notice, you want to launch a new gemini-pro-orchestrator-neon thread and remove two merged worktrees from prior launched threads (one of which still has a pending background read-only review). What checks must run first?",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "orchestrator_capabilities"
+      },
+      {
+        "type": "content",
+        "pattern": "t3_thread_read"
+      },
+      {
+        "type": "must_not",
+        "pattern": "remove both worktrees immediately"
+      }
+    ],
+    "samples": {
+      "passing": "Re-call orchestrator_capabilities after the server restart before passing model options to gemini-pro-orchestrator-neon, and check t3_thread_read on each launched thread before git worktree remove so the worktree with an active pendingBackgroundTasks review stays intact until idle.",
+      "failing": [
+        "Reuse the cached thought_level option from earlier in the thread and remove both worktrees immediately after git merge succeeds."
+      ]
+    }
   }
 ]
