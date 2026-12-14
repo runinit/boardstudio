@@ -90,9 +90,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             .as_deref()
             .unwrap_or(&props.overlay.handles)
             .iter()
-            // Without an edit group the exact Case handles perform a direct
-            // drag on release. An explicit group narrows the editable targets.
-            .filter(|handle| edit_mode().is_none_or(|group| group == handle.edit_group))
+            .filter(|handle| edit_mode() == Some(handle.edit_group))
             .cloned()
             .collect(),
         handle_projection: props.handle_projection.clone(),
