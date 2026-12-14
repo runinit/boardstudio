@@ -2087,3 +2087,216 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
     assert_eq!(stale_rigid.case, clean_rigid.case);
     prepare(stale_rigid.case).unwrap();
 }
+
+/// Wave 3 review M1, pinned for Wave 4: an under-controller auto-place seat
+/// is provisional — the edit checks the socket corridor, pins, housings,
+/// board, and mounts, but not switch obstacles — so a switch-obstructed seat
+/// commits and only the final full-obstacle resolve rejects it.
+///
+/// Observed rejection chain (do not weaken this pin without a Wave 3G
+/// corridor-band fix): the overlapping switch keepout forces the exact fit to
+/// relocate the cell band out of the socket corridor (stack `battery` layer
+/// drops from the -2.6 mm corridor band to -4.9 mm), where it intersects the
+/// controller body and reports `component-battery:mcu`. The corridor checks
+/// themselves pass; the switch is proven causal by the clean no-switch and
+/// far-switch controls resolving the identical seat.
+#[test]
+fn switch_obstructed_under_controller_seat_is_provisional_until_final_resolve() {
+    use crate::support::fixture;
+    use crate::support::session::builders::rect;
+    use crate::support::session::{Session, board_target};
+    use boardstudio_core::mechanical::change::{BatteryChange, MechanicalChange};
+    use boardstudio_core::mechanical::{inputs, resolve};
+    use std::collections::BTreeMap;
+
+    let target = board_target();
+    let catalogue = boardstudio_core::generators::catalogue().expect("catalogue");
+    let definition = |source: &str| {
+        catalogue
+            .iter()
+            .find(|entry| {
+                entry
+                    .generator
+                    .as_ref()
+                    .is_some_and(|generator| generator.source == source)
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("bundled generator {source}"))
+    };
+    let mcu_def = definition("ceoloide/mcu_nice_nano");
+    let switch_def = definition("ceoloide/switch_mx");
+    // The outline hugs the MCU (USB recess 6 mm < 12 mm max) so recess noise
+    // never pollutes the pin; the switch position is the only variable.
+    let build = |switch_at: Option<Vec2>| {
+        let mut document = ProjectDoc::empty("under-controller-pin", "UnderController pin");
+        document.format_version = boardstudio_core::document_format::CURRENT_VERSION;
+        document.definitions = vec![mcu_def.clone(), switch_def.clone()];
+        let mut mcu = fixture::part("mcu", &mcu_def.id, "U1");
+        mcu.pose.at = Vec2 { x: 60.0, y: 30.0 };
+        mcu.side = Side::Back;
+        mcu.set_socket_kind(Some(SocketKind::Assembly {
+            pcb: PcbSocketPreset::MillMax315,
+            mcu_pin: McuPinPreset::MachinedRoundPin,
+        }));
+        let mut parts = vec![mcu];
+        if let Some(at) = switch_at {
+            let mut switch = fixture::part("key-0", &switch_def.id, "SW1");
+            switch.pose.at = at;
+            switch.generator_parameters = Some(BTreeMap::from([("hotswap".into(), json!(true))]));
+            parts.push(switch);
+        }
+        let part_ids: Vec<String> = parts.iter().map(|part| part.id.clone()).collect();
+        document.parts = parts;
+        document.outline = vec![rect(
+            "outline-0",
+            Vec2 { x: 60.0, y: 26.0 },
+            Vec2 { x: 80.0, y: 52.0 },
+            Operation::Add,
+        )];
+        let mut board = fixture::board("board", "Board");
+        board.outline_ids = vec!["outline-0".into()];
+        board.part_ids = part_ids;
+        document.boards = vec![board];
+        let mut mechanical = fixture::mechanical("board");
+        mechanical.battery = Some(MechanicalBattery {
+            cable_width: Some(2.0),
+            size: Vec3 {
+                x: 10.0,
+                y: 16.0,
+                z: 1.0,
+            },
+            at: Vec2 { x: 60.0, y: 30.0 },
+            cable_exit: Vec2 { x: 60.0, y: 40.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: false,
+            preset: None,
+            placement: BatteryPlacement::UnderController {
+                part_id: "mcu".into(),
+            },
+        });
+        document.mechanical = Some(mechanical);
+        document
+    };
+    let seat = |switch_at: Option<Vec2>| {
+        let (mut session, _, _) = Session::opened(build(switch_at));
+        session
+            .commit_mechanical(
+                target.clone(),
+                MechanicalChange::Battery(BatteryChange::AutoPlace),
+            )
+            .expect("provisional under-controller auto-place must seat");
+        session.snapshot()
+    };
+    let battery_layer_z = |assembly: &boardstudio_core::model::MechanicalAssembly| {
+        assembly
+            .stack
+            .iter()
+            .find(|layer| layer.id == "battery")
+            .map(|layer| layer.z)
+            .expect("stack battery layer")
+    };
+
+    // Provisional: the corridor-only seat commits identically with and
+    // without the overlapping switch — the edit never sees the obstruction.
+    let obstructed_doc = seat(Some(Vec2 { x: 60.0, y: 30.0 }));
+    let obstructed = obstructed_doc
+        .mechanical
+        .as_ref()
+        .expect("mechanical")
+        .battery
+        .as_ref()
+        .expect("battery");
+    assert!(
+        matches!(
+            &obstructed.placement,
+            BatteryPlacement::UnderController { part_id } if part_id == "mcu"
+        ),
+        "auto-place must keep the UnderController target"
+    );
+    let drift = (obstructed.at.x - 60.0).hypot(obstructed.at.y - 30.0);
+    assert!(
+        drift < 8.0,
+        "the provisional seat must land under the MCU, got {:?}",
+        obstructed.at
+    );
+
+    // Final: the full-obstacle resolve rejects the obstructed seat after
+    // relocating its band out of the corridor into the controller body.
+    let (effective, contours) =
+        inputs::effective_document(&obstructed_doc, &target).expect("effective_document");
+    let assembly = resolve(&effective, &contours);
+    assert!(
+        assembly.generation_blocked,
+        "final resolve must reject the switch-obstructed seat: {:?}",
+        assembly.diagnostics
+    );
+    let errors: Vec<_> = assembly
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "the obstructed seat must report exactly one error: {:?}",
+        assembly.diagnostics
+    );
+    assert_eq!(errors[0].id, "mechanical:component-battery:mcu");
+    assert_eq!(
+        errors[0].target_ids,
+        vec!["mcu".to_owned(), "battery".into()]
+    );
+    assert!(
+        assembly.diagnostics.iter().all(|finding| {
+            finding.severity != Severity::Error
+                || !finding
+                    .id
+                    .starts_with("mechanical:battery-under-controller-")
+        }),
+        "the corridor checks themselves must pass: {:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        battery_layer_z(&assembly) < -2.6 - 0.5,
+        "the obstructed band must escape the -2.6 mm corridor band downward"
+    );
+
+    // Controls: the identical seat without the switch, and with the switch
+    // moved clear of the corridor, both resolve cleanly in-corridor.
+    for (label, switch_at) in [
+        ("no-switch", None),
+        ("far-switch", Some(Vec2 { x: 80.0, y: 30.0 })),
+    ] {
+        let cleared_doc = seat(switch_at);
+        let cleared = cleared_doc
+            .mechanical
+            .as_ref()
+            .expect("mechanical")
+            .battery
+            .as_ref()
+            .expect("battery");
+        assert_eq!(
+            (cleared.at.x, cleared.at.y),
+            (obstructed.at.x, obstructed.at.y),
+            "{label}: the provisional seat must not depend on the switch"
+        );
+        let (cleared_effective, cleared_contours) =
+            inputs::effective_document(&cleared_doc, &target).expect("effective_document");
+        let clean = resolve(&cleared_effective, &cleared_contours);
+        assert!(
+            !clean.generation_blocked
+                && clean
+                    .diagnostics
+                    .iter()
+                    .all(|finding| finding.severity != Severity::Error),
+            "{label}: the unobstructed seat must resolve cleanly: {:?}",
+            clean.diagnostics
+        );
+        assert!(
+            (battery_layer_z(&clean) - -2.6).abs() < 1e-9,
+            "{label}: the unobstructed band must stay in the corridor"
+        );
+    }
+}

@@ -15,6 +15,7 @@ import browser_tools
 
 SITE = Path(__file__).resolve().parents[1] / "web/target/site"
 CONTROL = "\ue009"
+ENTER = "\ue007"
 ESCAPE = "\ue00c"
 ARROW_LEFT = "\ue012"
 ARROW_UP = "\ue013"
@@ -41,6 +42,27 @@ BATTERY_HEIGHT_MAP_LEGEND = '[data-testid="battery-height-map-legend"]'
 BATTERY_SECTION_TOGGLE = '[data-testid="battery-section-toggle"]'
 BATTERY_SECTION_SVG = '[data-testid="battery-section-svg"]'
 BATTERY_SECTION_TEXT = '[data-testid="battery-section-text"]'
+# Wave 4 construction tours: shared Exterior joint (Flush/Overlapping),
+# Sandwich top-case height, and MCU mounting selectors. Slider labels follow
+# `ParametricSliderField` ("{label} slider"); the mounting section carries
+# `data-case-finding="mounting"`.
+OVERLAP_JOINT_GROUP = '[role="group"][aria-label="Exterior joint"]'
+OVERLAP_DROP_SLIDER = '[role="slider"][aria-label="Skirt drop slider"]'
+OVERLAP_THICKNESS_SLIDER = '[role="slider"][aria-label="Skirt thickness slider"]'
+OVERLAP_RADIAL_SLIDER = '[role="slider"][aria-label="Radial clearance slider"]'
+OVERLAP_EDGE_SLIDER = '[role="slider"][aria-label="Edge clearance slider"]'
+SEAM_GASKET_THICKNESS_SLIDER = '[role="slider"][aria-label="Gasket thickness slider"]'
+SEAM_GASKET_WIDTH_SLIDER = '[role="slider"][aria-label="Gasket width slider"]'
+SANDWICH_HEIGHT_SLIDER = '[role="slider"][aria-label="Top case height slider"]'
+CONSTRUCTION_PREVIEW = '[aria-label="Construction preview"]'
+MOUNTING_SECTION = '[data-case-finding="mounting"]'
+MOUNT_STYLE_KINDS = {"Tray": "tray", "Top mount": "top-mount", "Bottom mount": "bottom-mount",
+                     "Gasket": "gasket", "Rigid": "rigid", "Sandwich": "sandwich",
+                     "Clamped": "two-piece"}
+SOCKET_LABELS = {"assembly-mill-max315": "Mill-Max 315 + pins (2.41 mm)",
+                 "assembly-low-profile45": "4.5 mm machined + pins",
+                 "direct": "Direct solder (0 mm)"}
+PIN_LABELS = {"machined-round-pin": "Machined round pins", "spring-pin": "Spring pins"}
 CASE_EDIT_HANDLE_PREFIXES = ("gasket-handle:", "case-mount:", "mag-rail-handle:")
 CASE_EDIT_HANDLE_EXACT_IDS = ("case-battery", "case-battery-rotate")
 # Locked CMR-2B choice labels (plan: Continuous Magnetic Rails).
@@ -1712,6 +1734,411 @@ class Smoke:
                  "exact geometry restored after battery tour", 120)
         print("PASS Case battery placement tour, proposal Accept, and clean restore", flush=True)
 
+    def open_construction_settings(self):
+        """Expand Assembly settings when the compact inspector hides Construction controls."""
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Assembly settings'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Assembly settings")
+
+    def select_mounting_style(self, style):
+        """Switch Mounting style, applying the staged Construction preview when Core stages one.
+
+        Small switches (Gasket <-> Rigid) commit directly; larger ones (Gasket <->
+        Sandwich) stage a dependent-changes draft whose Apply lands the single revision.
+        """
+        kind = MOUNT_STYLE_KINDS[style]
+        before = self.project()
+        if mechanical_mounts(before) == [kind]:
+            return before
+        self.select_option("Mounting style", style)
+        wait_for(lambda: (self.persisted_after(before["revision"])
+                          or self.evaluate("!!document.querySelector(arguments[0])",
+                                           CONSTRUCTION_PREVIEW)),
+                 f"mounting style {style} save or construction preview", 60)
+        if self.evaluate("!!document.querySelector(arguments[0])", CONSTRUCTION_PREVIEW):
+            self.click(f"{CONSTRUCTION_PREVIEW} button", "Apply")
+        return wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
+                                  and mechanical_mounts(project) == [kind] else None),
+                        f"mounting style switch to {style}", 60)
+
+    def choice_pressed(self, group_selector):
+        """Text of the pressed option in a ChoiceRow group (None when missing)."""
+        return self.evaluate("""(() => {
+            const group = document.querySelector(arguments[0]);
+            return group?.querySelector('button[aria-pressed="true"]')?.textContent.trim() ?? null;
+        })()""", group_selector)
+
+    def click_choice(self, group_selector, option):
+        self.click(f"{group_selector} button", option)
+
+    def slider_value_now(self, selector):
+        """One-shot parametric slider value (None while the slider is missing)."""
+        raw = self.evaluate(
+            "document.querySelector(arguments[0])?.getAttribute('aria-valuenow')", selector)
+        try:
+            return None if raw is None else float(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def slider_value(self, selector):
+        return wait_for(lambda: self.slider_value_now(selector),
+                        f"slider {selector} value", 15)
+
+    def focus_slider(self, selector):
+        wait_for(lambda: self.evaluate("""(() => {
+            const el = document.querySelector(arguments[0]);
+            if (!el || !el.getClientRects().length) return false;
+            el.scrollIntoView({block: 'nearest', inline: 'nearest'});
+            el.focus();
+            return document.activeElement === el;
+        })()""", selector), f"focus {selector}", 15)
+
+    def slider_preview(self, selector, steps):
+        """Arrow-key preview on a parametric slider: the value moves through the
+        Tier 1 overlay without committing (the persisted revision never moves)."""
+        revision = self.project()["revision"]
+        before = self.slider_value(selector)
+        self.focus_slider(selector)
+        key(self.browser, ARROW_RIGHT, *(("keyDown", "keyUp") * steps))
+        previewed = wait_for(lambda: (value if (value := self.slider_value_now(selector))
+                                      is not None and abs(value - before) > 1e-9 else None),
+                             f"slider {selector} preview", 15)
+        require(self.project()["revision"] == revision,
+                f"slider {selector} preview committed before Enter")
+        return before, previewed
+
+    def slider_commit_enter(self, selector, before_revision):
+        """Commit a previewed parametric scrub with Enter (exactly one revision)."""
+        key(self.browser, ENTER, "keyDown", "keyUp")
+        committed = wait_for(lambda: self.persisted_after(before_revision),
+                             f"slider {selector} Enter commit", 60)
+        require(committed["revision"] == before_revision + 1,
+                f"slider {selector} Enter did not land as a single revision")
+        return committed
+
+    def set_toggle_field(self, label, enabled):
+        """Set a labeled ToggleField (checkbox) through its label association,
+        waiting for both the aria state and the persisted revision."""
+        state_js = """(() => {
+            const labels = [...document.querySelectorAll('label')];
+            const lbl = labels.find(el => (el.textContent || '').includes(arguments[0]));
+            if (!lbl) return null;
+            const ctrl = (lbl.htmlFor && document.getElementById(lbl.htmlFor))
+                || lbl.closest('div')?.querySelector('[role="checkbox"],input[type="checkbox"]');
+            if (!ctrl) return null;
+            return ctrl.matches('input[type="checkbox"]')
+                ? String(Boolean(ctrl.checked))
+                : ctrl.getAttribute('aria-checked');
+        })()"""
+        expected = str(enabled).lower()
+        current = wait_for(lambda: self.evaluate(state_js, label), f"{label} toggle state", 20)
+        if current == expected:
+            return self.project()
+        before = self.project()
+        self.evaluate("""(() => {
+            const labels = [...document.querySelectorAll('label')];
+            const lbl = labels.find(el => (el.textContent || '').includes(arguments[0]));
+            const ctrl = lbl && ((lbl.htmlFor && document.getElementById(lbl.htmlFor))
+                || lbl.closest('div')?.querySelector('[role="checkbox"],input[type="checkbox"]'));
+            if (!ctrl) throw new Error('missing toggle control ' + arguments[0]);
+            ctrl.scrollIntoView({block: 'nearest', inline: 'nearest'});
+            ctrl.click();
+        })()""", label)
+        wait_for(lambda: self.evaluate(state_js, label) == expected,
+                 f"{label} toggle aria state={expected}", 15)
+        return wait_for(lambda: self.persisted_after(before["revision"]),
+                        f"{label} toggle save", 60)
+
+    def kv_value(self, label, root=None):
+        """Text of a KeyValueRow value by label (None when missing)."""
+        return self.evaluate("""(() => {
+            const [label, root] = arguments;
+            const scope = root ? document.querySelector(root) : document;
+            const row = [...(scope?.querySelectorAll('.od-kv') ?? [])]
+                .find(el => el.children[0]?.textContent.trim() === label);
+            return row?.children[1]?.textContent.trim() ?? null;
+        })()""", label, root)
+
+    def select_text(self, name):
+        """Current text of a SelectField trigger by its aria-label."""
+        return self.evaluate("""(() => {
+            const trigger = [...document.querySelectorAll('button')]
+                .find(el => el.getAttribute('aria-label') === arguments[0]);
+            return trigger?.textContent.trim() ?? null;
+        })()""", name)
+
+    def open_openings_section(self):
+        """Expand the Openings, battery & hardware accordion (owns MCU mounting)."""
+        self.open_construction_settings()
+        self.evaluate("""(() => {
+            const details = document.querySelector('details[aria-label="Openings, battery & hardware"]');
+            if (details && !details.open) {
+                details.querySelector('summary')?.click();
+            }
+        })()""")
+
+    def restore_project(self, target, max_undos=8):
+        """Undo until saved content matches `target` (ignoring revision), then
+        settle exact geometry so the next tour starts clean."""
+        for _ in range(max_undos):
+            if without_revision(self.project()) == without_revision(target):
+                break
+            before = self.project()["revision"]
+            self.undo()
+            wait_for(lambda: self.persisted_after(before), "restore Undo", 60)
+        require(without_revision(self.project()) == without_revision(target),
+                "restore Undos did not revert every tour edit together")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry after restore", 120)
+
+    def case_overlap_tour(self):
+        """Exterior joint tour (Wave 4): Flush/Overlapping ChoiceRow switch with
+        persisted shared defaults, Skirt drop parametric preview (arrows move the
+        value without committing), Escape revert, Enter single-revision commit,
+        seam-gasket toggle with its dimension sliders, and exact Undo restore.
+        Runs on the Gasket fixture after the battery tour."""
+        self.open_construction_settings()
+        if mechanical_mounts(self.project()) != ["gasket"]:
+            self.select_mounting_style("Gasket")
+            wait_for(lambda: self.exact_geometry_ready(),
+                     "exact geometry for overlap tour", 120)
+        tour_before = self.project()
+        require(overlap_of(tour_before) is None,
+                "overlap tour fixture already carries an overlap")
+        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
+                                       OVERLAP_JOINT_GROUP),
+                 "Exterior joint choice row", 15)
+        require(self.choice_pressed(OVERLAP_JOINT_GROUP) == "Flush",
+                "Exterior joint did not start on Flush")
+        require(not self.evaluate("!!document.querySelector(arguments[0])",
+                                  OVERLAP_DROP_SLIDER),
+                "Skirt drop slider visible on a Flush joint")
+
+        # --- Overlapping adopts the shared defaults and reveals dimension sliders.
+        before = self.project()
+        self.click_choice(OVERLAP_JOINT_GROUP, "Overlapping")
+        overlapped = wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
+                                        and overlap_of(project) is not None else None),
+                              "Overlapping joint save", 60)
+        overlap = overlap_of(overlapped)
+        require((overlap.get("dropMm"), overlap.get("skirtThicknessMm"),
+                 overlap.get("radialClearanceMm"), overlap.get("edgeClearanceMm"))
+                == (4.0, 2.0, 0.3, 0.5) and overlap.get("seamGasket") is None,
+                f"Overlapping did not adopt the shared defaults: {overlap}")
+        for selector in (OVERLAP_DROP_SLIDER, OVERLAP_THICKNESS_SLIDER,
+                         OVERLAP_RADIAL_SLIDER, OVERLAP_EDGE_SLIDER):
+            wait_for(lambda s=selector: self.evaluate("!!document.querySelector(arguments[0])", s),
+                     f"overlap slider {selector}", 15)
+        require(self.choice_pressed(OVERLAP_JOINT_GROUP) == "Overlapping",
+                "Exterior joint did not stay on Overlapping after save")
+        print("PASS Case overlap joint switch with shared defaults", flush=True)
+
+        # --- Skirt drop preview (no commit), Escape revert, Enter commit.
+        revision = self.project()["revision"]
+        before_drop, previewed = self.slider_preview(OVERLAP_DROP_SLIDER, 1)
+        require(abs(previewed - (before_drop + 0.5)) < 1e-6,
+                f"Skirt drop preview step was not +0.5 mm: {before_drop} -> {previewed}")
+        key(self.browser, ESCAPE, "keyDown", "keyUp")
+        wait_for(lambda: (value if (value := self.slider_value_now(OVERLAP_DROP_SLIDER))
+                          is not None and abs(value - before_drop) < 1e-9 else None),
+                 "Skirt drop Escape revert", 15)
+        require(self.project()["revision"] == revision,
+                "Skirt drop Escape revert committed a revision")
+        _, previewed = self.slider_preview(OVERLAP_DROP_SLIDER, 2)
+        committed = self.slider_commit_enter(OVERLAP_DROP_SLIDER, revision)
+        require(abs((overlap_of(committed) or {}).get("dropMm", 0.0) - previewed) < 1e-9,
+                f"Enter did not commit the previewed drop {previewed}: {overlap_of(committed)}")
+        print("PASS Case overlap Skirt drop preview, Escape revert, and Enter commit", flush=True)
+
+        # --- Seam gasket toggle persists its defaults and reveals its sliders.
+        gasketed = self.set_toggle_field("Seam gasket", True)
+        seam = (overlap_of(gasketed) or {}).get("seamGasket") or {}
+        require((seam.get("thicknessMm"), seam.get("widthMm")) == (0.8, 1.0),
+                f"seam gasket did not adopt 0.8 x 1.0 defaults: {seam}")
+        for selector in (SEAM_GASKET_THICKNESS_SLIDER, SEAM_GASKET_WIDTH_SLIDER):
+            wait_for(lambda s=selector: self.evaluate("!!document.querySelector(arguments[0])", s),
+                     f"seam gasket slider {selector}", 15)
+        ungasketed = self.set_toggle_field("Seam gasket", False)
+        require((overlap_of(ungasketed) or {}).get("seamGasket") is None,
+                "disabling Seam gasket kept a persisted seamGasket")
+        require(not self.evaluate("!!document.querySelector(arguments[0])",
+                                  SEAM_GASKET_THICKNESS_SLIDER),
+                "Gasket thickness slider visible with Seam gasket off")
+        print("PASS Case overlap seam gasket toggle and defaults", flush=True)
+
+        # --- Flush removes the overlap; Undo restores the exact fixture.
+        before = self.project()
+        self.click_choice(OVERLAP_JOINT_GROUP, "Flush")
+        wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
+                            and overlap_of(project) is None else None),
+                 "Flush joint save", 60)
+        require(self.choice_pressed(OVERLAP_JOINT_GROUP) == "Flush",
+                "Exterior joint did not return to Flush")
+        require(not self.evaluate("!!document.querySelector(arguments[0])",
+                                  OVERLAP_DROP_SLIDER),
+                "Skirt drop slider visible after returning to Flush")
+        self.restore_project(tour_before)
+        print("PASS Case overlap Flush and exact restore", flush=True)
+
+    def case_sandwich_tour(self):
+        """Sandwich top-case tour (Wave 4): Mounting style switch with staged
+        Construction preview handling, Top case height parametric preview
+        (arrows, no commit) and Enter commit against the persisted upper bezel,
+        assistance readouts, Fit to components when the stack needs it, and
+        exact Undo restore. Runs on the 2x2 fixture after the overlap tour."""
+        self.open_construction_settings()
+        tour_before = self.project()
+        self.select_mounting_style("Sandwich")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry for Sandwich", 120)
+        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
+                                       SANDWICH_HEIGHT_SLIDER),
+                 "Top case height slider", 15)
+        for label in ("Top case elevation", "Top case wall thickness",
+                      "Minimum recommended height"):
+            require(wait_for(lambda l=label: self.kv_value(l), f"{label} readout", 15),
+                    f"missing Sandwich readout {label}")
+        require(self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Fit to components'
+                    && el.getClientRects().length)"""),
+                "missing Fit to components action")
+        print("PASS Case sandwich controls and assistance readouts", flush=True)
+
+        # --- Top case height previews without committing, then Enter commits
+        # the same delta onto the persisted upper bezel thickness.
+        revision = self.project()["revision"]
+        before_thickness = sandwich_upper_thickness(self.project())
+        before_height, previewed = self.slider_preview(SANDWICH_HEIGHT_SLIDER, 3)
+        require(abs(previewed - (before_height + 0.3)) < 1e-6,
+                f"Top case height preview was not +0.3 mm: {before_height} -> {previewed}")
+        committed = self.slider_commit_enter(SANDWICH_HEIGHT_SLIDER, revision)
+        after_thickness = sandwich_upper_thickness(committed)
+        require(before_thickness is not None and after_thickness is not None
+                and abs((after_thickness - before_thickness) - (previewed - before_height)) < 1e-9,
+                f"Enter did not commit the previewed height delta: {before_thickness} -> {after_thickness}")
+        print("PASS Case sandwich Top case height preview and Enter commit", flush=True)
+
+        # --- Fit to components raises a stack that needs it, else stays a
+        # disabled already-fit guard (the 2x2 has no USB/components to clear).
+        fit_disabled = self.evaluate("""(() => {
+            const btn = [...document.querySelectorAll('button,[role="button"]')]
+                .find(el => el.textContent.trim() === 'Fit to components');
+            return !btn || btn.matches(':disabled,[aria-disabled="true"]');
+        })()""")
+        if not fit_disabled:
+            before = self.project()
+            self.button("Fit to components")
+            fitted = wait_for(lambda: self.persisted_after(before["revision"]),
+                              "Fit to components save", 60)
+            require(sandwich_upper_thickness(fitted) is not None
+                    and sandwich_upper_thickness(fitted) >= sandwich_upper_thickness(before) - 1e-9,
+                    "Fit to components lowered the upper bezel")
+            print("PASS Case sandwich Fit to components", flush=True)
+        else:
+            print("PASS Case sandwich Fit to components already-fit guard", flush=True)
+
+        self.restore_project(tour_before)
+        print("PASS Case sandwich exact restore", flush=True)
+
+    def mounting_card_count(self):
+        return self.evaluate("""(() => {
+            const section = document.querySelector(arguments[0]);
+            return section?.querySelectorAll('fieldset.od-item-card').length ?? null;
+        })()""", MOUNTING_SECTION)
+
+    def case_socket_tour(self):
+        """MCU mounting tour (Wave 4): the Case inspector always carries the
+        MCU mounting section. The controller-less 2x2 smoke fixture shows its
+        empty hint with zero cards; a controller-bearing board exposes one card
+        per mountable part whose Socket/Mating-pins selectors commit through
+        SetSocket with seating, group, corridor, and USB-C readouts. The card
+        branch activates whenever the fixture carries a controller. Runs last."""
+        self.open_openings_section()
+        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
+                                       MOUNTING_SECTION),
+                 "MCU mounting section", 15)
+        title = self.evaluate("""(() => {
+            const section = document.querySelector(arguments[0]);
+            return section?.querySelector('h3')?.textContent.trim() ?? null;
+        })()""", MOUNTING_SECTION)
+        require(title == "MCU mounting", f"mounting section title changed: {title!r}")
+        # Zero cards is a valid settled state, so wrap the count: `wait_for`
+        # only accepts truthy probes and a bare 0 would poll forever.
+        cards = wait_for(lambda: ((count,) if (count := self.mounting_card_count())
+                                  is not None else None),
+                         "MCU mounting cards", 15)[0]
+        if cards == 0:
+            hint = self.evaluate("""(() => {
+                const section = document.querySelector(arguments[0]);
+                return section?.querySelector('p.od-hint')?.textContent.trim() ?? null;
+            })()""", MOUNTING_SECTION)
+            require(hint is not None and "Place a controller" in hint,
+                    f"controller-less mounting section lost its empty hint: {hint!r}")
+            print("PASS Case MCU mounting empty wiring", flush=True)
+            return
+
+        # --- Controller branch: Socket selector commits exactly one part's
+        # socket, readouts track the resolved mount, Mating pins retarget.
+        tour_before = self.project()
+        current = self.select_text("Socket")
+        first_target = (SOCKET_LABELS["direct"] if current != SOCKET_LABELS["direct"]
+                        else SOCKET_LABELS["assembly-mill-max315"])
+        before = self.project()
+        self.select_option("Socket", first_target)
+        after_first = wait_for(lambda: self.persisted_after(before["revision"]),
+                               f"Socket switch to {first_target}", 60)
+        moved = changed_sockets(before, after_first)
+        require(len(moved) == 1,
+                f"Socket switch did not move exactly one part socket: {moved}")
+        second_target = (SOCKET_LABELS["assembly-mill-max315"]
+                         if first_target != SOCKET_LABELS["assembly-mill-max315"]
+                         else SOCKET_LABELS["assembly-low-profile45"])
+        before = after_first
+        self.select_option("Socket", second_target)
+        after_second = wait_for(lambda: self.persisted_after(before["revision"]),
+                                f"Socket switch to {second_target}", 60)
+        require(changed_sockets(before, after_second) == moved,
+                "second Socket switch moved a different part")
+        socket = part_socket_of(after_second, moved[0]) or {}
+        require(socket.get("kind") == "assembly"
+                and (socket.get("pcb") or {}).get("kind")
+                == ("mill-max315" if "315" in second_target else "low-profile45"),
+                f"persisted socket is not the selected assembly: {socket}")
+        seating = wait_for(lambda: self.kv_value("Seating height", MOUNTING_SECTION),
+                           "Seating height readout", 15)
+        require(seating is not None
+                and ("2.41" in seating if "315" in second_target else "4.50" in seating),
+                f"Seating height readout did not track the assembly: {seating!r}")
+        for label in ("Socket groups", "Populated pins", "Under-MCU clearance"):
+            require(wait_for(lambda l=label: self.kv_value(l, MOUNTING_SECTION),
+                             f"{label} readout", 15),
+                    f"missing mounting readout {label}")
+        print("PASS Case MCU mounting Socket switch and readouts", flush=True)
+
+        current_pin = self.select_text("Mating pins")
+        pin_target = (PIN_LABELS["spring-pin"] if current_pin != PIN_LABELS["spring-pin"]
+                      else PIN_LABELS["machined-round-pin"])
+        before = after_second
+        self.select_option("Mating pins", pin_target)
+        after_pin = wait_for(lambda: self.persisted_after(before["revision"]),
+                             f"Mating pins switch to {pin_target}", 60)
+        require(changed_sockets(before, after_pin) == moved,
+                "Mating pins switch moved a different part")
+        pinned = part_socket_of(after_pin, moved[0]) or {}
+        require(pinned.get("mcuPin") == ("spring-pin" if "Spring" in pin_target
+                                         else "machined-round-pin"),
+                f"persisted mating pin is not the selected preset: {pinned}")
+        print("PASS Case MCU mounting Mating pins switch", flush=True)
+        self.restore_project(tour_before)
+        print("PASS Case MCU mounting exact restore", flush=True)
+
+    def case_construction_tours(self):
+        """Wave 4 construction coverage: overlap joint, Sandwich top case, and
+        MCU mounting tours in fixture-restoring order (Gasket overlap first,
+        Sandwich arch switch second, mounting wiring last)."""
+        self.case_overlap_tour()
+        self.case_sandwich_tour()
+        self.case_socket_tour()
+
     def case_placement(self):
         """Standalone entry point for `--suite case-placement`: boots the Gasket
         fixture directly (unblocked supports so single-Undo Apply executes end-to-end)
@@ -1723,6 +2150,7 @@ class Smoke:
         self.case_placement_tour()
         self.case_magnetic_tour()
         self.case_battery_tour()
+        self.case_construction_tours()
 
     def require_layer_slice(self):
         wait_for(lambda: (
@@ -2197,6 +2625,70 @@ def magnetic_rail_anchors(project):
     return anchors
 
 
+def architecture_of(project):
+    """Persisted board enclosure architecture ({} when unconfigured)."""
+    return (project.get("mechanical") or {}).get("architecture") or {}
+
+
+def overlap_of(project):
+    """Effective persisted `ShellOverlapSpec` (None on a Flush joint).
+
+    Mirrors `shell_joint::architecture_overlap` across gasket (`twoPiece`)
+    and rigid two-piece/top/bottom/integrated/two-piece shells.
+    """
+    arch = architecture_of(project)
+    kind = arch.get("kind")
+    if kind == "gasket":
+        spec = arch.get("twoPiece") or {}
+    elif kind == "two-piece":
+        spec = arch.get("spec") or {}
+    elif kind in ("top-mount", "bottom-mount", "integrated-plate"):
+        spec = arch.get("twoPiece") or {}
+    else:
+        return None
+    return spec.get("overlap")
+
+
+def sandwich_layers(project):
+    """Persisted Sandwich layers ([] unless the board is a Sandwich)."""
+    arch = architecture_of(project)
+    if arch.get("kind") != "sandwich":
+        return []
+    return arch.get("layers") or []
+
+
+def sandwich_upper_thickness(project):
+    """Persisted thickness of the adjustable Sandwich upper frame.
+
+    Mirrors `sandwich_upper_layer_index`: the last OpenMidFrame/Diffuser at
+    or above the SwitchPlate anchor (None when the stack has no upper frame).
+    """
+    layers = sandwich_layers(project)
+    anchor = next((index for index, layer in enumerate(layers)
+                   if (layer.get("kind") or "") == "switch-plate"), None)
+    start = anchor + 1 if anchor is not None else 0
+    for layer in reversed(layers[start:]):
+        if (layer.get("kind") or "") in ("open-mid-frame", "diffuser"):
+            return layer.get("thickness")
+    return None
+
+
+def part_socket_of(project, part_id):
+    """Persisted `properties.socket` of one part (None when inheriting)."""
+    for part in project.get("parts") or []:
+        if part.get("id") == part_id:
+            return (part.get("properties") or {}).get("socket")
+    return None
+
+
+def changed_sockets(before, after):
+    """Part ids whose persisted `properties.socket` changed between revisions."""
+    ids = {part.get("id") for part in (before.get("parts") or [])}
+    ids.update(part.get("id") for part in (after.get("parts") or []))
+    return sorted(part_id for part_id in ids
+                  if part_socket_of(before, part_id) != part_socket_of(after, part_id))
+
+
 def p95(values):
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))] if ordered else 0.0
@@ -2260,6 +2752,7 @@ def run(suite, site):
                 smoke.case_placement_tour()
                 smoke.case_magnetic_tour()
                 smoke.case_battery_tour()
+                smoke.case_construction_tours()
             elif suite == "case-placement":
                 smoke.case_placement()
         except (OSError, RuntimeError, ValueError) as error:
