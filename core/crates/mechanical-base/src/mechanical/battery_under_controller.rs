@@ -1175,7 +1175,7 @@ mod tests {
     }
 
     #[test]
-    fn top_face_corridors_never_deepen_the_bottom_case() {
+    fn top_face_corridors_report_an_above_pcb_conflict() {
         let mut document = two_row_controller();
         document.parts[0].side = Side::Front;
         let resolved = resolve_under_controller_mount(

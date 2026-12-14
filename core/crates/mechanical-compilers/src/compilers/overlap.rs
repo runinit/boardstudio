@@ -358,16 +358,12 @@ fn offset_rings(contours: &[Contour], amount: f64, revision: u64) -> Result<Vec<
 /// the shroud (windows/holes unchanged), and extends the body Z span below
 /// the seam. Skirt only: the optional seam-gasket groove cuts into the bottom
 /// structural wall via [`apply_seam_seat`], which each path calls on its
-/// bottom shell. `wall_mm` is the structural bottom wall (reserved for the
-/// seat call); `top_z` the finished bezel top.
+/// bottom shell. `top_z` is the finished bezel top.
 pub fn apply_overlap_to_top(
     top: &mut CaseIR,
     section: &ShellSection,
-    wall_mm: f64,
     top_z: f64,
-    revision: u64,
 ) -> Result<(), String> {
-    let _ = (wall_mm, revision);
     let ops = descending_skirt_ops(section, "overlap-skirt")?;
     top.body.ops.extend(ops);
     let mut contours = section.skirt_outer.clone();

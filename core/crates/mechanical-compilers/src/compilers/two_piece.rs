@@ -23,6 +23,33 @@ use profile::{
 };
 use shells::{ShellParams, add_blind_closure_seats, band_extrusions, shell_body, simple_shells};
 
+fn check_driver_access(
+    section: &overlap::ShellSection,
+    mount: &Mount,
+    bottom_z: f64,
+    hardware: &joints::JointHardwareSpec,
+    clearance: f64,
+) -> Result<(), String> {
+    if section.skirt_lower_z >= bottom_z + hardware.head_height {
+        return Ok(());
+    }
+    let ring = section
+        .skirt_inner
+        .iter()
+        .find(|ring| {
+            !ring.hole && crate::geometry2d::inside_outline(mount.at, std::slice::from_ref(ring))
+        })
+        .ok_or_else(|| format!("Closure {} lies outside the inner skirt wall.", mount.id))?;
+    joints::check_bottom_driver_clearance(
+        &mount.id,
+        mount.at,
+        &ring.points,
+        hardware.thread_diameter,
+        clearance,
+    )?;
+    Ok(())
+}
+
 pub(super) struct TwoPieceCompiler {
     pub(super) spec: TwoPieceSpec,
 }
@@ -158,22 +185,8 @@ fn build_shells(
         })
         .transpose()
         .map_err(|message| ("shell-overlap", message))?;
-    // The telescoping skirt registers the shells, so an explicit alignment lip
-    // would be redundant stock inside the shroud: suppress it loudly.
-    if overlap_section.is_some() && spec.lip.is_some() {
-        push_issue(
-            &mut out,
-            "overlap-lip-suppressed",
-            Severity::Warning,
-            "The explicit alignment lip is suppressed: the overlapping skirt registers the shells.",
-            vec!["top-case".into()],
-        );
-    }
-    let lip = if overlap_section.is_some() {
-        None
-    } else {
-        spec.lip.as_ref()
-    };
+    // Authored tongues register on the structural wall, inside the shroud.
+    let lip = spec.lip.as_ref();
     // Top-side bands build on the expanded shroud; every bottom-side profile
     // (tub, cavity, closures, plate) stays on the structural perimeter.
     let top_outer: &[Contour] = overlap_section
@@ -198,6 +211,21 @@ fn build_shells(
         &mut cavity,
         (seam, top_z, closure_depth),
     )?;
+    if let Some(section) = &overlap_section {
+        // All shell closures enter through the bottom, including TopMount.
+        // Plate attachment screws are resolved separately below.
+        for mount in &closures {
+            let (_, hardware) = joints::receiver_hardware(
+                config,
+                "top-case",
+                mount.hole_diameter,
+                seam - d.bottom_z,
+                closure_depth,
+            );
+            check_driver_access(section, mount, d.bottom_z, &hardware, config.clearance)
+                .map_err(|message| ("overlap-driver-clearance", message))?;
+        }
+    }
     if precise {
         out.suggested_mounts = Some(
             closures
@@ -418,7 +446,7 @@ fn build_shells(
     // skirt, and the optional seam-gasket groove in the bottom structural
     // wall. Bottom-up closures are untouched.
     if let Some(section) = &overlap_section {
-        overlap::apply_overlap_to_top(&mut top, section, wall, top_z, ctx.document.revision)
+        overlap::apply_overlap_to_top(&mut top, section, top_z)
             .map_err(|message| ("shell-overlap", message))?;
         overlap::apply_seam_seat(&mut bottom, section, wall, ctx.document.revision)
             .map_err(|message| ("shell-overlap", message))?;
@@ -769,9 +797,9 @@ fn staged_shells(
             return Err("The alignment lip and its clearance must fit within the mating wall and bezel height.".into());
         }
         let rabbet_rings = if lip.radial_clearance == 0.0 {
-            top_outer.to_vec()
+            outer.to_vec()
         } else {
-            expanded_outline(top_outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
+            expanded_outline(outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
         };
         super::shared::emit_alignment_lip_ops(
             Some(&mut bottom_ops),

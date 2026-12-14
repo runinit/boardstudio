@@ -1184,7 +1184,7 @@ fn wave2_overlap_seam_gasket_validates_span_and_wall() {
 // Wave 2 (Lane C): an explicit alignment lip is suppressed loudly under overlap
 // because the telescoping skirt registers the shells.
 #[test]
-fn wave2_overlap_suppresses_explicit_lip_with_warning() {
+fn overlap_keeps_the_authored_lip_on_the_structural_wall() {
     let mut lipped = overlap_spec(4.0);
     lipped.lip = Some(AlignmentLipSpec {
         width: 1.0,
@@ -1197,23 +1197,40 @@ fn wave2_overlap_suppresses_explicit_lip_with_warning() {
         &[rectangle(0.0, 0.0, 60.0, 40.0)],
     );
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let warning = assembly
-        .diagnostics
-        .iter()
-        .find(|finding| finding.id == "mechanical:overlap-lip-suppressed")
-        .unwrap();
-    assert_eq!(warning.severity, Severity::Warning);
-    for body in &assembly.case.bodies {
+    for id in ["bottom", "top-case"] {
         assert!(
-            !body
+            body(&assembly, id)
                 .body
                 .ops
                 .iter()
                 .any(|op| matches!(op, BodyOp::StepRabbet { .. })),
-            "no alignment lip stock under overlap: {}",
-            body.body.id
+            "{id}"
         );
     }
+    crate::case::prepare(&assembly.case).unwrap();
+}
+
+#[test]
+fn deep_rigid_skirt_blocks_only_wall_hugging_drivers() {
+    let config = configuration("board");
+    let mut section = overlap::ShellSection::resolve(
+        &[rectangle(0., 0., 60., 40.)],
+        3.,
+        &overlap_spec(6.).overlap.unwrap(),
+        0,
+        -4.,
+    )
+    .unwrap();
+    let edge = fastener("edge", 0.5, 20.);
+    let (_, hw) = joints::receiver_hardware(&config, "top-case", edge.hole_diameter, 6., 3.);
+    assert!(
+        check_driver_access(&section, &edge, -3.5, &hw, 0.2)
+            .unwrap_err()
+            .contains("driver")
+    );
+    check_driver_access(&section, &fastener("inboard", 5., 20.), -3.5, &hw, 0.2).unwrap();
+    section.skirt_lower_z = 1.;
+    check_driver_access(&section, &edge, -3.5, &hw, 0.2).unwrap();
 }
 
 // Wave 2 (Lane C): manual openings cut full-depth through the descending skirt,
@@ -1302,4 +1319,35 @@ fn wave2_overlap_clips_the_skirt_above_the_tilted_wedge() {
         "{:?}",
         blocked.diagnostics
     );
+}
+
+#[test]
+fn overlapping_rigid_modes_build_a_prepared_shroud() {
+    let spec = TwoPieceSpec {
+        bezel_margin: 8.0,
+        parting_seam_z: None,
+        ..overlap_spec(4.0)
+    };
+    for architecture in [
+        EnclosureArchitecture::TopMount {
+            two_piece: spec.clone(),
+        },
+        EnclosureArchitecture::BottomMount {
+            two_piece: spec.clone(),
+        },
+        EnclosureArchitecture::IntegratedPlate { two_piece: spec },
+    ] {
+        let mut doc = document(architecture);
+        doc.mechanical.as_mut().unwrap().closure_mounts = None;
+        let assembly = resolve(&doc, &[rectangle(0., 0., 100., 70.)]);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(
+            body(&assembly, "top-case")
+                .body
+                .ops
+                .iter()
+                .any(|op| op.id().starts_with("overlap-skirt:"))
+        );
+        crate::case::prepare(&assembly.case).unwrap();
+    }
 }
