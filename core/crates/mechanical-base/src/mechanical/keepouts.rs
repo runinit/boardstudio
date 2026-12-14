@@ -866,7 +866,15 @@ pub fn edge_distance(points: &[Vec2], at: Vec2) -> f64 {
 }
 
 pub fn component_band(part: &Part, definition: &PartDefinition) -> Band {
-    if (part.side == Side::Back) ^ part.generator_flag(definition, "reverse_mount", false) {
+    // SuperMini's reversible pin rows register the MCU on the back even
+    // when the footprint is on F.Cu, as in its generated STEP transform.
+    let back = part.side == Side::Back
+        || (definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == "ceoloide/mcu_supermini_nrf52840")
+            && part.generator_flag(definition, "reversible", false));
+    if back ^ part.generator_flag(definition, "reverse_mount", false) {
         Band::PcbBottom
     } else {
         Band::PcbTop
@@ -1054,6 +1062,31 @@ fn has_body_volume(config: &MechanicalConfiguration, definition: &PartDefinition
 mod tests {
     use super::*;
     use crate::test_support::{rectangle, rigid_configuration};
+
+    #[test]
+    fn reversible_supermini_seats_on_the_back_of_either_footprint_layer() {
+        use crate::test_support::{definition, part_at};
+        use serde_json::json;
+        let def = definition(
+            "mini",
+            "controller",
+            Some((
+                "ceoloide/mcu_supermini_nrf52840",
+                json!({"reversible": true}),
+            )),
+        );
+        let mut part = part_at("controller", "mini", 12.0, 8.0);
+        for side in [Side::Front, Side::Back] {
+            part.side = side;
+            part.generator_parameters = None;
+            assert_eq!(component_band(&part, &def), Band::PcbBottom);
+            part.generator_parameters = Some([("reverse_mount".into(), json!(true))].into());
+            assert_eq!(component_band(&part, &def), Band::PcbTop);
+        }
+        part.side = Side::Front;
+        part.generator_parameters = Some([("reversible".into(), json!(false))].into());
+        assert_eq!(component_band(&part, &def), Band::PcbTop);
+    }
 
     fn linear_clear(
         map: &KeepoutMap,
