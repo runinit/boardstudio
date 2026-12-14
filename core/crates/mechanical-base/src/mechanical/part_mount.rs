@@ -292,8 +292,8 @@ fn direction_xy(orientation_deg: f64) -> (f64, f64) {
 /// Housing strip polygons for one populated group in footprint frame.
 ///
 /// `Strip` sorts along the row direction and splits on gaps wider than
-/// `pitch * GAP_SPLIT_MULTIPLIER`; each segment becomes an axis-aligned rect
-/// expanded by half the strip width (conservative for non-axis rows).
+/// `pitch * GAP_SPLIT_MULTIPLIER`; each segment expands by half a pitch along
+/// the row and half the housing width across it, in the same frame used by export.
 /// `Individual` emits one square per position.
 fn housing_polygons(
     positions: &[Vec2],
@@ -331,6 +331,14 @@ fn housing_polygons(
             .collect();
     }
     let (dx, dy) = direction_xy(orientation_deg);
+    // Keep cardinal rows exact when projecting to and from the row frame.
+    let (dx, dy) = if dx.abs() < 1e-12 {
+        (0.0, dy.signum())
+    } else if dy.abs() < 1e-12 {
+        (dx.signum(), 0.0)
+    } else {
+        (dx, dy)
+    };
     let mut ordered = positions.to_vec();
     ordered.sort_by(|a, b| {
         (a.x * dx + a.y * dy)
@@ -359,39 +367,25 @@ fn housing_polygons(
     segments
         .into_iter()
         .map(|segment| {
-            let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-            let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            let (mut min_along, mut max_along) = (f64::INFINITY, f64::NEG_INFINITY);
+            let (mut min_across, mut max_across) = (f64::INFINITY, f64::NEG_INFINITY);
             for at in &segment {
-                min_x = min_x.min(at.x);
-                min_y = min_y.min(at.y);
-                max_x = max_x.max(at.x);
-                max_y = max_y.max(at.y);
+                let along = at.x * dx + at.y * dy;
+                let across = -at.x * dy + at.y * dx;
+                min_along = min_along.min(along);
+                max_along = max_along.max(along);
+                min_across = min_across.min(across);
+                max_across = max_across.max(across);
             }
-            // Expand along the row by half a pitch and across by half the
-            // strip width, using axis extents (exact for 0/90-degree rows).
-            let along_x = dx.abs() >= dy.abs();
-            let (ex, ey) = if along_x {
-                (half_pitch, half_w)
-            } else {
-                (half_w, half_pitch)
+            let corner = |along: f64, across: f64| Vec2 {
+                x: dx * along - dy * across,
+                y: dy * along + dx * across,
             };
             vec![
-                Vec2 {
-                    x: min_x - ex,
-                    y: min_y - ey,
-                },
-                Vec2 {
-                    x: max_x + ex,
-                    y: min_y - ey,
-                },
-                Vec2 {
-                    x: max_x + ex,
-                    y: max_y + ey,
-                },
-                Vec2 {
-                    x: min_x - ex,
-                    y: max_y + ey,
-                },
+                corner(min_along - half_pitch, min_across - half_w),
+                corner(max_along + half_pitch, min_across - half_w),
+                corner(max_along + half_pitch, max_across + half_w),
+                corner(min_along - half_pitch, max_across + half_w),
             ]
         })
         .collect()

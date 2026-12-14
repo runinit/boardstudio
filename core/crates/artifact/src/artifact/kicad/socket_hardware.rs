@@ -15,8 +15,7 @@
 //! hardware an explicitly selected assembly requires.
 use super::*;
 use boardstudio_core_mechanical_base::mechanical::part_mount::{
-    self, CARRIER_HEIGHT_MM, GAP_SPLIT_MULTIPLIER, HOUSING_WIDTH_MM, MCU_BOARD_THICKNESS_MM,
-    TAIL_PROTRUSION_MM,
+    self, CARRIER_HEIGHT_MM, MCU_BOARD_THICKNESS_MM, TAIL_PROTRUSION_MM,
 };
 use boardstudio_footprints::models::{parametric_socket_asset_id, parametric_socket_path};
 
@@ -45,110 +44,6 @@ fn mount_z_spans(socket: SocketKind, standoff_mm: f64) -> (f64, f64, f64, f64) {
         .min((standoff_mm - carrier_h).max(0.0));
     let pin_top = standoff_mm + MCU_BOARD_THICKNESS_MM + part_mount::pin_protrusion_mm(socket);
     (housing_h, carrier_h, pin_top, standoff_mm)
-}
-
-fn is_axis_orientation(orientation_deg: f64) -> bool {
-    // Matches `part_mount`'s non-finite fallback to the +X row direction.
-    if !orientation_deg.is_finite() {
-        return true;
-    }
-    let reduced = orientation_deg.rem_euclid(90.0);
-    reduced < 1e-9 || 90.0 - reduced < 1e-9
-}
-
-fn is_usable_outline(polygon: &[Vec2]) -> bool {
-    polygon.len() >= 3 && crate::geometry2d::is_finite_polygon(polygon)
-}
-
-/// Oriented housing outlines for one resolved group, in footprint frame.
-///
-/// Upstream footprints are exact for axis-aligned and `Individual` rows and
-/// are preserved verbatim (never collapsed to bounding boxes). Non-axis
-/// strips recompute tight oriented quads from contacts + row direction with
-/// the same gap-split rule, so oblique BOM lengths stay exact.
-fn housing_outlines(group: &part_mount::ResolvedSocketGroup) -> Vec<Vec<Vec2>> {
-    if group.construction == SocketConstruction::Individual
-        || is_axis_orientation(group.orientation_deg)
-    {
-        return group
-            .housing_footprint
-            .iter()
-            .filter(|polygon| is_usable_outline(polygon))
-            .cloned()
-            .collect();
-    }
-    oriented_strip_outlines(
-        &group.positions_footprint,
-        group.pitch_mm,
-        group.orientation_deg,
-    )
-}
-
-/// Tight oriented quads for one non-axis strip group: sort along the row,
-/// split on gaps wider than `pitch * GAP_SPLIT_MULTIPLIER` (mirroring
-/// `part_mount`), expand half a pitch along the row and half the strip
-/// width across it. Corners run CCW from `(min along, min across)`.
-fn oriented_strip_outlines(
-    positions: &[Vec2],
-    pitch_mm: f64,
-    orientation_deg: f64,
-) -> Vec<Vec<Vec2>> {
-    if positions.is_empty() {
-        return Vec::new();
-    }
-    let (sin, cos) = orientation_deg.to_radians().sin_cos();
-    let (dx, dy) = (cos, sin);
-    let mut ordered = positions.to_vec();
-    ordered.sort_by(|a, b| {
-        (a.x * dx + a.y * dy)
-            .total_cmp(&(b.x * dx + b.y * dy))
-            .then_with(|| (-a.x * dy + a.y * dx).total_cmp(&(-b.x * dy + b.y * dx)))
-    });
-    let mut segments: Vec<Vec<Vec2>> = Vec::new();
-    let mut current: Vec<Vec2> = Vec::new();
-    let mut prev_along: Option<f64> = None;
-    for at in ordered {
-        let along = at.x * dx + at.y * dy;
-        if let Some(prev) = prev_along
-            && (along - prev).abs() > pitch_mm.max(1e-9) * GAP_SPLIT_MULTIPLIER
-            && !current.is_empty()
-        {
-            segments.push(std::mem::take(&mut current));
-        }
-        prev_along = Some(along);
-        current.push(at);
-    }
-    if !current.is_empty() {
-        segments.push(current);
-    }
-    let half_w = HOUSING_WIDTH_MM / 2.0;
-    let half_pitch = pitch_mm.max(0.0) / 2.0;
-    segments
-        .into_iter()
-        .map(|segment| {
-            let (mut min_along, mut max_along) = (f64::INFINITY, f64::NEG_INFINITY);
-            let (mut min_across, mut max_across) = (f64::INFINITY, f64::NEG_INFINITY);
-            for at in &segment {
-                let along = at.x * dx + at.y * dy;
-                let across = -at.x * dy + at.y * dx;
-                min_along = min_along.min(along);
-                max_along = max_along.max(along);
-                min_across = min_across.min(across);
-                max_across = max_across.max(across);
-            }
-            let corner = |along: f64, across: f64| Vec2 {
-                x: dx * along - dy * across,
-                y: dy * along + dx * across,
-            };
-            vec![
-                corner(min_along - half_pitch, min_across - half_w),
-                corner(max_along + half_pitch, min_across - half_w),
-                corner(max_along + half_pitch, max_across + half_w),
-                corner(min_along - half_pitch, max_across + half_w),
-            ]
-        })
-        .filter(|quad| is_usable_outline(quad))
-        .collect()
 }
 
 pub(super) fn resolve_mount(
@@ -213,7 +108,7 @@ fn socket_hardware_pieces_inner(
     };
     let mut pieces = Vec::new();
     for group in mount.groups() {
-        let outlines = housing_outlines(group);
+        let outlines = &group.housing_footprint;
         let contacts = group.positions_footprint.clone();
         #[allow(clippy::cast_possible_truncation)]
         let count = contacts.len() as u32;
@@ -485,7 +380,7 @@ pub fn socket_model_emissions(
     };
     let mut seen = BTreeSet::new();
     for group in mount.groups() {
-        let outlines = housing_outlines(group);
+        let outlines = &group.housing_footprint;
         let housings: Vec<(Vec<Vec2>, f64, f64)> = outlines
             .iter()
             .map(|outline| (outline.clone(), lower(0.0, housing_h), housing_h))
@@ -1303,6 +1198,15 @@ mod tests {
 
         // Axis controls preserve the upstream footprints verbatim.
         let mount = resolve_mount(&document, board, part, definition, &definitions).unwrap();
+        for group in mount.groups() {
+            for kind in [SocketHardwareKind::PcbStrip, SocketHardwareKind::McuCarrier] {
+                let exported = strips(&group.id, kind);
+                assert_eq!(exported.len(), group.housing_footprint.len());
+                for (piece, resolved) in exported.iter().zip(&group.housing_footprint) {
+                    assert_eq!(piece.polygon.as_ref(), Some(resolved));
+                }
+            }
+        }
         for group_id in ["horiz", "vert"] {
             let resolved = mount
                 .groups()
