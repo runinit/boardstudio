@@ -417,17 +417,18 @@ fn capitalize_first(text: &str) -> String {
     }
 }
 
-/// Format millimetre values while upgrading decimal precision whenever rounding
-/// would obscure a near-boundary height violation (`< 0.005 mm` -> 3 decimals,
-/// `< 0.05 mm` -> 2 decimals, otherwise 1 decimal).
-pub(crate) fn format_mm_with_violation_precision(value: f64, excess: f64) -> String {
-    if excess > 0.0 && excess < 0.005 {
-        format!("{value:.3}")
-    } else if excess < 0.05 {
-        format!("{value:.2}")
-    } else {
-        format!("{value:.1}")
-    }
+/// Format millimetre values with enough decimal places to distinguish
+/// `required_mm` from `limit_mm` (`1..=6` decimals).
+pub(crate) fn format_mm_with_violation_precision(
+    value: f64,
+    required_mm: f64,
+    limit_mm: f64,
+) -> String {
+    boardstudio_core_mechanical::mechanical::battery_fit::format_mm_for_violation(
+        value,
+        required_mm,
+        limit_mm,
+    )
 }
 
 fn push_unique(lines: &mut Vec<String>, line: String) {
@@ -624,9 +625,12 @@ fn project_battery_conflict(
             } => {
                 covered_blockers.insert("max-height".to_owned());
                 let excess = (required_mm - limit_mm).max(0.0);
-                let excess_txt = format_mm_with_violation_precision(excess, excess);
-                let req_txt = format_mm_with_violation_precision(*required_mm, excess);
-                let lim_txt = format_mm_with_violation_precision(*limit_mm, excess);
+                let excess_txt =
+                    format_mm_with_violation_precision(excess, *required_mm, *limit_mm);
+                let req_txt =
+                    format_mm_with_violation_precision(*required_mm, *required_mm, *limit_mm);
+                let lim_txt =
+                    format_mm_with_violation_precision(*limit_mm, *required_mm, *limit_mm);
                 let headline = format!("Exceeds limit by {excess_txt} mm · needs {req_txt} mm");
                 push_unique(&mut headlines, headline);
                 let detail = match limiting_half {

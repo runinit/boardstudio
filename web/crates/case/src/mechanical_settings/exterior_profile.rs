@@ -122,6 +122,88 @@ pub(crate) fn with_max_height_value(
     next
 }
 
+pub(crate) fn toggle_max_height_action(
+    profile: &ExteriorProfileSpec,
+    enabled: bool,
+    seed_height_mm: Option<f64>,
+) -> (Option<f64>, Option<ExteriorProfileSpec>) {
+    if enabled {
+        let next = with_max_height_enabled(profile, true, seed_height_mm);
+        let draft = if profile.max_height_mm.is_none() {
+            next.max_height_mm
+        } else {
+            None
+        };
+        (draft, Some(next))
+    } else if profile.max_height_mm.is_some() {
+        (
+            None,
+            Some(with_max_height_enabled(profile, false, seed_height_mm)),
+        )
+    } else {
+        (None, None)
+    }
+}
+
+pub(crate) fn shared_cap_seed_height_mm(
+    accepted: &boardstudio_application::AcceptedSnapshot,
+    scope: &boardstudio_application::Scope,
+    active_height_mm: Option<f64>,
+) -> Option<f64> {
+    let mut tallest = active_height_mm.filter(|h| h.is_finite() && *h > 0.0);
+    if tallest.is_none() {
+        tallest =
+            boardstudio_web_runtime::captured_case::resolved_mechanical_cached(accepted, scope)
+                .ok()
+                .and_then(|(assembly, _)| assembly.enclosure_height_mm)
+                .filter(|h| h.is_finite() && *h > 0.0);
+    }
+    if let (Some(instance_id), Some(hardware)) = (
+        scope.instance_id.as_deref(),
+        accepted.document.hardware.as_ref(),
+    ) && hardware.instance(instance_id).is_some_and(|inst| {
+        inst.construction_ownership
+            == boardstudio_model::model::MechanicalConstructionOwnership::Pair
+    }) {
+        for pair in hardware
+            .pairs
+            .iter()
+            .filter(|pair| pair.members.iter().any(|member| member == instance_id))
+        {
+            for partner_id in pair
+                .members
+                .iter()
+                .filter(|member| member.as_str() != instance_id)
+            {
+                let Some(partner) = hardware.instance(partner_id).filter(|partner| {
+                    partner.construction_ownership
+                        == boardstudio_model::model::MechanicalConstructionOwnership::Pair
+                        && !partner.mechanical_disabled
+                }) else {
+                    continue;
+                };
+                let partner_scope = boardstudio_application::Scope {
+                    board_id: partner.board_id.clone(),
+                    instance_id: Some(partner.id.clone()),
+                    ..scope.clone()
+                };
+                if let Ok((assembly, _)) =
+                    boardstudio_web_runtime::captured_case::resolved_mechanical_cached(
+                        accepted,
+                        &partner_scope,
+                    )
+                    && let Some(partner_h) = assembly
+                        .enclosure_height_mm
+                        .filter(|h| h.is_finite() && *h > 0.0)
+                {
+                    tallest = Some(tallest.map_or(partner_h, |cur| cur.max(partner_h)));
+                }
+            }
+        }
+    }
+    tallest
+}
+
 pub(crate) fn height_violation_notice(
     resolved_height_mm: Option<f64>,
     max_height_mm: Option<f64>,
@@ -132,8 +214,8 @@ pub(crate) fn height_violation_notice(
     if excess <= 1e-6 {
         return None;
     }
-    let excess_txt = format_mm_with_violation_precision(excess, excess);
-    let req_txt = format_mm_with_violation_precision(resolved, excess);
+    let excess_txt = format_mm_with_violation_precision(excess, resolved, limit);
+    let req_txt = format_mm_with_violation_precision(resolved, resolved, limit);
     Some(format!(
         "Exceeds limit by {excess_txt} mm · needs {req_txt} mm"
     ))
@@ -205,6 +287,33 @@ pub(crate) fn ExteriorProfileSection(
     send: Sender,
 ) -> Element {
     let preview = try_use_context::<CaseParametricPreviewController>();
+    let runtime = try_use_context::<std::rc::Rc<crate::runtime::Runtime>>();
+    let mut draft_max_height =
+        use_signal(|| None::<(boardstudio_web_ui_model::ScopedOwner, Option<f64>, f64)>);
+    let current_owner = send.identity.read().clone();
+    use_effect(use_reactive(
+        (&profile.max_height_mm, &current_owner),
+        move |(limit, owner)| {
+            let stale =
+                draft_max_height
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|(draft_owner, draft_limit, _)| {
+                        *draft_owner != owner || *draft_limit != limit
+                    });
+            if stale {
+                draft_max_height.set(None);
+            }
+        },
+    ));
+    let pending_draft = draft_max_height
+        .read()
+        .as_ref()
+        .filter(|(owner, accepted_limit, _)| {
+            *owner == current_owner && *accepted_limit == profile.max_height_mm
+        })
+        .map(|(_, _, value)| *value);
+    let effective_max_height = profile.max_height_mm.or(pending_draft);
     let count = active_feature_count(&profile);
     let violation = height_violation_notice(resolved_height_mm, profile.max_height_mm);
     let height_hint = resolved_height_summary(resolved_height_mm, profile.max_height_mm);
@@ -261,19 +370,75 @@ pub(crate) fn ExteriorProfileSection(
                     {parametric_slider("Front chin height", "mm", (1.0, Some(40.0), 0.5), chin, |value| MechanicalPreviewPatch::FrontChinHeightMm(Some(value)), profile_commit(send, &profile, |next, value| next.front_chin_height_mm = Some(value)), preview)}
                 }
                 ToggleField {
+                    id: "exterior-max-height-toggle",
                     label: "Limit maximum height",
-                    checked: profile.max_height_mm.is_some(),
-                    on_commit: profile_commit(send, &profile, move |next, enabled| *next = with_max_height_enabled(next, enabled, resolved_height_mm)),
+                    checked: effective_max_height.is_some(),
+                    on_commit: {
+                        let profile_for_toggle = profile.clone();
+                        let runtime = runtime.clone();
+                        move |enabled| {
+                            let seed_height = if enabled {
+                                runtime
+                                    .as_ref()
+                                    .and_then(|rt| {
+                                        let accepted = rt.model().accepted?;
+                                        let scope = rt.scope()?;
+                                        shared_cap_seed_height_mm(
+                                            &accepted,
+                                            &scope,
+                                            resolved_height_mm,
+                                        )
+                                    })
+                                    .or(resolved_height_mm)
+                            } else {
+                                resolved_height_mm
+                            };
+                            let (draft, patch) =
+                                toggle_max_height_action(&profile_for_toggle, enabled, seed_height);
+                            draft_max_height.set(draft.map(|value| {
+                                (
+                                    send.identity.peek().clone(),
+                                    profile_for_toggle.max_height_mm,
+                                    value,
+                                )
+                            }));
+                            if let Some(next) = patch {
+                                send.send(MechanicalSettingsPatch::SetExteriorProfile(next));
+                            }
+                        }
+                    },
                 }
-                if let Some(limit) = profile.max_height_mm {
+                if let Some(limit) = effective_max_height {
                     {number_precision(
                         "Maximum height",
                         Some("mm"),
                         (MAX_HEIGHT_MIN_MM, None, 0.5),
                         2,
                         limit,
-                        profile_commit(send, &profile, |next, value| *next = with_max_height_value(next, value)),
+                        {
+                            let profile_for_value = profile.clone();
+                            move |value| {
+                                if value.is_finite() && value > 0.0 {
+                                    if profile_for_value.max_height_mm.is_none() {
+                                        draft_max_height.set(Some((
+                                            send.identity.peek().clone(),
+                                            profile_for_value.max_height_mm,
+                                            value,
+                                        )));
+                                    }
+                                    send.send(MechanicalSettingsPatch::SetExteriorProfile(
+                                        with_max_height_value(&profile_for_value, value),
+                                    ));
+                                }
+                            }
+                        },
                     )}
+                }
+                if profile.max_height_mm.is_none() && pending_draft.is_some() {
+                    p {
+                        class: "od-hint",
+                        "Enter a maximum height at least as tall as the current case to apply."
+                    }
                 }
                 if let Some(violation) = violation {
                     Alert { variant: AlertVariant::Destructive,
@@ -480,7 +645,39 @@ mod tests {
             height_violation_notice(Some(20.002), Some(20.0)).as_deref(),
             Some("Exceeds limit by 0.002 mm · needs 20.002 mm")
         );
+        assert_eq!(
+            height_violation_notice(Some(18.000002), Some(18.0)).as_deref(),
+            Some("Exceeds limit by 0.000002 mm · needs 18.000002 mm")
+        );
+        assert_eq!(
+            height_violation_notice(Some(20.101), Some(20.051)).as_deref(),
+            Some("Exceeds limit by 0.05 mm · needs 20.10 mm")
+        );
         assert!(height_violation_notice(Some(20.0 + 5e-7), Some(20.0)).is_none());
+
+        assert_eq!(
+            crate::case_live_preview::format_blocked_obstacle(
+                boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacleKind::CaseExterior,
+                "max-height",
+                Some("Maximum height 18.000000 mm"),
+                0.000002,
+            ),
+            "Maximum height 18.000000 mm (+0.000002 mm)"
+        );
+
+        let (draft_on, patch_on) = toggle_max_height_action(&empty, true, Some(18.34));
+        assert_eq!(draft_on, Some(18.4));
+        assert_eq!(
+            patch_on.as_ref().and_then(|spec| spec.max_height_mm),
+            Some(18.4)
+        );
+        let (draft_off, patch_off) = toggle_max_height_action(&enabled, false, Some(18.34));
+        assert_eq!(draft_off, None);
+        assert_eq!(patch_off.as_ref().and_then(|spec| spec.max_height_mm), None);
+        assert_eq!(
+            toggle_max_height_action(&empty, false, Some(18.34)),
+            (None, None)
+        );
 
         assert_eq!(
             resolved_height_summary(Some(18.0), None).as_deref(),

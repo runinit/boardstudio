@@ -4840,7 +4840,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         !blocked_pv.can_apply(),
         "0.02 mm over-limit move must block Apply"
     );
-    let req_txt = format_mm_with_violation_precision(sw9_h, 0.02);
+    let req_txt = format_mm_with_violation_precision(sw9_h, sw9_h, limit);
     let expected_headline = format!("Exceeds limit by 0.02 mm · needs {req_txt} mm");
     assert_eq!(
         blocked_pv.battery_summary.as_ref().unwrap().status_label,

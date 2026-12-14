@@ -3726,6 +3726,17 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
         &over_dom,
         "Move the battery or raise the maximum height limit."
     ));
+
+    // 4. Tiny over-limit state (2e-6 mm excess) upgrades precision up to 6 decimals.
+    let tiny_dom = render_case(Some(18.0), Some(18.000002));
+    assert!(contains_rendered_text(
+        &tiny_dom,
+        "Case height 18.000002 mm · max 18.000000 mm"
+    ));
+    assert!(contains_rendered_text(
+        &tiny_dom,
+        "Exceeds limit by 0.000002 mm · needs 18.000002 mm"
+    ));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -4503,4 +4514,586 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         apply_disabled(&dom),
         "blocked battery move must disable Apply"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
+    use boardstudio_application::{Scope, SnapshotToken};
+    use boardstudio_core_mechanical::mechanical::features;
+    use boardstudio_model::model::{
+        ExteriorProfileSpec, HardwareConfiguration, HardwareTopology, HardwareTransport,
+        MechanicalBattery, MechanicalConstructionOwnership, MechanicalMirrorPair,
+        PhysicalBoardInstance, Pose2, ProjectDoc, SharedEnclosureSpec, Vec2, Vec3,
+    };
+    use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+    let commit_profile =
+        |runtime: &Rc<Runtime>, scope: &Scope, profile: ExteriorProfileSpec| -> Result<_, String> {
+            let accepted = runtime.model().accepted.unwrap();
+            let token: SnapshotToken = accepted.token;
+            let request = MechanicalSettingsRequest {
+                identity: ScopedOwner::new(scope.clone(), token, accepted.document.revision),
+                request_id: 1,
+                field_id: "exterior-profile".into(),
+                edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::SetExteriorProfile(
+                    profile,
+                )),
+            };
+            let op = plan_patch(&request, None, &accepted)?;
+            runtime.commit("mechanical-settings", op)
+        };
+
+    // 1. Single-board create -> modify -> remove with full Undo/Redo round-trip.
+    let single_doc: ProjectDoc = TestDoc::new("max-height-undo-redo")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .build();
+    let single_rt = Runtime::new().unwrap();
+    single_rt.open_project(single_doc).unwrap();
+    let single_scope = single_rt.scope().unwrap();
+    let single_accepted = single_rt.model().accepted.unwrap();
+    let base_h = resolved_mechanical_cached(&single_accepted, &single_scope)
+        .unwrap()
+        .0
+        .enclosure_height_mm
+        .expect("single-board height");
+    let cap = super::exterior_profile::default_max_height_mm(Some(base_h)) + 1.0;
+
+    let created = commit_profile(
+        &single_rt,
+        &single_scope,
+        ExteriorProfileSpec {
+            max_height_mm: Some(cap),
+            ..ExteriorProfileSpec::default()
+        },
+    )
+    .expect("create cap");
+    assert_eq!(
+        created
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(cap)
+    );
+
+    let modified = commit_profile(
+        &single_rt,
+        &single_scope,
+        ExteriorProfileSpec {
+            max_height_mm: Some(cap + 2.0),
+            ..ExteriorProfileSpec::default()
+        },
+    )
+    .expect("modify cap");
+    assert_eq!(
+        modified
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(cap + 2.0)
+    );
+
+    let removed = commit_profile(&single_rt, &single_scope, ExteriorProfileSpec::default())
+        .expect("remove cap");
+    assert_eq!(
+        removed
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        None
+    );
+
+    // 3x Undo -> Some(cap + 2.0) -> Some(cap) -> None.
+    assert_eq!(
+        single_rt
+            .undo()
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(cap + 2.0)
+    );
+    assert_eq!(
+        single_rt
+            .undo()
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(cap)
+    );
+    assert_eq!(
+        single_rt
+            .undo()
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .and_then(|m| m.exterior_profile.max_height_mm),
+        None
+    );
+
+    // 3x Redo -> Some(cap) -> Some(cap + 2.0) -> None.
+    assert_eq!(
+        single_rt
+            .redo()
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(cap)
+    );
+    assert_eq!(
+        single_rt
+            .redo()
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(cap + 2.0)
+    );
+    assert_eq!(
+        single_rt
+            .redo()
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        None
+    );
+
+    // 2. Asymmetric Pair split seeding + Undo/Redo when shorter half enables cap.
+    let shared_template = default_mech_config("left-board");
+    let mut left_mech = shared_template.clone();
+    left_mech.battery = Some(MechanicalBattery {
+        cable_width: None,
+        size: Vec3 {
+            x: 20.0,
+            y: 20.0,
+            z: 8.0,
+        },
+        at: Vec2::default(),
+        cable_exit: Vec2 { x: 10.0, y: 0.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    });
+    let mut right_mech = default_mech_config("right-board");
+    right_mech.battery = Some(MechanicalBattery {
+        cable_width: None,
+        size: Vec3 {
+            x: 20.0,
+            y: 20.0,
+            z: 3.0,
+        },
+        at: Vec2::default(),
+        cable_exit: Vec2 { x: 10.0, y: 0.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    });
+    let mut pair_doc: ProjectDoc = TestDoc::new("max-height-pair-seeding")
+        .board("left-board", &[])
+        .rect_outline("left-board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .board("right-board", &[])
+        .rect_outline("right-board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .build();
+    pair_doc.hardware = Some(HardwareConfiguration {
+        topology: HardwareTopology::Split,
+        transport: HardwareTransport::Wireless,
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "left-board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "right-board".into(),
+                half: "right".into(),
+                role: String::new(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: Some(right_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            mapping: Pose2 {
+                at: Vec2 { x: 120.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction: SharedEnclosureSpec::from_configuration(&shared_template),
+            construction_source: "left".into(),
+            halves: None,
+            features: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    features::validate(&pair_doc).expect("valid asymmetric pair doc");
+
+    let pair_rt = Runtime::new().unwrap();
+    pair_rt.open_project(pair_doc).unwrap();
+    let pair_accepted = pair_rt.model().accepted.unwrap();
+    let base_scope = pair_rt.scope().unwrap();
+    let left_scope = Scope {
+        board_id: "left-board".into(),
+        instance_id: Some("left".into()),
+        ..base_scope.clone()
+    };
+    let right_scope = Scope {
+        board_id: "right-board".into(),
+        instance_id: Some("right".into()),
+        ..base_scope
+    };
+    let left_h = resolved_mechanical_cached(&pair_accepted, &left_scope)
+        .unwrap()
+        .0
+        .enclosure_height_mm
+        .expect("left height");
+    let right_h = resolved_mechanical_cached(&pair_accepted, &right_scope)
+        .unwrap()
+        .0
+        .enclosure_height_mm
+        .expect("right height");
+    assert!(
+        left_h > right_h + 1.0,
+        "expected Left ({left_h}) to be taller than Right ({right_h})"
+    );
+
+    let shared_seed = super::exterior_profile::shared_cap_seed_height_mm(
+        &pair_accepted,
+        &right_scope,
+        Some(right_h),
+    )
+    .expect("shared seed height");
+    assert!(
+        (shared_seed - left_h).abs() <= 1e-6,
+        "seeding from shorter Right half must adopt taller Left height {left_h}, got {shared_seed}"
+    );
+
+    let right_only_cap = super::exterior_profile::default_max_height_mm(Some(right_h));
+    let rejected = commit_profile(
+        &pair_rt,
+        &right_scope,
+        ExteriorProfileSpec {
+            max_height_mm: Some(right_only_cap),
+            ..ExteriorProfileSpec::default()
+        },
+    )
+    .expect_err("right-only cap must fail against taller Left half");
+    assert!(
+        rejected.to_ascii_lowercase().contains("left"),
+        "expected limiting half 'Left' in error: {rejected}"
+    );
+
+    let shared_cap = super::exterior_profile::default_max_height_mm(Some(shared_seed));
+    let pair_committed = commit_profile(
+        &pair_rt,
+        &right_scope,
+        ExteriorProfileSpec {
+            max_height_mm: Some(shared_cap),
+            ..ExteriorProfileSpec::default()
+        },
+    )
+    .expect("shared seed cap from Right must apply cleanly");
+    assert_eq!(
+        pair_committed.document.hardware.as_ref().unwrap().pairs[0]
+            .construction
+            .exterior_profile
+            .max_height_mm,
+        Some(shared_cap)
+    );
+    assert_eq!(
+        pair_rt
+            .undo()
+            .unwrap()
+            .document
+            .hardware
+            .as_ref()
+            .unwrap()
+            .pairs[0]
+            .construction
+            .exterior_profile
+            .max_height_mm,
+        None
+    );
+    assert_eq!(
+        pair_rt
+            .redo()
+            .unwrap()
+            .document
+            .hardware
+            .as_ref()
+            .unwrap()
+            .pairs[0]
+            .construction
+            .exterior_profile
+            .max_height_mm,
+        Some(shared_cap)
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
+    use super::exterior_profile::ExteriorProfileSection;
+    use crate::cad_presentation::test_support::contains_rendered_text;
+    use boardstudio_model::model::{ExteriorProfileSpec, ProjectDoc, Vec2};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, settle_vdom};
+    use boardstudio_web_ui_model::{
+        ScopedOwner, state::use_reactive_slot, store::use_app_store_test_provider,
+    };
+    use dioxus::core::{AttributeValue, Mutation};
+    use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
+    use dioxus::html::input_data::{MouseButton, MouseButtonSet};
+    use dioxus::html::{
+        HasMouseData, HtmlEventConverter, InteractionElementOffset, InteractionLocation,
+        ModifiersInteraction, PlatformEventData, PointerInteraction, set_event_converter,
+    };
+    use std::cell::RefCell;
+
+    #[derive(Clone, Default)]
+    struct TestMouse;
+
+    impl ModifiersInteraction for TestMouse {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+
+    impl InteractionLocation for TestMouse {
+        fn client_coordinates(&self) -> ClientPoint {
+            ClientPoint::default()
+        }
+        fn screen_coordinates(&self) -> ScreenPoint {
+            ScreenPoint::default()
+        }
+        fn page_coordinates(&self) -> PagePoint {
+            PagePoint::default()
+        }
+    }
+
+    impl InteractionElementOffset for TestMouse {
+        fn element_coordinates(&self) -> ElementPoint {
+            ElementPoint::default()
+        }
+    }
+
+    impl PointerInteraction for TestMouse {
+        fn trigger_button(&self) -> Option<MouseButton> {
+            Some(MouseButton::Primary)
+        }
+        fn held_buttons(&self) -> MouseButtonSet {
+            MouseButtonSet::empty()
+        }
+    }
+
+    impl HasMouseData for TestMouse {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct MouseEventConverter;
+
+    macro_rules! unused_mouse_events {
+        ($($method:ident -> $data:ident),+ $(,)?) => {$(
+            fn $method(&self, _: &PlatformEventData) -> dioxus::html::$data {
+                unreachable!("the fixture dispatches only click events")
+            }
+        )+};
+    }
+
+    impl HtmlEventConverter for MouseEventConverter {
+        fn convert_mouse_data(&self, _: &PlatformEventData) -> MouseData {
+            MouseData::new(TestMouse)
+        }
+
+        unused_mouse_events! {
+            convert_animation_data -> AnimationData,
+            convert_cancel_data -> CancelData,
+            convert_clipboard_data -> ClipboardData,
+            convert_composition_data -> CompositionData,
+            convert_drag_data -> DragData,
+            convert_focus_data -> FocusData,
+            convert_form_data -> FormData,
+            convert_image_data -> ImageData,
+            convert_keyboard_data -> KeyboardData,
+            convert_media_data -> MediaData,
+            convert_mounted_data -> MountedData,
+            convert_pointer_data -> PointerData,
+            convert_resize_data -> ResizeData,
+            convert_scroll_data -> ScrollData,
+            convert_selection_data -> SelectionData,
+            convert_toggle_data -> ToggleData,
+            convert_touch_data -> TouchData,
+            convert_transition_data -> TransitionData,
+            convert_visible_data -> VisibleData,
+            convert_wheel_data -> WheelData,
+        }
+    }
+
+    set_event_converter(Box::new(MouseEventConverter));
+
+    #[derive(Clone)]
+    struct HostRuntime(Rc<Runtime>);
+
+    let doc: ProjectDoc = TestDoc::new("max-height-rejected-toggle")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .with(|d| d.mechanical = Some(default_mech_config("board")))
+        .build();
+    let runtime = Runtime::new().unwrap();
+    runtime.open_project(doc).unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let scope = runtime.scope().unwrap();
+    let expected_runtime_seed = super::exterior_profile::default_max_height_mm(
+        super::exterior_profile::shared_cap_seed_height_mm(&accepted, &scope, None),
+    );
+    assert!(
+        expected_runtime_seed > 0.0 && (expected_runtime_seed - 20.0).abs() > 1e-6,
+        "runtime fallback should resolve real board height rather than 20.0 mm: {expected_runtime_seed}"
+    );
+
+    let run_toggle_case = |provide_runtime_context: bool, expected_seed: f64| {
+        let requests: Rc<RefCell<Vec<MechanicalSettingsRequest>>> =
+            Rc::new(RefCell::new(Vec::new()));
+
+        fn host() -> Element {
+            let runtime = use_context::<HostRuntime>().0;
+            let requests = use_context::<Rc<RefCell<Vec<MechanicalSettingsRequest>>>>();
+            let _store = use_app_store_test_provider(runtime.clone());
+            let scope = runtime.scope().unwrap();
+            let accepted = runtime.model().accepted.unwrap();
+            let identity = use_memo(move || {
+                ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
+            });
+            let sequence = use_hook(|| CopyValue::new(0u64));
+            let on_request = use_callback(move |req: MechanicalSettingsRequest| {
+                requests.borrow_mut().push(req);
+            });
+            let send = Sender {
+                identity: identity.into(),
+                sequence,
+                on_request,
+            };
+            let _ = use_reactive_slot(());
+            rsx! {
+                ExteriorProfileSection {
+                    profile: ExteriorProfileSpec::default(),
+                    resolved_height_mm: None,
+                    editable: true,
+                    send,
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(host);
+        dom.provide_root_context(HostRuntime(runtime.clone()));
+        if provide_runtime_context {
+            dom.provide_root_context(runtime.clone());
+        }
+        dom.provide_root_context(requests.clone());
+        let edits = dom.rebuild_to_vec().edits;
+        let toggle_id = edits
+            .iter()
+            .find_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name: "id",
+                    value: AttributeValue::Text(value),
+                    id,
+                    ..
+                } if value == "exterior-max-height-toggle" => Some(*id),
+                _ => None,
+            })
+            .expect("exterior-max-height-toggle checkbox element id");
+
+        assert!(!contains_rendered_text(&dom, "Maximum height"));
+
+        // First click: toggle ON -> requests SetExteriorProfile(expected_seed); accepted stays None (rejected),
+        // yet draft fallback keeps "Maximum height" editable with guidance hint.
+        dom.runtime().handle_event(
+            "click",
+            Event::new(Rc::new(PlatformEventData::new(Box::new(TestMouse))), true).into_any(),
+            toggle_id,
+        );
+        settle_vdom(|cx| {
+            dom.render_immediate_to_vec();
+            std::pin::pin!(dom.wait_for_work()).poll(cx)
+        });
+        assert_eq!(requests.borrow().len(), 1);
+        match &requests.borrow()[0].edit {
+            MechanicalSettingsEdit::Change(MechanicalSettingsPatch::SetExteriorProfile(spec)) => {
+                assert_eq!(
+                    spec.max_height_mm,
+                    Some(expected_seed),
+                    "unexpected seed in SetExteriorProfile: {spec:?}"
+                );
+            }
+            other => panic!("expected SetExteriorProfile, got {other:?}"),
+        }
+        assert!(contains_rendered_text(&dom, "Maximum height"));
+        assert!(contains_rendered_text(
+            &dom,
+            "Enter a maximum height at least as tall as the current case to apply."
+        ));
+
+        // Second click: toggle OFF while draft-only -> no extra patch sent, numeric field closes.
+        dom.runtime().handle_event(
+            "click",
+            Event::new(Rc::new(PlatformEventData::new(Box::new(TestMouse))), true).into_any(),
+            toggle_id,
+        );
+        settle_vdom(|cx| {
+            dom.render_immediate_to_vec();
+            std::pin::pin!(dom.wait_for_work()).poll(cx)
+        });
+        assert_eq!(requests.borrow().len(), 1);
+        assert!(!contains_rendered_text(&dom, "Maximum height"));
+    };
+
+    run_toggle_case(true, expected_runtime_seed);
+    run_toggle_case(false, 20.0);
 }

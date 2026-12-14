@@ -66,6 +66,14 @@ pub(crate) fn format_blocked_obstacle(
 ) -> String {
     let depth = deficit_mm.abs();
     match (kind, blocker_id) {
+        (PlacementObstacleKind::CaseExterior, "max-height") => {
+            let excess_txt =
+                boardstudio_core_mechanical::mechanical::battery_fit::format_excess_mm(depth);
+            match label {
+                Some(label) => format!("{label} (+{excess_txt} mm)"),
+                None => format!("Exceeds height limit (+{excess_txt} mm)"),
+            }
+        }
         (PlacementObstacleKind::CaseExterior, _) => {
             format!("Outside case exterior by {depth:.1} mm")
         }

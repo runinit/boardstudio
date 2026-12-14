@@ -127,8 +127,12 @@ pub(super) fn CaseBuildSummary(
         {
             let excess = height - limit;
             if excess > 1e-6 {
-                let h = crate::placement_types::format_mm_with_violation_precision(height, excess);
-                let l = crate::placement_types::format_mm_with_violation_precision(limit, excess);
+                let h = crate::placement_types::format_mm_with_violation_precision(
+                    height, height, limit,
+                );
+                let l = crate::placement_types::format_mm_with_violation_precision(
+                    limit, height, limit,
+                );
                 format!("Case height {h} mm · max {l} mm")
             } else {
                 format!("Case height {height:.1} mm · max {limit:.1} mm")
