@@ -4126,6 +4126,49 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
             .status_label
             .contains("Bottom plate intersects cell")
     );
+
+    // L1 midpoint tie: 11.05 + 0.2 = 11.25 mm must not display as 11.2 mm.
+    let mut midpoint_sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let EnclosureArchitecture::Sandwich { layers } = &mut midpoint_sandwich else {
+        panic!("expected sandwich");
+    };
+    layers[1].thickness = 11.05;
+    let mut midpoint_fit = below_evals[0].battery_fit.as_ref().unwrap().clone();
+    midpoint_fit.findings = vec![BatteryFitFinding {
+        reason: BatteryBlockReason::BelowBottom,
+        suggestion: Some(SandwichSpacerSuggestion {
+            layer_id: "mid".into(),
+            additional_mm: 0.2,
+        }),
+    }];
+    let midpoint_evals = vec![PlacementEvaluation {
+        item_id: BATTERY_ITEM_ID.into(),
+        geometry: None,
+        obstacles: Vec::new(),
+        mirrored: None,
+        battery_fit: Some(midpoint_fit),
+    }];
+    let midpoint_summary = BatteryPlacementSummary::project(
+        &draft,
+        &midpoint_evals,
+        Some(15.6),
+        &refs,
+        &midpoint_sandwich,
+        None,
+    )
+    .expect("midpoint summary");
+    assert!(
+        midpoint_summary
+            .detail_lines
+            .iter()
+            .any(|l| l.contains("to 11.25 mm"))
+            && midpoint_summary
+                .detail_lines
+                .iter()
+                .all(|l| !l.contains("to 11.2 mm")),
+        "{:?}",
+        midpoint_summary.detail_lines
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

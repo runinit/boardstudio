@@ -1436,6 +1436,9 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
         &handle_id,
         Some(blocked_target),
     );
+    let move_msg = gesture_msg().expect("blocked instant drag move surfaces overlap guidance");
+    assert!(move_msg.contains("Overlaps gasket support"), "{move_msg}");
+    assert!(!move_msg.contains("Release to place"), "{move_msg}");
     handle_case_gesture(
         make_ctx(),
         HandleGesturePhase::End,

@@ -2113,3 +2113,709 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
         })
         .unwrap();
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
+    let mut left_mech = default_mech_config("board");
+    left_mech.mounts = vec![Mount {
+        id: "m1".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: -25.0, y: 15.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    }];
+    left_mech.closure_mounts = Some(Vec::new());
+    left_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
+        preset: None,
+        cable_width: Some(2.0),
+        size: boardstudio_model::model::Vec3 {
+            x: 12.0,
+            y: 10.0,
+            z: 3.0,
+        },
+        at: Vec2 { x: -20.0, y: -15.0 },
+        cable_exit: Vec2 { x: -13.0, y: -15.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+    });
+
+    let mut right_mech = left_mech.clone();
+    right_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
+        preset: None,
+        cable_width: Some(2.0),
+        size: boardstudio_model::model::Vec3 {
+            x: 20.0,
+            y: 12.0,
+            z: 3.0,
+        },
+        at: Vec2 { x: -20.0, y: 10.0 },
+        cable_exit: Vec2 { x: -9.0, y: 10.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+    });
+
+    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+    let mut doc = TestDoc::new("split-instant-partner-battery")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .build();
+    doc.mechanical = Some(left_mech.clone());
+    doc.hardware = Some(HardwareConfiguration {
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_mech),
+                mechanical_disabled: false,
+                construction_ownership: Default::default(),
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                half: "right".into(),
+                role: String::new(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: Some(right_mech),
+                mechanical_disabled: false,
+                construction_ownership: Default::default(),
+                mechanical_identity_reservation: None,
+            },
+        ],
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            construction,
+            mapping: boardstudio_model::model::Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: "left".into(),
+            halves: None,
+            features: vec![],
+        }],
+        ..Default::default()
+    });
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let left_scope = Scope {
+        instance_id: Some("left".into()),
+        ..runtime.scope().unwrap()
+    };
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    let (_dom, controller, view) = mount_controller_dom();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    // Move linked mount m1 to (20, 10): clear on left half ([-40..40, -30..30]), overlaps partner
+    // battery (-20, 10) on right half.
+    controller
+        .begin_instant(&accepted, &left_scope, "m1", Some(view), None)
+        .expect("begin instant drag on mirrored split");
+    assert_eq!(
+        controller.with_instant(|s| s.has_companion_half()),
+        Some(false),
+        "instant drag must keep companion rendering disabled"
+    );
+    controller
+        .set_item_position("m1", Vec2 { x: 20.0, y: 10.0 })
+        .expect("stage partner-conflicting mount pose");
+    controller
+        .with_instant(|s| {
+            let eval = s.evaluation_for("m1").expect("m1 evaluation");
+            assert!(
+                eval.obstacles.iter().any(|o| !o.near
+                    && o.kind == PlacementObstacleKind::Battery
+                    && o.label.starts_with("Partner half · ")),
+                "expected partner battery blocker on instant drag, got {:?}",
+                eval.obstacles
+            );
+            assert!(
+                s.commit_block_reason().is_some(),
+                "partner battery overlap must block commit eligibility"
+            );
+        })
+        .unwrap();
+    let blocked_err = controller
+        .commit_instant(&runtime, Some(view), None)
+        .expect_err("instant release must block partner-only battery overlap");
+    assert!(!blocked_err.is_empty());
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+    assert!(controller.with_instant(|_| ()).is_none());
+
+    // Drag to (20, -15), clear on both halves -> commit succeeds cleanly with +1 revision.
+    controller
+        .begin_instant(&accepted, &left_scope, "m1", Some(view), None)
+        .expect("begin second instant drag");
+    controller
+        .set_item_position("m1", Vec2 { x: 20.0, y: -15.0 })
+        .expect("stage clear mount pose on both halves");
+    assert_eq!(
+        controller
+            .with_instant(|s| s.commit_block_reason())
+            .flatten(),
+        None
+    );
+    let outcome = controller
+        .commit_instant(&runtime, Some(view), None)
+        .expect("clear pose on both halves commits");
+    assert!(matches!(outcome, PlacementApplyOutcome::Applied));
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev + 1
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_stale() {
+    use super::super::gesture::{CaseDrag, CaseGestureContext, handle_case_gesture};
+    use super::super::selection::CaseSelection;
+    use crate::case_generation_lifecycle::CaseSceneFidelity;
+    use crate::mechanical_settings::MechanicalSettingsState;
+    use crate::runtime::CadScene;
+    use crate::shared_viewer::{
+        HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity,
+    };
+    use boardstudio_application::AcceptedSnapshot;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+        PlacementDraft, PlacementEvaluator,
+    };
+    use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
+
+    fn make_scene(accepted: &AcceptedSnapshot, scope: &Scope) -> Rc<CadScene> {
+        let (assembly, _) =
+            resolved_mechanical_cached(accepted, scope).expect("resolved mechanical");
+        Rc::new(CadScene {
+            scope: scope.clone(),
+            token: accepted.token,
+            snapshot: accepted.clone(),
+            result: Default::default(),
+            prepared: Rc::new(
+                boardstudio_core_kernel::case::prepare(&assembly.case)
+                    .expect("prepared case for gesture constraints"),
+            ),
+            physical_fingerprint: None,
+            mechanical: Some(Rc::new((*assembly).clone())),
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from([]),
+        })
+    }
+
+    type Bag = (
+        PlacementDraftController,
+        MechanicalSettingsState,
+        Signal<Option<String>>,
+        Signal<Option<Vec<ViewerHandle>>>,
+        CaseSelection,
+    );
+    fn mount_bag(runtime: &Rc<Runtime>) -> (VirtualDom, Bag) {
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+            use_hook(move || store.workspace.set(Workspace::Case));
+            let case_state = crate::workspace::use_case_workspace_state();
+            let on_finding = use_callback(|_: String| {});
+            let settings =
+                crate::mechanical_settings::use_mechanical_settings(case_state, on_finding);
+            let controller = use_placement_draft_controller();
+            let gesture_msg = use_signal(|| None::<String>);
+            let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
+            let selection = CaseSelection {
+                layer: use_signal(|| None),
+                display: use_signal(std::collections::BTreeMap::new),
+            };
+            *slot.borrow_mut() =
+                Some((controller, settings, gesture_msg, handle_preview, selection));
+            rsx! {}
+        }
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+        let bag = bag_slot.borrow().as_ref().unwrap().clone();
+        (dom, bag)
+    }
+
+    // 1. Amber primary + red linked gasket support across deferred and instant gesture flows.
+    let mut gk_mech = default_mech_config("board");
+    gk_mech.architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    let gk_doc = TestDoc::new("m1-amber-plus-red-linked")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+        .with(|doc| doc.mechanical = Some(gk_mech))
+        .build();
+    let gk_rt = new_native_runtime();
+    gk_rt.open_project(gk_doc).unwrap();
+    let gk_scope = gk_rt.scope().unwrap();
+    let gk_accepted = gk_rt.model().accepted.unwrap();
+    let gk_scene = make_scene(&gk_accepted, &gk_scope);
+    let (_gk_dom, (gk_ctrl, gk_settings, gk_msg, gk_preview, gk_sel)) = mount_bag(&gk_rt);
+
+    let gk_mech_asm = gk_scene.mechanical.as_ref().unwrap();
+    let track = gk_mech_asm
+        .gasket_tracks
+        .iter()
+        .find(|t| (t.end.x - t.start.x).abs() > 80.0)
+        .expect("horizontal perimeter gasket track")
+        .clone();
+    let sup_template = gk_mech_asm
+        .gasket_supports
+        .iter()
+        .find(|s| s.region_id == track.region_id && (s.tangent.x.abs() > 0.9))
+        .unwrap_or(&gk_mech_asm.gasket_supports[0])
+        .clone();
+    let track_y = track.start.y;
+    let mid_x = (track.start.x + track.end.x) * 0.5;
+    let track_dx = track.end.x - track.start.x;
+    let anchor_for_x = |x: f64| ((x - track.start.x) / track_dx).clamp(0.0, 1.0);
+    let seed_track_and_supports = |tracks: &mut Vec<MechanicalGasketTrack>,
+                                   draft: &mut PlacementDraft| {
+        *tracks = vec![track.clone()];
+        let base_sup = MechanicalGasketSupport {
+            id: "g-left".into(),
+            region_id: track.region_id.clone(),
+            outline_key: sup_template.outline_key.clone(),
+            at: Vec2 {
+                x: mid_x - 45.0,
+                y: track_y,
+            },
+            tangent: Vec2 { x: 1.0, y: 0.0 },
+            normal: sup_template.normal,
+            anchor: anchor_for_x(mid_x - 45.0),
+            length: 10.0,
+            width: sup_template.width,
+            z: sup_template.z,
+            thickness: sup_template.thickness,
+            placement: None,
+            fit_error: None,
+            pair_id: Some("g-right".into()),
+            mirror_axis: Some(mid_x),
+            unlinked: false,
+        };
+        let g_right = MechanicalGasketSupport {
+            id: "g-right".into(),
+            at: Vec2 {
+                x: mid_x + 45.0,
+                y: track_y,
+            },
+            anchor: anchor_for_x(mid_x + 45.0),
+            pair_id: Some("g-left".into()),
+            ..base_sup.clone()
+        };
+        // Moving g-left to mid_x - 42 (half-len 5 -> right edge at mid_x - 37) leaves 0.25 mm
+        // warning gap (< 0.5 mm) to g-warn (left edge at mid_x - 36.75), while moving g-right
+        // to mid_x + 42 overlaps g-red (mid_x + 40).
+        let g_warn = MechanicalGasketSupport {
+            id: "g-warn".into(),
+            at: Vec2 {
+                x: mid_x - 31.75,
+                y: track_y,
+            },
+            anchor: anchor_for_x(mid_x - 31.75),
+            pair_id: None,
+            mirror_axis: None,
+            unlinked: true,
+            ..base_sup.clone()
+        };
+        let g_red = MechanicalGasketSupport {
+            id: "g-red".into(),
+            at: Vec2 {
+                x: mid_x + 40.0,
+                y: track_y,
+            },
+            anchor: anchor_for_x(mid_x + 40.0),
+            pair_id: None,
+            mirror_axis: None,
+            unlinked: true,
+            ..base_sup.clone()
+        };
+        draft
+            .candidates
+            .retain(|c| !matches!(c.item, PlacementItem::GasketSupport { .. }));
+        for sup in [base_sup, g_right, g_warn, g_red] {
+            draft.candidates.push(PlacementCandidate {
+                item: PlacementItem::GasketSupport { support: sup },
+                pinned: false,
+            });
+        }
+    };
+
+    let gk_sup_id = sup_template.id.clone();
+    let handle_primary = format!("gasket-handle:{gk_sup_id}");
+    let gk_handles = vec![
+        ViewerHandle {
+            id: "gasket-handle:g-left".into(),
+            x: (mid_x - 45.0) as f32,
+            y: track_y as f32,
+            z: 1.0,
+            tangent_x: 1.0,
+            tangent_y: 0.0,
+            normal_x: sup_template.normal.x as f32,
+            normal_y: sup_template.normal.y as f32,
+            length: 10.0,
+            invalid: false,
+            target: ViewerHandleTarget::Gasket {
+                support_id: "g-left".into(),
+            },
+        },
+        ViewerHandle {
+            id: handle_primary.clone(),
+            x: (mid_x - 45.0) as f32,
+            y: track_y as f32,
+            z: 1.0,
+            tangent_x: 1.0,
+            tangent_y: 0.0,
+            normal_x: sup_template.normal.x as f32,
+            normal_y: sup_template.normal.y as f32,
+            length: 10.0,
+            invalid: false,
+            target: ViewerHandleTarget::Gasket {
+                support_id: gk_sup_id.clone(),
+            },
+        },
+    ];
+    let gk_gesture = Rc::new(RefCell::new(CaseDrag::default()));
+    let gk_ident = ViewerIdentity {
+        scope: gk_scope.clone(),
+        snapshot_token: gk_accepted.token,
+        revision: gk_accepted.document.revision,
+        renderer_sequence: 1,
+    };
+    let make_gk_ctx = || CaseGestureContext {
+        scene: &gk_scene,
+        identity: &gk_ident,
+        settings: Some(&gk_settings),
+        handles: &gk_handles,
+        gesture: &gk_gesture,
+        preview: gk_preview,
+        message: gk_msg,
+        selection: gk_sel,
+        runtime: &gk_rt,
+        live_preview: true,
+        placement: gk_ctrl,
+        transient: None,
+        bridge: None,
+    };
+
+    gk_ctrl
+        .enter(&gk_rt, &gk_scope, 0, None, None, None)
+        .unwrap();
+    {
+        let mut session_slot = gk_ctrl.session;
+        let mut guard = session_slot.write();
+        let s = guard.as_mut().unwrap();
+        seed_track_and_supports(&mut s.tracks, &mut s.draft);
+        s.base_draft = s.draft.clone();
+        s.re_evaluate();
+    }
+    handle_case_gesture(
+        make_gk_ctx(),
+        HandleGesturePhase::Start,
+        "gasket-handle:g-left",
+        Some([(mid_x - 45.0) as f32, track_y as f32, 0.0]),
+    );
+    handle_case_gesture(
+        make_gk_ctx(),
+        HandleGesturePhase::Move,
+        "gasket-handle:g-left",
+        Some([(mid_x - 42.0) as f32, track_y as f32, 0.0]),
+    );
+    gk_ctrl
+        .with_session(|s| {
+            let left_obs = &s.evaluation_for("g-left").unwrap().obstacles;
+            let right_obs = &s.evaluation_for("g-right").unwrap().obstacles;
+            assert!(
+                left_obs.iter().any(|o| o.near) && left_obs.iter().all(|o| o.near),
+                "expected amber-only primary obstacles, got {left_obs:?}"
+            );
+            assert!(
+                right_obs.iter().any(|o| !o.near),
+                "expected red linked obstacle, got {right_obs:?}"
+            );
+        })
+        .unwrap();
+    handle_case_gesture(
+        make_gk_ctx(),
+        HandleGesturePhase::End,
+        "gasket-handle:g-left",
+        Some([(mid_x - 42.0) as f32, track_y as f32, 0.0]),
+    );
+    let gk_deferred_end = gk_msg().expect("deferred end message");
+    assert!(
+        !gk_deferred_end.contains("Apply to save")
+            && gk_deferred_end.contains("adjust before applying"),
+        "{gk_deferred_end}"
+    );
+    gk_ctrl.cancel(None, None, None);
+
+    // Instant move on the same amber-primary + red-linked pair must never advertise save.
+    handle_case_gesture(
+        make_gk_ctx(),
+        HandleGesturePhase::Start,
+        &handle_primary,
+        Some([(mid_x - 45.0) as f32, track_y as f32, 0.0]),
+    );
+    {
+        let mut instant_slot = gk_ctrl.instant;
+        let mut guard = instant_slot.write();
+        let s = guard.as_mut().unwrap();
+        seed_track_and_supports(&mut s.tracks, &mut s.draft);
+        s.draft.candidates.iter_mut().for_each(|c| {
+            if let PlacementItem::GasketSupport { support } = &mut c.item
+                && support.id == "g-left"
+            {
+                support.id = gk_sup_id.clone();
+            }
+            if let PlacementItem::GasketSupport { support } = &mut c.item
+                && support.id == "g-right"
+            {
+                support.pair_id = Some(gk_sup_id.clone());
+            }
+        });
+        s.focus_ids = vec![gk_sup_id.clone(), "g-right".into()];
+        s.base_draft = s.draft.clone();
+        s.re_evaluate();
+    }
+    if let Some(drag) = gk_gesture.borrow_mut().as_mut() {
+        let g_right_cand = gk_ctrl.candidate("g-right").unwrap();
+        let prim_cand = gk_ctrl.candidate(&gk_sup_id).unwrap();
+        drag.set_before(vec![prim_cand, g_right_cand]);
+    }
+    handle_case_gesture(
+        make_gk_ctx(),
+        HandleGesturePhase::Move,
+        &handle_primary,
+        Some([(mid_x - 42.0) as f32, track_y as f32, 0.0]),
+    );
+    gk_ctrl
+        .with_instant(|s| {
+            let primary_obs = &s.evaluation_for(&gk_sup_id).unwrap().obstacles;
+            let right_obs = &s.evaluation_for("g-right").unwrap().obstacles;
+            assert!(
+                primary_obs.iter().any(|o| o.near) && primary_obs.iter().all(|o| o.near),
+                "primary must stay amber-only, got {primary_obs:?}"
+            );
+            assert!(
+                right_obs.iter().any(|o| !o.near),
+                "linked partner must have red blocker, got {right_obs:?}"
+            );
+        })
+        .unwrap();
+    let instant_amber_red = gk_msg().expect("instant amber+red message");
+    assert!(
+        !instant_amber_red.contains("save")
+            && instant_amber_red.contains("move to a clear position"),
+        "{instant_amber_red}"
+    );
+    handle_case_gesture(
+        make_gk_ctx(),
+        HandleGesturePhase::Cancel,
+        &handle_primary,
+        None,
+    );
+
+    // 2. Incomplete battery fit, Stale session, and Clear pose through handle_case_gesture.
+    let bat_rt = new_native_runtime();
+    bat_rt.open_project(centered_battery_doc()).unwrap();
+    let bat_scope = bat_rt.scope().unwrap();
+    let bat_accepted = bat_rt.model().accepted.unwrap();
+    let bat_scene = make_scene(&bat_accepted, &bat_scope);
+    let (_bat_dom, (bat_ctrl, bat_settings, bat_msg, bat_preview, bat_sel)) = mount_bag(&bat_rt);
+    let bat_handles = vec![
+        ViewerHandle {
+            id: "case-battery".into(),
+            x: 50.0,
+            y: 35.0,
+            z: -1.6,
+            tangent_x: 1.0,
+            tangent_y: 0.0,
+            normal_x: 0.0,
+            normal_y: 1.0,
+            length: 10.0,
+            invalid: false,
+            target: ViewerHandleTarget::Battery,
+        },
+        ViewerHandle {
+            id: "case-mount:suspension/m2".into(),
+            x: 80.0,
+            y: 50.0,
+            z: 1.0,
+            tangent_x: 1.0,
+            tangent_y: 0.0,
+            normal_x: 0.0,
+            normal_y: 1.0,
+            length: 7.5,
+            invalid: false,
+            target: ViewerHandleTarget::Mount {
+                owner: Collection::Suspension,
+                mount_id: "m2".into(),
+            },
+        },
+    ];
+    let bat_gesture = Rc::new(RefCell::new(CaseDrag::default()));
+    let bat_ident = ViewerIdentity {
+        scope: bat_scope.clone(),
+        snapshot_token: bat_accepted.token,
+        revision: bat_accepted.document.revision,
+        renderer_sequence: 1,
+    };
+    let make_bat_ctx = || CaseGestureContext {
+        scene: &bat_scene,
+        identity: &bat_ident,
+        settings: Some(&bat_settings),
+        handles: &bat_handles,
+        gesture: &bat_gesture,
+        preview: bat_preview,
+        message: bat_msg,
+        selection: bat_sel,
+        runtime: &bat_rt,
+        live_preview: true,
+        placement: bat_ctrl,
+        transient: None,
+        bridge: None,
+    };
+
+    // Incomplete battery fit in deferred mode must withhold Apply guidance.
+    bat_ctrl
+        .enter(&bat_rt, &bat_scope, 2, None, None, None)
+        .unwrap();
+    {
+        let mut session_slot = bat_ctrl.session;
+        let mut guard = session_slot.write();
+        let s = guard.as_mut().unwrap();
+        s.evaluator = PlacementEvaluator::from_snapshot(
+            Default::default(),
+            &bat_accepted.document,
+            &s.config,
+        );
+    }
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Start,
+        "case-battery",
+        Some([50.0, 35.0, -1.6]),
+    );
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Move,
+        "case-battery",
+        Some([52.0, 35.0, -1.6]),
+    );
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::End,
+        "case-battery",
+        Some([52.0, 35.0, -1.6]),
+    );
+    let incomplete_msg = bat_msg().expect("incomplete deferred end message");
+    assert!(
+        !incomplete_msg.contains("Apply to save")
+            && incomplete_msg.contains("adjust before applying"),
+        "{incomplete_msg}"
+    );
+    bat_ctrl.cancel(None, None, None);
+
+    // Stale deferred session must withhold Apply guidance, even on clear mount move.
+    bat_ctrl
+        .enter(&bat_rt, &bat_scope, 1, None, None, None)
+        .unwrap();
+    {
+        let mut session_slot = bat_ctrl.session;
+        let mut guard = session_slot.write();
+        guard.as_mut().unwrap().stale = Some(crate::placement_types::PlacementStaleReason {
+            message: "Dimensions changed outside placement mode".into(),
+            base_revision: 1,
+            current_revision: 2,
+            construction_changed: true,
+        });
+    }
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Start,
+        "case-mount:suspension/m2",
+        Some([80.0, 50.0, 1.0]),
+    );
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Move,
+        "case-mount:suspension/m2",
+        Some([75.0, 50.0, 1.0]),
+    );
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::End,
+        "case-mount:suspension/m2",
+        Some([75.0, 50.0, 1.0]),
+    );
+    let stale_msg = bat_msg().expect("stale deferred end message");
+    assert!(
+        !stale_msg.contains("Apply to save") && stale_msg.contains("adjust before applying"),
+        "{stale_msg}"
+    );
+    bat_ctrl.cancel(None, None, None);
+
+    // Clear deferred pose advertises Apply to save, and clear instant drag advertises save.
+    bat_ctrl
+        .enter(&bat_rt, &bat_scope, 1, None, None, None)
+        .unwrap();
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Start,
+        "case-mount:suspension/m2",
+        Some([80.0, 50.0, 1.0]),
+    );
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::End,
+        "case-mount:suspension/m2",
+        Some([75.0, 50.0, 1.0]),
+    );
+    let clear_deferred_msg = bat_msg().expect("clear deferred end message");
+    assert_eq!(
+        clear_deferred_msg,
+        "Draft position updated \u{2014} Apply to save."
+    );
+    bat_ctrl.cancel(None, None, None);
+
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Start,
+        "case-mount:suspension/m2",
+        Some([80.0, 50.0, 1.0]),
+    );
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Move,
+        "case-mount:suspension/m2",
+        Some([75.0, 50.0, 1.0]),
+    );
+    assert_eq!(bat_msg().as_deref(), Some("Release to save position."));
+    handle_case_gesture(
+        make_bat_ctx(),
+        HandleGesturePhase::Cancel,
+        "case-mount:suspension/m2",
+        None,
+    );
+}

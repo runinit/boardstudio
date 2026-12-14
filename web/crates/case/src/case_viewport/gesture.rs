@@ -115,6 +115,11 @@ impl CaseGestureDraft {
             .iter()
             .any(|candidate| candidate.item.id() == item_id)
     }
+
+    #[cfg(test)]
+    pub(super) fn set_before(&mut self, items: Vec<PlacementCandidate>) {
+        self.before = items;
+    }
 }
 
 fn move_battery(
@@ -442,34 +447,19 @@ fn handle_move(mut ctx: CaseGestureContext<'_>, point: Option<Vec2>) {
             .set(Some(instant_handles(&ctx, drag, moved.is_err())));
         match moved {
             Err(err) => err,
-            Ok(()) if !ctx.live_preview => {
-                "Release to place; fit is checked after placement.".to_owned()
-            }
             Ok(()) => {
                 let block_reason = ctx
                     .placement
                     .with_target(|s| s.commit_block_reason())
                     .flatten();
-                first_obstacle(ctx.placement, drag).map_or_else(
-                    || match block_reason {
-                        Some(reason) => format!("{reason} \u{2014} waiting to validate."),
-                        None => "Release to save position.".to_owned(),
-                    },
-                    |obstacle| {
-                        let release = if obstacle.near {
-                            "release to save position."
-                        } else {
-                            "move to a clear position."
-                        };
-                        drag_obstacle_prompt(&obstacle, release)
-                    },
-                )
+                let obstacle = worst_drag_obstacle(ctx.placement, drag);
+                instant_move_message(block_reason.as_deref(), obstacle.as_ref(), ctx.live_preview)
             }
         }
     } else {
         match moved {
             Err(err) => err,
-            Ok(()) => first_obstacle(ctx.placement, drag).map_or_else(
+            Ok(()) => worst_drag_obstacle(ctx.placement, drag).map_or_else(
                 || "Release to update placement draft.".to_owned(),
                 |obstacle| format_drag_obstacle(&obstacle, true),
             ),
@@ -525,10 +515,14 @@ fn handle_end(mut ctx: CaseGestureContext<'_>, identity_current: bool, point: Op
             }
             Some(err)
         }
-        Ok(()) if !drag.instant => Some(first_obstacle(placement, &drag).map_or_else(
-            || "Draft position updated \u{2014} Apply to save.".to_owned(),
-            |obstacle| format_drag_obstacle(&obstacle, false),
-        )),
+        Ok(()) if !drag.instant => {
+            let block_reason = placement.with_target(|s| s.commit_block_reason()).flatten();
+            let obstacle = worst_drag_obstacle(placement, &drag);
+            Some(deferred_end_message(
+                block_reason.as_deref(),
+                obstacle.as_ref(),
+            ))
+        }
         Ok(()) if ctx.editable_settings().is_none() => {
             placement.discard_instant(ctx.transient, ctx.bridge);
             Some("Position could not be submitted.".to_owned())
@@ -563,16 +557,71 @@ fn placement_drag_snapshot(
     Some(snapshot)
 }
 
-/// The dragged item's first obstacle, else its linked pair's.
-fn first_obstacle(
+/// The highest-priority obstacle across the dragged item and its linked pair:
+/// blocking (`!near`) beats warning (`near`), breaking ties by larger `deficit_mm`.
+fn worst_drag_obstacle(
     placement: PlacementDraftController,
     drag: &CaseGestureDraft,
 ) -> Option<PlacementObstacle> {
-    drag.before.iter().find_map(|candidate| {
-        placement
-            .evaluation_for(candidate.item.id())
-            .and_then(|eval| eval.obstacles.first().cloned())
-    })
+    let mut best: Option<PlacementObstacle> = None;
+    for candidate in &drag.before {
+        let Some(eval) = placement.evaluation_for(candidate.item.id()) else {
+            continue;
+        };
+        for obstacle in &eval.obstacles {
+            let replaces = best.as_ref().is_none_or(|current| {
+                let current_blocking = !current.near;
+                let next_blocking = !obstacle.near;
+                (!current_blocking && next_blocking)
+                    || (next_blocking == current_blocking
+                        && obstacle.deficit_mm > current.deficit_mm)
+            });
+            if replaces {
+                best = Some(obstacle.clone());
+            }
+        }
+    }
+    best
+}
+
+fn instant_move_message(
+    block_reason: Option<&str>,
+    obstacle: Option<&PlacementObstacle>,
+    live_preview: bool,
+) -> String {
+    if let Some(reason) = block_reason {
+        if let Some(obstacle) = obstacle.filter(|o| !o.near) {
+            return drag_obstacle_prompt(obstacle, "move to a clear position.");
+        }
+        return format!("{reason} \u{2014} adjust before releasing.");
+    }
+    if !live_preview {
+        return "Release to place; fit is checked after placement.".to_owned();
+    }
+    match obstacle {
+        Some(obstacle) => drag_obstacle_prompt(obstacle, "release to save position."),
+        None => "Release to save position.".to_owned(),
+    }
+}
+
+fn deferred_end_message(
+    block_reason: Option<&str>,
+    obstacle: Option<&PlacementObstacle>,
+) -> String {
+    if let Some(reason) = block_reason {
+        if let Some(obstacle) = obstacle.filter(|o| !o.near) {
+            return format_drag_obstacle(obstacle, false);
+        }
+        let mut issue = reason.to_owned();
+        if let Some(first) = issue.get_mut(0..1) {
+            first.make_ascii_lowercase();
+        }
+        return format!("Draft updated ({issue}) \u{2014} adjust before applying.");
+    }
+    match obstacle {
+        Some(obstacle) => format_drag_obstacle(obstacle, false),
+        None => "Draft position updated \u{2014} Apply to save.".to_owned(),
+    }
 }
 
 /// Guidance for an obstructed pose while the pointer is still down.
@@ -761,26 +810,78 @@ mod tests {
             "case-exterior",
             "case exterior",
         );
-        let red_instant = drag_obstacle_prompt(&red_obs, "move to a clear position.");
+        let amber_obs = PlacementObstacle {
+            near: true,
+            deficit_mm: -0.2,
+            ..red_obs.clone()
+        };
+
+        // Blocking instant move never offers save even when live preview is off.
+        let red_instant = instant_move_message(Some("Outside case exterior"), Some(&red_obs), true);
         assert!(!red_instant.contains("save"), "{red_instant}");
         assert!(
             red_instant.contains("move to a clear position"),
             "{red_instant}"
         );
 
-        let amber_obs = PlacementObstacle {
-            near: true,
-            deficit_mm: -0.2,
-            ..red_obs.clone()
-        };
-        let amber_instant = drag_obstacle_prompt(&amber_obs, "release to save position.");
-        assert!(amber_instant.contains("release to save"), "{amber_instant}");
+        let blocked_off =
+            instant_move_message(Some("Outside case exterior"), Some(&red_obs), false);
+        assert!(!blocked_off.contains("Release to place"), "{blocked_off}");
+        assert!(
+            blocked_off.contains("move to a clear position"),
+            "{blocked_off}"
+        );
 
-        let red_deferred = format_drag_obstacle(&red_obs, false);
+        // Amber primary masked by blocking eligibility reason must withhold save.
+        let amber_blocked =
+            instant_move_message(Some("Partner half · battery"), Some(&amber_obs), true);
+        assert!(!amber_blocked.contains("save"), "{amber_blocked}");
+        assert!(
+            amber_blocked.contains("adjust before releasing"),
+            "{amber_blocked}"
+        );
+
+        // Incomplete/stale block with no item obstacle must withhold save.
+        let incomplete_instant = instant_move_message(Some("Checking fit"), None, true);
+        assert!(!incomplete_instant.contains("save"), "{incomplete_instant}");
+        assert!(
+            incomplete_instant.contains("adjust before releasing"),
+            "{incomplete_instant}"
+        );
+
+        // Amber-only when eligible permits release to save; clear live-preview-off permits place.
+        let amber_eligible = instant_move_message(None, Some(&amber_obs), true);
+        assert!(
+            amber_eligible.contains("release to save"),
+            "{amber_eligible}"
+        );
+        let clear_off = instant_move_message(None, None, false);
+        assert!(clear_off.contains("Release to place"), "{clear_off}");
+        assert_eq!(
+            instant_move_message(None, None, true),
+            "Release to save position."
+        );
+
+        // Deferred end guidance mirrors eligibility across blocked/amber/incomplete/clear.
+        let red_deferred = deferred_end_message(Some("Outside case exterior"), Some(&red_obs));
         assert!(
             red_deferred.contains("adjust before applying"),
             "{red_deferred}"
         );
-        assert!(!red_deferred.contains("Apply"), "{red_deferred}");
+        assert!(!red_deferred.contains("Apply to save"), "{red_deferred}");
+
+        let amber_deferred_blocked =
+            deferred_end_message(Some("Battery fit is incomplete"), Some(&amber_obs));
+        assert!(
+            !amber_deferred_blocked.contains("Apply to save"),
+            "{amber_deferred_blocked}"
+        );
+        assert!(
+            amber_deferred_blocked.contains("adjust before applying"),
+            "{amber_deferred_blocked}"
+        );
+
+        let clear_deferred = deferred_end_message(None, None);
+        assert!(clear_deferred.contains("Apply to save"), "{clear_deferred}");
     }
 }

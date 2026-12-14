@@ -122,25 +122,27 @@ impl ResolvedSessionInputs {
             effective_inputs_cached(accepted, scope).map_err(|err| err.to_string())?;
         let snapshot =
             live_clearance_snapshot_cached(accepted, scope).map_err(|err| err.to_string())?;
-        // An instant drag shows only the edited half, so never load companion inputs.
-        let companion_identity = with_companion
-            .then(|| HalfSceneIdentity::from_mirror_pair(&accepted.document, scope))
-            .flatten();
+        // Resolve the partner identity whenever a mirror pair exists so instant drags still run
+        // partner battery validation, while gating companion scene rendering on `with_companion`.
+        let partner_identity = HalfSceneIdentity::from_mirror_pair(&accepted.document, scope);
+        let companion_identity = with_companion.then_some(partner_identity.clone()).flatten();
         let mirror = scope
             .instance_id
             .as_deref()
-            .filter(|_| with_companion)
             .and_then(|id| MirrorPartner::for_instance(&accepted.document, id));
-        let mirror_snapshot = companion_identity.as_ref().and_then(|c| {
-            let s = Scope {
-                board_id: c.board_id.clone(),
-                instance_id: Some(c.half_id.clone()),
-                ..scope.clone()
-            };
-            live_clearance_snapshot_cached(accepted, &s)
-                .ok()
-                .map(|snap| (*snap).clone())
-        });
+        let mirror_snapshot = mirror
+            .as_ref()
+            .and(partner_identity.as_ref())
+            .and_then(|c| {
+                let s = Scope {
+                    board_id: c.board_id.clone(),
+                    instance_id: Some(c.half_id.clone()),
+                    ..scope.clone()
+                };
+                live_clearance_snapshot_cached(accepted, &s)
+                    .ok()
+                    .map(|snap| (*snap).clone())
+            });
         let evaluator = PlacementEvaluator::from_snapshot(
             (*snapshot).clone(),
             &captured.0,
@@ -660,9 +662,13 @@ pub(super) fn commit_session(
     if let Some(reason) = session.commit_block_reason() {
         return Err(reason);
     }
-    let edits = session
-        .draft
-        .commit_edits(&session.base_draft, &session.target, mounting_hole)?;
+    let candidate_floor_z = session.evaluator.candidate_floor_z(&session.draft);
+    let edits = session.draft.commit_edits_with_floor(
+        &session.base_draft,
+        &session.target,
+        mounting_hole,
+        candidate_floor_z,
+    )?;
     if edits.is_empty() {
         return Ok(PlacementApplyOutcome::Unchanged);
     }

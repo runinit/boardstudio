@@ -374,13 +374,21 @@ fn format_spacer_suggestion(
     let add_str = format!("{add:.1}");
     if let Some((name, current)) = sandwich_layer_info(architecture, &suggestion.layer_id) {
         let new_mm = current + add;
-        let rounded_tenth = (new_mm * 10.0).round() / 10.0;
+        let one_dec = format!("{new_mm:.1}");
+        let displayed_one_dec = one_dec.parse::<f64>().unwrap_or(f64::NEG_INFINITY);
         let new_two_decimals =
-            format!("{new_mm:.1}") == format!("{current:.1}") || rounded_tenth + 1e-9 < new_mm;
+            one_dec == format!("{current:.1}") || displayed_one_dec + 1e-9 < new_mm;
         let new_str = if new_two_decimals {
-            format!("{new_mm:.2}")
+            let two_dec = format!("{new_mm:.2}");
+            let displayed_two_dec = two_dec.parse::<f64>().unwrap_or(f64::NEG_INFINITY);
+            if displayed_two_dec + 1e-9 < new_mm {
+                let ceil_hundredth = (new_mm * 100.0 - 1e-9).ceil() / 100.0;
+                format!("{ceil_hundredth:.2}")
+            } else {
+                two_dec
+            }
         } else {
-            format!("{new_mm:.1}")
+            one_dec
         };
         format!("Increase spacer '{name}' by +{add_str} mm (to {new_str} mm)")
     } else {
