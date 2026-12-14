@@ -322,10 +322,6 @@ pub fn openings(
     let mut openings = Vec::new();
     let (integrated, sheet_bottom, middle_frame) = super::rules::rigid_flags(config);
     let open_sides = sheet_bottom && !integrated && !middle_frame;
-    let extends_wall = config.architecture.is_gasket()
-        || ["bottom", "plate", "middle-frame"]
-            .iter()
-            .any(|id| super::dfm::cavity_corner_radius(config, id, 0.).is_some());
     let definitions: HashMap<_, _> = document
         .definitions
         .iter()
@@ -411,9 +407,12 @@ pub fn openings(
                 add(start, offset),
             ]
         };
-        // Gasket walls are built after the support layout. Reserve the full
-        // bounded continuation so a later lobe or tower cannot close the port.
-        let reserved_reach = if extends_wall { spec.max_reach } else { reach };
+        // Finished shells are built after placement (precision rims, overlap
+        // shrouds, tongues, bezels), so the fitted corridor can run past the
+        // frame wall. Reserve the full bounded continuation plus web so
+        // automatic mounts outside the frame avoid the real swept corridor; the
+        // fitted recess check still blocks walls the boot cannot cross.
+        let reserved_reach = spec.max_reach;
         let (bottom, top) = (swept_bottom, swept_top);
         let wall_top = enclosure_wall_top(config);
         if bottom >= wall_top {

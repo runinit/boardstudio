@@ -1,5 +1,5 @@
 use super::*;
-use crate::geometry2d::inside_outline;
+use crate::geometry2d::{inside_outline, same_ring_points};
 use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
 pub(in crate::compilers) use crate::test_support::body;
 use crate::test_support::{
@@ -1737,5 +1737,78 @@ fn wave2_overlap_tilted_skirt_clip_preserves_seam_seat_and_seal() {
             .any(|op| matches!(op, BodyOp::Extrude { id, z_min, z_max, .. }
                 if id == "overlap-skirt:0" && (*z_min, *z_max) == (-5.0, 3.0))),
         "skirt band must span -5.0..3.0"
+    );
+}
+
+#[test]
+fn flush_lid_omits_cavity_redundant_with_a_stock_hole() {
+    // A flush Separate lid with a plain window insets the same outer by the
+    // same wall twice: the shell-stock hole and the lid cavity subtract
+    // coincide exactly, and the hole already voids the cavity band over a
+    // superset Z span. Kernel readers dedup the pair (`add_cavity`), while
+    // exact CAD trips on the coincident band caps, so the compiler must omit
+    // the redundant cavity. Reshaped windows (blocker, overhang, fastener
+    // pads) and filleted cavities still emit both.
+    let mut doc = document(EnclosureArchitecture::TwoPiece { spec: spec() });
+    doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![]);
+    let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 73.0, 52.0)]);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let ring_points = |ring: &ExactRing| -> Option<Vec<Vec2>> {
+        let mut points = vec![ring.start];
+        for segment in &ring.segments {
+            match segment {
+                RingSegment::Line { end } => points.push(*end),
+                RingSegment::Arc { .. } => return None,
+            }
+        }
+        Some(points)
+    };
+    let mut redundancies = Vec::new();
+    for entry in &assembly.case.bodies {
+        let mut stock: Vec<(Vec<Vec2>, f64, f64)> = Vec::new();
+        for op in &entry.body.ops {
+            if let BodyOp::Extrude {
+                holes,
+                z_min,
+                z_max,
+                ..
+            } = op
+            {
+                for hole in holes {
+                    if let Some(points) = ring_points(hole) {
+                        stock.push((points, *z_min, *z_max));
+                    }
+                }
+            }
+        }
+        for op in &entry.body.ops {
+            if let BodyOp::SubtractPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            } = op
+                && id.starts_with("cavity:")
+                && let Some(points) = ring_points(ring)
+            {
+                for (hole, hole_z0, hole_z1) in &stock {
+                    if *z_min >= hole_z0 - 1e-9
+                        && *z_max <= hole_z1 + 1e-9
+                        && same_ring_points(hole, &points)
+                    {
+                        redundancies.push(format!(
+                            "{}:{id} duplicates a stock hole over {z_min:.2}..{z_max:.2}",
+                            entry.body.id
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        redundancies.is_empty(),
+        "redundant cavities:\n{}",
+        redundancies.join("\n")
     );
 }

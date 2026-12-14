@@ -3,9 +3,11 @@
 //! wedge clip, seam seat, Sandwich open notch vs raised roof).
 
 use boardstudio_body_preview::{PreviewMesh, PreviewOptions, mesh_body};
-use boardstudio_contracts::{BodyOp, CaseBody};
-use boardstudio_core_kernel::{case::prepare as prepare_case, generators::catalogue};
-use boardstudio_core_mechanical::mechanical::resolve;
+use boardstudio_contracts::{BodyOp, CaseBody, polygon_contains};
+use boardstudio_core_kernel::{
+    case::prepare as prepare_case, generators::catalogue, geometry2d::point_ring_distance,
+};
+use boardstudio_core_mechanical::mechanical::{dfm, placement, resolve};
 use boardstudio_model::model::*;
 use serde_json::json;
 
@@ -81,10 +83,10 @@ fn switch_doc(parts: Vec<Part>, definitions: Vec<PartDefinition>) -> ProjectDoc 
 }
 
 fn base_config(board_id: &str) -> MechanicalConfiguration {
-    // Authored empty mounts/closures: auto-placed screw bosses can land inside
-    // the USB corridor and sever into floating islands (2 shells), which exact
-    // CAD correctly rejects. Section parity owns skirt/USB/wedge/seam/roof, not
-    // mount placement, so keep fasteners out of these fixtures.
+    // Authored empty mounts/closures: section parity owns skirt/USB/wedge/seam/
+    // roof, not mount placement, so keep fasteners out of these fixtures. The
+    // mount-avoidance regression below is the exception: it deliberately mounts
+    // the case (automatic closures + plate mounts) and owns placement.
     serde_json::from_value(json!({
         "boardId": board_id,
         "method": "printed",
@@ -808,5 +810,125 @@ fn socketed_mcu_usb_datum_follows_resolved_stack_not_hardcoded_5mm() {
             assert_closed_positive(&entry.body.id, &mesh);
         }
         let _ = label;
+    }
+}
+
+fn resolve_bottom_mount_usb_auto() -> (MechanicalAssembly, MechanicalConfiguration) {
+    let contours = vec![rect_contour(0.0, 0.0, 73.0, 52.0)];
+    // Jack X sits on the automatic closure search's 45-degree ideal ray, so the
+    // top-right closure wants the USB corridor's outward path through the rim
+    // band and fitted shroud. A frame-wall-only reservation clears it past the
+    // keepout end; the fitted cut then severs the boss into floating islands.
+    let mut def = usb_connector_definition();
+    if let Some(cable) = def.port_interfaces[0].cable_access.as_mut() {
+        // Custom recess so the resolve exercises mount/corridor avoidance, not
+        // the recess validator (outside mount ownership).
+        cable.max_recess_mm = 25.0;
+    }
+    let mut doc = switch_doc(vec![part_at("jack", "usb-c", 66.0, 30.0)], vec![def]);
+    let mut config = base_config("board");
+    // Automatic mounts: unauthored closures seed from the keepouts, and empty
+    // suspension mounts resolve outboard on precision architectures.
+    config.closure_mounts = None;
+    config.architecture = EnclosureArchitecture::BottomMount {
+        two_piece: TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 2.0,
+            bezel_overhang: 0.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+            overlap: Some(overlap_spec(None)),
+        },
+    };
+    doc.mechanical = Some(config.clone());
+    (resolve(&doc, &contours), config)
+}
+
+#[test]
+fn automatic_mounts_avoid_fitted_usb_corridor_plus_web() {
+    let (assembly, config) = resolve_bottom_mount_usb_auto();
+    let web = dfm::minimum_web(&config);
+    let radial_wall = placement::radial_wall(&config);
+    // Every automatic screw boss as a disc: closures carry their boss diameter,
+    // while plate holes rebuild the nominal boss (hole + radial wall) exactly
+    // as the compiler sizes BottomMount receivers.
+    let mut mounts: Vec<(String, Vec2, f64)> = assembly
+        .suggested_mounts
+        .iter()
+        .map(|closure| {
+            let mount = &closure.mount;
+            let boss = mount
+                .boss_diameter
+                .unwrap_or(mount.hole_diameter + 2.0 * radial_wall)
+                / 2.0;
+            (mount.id.clone(), mount.at, boss)
+        })
+        .collect();
+    let mut plate_mounts = 0;
+    for entry in &assembly.case.bodies {
+        if entry.body.id != "plate" {
+            continue;
+        }
+        for op in &entry.body.ops {
+            if let BodyOp::SubtractCylinder { id, at, radius, .. } = op
+                && let Some(name) = id.strip_prefix("hole:")
+            {
+                plate_mounts += 1;
+                mounts.push((name.into(), *at, radius + radial_wall));
+            }
+        }
+    }
+    // Avoidance relocates mounts around the corridor; it must not starve
+    // placement or drop the USB cut (raised recess clears the shroud wall).
+    assert!(
+        assembly.suggested_mounts.len() >= 2,
+        "closures starved: {:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        plate_mounts >= 2,
+        "plate mounts starved: {:?}",
+        assembly.diagnostics
+    );
+    let mut cuts = 0;
+    let mut violations = Vec::new();
+    for entry in &assembly.case.bodies {
+        for (ring, _, _) in port_cuts(&entry.body) {
+            cuts += 1;
+            let mut pts = vec![ring.start];
+            for seg in &ring.segments {
+                match seg {
+                    RingSegment::Line { end } | RingSegment::Arc { end, .. } => pts.push(*end),
+                }
+            }
+            for (id, at, boss) in &mounts {
+                let inside = polygon_contains(&pts, *at);
+                let edge = point_ring_distance(*at, &pts);
+                let clearance = if inside { -edge } else { edge } - boss;
+                if clearance < web - 1e-6 {
+                    violations.push(format!(
+                        "{} mount {id} at ({:.2}, {:.2}) clears the USB cut by {clearance:.2} mm, need {web:.2}",
+                        entry.body.id, at.x, at.y
+                    ));
+                }
+            }
+        }
+    }
+    assert!(cuts > 0, "mounted overlap lost its USB cut");
+    assert!(
+        violations.is_empty(),
+        "screw boss severed by swept USB:\n{}",
+        violations.join("\n")
+    );
+    assert!(
+        !assembly.generation_blocked,
+        "avoidance must relocate, not block: {:?}",
+        assembly.diagnostics
+    );
+    prepare_case(&assembly.case).expect("prepare mounted");
+    for entry in &assembly.case.bodies {
+        let mesh = preview_body(&entry.body);
+        assert_closed_positive(&entry.body.id, &mesh);
     }
 }
