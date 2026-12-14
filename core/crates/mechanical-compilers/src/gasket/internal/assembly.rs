@@ -2,8 +2,9 @@ use super::super::shared::*;
 use super::constants::*;
 use super::envelope::InternalEnvelope;
 use super::envelope::{inset_plate_contours, tag_last_gasket_body};
-use super::overlap::GasketOverlapPlan;
+use super::overlap::{GasketOverlapPlan, resolve_shell_section};
 use super::state::InternalGasket;
+use crate::compilers::overlap::ShellSection;
 use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{add, inside_outline, overlaps, points_bounds, scale};
 use crate::mechanical::dfm;
@@ -716,6 +717,10 @@ impl InternalGasket<'_> {
         }
         let (bottom, top, interior) = self.assemble_shells(shells, step)?;
         *live_step_interior = interior;
+        // The top-case stack layer follows the built body span: flush keeps
+        // `[parting, parting + top_height]`; overlap extends down to the skirt
+        // lower edge.
+        let top_span = (top.body.z.unwrap_or(env.parting), top.body.thickness);
         // Overlay the bottom body's data; keep its position so gasket elements
         // appended after stay in stack order.
         if let Some(existing) = out
@@ -746,10 +751,30 @@ impl InternalGasket<'_> {
         }
         out.stack.push(MechanicalStackLayer {
             id: "top-case".into(),
-            z: env.parting,
-            thickness: env.top_height,
+            z: top_span.0,
+            thickness: top_span.1,
         });
         Ok(())
+    }
+
+    /// Shared Wave 2 overlapping section from the preserved structural
+    /// perimeter, or `None` for the flush seam. The bottom tub, cavity,
+    /// suspension, and closures keep building from structural `self.outer`;
+    /// only the top band exterior and the descending skirt below read the
+    /// section's expanded shroud.
+    fn overlap_section(&self) -> Result<Option<ShellSection>, String> {
+        self.two_piece
+            .and_then(|two_piece| two_piece.overlap.as_ref())
+            .map(|spec| {
+                resolve_shell_section(
+                    spec,
+                    self.outer,
+                    self.env.parting,
+                    self.env.bottom_z,
+                    self.document.revision,
+                )
+            })
+            .transpose()
     }
 
     fn assemble_shells(
@@ -758,6 +783,11 @@ impl InternalGasket<'_> {
         step: Option<LipStepSpec>,
     ) -> Result<(CaseIR, CaseIR, Option<Vec<Contour>>), String> {
         let env = self.env;
+        // Lane D/C marker: the shared section resolves from the preserved
+        // structural `self.outer` (never shrunk). Drops past the lower limit
+        // fail here with the maximum admissible drop.
+        let overlap_section = self.overlap_section()?;
+        let top_z = env.parting + env.top_height;
         let bottom_top = step
             .as_ref()
             .map_or(env.parting, |s| env.parting + s.height);
@@ -775,29 +805,44 @@ impl InternalGasket<'_> {
             self.outer.to_vec(),
         )?;
         let outer_contours = self.outer.to_vec();
-        let top_contours = self.top_contours();
+        // The upper band exterior expands onto the shroud under overlap while
+        // every interior window/seat contour stays on the structural grid.
+        let flush_top = self.top_contours();
+        let (top_contours, top_base_z, top_thickness) = match &overlap_section {
+            Some(section) => {
+                let mut expanded = section.skirt_outer.clone();
+                expanded.extend(flush_top.iter().filter(|ring| ring.hole).cloned());
+                (
+                    expanded,
+                    section.skirt_lower_z,
+                    top_z - section.skirt_lower_z,
+                )
+            }
+            None => (flush_top, env.parting, env.top_height),
+        };
         let mut top = ShellBuilder::multi_band_shell(
             self.document.revision,
             "top-case",
             "Top case",
             &self.config.board_id,
             BodyRole::TopCase,
-            env.parting,
-            env.top_height,
+            top_base_z,
+            top_thickness,
             top_contours.clone(),
         );
         // Extrude the top band, then cut the key window with filleted corners.
-        top.extrude_band(
-            "top-stock",
-            &top_contours,
-            env.parting,
-            env.parting + env.top_height,
-        )?;
+        top.extrude_band("top-stock", &top_contours, env.parting, top_z)?;
+        // Real top-owned stock below the seam, emitted BEFORE any cuts so
+        // seats, manual openings, and (post-shell) USB ports notch through the
+        // skirt at full depth. Never `seam_gasket_seat_ops`/`apply_overlap_to_top`
+        // here: their subtract-then-restore disc pair refills the key window.
+        if let Some(section) = &overlap_section {
+            for op in crate::compilers::overlap::descending_skirt_ops(section, "overlap-skirt")? {
+                top.push_op(op);
+            }
+        }
         let radius = dfm::cavity_corner_radius(self.config, "top-case", env.top_height);
         self.subtract_key_window(&mut top, &outer_contours, radius, env)?;
-        // Lane D/C seam: under overlap, lane C's `compilers/overlap.rs`
-        // extends this top band into the descending exterior skirt (offsets
-        // and Z from `gasket::internal::overlap`); the flush band stays.
         let step_interior = if let Some(step) = step {
             bottom.add_alignment_tongue(self.outer, step);
             let (rabbet_rings, groove_inner) = self.step_rabbet_rings(&step)?;
@@ -847,7 +892,28 @@ impl InternalGasket<'_> {
         // over the extruded stock.
         Self::apply_ops(&mut bottom, bottom_ops)?;
         Self::apply_ops(&mut top, top_ops)?;
-        Ok((bottom.build(), top.build(), step_interior))
+        let bottom_ir = bottom.build();
+        let top_ir = top.build();
+        // COORDINATOR (Wave 2 Lane D/C merge): cut the bottom seam-gasket seat
+        // here, once the parallel lane's shared helper lands:
+        //   if let Some(section) = &overlap_section {
+        //       let mut bottom_ir = bottom_ir;
+        //       crate::compilers::overlap::apply_seam_seat(
+        //           &mut bottom_ir,
+        //           section,
+        //           env.wall,
+        //           self.document.revision,
+        //       )?;
+        //   }
+        // `overlap_section` (shared `ShellSection`) and `env.wall` (structural
+        // bottom wall) are in scope. The helper cuts the bottom groove per
+        // `gasket::internal::overlap::SeamGroovePlan` (band
+        // `[parting - thickness, parting]`, biting `width - radial_clearance`
+        // into the wall face, tagged `FeatureSemantic::GasketSeat`). Do NOT
+        // substitute `seam_gasket_seat_ops`/`apply_overlap_to_top`: their
+        // subtract-then-restore disc pair refills the key window and interior
+        // seats over the seat band.
+        Ok((bottom_ir, top_ir, step_interior))
     }
 
     /// Replay lowered feature ops onto the builder, preserving their IDs.
@@ -1014,7 +1080,14 @@ impl InternalGasket<'_> {
                 pockets,
                 bar_rounded,
             });
-        out.outer_shell_contours = self.outer.to_vec();
+        // The exterior shroud — not the structural skeleton — is the
+        // live-placement and USB-reach perimeter under overlap. On resolution
+        // failure the build is already blocked, so fall back to structural.
+        out.outer_shell_contours = self
+            .overlap_section()
+            .ok()
+            .flatten()
+            .map_or_else(|| self.outer.to_vec(), |section| section.skirt_outer);
         out.live_gasket = Some(live_gasket);
         out.live_magnetic_shell = live_magnetic_shell;
     }
@@ -1335,8 +1408,9 @@ impl InternalGasket<'_> {
     /// annular band per structural outer region plus a BOM material entry. The
     /// seal is NOT suspension: it carries `gasket:seam` / `seam-gasket:` IDs,
     /// no suspension explosion group, and no support record, and it never
-    /// feeds back into compression, travel, or preload. The matching groove
-    /// void in the bottom shell lands with lane C (see `overlap.rs`).
+    /// feeds back into compression, travel, or preload. The matching bottom
+    /// groove void lands via the shared `apply_seam_seat` (see the coordinator
+    /// marker in `assemble_shells`).
     fn build_seam_gasket_elements(&self, out: &mut CompiledEnclosure) -> Result<(), String> {
         let Some(overlap) = self
             .two_piece

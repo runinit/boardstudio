@@ -1,29 +1,57 @@
 //! Overlapping-shell planning boundary for the gasket compiler path.
 //!
-//! Wave 2, lane D. Lane C owns the shared `ShellSection` resolution and all
-//! skirt-stock shell generation; this module is the gasket-side seam. It
-//! resolves gasket planning inputs (`ShellOverlapSpec` + the structural
-//! [`InternalEnvelope`]) into skirt offsets, Z bands, and seam-groove geometry,
-//! and validates every overlap/suspension interaction. It never emits shell
-//! stock and never treats the skirt as structural: suspension, screw, magnet,
-//! and rail planning keep the structural perimeter as their sole basis.
+//! Wave 2, lanes D/C. Shell stock resolves through lane C's shared
+//! [`ShellSection`](crate::compilers::overlap::ShellSection) (see
+//! [`resolve_shell_section`]); this module keeps the gasket-side seam:
+//! seam-groove validation ([`check_seam_groove`]) against the structural
+//! [`InternalEnvelope`], the bottom-up driver gate
+//! ([`driver_interacts_with_skirt`]), and the planning record
+//! ([`GasketOverlapPlan`]) behind the silicone step seal. It never treats the
+//! skirt as structural: suspension, screw, magnet, and rail planning keep the
+//! structural perimeter as their sole basis, and the bottom tub builds from the
+//! preserved structural outer.
 //!
-//! Coordinator wiring (merge with lane C):
-//! - The pure scalar core below (`skirt_inner_offset`, `skirt_lower_z`,
-//!   `check_seam_groove`) relocates verbatim into lane C's
-//!   `compilers/overlap.rs`, or lane C calls it through a re-export. Lane C's
-//!   `ShellSection` satisfies `bottom_outer` = this module's structural outer,
-//!   `skirt_inner` = `bottom_outer + skirt_inner_offset`, `skirt_outer` =
-//!   `skirt_inner + skirt_thickness_mm`, and the groove void from
-//!   [`SeamGroovePlan`].
-//! - The gasket path keeps building the flush top band until lane C attaches
-//!   the descending skirt stock (see the seam marker in `assemble_shells`).
-//!   The seam-gasket element body emitted here documents groove placement; the
-//!   matching groove void in the bottom shell lands with lane C.
+//! Coordinator wiring:
+//! - `assembly.rs` resolves the shared section from the preserved structural
+//!   `self.outer` at its Lane D/C marker, expands the upper band exterior to
+//!   `skirt_outer` (interior windows/seats unchanged), and emits
+//!   [`descending_skirt_ops`](crate::compilers::overlap::descending_skirt_ops)
+//!   before any cuts. It never calls `seam_gasket_seat_ops` or
+//!   `apply_overlap_to_top`: their subtract-then-restore disc pair refills the
+//!   key window and interior seats over the seat band.
+//! - The bottom seam-gasket groove void lands via the parallel lane's shared
+//!   `apply_seam_seat(bottom, section, wall_mm, revision)` (bottom groove per
+//!   [`SeamGroovePlan`]); the call site is marked in `assemble_shells` with the
+//!   resolved section and structural wall in scope.
 
 use super::super::shared::GasketSettings;
 use super::envelope::InternalEnvelope;
+use crate::compilers::overlap::{ShellSection, skirt_lower_limit_z};
 use crate::model::*;
+
+/// Resolve the shared overlapping [`ShellSection`] from the preserved
+/// structural bottom perimeter.
+///
+/// The structural outer passes through unchanged so interior fit and gasket
+/// geometry never shrink; the shroud expands outward by
+/// `radial_clearance + skirt_thickness` and the skirt drops to
+/// `parting - drop`. Drops driving the skirt past `bottom_z + edge_clearance`
+/// fail with the maximum admissible drop.
+pub(super) fn resolve_shell_section(
+    spec: &ShellOverlapSpec,
+    bottom_outer: &[Contour],
+    parting_z: f64,
+    bottom_z: f64,
+    revision: u64,
+) -> Result<ShellSection, String> {
+    ShellSection::resolve(
+        bottom_outer,
+        parting_z,
+        spec,
+        revision,
+        skirt_lower_limit_z(bottom_z, spec.edge_clearance_mm),
+    )
+}
 
 /// Outboard offset of the telescoping skirt inner wall from the structural
 /// outer perimeter. The skirt outer wall sits a further `skirt_thickness_mm`

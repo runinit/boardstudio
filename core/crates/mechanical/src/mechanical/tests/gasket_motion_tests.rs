@@ -488,3 +488,71 @@ fn seam_gasket_body_never_blocks_motion() {
         .push(support("seam:sweep-crossing", &points, 0.05, 0.5));
     validate(&config, &assembly, &[]).unwrap();
 }
+
+// Wave 2 (lanes D/C): motion validation runs against the real overlapping
+// stock — the descending skirt band is present on the top case — and the
+// outboard shroud stays clear of the PCB sweep at both travel extremes,
+// matching the flush verdict.
+#[test]
+fn overlap_real_skirt_passes_motion_validation() {
+    use crate::test_support::{assert_prepares, two_piece_spec};
+    let (document, contours) = rectangle_build();
+    let flush = crate::mechanical::resolve(&document, &contours);
+    assert!(!flush.generation_blocked, "{:?}", flush.diagnostics);
+    let mut overlapped_doc = document.clone();
+    let mut spec = two_piece_spec(2.0, None, None);
+    spec.overlap = Some(ShellOverlapSpec {
+        drop_mm: 6.0,
+        skirt_thickness_mm: 2.0,
+        radial_clearance_mm: 0.2,
+        edge_clearance_mm: 0.5,
+        seam_gasket: None,
+    });
+    overlapped_doc.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: Some(spec),
+    };
+    let config = overlapped_doc.mechanical.as_ref().unwrap().clone();
+    let assembly = crate::mechanical::resolve(&overlapped_doc, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert_prepares(&assembly);
+    // Real skirt stock below the seam participated in validation.
+    let skirt = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "top-case")
+        .unwrap()
+        .body
+        .ops
+        .iter()
+        .find(|op| matches!(op, BodyOp::Extrude { id, .. } if id == "overlap-skirt:0"))
+        .expect("descending skirt band");
+    match skirt {
+        BodyOp::Extrude {
+            holes,
+            z_min,
+            z_max,
+            ..
+        } => {
+            assert_eq!(holes.len(), 1);
+            assert!(*z_max > *z_min);
+        }
+        op => panic!("expected a skirt ring extrusion, got {op:?}"),
+    }
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:gasket-motion"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    validate(&config, &assembly, &[]).unwrap();
+}

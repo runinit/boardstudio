@@ -2458,6 +2458,50 @@ fn has_alignment_step(assembly: &MechanicalAssembly) -> bool {
     })
 }
 
+/// Structural parting line read off the built shells: the upper-band stock
+/// always starts exactly at the parting, flush or overlapped.
+fn parting_of(assembly: &MechanicalAssembly) -> f64 {
+    body(assembly, "top-case")
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::Extrude { id, z_min, .. } if id.starts_with("top-stock:") => Some(*z_min),
+            _ => None,
+        })
+        .expect("top-stock band")
+}
+
+/// Bottom exterior read off the tub stock span.
+fn bottom_exterior_of(assembly: &MechanicalAssembly) -> f64 {
+    body(assembly, "bottom")
+        .body
+        .extrude_z_span()
+        .expect("bottom stock span")
+        .0
+}
+
+/// The descending skirt ring band on the overlapped top case.
+fn skirt_band_of(assembly: &MechanicalAssembly) -> (f64, f64) {
+    match body(assembly, "top-case")
+        .body
+        .ops
+        .iter()
+        .find(|op| matches!(op, BodyOp::Extrude { id, .. } if id == "overlap-skirt:0"))
+    {
+        Some(BodyOp::Extrude {
+            holes,
+            z_min,
+            z_max,
+            ..
+        }) => {
+            assert_eq!(holes.len(), 1, "the skirt is one ring, sliding gap open");
+            (*z_min, *z_max)
+        }
+        op => panic!("expected a skirt ring extrusion, got {op:?}"),
+    }
+}
+
 #[test]
 fn overlap_preserves_suspension_closures_rails_preload_and_structure() {
     for (name, closure) in [
@@ -2486,29 +2530,131 @@ fn overlap_preserves_suspension_closures_rails_preload_and_structure() {
             body(&flush, "bottom").contours,
             "{name} structural outer"
         );
+        // Bottom stock is bit-identical except for the suppressed automatic
+        // magnetic step (tongue stock + lip clearance), which the dedicated
+        // suppression test pins separately.
+        let bottom_features = |assembly: &MechanicalAssembly| {
+            body(assembly, "bottom")
+                .body
+                .ops
+                .iter()
+                .filter(|op| {
+                    !op.id().starts_with("shell-stock:")
+                        && !op.id().starts_with("cavity:")
+                        && !op.id().starts_with("alignment-")
+                        && !op.id().starts_with("lip-clearance:")
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            body(&overlapped, "top-case").body.z,
-            body(&flush, "top-case").body.z,
-            "{name} parting"
+            bottom_features(&overlapped),
+            bottom_features(&flush),
+            "{name} bottom features"
         );
+        if name == "screws" {
+            assert_eq!(
+                body(&overlapped, "bottom").body.ops,
+                body(&flush, "bottom").body.ops,
+                "{name} bottom stock"
+            );
+        }
+        // The parting datum is unchanged; the top-case span extends below it
+        // by exactly the 6.0 mm skirt drop.
+        let parting = parting_of(&flush);
+        assert_close(parting_of(&overlapped), parting);
+        assert_close(body(&overlapped, "top-case").body.z.unwrap(), parting - 6.0);
     }
 }
 
+// Wave 2 (lanes D/C): a partial 6.0 mm drop hangs real top stock below the
+// seam on an expanded shroud while the bottom skeleton — contours, stock,
+// plate, suspension, and closure hardware — stays bit-identical to flush.
 #[test]
-fn overlap_screw_path_without_seam_is_byte_identical_to_flush() {
+fn overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
     let (_, _, flush) = resolve_with_closure(CaseClosureSpec::default_screws(), None);
     let (_, _, overlapped) =
         resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     assert_prepares(&overlapped);
-    // Blind receiver seats (roof + grip stack) lower identically.
-    for id in ["bottom", "top-case"] {
-        assert_eq!(
-            body(&overlapped, id).body.ops,
-            body(&flush, id).body.ops,
-            "{id}"
+    let parting = parting_of(&flush);
+    let (bottom, top) = (body(&overlapped, "bottom"), body(&overlapped, "top-case"));
+    let (flush_bottom, flush_top) = (body(&flush, "bottom"), body(&flush, "top-case"));
+    // Bottom skeleton bit-identical: contours, span, and every op.
+    assert_eq!(bottom.contours, flush_bottom.contours);
+    assert_eq!(
+        (bottom.body.z, bottom.body.thickness),
+        (flush_bottom.body.z, flush_bottom.body.thickness)
+    );
+    assert_eq!(bottom.body.ops, flush_bottom.body.ops);
+    // Plate, suspension, closures, and hardware untouched.
+    assert_eq!(
+        body(&overlapped, "plate").body.ops,
+        body(&flush, "plate").body.ops
+    );
+    assert_eq!(overlapped.gasket_supports, flush.gasket_supports);
+    assert_eq!(overlapped.generated_hardware, flush.generated_hardware);
+    // The shroud expands the exterior by radial clearance + skirt thickness.
+    let (outer_lo, outer_hi) = crate::geometry2d::contour_bounds(&top.contours);
+    let (struct_lo, struct_hi) = crate::geometry2d::contour_bounds(&bottom.contours);
+    for (actual, expected) in [
+        (outer_lo.x, struct_lo.x - 2.2),
+        (outer_lo.y, struct_lo.y - 2.2),
+        (outer_hi.x, struct_hi.x + 2.2),
+        (outer_hi.y, struct_hi.y + 2.2),
+    ] {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "shroud expansion drifted: {actual} vs {expected}"
         );
     }
-    assert_eq!(overlapped.generated_hardware, flush.generated_hardware);
+    // Interior windows, seats, and closure receivers lower identically; only
+    // the stock extrusions (expanded upper band + skirt ring) differ.
+    let non_stock = |entry: &CaseIR| {
+        entry
+            .body
+            .ops
+            .iter()
+            .filter(|op| !matches!(op, BodyOp::Extrude { .. }))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(non_stock(top), non_stock(flush_top));
+    // Real top stock below the seam: the skirt ring band plus the extended span.
+    assert_eq!(skirt_band_of(&overlapped), (parting - 6.0, parting));
+    assert_eq!(top.body.z, Some(parting - 6.0));
+    assert_close(top.body.thickness, flush_top.body.thickness + 6.0);
+    let stack = overlapped
+        .stack
+        .iter()
+        .find(|layer| layer.id == "top-case")
+        .unwrap();
+    assert_close(stack.z, parting - 6.0);
+    assert_close(stack.thickness, flush_top.body.thickness + 6.0);
+    // No alignment step on the screw path, and no buggy disc-restore seat ops
+    // (the bottom groove lands via the shared `apply_seam_seat` after merge).
+    assert!(
+        !top.body
+            .ops
+            .iter()
+            .any(|op| matches!(op, BodyOp::StepRabbet { .. })),
+        "overlap carries no alignment lip"
+    );
+    for id in ["bottom", "top-case"] {
+        assert!(
+            !body(&overlapped, id)
+                .body
+                .ops
+                .iter()
+                .any(|op| op.id().starts_with("seam-gasket-seat")),
+            "{id} must not carry disc-restore seat ops"
+        );
+    }
+    // Live placement reaches across the exterior shroud, not the skeleton.
+    let live = overlapped.live_placement.as_ref().unwrap();
+    assert_eq!(
+        crate::geometry2d::contour_bounds(&live.outer_shell_contours),
+        crate::geometry2d::contour_bounds(&top.contours)
+    );
     let ids = |assembly: &MechanicalAssembly| {
         assembly
             .diagnostics
@@ -2612,6 +2758,21 @@ fn seam_gasket_emits_non_suspension_seal_and_bom_without_moving_seats() {
                 .all(|support| !support.id.contains("seam")),
             "{style:?}: seal must not read as a support"
         );
+        // The seal coexists with the real skirt band, and neither shell
+        // carries buggy disc-restore seat ops (the bottom groove lands via
+        // the shared `apply_seam_seat` after merge).
+        let parting = parting_of(&assembly);
+        assert_eq!(skirt_band_of(&assembly), (parting - 6.0, parting));
+        for id in ["bottom", "top-case"] {
+            assert!(
+                !body(&assembly, id)
+                    .body
+                    .ops
+                    .iter()
+                    .any(|op| op.id().starts_with("seam-gasket-seat")),
+                "{style:?} / {id}: no disc-restore seat ops"
+            );
+        }
         // Suspension seats and parting match the matching seamless run.
         let mut plain_doc = document.clone();
         if let EnclosureArchitecture::Gasket {
@@ -2665,7 +2826,7 @@ fn seam_groove_violations_block_with_actionable_messages() {
     // Tower-top rule derives from the resolved parting/contact datums.
     let (_, _, plain) =
         resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
-    let parting = body(&plain, "top-case").body.z.unwrap();
+    let parting = parting_of(&plain);
     let contact = plain.gasket_supports[0].z;
     let (_, _, assembly) = resolve_with_closure(
         CaseClosureSpec::default_screws(),
@@ -2747,21 +2908,25 @@ fn invalid_overlap_specs_block_with_actionable_messages() {
 fn deep_overlap_keeps_bottom_up_screw_installation() {
     let (_, _, plain) =
         resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
-    let parting = body(&plain, "top-case").body.z.unwrap();
-    let bottom_z = body(&plain, "bottom").body.extrude_z_span().unwrap().0;
-    // Drop past the screw-head plane so the driver meets the skirt in Z; the
-    // M2 driver still fits and the joint installation is unchanged. (Tight
-    // shrouds blocking live in the closures unit suite, where the wall gap
-    // is directly controllable.)
-    let drop = parting - bottom_z + 2.0;
+    let parting = parting_of(&plain);
+    let bottom_z = bottom_exterior_of(&plain);
+    // Near-full coverage: stop 0.1 mm above the edge-clearance limit so the
+    // driver provably meets the skirt in Z; the M2 driver still fits and the
+    // joint installation is unchanged. (Tight shrouds blocking live in the
+    // closures unit suite, where the wall gap is directly controllable.)
+    let max_drop = parting - (bottom_z + 0.5);
     let mut deep = overlap_spec(None);
-    deep.drop_mm = drop;
+    deep.drop_mm = max_drop - 0.1;
     let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(deep));
     assert!(
         !assembly.generation_blocked,
         "M2 driver fits the shroud: {:?}",
         assembly.diagnostics
     );
+    assert_prepares(&assembly);
+    let (skirt_lo, skirt_hi) = skirt_band_of(&assembly);
+    assert_close(skirt_hi, parting);
+    assert_close(skirt_lo, bottom_z + 0.6);
     let joint_ops = |assembly: &MechanicalAssembly| {
         ["bottom", "top-case"]
             .iter()
@@ -2782,4 +2947,140 @@ fn deep_overlap_keeps_bottom_up_screw_installation() {
     assert_eq!(joint_ops(&assembly), joint_ops(&plain));
     assert!(!joint_ops(&assembly).is_empty());
     assert_eq!(assembly.generated_hardware, plain.generated_hardware);
+}
+
+#[test]
+fn over_limit_drop_blocks_with_maximum_drop() {
+    let (_, _, plain) =
+        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let parting = parting_of(&plain);
+    let bottom_z = bottom_exterior_of(&plain);
+    let mut over = overlap_spec(None);
+    over.drop_mm = parting - (bottom_z + 0.5) + 1.0;
+    let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(over));
+    assert!(assembly.generation_blocked);
+    assert!(
+        assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.message.contains("reduce drop_mm")),
+        "{:?}",
+        assembly.diagnostics
+    );
+}
+
+// Wave 2 (lanes D/C): manual openings notch full-depth through the descending
+// skirt, reaching below the seam on the top case while the bottom keeps its
+// share and the assembly still prepares.
+#[test]
+fn overlap_cuts_manual_openings_through_the_skirt() {
+    let (_, _, control) = resolve_with_closure(CaseClosureSpec::default_screws(), None);
+    let parting = parting_of(&control);
+    let (mut document, contours) = rectangle_gasket_fixture();
+    let mut spec = two_piece_spec(2.0, None, None);
+    spec.overlap = Some(overlap_spec(None));
+    gasket_architecture_with(&mut document, CaseClosureSpec::default_screws(), Some(spec));
+    // Slot across the right wall spanning 3 mm below to 3 mm above the parting.
+    let (slot_z, slot_height) = (parting - 3.0, 6.0);
+    document.mechanical.as_mut().unwrap().openings = Some(vec![MechanicalOpening {
+        id: "skirt-slot".into(),
+        vertices: rect_points(105.0, 30.0, 115.0, 40.0)
+            .into_iter()
+            .enumerate()
+            .map(|(index, point)| MechanicalOpeningVertex {
+                id: format!("v{index}"),
+                point,
+            })
+            .collect(),
+        z: slot_z,
+        height: slot_height,
+        next_vertex_identity: 4,
+    }]);
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert_prepares(&assembly);
+    // The slot crosses both the structural wall and the shroud exterior, so it
+    // is a real wall notch rather than an interior cutout.
+    let (_, struct_hi) = crate::geometry2d::contour_bounds(&body(&assembly, "bottom").contours);
+    let (_, shroud_hi) = crate::geometry2d::contour_bounds(&body(&assembly, "top-case").contours);
+    assert!(105.0 < struct_hi.x && struct_hi.x < 115.0);
+    assert!(105.0 < shroud_hi.x && shroud_hi.x < 115.0);
+    // Both shells carry the slot over its full span; the top share reaches
+    // below the parting into the real skirt band.
+    let (skirt_lo, _) = skirt_band_of(&assembly);
+    for id in ["bottom", "top-case"] {
+        let spans: Vec<(f64, f64)> = body(&assembly, id)
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractPrism {
+                    id, z_min, z_max, ..
+                } if id.starts_with("opening:") => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            spans.contains(&(slot_z, slot_z + slot_height)),
+            "{id}: full-span slot missing from {spans:?}"
+        );
+    }
+    assert!(
+        slot_z < parting && slot_z >= skirt_lo,
+        "slot {slot_z} must notch the skirt band [{skirt_lo}, {parting}]"
+    );
+}
+
+// Wave 2 (lanes D/C): a seam-spanning port corridor straddles the bottom tub
+// and the shroud, and the top share reaches through the real skirt stock —
+// the spans post-shell USB cuts inherit.
+#[test]
+fn overlap_port_corridor_straddles_bottom_and_shroud_with_full_depth_top_share() {
+    let (_, _, flush) = resolve_with_closure(CaseClosureSpec::default_screws(), None);
+    let (_, _, overlapped) =
+        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let parting = parting_of(&flush);
+    // Corridor from the cavity (x 100) through the shroud exterior (x 120),
+    // spanning 2 mm below to 2 mm above the parting.
+    let port = crate::mechanical::ports::AutoPort {
+        part_id: "usb-test".into(),
+        max_reach: 18.0,
+        corner_radius: 0.0,
+        opening: CaseOpening {
+            points: rect_points(100.0, 30.0, 120.0, 34.0),
+            z: parting - 2.0,
+            height: 4.0,
+        },
+        cable: None,
+    };
+    let shares = |assembly: &MechanicalAssembly| {
+        crate::mechanical::ports::straddled_bodies(&assembly.case.bodies, &port)
+            .into_iter()
+            .map(|(index, lo, hi)| (assembly.case.bodies[index].body.id.clone(), lo, hi))
+            .collect::<Vec<_>>()
+    };
+    // Flush control: the bottom takes the lower share and the top share stops
+    // above the skirt band.
+    let flush_shares = shares(&flush);
+    assert_eq!(flush_shares.len(), 2);
+    assert_eq!(
+        flush_shares[0],
+        ("bottom".to_string(), parting - 2.0, parting)
+    );
+    assert_eq!(flush_shares[1].0, "top-case");
+    assert_eq!(flush_shares[1].2, parting + 2.0);
+    assert!(
+        flush_shares[1].1 > parting - 2.0,
+        "flush top share must not reach the skirt band: {:?}",
+        flush_shares[1]
+    );
+    // Overlapped: the bottom share is unchanged and the top share runs the
+    // full corridor depth through the skirt.
+    assert_eq!(
+        shares(&overlapped),
+        vec![
+            ("bottom".to_string(), parting - 2.0, parting),
+            ("top-case".to_string(), parting - 2.0, parting + 2.0),
+        ]
+    );
 }
