@@ -750,6 +750,24 @@ impl PlacementDraft {
         }
     }
 
+    /// Refreshes closure policy metadata from a freshly captured baseline
+    /// `base` while preserving recorded identities for already-pinned closures.
+    pub fn sync_closure_metadata_from(&mut self, base: &PlacementDraft) {
+        self.track_closure_pins = base.track_closure_pins;
+        self.new_closure_kind = base.new_closure_kind;
+        self.closures_were_unauthored = base.closures_were_unauthored;
+        self.closure_mount_top_z = base.closure_mount_top_z;
+        for (id, identity) in &base.closure_identities {
+            if !self.get(id).is_some_and(|candidate| candidate.pinned) {
+                self.closure_identities.insert(id.clone(), identity.clone());
+            } else {
+                self.closure_identities
+                    .entry(id.clone())
+                    .or_insert_with(|| identity.clone());
+            }
+        }
+    }
+
     /// `mount` as the typed closure it commits as: its recorded kind and region,
     /// or a fresh closure of the architecture's kind.
     fn typed_closure(&self, mount: Mount) -> Result<ClosureMount, String> {
@@ -959,6 +977,48 @@ impl PlacementDraft {
     pub fn will_materialize_unauthored_closures(&self, base: &PlacementDraft) -> bool {
         self.closures_were_unauthored
             && self.mounts_collection_changed(base, MountCollection::Closure)
+    }
+
+    /// Unchanged candidate IDs in `self` that lowering against `base` will
+    /// persist on Apply (newly materialized unauthored closures, newly pinned
+    /// discrete magnets, or newly pinned magnetic rails).
+    pub fn materialized_item_ids(&self, base: &PlacementDraft) -> Vec<String> {
+        let closures_changed = self.mounts_collection_changed(base, MountCollection::Closure);
+        let (committed_closures, base_committed_closures) = if closures_changed {
+            (
+                self.committed_mounts(MountCollection::Closure),
+                base.committed_mounts(MountCollection::Closure),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let current_pinned_rails = self.pinned_rails();
+        let base_pinned_rails = base.pinned_rails();
+        let mut ids = Vec::new();
+        for candidate in &self.candidates {
+            let id = candidate.item.id();
+            if !base.get(id).is_some_and(|prev| prev.item == candidate.item) {
+                continue;
+            }
+            let persisted = match &candidate.item {
+                PlacementItem::Mount {
+                    mount,
+                    collection: MountCollection::Closure,
+                } if closures_changed => {
+                    committed_closures.contains(mount)
+                        && (self.closures_were_unauthored
+                            || !base_committed_closures.contains(mount))
+                }
+                PlacementItem::MagneticRail { rail } => current_pinned_rails
+                    .get(rail.id.as_str())
+                    .is_some_and(|anchor| base_pinned_rails.get(rail.id.as_str()) != Some(anchor)),
+                _ => false,
+            };
+            if persisted {
+                ids.push(id.to_owned());
+            }
+        }
+        ids
     }
 
     /// Every candidate item from `self` or `base` that lowering against `base`

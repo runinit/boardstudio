@@ -235,17 +235,12 @@ fn tadpole_geometry_asymmetric_mirror_and_lowering() {
     }];
     primary_snap.supports = vec![support("g2", v(58.0, 5.0), 0.6)];
 
-    let mut document = empty_document();
-    let mut hw = hardware(vec![], HardwareTransport::None);
+    let mut pair_cfg = rigid_configuration("board");
+    pair_construction_fixture().apply_to(&mut pair_cfg);
     let mapping = pose(120.0, 4.0, 10.0);
-    hw.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
-        mapping,
-        pair_construction_fixture(),
-        vec![],
-    ));
-    document.hardware = Some(hw);
+    let mut document = empty_document();
+    document.hardware = Some(valid_pair_hardware(&pair_cfg, &pair_cfg, mapping, vec![]));
+    features::validate(&document).expect("valid tadpole split fixture");
     let right = MirrorPartner::for_instance(&document, "left").expect("left partner");
 
     let mut companion_snap = snapshot();
@@ -641,17 +636,12 @@ fn regeneration_preserves_pinned_items_and_drops_conflicting_suggestions() {
 
 #[test]
 fn mirrored_partner_coordinates_follow_the_pair_map_from_either_member() {
-    let mut document = empty_document();
-    let mut hardware = hardware(vec![], HardwareTransport::None);
+    let mut pair_cfg = rigid_configuration("board");
+    pair_construction_fixture().apply_to(&mut pair_cfg);
     let mapping = pose(120.0, 4.0, 10.0);
-    hardware.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
-        mapping,
-        pair_construction_fixture(),
-        vec![],
-    ));
-    document.hardware = Some(hardware);
+    let mut document = empty_document();
+    document.hardware = Some(valid_pair_hardware(&pair_cfg, &pair_cfg, mapping, vec![]));
+    features::validate(&document).expect("valid mirror coordinate fixture");
 
     let right = MirrorPartner::for_instance(&document, "left").expect("left partner");
     assert_eq!(right.instance_id, "right");
@@ -3885,20 +3875,6 @@ fn battery_sandwich_both_anchors_solid_layer_below_bottom_and_suggestion() {
 #[test]
 fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
     let contours = vec![rectangle(0.0, 0.0, 120.0, 70.0)];
-    let mut doc = empty_document();
-    let mut hw = hardware(vec![], HardwareTransport::None);
-    let mapping = pose(130.0, 0.0, 0.0);
-    hw.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
-        mapping,
-        pair_construction_fixture(),
-        vec![],
-    ));
-    doc.hardware = Some(hw);
-
-    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
-    let right_mirror = MirrorPartner::for_instance(&doc, "right").expect("right mirror");
 
     // Left half: 24x12x6 battery under a hotswap switch -> lowered to (-9.9, -3.9).
     let mut left_cfg = rigid_configuration("board");
@@ -3935,6 +3911,12 @@ fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
         false,
     );
     right_cfg.battery = Some(right_cell.clone());
+    let mut doc = empty_document();
+    let mapping = pose(130.0, 0.0, 0.0);
+    doc.hardware = Some(valid_pair_hardware(&left_cfg, &right_cfg, mapping, vec![]));
+    features::validate(&doc).expect("valid asymmetric battery split fixture");
+    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
+    let right_mirror = MirrorPartner::for_instance(&doc, "right").expect("right mirror");
     let mut right_doc = switch_under_doc(right_cfg.clone());
     right_doc.parts.clear();
     let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
@@ -4307,17 +4289,6 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
 #[test]
 fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overlap() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
-    let mut doc = empty_document();
-    let mut hw = hardware(vec![], HardwareTransport::None);
-    hw.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
-        pose(150.0, 0.0, 0.0),
-        pair_construction_fixture(),
-        vec![],
-    ));
-    doc.hardware = Some(hw);
-    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
 
     // Left half has a shallow flush battery away from (80, 35).
     let mut left_cfg = rigid_configuration("board");
@@ -4352,7 +4323,7 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
 
     // Right partner has a deeper battery under SW9 at (80, 35) -> partner floor drops sharply.
     let mut right_cfg = rigid_configuration("board");
-    right_cfg.mounts = vec![m_shared_mount];
+    right_cfg.mounts = vec![m_shared_mount.clone()];
     right_cfg.battery = Some(battery_cell(
         v(80.0, 35.0),
         v(94.0, 35.0),
@@ -4365,6 +4336,39 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
         false,
         false,
     ));
+    let mut doc = empty_document();
+    let mut pair_left_cfg = left_cfg.clone();
+    pair_left_cfg.mounts.clear();
+    let mut pair_right_cfg = right_cfg.clone();
+    pair_right_cfg.mounts.clear();
+    let shared_feature = MechanicalFeature {
+        id: "pair-m-shared".into(),
+        kind: MechanicalFeatureKind::Mount,
+        author: "left".into(),
+        value: MechanicalFeatureValue::Mount {
+            mount: m_shared_mount,
+        },
+        members: vec![
+            MechanicalFeatureMember {
+                instance_id: "left".into(),
+                feature_id: "m_shared".into(),
+                state: MechanicalFeatureState::Linked,
+            },
+            MechanicalFeatureMember {
+                instance_id: "right".into(),
+                feature_id: "m_shared".into(),
+                state: MechanicalFeatureState::Linked,
+            },
+        ],
+    };
+    doc.hardware = Some(valid_pair_hardware(
+        &pair_left_cfg,
+        &pair_right_cfg,
+        pose(150.0, 0.0, 0.0),
+        vec![shared_feature],
+    ));
+    features::validate(&doc).expect("valid split mount pair fixture");
+    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
     let right_doc = switch_under_doc(right_cfg.clone());
     let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
     let right_floor = right_assembly
@@ -4540,17 +4544,6 @@ fn closure_boss_preview_matches_compiled_joints_for_authored_mt_proposal_and_una
 #[test]
 fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
-    let mut doc = empty_document();
-    let mut hw = hardware(vec![], HardwareTransport::None);
-    hw.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
-        pose(150.0, 0.0, 0.0),
-        pair_construction_fixture(),
-        vec![],
-    ));
-    doc.hardware = Some(hw);
-    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
 
     let gasket_arch = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
@@ -4612,6 +4605,15 @@ fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
         false,
         false,
     ));
+    let mut doc = empty_document();
+    doc.hardware = Some(valid_pair_hardware(
+        &left_cfg,
+        &right_cfg,
+        pose(150.0, 0.0, 0.0),
+        vec![],
+    ));
+    features::validate(&doc).expect("valid mirrored magnet pair fixture");
+    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
     let right_doc = switch_under_doc(right_cfg.clone());
     let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
     assert!(
@@ -6012,4 +6014,253 @@ fn existing_member_local_mount_without_pair_record_stays_unmirrored() {
         "ordinary member-local mount must not be blocked by unavailable partner clearance: {:?}",
         eval.obstacles
     );
+}
+
+fn valid_pair_hardware(
+    left_cfg: &MechanicalConfiguration,
+    right_cfg: &MechanicalConfiguration,
+    mapping: boardstudio_model::model::Pose2,
+    features: Vec<MechanicalFeature>,
+) -> HardwareConfiguration {
+    use boardstudio_model::model::{
+        HardwareTransport, MechanicalConstructionOwnership, PhysicalBoardInstance,
+        SharedEnclosureSpec,
+    };
+
+    let left = PhysicalBoardInstance {
+        id: "left".into(),
+        name: "Left".into(),
+        board_id: left_cfg.board_id.clone(),
+        half: "left".into(),
+        role: String::new(),
+        flipped: false,
+        controller_part_id: None,
+        mechanical: Some(left_cfg.clone()),
+        mechanical_disabled: false,
+        construction_ownership: MechanicalConstructionOwnership::Pair,
+        mechanical_identity_reservation: None,
+    };
+    let right = PhysicalBoardInstance {
+        id: "right".into(),
+        name: "Right".into(),
+        board_id: right_cfg.board_id.clone(),
+        half: "right".into(),
+        role: String::new(),
+        flipped: true,
+        controller_part_id: None,
+        mechanical: Some(right_cfg.clone()),
+        mechanical_disabled: false,
+        construction_ownership: MechanicalConstructionOwnership::Pair,
+        mechanical_identity_reservation: None,
+    };
+    let mut hw = hardware(vec![left, right], HardwareTransport::None);
+    hw.pairs.push(mirror_pair(
+        "pair",
+        ["left", "right"],
+        mapping,
+        SharedEnclosureSpec::from_configuration(left_cfg),
+        features,
+    ));
+    hw
+}
+
+#[test]
+fn materialized_item_ids_tracks_pinned_rails_and_only_pinned_discrete_magnets() {
+    // 1. Discrete magnets with closure_mounts: None -> pinning only m0 materializes only m0.
+    let (mut mag_doc, mag_contours) = crate::test_support::rectangle_gasket_fixture();
+    mag_doc.mechanical.as_mut().unwrap().architecture = gasket_with(CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.2,
+        min_per_half: 4,
+    });
+    let mag_cfg = mag_doc.mechanical.clone().unwrap();
+    let mag_asm = crate::mechanical::resolve(&mag_doc, &mag_contours);
+    assert!(mag_asm.suggested_mounts.len() >= 2);
+    let mag_base = PlacementDraft::from_resolved(&mag_cfg, &mag_asm);
+    let m0_id = mag_asm.suggested_mounts[0].mount.id.clone();
+
+    let mut pin_one = mag_base.clone();
+    assert!(pin_one.set_pinned(&m0_id, true));
+    assert_eq!(
+        pin_one.materialized_item_ids(&mag_base),
+        vec![m0_id.clone()]
+    );
+
+    let mut move_one = mag_base.clone();
+    let mut moved_m0 = mag_asm.suggested_mounts[0].mount.clone();
+    moved_m0.at.x += 0.5;
+    move_one.place(PlacementItem::Mount {
+        mount: moved_m0,
+        collection: MountCollection::Closure,
+    });
+    assert!(
+        move_one.materialized_item_ids(&mag_base).is_empty(),
+        "moving one magnet must not mark unpinned magnets materialized: {:?}",
+        move_one.materialized_item_ids(&mag_base)
+    );
+
+    // 2. Already-authored closure_mounts: Some([m0]) -> pinning generated m1 materializes only m1.
+    let mut authored_doc = mag_doc.clone();
+    authored_doc.mechanical.as_mut().unwrap().closure_mounts =
+        Some(vec![mag_asm.suggested_mounts[0].clone()]);
+    let authored_cfg = authored_doc.mechanical.clone().unwrap();
+    let authored_asm = crate::mechanical::resolve(&authored_doc, &mag_contours);
+    let authored_base = PlacementDraft::from_accepted(&authored_cfg, &authored_asm);
+    let m1_id = authored_base
+        .candidates
+        .iter()
+        .find_map(|c| match &c.item {
+            PlacementItem::Mount {
+                mount,
+                collection: MountCollection::Closure,
+            } if !c.pinned && mount.id != m0_id => Some(mount.id.clone()),
+            _ => None,
+        })
+        .expect("unpinned generated magnet m1");
+    let mut pin_second = authored_base.clone();
+    assert!(pin_second.set_pinned(&m1_id, true));
+    assert_eq!(
+        pin_second.materialized_item_ids(&authored_base),
+        vec![m1_id]
+    );
+
+    // 3. Magnetic rails -> pinning generated rail r0 marks r0 materialized; unpinning does not.
+    let (mut rail_doc, rail_contours) = crate::test_support::rectangle_gasket_fixture();
+    rail_doc.mechanical.as_mut().unwrap().architecture =
+        gasket_with(CaseClosureSpec::default_magnetic_rails());
+    let rail_cfg = rail_doc.mechanical.clone().unwrap();
+    let rail_asm = crate::mechanical::resolve(&rail_doc, &rail_contours);
+    assert!(!rail_asm.magnetic_rails.is_empty());
+    let rail_base = PlacementDraft::from_accepted(&rail_cfg, &rail_asm);
+    let r0_id = rail_base
+        .candidates
+        .iter()
+        .find_map(|c| match &c.item {
+            PlacementItem::MagneticRail { rail } if !c.pinned => Some(rail.id.clone()),
+            _ => None,
+        })
+        .expect("unpinned generated magnetic rail");
+    let mut pin_rail = rail_base.clone();
+    assert!(pin_rail.set_pinned(&r0_id, true));
+    assert_eq!(
+        pin_rail.materialized_item_ids(&rail_base),
+        vec![r0_id.clone()]
+    );
+
+    let mut unpin_rail = pin_rail.clone();
+    assert!(unpin_rail.set_pinned(&r0_id, false));
+    assert!(unpin_rail.materialized_item_ids(&pin_rail).is_empty());
+}
+
+#[test]
+fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after_regenerate() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut old_cfg = rigid_configuration("board");
+    old_cfg.plate_to_pcb = 3.5;
+    old_cfg.closure_mounts = None;
+    let old_doc = switch_under_doc(old_cfg.clone());
+    let old_asm = crate::mechanical::resolve(&old_doc, &contours);
+    let old_draft = PlacementDraft::from_accepted(&old_cfg, &old_asm);
+
+    // Raise plate_to_pcb to 5.0 -> regenerate + sync_closure_metadata_from must adopt new boss top_z.
+    let mut new_cfg = old_cfg.clone();
+    new_cfg.plate_to_pcb = 5.0;
+    let new_doc = switch_under_doc(new_cfg.clone());
+    let new_asm = crate::mechanical::resolve(&new_doc, &contours);
+    let new_ev = PlacementEvaluator::new(
+        &new_doc,
+        &inputs_for_doc(&new_doc, &new_cfg, &contours),
+        &new_asm,
+    );
+    let new_base = PlacementDraft::from_accepted(&new_cfg, &new_asm);
+    let new_suggestions: Vec<PlacementItem> = new_asm
+        .suggested_mounts
+        .iter()
+        .map(|c| PlacementItem::Mount {
+            mount: c.mount.clone(),
+            collection: MountCollection::Closure,
+        })
+        .collect();
+
+    let mut regenerated = old_draft.regenerate_unpinned(&new_ev, new_suggestions);
+    regenerated.adopt_generated_closures(&new_cfg.architecture, new_asm.suggested_mounts.clone());
+    regenerated.sync_closure_metadata_from(&new_base);
+    let drop_id = new_asm.suggested_mounts[0].mount.id.clone();
+    assert!(regenerated.remove(&drop_id));
+    let new_floor_z = new_ev
+        .candidate_floor_z(&regenerated)
+        .expect("new candidate floor_z");
+    let edits = regenerated
+        .commit_edits_with_floor(
+            &new_base,
+            &board_target(),
+            Some(&mounting_hole_template()),
+            Some(new_floor_z),
+        )
+        .expect("regenerated edits");
+    let closure_mounts = edits
+        .iter()
+        .find_map(|edit| match &edit.change {
+            MechanicalChange::Mount(MountChange::SetClosureMounts(mounts)) => Some(mounts),
+            _ => None,
+        })
+        .expect("SetClosureMounts after removal");
+    for closure in closure_mounts {
+        assert_close(closure.mount.height.unwrap(), 5.0 - new_floor_z);
+    }
+
+    // Authored baseline (closure_mounts: Some(...)) must clear closures_were_unauthored.
+    let mut authored_cfg = new_cfg.clone();
+    authored_cfg.closure_mounts = Some(new_asm.suggested_mounts.clone());
+    let authored_doc = switch_under_doc(authored_cfg.clone());
+    let authored_asm = crate::mechanical::resolve(&authored_doc, &contours);
+    let authored_base = PlacementDraft::from_accepted(&authored_cfg, &authored_asm);
+    let mut synced_authored = old_draft.regenerate_unpinned(&new_ev, []);
+    synced_authored.sync_closure_metadata_from(&authored_base);
+    assert!(!synced_authored.will_materialize_unauthored_closures(&authored_base));
+
+    // Magnets baseline must enable track_closure_pins so pinning one magnet emits only pinned + SetClosurePins.
+    let (mut mag_doc, mag_contours) = crate::test_support::rectangle_gasket_fixture();
+    mag_doc.mechanical.as_mut().unwrap().architecture = gasket_with(CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.2,
+        min_per_half: 4,
+    });
+    let mag_cfg = mag_doc.mechanical.clone().unwrap();
+    let mag_asm = crate::mechanical::resolve(&mag_doc, &mag_contours);
+    let mag_ev = PlacementEvaluator::new(
+        &mag_doc,
+        &inputs_for_doc(&mag_doc, &mag_cfg, &mag_contours),
+        &mag_asm,
+    );
+    let mag_base = PlacementDraft::from_accepted(&mag_cfg, &mag_asm);
+    let mag_suggestions: Vec<PlacementItem> = mag_asm
+        .suggested_mounts
+        .iter()
+        .map(|c| PlacementItem::Mount {
+            mount: c.mount.clone(),
+            collection: MountCollection::Closure,
+        })
+        .collect();
+    let mut mag_regen = old_draft.regenerate_unpinned(&mag_ev, mag_suggestions);
+    mag_regen.adopt_generated_closures(&mag_cfg.architecture, mag_asm.suggested_mounts.clone());
+    mag_regen.sync_closure_metadata_from(&mag_base);
+    let mag_id = mag_asm.suggested_mounts[0].mount.id.clone();
+    assert!(mag_regen.set_pinned(&mag_id, true));
+    let mag_edits = mag_regen
+        .commit_edits(&mag_base, &board_target(), Some(&mounting_hole_template()))
+        .expect("magnet edits after regenerate");
+    assert!(mag_edits.iter().any(|edit| matches!(
+        &edit.change,
+        MechanicalChange::Mount(MountChange::SetClosureMounts(mounts))
+            if mounts.len() == 1 && mounts[0].mount.id == mag_id
+    )));
+    assert!(mag_edits.iter().any(|edit| matches!(
+        &edit.change,
+        MechanicalChange::Mount(MountChange::SetClosurePins(pins)) if pins == &vec![mag_id.clone()]
+    )));
 }
