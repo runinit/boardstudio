@@ -930,7 +930,8 @@ fn socket_models_keep_per_instance_groups_while_sharing_cached_mesh_buffers() {
     use std::collections::BTreeMap;
 
     // Mirrored halves share one decoded mesh allocation (cached reuse) but
-    // ride distinct explosion groups per half's part mapping.
+    // ride distinct explosion groups per half's part mapping; a remapped
+    // same-bytes source row refreshes to its own part's group.
     let mesh = Rc::new(ValidatedMesh {
         positions: Rc::from([0_f32; 9].as_slice()),
         normals: Rc::from([0_f32; 9].as_slice()),
@@ -955,12 +956,18 @@ fn socket_models_keep_per_instance_groups_while_sharing_cached_mesh_buffers() {
                 mesh: mesh.clone(),
                 matrix: None,
             },
+            DeliveredModel {
+                id: "SW1:source".into(),
+                mesh: mesh.clone(),
+                matrix: None,
+            },
         ],
         ..ModelDeliveryRows::default()
     };
     let socket_groups = BTreeMap::from([
         ("U1:1".to_owned(), "mcu:left/U1".to_owned()),
         ("mirror-U1:1".to_owned(), "mcu:mirror/left/U1".to_owned()),
+        ("U1:source".to_owned(), "mcu:left/U1".to_owned()),
     ]);
     let mut bodies = Vec::new();
     let mut layers = Vec::new();
@@ -971,7 +978,7 @@ fn socket_models_keep_per_instance_groups_while_sharing_cached_mesh_buffers() {
         None,
         Some(&socket_groups),
     );
-    assert_eq!(models.len(), 3);
+    assert_eq!(models.len(), 4);
     assert_eq!(
         models[0].explosion_group.as_deref(),
         Some("mcu:left/U1"),
@@ -983,10 +990,16 @@ fn socket_models_keep_per_instance_groups_while_sharing_cached_mesh_buffers() {
         "mirrored half pins travel with their own MCU despite shared buffers"
     );
     assert_eq!(
-        models[2].explosion_group, None,
-        "rendered source MCU models keep no group and ride the PCB as before"
+        models[2].explosion_group.as_deref(),
+        Some("mcu:left/U1"),
+        "socketed source controller shares its pins' group on remapped same bytes"
+    );
+    assert_eq!(
+        models[3].explosion_group, None,
+        "non-socketed sources keep no group and ride the PCB as before"
     );
     assert!(Rc::ptr_eq(&models[0].positions, &models[1].positions));
     assert!(Rc::ptr_eq(&models[0].normals, &models[1].normals));
+    assert!(Rc::ptr_eq(&models[0].positions, &models[2].positions));
     assert!(bodies.is_empty(), "board models never become module bodies");
 }

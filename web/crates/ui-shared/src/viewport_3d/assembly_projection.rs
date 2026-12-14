@@ -5,7 +5,7 @@ use boardstudio_model::model::{
     parametric_socket_spec_from_path,
 };
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayerAvailability {
@@ -139,20 +139,38 @@ pub fn socket_explosion_group(model: &PcbModel, part_id: &str) -> Option<String>
 ///
 /// `parts` maps each preview model ID to its board Part
 /// (`case_preview::preview_model_part_ids`, which disambiguates mirrored
-/// halves sharing a reference by placement). Only parametric socket rows with
-/// a known part map to a group: PCB strips to `pcb`, MCU pins/carriers to
+/// halves sharing a reference by placement). Parametric socket rows with a
+/// known part map to a group: PCB strips to `pcb`, MCU pins/carriers to
 /// `mcu:<part_id>` so each half's hardware travels with its owning MCU.
-/// Rendered source MCU models and foreign rows keep no group, preserving
-/// their existing PCB-riding behavior.
+/// A part with any emitted socket row is explicitly socketed (legacy,
+/// `Direct` and disabled mounts emit no rows), so its rendered source
+/// controller models join the same `mcu:<part_id>` group as their mating
+/// pins/carriers and separate from the PCB during explosion — including
+/// pin-less `DirectSolder` mates, where only PCB rows exist. Foreign and
+/// unmapped rows keep no group, preserving their PCB-riding behavior.
 pub fn socket_model_explosion_groups(
     models: &[PcbModel],
     parts: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
+    let socketed: BTreeSet<&str> = models
+        .iter()
+        .filter(|model| is_parametric_socket_path(&model.path))
+        .filter_map(|model| parts.get(&model.id).map(String::as_str))
+        .collect();
     models
         .iter()
         .filter_map(|model| {
             let part_id = parts.get(&model.id)?;
-            socket_explosion_group(model, part_id).map(|group| (model.id.clone(), group))
+            if let Some(group) = socket_explosion_group(model, part_id) {
+                Some((model.id.clone(), group))
+            } else if socketed.contains(part_id.as_str()) {
+                Some((
+                    model.id.clone(),
+                    SocketHardwareOwner::Mcu.explosion_id(part_id),
+                ))
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -412,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn socket_groups_follow_part_mapping_and_leave_source_and_foreign_rows_ungrouped() {
+    fn socket_groups_join_source_controllers_with_their_pins_and_leave_decoys_ungrouped() {
         use boardstudio_model::model::{McuPinPreset, Vec2, encode_mcu_spec, encode_pcb_spec};
         use std::collections::BTreeMap;
         let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
@@ -430,16 +448,27 @@ mod tests {
         let pcb_path = format!("${{KIPRJMOD}}/models/parametric/{pcb_spec}.stl");
         let mcu_path = format!("models/parametric/{mcu_spec}.stl");
         // Mirrored halves share the spec (shared mesh buffers on delivery)
-        // but map to distinct parts; the B-side row shares its half's part.
+        // but map to distinct parts; the B-side rows share their half's part.
         let mut back_mcu = model("mirror-U1:1", "U1", &mcu_path);
         back_mcu.side = Side::Back;
+        let mut back_source = model("mirror-U1:source", "U1", "models/mcu.step");
+        back_source.side = Side::Back;
         let models = vec![
             model("U1:0", "U1", &pcb_path),
             model("U1:1", "U1", &mcu_path),
             model("mirror-U1:0", "U1", &pcb_path),
             back_mcu,
             model("U1:source", "U1", "models/mcu.step"),
+            back_source,
+            // Pin-less mate (DirectSolder): only PCB rows exist, yet the
+            // controller still separates with its (absent) pins.
+            model("U2:0", "U2", &pcb_path),
+            model("U2:source", "U2", "models/mcu2.step"),
+            // Decoys: a legacy/direct source with no socket rows, and rows
+            // the part mapping could not place.
+            model("SW1:source", "SW1", "models/switch.step"),
             model("U1:stray", "U1", &mcu_path),
+            model("ghost:source", "U9", "models/mcu.step"),
         ];
         let parts = BTreeMap::from([
             ("U1:0".to_owned(), "left/U1".to_owned()),
@@ -447,6 +476,10 @@ mod tests {
             ("mirror-U1:0".to_owned(), "mirror/left/U1".to_owned()),
             ("mirror-U1:1".to_owned(), "mirror/left/U1".to_owned()),
             ("U1:source".to_owned(), "left/U1".to_owned()),
+            ("mirror-U1:source".to_owned(), "mirror/left/U1".to_owned()),
+            ("U2:0".to_owned(), "left/U2".to_owned()),
+            ("U2:source".to_owned(), "left/U2".to_owned()),
+            ("SW1:source".to_owned(), "left/SW1".to_owned()),
         ]);
         let groups = socket_model_explosion_groups(&models, &parts);
         assert_eq!(
@@ -456,17 +489,23 @@ mod tests {
                 ("U1:1".to_owned(), "mcu:left/U1".to_owned()),
                 ("mirror-U1:0".to_owned(), "pcb".to_owned()),
                 ("mirror-U1:1".to_owned(), "mcu:mirror/left/U1".to_owned()),
+                ("U1:source".to_owned(), "mcu:left/U1".to_owned()),
+                (
+                    "mirror-U1:source".to_owned(),
+                    "mcu:mirror/left/U1".to_owned()
+                ),
+                ("U2:0".to_owned(), "pcb".to_owned()),
+                ("U2:source".to_owned(), "mcu:left/U2".to_owned()),
             ]),
-            "PCB rows ride pcb, MCU rows ride their mapped part across halves and sides"
+            "PCB rows ride pcb; MCU rows and their socketed source controllers \
+             ride their mapped part across halves and sides, even pin-less"
         );
-        assert!(
-            !groups.contains_key("U1:source"),
-            "rendered source MCU models keep no group and ride the PCB as before"
-        );
-        assert!(
-            !groups.contains_key("U1:stray"),
-            "unmapped rows keep no group instead of guessing a part"
-        );
+        for decoy in ["SW1:source", "U1:stray", "ghost:source"] {
+            assert!(
+                !groups.contains_key(decoy),
+                "{decoy} keeps no group and rides the PCB as before"
+            );
+        }
     }
 
     #[test]

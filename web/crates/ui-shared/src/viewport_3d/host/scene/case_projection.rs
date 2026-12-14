@@ -461,8 +461,8 @@ impl CaseBaseInputs<'_> {
         );
         let mut layers = Vec::new();
         // Socket hardware rides its ownership side via the per-half part
-        // mapping (mirrored halves already disambiguated there); source
-        // models keep no group and ride the PCB as before.
+        // mapping (mirrored halves already disambiguated there), with each
+        // socketed part's source controllers joining their `mcu:` group.
         let socket_groups = self.preview.zip(model_parts.as_ref()).map(|(p, parts)| {
             socket_model_explosion_groups(p.pcb.preview().models.as_slice(), parts)
         });

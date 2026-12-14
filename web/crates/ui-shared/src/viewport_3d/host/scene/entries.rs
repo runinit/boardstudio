@@ -128,10 +128,11 @@ pub(in crate::viewport_3d::host) fn model_entries(
             });
         } else {
             // Socket hardware rides its ownership side (`pcb` or `mcu:<part_id>`
-            // via `socket_model_explosion_groups`); source models and foreign
-            // rows keep no group and ride the PCB as before. Shared mesh
-            // buffers across mirrored halves keep per-instance groups: the
-            // host packs them per entry, never per template.
+            // via `socket_model_explosion_groups`, including each socketed
+            // part's source controllers); foreign rows keep no group and
+            // ride the PCB as before. Shared mesh buffers across mirrored
+            // halves keep per-instance groups: the host packs them per
+            // entry, never per template.
             let explosion_group = socket_groups
                 .and_then(|groups| groups.get(&model.id))
                 .cloned();

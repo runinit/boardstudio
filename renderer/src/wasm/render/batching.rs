@@ -648,6 +648,7 @@ impl MeshBatch {
                 &member.id,
                 &member.groups,
                 member.body.as_ref(),
+                member.model.as_ref(),
                 pcb_explode,
             );
             if groups_diverged {
