@@ -1429,3 +1429,300 @@ fn max_height_mm_edit_enforcement_partial_repair_and_split_pair() {
         "split rejection must name limiting half Left: {split_err}"
     );
 }
+
+#[test]
+fn max_height_mm_architecture_switch_local_split_tolerance_and_roundtrip() {
+    use boardstudio_model::mechanical::change::MechanicalDimension;
+    use boardstudio_model::model::{
+        EnclosureArchitecture, ExteriorProfileSpec, MechanicalMirrorPair, Pose2, TwoPieceSpec,
+    };
+
+    let target = board_target();
+    let mut doc = outlined(&[(120.0, 90.0)], None);
+    doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let mut cfg = edit_configuration();
+    cfg.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: true,
+    };
+    cfg.closure_mounts = None;
+    doc.mechanical = Some(cfg);
+    let cell = enable_battery(&mut doc, target.clone());
+    edit(
+        &mut doc,
+        &target,
+        move_battery(&cell, Vec2 { x: 80.0, y: 90.0 }),
+    )
+    .unwrap();
+    let baseline_h = resolved(&doc, &target)
+        .0
+        .enclosure_height_mm
+        .expect("resolved height");
+
+    // 1. Tolerance edges: +5e-7 allowed, +0.002 rejected with 3-decimal violation text,
+    //    and non-finite / non-positive limits rejected at validation.
+    for bad_limit in [f64::NAN, f64::INFINITY, 0.0, -5.0] {
+        assert!(
+            apply(
+                &mut doc,
+                &[],
+                &MechanicalEdit {
+                    target: target.clone(),
+                    change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                        max_height_mm: Some(bad_limit),
+                        ..ExteriorProfileSpec::default()
+                    }),
+                    mounting_hole: None,
+                },
+            )
+            .is_err(),
+            "non-finite/non-positive cap {bad_limit:?} must be rejected"
+        );
+    }
+
+    apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(baseline_h - 5e-7),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .expect("inside 1e-6 tolerance succeeds");
+
+    let near_err = apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(baseline_h - 0.002),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .expect_err("0.002 mm outside cap must be rejected");
+    assert!(
+        near_err.contains(&format!("{baseline_h:.3}")),
+        "0.002 mm excess should format with 3 decimals: {near_err}"
+    );
+
+    // 2. Non-battery height-increasing edit (BottomFoamThickness) is blocked when exact cap is active.
+    apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(baseline_h),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    let foam_err = apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetDimension {
+                field: MechanicalDimension::BottomFoamThickness,
+                value: 10.0,
+            },
+            mounting_hole: None,
+        },
+    )
+    .expect_err("bottom foam growth past cap rejected");
+    assert!(foam_err.contains("mm"), "{foam_err}");
+
+    // 3. Architecture switch (Rigid -> taller TwoPiece) rejected under tight cap, allowed after raising cap.
+    let tall_two_piece = EnclosureArchitecture::TwoPiece {
+        spec: TwoPieceSpec {
+            bezel_top_height: 12.0,
+            bezel_margin: 1.5,
+            bezel_overhang: 0.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+        },
+    };
+    assert!(
+        apply(
+            &mut doc,
+            &[],
+            &MechanicalEdit {
+                target: target.clone(),
+                change: MechanicalChange::SetArchitecture(tall_two_piece.clone()),
+                mounting_hole: None,
+            },
+        )
+        .is_err(),
+        "taller architecture switch must be rejected under tight cap"
+    );
+    let gasket = EnclosureArchitecture::plate_tab_gasket_default();
+    let mut probe = doc.clone();
+    probe
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .max_height_mm = None;
+    let gasket_h = {
+        let mut p = probe.clone();
+        apply(
+            &mut p,
+            &[],
+            &MechanicalEdit {
+                target: target.clone(),
+                change: MechanicalChange::SetArchitecture(gasket.clone()),
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        resolved(&p, &target).0.enclosure_height_mm.unwrap()
+    };
+    // JSON save/reopen round-trip preserves max_height_mm and keeps enforcing it.
+    let saved_json = serde_json::to_string(&doc).expect("serialize project");
+    let mut reopened: ProjectDoc = serde_json::from_str(&saved_json).expect("reopen project");
+    assert_eq!(
+        reopened
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .exterior_profile
+            .max_height_mm,
+        Some(baseline_h)
+    );
+    if gasket_h > baseline_h + 1e-6 {
+        assert!(
+            apply(
+                &mut reopened,
+                &[],
+                &MechanicalEdit {
+                    target: target.clone(),
+                    change: MechanicalChange::SetArchitecture(gasket.clone()),
+                    mounting_hole: None,
+                },
+            )
+            .is_err()
+        );
+    }
+    apply(
+        &mut reopened,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(gasket_h.max(baseline_h) + 5.0),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    apply(
+        &mut reopened,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetArchitecture(gasket),
+            mounting_hole: None,
+        },
+    )
+    .expect("gasket switch succeeds once cap allows it");
+
+    // 4. Local-owned split halves enforce independent per-half limits.
+    let mut local_doc = outlined(&[(120.0, 90.0)], None);
+    local_doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let mut left_cfg = edit_configuration();
+    left_cfg.closure_mounts = None;
+    let mut left_cell = cell.clone();
+    left_cell.at = Vec2 { x: 80.0, y: 90.0 };
+    left_cell.cable_exit = Vec2 { x: 95.0, y: 90.0 };
+    left_cell.size.z = 8.0;
+    left_cfg.battery = Some(left_cell);
+
+    let mut right_cfg = edit_configuration();
+    right_cfg.closure_mounts = None;
+    let mut right_cell = cell;
+    right_cell.at = Vec2 { x: -80.0, y: 90.0 };
+    right_cell.cable_exit = Vec2 { x: -95.0, y: 90.0 };
+    right_cell.size.z = 5.0;
+    right_cfg.battery = Some(right_cell);
+
+    let mut left_inst = instance(
+        "left",
+        "board",
+        MechanicalConstructionOwnership::Local,
+        Some(left_cfg.clone()),
+    );
+    left_inst.name = "Left".into();
+    let mut right_inst = instance(
+        "right",
+        "board",
+        MechanicalConstructionOwnership::Local,
+        Some(right_cfg),
+    );
+    right_inst.name = "Right".into();
+    right_inst.flipped = true;
+    let mut hw = hardware(vec![left_inst, right_inst], HardwareTransport::Wired);
+    hw.pairs.push(MechanicalMirrorPair {
+        id: "pair-lr".into(),
+        members: ["left".into(), "right".into()],
+        mapping: Pose2 {
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        construction: SharedEnclosureSpec::from_configuration(&left_cfg),
+        construction_source: "left".into(),
+        halves: None,
+        features: Vec::<MechanicalFeature>::new(),
+    });
+    local_doc.hardware = Some(hw);
+
+    let left_target = MechanicalTarget::Instance {
+        instance_id: "left".into(),
+    };
+    let right_target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    let local_left_h = resolved(&local_doc, &left_target)
+        .0
+        .enclosure_height_mm
+        .unwrap();
+    let local_right_h = resolved(&local_doc, &right_target)
+        .0
+        .enclosure_height_mm
+        .unwrap();
+    assert!(local_left_h > local_right_h + 2.0);
+    // Right sets a cap below Left's height -> succeeds independently under Local ownership!
+    apply(
+        &mut local_doc,
+        &[],
+        &MechanicalEdit {
+            target: right_target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some((local_left_h + local_right_h) * 0.5),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .expect("Local ownership allows per-half cap on Right below Left height");
+    assert!(
+        effective_inputs(&local_doc, &[], &left_target)
+            .unwrap()
+            .configuration
+            .exterior_profile
+            .max_height_mm
+            .is_none(),
+        "Left remains uncapped when Right is Local-owned"
+    );
+}

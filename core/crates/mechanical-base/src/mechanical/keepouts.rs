@@ -394,6 +394,26 @@ impl KeepoutMap {
         })
     }
 
+    pub fn overlaps_protected_underside(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        battery_z_min: f64,
+    ) -> bool {
+        let pcb_bottom = self.datums.pcb_bottom;
+        self.any_overlap(points, bounds, |entry| {
+            entry.owner != "battery"
+                && entry.kind != KeepoutKind::BatteryAndCable
+                && super::battery_fit::is_protected_underside_access(
+                    entry.kind,
+                    entry.purpose,
+                    entry.z_range,
+                    pcb_bottom,
+                    battery_z_min,
+                )
+        })
+    }
+
     /// Highest Z at which a battery covering `points` can sit without hitting
     /// stackable underside features (hotswap sockets, trimmed switch leads, or
     /// eligible stackable component bodies). Returns `pcb_bottom` when clear so
@@ -990,6 +1010,23 @@ pub fn add_part(
                 transform_part_points(part, &courtyard.points),
                 z_range,
             );
+        }
+    }
+    for iface in super::clearance::resolve_top_interfaces(part, definition) {
+        if matches!(
+            (&part.side, iface.face),
+            (Side::Front, TopInterfaceFace::Bottom) | (Side::Back, TopInterfaceFace::Top)
+        ) {
+            let poly = iface.aperture.as_deref().unwrap_or(&iface.body);
+            if poly.len() >= 3 && crate::geometry2d::is_finite_polygon(poly) {
+                map.add_with_purpose(
+                    &part.id,
+                    KeepoutKind::PortAccessCorridor,
+                    ObstaclePurpose::Protected,
+                    transform_part_points(part, poly),
+                    (pcb_bottom - 0.5, pcb_bottom),
+                );
+            }
         }
     }
 }

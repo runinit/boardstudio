@@ -16,6 +16,9 @@
 //!      still exceeds `after_limit`.
 //!    - Edits that worsen height (`after_height > before_height + 1e-6`) or tighten
 //!      an already-violated cap (`after_limit < before_limit - 1e-6`) are rejected.
+//!    - Live battery placement drags still report `ExceedsMaxHeight` as blocked
+//!      until the candidate itself satisfies `<= limit + 1e-6`, while non-battery
+//!      edits and inspector limit changes follow the partial-repair policy above.
 
 use super::super::inputs::{effective_document_with_contours, effective_inputs_inner};
 use crate::model::*;
@@ -110,8 +113,10 @@ fn target_half_label(doc: &ProjectDoc, target: &MechanicalTarget) -> String {
     }
 }
 
-fn format_mm(value: f64, near_boundary: bool) -> String {
-    if near_boundary {
+fn format_mm(value: f64, excess: f64) -> String {
+    if excess > 0.0 && excess < 0.005 {
+        format!("{value:.3} mm")
+    } else if excess < 0.05 {
         format!("{value:.2} mm")
     } else {
         format!("{value:.1} mm")
@@ -174,9 +179,9 @@ pub(super) fn enforce(
     }) else {
         return Ok(());
     };
-    let near_boundary = (worst.required_mm - worst.limit_mm).abs() < 0.05 + 1e-9;
-    let required_text = format_mm(worst.required_mm, near_boundary);
-    let limit_text = format_mm(worst.limit_mm, near_boundary);
+    let excess = (worst.required_mm - worst.limit_mm).max(0.0);
+    let required_text = format_mm(worst.required_mm, excess);
+    let limit_text = format_mm(worst.limit_mm, excess);
     if targets.len() > 1 || matches!(edit.target, MechanicalTarget::Instance { .. }) {
         Err(format!(
             "{} enclosure height requires at least {required_text} (exceeds maximum height limit of {limit_text}).",

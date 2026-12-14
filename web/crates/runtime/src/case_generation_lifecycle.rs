@@ -304,7 +304,6 @@ fn case_fingerprint_for_inputs(
             stripped.terminals.clear();
             stripped.matrix_terminals = None;
             stripped.envelope_notice = None;
-            stripped.input_profile = None;
             for pad in &mut stripped.pads {
                 pad.net_id = None;
             }
@@ -854,6 +853,160 @@ mod tests {
             with_switch,
             fingerprint(&document, 5),
             "electrical-only edits must not invalidate exact Case results"
+        );
+    }
+
+    #[test]
+    fn physical_fingerprint_tracks_max_height_underside_purpose_and_input_profile() {
+        use boardstudio_model::model::{
+            InputProfile, MechanicalPartProfile, ObstaclePurpose, PartDefinition, PartKind,
+            PressContacts,
+        };
+        let scope = Scope {
+            session_epoch: SessionEpoch(2),
+            scope_epoch: 0,
+            document_id: "keyboard".into(),
+            board_id: "left".into(),
+            instance_id: None,
+        };
+        let mut document = ProjectDoc::empty("keyboard", "Test");
+        document.boards.push(Board {
+            id: "left".into(),
+            name: "Left".into(),
+            outline_ids: vec![],
+            part_ids: vec!["p1".into()],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        document.definitions.push(PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            id: "part-def".into(),
+            name: "Part".into(),
+            kind: PartKind::Passive,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: Default::default(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![],
+            pads: vec![],
+            models: None,
+            generator: None,
+            mechanical_profile: Some(MechanicalPartProfile {
+                definition_id: "part-def".into(),
+                source: "test".into(),
+                source_geometry: None,
+                switch_family: None,
+                socket: None,
+                plate_to_pcb: 3.5,
+                supported_thickness: None,
+                cutouts: vec![],
+                pcb_holes: None,
+                openings: None,
+                clearances: None,
+                clearance_volumes: None,
+                underside_purpose: None,
+            }),
+            port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
+        });
+        document.parts.push(boardstudio_model::model::Part {
+            id: "p1".into(),
+            definition_id: "part-def".into(),
+            reference: "U1".into(),
+            pose: boardstudio_model::model::Pose2 {
+                at: boardstudio_model::model::Vec2 { x: 10.0, y: 10.0 },
+                rotation: 0.0,
+            },
+            side: boardstudio_model::model::Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        });
+        let target = MechanicalTarget::Board {
+            board_id: "left".into(),
+        };
+        let fp = |doc: &ProjectDoc| {
+            let snapshot = AcceptedSnapshot {
+                token: SnapshotToken(7),
+                session_epoch: scope.session_epoch,
+                document: Arc::new(doc.clone()),
+                scene: Arc::new(SceneDelta {
+                    module_scenes: vec![],
+                    revision: doc.revision,
+                    transaction_id: "rev-1".into(),
+                    changed_ids: vec![],
+                    transforms: vec![],
+                    matrix_scenes: vec![],
+                    contours: vec![],
+                    board_contours: vec![BoardContours {
+                        board_id: "left".into(),
+                        contours: vec![],
+                    }],
+                    board_readiness: vec![BoardReadiness {
+                        board_id: "left".into(),
+                        outline: true,
+                        pcb: true,
+                        case_ready: true,
+                    }],
+                    board_outline_scenes: vec![],
+                    finding_markers: vec![],
+                    findings: vec![],
+                    readiness: Readiness {
+                        layout: true,
+                        outline: true,
+                        pcb: true,
+                        case_ready: true,
+                    },
+                }),
+            };
+            let inputs =
+                effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target)
+                    .unwrap();
+            case_fingerprint_for_inputs(&snapshot, &scope, &inputs).unwrap()
+        };
+        let base = fp(&document);
+        let mut with_cap = document.clone();
+        let mut cfg =
+            boardstudio_core_mechanical::mechanical::edit::default_configuration(&document, "left")
+                .unwrap();
+        cfg.exterior_profile.max_height_mm = Some(19.5);
+        with_cap.mechanical = Some(cfg);
+        assert_ne!(base, fp(&with_cap), "max_height_mm must change fingerprint");
+
+        let mut with_purpose = document.clone();
+        with_purpose.definitions[0]
+            .mechanical_profile
+            .as_mut()
+            .unwrap()
+            .underside_purpose = Some(ObstaclePurpose::Protected);
+        assert_ne!(
+            base,
+            fp(&with_purpose),
+            "underside_purpose must change fingerprint"
+        );
+
+        let mut with_input_profile = document.clone();
+        with_input_profile.definitions[0].input_profile = Some(InputProfile {
+            press: Some(PressContacts {
+                row: "1".into(),
+                column: "2".into(),
+                independent: true,
+            }),
+            rotary: None,
+        });
+        assert_ne!(
+            base,
+            fp(&with_input_profile),
+            "input_profile must change fingerprint"
         );
     }
 

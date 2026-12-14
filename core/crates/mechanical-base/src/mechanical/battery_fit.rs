@@ -129,12 +129,14 @@ pub trait BatteryObstacleQuery {
         z_max: f64,
     ) -> Option<BatteryObstacleHit> {
         let mut hit: Option<BatteryObstacleHit> = None;
+        let pcb_bottom = self.pcb_bottom();
         self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, purpose, z_range| {
+            let intersects = (z_range.0 < z_max - 1e-6 && z_range.1 > z_min + 1e-6)
+                || is_protected_underside_access(kind, purpose, z_range, pcb_bottom, z_min);
             if owner != "battery"
                 && kind != KeepoutKind::BatteryAndCable
                 && !matches!(purpose, ObstaclePurpose::Unknown(_))
-                && z_range.0 < z_max - 1e-6
-                && z_range.1 > z_min + 1e-6
+                && intersects
                 && hit.as_ref().is_none_or(|h| {
                     (owner, kind, z_range) < (h.owner_id.as_str(), h.kind, h.z_range)
                 })
@@ -148,6 +150,29 @@ pub trait BatteryObstacleQuery {
         });
         hit
     }
+}
+
+/// Returns true when a protected underside obstacle or access corridor lies
+/// between the PCB bottom and the lowered battery floor (`battery_z_min`), so
+/// lowering the battery below stackable features never bypasses a protected
+/// control, connector, or through-stack access path.
+pub fn is_protected_underside_access(
+    kind: KeepoutKind,
+    purpose: ObstaclePurpose,
+    z_range: (f64, f64),
+    pcb_bottom: f64,
+    battery_z_min: f64,
+) -> bool {
+    purpose == ObstaclePurpose::Protected
+        && z_range.0 < pcb_bottom - 1e-6
+        && z_range.1 > battery_z_min + 1e-6
+        && (matches!(
+            kind,
+            KeepoutKind::ComponentBody
+                | KeepoutKind::ModuleVolume
+                | KeepoutKind::ExistingHardware
+                | KeepoutKind::Stabilizer
+        ) || (kind == KeepoutKind::PortAccessCorridor && z_range.1 <= 1e-6))
 }
 impl BatteryObstacleQuery for KeepoutMap {
     fn pcb_bottom(&self) -> f64 {

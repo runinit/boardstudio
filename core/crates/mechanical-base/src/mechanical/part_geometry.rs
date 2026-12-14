@@ -28,13 +28,17 @@ pub(crate) fn classify_component_body_purpose(
     effective_profile: Option<&MechanicalPartProfile>,
 ) -> ObstaclePurpose {
     let top_interfaces = super::clearance::resolve_top_interfaces(part, definition);
+    let has_physical_bottom_interface = top_interfaces.iter().any(|interface| {
+        matches!(
+            (&part.side, interface.face),
+            (Side::Front, TopInterfaceFace::Bottom) | (Side::Back, TopInterfaceFace::Top)
+        )
+    });
     if matches!(
         definition.kind,
         PartKind::Connector | PartKind::Encoder | PartKind::Utility
     ) || definition.input_profile.is_some()
-        || top_interfaces
-            .iter()
-            .any(|interface| interface.face == TopInterfaceFace::Bottom)
+        || has_physical_bottom_interface
     {
         return ObstaclePurpose::Protected;
     }

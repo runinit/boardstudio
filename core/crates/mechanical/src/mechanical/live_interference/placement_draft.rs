@@ -2797,10 +2797,18 @@ impl PlacementEvaluator {
                     required_mm,
                     ..
                 } => {
+                    let excess = (required_mm - limit_mm).max(0.0);
+                    let limit_text = if excess > 0.0 && excess < 0.005 {
+                        format!("{limit_mm:.3}")
+                    } else if excess < 0.05 {
+                        format!("{limit_mm:.2}")
+                    } else {
+                        format!("{limit_mm:.1}")
+                    };
                     obstacles.push(PlacementObstacle {
                         blocker_id: "max-height".into(),
                         kind: PlacementObstacleKind::CaseExterior,
-                        label: format!("exceeds {limit_mm:.1} mm height limit"),
+                        label: format!("exceeds {limit_text} mm height limit"),
                         deficit_mm: (required_mm - limit_mm).max(1e-3),
                         near: false,
                         qualitative: false,

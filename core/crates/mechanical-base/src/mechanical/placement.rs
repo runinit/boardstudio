@@ -513,7 +513,9 @@ pub fn battery_fit(
             } else {
                 pcb_bottom
             };
-            if map.overlaps_in_z_range(&body_points, body_bounds, top - fit.size.z, top) {
+            if map.overlaps_in_z_range(&body_points, body_bounds, top - fit.size.z, top)
+                || map.overlaps_protected_underside(&body_points, body_bounds, top - fit.size.z)
+            {
                 return None;
             }
             if !polygon_within_contours(&body_points, contours)
@@ -552,6 +554,7 @@ pub fn battery_fit(
             .iter()
             .any(|mount| mount_hits_battery_access(&points, mount))
             && !map.overlaps_in_z_range(&points, bounds, top - battery.size.z, top)
+            && !map.overlaps_protected_underside(&points, bounds, top - battery.size.z)
             && polygon_within_contours(&points, contours)
             && base.is_none_or(|base| {
                 polygon_within_contours(
@@ -1621,5 +1624,31 @@ mod tests {
         // Tighter than even the 5 mm cell (needs 14.6 mm) returns None.
         config.exterior_profile.max_height_mm = Some(14.0);
         assert!(battery(&config, &board, None, &clean_map).is_none());
+
+        // Shallow Protected control below a neighboring Stackable switch must still block
+        // lowered placements on the left half, keeping auto-placement on the clear right half.
+        config.exterior_profile.max_height_mm = None;
+        let mut protected_map = KeepoutMap::from_configuration(&config);
+        protected_map.add_with_purpose(
+            "sw-left",
+            KeepoutKind::HotswapSocket,
+            ObstaclePurpose::Stackable,
+            rectangle(5.0, 5.0, 55.0, 55.0).points,
+            (-3.6, -1.6),
+        );
+        protected_map.add_with_purpose(
+            "enc-left",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Protected,
+            rectangle(5.0, 5.0, 55.0, 55.0).points,
+            (-2.0, -1.6),
+        );
+        let placed_clear =
+            battery(&config, &board, None, &protected_map).expect("avoids protected underside");
+        assert!(
+            placed_clear.at.x > 55.0,
+            "lowering under SW9 must never bypass shallow Protected control on left: {:?}",
+            placed_clear.at
+        );
     }
 }
