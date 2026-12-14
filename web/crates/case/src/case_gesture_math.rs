@@ -289,6 +289,24 @@ pub fn move_battery(
     move_battery_with_plane(point, battery, None, constraints)
 }
 
+/// Translate the battery cell and its cable exit to `point` without contour clipping.
+pub fn translate_battery_pose(
+    point: Vec2,
+    battery: &MechanicalBattery,
+) -> Option<MechanicalBattery> {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return None;
+    }
+    Some(MechanicalBattery {
+        at: point,
+        cable_exit: Vec2 {
+            x: battery.cable_exit.x + point.x - battery.at.x,
+            y: battery.cable_exit.y + point.y - battery.at.y,
+        },
+        ..battery.clone()
+    })
+}
+
 /// Move the battery cell using its 8-corner tilted XY shadow when `sloped` is active.
 pub fn move_battery_with_plane(
     point: Vec2,
@@ -296,18 +314,8 @@ pub fn move_battery_with_plane(
     sloped: Option<&SlopedUnderside>,
     constraints: &MountMoveConstraints,
 ) -> Option<MechanicalBattery> {
-    if !point.x.is_finite() || !point.y.is_finite() {
-        return None;
-    }
-    let moved = MechanicalBattery {
-        at: point,
-        cable_exit: Vec2 {
-            x: battery.cable_exit.x + point.x - battery.at.x,
-            y: battery.cable_exit.y + point.y - battery.at.y,
-        },
-        ..battery.clone()
-    };
-    battery_fits_constraints(&moved, sloped, constraints).then_some(moved)
+    translate_battery_pose(point, battery)
+        .filter(|moved| battery_fits_constraints(moved, sloped, constraints))
 }
 
 /// Yaw the cell toward `point` around its center, snapping magnetically to the
@@ -325,13 +333,11 @@ pub fn rotate_battery(
     rotate_battery_with_plane(point, start_angle_offset_deg, battery, None, constraints)
 }
 
-/// Yaw the battery cell using its 8-corner tilted XY shadow when `sloped` is active.
-pub fn rotate_battery_with_plane(
+/// Yaw the cell and its rigid cable exit around its center without contour clipping.
+pub fn rotate_battery_pose(
     point: Vec2,
     start_angle_offset_deg: f64,
     battery: &MechanicalBattery,
-    sloped: Option<&SlopedUnderside>,
-    constraints: &MountMoveConstraints,
 ) -> Option<MechanicalBattery> {
     if !point.x.is_finite() || !point.y.is_finite() || !start_angle_offset_deg.is_finite() {
         return None;
@@ -347,12 +353,23 @@ pub fn rotate_battery_with_plane(
         .find(|target| normalize_battery_angle_deg(raw - target).abs() <= 1.5)
         .unwrap_or_else(|| normalize_battery_angle_deg(raw.round()));
     let cable_exit = rotated_battery_exit(battery, snapped);
-    let rotated = MechanicalBattery {
+    Some(MechanicalBattery {
         angle_deg: snapped,
         cable_exit,
         ..battery.clone()
-    };
-    battery_fits_constraints(&rotated, sloped, constraints).then_some(rotated)
+    })
+}
+
+/// Yaw the battery cell using its 8-corner tilted XY shadow when `sloped` is active.
+pub fn rotate_battery_with_plane(
+    point: Vec2,
+    start_angle_offset_deg: f64,
+    battery: &MechanicalBattery,
+    sloped: Option<&SlopedUnderside>,
+    constraints: &MountMoveConstraints,
+) -> Option<MechanicalBattery> {
+    rotate_battery_pose(point, start_angle_offset_deg, battery)
+        .filter(|rotated| battery_fits_constraints(rotated, sloped, constraints))
 }
 
 /// Mount keep-out radius from its kind and diameters.

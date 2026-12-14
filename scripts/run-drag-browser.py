@@ -502,11 +502,17 @@ class Smoke:
     def open_case_build_menu(self):
         trigger = '[data-dock-menu="build"]'
         expanded = "document.querySelector(arguments[0])?.getAttribute('aria-expanded')"
-        if self.evaluate(expanded, trigger) != "true":
-            self.button("Build")
-        # A trigger click while a dropdown is releasing focus can land before the
-        # menu state settles; wait for the flyout instead of assuming it opened.
-        wait_for(lambda: self.evaluate(expanded, trigger) == "true", "Build menu open", 5)
+        # A trigger click while a dropdown is releasing focus or layout is shifting
+        # can land before the menu state settles; retry cleanly on timeout.
+        for attempt in range(3):
+            if self.evaluate(expanded, trigger) != "true":
+                self.button("Build")
+            try:
+                wait_for(lambda: self.evaluate(expanded, trigger) == "true", "Build menu open", 5)
+                return
+            except RuntimeError:
+                if attempt == 2:
+                    raise
 
     def close_case_build_menu(self):
         trigger = '[data-dock-menu="build"]'
@@ -982,22 +988,36 @@ class Smoke:
         # Stash a renderer instance for pick scans via one canonical upload.
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
 
-        # A direct grab uses the same layer cut without opening the draft toolbar.
-        direct = self.case_handle_point("gasket-handle:")
-        original = self.case_live_state()
-        revision = self.project()["revision"]
-        input_actions(self.browser, "pointer", move(direct["x"], direct["y"]), DOWN)
-        self.require_layer_slice()
-        require(not self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"),
-                "a direct grab must not start a deferred placement session")
-        input_actions(self.browser, "pointer", UP)
-        wait_for(lambda: (state := self.case_live_state())["cameraPose"]
-                 and all(abs(a - b) <= 1e-3 for a, b in zip(state["cameraPose"], original["cameraPose"], strict=True))
-                 and all(state["state"].get(key) == original["state"].get(key)
-                         for key in ("view", "sectionZMm", "dimNonSelected", "translucentAssembly",
-                                     "forceShowHardware")), "direct grab restores the entry view", 15)
-        require(self.project()["revision"] == revision, "a stationary grab must not commit")
-        print("PASS direct Case grab slices and restores without an edit", flush=True)
+        # Outside any active edit mode (49323b32a), Case edit handles stay hidden and unpickable.
+        idle_handles = self.evaluate("""(() => {
+            const probe = window.caseLive;
+            const canvas = document.querySelector('canvas[data-scene-submissions]');
+            if (!probe?.renderer || !canvas) return null;
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / Math.max(1, rect.width);
+            const scaleY = canvas.height / Math.max(1, rect.height);
+            const found = [];
+            for (let y = 5; y < rect.height; y += 8) {
+                for (let x = 5; x < rect.width; x += 8) {
+                    if (document.elementFromPoint(rect.left + x, rect.top + y) !== canvas) continue;
+                    let id = null;
+                    try { id = probe.renderer.pick(x * scaleX, y * scaleY); } catch { return null; }
+                    if (id && (
+                        id.startsWith('gasket-handle:')
+                        || id.startsWith('case-mount:')
+                        || id.startsWith('case-magnetic-rail:')
+                        || id === 'case-battery'
+                        || id === 'case-battery-rotate'
+                    )) {
+                        found.push(id);
+                    }
+                }
+            }
+            return found;
+        })()""")
+        require(idle_handles == [],
+                f"expected hidden edit handles when edit mode is inactive, picked {idle_handles}")
+        print("PASS Case idle handles stay hidden outside edit mode", flush=True)
 
         # --- Gasket drag: red over a blocker before pointer-up, clear, save.
         self.button("Edit gaskets")
@@ -1548,6 +1568,8 @@ class Smoke:
         """Exercise battery placement search preview, height-map overlay, and vertical section."""
         before_battery = self.project()
         self._toggle_battery_envelope(True)
+        wait_for(lambda: self.exact_geometry_ready(),
+                 "exact geometry after enabling battery", 120)
         enabled_project = self.project()
 
         self.placement_open(target="Edit battery")

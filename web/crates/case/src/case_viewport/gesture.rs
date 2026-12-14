@@ -9,7 +9,8 @@
 use super::placement_draft::PlacementDraftController;
 use super::selection::CaseSelection;
 use crate::case_gesture_math::{
-    MountMoveConstraints, move_battery_with_plane, move_case_mount, rotate_battery_with_plane,
+    MountMoveConstraints, move_battery_with_plane, move_case_mount, rotate_battery_pose,
+    rotate_battery_with_plane, translate_battery_pose,
 };
 use crate::case_handles::{battery_constraints, mechanical_mounts, mount_constraints};
 use crate::case_live_preview::format_obstacle_summary;
@@ -46,12 +47,13 @@ enum DragMotion {
         collection: Collection,
         limits: Option<(Vec<Mount>, MountMoveConstraints)>,
     },
-    /// The cell and its cable exit move together, within the bottom case.
+    /// The cell and its cable exit move together. `constraints` holds the case
+    /// bounds an instant drag must stay inside; a placement session allows red positions instead.
     Battery {
         mode: BatteryDragMode,
         before: MechanicalBattery,
         sloped: Option<SlopedUnderside>,
-        constraints: MountMoveConstraints,
+        constraints: Option<MountMoveConstraints>,
     },
 }
 
@@ -94,7 +96,8 @@ impl CaseGestureDraft {
                 sloped,
                 constraints,
             } => {
-                let next = move_battery(*mode, point, before, sloped.as_ref(), constraints)?;
+                let next =
+                    move_battery(*mode, point, before, sloped.as_ref(), constraints.as_ref())?;
                 placement.set_battery(next)
             }
         }
@@ -127,15 +130,27 @@ fn move_battery(
     point: Vec2,
     before: &MechanicalBattery,
     sloped: Option<&SlopedUnderside>,
-    constraints: &MountMoveConstraints,
+    constraints: Option<&MountMoveConstraints>,
 ) -> Result<MechanicalBattery, String> {
     match mode {
-        BatteryDragMode::Move => move_battery_with_plane(point, before, sloped, constraints)
-            .ok_or_else(|| "Battery placement blocked by the case edge or openings.".to_owned()),
+        BatteryDragMode::Move => match constraints {
+            Some(constraints) => move_battery_with_plane(point, before, sloped, constraints),
+            None => translate_battery_pose(point, before),
+        }
+        .ok_or_else(|| "Battery placement blocked by the case edge or openings.".to_owned()),
         BatteryDragMode::Rotate {
             start_angle_offset_deg,
-        } => rotate_battery_with_plane(point, start_angle_offset_deg, before, sloped, constraints)
-            .ok_or_else(|| "Battery rotation blocked by the case edge or openings.".to_owned()),
+        } => match constraints {
+            Some(constraints) => rotate_battery_with_plane(
+                point,
+                start_angle_offset_deg,
+                before,
+                sloped,
+                constraints,
+            ),
+            None => rotate_battery_pose(point, start_angle_offset_deg, before),
+        }
+        .ok_or_else(|| "Battery rotation blocked by the case edge or openings.".to_owned()),
     }
 }
 
@@ -372,7 +387,11 @@ fn start_drag(
                     mode,
                     before: battery,
                     sloped,
-                    constraints: battery_constraints(ctx.scene)?,
+                    constraints: if instant {
+                        Some(battery_constraints(ctx.scene)?)
+                    } else {
+                        None
+                    },
                 },
                 instant_prompt,
                 session_prompt,
@@ -726,12 +745,61 @@ mod tests {
             Vec2 { x: 50.0, y: 80.0 },
             &before,
             None,
-            &constraints,
+            Some(&constraints),
         )
         .expect("a quarter turn fits the free cell");
         assert_eq!(next.at, before.at, "rotation must not translate the cell");
         assert!((next.angle_deg - 90.0).abs() < 1e-9);
         assert_ne!(next.cable_exit, before.cable_exit);
+
+        // Placement-session drags omit contour clipping so out-of-bounds moves and
+        // rotations evaluate live red blockers instead of freezing on the start pose.
+        let oob = Vec2 { x: 96.0, y: 95.0 };
+        assert!(
+            move_battery(
+                BatteryDragMode::Move,
+                oob,
+                &before,
+                None,
+                Some(&constraints)
+            )
+            .is_err()
+        );
+        let moved = move_battery(BatteryDragMode::Move, oob, &before, None, None)
+            .expect("placement session allows moving past contour for live red evaluation");
+        assert_eq!(moved.at, oob);
+        let tight = MountMoveConstraints {
+            outer: vec![vec![
+                Vec2 { x: 32.0, y: 38.0 },
+                Vec2 { x: 70.0, y: 38.0 },
+                Vec2 { x: 70.0, y: 62.0 },
+                Vec2 { x: 32.0, y: 62.0 },
+            ]],
+            holes: Vec::new(),
+        };
+        assert!(
+            move_battery(
+                BatteryDragMode::Rotate {
+                    start_angle_offset_deg: 0.0,
+                },
+                Vec2 { x: 50.0, y: 80.0 },
+                &before,
+                None,
+                Some(&tight),
+            )
+            .is_err()
+        );
+        let rotated = move_battery(
+            BatteryDragMode::Rotate {
+                start_angle_offset_deg: 0.0,
+            },
+            Vec2 { x: 50.0, y: 80.0 },
+            &before,
+            None,
+            None,
+        )
+        .expect("placement session allows rotating past contour for live red evaluation");
+        assert!((rotated.angle_deg - 90.0).abs() < 1e-9);
     }
 
     #[test]

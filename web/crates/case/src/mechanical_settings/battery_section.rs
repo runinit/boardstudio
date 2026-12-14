@@ -275,8 +275,8 @@ pub fn BatterySectionCard(
                                 "Off cut plane"
                             }
                             ul { class: "m-0 grid min-w-0 list-none gap-1 p-0",
-                                for item in section.off_cut_obstacles.iter() {
-                                    li { key: "{item.id}", class: "flex min-w-0 flex-wrap items-center justify-between gap-1 text-[0.72rem]",
+                                for (idx, item) in section.off_cut_obstacles.iter().enumerate() {
+                                    li { key: "offcut-{idx}-{item.id}", class: "flex min-w-0 flex-wrap items-center justify-between gap-1 text-[0.72rem]",
                                         span { class: "font-medium text-foreground",
                                             "{item.label} ({role_label(item.role)})"
                                         }
@@ -295,8 +295,8 @@ pub fn BatterySectionCard(
                     dl {
                         "data-testid": "battery-section-text",
                         class: "m-0 grid min-w-0 grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3 gap-y-1 text-[0.72rem]",
-                        for (idx, (term, value)) in section.text_summary.iter().enumerate() {
-                            dt { key: "{idx}-{term}", class: "font-medium text-muted-foreground", "{term}" }
+                        for (term, value) in section.text_summary.iter() {
+                            dt { class: "font-medium text-muted-foreground", "{term}" }
                             dd { class: "m-0 min-w-0 break-words text-right text-foreground", "{value}" }
                         }
                     }
@@ -396,17 +396,21 @@ fn SectionSvgDiagram(
             role: "img",
             "aria-label": "{aria_label}",
             // Sandwich stack layers when present.
-            for layer in section.sandwich_layers.iter() {
-                if layer.z_min_mm.is_finite() && layer.z_max_mm.is_finite() {
-                    rect {
-                        x: "{x_left:.2}",
-                        y: "{tf.map_z(layer.z_max_mm):.2}",
-                        width: "{(x_right - x_left).max(4.0):.2}",
-                        height: "{(tf.map_z(layer.z_min_mm) - tf.map_z(layer.z_max_mm)).max(1.5):.2}",
-                        fill: "var(--secondary)",
-                        stroke: "var(--border)",
-                        stroke_width: "0.75",
-                    }
+            for (idx, layer) in section
+                .sandwich_layers
+                .iter()
+                .enumerate()
+                .filter(|(_, layer)| layer.z_min_mm.is_finite() && layer.z_max_mm.is_finite())
+            {
+                rect {
+                    key: "layer-{idx}",
+                    x: "{x_left:.2}",
+                    y: "{tf.map_z(layer.z_max_mm):.2}",
+                    width: "{(x_right - x_left).max(4.0):.2}",
+                    height: "{(tf.map_z(layer.z_min_mm) - tf.map_z(layer.z_max_mm)).max(1.5):.2}",
+                    fill: "var(--secondary)",
+                    stroke: "var(--border)",
+                    stroke_width: "0.75",
                 }
             }
             // Outer bottom profile polyline (captures local typing/tenting slope along cut).
@@ -479,7 +483,7 @@ fn SectionSvgDiagram(
                 }
             }
             // Cut-plane obstacles (excluding off-cut items).
-            for obs in section.obstacles.iter() {
+            for (idx, obs) in section.obstacles.iter().enumerate() {
                 {
                     let (fill, stroke) = obstacle_colors(obs.role, obs.is_limiting);
                     let x = tf.map_s(obs.s_min_mm.min(obs.s_max_mm));
@@ -488,7 +492,7 @@ fn SectionSvgDiagram(
                     let h = (tf.map_z(obs.z_min_mm.min(obs.z_max_mm)) - y).max(2.0);
                     rsx! {
                         rect {
-                            key: "obs-{obs.id}",
+                            key: "obs-{idx}-{obs.id}",
                             x: "{x:.2}",
                             y: "{y:.2}",
                             width: "{w:.2}",
@@ -904,5 +908,58 @@ mod tests {
             "data-testid",
             "battery-section-height-bracket"
         ));
+    }
+
+    #[test]
+    fn rerendering_open_section_updates_summary_without_key_panic() {
+        use boardstudio_web_ui_model::store::PtrRc;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        #[component]
+        fn Harness(slot: PtrRc<Cell<Option<Signal<BatteryVerticalSection>>>>) -> Element {
+            let sig = use_signal(|| sample_section(false, true));
+            slot.0.set(Some(sig));
+            rsx! {
+                BatterySectionCard {
+                    section: sig(),
+                    open: true,
+                    on_open_change: move |_| {},
+                }
+            }
+        }
+
+        let slot = PtrRc(Rc::new(Cell::new(None)));
+        let mut dom = VirtualDom::new_with_props(Harness, HarnessProps { slot: slot.clone() });
+        dom.rebuild_to_vec();
+        assert!(contains_rendered_text(&dom, "20.0 mm (+1.0 mm)"));
+
+        let mut sig = slot.0.get().expect("harness initialized section signal");
+        let mut next = sample_section(false, false);
+        next.obstacles.push(SectionObstacle {
+            id: "sw9".to_owned(),
+            label: "SW10".to_owned(),
+            role: SectionObstacleRole::Stackable,
+            s_min_mm: -8.0,
+            s_max_mm: -4.0,
+            z_min_mm: -3.6,
+            z_max_mm: -1.6,
+            is_limiting: false,
+        });
+        next.text_summary = vec![
+            ("Cut plane".to_owned(), "Through cell and SW10".to_owned()),
+            ("Inner floor".to_owned(), "-6.5 mm".to_owned()),
+            ("Total height".to_owned(), "19.0 mm (Unchanged)".to_owned()),
+        ];
+        sig.set(next);
+        dom.render_immediate_to_vec();
+        assert!(contains_rendered_text(&dom, "19.0 mm (Unchanged)"));
+
+        let mut shrunk = sample_section(true, false);
+        shrunk.obstacles.clear();
+        shrunk.text_summary = vec![("Cut plane".to_owned(), "Schematic fallback".to_owned())];
+        sig.set(shrunk);
+        dom.render_immediate_to_vec();
+        assert!(contains_rendered_text(&dom, "Schematic fallback"));
     }
 }
