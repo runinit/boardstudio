@@ -3727,7 +3727,26 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
         "Move the battery or raise the maximum height limit."
     ));
 
-    // 4. Tiny over-limit state (2e-6 mm excess) upgrades precision up to 6 decimals.
+    // 4. Exact 1e-6 tolerance boundary matches compiler acceptance (no false UI violation).
+    let tol_dom = render_case(Some(18.0), Some(18.000001));
+    assert!(contains_rendered_text(
+        &tol_dom,
+        "Case height 18.0 mm · max 18.0 mm"
+    ));
+    assert!(contains_rendered_text(
+        &tol_dom,
+        "0° typing angle · max 18.0 mm"
+    ));
+    assert!(contains_rendered_text(
+        &tol_dom,
+        "Resolved total: 18.0 mm · within 18 mm limit"
+    ));
+    assert!(!contains_rendered_text(
+        &tol_dom,
+        "Move the battery or raise the maximum height limit."
+    ));
+
+    // 5. Tiny over-limit state (2e-6 mm excess) upgrades precision up to 6 decimals across summary, accordion, and alert.
     let tiny_dom = render_case(Some(18.0), Some(18.000002));
     assert!(contains_rendered_text(
         &tiny_dom,
@@ -3735,7 +3754,26 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
     ));
     assert!(contains_rendered_text(
         &tiny_dom,
+        "0° typing angle · max 18.000000 mm · over limit"
+    ));
+    assert!(contains_rendered_text(
+        &tiny_dom,
         "Exceeds limit by 0.000002 mm · needs 18.000002 mm"
+    ));
+
+    // 6. Compliant 6-decimal cap preserves full precision without rounding to 1 or 2 decimals.
+    let fine_cap_dom = render_case(Some(18.000002), Some(18.0));
+    assert!(contains_rendered_text(
+        &fine_cap_dom,
+        "Case height 18.0 mm · max 18.000002 mm"
+    ));
+    assert!(contains_rendered_text(
+        &fine_cap_dom,
+        "0° typing angle · max 18.000002 mm"
+    ));
+    assert!(contains_rendered_text(
+        &fine_cap_dom,
+        "Resolved total: 18.0 mm · within 18.000002 mm limit"
     ));
 }
 

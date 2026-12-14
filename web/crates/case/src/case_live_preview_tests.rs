@@ -883,3 +883,70 @@ fn qualitative_obstacle_omits_synthetic_deficit_in_callout_summary_and_blocker_r
     assert_eq!(detail, "Closure screw reach exceeded");
     assert!(!detail.contains("1.0"), "{detail}");
 }
+
+#[test]
+fn max_height_callout_preserves_sub_tenth_and_micro_precision_without_negative_zero() {
+    let refs = BTreeMap::new();
+
+    // 1. Qualitative 2e-6 mm max-height obstacle renders exact 6-decimal callout (never -0.0 mm).
+    let real_micro = PlacementObstacle {
+        blocker_id: "max-height".into(),
+        kind: PlacementObstacleKind::CaseExterior,
+        label: "exceeds 18.000000 mm height limit (+0.000002 mm)".into(),
+        deficit_mm: 2e-6,
+        near: false,
+        qualitative: true,
+        marker_pose: MarkerPose {
+            at: v(40.0, 30.0),
+            z: -3.0,
+        },
+    };
+    let micro_callout = placement_callout_text(&real_micro, &refs);
+    assert!(micro_callout.contains("+0.000002 mm"), "{micro_callout}");
+    assert!(!micro_callout.contains("-0.0 mm"), "{micro_callout}");
+
+    // 2. Non-qualitative fallback on "max-height" also avoids -0.0 mm.
+    let synth_micro = PlacementObstacle {
+        qualitative: false,
+        label: "exceeds 18.000000 mm height limit".into(),
+        ..real_micro
+    };
+    let evals = [PlacementEvaluation {
+        item_id: "battery".into(),
+        geometry: None,
+        obstacles: vec![synth_micro],
+        mirrored: None,
+        battery_fit: None,
+    }];
+    let worst = placement_worst_callout(&evals, None, &refs).expect("worst callout");
+    assert!(worst.text.contains("+0.000002 mm"), "{}", worst.text);
+    assert!(!worst.text.contains("-0.0 mm"), "{}", worst.text);
+
+    // 3. 20.12 vs 20.06 (0.06 mm excess) preserves 0.06 mm across callout and summary.
+    let mid = PlacementObstacle {
+        blocker_id: "max-height".into(),
+        kind: PlacementObstacleKind::CaseExterior,
+        label: "exceeds 20.06 mm height limit (+0.06 mm)".into(),
+        deficit_mm: 0.06,
+        near: false,
+        qualitative: true,
+        marker_pose: MarkerPose {
+            at: v(40.0, 30.0),
+            z: -3.0,
+        },
+    };
+    let mid_evals = [PlacementEvaluation {
+        item_id: "battery".into(),
+        geometry: None,
+        obstacles: vec![mid.clone()],
+        mirrored: None,
+        battery_fit: None,
+    }];
+    let mid_worst = placement_worst_callout(&mid_evals, None, &refs).expect("0.06 mm callout");
+    assert!(mid_worst.text.contains("+0.06 mm"), "{}", mid_worst.text);
+    assert!(
+        format_obstacle_summary(&mid).contains("+0.06 mm"),
+        "{}",
+        format_obstacle_summary(&mid)
+    );
+}

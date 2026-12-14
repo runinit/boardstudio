@@ -589,12 +589,20 @@ fn project_battery_conflict(
             }
             BatteryBlockReason::UnknownObstacle {
                 owner_id,
-                kind: _,
+                kind,
                 reason,
             } => {
-                covered_blockers.insert(owner_id.clone());
-                let part_ref = part_references.get(owner_id).map(String::as_str);
-                let target = part_ref.unwrap_or(owner_id.as_str());
+                let normalized_id = if owner_id.is_empty() {
+                    match kind {
+                        KeepoutKind::PortAccessCorridor => "port",
+                        _ => "keepout",
+                    }
+                } else {
+                    owner_id.as_str()
+                };
+                covered_blockers.insert(normalized_id.to_owned());
+                let part_ref = part_references.get(normalized_id).map(String::as_str);
+                let target = part_ref.unwrap_or(normalized_id);
                 let detail = match reason {
                     UnknownObstacleReason::MissingGeometry => {
                         format!(
@@ -648,12 +656,20 @@ fn project_battery_conflict(
                 push_unique(&mut detail_lines, detail);
             }
             BatteryBlockReason::ObstacleIntersection(hit) => {
-                covered_blockers.insert(hit.owner_id.clone());
-                let part_ref = part_references.get(&hit.owner_id).map(String::as_str);
+                let normalized_id = if hit.owner_id.is_empty() {
+                    match hit.kind {
+                        KeepoutKind::PortAccessCorridor => "port",
+                        _ => "keepout",
+                    }
+                } else {
+                    hit.owner_id.as_str()
+                };
+                covered_blockers.insert(normalized_id.to_owned());
+                let part_ref = part_references.get(normalized_id).map(String::as_str);
                 let eval_label = evaluation
                     .obstacles
                     .iter()
-                    .find(|o| !o.near && o.blocker_id == hit.owner_id)
+                    .find(|o| !o.near && o.blocker_id == normalized_id)
                     .map(|o| o.label.as_str());
                 let headline = if hit.kind == KeepoutKind::PortAccessCorridor {
                     "Cable corridor blocked".to_owned()

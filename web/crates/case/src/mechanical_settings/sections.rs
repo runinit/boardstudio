@@ -125,8 +125,9 @@ pub(super) fn CaseBuildSummary(
             .max_height_mm
             .filter(|limit| limit.is_finite() && *limit > 0.0)
         {
-            let excess = height - limit;
-            if excess > 1e-6 {
+            if boardstudio_core_mechanical::mechanical::battery_fit::exceeds_height_limit(
+                height, limit,
+            ) {
                 let h = crate::placement_types::format_mm_with_violation_precision(
                     height, height, limit,
                 );
@@ -135,7 +136,8 @@ pub(super) fn CaseBuildSummary(
                 );
                 format!("Case height {h} mm · max {l} mm")
             } else {
-                format!("Case height {height:.1} mm · max {limit:.1} mm")
+                let l = super::exterior_profile::format_cap_summary_mm(limit);
+                format!("Case height {height:.1} mm · max {l} mm")
             }
         } else {
             format!("Case height {height:.1} mm")

@@ -204,16 +204,50 @@ pub(crate) fn shared_cap_seed_height_mm(
     tallest
 }
 
+pub(crate) fn cap_display_precision(resolved_height_mm: Option<f64>, limit_mm: f64) -> usize {
+    let mut decimals = 2usize;
+    if let Some(resolved) = resolved_height_mm.filter(|h| h.is_finite() && *h > 0.0)
+        && boardstudio_core_mechanical::mechanical::battery_fit::exceeds_height_limit(
+            resolved, limit_mm,
+        )
+    {
+        decimals = decimals.max(
+            boardstudio_core_mechanical::mechanical::battery_fit::violation_display_decimals(
+                resolved, limit_mm,
+            ),
+        );
+    }
+    if limit_mm.is_finite() && limit_mm > 0.0 {
+        for d in 2..=6 {
+            let scale = 10_f64.powi(d as i32);
+            if (limit_mm - (limit_mm * scale).round() / scale).abs() <= 1e-9 {
+                return decimals.max(d);
+            }
+        }
+        return decimals.max(6);
+    }
+    decimals
+}
+
+pub(crate) fn format_cap_summary_mm(limit_mm: f64) -> String {
+    if (limit_mm - (limit_mm * 10.0).round() / 10.0).abs() <= 1e-9 {
+        format!("{limit_mm:.1}")
+    } else {
+        format_numeric(limit_mm, cap_display_precision(None, limit_mm))
+    }
+}
+
 pub(crate) fn height_violation_notice(
     resolved_height_mm: Option<f64>,
     max_height_mm: Option<f64>,
 ) -> Option<String> {
     let resolved = resolved_height_mm.filter(|v| v.is_finite() && *v > 0.0)?;
     let limit = max_height_mm.filter(|v| v.is_finite() && *v > 0.0)?;
-    let excess = resolved - limit;
-    if excess <= 1e-6 {
+    if !boardstudio_core_mechanical::mechanical::battery_fit::exceeds_height_limit(resolved, limit)
+    {
         return None;
     }
+    let excess = (resolved - limit).max(0.0);
     let excess_txt = format_mm_with_violation_precision(excess, resolved, limit);
     let req_txt = format_mm_with_violation_precision(resolved, resolved, limit);
     Some(format!(
@@ -229,13 +263,19 @@ pub(crate) fn resolved_height_summary(
     let resolved = resolved_height_mm.filter(|v| v.is_finite() && *v > 0.0);
     match (resolved, limit) {
         (Some(h), None) => Some(format!("Resolved total: {h:.1} mm · Automatic")),
-        (Some(h), Some(l)) if h <= l + 1e-6 => Some(format!(
-            "Resolved total: {h:.1} mm · within {} mm limit",
-            format_numeric(l, 2)
-        )),
+        (Some(h), Some(l))
+            if !boardstudio_core_mechanical::mechanical::battery_fit::exceeds_height_limit(
+                h, l,
+            ) =>
+        {
+            Some(format!(
+                "Resolved total: {h:.1} mm · within {} mm limit",
+                format_numeric(l, cap_display_precision(Some(h), l))
+            ))
+        }
         (None, Some(l)) => Some(format!(
             "Maximum total height capped at {} mm",
-            format_numeric(l, 2)
+            format_numeric(l, cap_display_precision(None, l))
         )),
         _ => None,
     }
@@ -319,7 +359,13 @@ pub(crate) fn ExteriorProfileSection(
     let height_hint = resolved_height_summary(resolved_height_mm, profile.max_height_mm);
     let mut summary = format!("{:.1}° typing angle", profile.typing_angle_deg).replace(".0°", "°");
     if let Some(limit) = profile.max_height_mm.filter(|v| v.is_finite() && *v > 0.0) {
-        summary.push_str(&format!(" · max {limit:.1} mm"));
+        let limit_text = match resolved_height_mm.filter(|r| {
+            boardstudio_core_mechanical::mechanical::battery_fit::exceeds_height_limit(*r, limit)
+        }) {
+            Some(resolved) => format_mm_with_violation_precision(limit, resolved, limit),
+            None => format_cap_summary_mm(limit),
+        };
+        summary.push_str(&format!(" · max {limit_text} mm"));
     }
     if violation.is_some() {
         summary.push_str(" · over limit");
@@ -413,7 +459,7 @@ pub(crate) fn ExteriorProfileSection(
                         "Maximum height",
                         Some("mm"),
                         (MAX_HEIGHT_MIN_MM, None, 0.5),
-                        2,
+                        cap_display_precision(resolved_height_mm, limit),
                         limit,
                         {
                             let profile_for_value = profile.clone();
@@ -650,10 +696,21 @@ mod tests {
             Some("Exceeds limit by 0.000002 mm · needs 18.000002 mm")
         );
         assert_eq!(
+            height_violation_notice(Some(20.12), Some(20.06)).as_deref(),
+            Some("Exceeds limit by 0.06 mm · needs 20.12 mm")
+        );
+        assert_eq!(
             height_violation_notice(Some(20.101), Some(20.051)).as_deref(),
             Some("Exceeds limit by 0.05 mm · needs 20.10 mm")
         );
         assert!(height_violation_notice(Some(20.0 + 5e-7), Some(20.0)).is_none());
+        assert!(height_violation_notice(Some(18.000001), Some(18.0)).is_none());
+
+        assert_eq!(cap_display_precision(Some(18.000002), 18.0), 6);
+        assert_eq!(cap_display_precision(None, 18.000002), 6);
+        assert_eq!(cap_display_precision(None, 20.0), 2);
+        assert_eq!(format_cap_summary_mm(20.0), "20.0");
+        assert_eq!(format_cap_summary_mm(18.000002), "18.000002");
 
         assert_eq!(
             crate::case_live_preview::format_blocked_obstacle(
@@ -663,6 +720,15 @@ mod tests {
                 0.000002,
             ),
             "Maximum height 18.000000 mm (+0.000002 mm)"
+        );
+        assert_eq!(
+            crate::case_live_preview::format_blocked_obstacle(
+                boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacleKind::CaseExterior,
+                "max-height",
+                Some("exceeds 20.06 mm height limit"),
+                0.06,
+            ),
+            "exceeds 20.06 mm height limit (+0.06 mm)"
         );
 
         let (draft_on, patch_on) = toggle_max_height_action(&empty, true, Some(18.34));

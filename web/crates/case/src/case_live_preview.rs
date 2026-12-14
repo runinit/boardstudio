@@ -904,6 +904,14 @@ fn placement_callout_text(
         .map_or(obstacle.label.as_str(), String::as_str);
     if !obstacle.near && obstacle.qualitative {
         format!("\u{26a0} {label}")
+    } else if !obstacle.near
+        && obstacle.kind == PlacementObstacleKind::CaseExterior
+        && obstacle.blocker_id == "max-height"
+    {
+        let excess_txt = boardstudio_core_mechanical::mechanical::battery_fit::format_excess_mm(
+            obstacle.deficit_mm,
+        );
+        format!("\u{26a0} +{excess_txt} mm \u{b7} {label}")
     } else if !obstacle.near {
         format!("\u{26a0} -{:.1} mm \u{b7} {label}", obstacle.deficit_mm)
     } else {
