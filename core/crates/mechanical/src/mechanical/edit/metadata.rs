@@ -283,8 +283,9 @@ fn mount_metadata(mount: &MountChange) -> ChangeMetadata {
             ..effects(true, true)
         },
         // Setting the whole suspension list is explicit, so an emptied Auto list
-        // stays empty; setting the closure list refills it like other closure edits.
+        // stays empty and does not implicitly initialize absent closures.
         MountChange::SetSuspensionMounts(_) => ChangeMetadata {
+            initializes_closures: false,
             refills_auto_suspension: false,
             pair_sync: Feature(MechanicalFeatureKind::Mount),
             ..effects(true, true)
@@ -295,7 +296,11 @@ fn mount_metadata(mount: &MountChange) -> ChangeMetadata {
             pair_sync: closure,
             ..effects(true, true)
         },
-        // Pins are a member-local list beside the closure mounts.
-        MountChange::SetClosurePins(_) => BASE,
+        // Pins are a member-local list beside the closure mounts and must never
+        // implicitly initialize absent closures.
+        MountChange::SetClosurePins(_) => ChangeMetadata {
+            initializes_closures: false,
+            ..BASE
+        },
     }
 }

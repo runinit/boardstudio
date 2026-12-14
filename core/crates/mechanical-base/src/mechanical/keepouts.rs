@@ -641,6 +641,32 @@ pub fn compiled_mount_z_band(
     plate_bottom: f64,
     stack_range: (f64, f64),
 ) -> (f64, f64) {
+    compiled_mount_z_band_with_closure_mode(
+        mount,
+        is_closure,
+        config,
+        floor_z,
+        pcb_bottom,
+        plate_bottom,
+        stack_range,
+        false,
+    )
+}
+
+/// Like [`compiled_mount_z_band`], optionally evaluating unauthored `Rigid`/`Tray`
+/// closures with their explicit `mount.height` (`closure_boss_span`) to preview
+/// newly materialized `SetClosureMounts` persistence before commit.
+#[allow(clippy::too_many_arguments)]
+pub fn compiled_mount_z_band_with_closure_mode(
+    mount: &Mount,
+    is_closure: bool,
+    config: &MechanicalConfiguration,
+    floor_z: f64,
+    pcb_bottom: f64,
+    plate_bottom: f64,
+    stack_range: (f64, f64),
+    assume_authored_closures: bool,
+) -> (f64, f64) {
     let plate_top = plate_bottom + config.plate_thickness;
     let valid = |lo: f64, hi: f64| lo.is_finite() && hi.is_finite() && hi > lo + 1e-6;
     if is_closure {
@@ -676,7 +702,7 @@ pub fn compiled_mount_z_band(
                 if mount.kind != MountKind::Boss {
                     return stack_range;
                 }
-                if config.has_authored_closure_mounts() {
+                if config.has_authored_closure_mounts() || assume_authored_closures {
                     let (z_from, z_to) = closure_boss_span(mount, floor_z);
                     return if z_from.is_finite() && z_to.is_finite() && z_to > z_from {
                         (z_from, z_to)

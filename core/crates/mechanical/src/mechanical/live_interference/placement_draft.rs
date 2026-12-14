@@ -14,7 +14,7 @@
 //! [`commit_placement_draft`] or the engine's single
 //! `EditOperation::ApplyMechanicalEdits` operation: one revision, one Undo.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::geometry::{evaluate, lower_peer, magnetic_target, peer_gaps, signed_gap};
 use super::lowering::{
@@ -393,6 +393,10 @@ pub struct MirrorPartner {
     pub instance_id: String,
     pub mapping: Pose2,
     pub feature_links: BTreeMap<(MechanicalFeatureKind, String), MirrorFeatureLink>,
+    /// Existing local-only features stored directly in the editing half's own
+    /// configuration without a `pair.features` entry, matching persistence in
+    /// `closures.rs` (only newly added features join the pair by default).
+    pub local_only_features: BTreeSet<(MechanicalFeatureKind, String)>,
 }
 
 impl MirrorPartner {
@@ -400,9 +404,8 @@ impl MirrorPartner {
     /// second member the inverse map is returned: the pair map's linear part is
     /// an involution, so the inverse is `Pose2 { rotation, at: -L(at) }`.
     pub fn for_instance(document: &ProjectDoc, instance_id: &str) -> Option<Self> {
-        let pair = document
-            .hardware
-            .as_ref()?
+        let hardware = document.hardware.as_ref()?;
+        let pair = hardware
             .pairs
             .iter()
             .find(|pair| pair.members.iter().any(|member| member == instance_id))?;
@@ -435,10 +438,37 @@ impl MirrorPartner {
                 },
             );
         }
+        let mut local_only_features = BTreeSet::new();
+        if let Some(config) = hardware
+            .instances
+            .iter()
+            .find(|inst| inst.id == instance_id)
+            .and_then(|inst| inst.mechanical.as_ref())
+        {
+            let mut record_local = |kind: MechanicalFeatureKind, id: &str| {
+                let key = (kind, id.to_owned());
+                if !feature_links.contains_key(&key) {
+                    local_only_features.insert(key);
+                }
+            };
+            for mount in &config.mounts {
+                record_local(MechanicalFeatureKind::Mount, &mount.id);
+            }
+            for closure in config.closure_mounts.iter().flatten() {
+                record_local(MechanicalFeatureKind::ClosureMount, &closure.mount.id);
+            }
+            for support in &config.gasket_supports {
+                record_local(MechanicalFeatureKind::GasketSupport, &support.id);
+            }
+            for rail in config.magnetic_rails.iter().flatten() {
+                record_local(MechanicalFeatureKind::MagneticRail, &rail.id);
+            }
+        }
         Some(Self {
             instance_id: other_id,
             mapping,
             feature_links,
+            local_only_features,
         })
     }
 
@@ -521,6 +551,9 @@ impl MirrorPartner {
             // The battery is a per-half cell, not a paired feature.
             PlacementItem::Battery { .. } => return None,
         };
+        if self.local_only_features.contains(&key) {
+            return None;
+        }
         let partner_id = match self.feature_links.get(&key) {
             Some(link) if !link.linked => return None,
             Some(link) => Some(link.partner_feature_id.as_str()),
@@ -903,6 +936,143 @@ impl PlacementDraft {
             })
     }
 
+    fn mounts_equal_unordered(a: &[Mount], b: &[Mount]) -> bool {
+        a.len() == b.len()
+            && a.iter().all(|mount| b.contains(mount))
+            && b.iter().all(|mount| a.contains(mount))
+    }
+
+    fn mounts_collection_changed(
+        &self,
+        base: &PlacementDraft,
+        collection: MountCollection,
+    ) -> bool {
+        !Self::mounts_equal_unordered(
+            &self.committed_mounts(collection),
+            &base.committed_mounts(collection),
+        )
+    }
+
+    /// True when applying this draft against `base` will emit `SetClosureMounts`
+    /// for previously unauthored closure mounts (including order-insensitive
+    /// edits such as additions, moves, or removal-only changes).
+    pub fn will_materialize_unauthored_closures(&self, base: &PlacementDraft) -> bool {
+        self.closures_were_unauthored
+            && self.mounts_collection_changed(base, MountCollection::Closure)
+    }
+
+    /// Every candidate item from `self` or `base` that lowering against `base`
+    /// will submit as a pair-syncable edit (`SetSuspensionMounts`,
+    /// `SetClosureMounts`, `SetGasketSupportPlacement`/`Reset`, or
+    /// `MagneticRail` pin/remove/upsert).
+    pub fn pair_affected_items<'a>(&'a self, base: &'a PlacementDraft) -> Vec<&'a PlacementItem> {
+        let mut items = Vec::new();
+        for collection in [MountCollection::Suspension, MountCollection::Closure] {
+            if !self.mounts_collection_changed(base, collection) {
+                continue;
+            }
+            let committed = self.committed_mounts(collection);
+            let base_committed = base.committed_mounts(collection);
+            let materialize_all =
+                collection == MountCollection::Closure && self.closures_were_unauthored;
+            for candidate in &self.candidates {
+                let PlacementItem::Mount {
+                    mount,
+                    collection: owner,
+                } = &candidate.item
+                else {
+                    continue;
+                };
+                if *owner != collection || !committed.contains(mount) {
+                    continue;
+                }
+                if materialize_all || !base_committed.contains(mount) {
+                    items.push(&candidate.item);
+                }
+            }
+            for candidate in &base.candidates {
+                let PlacementItem::Mount {
+                    mount,
+                    collection: owner,
+                } = &candidate.item
+                else {
+                    continue;
+                };
+                if *owner == collection
+                    && base_committed.contains(mount)
+                    && !committed.iter().any(|current| current.id == mount.id)
+                {
+                    items.push(&candidate.item);
+                }
+            }
+        }
+        let dropped_any_support = base
+            .supports()
+            .any(|known| !self.supports().any(|current| current.id == known.id));
+        if dropped_any_support {
+            for candidate in self.candidates.iter().chain(base.candidates.iter()) {
+                if matches!(candidate.item, PlacementItem::GasketSupport { .. }) {
+                    items.push(&candidate.item);
+                }
+            }
+        } else {
+            for candidate in &self.candidates {
+                if let PlacementItem::GasketSupport { support } = &candidate.item
+                    && !base.supports().any(|known| known == support)
+                {
+                    items.push(&candidate.item);
+                }
+            }
+        }
+        let current_pinned = self.pinned_rails();
+        let base_pinned = base.pinned_rails();
+        for candidate in &self.candidates {
+            if let PlacementItem::MagneticRail { rail } = &candidate.item {
+                let unpinned_now = !candidate.pinned && base_pinned.contains_key(rail.id.as_str());
+                let anchor_changed =
+                    current_pinned.get(rail.id.as_str()) != base_pinned.get(rail.id.as_str());
+                let item_changed = base.get(&rail.id).is_none_or(|b| b.item != candidate.item);
+                if unpinned_now || anchor_changed || item_changed {
+                    items.push(&candidate.item);
+                }
+            }
+        }
+        for candidate in &base.candidates {
+            if let PlacementItem::MagneticRail { rail } = &candidate.item
+                && self.get(&rail.id).is_none()
+            {
+                items.push(&candidate.item);
+            }
+        }
+        items
+    }
+
+    /// True when any pair-syncable change against `base` (including a newly
+    /// removed magnetic rail anchor recorded in `removed_rails`) projects onto
+    /// the partner half via `mirror`.
+    pub fn pair_affects_partner(&self, base: &PlacementDraft, mirror: &MirrorPartner) -> bool {
+        if self
+            .pair_affected_items(base)
+            .into_iter()
+            .any(|item| mirror.project_for_partner(item).is_some())
+        {
+            return true;
+        }
+        let current_pinned = self.pinned_rails();
+        self.removed_rails.iter().any(|anchor| {
+            !current_pinned.contains_key(anchor.id.as_str())
+                && !base.removed_rails.contains(anchor)
+                && !anchor.unlinked
+                && !mirror
+                    .local_only_features
+                    .contains(&(MechanicalFeatureKind::MagneticRail, anchor.id.clone()))
+                && mirror
+                    .feature_links
+                    .get(&(MechanicalFeatureKind::MagneticRail, anchor.id.clone()))
+                    .is_none_or(|link| link.linked)
+        })
+    }
+
     fn pinned_closure_ids(&self) -> Vec<String> {
         self.candidates
             .iter()
@@ -1068,10 +1238,10 @@ impl PlacementDraft {
             }
         }
         for collection in collections {
-            let mut mounts = self.committed_mounts(collection);
-            if mounts == base.committed_mounts(collection) {
+            if !self.mounts_collection_changed(base, collection) {
                 continue;
             }
+            let mut mounts = self.committed_mounts(collection);
             if collection == MountCollection::Closure
                 && self.closures_were_unauthored
                 && let (Some(floor_z), Some(plate_bottom)) =
@@ -1436,10 +1606,16 @@ impl PlacementEvaluator {
     }
 
     /// Returns the partner clearance error message when loading the partner
-    /// snapshot failed, or `None` otherwise.
+    /// snapshot failed or its loaded snapshot lacks a resolved floor datum, or
+    /// `None` otherwise.
     pub fn partner_validation_error(&self) -> Option<&str> {
         match &self.mirror_snapshot {
             MirrorSnapshotState::Unavailable(err) => Some(err.as_str()),
+            MirrorSnapshotState::Loaded(snapshot)
+                if snapshot.config.is_some() && snapshot.accepted_floor_z().is_none() =>
+            {
+                Some("partner enclosure floor datum is unavailable")
+            }
             MirrorSnapshotState::Unset | MirrorSnapshotState::Loaded(_) => None,
         }
     }
@@ -1934,12 +2110,73 @@ impl PlacementEvaluator {
         ))
     }
 
+    fn draft_materializes_unauthored_closures(
+        &self,
+        draft: &PlacementDraft,
+        extra_item: Option<&PlacementItem>,
+    ) -> bool {
+        let Some(cfg) = self.snapshot.config.as_ref() else {
+            return false;
+        };
+        if cfg.has_authored_closure_mounts()
+            || !matches!(
+                cfg.architecture,
+                EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
+            )
+        {
+            return false;
+        }
+        let accepted_count = self
+            .snapshot
+            .mounts
+            .iter()
+            .filter(|(_, collection)| *collection == MountCollection::Closure)
+            .count();
+        let draft_count = draft
+            .candidates
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.item,
+                    PlacementItem::Mount {
+                        collection: MountCollection::Closure,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let accepted_contains = |mount: &Mount| {
+            self.snapshot.mounts.iter().any(|(accepted, collection)| {
+                *collection == MountCollection::Closure && accepted == mount
+            })
+        };
+        let draft_differs = draft_count != accepted_count
+            || draft.candidates.iter().any(|c| match &c.item {
+                PlacementItem::Mount {
+                    mount,
+                    collection: MountCollection::Closure,
+                } => !accepted_contains(mount),
+                _ => false,
+            });
+        draft_differs
+            || matches!(
+                extra_item,
+                Some(PlacementItem::Mount {
+                    mount,
+                    collection: MountCollection::Closure,
+                }) if !accepted_contains(mount)
+            )
+    }
+
     /// Evaluates every draft item against the snapshot and its draft siblings.
     pub fn evaluate_draft(&mut self, draft: &PlacementDraft) -> Vec<PlacementEvaluation> {
+        let closures_materializing = self.draft_materializes_unauthored_closures(draft, None);
         draft
             .candidates
             .iter()
-            .map(|candidate| self.evaluate_item(draft, &candidate.item))
+            .map(|candidate| {
+                self.evaluate_item_inner(draft, &candidate.item, closures_materializing)
+            })
             .collect()
     }
 
@@ -1951,35 +2188,17 @@ impl PlacementEvaluator {
         draft: &PlacementDraft,
         item: &PlacementItem,
     ) -> PlacementEvaluation {
-        let draft_closures = draft.mounts(MountCollection::Closure);
-        let closures_differ_from_accepted = {
-            let accepted_closures: Vec<&Mount> = self
-                .snapshot
-                .mounts
-                .iter()
-                .filter_map(|(mount, collection)| {
-                    (*collection == MountCollection::Closure).then_some(mount)
-                })
-                .collect();
-            draft_closures.len() != accepted_closures.len()
-                || draft_closures
-                    .iter()
-                    .any(|mount| !accepted_closures.contains(&mount))
-                || matches!(
-                    item,
-                    PlacementItem::Mount {
-                        mount,
-                        collection: MountCollection::Closure,
-                    } if !accepted_closures.contains(&mount)
-                )
-        };
-        let materializing_linked_rigid_closure = self.snapshot.config.as_ref().is_some_and(|cfg| {
-            !cfg.has_authored_closure_mounts()
-                && matches!(
-                    cfg.architecture,
-                    EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
-                )
-        }) && closures_differ_from_accepted
+        let closures_materializing = self.draft_materializes_unauthored_closures(draft, Some(item));
+        self.evaluate_item_inner(draft, item, closures_materializing)
+    }
+
+    fn evaluate_item_inner(
+        &mut self,
+        draft: &PlacementDraft,
+        item: &PlacementItem,
+        closures_materializing: bool,
+    ) -> PlacementEvaluation {
+        let materializing_linked_rigid_closure = closures_materializing
             && matches!(
                 item,
                 PlacementItem::Mount {
@@ -2136,6 +2355,26 @@ impl PlacementEvaluator {
             && let Some(mut mirrored_item) = mirror.project_for_partner(partner_source)
         {
             match &mut self.mirror_snapshot {
+                MirrorSnapshotState::Loaded(partner_snapshot)
+                    if (partner_snapshot.config.is_some()
+                        || materializing_linked_rigid_closure)
+                        && partner_snapshot.accepted_floor_z().is_none() =>
+                {
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "partner-clearance-unavailable".into(),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: partner_unavailable_label(
+                            "partner enclosure floor datum is unavailable",
+                        ),
+                        deficit_mm: 1.0,
+                        near: false,
+                        qualitative: true,
+                        marker_pose: MarkerPose {
+                            at: item.at(),
+                            z: self.snapshot.pcb_bottom,
+                        },
+                    });
+                }
                 MirrorSnapshotState::Loaded(partner_snapshot) => {
                     if !materializing_linked_rigid_closure {
                         align_mirrored_item_to_snapshot(partner_snapshot, &mut mirrored_item);

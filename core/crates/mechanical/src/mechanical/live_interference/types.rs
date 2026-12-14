@@ -1,7 +1,7 @@
 use super::super::battery_fit::{
     BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstacleVisitor, solve_battery_fit,
 };
-use super::super::keepouts::{KeepoutKind, compiled_mount_z_band, mount_z_band};
+use super::super::keepouts::{KeepoutKind, compiled_mount_z_band_with_closure_mode, mount_z_band};
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MountCollection;
@@ -504,24 +504,7 @@ pub(super) fn mount_z_band_for_snapshot(
             .active_floor_z
             .or_else(|| snapshot.accepted_floor_z()),
     ) {
-        if snapshot.materialize_closure_span
-            && collection == MountCollection::Closure
-            && matches!(
-                config.architecture,
-                EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
-            )
-        {
-            if mount.kind != MountKind::Boss {
-                return snapshot.stack_range;
-            }
-            let (z_from, z_to) = crate::mechanical::keepouts::closure_boss_span(mount, floor_z);
-            return if z_from.is_finite() && z_to.is_finite() && z_to > z_from {
-                (z_from, z_to)
-            } else {
-                snapshot.stack_range
-            };
-        }
-        return compiled_mount_z_band(
+        return compiled_mount_z_band_with_closure_mode(
             mount,
             collection == MountCollection::Closure,
             config,
@@ -529,6 +512,7 @@ pub(super) fn mount_z_band_for_snapshot(
             snapshot.pcb_bottom,
             snapshot.plate_bottom,
             snapshot.stack_range,
+            snapshot.materialize_closure_span,
         );
     }
     mount_z_band(

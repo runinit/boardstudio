@@ -118,8 +118,20 @@ fn change_metadata_classifies_every_domain() {
             },
         ),
         (
+            MechanicalChange::Mount(MountChange::SetSuspensionMounts(vec![])),
+            ChangeMetadata {
+                initializes_closures: false,
+                refills_auto_suspension: false,
+                pair_sync: feature(MechanicalFeatureKind::Mount),
+                ..BOTH
+            },
+        ),
+        (
             MechanicalChange::Mount(MountChange::SetClosurePins(vec![])),
-            LOCAL,
+            ChangeMetadata {
+                initializes_closures: false,
+                ..LOCAL
+            },
         ),
         (
             MechanicalChange::GasketSupport(GasketSupportChange::Reset),
