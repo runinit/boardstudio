@@ -137,7 +137,7 @@ pub struct SocketContactGroup {
     /// Optional inter-row spacing or split-strip gap hint (mm).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spacing_mm: Option<f64>,
-    /// Number of populated positions in this group.
+    /// Number of populated positions in footprint order. Zero disables an optional group.
     pub populated_count: u32,
     #[serde(default)]
     pub construction: SocketConstruction,
@@ -184,9 +184,17 @@ impl SocketContactGroup {
                 self.id
             ));
         }
-        if self.populated_count == 0 {
+        if self.populated_count as usize > self.positions.len()
+            || (self.populated_count == 0 && self.requirement == SocketRequirement::Required)
+        {
             return Err(format!(
-                "Socket contact group {:?} must populate at least one position.",
+                "Socket contact group {:?} has an invalid population for its positions.",
+                self.id
+            ));
+        }
+        if !self.pad_ids.is_empty() && self.pad_ids.len() != self.positions.len() {
+            return Err(format!(
+                "Socket group {:?} needs one pad ID per position.",
                 self.id
             ));
         }
@@ -210,7 +218,7 @@ impl SocketLayout {
         let mut seen = std::collections::BTreeSet::new();
         for group in &self.groups {
             group.validate()?;
-            if group.id.trim().is_empty() || !seen.insert(group.id.as_str()) {
+            if !seen.insert(group.id.trim()) {
                 return Err("Socket layout group ids must be non-empty and unique.".into());
             }
         }
@@ -259,7 +267,7 @@ mod tests {
             serde_json::from_value::<SocketLayout>(wire).unwrap(),
             layout
         );
-        // Defaults omit construction/requirement keys for required strips.
+        // Missing construction and requirement keys select a required strip.
         let minimal = json!({
             "groups": [{
                 "id": "left",
@@ -284,6 +292,15 @@ mod tests {
             ],
         };
         assert!(layout.validate().is_err());
+        let mut bad = group("row", 2, SocketRequirement::Required);
+        bad.populated_count = 3;
+        assert!(bad.validate().is_err());
+        bad.populated_count = 0;
+        assert!(bad.validate().is_err());
+        bad.requirement = SocketRequirement::Optional;
+        bad.validate().unwrap();
+        bad.pad_ids.pop();
+        assert!(bad.validate().is_err());
         let mut bad = group("row", 2, SocketRequirement::Required);
         bad.pitch_mm = 0.0;
         assert!(bad.validate().is_err());
