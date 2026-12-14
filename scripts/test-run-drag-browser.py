@@ -234,10 +234,11 @@ class DragBrowserTests(unittest.TestCase):
             result = smoke.case_handle_point(("gasket-handle:", "case-mount:"))
         self.assertEqual(result, uploaded)
         self.assertEqual(smoke.evaluate.call_count, 4)
-        first_js, first_prefixes = smoke.evaluate.call_args_list[0].args
+        first_js, first_prefixes, first_exact = smoke.evaluate.call_args_list[0].args
         self.assertIn("canvas.width !== expectedW || canvas.height !== expectedH", first_js)
         self.assertIn("probe.renderer.pick(x * scaleX, y * scaleY)", first_js)
         self.assertEqual(first_prefixes, ["gasket-handle:", "case-mount:"])
+        self.assertFalse(first_exact)
 
     def test_case_placement_suite_boots_gasket_directly_for_unblocked_apply(self):
         smoke = drag.Smoke(Mock())
@@ -327,10 +328,22 @@ class DragBrowserTests(unittest.TestCase):
         source = Path(drag.__file__).read_text(encoding="utf-8")
         self.assertIn("orbit did not move cameraPose before Escape test", source)
 
+    def test_case_handle_point_exact_mode_forwards_exact_match_flag(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(return_value={"id": "case-battery", "x": 100, "y": 100})
+        hit = smoke.case_handle_point(("case-battery",), exact=True)
+        self.assertEqual(hit["id"], "case-battery")
+        js, prefixes, exact_flag = smoke.evaluate.call_args.args
+        self.assertEqual(prefixes, ["case-battery"])
+        self.assertTrue(exact_flag)
+        self.assertIn("prefixes.includes(id)", js)
+
     def test_case_battery_tour_verifies_section_height_map_accept_and_proxy_cleanup(self):
         class BatteryTourHarness:
-            def __init__(self, accept_available=True):
+            def __init__(self, accept_available=True, leak_battery_on_cancel=False, skip_cancel_frame=False):
                 self.accept_available = accept_available
+                self.leak_battery_on_cancel = leak_battery_on_cancel
+                self.skip_cancel_frame = skip_cancel_frame
                 self.battery_enabled = False
                 self.revision = 10
                 self.section_open = False
@@ -343,7 +356,7 @@ class DragBrowserTests(unittest.TestCase):
                 self.events = []
 
             def current_proxies(self):
-                proxies = []
+                proxies = ["live-proxy:battery"]
                 if self.section_open:
                     proxies.append("live-proxy:battery-section-cut")
                 if self.height_map_open:
@@ -353,9 +366,10 @@ class DragBrowserTests(unittest.TestCase):
                 return proxies
 
             def push_frame(self, cleared=False):
+                proxies = (["live-proxy:battery"] if self.leak_battery_on_cancel else []) if cleared else self.current_proxies()
                 self.frames.append({
                     "cleared": cleared,
-                    "proxies": [] if cleared else self.current_proxies(),
+                    "proxies": proxies,
                     "pointer": [120, 120],
                     "callout": None,
                     "guidance": None,
@@ -398,7 +412,8 @@ class DragBrowserTests(unittest.TestCase):
                     self.battery_blocked = False
                     self.proposal_accepted = False
                     self.events.append(("placement_cancel",))
-                    self.push_frame(cleared=True)
+                    if not self.skip_cancel_frame:
+                        self.push_frame(cleared=True)
                     return None
                 if "cells sampled" in script:
                     self.height_map_polls += 1
@@ -424,35 +439,39 @@ class DragBrowserTests(unittest.TestCase):
                     return True
                 return True
 
+        def make_smoke(harness, handle_id="case-battery"):
+            smoke = drag.Smoke(Mock())
+            smoke.project = Mock(side_effect=lambda: {
+                "revision": harness.revision,
+                "mechanical": {"battery": {"size": [30, 20, 6]} if harness.battery_enabled else None},
+            })
+
+            def toggle_battery(expected):
+                harness.battery_enabled = expected
+                harness.revision += 1
+
+            smoke._toggle_battery_envelope = Mock(side_effect=toggle_battery)
+            smoke.placement_open = Mock(side_effect=lambda target=None: harness.events.append(("open", target)))
+            smoke.placement_close_panel = Mock(side_effect=lambda: harness.events.append(("close",)))
+            smoke.arm_case_live = Mock(side_effect=lambda: harness.frames.clear())
+            smoke.case_live_state = Mock(side_effect=lambda: {
+                "frames": list(harness.frames),
+                "state": {"sectionPlane": "XY", "sectionZMm": -2.0},
+                "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0],
+            })
+            smoke.case_handle_point = Mock(return_value={"id": handle_id, "x": 320, "y": 240})
+            smoke.case_canvas_rect = Mock(return_value={"left": 0, "top": 0, "width": 800, "height": 600})
+            smoke.drag_legs = Mock(side_effect=lambda *a, **kw: harness.drag_battery())
+            smoke.exact_geometry_ready = Mock(return_value=True)
+            smoke.evaluate = Mock(side_effect=harness.eval_js)
+            return smoke
+
         harness = BatteryTourHarness(accept_available=True)
-        smoke = drag.Smoke(Mock())
-        smoke.project = Mock(side_effect=lambda: {
-            "revision": harness.revision,
-            "mechanical": {"battery": {"size": [30, 20, 6]} if harness.battery_enabled else None},
-        })
-
-        def toggle_battery(expected):
-            harness.battery_enabled = expected
-            harness.revision += 1
-
-        smoke._toggle_battery_envelope = Mock(side_effect=toggle_battery)
-        smoke.placement_open = Mock(side_effect=lambda target=None: harness.events.append(("open", target)))
-        smoke.placement_close_panel = Mock(side_effect=lambda: harness.events.append(("close",)))
-        smoke.arm_case_live = Mock(side_effect=lambda: harness.frames.clear())
-        smoke.case_live_state = Mock(side_effect=lambda: {
-            "frames": list(harness.frames),
-            "state": {"sectionPlane": "XY", "sectionZMm": -2.0},
-            "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0],
-        })
-        smoke.case_handle_point = Mock(return_value={"id": "case-battery", "x": 320, "y": 240})
-        smoke.case_canvas_rect = Mock(return_value={"left": 0, "top": 0, "width": 800, "height": 600})
-        smoke.drag_legs = Mock(side_effect=lambda start, legs, **kw: harness.drag_battery())
-        smoke.exact_geometry_ready = Mock(return_value=True)
-        smoke.evaluate = Mock(side_effect=harness.eval_js)
-
+        smoke = make_smoke(harness)
         with patch.object(drag, "input_actions") as mock_actions, patch("sys.stdout", new=io.StringIO()):
             smoke.case_battery_tour()
 
+        smoke.case_handle_point.assert_called_once_with(("case-battery",), exact=True)
         self.assertGreaterEqual(mock_actions.call_count, 1)
         self.assertIn(("open", "Edit battery"), harness.events)
         self.assertIn(("section_toggle", True), harness.events)
@@ -464,35 +483,22 @@ class DragBrowserTests(unittest.TestCase):
         self.assertIn(("find_click",), harness.events)
         self.assertIn(("proposal_accept",), harness.events)
         self.assertIn(("placement_cancel",), harness.events)
+        self.assertTrue(harness.frames[-1]["cleared"])
         self.assertEqual(harness.frames[-1]["proxies"], [])
         self.assertFalse(harness.battery_enabled)
-
-        # Missing Accept button after Find must fail rather than silently bypassing via Dismiss.
-        missing_accept = BatteryTourHarness(accept_available=False)
-        failing_smoke = drag.Smoke(Mock())
-        failing_smoke.project = Mock(side_effect=lambda: {
-            "revision": missing_accept.revision,
-            "mechanical": {"battery": {"size": [30, 20, 6]} if missing_accept.battery_enabled else None},
-        })
-        failing_smoke._toggle_battery_envelope = Mock(side_effect=lambda v: setattr(missing_accept, "battery_enabled", v))
-        failing_smoke.placement_open = Mock()
-        failing_smoke.placement_close_panel = Mock()
-        failing_smoke.arm_case_live = Mock(side_effect=lambda: missing_accept.frames.clear())
-        failing_smoke.case_live_state = Mock(side_effect=lambda: {
-            "frames": list(missing_accept.frames),
-            "state": {"sectionPlane": "XY", "sectionZMm": -2.0},
-            "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0],
-        })
-        failing_smoke.case_handle_point = Mock(return_value={"id": "case-battery", "x": 320, "y": 240})
-        failing_smoke.case_canvas_rect = Mock(return_value={"left": 0, "top": 0, "width": 800, "height": 600})
-        failing_smoke.drag_legs = Mock(side_effect=lambda *a, **kw: missing_accept.drag_battery())
-        failing_smoke.exact_geometry_ready = Mock(return_value=True)
-        failing_smoke.evaluate = Mock(side_effect=missing_accept.eval_js)
 
         orig_wait_for = drag.wait_for
 
         def fast_timeout_wait_for(fn, desc, timeout=10):
             return orig_wait_for(fn, desc, min(timeout, 0.05))
+
+        # Negative control 1: missing Accept button after Find fails rather than silently bypassing.
+        missing_accept = make_smoke(BatteryTourHarness(accept_available=False))
+        # Negative control 2: selecting rotate handle instead of exact translation handle fails immediately.
+        wrong_handle = make_smoke(BatteryTourHarness(accept_available=True), handle_id="case-battery-rotate")
+        # Negative control 3: primary live-proxy:battery leak or missing cleared frame on Cancel fails.
+        leaked_cancel = make_smoke(BatteryTourHarness(accept_available=True, leak_battery_on_cancel=True))
+        stale_cancel = make_smoke(BatteryTourHarness(accept_available=True, skip_cancel_frame=True))
 
         with (
             patch.object(drag, "input_actions"),
@@ -500,7 +506,13 @@ class DragBrowserTests(unittest.TestCase):
             patch("sys.stdout", new=io.StringIO()),
         ):
             with self.assertRaisesRegex(RuntimeError, "Accept button"):
-                failing_smoke.case_battery_tour()
+                missing_accept.case_battery_tour()
+            with self.assertRaisesRegex(RuntimeError, "exact case-battery"):
+                wrong_handle.case_battery_tour()
+            with self.assertRaisesRegex(RuntimeError, "cleared frame"):
+                leaked_cancel.case_battery_tour()
+            with self.assertRaisesRegex(RuntimeError, "cleared frame"):
+                stale_cancel.case_battery_tour()
 
 
 if __name__ == "__main__":

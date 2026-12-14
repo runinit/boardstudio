@@ -282,7 +282,8 @@ pub struct BatteryHeightMapRunner {
     pub frame_scheduled: bool,
     pub drag_active: bool,
     pub drag_probe_pending: bool,
-    slow_drag_frames: u8,
+    slow_sync_drag_frames: u8,
+    slow_raf_drag_frames: u8,
     pub resolution: HeightMapResolution,
     pub degraded_notice: Option<String>,
     active: Option<ActiveHeightMapJob>,
@@ -295,7 +296,8 @@ impl Default for BatteryHeightMapRunner {
             frame_scheduled: false,
             drag_active: false,
             drag_probe_pending: false,
-            slow_drag_frames: 0,
+            slow_sync_drag_frames: 0,
+            slow_raf_drag_frames: 0,
             resolution: HeightMapResolution::Standard,
             degraded_notice: None,
             active: None,
@@ -310,7 +312,8 @@ impl BatteryHeightMapRunner {
         self.frame_scheduled = false;
         self.drag_active = false;
         self.drag_probe_pending = false;
-        self.slow_drag_frames = 0;
+        self.slow_sync_drag_frames = 0;
+        self.slow_raf_drag_frames = 0;
         self.resolution = HeightMapResolution::Standard;
         self.degraded_notice = None;
         self.active = None;
@@ -412,38 +415,45 @@ impl BatteryHeightMapRunner {
     /// Track synchronous drag frame duration and downgrade from `Standard` to `Degraded`
     /// after sustained slow frames while the overlay is active.
     pub fn record_drag_frame_ms(&mut self, elapsed_ms: f64, enabled: bool) -> bool {
-        self.record_drag_frame_ms_with_threshold(elapsed_ms, SLOW_DRAG_FRAME_MS, enabled)
+        self.record_streak_sample(elapsed_ms, SLOW_DRAG_FRAME_MS, enabled, true)
     }
 
     /// Track full move-to-paint animation frame duration and downgrade from `Standard`
     /// to `Degraded` after sustained slow frames while the overlay is active.
     pub fn record_raf_frame_ms(&mut self, elapsed_ms: f64, enabled: bool) -> bool {
-        self.record_drag_frame_ms_with_threshold(elapsed_ms, SLOW_RAF_FRAME_MS, enabled)
+        self.record_streak_sample(elapsed_ms, SLOW_RAF_FRAME_MS, enabled, false)
     }
 
-    /// Compare one drag frame sample against `threshold_ms`, downgrading after sustained slow frames.
-    pub fn record_drag_frame_ms_with_threshold(
+    fn record_streak_sample(
         &mut self,
         elapsed_ms: f64,
         threshold_ms: f64,
         enabled: bool,
+        is_sync: bool,
     ) -> bool {
         if !enabled || !elapsed_ms.is_finite() || self.resolution == HeightMapResolution::Degraded {
-            self.slow_drag_frames = 0;
+            self.slow_sync_drag_frames = 0;
+            self.slow_raf_drag_frames = 0;
             return false;
         }
+        let counter = if is_sync {
+            &mut self.slow_sync_drag_frames
+        } else {
+            &mut self.slow_raf_drag_frames
+        };
         if elapsed_ms >= threshold_ms {
-            self.slow_drag_frames = self.slow_drag_frames.saturating_add(1);
-            if self.slow_drag_frames >= SLOW_DRAG_STREAK_LIMIT {
+            *counter = counter.saturating_add(1);
+            if *counter >= SLOW_DRAG_STREAK_LIMIT {
                 self.resolution = HeightMapResolution::Degraded;
                 self.degraded_notice =
                     Some("Coarser grid active after slow drag frames.".to_owned());
                 self.active = None;
-                self.slow_drag_frames = 0;
+                self.slow_sync_drag_frames = 0;
+                self.slow_raf_drag_frames = 0;
                 return true;
             }
         } else {
-            self.slow_drag_frames = 0;
+            *counter = 0;
         }
         false
     }
@@ -870,6 +880,17 @@ mod tests {
         assert!(runner.degraded_notice.is_some());
         assert!(!runner.record_drag_frame_ms(2.0, true));
         assert_eq!(runner.resolution, HeightMapResolution::Degraded);
+
+        // Interleaved fast sync handlers + slow RAF probes must track independent streaks and degrade.
+        let mut raf_runner = BatteryHeightMapRunner::default();
+        for _ in 0..2 {
+            assert!(!raf_runner.record_drag_frame_ms(5.0, true));
+            assert!(!raf_runner.record_raf_frame_ms(26.0, true));
+            assert_eq!(raf_runner.resolution, HeightMapResolution::Standard);
+        }
+        assert!(!raf_runner.record_drag_frame_ms(5.0, true));
+        assert!(raf_runner.record_raf_frame_ms(26.0, true));
+        assert_eq!(raf_runner.resolution, HeightMapResolution::Degraded);
     }
 
     #[test]

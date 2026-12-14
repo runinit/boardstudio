@@ -81,6 +81,7 @@ pub struct BatteryVerticalSection {
     pub clearance_gap_mm: Option<f64>,
     pub inner_floor_z: f64,
     pub accepted_floor_z: Option<f64>,
+    pub deepest_bottom_z: f64,
     pub outer_bottom_profile_sz: Vec<(f64, f64)>,
     pub pocket_floor_profile_sz: Option<Vec<(f64, f64)>>,
     pub sandwich_layers: Vec<SectionSandwichLayer>,
@@ -850,12 +851,15 @@ pub fn project_battery_section(
     let schematic_bottom_z =
         schematic_floor_z - snapshot.config.as_ref().map_or(3.0, |c| c.bottom_thickness);
     let bottom_z = fit.map_or(schematic_bottom_z, |f| f.bottom_z);
-    let deepest_bottom_z = fit.map_or(schematic_bottom_z, |f| f.deepest_bottom_z);
+    let deepest_bottom_z = fit.map_or(f64::NAN, |f| f.deepest_bottom_z);
     let enclosure_top_z = fit.map_or(f64::NAN, |f| f.enclosure_top_z);
     let enclosure_height_mm = fit.map_or(f64::NAN, |f| f.enclosure_height_mm);
 
     let outer_bottom_profile_sz = if is_schematic {
-        vec![(start_s_mm, deepest_bottom_z), (end_s_mm, deepest_bottom_z)]
+        vec![
+            (start_s_mm, schematic_bottom_z),
+            (end_s_mm, schematic_bottom_z),
+        ]
     } else if let Some(plane) = fit.and_then(|f| f.resolved_underside_plane.as_ref()) {
         let p0 = Vec2 {
             x: origin.x + direction.x * start_s_mm,
@@ -1091,6 +1095,7 @@ pub fn project_battery_section(
         clearance_gap_mm,
         inner_floor_z,
         accepted_floor_z,
+        deepest_bottom_z,
         outer_bottom_profile_sz,
         pocket_floor_profile_sz,
         sandwich_layers,
@@ -1372,6 +1377,7 @@ mod tests {
             .expect("section without fit");
         assert!(section.is_schematic);
         assert!(!section.inner_floor_z.is_finite());
+        assert!(!section.deepest_bottom_z.is_finite());
         assert!(!section.enclosure_top_z.is_finite());
         assert!(
             section
@@ -1457,5 +1463,60 @@ mod tests {
             .expect("schematic fallback");
         assert!(schem.is_schematic);
         assert!(schem.schematic_reason.is_some());
+    }
+
+    #[test]
+    fn vertical_section_carries_global_deepest_bottom_when_off_cut_corner_is_deeper() {
+        let mut doc = switch_document(
+            vec![part_at("sw-east", "mx", 76.0, 22.0)],
+            vec![generator_definition(
+                "mx",
+                "ceoloide/switch_mx",
+                serde_json::json!({}),
+            )],
+        );
+        let contours = vec![rectangle(0.0, 0.0, 120.0, 90.0)];
+        let mut cfg = rigid_configuration("board");
+        cfg.exterior_profile.typing_angle_deg = 8.0;
+        doc.mechanical = Some(cfg);
+
+        // Front battery with an east limiting/blocking switch at (76, 22) forces an X cut at y = 22,
+        // leaving the global rear deepest bottom at y = 90 well below the local cut profile.
+        let mut bat = battery();
+        bat.at = Vec2 { x: 60.0, y: 22.0 };
+        bat.cable_exit = Vec2 { x: 72.0, y: 22.0 };
+        bat.angle_deg = 0.0;
+        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
+        let item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        let fit = item_eval.battery_fit.as_ref().expect("fit present");
+        let section = eval
+            .project_battery_section(&draft, &item_eval)
+            .expect("section projected");
+
+        let local_min_z = section
+            .outer_bottom_profile_sz
+            .iter()
+            .map(|&(_, z)| z)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            section.cut_line.direction.x > 0.9,
+            "expected X-dominated cut near y=22 away from rear deepest bottom, got {:?}",
+            section.cut_line.direction
+        );
+        assert!(
+            section.deepest_bottom_z < local_min_z - 0.5,
+            "global deepest_bottom_z ({}) must be deeper than local X-cut profile min ({local_min_z})",
+            section.deepest_bottom_z
+        );
+        assert!(
+            ((section.enclosure_top_z - section.deepest_bottom_z) - section.enclosure_height_mm)
+                .abs()
+                < 1e-5,
+            "height bracket datums must match solved enclosure height: top={}, bottom={}, h={}, fit={}",
+            section.enclosure_top_z,
+            section.deepest_bottom_z,
+            section.enclosure_height_mm,
+            fit.enclosure_height_mm
+        );
     }
 }

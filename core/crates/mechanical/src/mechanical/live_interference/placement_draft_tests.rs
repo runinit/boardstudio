@@ -6754,3 +6754,191 @@ fn find_best_battery_placement_continues_past_draft_peer_blocked_finalists() {
         "recovered battery placement must clear draft gasket supports: evals={evals:?}"
     );
 }
+
+#[test]
+fn find_best_battery_placement_uses_fine_grid_fallback_when_all_coarse_finalists_fail_draft_peers()
+{
+    use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
+    use crate::test_support::{battery, definition, part_full};
+
+    // 53 x 61 mm board keeps X inset = 6.5 so every 4 mm coarse and 1 mm refined X sample is
+    // .5-aligned while 1.25 mm fine-grid lands on x = 27.75 and y = 50.8077.
+    let contours = vec![rectangle(0.0, 0.0, 53.0, 61.0)];
+    let (mut doc, _) = rectangle_gasket_fixture();
+    doc.outline = vec![OutlineFeature::Rect {
+        id: "board-outline".into(),
+        center: Vec2 { x: 26.5, y: 30.5 },
+        size: Vec2 { x: 53.0, y: 61.0 },
+        radius: 0.0,
+        operation: Operation::Add,
+        rotation: None,
+        anchor_part_id: None,
+    }];
+    let mut north_def = definition("north-conn", "connector", None);
+    north_def.kind = PartKind::Connector;
+    north_def.courtyard = rectangle(-27.0, -1.75, 27.0, 1.75).points;
+    north_def.mechanical_profile = Some(MechanicalPartProfile {
+        clearance_volumes: Some(vec![CaseOpening {
+            points: rectangle(-27.0, -1.75, 27.0, 1.75).points,
+            z: -6.6,
+            height: 5.0,
+        }]),
+        ..crate::test_support::profile("north-conn")
+    });
+    doc.definitions.push(north_def);
+    doc.parts.push(part_full(
+        "north-blocker",
+        "north-conn",
+        "J_N",
+        26.5,
+        59.25,
+        0.0,
+        Side::Back,
+    ));
+    doc.boards[0].part_ids.push("north-blocker".into());
+
+    let mut cell = battery();
+    cell.size = Vec3 {
+        x: 24.0,
+        y: 12.0,
+        z: 6.0,
+    };
+    cell.cable_width = Some(2.0);
+    cell.at = Vec2 { x: 26.5, y: 50.5 };
+    cell.cable_exit = cell.at;
+    cell.recess_in_wedge = true;
+    {
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.exterior_profile.typing_angle_deg = 8.0;
+        cfg.clearance = 0.5;
+        cfg.mounts.clear();
+        cfg.battery = Some(cell.clone());
+    }
+    let cfg = doc.mechanical.clone().unwrap();
+    let asm = crate::mechanical::resolve(&doc, &contours);
+    let mut ev = PlacementEvaluator::new(&doc, &inputs_for_doc(&doc, &cfg, &contours), &asm);
+    let mut draft = PlacementDraft::from_resolved(&cfg, &asm);
+
+    let mut tmpl = draft
+        .supports()
+        .next()
+        .cloned()
+        .expect("gasket fixture produces default supports");
+    tmpl.z = -10.0;
+    tmpl.thickness = 8.4;
+    tmpl.tangent = Vec2 { x: 1.0, y: 0.0 };
+    tmpl.normal = Vec2 { x: 0.0, y: 1.0 };
+    tmpl.at = Vec2 { x: 0.0, y: 0.0 };
+    let pad_inner = match ev.geometry(&PlacementItem::GasketSupport {
+        support: tmpl.clone(),
+    }) {
+        Some(PlacementGeometry::GasketSolid(solid)) => solid
+            .footprint
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::INFINITY, f64::min),
+        _ => panic!("expected gasket solid geometry for support probe"),
+    };
+    let make_bar = |id: &str, x0: f64, y0: f64, x1: f64, y1: f64| {
+        let mut s = tmpl.clone();
+        s.id = id.into();
+        s.pair_id = None;
+        s.at = Vec2 {
+            x: 0.5 * (x0 + x1),
+            y: y0 - pad_inner,
+        };
+        s.length = x1 - x0;
+        s.width = y1 - y0;
+        PlacementItem::GasketSupport { support: s }
+    };
+    // Remove default perimeter supports so we control exact channel geometry around (27.75, 50.81):
+    let existing_ids: Vec<String> = draft.supports().map(|s| s.id.clone()).collect();
+    for id in existing_ids {
+        draft.remove(&id);
+    }
+    // North Protected snapshot connector blocks cy >= 51.0 (57.5 - 6.5) on base snapshot; draft bars
+    // block every .5-aligned x <= 27.5 (west = 15.10 > 27.5 - 12.5) and x >= 28.5 (east = 40.50 < 28.5 + 12.5)
+    // plus every y <= 50.5 (south = 44.15 > 50.5 - 6.5), leaving only the 1.25 mm fine pocket near (27.75, 50.81).
+    draft.place(make_bar("west", 0.0, 0.0, 15.10, 61.0));
+    draft.place(make_bar("south", 0.0, 0.0, 53.0, 44.15));
+    draft.place(make_bar("east", 40.50, 0.0, 53.0, 61.0));
+
+    let options = BatterySearchOptions {
+        size: cell.size,
+        cable_width: cell.cable_width,
+        reference_pose: Some(BatteryReferencePose {
+            at: cell.at,
+            angle_deg: 0.0,
+            cable_exit: cell.cable_exit,
+        }),
+        allowed_angles_deg: Some(vec![0.0]),
+        locked_local_exit: Some(Vec2 { x: 0.0, y: 0.0 }),
+        recess_in_wedge: true,
+        follow_underside: false,
+        search_margin_mm: cfg.clearance,
+        preset: None,
+        allow_dimension_swap: false,
+    };
+
+    // Confirm starting coarse point (26.5, 50.5) is base-clear yet draft-blocked against `west`,
+    // and verify the off-coarse pocket (27.75, 50.80769) is clear in the full draft.
+    assert!(
+        ev.evaluate_item(
+            &draft,
+            &PlacementItem::Battery {
+                battery: cell.clone()
+            }
+        )
+        .obstacles
+        .iter()
+        .any(|o| !o.near)
+    );
+    let mut fine_probe = cell.clone();
+    fine_probe.at = Vec2 {
+        x: 27.75,
+        y: 6.5 + 36.0 * (48.0 / 39.0),
+    };
+    fine_probe.cable_exit = fine_probe.at;
+    let probe_eval = ev.evaluate_item(
+        &draft,
+        &PlacementItem::Battery {
+            battery: fine_probe,
+        },
+    );
+    assert!(
+        probe_eval.is_clear(),
+        "fine-grid pocket must clear full draft: obstacles={:?}",
+        probe_eval.obstacles
+    );
+
+    let outcome = ev.find_best_battery_placement(&draft, &options, None);
+    let best = outcome.best.unwrap_or_else(|| {
+        panic!(
+            "fine-grid continuation must discover the off-coarse (27.75, 50.81) pocket: stats={:?}, ranked_len={}",
+            outcome.stats,
+            outcome.finalists.len()
+        )
+    });
+    assert!(
+        best.battery.at.x > 27.55 && best.battery.at.x < 27.95,
+        "expected fine-grid x inside (27.55, 27.95), got {:?}",
+        best.battery.at
+    );
+    assert!(
+        best.battery.at.y > 50.60 && best.battery.at.y < 51.05,
+        "expected fine-grid y inside (50.60, 51.05), got {:?}",
+        best.battery.at
+    );
+    let mut check_draft = draft.clone();
+    check_draft.place(PlacementItem::Battery {
+        battery: best.battery.clone(),
+    });
+    let evals = ev.evaluate_draft(&check_draft);
+    assert!(
+        evals
+            .iter()
+            .find(|e| e.item_id == BATTERY_ITEM_ID)
+            .is_some_and(PlacementEvaluation::is_clear),
+        "fine-grid winner must clear full draft: evals={evals:?}"
+    );
+}

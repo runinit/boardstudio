@@ -94,6 +94,7 @@ impl SectionTransform {
             push_z(obs.z_max_mm);
         }
         push_z(section.inner_floor_z);
+        push_z(section.deepest_bottom_z);
         if let Some(af) = section.accepted_floor_z {
             push_z(af);
         }
@@ -328,13 +329,19 @@ fn SectionSvgDiagram(
         .enclosure_top_z
         .is_finite()
         .then(|| tf.map_z(section.enclosure_top_z));
-    let outer_bottom_z = section
+    let outer_bottom_min_z = section
         .outer_bottom_profile_sz
         .iter()
         .map(|&(_, z)| z)
         .filter(|z| z.is_finite())
         .fold(f64::INFINITY, f64::min);
-    let deepest_y = outer_bottom_z.is_finite().then(|| tf.map_z(outer_bottom_z));
+    let deepest_y = section
+        .deepest_bottom_z
+        .is_finite()
+        .then(|| tf.map_z(section.deepest_bottom_z));
+    let show_global_bottom_ref = section.deepest_bottom_z.is_finite()
+        && outer_bottom_min_z.is_finite()
+        && section.deepest_bottom_z < outer_bottom_min_z - 0.05;
     let bracket_x = SVG_WIDTH - MARGIN_RIGHT + 10.0;
     let scale_mm = tf.scale_bar_mm();
     let scale_px = scale_mm * tf.scale;
@@ -401,13 +408,27 @@ fn SectionSvgDiagram(
                     }
                 }
             }
-            // Outer bottom profile polyline (captures typing/tenting wedge).
+            // Outer bottom profile polyline (captures local typing/tenting slope along cut).
             if !outer_pts.is_empty() {
                 polyline {
                     points: "{outer_pts}",
                     fill: "none",
                     stroke: "var(--border-strong)",
                     stroke_width: "1.6",
+                }
+            }
+            if show_global_bottom_ref
+                && let Some(by) = deepest_y
+            {
+                line {
+                    "data-testid": "battery-section-global-bottom",
+                    x1: "{x_left:.2}",
+                    y1: "{by:.2}",
+                    x2: "{bracket_x:.2}",
+                    y2: "{by:.2}",
+                    stroke: "var(--muted-foreground)",
+                    stroke_width: "0.9",
+                    stroke_dasharray: "2 2",
                 }
             }
             // Optional recessed wedge pocket floor.
@@ -607,6 +628,7 @@ mod tests {
             clearance_gap_mm: (!is_schematic).then_some(0.45),
             inner_floor_z: -6.5,
             accepted_floor_z: Some(-5.5),
+            deepest_bottom_z: -8.5,
             outer_bottom_profile_sz: vec![(-20.0, -8.5), (20.0, -8.5)],
             pocket_floor_profile_sz: None,
             sandwich_layers: vec![SectionSandwichLayer {
@@ -758,5 +780,43 @@ mod tests {
         dom.rebuild_to_vec();
         assert!(!contains_rendered_text(&dom, "NaN"));
         assert!(!contains_rendered_text(&dom, "0.45 mm"));
+    }
+
+    #[test]
+    fn height_bracket_uses_global_deepest_bottom_distinct_from_local_cut_profile() {
+        #[component]
+        fn Harness() -> Element {
+            let mut section = sample_section(false, false);
+            section.outer_bottom_profile_sz = vec![(-20.0, -8.5), (20.0, -8.5)];
+            section.deepest_bottom_z = -12.5;
+            section.enclosure_top_z = 7.5;
+            section.enclosure_height_mm = 20.0;
+            rsx! {
+                BatterySectionCard {
+                    section,
+                    open: true,
+                    on_open_change: move |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(Harness);
+        dom.rebuild_to_vec();
+        assert!(has_rendered_attr(
+            &dom,
+            "data-testid",
+            "battery-section-global-bottom"
+        ));
+        let tf = SectionTransform::from_section(&{
+            let mut s = sample_section(false, false);
+            s.outer_bottom_profile_sz = vec![(-20.0, -8.5), (20.0, -8.5)];
+            s.deepest_bottom_z = -12.5;
+            s.enclosure_top_z = 7.5;
+            s
+        })
+        .unwrap();
+        let expected_y2 = format!("{:.2}", tf.map_z(-12.5));
+        let local_y = format!("{:.2}", tf.map_z(-8.5));
+        assert_ne!(expected_y2, local_y);
+        assert!(has_rendered_attr(&dom, "y2", &expected_y2));
     }
 }

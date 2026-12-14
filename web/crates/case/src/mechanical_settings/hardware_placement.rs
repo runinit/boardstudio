@@ -1694,6 +1694,7 @@ mod tests {
             clearance_gap_mm: Some(0.4),
             inner_floor_z: -8.0,
             accepted_floor_z: Some(-7.0),
+            deepest_bottom_z: -10.0,
             outer_bottom_profile_sz: vec![(-20.0, -10.0), (20.0, -10.0)],
             pocket_floor_profile_sz: None,
             sandwich_layers: vec![],

@@ -139,6 +139,26 @@ fn candidate_key(battery: &MechanicalBattery) -> CandidateKey {
     battery_candidate_key(battery)
 }
 
+fn deterministic_excluded_centers(excluded: &HashSet<CandidateKey>) -> Vec<Vec2> {
+    let mut raw: Vec<(i64, i64)> = excluded.iter().map(|&(xy, _, _, _)| xy).collect();
+    raw.sort_unstable();
+    raw.dedup();
+    let mut excluded_centers: Vec<Vec2> = Vec::with_capacity(raw.len());
+    for (kx, ky) in raw {
+        let pt = Vec2 {
+            x: (kx as f64) / 1000.0,
+            y: (ky as f64) / 1000.0,
+        };
+        if excluded_centers
+            .iter()
+            .all(|&c| distance(c, pt) >= 4.0 - 1e-6)
+        {
+            excluded_centers.push(pt);
+        }
+    }
+    excluded_centers
+}
+
 fn push_unique_angle(angles: &mut Vec<f64>, candidate: f64) {
     if !candidate.is_finite() {
         return;
@@ -652,19 +672,7 @@ pub fn search_best_battery_placement_excluding(
             .then_with(|| quant_f(a.battery.size.x).cmp(&quant_f(b.battery.size.x)))
             .then_with(|| quant_f(a.battery.size.y).cmp(&quant_f(b.battery.size.y)))
     };
-    let mut excluded_centers: Vec<Vec2> = Vec::new();
-    for &((kx, ky), _, _, _) in excluded {
-        let pt = Vec2 {
-            x: (kx as f64) / 1000.0,
-            y: (ky as f64) / 1000.0,
-        };
-        if excluded_centers
-            .iter()
-            .all(|&c| distance(c, pt) >= 4.0 - 1e-6)
-        {
-            excluded_centers.push(pt);
-        }
-    }
+    let excluded_centers = deterministic_excluded_centers(excluded);
     let away_from_excluded = |pt: Vec2| {
         excluded_centers.is_empty()
             || excluded_centers
@@ -837,7 +845,7 @@ pub fn search_best_battery_placement_excluding(
     const TARGET_CONTINUATION_FEASIBLE: usize = 12;
     const MAX_FINE_FALLBACK_SOLVES: usize = 64;
 
-    if ranked.is_empty() {
+    if ranked.is_empty() || (!excluded.is_empty() && ranked.len() < TARGET_CONTINUATION_FEASIBLE) {
         let mut cont_solves = 0usize;
         // Pass 1a: jump across unseen wide regions first so large blocked clusters never
         // exhaust the budget before reaching alternate feasible zones on the board.
@@ -911,7 +919,7 @@ pub fn search_best_battery_placement_excluding(
         }
     }
 
-    if ranked.is_empty() && !ran_fine_grid {
+    if !ran_fine_grid && (ranked.is_empty() || !excluded.is_empty()) {
         let fine_positions = battery_candidate_positions(
             ctx.board_contours,
             ctx.base_board_contours,
@@ -929,12 +937,52 @@ pub fn search_best_battery_placement_excluding(
                 .cmp(&away_from_excluded(a.battery.at))
                 .then_with(|| cmp_coarse_floor(a, b))
         });
+        let fine_start_len = ranked.len();
         let mut fine_solves = 0usize;
         let mut distinct_centers = tried_centers.clone();
-        for entry in &fine_pool {
-            if fine_solves >= MAX_FINE_FALLBACK_SOLVES
-                || ranked.len() >= TARGET_CONTINUATION_FEASIBLE
-            {
+        if !excluded.is_empty() {
+            let distant_cap = MAX_FINE_FALLBACK_SOLVES / 2;
+            let distant_target = fine_start_len + TARGET_CONTINUATION_FEASIBLE / 2;
+            let wide_stride = (options.size.x.min(options.size.y) * 0.75).clamp(8.0, 24.0);
+            let mut distant_centers = tried_centers.clone();
+            for entry in &fine_pool {
+                if fine_solves >= distant_cap || ranked.len() >= distant_target {
+                    break;
+                }
+                if evaluated.contains(&candidate_key(&entry.battery)) {
+                    continue;
+                }
+                if distant_centers
+                    .iter()
+                    .all(|&c| distance(c, entry.battery.at) >= wide_stride - 1e-6)
+                {
+                    distant_centers.push(entry.battery.at);
+                    distinct_centers.push(entry.battery.at);
+                    if evaluate_one(
+                        entry.battery.clone(),
+                        &mut evaluated,
+                        &mut stats,
+                        &mut ranked,
+                    ) {
+                        fine_solves += 1;
+                    }
+                }
+            }
+        }
+        // When exclusions exist, also sweep highest-scoring off-4 mm fine pockets near
+        // excluded coarse centers so narrow clear pockets are never skipped. Compute the
+        // Pass 2 target after Pass 1 so distant hits cannot starve nearby fine pockets.
+        let nearby_target = if excluded.is_empty() {
+            TARGET_CONTINUATION_FEASIBLE
+        } else {
+            ranked.len() + TARGET_CONTINUATION_FEASIBLE
+        };
+        let mut nearby_fine = fine_pool;
+        if !excluded.is_empty() {
+            nearby_fine.sort_by(cmp_coarse_floor);
+        }
+        for entry in &nearby_fine {
+            if fine_solves >= MAX_FINE_FALLBACK_SOLVES || ranked.len() >= nearby_target {
                 break;
             }
             if evaluated.contains(&candidate_key(&entry.battery)) {
@@ -955,10 +1003,8 @@ pub fn search_best_battery_placement_excluding(
                 }
             }
         }
-        for entry in &fine_pool {
-            if fine_solves >= MAX_FINE_FALLBACK_SOLVES
-                || ranked.len() >= TARGET_CONTINUATION_FEASIBLE
-            {
+        for entry in &nearby_fine {
+            if fine_solves >= MAX_FINE_FALLBACK_SOLVES || ranked.len() >= nearby_target {
                 break;
             }
             if evaluate_one(
@@ -1403,5 +1449,77 @@ mod tests {
             "recovered placement should clear protected band at y>=44.5, got {:?}",
             best.battery.at
         );
+    }
+
+    #[test]
+    fn excluded_continuation_is_deterministic_across_hashset_iteration_orders() {
+        let mut config = rigid_configuration("board");
+        config.exterior_profile.typing_angle_deg = 8.0;
+        let board = [rectangle(0.0, 0.0, 140.0, 90.0)];
+        let map = KeepoutMap::from_configuration(&config);
+        let ctx = test_ctx(&config, &board, &board);
+        let options = BatterySearchOptions {
+            size: Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            cable_width: Some(2.0),
+            reference_pose: None,
+            allowed_angles_deg: Some(vec![0.0]),
+            locked_local_exit: Some(Vec2 { x: 17.0, y: 0.0 }),
+            recess_in_wedge: true,
+            follow_underside: false,
+            search_margin_mm: config.clearance,
+            preset: None,
+            allow_dimension_swap: false,
+        };
+        let initial = search_best_battery_placement(&ctx, &map, &options, &[], None);
+        // Build a dense cluster of overlapping (< 4 mm apart) excluded keys near the deepest region.
+        let mut keys: Vec<CandidateKey> = initial
+            .finalists
+            .iter()
+            .map(|c| battery_candidate_key(&c.battery))
+            .collect();
+        for dx in [0.0, 1.0, 2.0, 3.0] {
+            for dy in [0.0, 1.0, 2.0] {
+                if let Some(first) = initial.best.as_ref() {
+                    let mut bat = first.battery.clone();
+                    bat.at.x += dx;
+                    bat.at.y -= dy;
+                    bat.cable_exit.x += dx;
+                    bat.cable_exit.y -= dy;
+                    keys.push(battery_candidate_key(&bat));
+                }
+            }
+        }
+        assert!(keys.len() >= 12);
+
+        let mut baseline_centers = None;
+        let mut baseline_best = None;
+        for trial in 0..16usize {
+            let mut set = HashSet::new();
+            let len = keys.len();
+            let step = if trial % 2 == 0 { 1 } else { len - 1 };
+            let start = (trial * 3) % len;
+            for offset in 0..len {
+                let idx = (start + offset * step) % len;
+                set.insert(keys[idx]);
+            }
+            let centers = deterministic_excluded_centers(&set);
+            let outcome =
+                search_best_battery_placement_excluding(&ctx, &map, &options, &[], None, &set);
+            let winner = outcome.best.map(|c| c.battery);
+            if let Some(ref expected) = baseline_centers {
+                assert_eq!(&centers, expected, "centers differed on trial {trial}");
+            } else {
+                baseline_centers = Some(centers);
+            }
+            if let Some(ref expected) = baseline_best {
+                assert_eq!(&winner, expected, "winner differed on trial {trial}");
+            } else {
+                baseline_best = Some(winner);
+            }
+        }
     }
 }

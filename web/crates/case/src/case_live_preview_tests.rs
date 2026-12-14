@@ -1055,6 +1055,7 @@ fn battery_proposal_and_section_cut_builders_emit_valid_non_empty_proxies() {
         clearance_gap_mm: Some(0.2),
         inner_floor_z: -8.0,
         accepted_floor_z: Some(-8.0),
+        deepest_bottom_z: -10.0,
         outer_bottom_profile_sz: vec![(-20.0, -10.0), (20.0, -10.0)],
         pocket_floor_profile_sz: None,
         sandwich_layers: vec![],

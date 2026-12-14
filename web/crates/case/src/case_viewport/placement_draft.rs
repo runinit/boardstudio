@@ -736,11 +736,19 @@ impl PlacementDraftController {
         let Ok(runner_rc) = self.height_map_runner.try_read().map(|r| r.clone()) else {
             return;
         };
-        let degraded = runner_rc
-            .borrow_mut()
-            .record_drag_frame_ms(elapsed_ms, true);
-        if degraded && let Ok(mut state) = self.height_map.try_write() {
-            runner_rc.borrow_mut().clear_for_rebuild(&mut state);
+        let restart_now = {
+            let mut runner = runner_rc.borrow_mut();
+            if runner.record_drag_frame_ms(elapsed_ms, true)
+                && let Ok(mut state) = self.height_map.try_write()
+            {
+                runner.clear_for_rebuild(&mut state);
+                !runner.drag_active && state.enabled
+            } else {
+                false
+            }
+        };
+        if restart_now {
+            self.sync_battery_height_map();
         }
     }
 
@@ -780,18 +788,26 @@ impl PlacementDraftController {
         move_started_ms: f64,
         frame_now_ms: f64,
     ) {
-        let mut runner = runner_rc.borrow_mut();
-        if runner.generation != expected_gen {
-            return;
-        }
-        runner.drag_probe_pending = false;
-        let elapsed_ms = (frame_now_ms - move_started_ms).max(0.0);
-        let Ok(mut state) = self.height_map.try_write() else {
-            runner.clear_active_work();
-            return;
+        let restart_now = {
+            let mut runner = runner_rc.borrow_mut();
+            if runner.generation != expected_gen {
+                return;
+            }
+            runner.drag_probe_pending = false;
+            let elapsed_ms = (frame_now_ms - move_started_ms).max(0.0);
+            let Ok(mut state) = self.height_map.try_write() else {
+                runner.clear_active_work();
+                return;
+            };
+            if runner.record_raf_frame_ms(elapsed_ms, state.enabled) {
+                runner.clear_for_rebuild(&mut state);
+                !runner.drag_active && state.enabled
+            } else {
+                false
+            }
         };
-        if runner.record_raf_frame_ms(elapsed_ms, state.enabled) {
-            runner.clear_for_rebuild(&mut state);
+        if restart_now {
+            self.sync_battery_height_map();
         }
     }
 

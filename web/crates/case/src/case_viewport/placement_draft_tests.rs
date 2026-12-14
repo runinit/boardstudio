@@ -5570,9 +5570,12 @@ fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades()
     assert!(resumed.key.is_some());
     assert_ne!(resumed.key.as_ref(), Some(&completed_key));
 
-    // Three sustained slow post-render RAF probes auto-degrade Standard -> Degraded.
-    while controller.step_battery_height_map(32) {}
-    for step in 0..3 {
+    // Interleaved fast synchronous drag handlers + slow post-render RAF probes (with
+    // the final late RAF callback arriving AFTER pointer release) must track independent
+    // streaks, auto-degrade Standard -> Degraded, restart immediately, and complete.
+    controller.set_height_map_drag_paused(true);
+    for step in 0..2 {
+        controller.record_drag_frame_ms(5.0);
         let expected_gen = {
             let mut r = runner_rc.borrow_mut();
             r.drag_probe_pending = true;
@@ -5585,9 +5588,31 @@ fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades()
             100.0 * (step + 1) as f64 + 26.0,
         );
     }
-    let degraded = controller.height_map_state();
-    assert_eq!(degraded.resolution, HeightMapResolution::Degraded);
-    assert!(degraded.degraded_notice.is_some());
+    assert_eq!(
+        controller.height_map_state().resolution,
+        HeightMapResolution::Standard
+    );
+    // Third fast sync handler happens during drag, then user releases pointer before late RAF arrives.
+    controller.record_drag_frame_ms(5.0);
+    let late_expected_gen = {
+        let mut r = runner_rc.borrow_mut();
+        r.drag_probe_pending = true;
+        r.generation
+    };
+    controller.set_height_map_drag_paused(false);
+    controller.run_drag_frame_probe_callback(runner_rc.clone(), late_expected_gen, 300.0, 326.0);
+
+    let restarted = controller.height_map_state();
+    assert_eq!(restarted.resolution, HeightMapResolution::Degraded);
+    assert!(restarted.degraded_notice.is_some());
+    assert!(restarted.key.is_some());
+    assert!(!restarted.paused_for_drag);
+    assert!(runner_rc.borrow().has_pending_work());
+
+    while controller.step_battery_height_map(32) {}
+    let finished = controller.height_map_state();
+    assert!(finished.complete);
+    assert!(!finished.cells.is_empty());
 }
 
 #[test]

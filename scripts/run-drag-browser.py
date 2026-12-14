@@ -715,13 +715,13 @@ class Smoke:
                 ? {left: rect.left, top: rect.top, width: rect.width, height: rect.height} : null;
         })()"""), "Case renderer canvas", 60)
 
-    def case_handle_point(self, prefixes):
+    def case_handle_point(self, prefixes, exact=False):
         prefix_list = [prefixes] if isinstance(prefixes, str) else list(prefixes)
         label = " or ".join(prefix_list)
 
         def probe():
             return self.evaluate("""(() => {
-            const probe = window.caseLive, prefixes = arguments[0];
+            const probe = window.caseLive, prefixes = arguments[0], exact = Boolean(arguments[1]);
             const canvas = document.querySelector('canvas[data-scene-submissions]');
             if (!probe?.renderer || !canvas) return null;
             const rect = canvas.getBoundingClientRect();
@@ -737,7 +737,7 @@ class Smoke:
                     if (document.elementFromPoint(rect.left + x, rect.top + y) !== canvas) continue;
                     let id = null;
                     try { id = probe.renderer.pick(x * scaleX, y * scaleY); } catch { return null; }
-                    if (id && prefixes.some(prefix => id.startsWith(prefix))) {
+                    if (id && (exact ? prefixes.includes(id) : prefixes.some(prefix => id.startsWith(prefix)))) {
                         let sumX = 0, sumY = 0, count = 0;
                         for (let dy = -12; dy <= 12; dy += 3) {
                             for (let dx = -12; dx <= 12; dx += 3) {
@@ -769,7 +769,7 @@ class Smoke:
                 }
             }
             return null;
-        })()""", prefix_list)
+        })()""", prefix_list, bool(exact))
 
         prev = [None]
 
@@ -1620,8 +1620,9 @@ class Smoke:
         # Drag battery handle toward the outer edge/corner of the canvas so the draft battery
         # becomes blocked ("Find a fit"), ensuring explicit Find proposes a real feasible recovery,
         # test Accept without premature revision, and Cancel cleans up proxies.
-        handle = self.case_handle_point(("case-battery",))
-        require(handle is not None, "no battery handle available in Edit battery mode")
+        handle = self.case_handle_point(("case-battery",), exact=True)
+        require(handle is not None and handle.get("id") == "case-battery",
+                f"expected exact case-battery translation handle, got {handle}")
         rect = self.case_canvas_rect()
         target_x = round(
             rect["left"] + 40
@@ -1663,12 +1664,20 @@ class Smoke:
         require(self.project()["revision"] == enabled_project["revision"],
                 "Accept proposal committed before Apply")
 
+        frames_before_cancel = len(self.case_live_state().get("frames") or [])
         self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
         self.placement_close_panel()
         wait_for(lambda: (
             (frames := self.case_live_state().get("frames") or [])
-            and not any(p.startswith("live-proxy:battery-") for p in (frames[-1].get("proxies") or []))
-        ), "Cancel cleared battery live proxies", 15)
+            and len(frames) > frames_before_cancel
+            and frames[-1].get("cleared") is True
+            and not any(
+                p == "live-proxy:battery"
+                or p == "live-proxy:mirror:battery"
+                or p.startswith("live-proxy:battery-")
+                for p in (frames[-1].get("proxies") or [])
+            )
+        ), "Cancel emitted a new cleared frame with no battery live proxies", 15)
         require(without_revision(self.project()) == without_revision(enabled_project),
                 "Cancel after battery Accept changed saved project content")
 
