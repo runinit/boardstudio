@@ -231,6 +231,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_controller_preview_seats_model_without_changing_copper() {
+        use serde_json::json;
+        let catalogue = crate::generators::catalogue().unwrap();
+        for source in ["ceoloide/mcu_nice_nano", "ceoloide/mcu_supermini_nrf52840"] {
+            let mut doc = ProjectDoc::empty("assembly", "Assembly");
+            let definition = catalogue
+                .iter()
+                .find(|d| d.id == format!("generator:{source}"))
+                .unwrap();
+            doc.definitions.push(definition.clone());
+            doc.parts.push(
+                serde_json::from_value(json!({
+                    "id":"mcu","definitionId":definition.id,"reference":"U1","side":"front",
+                    "pose":{"at":{"x":30.0,"y":25.0},"rotation":0.0}
+                }))
+                .unwrap(),
+            );
+            doc.boards.push(
+                serde_json::from_value(json!({
+                    "id":"board","name":"Board","outlineIds":[],"partIds":["mcu"],
+                    "netIds":[],"thickness":1.6,"traces":[],"vias":[]
+                }))
+                .unwrap(),
+            );
+            let render = |document: &ProjectDoc| {
+                preview(PrepareExportRequest {
+                    snapshot_token: "assembly".into(),
+                    expected_revision: document.revision,
+                    document: document.clone(),
+                    target: ExportTarget::Board {
+                        board_id: "board".into(),
+                    },
+                    contours: vec![Contour {
+                        hole: false,
+                        points: [(0., 0.), (60., 0.), (60., 50.), (0., 50.)]
+                            .map(|(x, y)| Vec2 { x, y })
+                            .to_vec(),
+                    }],
+                    // The runtime supplies these manifest paths to preview jobs.
+                    model_paths: ["infused-kim/Nice_Nano_V2.step", "tsuki/nrf52840.step"]
+                        .map(|path| {
+                            (
+                                format!("bundled-model:{path}"),
+                                format!("models/boardstudio/{path}"),
+                            )
+                        })
+                        .into(),
+                })
+                .unwrap()
+            };
+            doc.parts[0].set_socket_kind(Some(SocketKind::Direct));
+            let direct = render(&doc);
+            doc.parts[0].set_socket_kind(Some(SocketKind::Assembly {
+                pcb: PcbSocketPreset::MillMax315,
+                mcu_pin: McuPinPreset::MachinedRoundPin,
+            }));
+            let raised = render(&doc);
+            assert_eq!(direct.models.len(), 1, "{source}");
+            assert!(raised.models.len() >= 5, "{source}");
+            let controller = raised
+                .models
+                .iter()
+                .find(|m| m.path == direct.models[0].path)
+                .unwrap();
+            assert!(
+                (controller.offset.z - direct.models[0].offset.z - 2.41).abs() < 1e-6,
+                "{source}"
+            );
+            assert_eq!(direct.holes, raised.holes);
+            assert_eq!(direct.surfaces, raised.surfaces);
+            doc.parts[0].generator_parameters = Some(BTreeMap::from([(
+                "mcu_3dmodel_xyz_offset".into(),
+                json!([1, 2, 3]),
+            )]));
+            let custom = render(&doc);
+            assert_eq!(
+                custom
+                    .models
+                    .iter()
+                    .find(|m| m.path == controller.path)
+                    .unwrap()
+                    .offset
+                    .z,
+                3.0
+            );
+        }
+    }
+
+    #[test]
     fn seating_preserves_generated_origin_and_layer_direction() {
         for (origin, lift, expected) in [(1.6, 2.41, 4.01), (-3.2, -4.5, -7.7), (0.0, 0.0, 0.0)] {
             let mut forms = boardstudio_footprints::sexpr::parse_forms(&format!(
