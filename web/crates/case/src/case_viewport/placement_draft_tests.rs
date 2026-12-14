@@ -2561,6 +2561,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     left_mech.closure_mounts = Some(Vec::new());
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
     let mut right_mech = left_mech.clone();
+    right_mech.board_id = "board-right".into();
     right_mech.mounts = vec![Mount {
         id: "invalid-partner-mount".into(),
         kind: MountKind::Hole,
@@ -2573,6 +2574,8 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     let mut doc = TestDoc::new("split-missing-partner-clearance")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .board("board-right", &[])
+        .rect_outline("board-right", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
@@ -2593,7 +2596,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
             PhysicalBoardInstance {
                 id: "right".into(),
                 name: "Right".into(),
-                board_id: "board".into(),
+                board_id: "board-right".into(),
                 half: "right".into(),
                 role: String::new(),
                 flipped: true,
@@ -3018,8 +3021,9 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
     use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{
-        GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalConstructionOwnership,
-        PlateMode,
+        GasketCarrier, GasketCompressionSpec, GasketPlacement, GasketStyle,
+        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
+        MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue, PlateMode,
     };
 
     let mut left_mech = default_mech_config("board");
@@ -3033,8 +3037,33 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
         pad: Default::default(),
         two_piece: None,
     };
+    let baseline_doc = TestDoc::new("split-rail-partner-baseline")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .with(|d| d.mechanical = Some(left_mech.clone()))
+        .build();
+    let baseline_rt = new_native_runtime();
+    baseline_rt.open_project(baseline_doc).unwrap();
+    let baseline_accepted = baseline_rt.model().accepted.unwrap();
+    let baseline_scope = baseline_rt.scope().unwrap();
+    let (baseline_asm, _) = resolved_mechanical_cached(&baseline_accepted, &baseline_scope)
+        .expect("baseline magnetic rails resolve");
+    let seed_rail = &baseline_asm.magnetic_rails[0];
+    let existing_rail_id = "rail-existing".to_owned();
+    let existing_rail_anchor = MagneticRailAnchor {
+        id: existing_rail_id.clone(),
+        region_id: seed_rail.region_id.clone(),
+        outline_key: seed_rail.outline_key.clone(),
+        anchor: seed_rail.anchor,
+        length: Some(seed_rail.length),
+        placement: Some(GasketPlacement::User),
+        unlinked: false,
+        suppressed: false,
+    };
+
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
     let mut right_mech = left_mech.clone();
+    right_mech.board_id = "board-right".into();
     right_mech.mounts = vec![Mount {
         id: "invalid-partner-mount".into(),
         kind: MountKind::Hole,
@@ -3046,6 +3075,8 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
     let mut doc = TestDoc::new("split-rail-partner-missing")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .board("board-right", &[])
+        .rect_outline("board-right", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
@@ -3066,7 +3097,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             PhysicalBoardInstance {
                 id: "right".into(),
                 name: "Right".into(),
-                board_id: "board".into(),
+                board_id: "board-right".into(),
                 half: "right".into(),
                 role: String::new(),
                 flipped: true,
@@ -3087,7 +3118,26 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             },
             construction_source: "left".into(),
             halves: None,
-            features: vec![],
+            features: vec![MechanicalFeature {
+                id: "pair-rail-existing".into(),
+                kind: MechanicalFeatureKind::MagneticRail,
+                author: "left".into(),
+                value: MechanicalFeatureValue::MagneticRail {
+                    rail: existing_rail_anchor,
+                },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: existing_rail_id.clone(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: "rail-existing-right".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                ],
+            }],
         }],
         ..Default::default()
     });
@@ -3193,6 +3243,79 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
         .apply(&runtime, Some(view), None, None)
         .expect_err("apply must reject removed linked rail without partner clearance");
     assert!(remove_err.contains("Partner half"), "{remove_err}");
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+
+    // 3. Unpinning and removing an existing Linked rail record both block Apply + can_apply when partner clearance is unavailable.
+    controller.cancel(Some(view), None, None);
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("reenter deferred rail session for existing rail unpin");
+    assert!(controller.toggle_pin(&existing_rail_id));
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert!(s.evaluator.partner_validation_error().is_some());
+            let reason = s
+                .commit_block_reason()
+                .expect("unpinning existing linked rail must block without partner clearance");
+            assert!(reason.contains("Partner half"), "{reason}");
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false for unpinning existing linked rail when partner clearance is unavailable"
+    );
+    let existing_unpin_err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("apply must reject unpinning existing linked rail without partner clearance");
+    assert!(
+        existing_unpin_err.contains("Partner half"),
+        "{existing_unpin_err}"
+    );
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+
+    controller.cancel(Some(view), None, None);
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("reenter deferred rail session for existing rail removal");
+    controller
+        .remove_rail(&existing_rail_id)
+        .expect("remove existing linked rail");
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert!(s.evaluator.partner_validation_error().is_some());
+            let reason = s
+                .commit_block_reason()
+                .expect("removing existing linked rail must block without partner clearance");
+            assert!(reason.contains("Partner half"), "{reason}");
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false for removing existing linked rail when partner clearance is unavailable"
+    );
+    let existing_remove_err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("apply must reject removing existing linked rail without partner clearance");
+    assert!(
+        existing_remove_err.contains("Partner half"),
+        "{existing_remove_err}"
+    );
     assert_eq!(
         runtime.model().accepted.as_ref().unwrap().document.revision,
         initial_rev
@@ -3731,4 +3854,560 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         "case-mount:suspension/m2",
         None,
     );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
+    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
+    use crate::placement_types::PlacementDiffSummary;
+    use boardstudio_core_mechanical::mechanical::features;
+    use boardstudio_model::model::{
+        GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalConstructionOwnership,
+        PlateMode,
+    };
+
+    let mut left_mech = default_mech_config("board");
+    left_mech.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    };
+    let baseline_doc = TestDoc::new("split-rail-pin-collision-baseline")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .with(|d| d.mechanical = Some(left_mech.clone()))
+        .build();
+    let baseline_rt = new_native_runtime();
+    baseline_rt.open_project(baseline_doc).unwrap();
+    let (baseline_asm, _) = resolved_mechanical_cached(
+        &baseline_rt.model().accepted.unwrap(),
+        &baseline_rt.scope().unwrap(),
+    )
+    .expect("baseline magnetic rails");
+    let target_rail = baseline_asm.magnetic_rails[0].clone();
+
+    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+    let mut right_mech = left_mech.clone();
+    right_mech.board_id = "board-right".into();
+    right_mech.mounts = vec![Mount {
+        id: "partner-blocker".into(),
+        kind: MountKind::Boss,
+        at: Vec2 {
+            x: -target_rail.channel_center.x,
+            y: target_rail.channel_center.y,
+        },
+        hole_diameter: 2.2,
+        boss_diameter: Some(6.0),
+        height: Some(6.0),
+    }];
+
+    let mut doc = TestDoc::new("split-rail-pin-partner-collision")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .board("board-right", &[])
+        .rect_outline("board-right", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .build();
+    doc.mechanical = Some(left_mech.clone());
+    doc.hardware = Some(HardwareConfiguration {
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board-right".into(),
+                half: "right".into(),
+                role: String::new(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: Some(right_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            construction,
+            mapping: boardstudio_model::model::Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: "left".into(),
+            halves: None,
+            features: vec![],
+        }],
+        ..Default::default()
+    });
+    features::validate(&doc).expect("valid split rail collision fixture");
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let left_scope = Scope {
+        instance_id: Some("left".into()),
+        ..runtime.scope().unwrap()
+    };
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    fn app_with_placement_view() -> Element {
+        let controller = use_placement_draft_controller();
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| controller);
+        use_context_provider(|| transient);
+        use_placement_view_provider(controller);
+        rsx! {}
+    }
+    let mut dom = VirtualDom::new(app_with_placement_view);
+    dom.rebuild_to_vec();
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("enter deferred rail session");
+    assert!(controller.toggle_pin(&target_rail.id));
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert!(
+                s.evaluator.partner_validation_error().is_none(),
+                "partner snapshot must be loaded, got {:?}",
+                s.evaluator.partner_validation_error()
+            );
+            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            assert!(diff.added.is_empty());
+            assert!(diff.moved.is_empty());
+            assert!(diff.removed.is_empty());
+            assert_eq!(diff.materialized, vec![target_rail.id.clone()]);
+            assert!(diff.affects(&target_rail.id));
+            let reason = s
+                .commit_block_reason()
+                .expect("pin-only rail edit with partner collision must block commit");
+            assert!(reason.contains("Partner half"), "{reason}");
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false for pin-only rail edit colliding on loaded partner"
+    );
+    let err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("apply must reject pin-only rail edit colliding on loaded partner");
+    assert!(err.contains("Partner half"), "{err}");
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet() {
+    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
+    use crate::placement_types::PlacementDiffSummary;
+    use boardstudio_core_mechanical::geometry2d::distance;
+    use boardstudio_core_mechanical::mechanical::features;
+    use boardstudio_core_mechanical::mechanical::inputs::effective_inputs;
+    use boardstudio_model::mechanical::change::MechanicalTarget;
+    use boardstudio_model::model::{
+        GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalConstructionOwnership,
+        PlateMode,
+    };
+
+    let mut left_mech = default_mech_config("board");
+    left_mech.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.2,
+            min_per_half: 4,
+        },
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    };
+    let baseline_doc = TestDoc::new("split-magnet-baseline")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .with(|d| d.mechanical = Some(left_mech.clone()))
+        .build();
+    let baseline_rt = new_native_runtime();
+    baseline_rt.open_project(baseline_doc).unwrap();
+    let (baseline_asm, _) = resolved_mechanical_cached(
+        &baseline_rt.model().accepted.unwrap(),
+        &baseline_rt.scope().unwrap(),
+    )
+    .expect("baseline magnets resolve");
+    let m_blocked = baseline_asm.suggested_mounts[0].mount.clone();
+    let mirrored_blocked_at = Vec2 {
+        x: -m_blocked.at.x,
+        y: m_blocked.at.y,
+    };
+    let m_clear = baseline_asm
+        .suggested_mounts
+        .iter()
+        .map(|c| &c.mount)
+        .filter(|m| m.id != m_blocked.id)
+        .max_by(|a, b| {
+            let da = distance(a.at, m_blocked.at).min(distance(a.at, mirrored_blocked_at));
+            let db = distance(b.at, m_blocked.at).min(distance(b.at, mirrored_blocked_at));
+            da.total_cmp(&db)
+        })
+        .expect("alternate magnet far from partner blocker")
+        .clone();
+    assert!(
+        distance(m_clear.at, m_blocked.at).min(distance(m_clear.at, mirrored_blocked_at)) > 20.0
+    );
+
+    let mirrored_clear_at = Vec2 {
+        x: -m_clear.at.x,
+        y: m_clear.at.y,
+    };
+    let mut right_pinned_closures: Vec<ClosureMount> = Vec::new();
+    for site in &baseline_asm.closure_sites {
+        if distance(site.center, mirrored_clear_at) <= 12.0
+            || distance(site.center, mirrored_blocked_at) <= 12.0
+            || right_pinned_closures
+                .iter()
+                .any(|existing| distance(site.center, existing.mount.at) <= 12.0)
+        {
+            continue;
+        }
+        right_pinned_closures.push(ClosureMount {
+            kind: ClosureMountKind::Magnet,
+            region_id: Some(site.region_id.clone()),
+            mount: Mount {
+                id: format!("right-mag-{}", right_pinned_closures.len()),
+                kind: m_clear.kind.clone(),
+                at: site.center,
+                hole_diameter: m_clear.hole_diameter,
+                boss_diameter: m_clear.boss_diameter,
+                height: m_clear.height,
+            },
+        });
+        if right_pinned_closures.len() == 4 {
+            break;
+        }
+    }
+    assert_eq!(right_pinned_closures.len(), 4);
+    let right_pinned_ids: Vec<String> = right_pinned_closures
+        .iter()
+        .map(|c| c.mount.id.clone())
+        .collect();
+
+    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+    let mut right_mech = left_mech.clone();
+    right_mech.board_id = "board-right".into();
+    right_mech.closure_mounts = Some(right_pinned_closures);
+    right_mech.pinned_closure_mount_ids = Some(right_pinned_ids);
+    right_mech.mounts = vec![Mount {
+        id: "partner-blocker".into(),
+        kind: MountKind::Boss,
+        at: mirrored_blocked_at,
+        hole_diameter: 2.2,
+        boss_diameter: Some(6.0),
+        height: Some(6.0),
+    }];
+
+    let mut doc = TestDoc::new("split-magnet-pin-filter")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .board("board-right", &[])
+        .rect_outline("board-right", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
+        .build();
+    doc.mechanical = Some(left_mech.clone());
+    doc.hardware = Some(HardwareConfiguration {
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board-right".into(),
+                half: "right".into(),
+                role: String::new(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: Some(right_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            construction,
+            mapping: boardstudio_model::model::Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: "left".into(),
+            halves: None,
+            features: vec![],
+        }],
+        ..Default::default()
+    });
+    features::validate(&doc).expect("valid split discrete magnet fixture");
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let left_scope = Scope {
+        instance_id: Some("left".into()),
+        ..runtime.scope().unwrap()
+    };
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    fn app_with_placement_view() -> Element {
+        let controller = use_placement_draft_controller();
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| controller);
+        use_context_provider(|| transient);
+        use_placement_view_provider(controller);
+        rsx! {}
+    }
+    let mut dom = VirtualDom::new(app_with_placement_view);
+    dom.rebuild_to_vec();
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    // 1. Pin only m_clear: unpinned m_blocked must NOT be treated as materialized.
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("enter deferred magnet session");
+    assert!(controller.toggle_pin(&m_clear.id));
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert!(
+                s.evaluator.partner_validation_error().is_none(),
+                "partner snapshot must be loaded, got {:?}",
+                s.evaluator.partner_validation_error()
+            );
+            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            assert_eq!(diff.materialized, vec![m_clear.id.clone()]);
+            assert!(!diff.affects(&m_blocked.id));
+            assert_eq!(s.commit_block_reason(), None);
+        })
+        .unwrap();
+    assert!(
+        placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must allow pinning clear magnet without blocking on unpinned partner conflict"
+    );
+    let outcome = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect("apply pinning only clear magnet");
+    assert!(matches!(outcome, PlacementApplyOutcome::Applied));
+    let after_clear = runtime.model().accepted.unwrap();
+    assert_eq!(after_clear.document.revision, initial_rev + 1);
+    let left_inputs = effective_inputs(
+        &after_clear.document,
+        &[],
+        &MechanicalTarget::Instance {
+            instance_id: "left".into(),
+        },
+    )
+    .expect("effective inputs for left after magnet pin");
+    let saved = left_inputs
+        .configuration
+        .closure_mounts
+        .as_ref()
+        .expect("persisted closure_mounts");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].mount.id, m_clear.id);
+
+    // 2. Fresh session on post-apply snapshot: pinning m_blocked MUST materialize and block.
+    controller
+        .enter_from_snapshot(&after_clear, &left_scope, 1, None)
+        .expect("reenter deferred magnet session on post-apply snapshot");
+    assert!(controller.toggle_pin(&m_blocked.id));
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            assert_eq!(diff.materialized, vec![m_blocked.id.clone()]);
+            let reason = s
+                .commit_block_reason()
+                .expect("pinning blocked magnet must report partner collision");
+            assert!(reason.contains("Partner half"), "{reason}");
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false when pinning conflicting magnet"
+    );
+    let err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("apply must reject pinning conflicting magnet");
+    assert!(err.contains("Partner half"), "{err}");
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev + 1
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_change() {
+    let mut cfg = default_mech_config("board");
+    cfg.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: boardstudio_model::model::MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    };
+    cfg.wall_thickness = 10.0;
+    cfg.plate_to_pcb = 3.5;
+    cfg.closure_mounts = None;
+
+    let doc = TestDoc::new("regen-closure-metadata")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 70.0 })
+        .with(|d| d.mechanical = Some(cfg))
+        .build();
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted_v1 = runtime.model().accepted.unwrap();
+
+    let (_dom, controller, view) = mount_controller_dom();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    controller
+        .enter_from_snapshot(&accepted_v1, &scope, 1, None)
+        .expect("enter deferred session");
+
+    let accepted_v2 = runtime
+        .commit_with("raise plate_to_pcb externally", |accepted| {
+            let mut next = (*accepted.document).clone();
+            next.mechanical.as_mut().unwrap().plate_to_pcb = 5.5;
+            Resolution::submit(
+                vec!["board".into()],
+                EditOperation::ReplaceDocument {
+                    document: Box::new(next),
+                },
+            )
+        })
+        .unwrap();
+
+    controller
+        .regenerate_unpinned(&accepted_v2, &scope)
+        .expect("regenerate after external height edit");
+
+    let closure_id = controller
+        .with_session(|s| {
+            assert!((s.config.plate_to_pcb - 5.5).abs() < 1e-6);
+            s.draft
+                .candidates
+                .iter()
+                .find_map(|c| match &c.item {
+                    PlacementItem::Mount {
+                        mount,
+                        collection: boardstudio_core_mechanical::mechanical::change::MountCollection::Closure,
+                    } => Some(mount.id.clone()),
+                    _ => None,
+                })
+                .expect("regenerated closure")
+        })
+        .unwrap();
+    {
+        let mut slot = controller.session;
+        let mut guard = slot.write();
+        let session = guard.as_mut().unwrap();
+        assert!(session.draft.remove(&closure_id));
+        session.re_evaluate();
+    }
+    let expected_height = controller
+        .with_session(|s| {
+            assert!(s.draft.will_materialize_unauthored_closures(&s.base_draft));
+            let floor_z = s
+                .evaluator
+                .candidate_floor_z(&s.draft)
+                .expect("candidate floor_z");
+            5.5 - floor_z
+        })
+        .unwrap();
+
+    let outcome = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect("apply after regenerate applies updated closure heights");
+    assert!(matches!(outcome, PlacementApplyOutcome::Applied));
+    let applied = runtime.model().accepted.unwrap();
+    let closures = applied
+        .document
+        .mechanical
+        .as_ref()
+        .and_then(|m| m.closure_mounts.as_ref())
+        .expect("persisted closure_mounts");
+    assert!(!closures.is_empty());
+    for closure in closures {
+        let height = closure.mount.height.expect("closure boss height");
+        assert!(
+            (height - expected_height).abs() < 1e-4,
+            "expected refreshed height {expected_height}, got {height}"
+        );
+    }
 }

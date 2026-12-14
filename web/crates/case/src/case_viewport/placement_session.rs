@@ -231,7 +231,13 @@ impl PlacementDraftSession {
         let (target, owner_id) = crate::mechanical_target_for_scope(scope);
         let config = inputs.effective_inputs.configuration.clone();
         let base_draft = PlacementDraft::from_accepted(&config, &inputs.assembly);
-        let draft = draft_override.unwrap_or_else(|| base_draft.clone());
+        let draft = match draft_override {
+            Some(mut draft) => {
+                draft.sync_closure_metadata_from(&base_draft);
+                draft
+            }
+            None => base_draft.clone(),
+        };
         let mut session = Self {
             mode,
             focus_ids,

@@ -5,11 +5,9 @@
 use boardstudio_core_mechanical::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitResult, SandwichSpacerSuggestion,
 };
-use boardstudio_core_mechanical::mechanical::change::MountCollection;
 use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementItem, PlacementObstacle,
-    PlacementObstacleKind,
+    BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementObstacle, PlacementObstacleKind,
 };
 use boardstudio_model::model::{EnclosureArchitecture, Vec2};
 use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
@@ -109,8 +107,9 @@ pub struct PlacementDiffSummary {
     pub moved: Vec<String>,
     pub kept: Vec<String>,
     pub removed: Vec<String>,
-    /// Unauthored closure items that will be persisted on Apply because the
-    /// closure collection changed (e.g. a removal-only or sibling closure edit).
+    /// Unchanged candidate items persisted on Apply (newly materialized
+    /// unauthored closures, newly pinned discrete magnets, or newly pinned
+    /// magnetic rails).
     pub materialized: Vec<String>,
 }
 
@@ -134,19 +133,7 @@ impl PlacementDiffSummary {
             .filter(|id| draft.get(id).is_none())
             .map(str::to_owned)
             .collect();
-        if draft.will_materialize_unauthored_closures(base) {
-            summary.materialized = draft
-                .candidates
-                .iter()
-                .filter_map(|candidate| match &candidate.item {
-                    PlacementItem::Mount {
-                        mount,
-                        collection: MountCollection::Closure,
-                    } => Some(mount.id.clone()),
-                    _ => None,
-                })
-                .collect();
-        }
+        summary.materialized = draft.materialized_item_ids(base);
         summary
     }
 
