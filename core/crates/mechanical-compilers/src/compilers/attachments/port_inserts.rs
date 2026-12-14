@@ -25,14 +25,15 @@ pub(super) fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledE
         }
         // An unsettled shell (empty contours, zero thickness) fails
         // `case::prepare`, so only allocate when Stage 3 can settle it: a
-        // multi-body housing whose seam the referenced port straddles.
-        if walled < 2 {
+        // walled housing the referenced port crosses (single or seam-split;
+        // both settle the plug through one unified path).
+        if walled < 1 {
             push_issue(
                 out,
-                "port-insert-single-body",
+                "port-insert-no-wall",
                 Severity::Warning,
                 &format!(
-                    "Port insert {} requires a multi-body seam-straddling port; it was skipped.",
+                    "Port insert {} reaches no walled enclosure body; it was skipped.",
                     spec.id
                 ),
                 vec![],
@@ -72,14 +73,15 @@ pub(super) fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledE
         };
         // Swept USB corridors (overmold + travel) straddle side panels too;
         // the Stage 3 settle cuts the through-aperture or marks a blank.
-        let straddles = straddled_bodies(&out.bodies, port).len() >= 2;
+        // Single-body ports settle the same plug as seam splits.
+        let straddles = !straddled_bodies(&out.bodies, port).is_empty();
         if !straddles {
             push_issue(
                 out,
-                "port-insert-no-seam",
+                "port-insert-no-wall-crossing",
                 Severity::Warning,
                 &format!(
-                    "Port insert {} does not straddle a multi-body seam; it was skipped.",
+                    "Port insert {} crosses no walled enclosure body; it was skipped.",
                     spec.id
                 ),
                 vec![],

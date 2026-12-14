@@ -377,7 +377,9 @@ fn stacked_pin_header_display_warns_when_proud_of_enclosure() {
         .fold(f64::NEG_INFINITY, f64::max);
 
     // Stacked offender: pin-header MCU parent plus pin-header display plus
-    // Z clearance pushes the display past the bezel + proud limit.
+    // Z clearance pushes the display past the bezel + proud limit. The parent
+    // is a plain controller with no USB port so the stacked display's own
+    // bridge does not trip the USB-bridge block incidental to this fixture.
     let mut mcu = part_at("mcu", "mcu", DISPLAY_X, DISPLAY_Y);
     mcu.set_socket_kind(Some(SocketKind::PinHeader));
     let mut display = part_at("display", &display_def.id, DISPLAY_X, DISPLAY_Y);
@@ -386,11 +388,7 @@ fn stacked_pin_header_display_warns_when_proud_of_enclosure() {
         parent_part_id: "mcu".into(),
         clearance_z_mm: 2.0,
     }));
-    let mcu_def = crate::test_support::generator_definition(
-        "mcu",
-        "ceoloide/mcu_nice_nano",
-        serde_json::json!({}),
-    );
+    let mcu_def = definition("mcu", "controller", None);
     let stacked = resolve_with(display, vec![mcu], vec![mcu_def]);
     assert!(
         !stacked.generation_blocked,
@@ -814,8 +812,9 @@ fn recess_pocket_keeps_retention_lip_on_thin_roofs() {
     assert_eq!(recess_pocket(&plain, 5.0, 8.0), None);
 }
 
-// Lane B B1/B2: swept USB footprints expose the overmold XY + traveled Z so
-// display bridges can test overlap (13.75 mm wide, 7.5 mm deep, -0.2..7.7 mm).
+// Swept USB footprints expose the finished overmold XY + traveled Z so display
+// bridges can test overlap: exactly 13.35 mm wide, 7.5 mm deep (1 mm inside +
+// 6.5 seating), 0.0..7.5 mm untraveled.
 #[test]
 fn usb_footprints_sweep_mcu_overmold_with_travel() {
     let config = configuration("board");
@@ -832,13 +831,13 @@ fn usb_footprints_sweep_mcu_overmold_with_travel() {
     assert_eq!(part_id, "mcu");
     assert_eq!(footprint.len(), 4);
     let (min, max) = points_bounds(footprint);
-    assert!((max.x - min.x - 13.75).abs() < 0.01, "overmold width");
+    assert!((max.x - min.x - 13.35).abs() < 0.01, "overmold width");
     assert!(
         (max.y - min.y - 7.5).abs() < 0.01,
         "1 mm inside + 6.5 seating"
     );
-    assert!((lo - -0.2).abs() < 1e-9);
-    assert!((hi - 7.7).abs() < 1e-9);
+    assert!((lo - 0.0).abs() < 1e-9);
+    assert!((hi - 7.5).abs() < 1e-9);
     // TRRS-only boards expose no USB footprints.
     let trrs_def = definition(
         "trrs",
@@ -849,10 +848,33 @@ fn usb_footprints_sweep_mcu_overmold_with_travel() {
     assert!(usb_relief::usb_footprints(&trrs_doc, &config).is_empty());
 }
 
-// Lane B B2: a display bridge covering a swept USB footprint warns (the cable
-// path blocks); a clear bridge stays quiet.
+// Underside USB mirrors below the PCB through the same shared sweep as the
+// board ports: a back-side MCU footprint spans -(pcb + 7.5)..-pcb.
 #[test]
-fn display_bridge_over_usb_warns_while_clear_bridge_stays_quiet() {
+fn usb_footprints_mirror_underside_mounts_below_the_pcb() {
+    let config = configuration("board");
+    let mcu_def = definition(
+        "mcu",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", serde_json::json!({}))),
+    );
+    let mut back = part_at("mcu", "mcu", 50.0, 20.0);
+    back.side = Side::Back;
+    let document = switch_document(vec![back], vec![mcu_def]);
+    let footprints = usb_relief::usb_footprints(&document, &config);
+    assert_eq!(footprints.len(), 1);
+    let (_, footprint, lo, hi) = &footprints[0];
+    assert_eq!(footprint.len(), 4);
+    let (min, max) = points_bounds(footprint);
+    assert!((max.x - min.x - 13.35).abs() < 0.01, "underside width");
+    assert!((lo - (-config.pcb_thickness - 7.5)).abs() < 1e-9);
+    assert!((hi - -config.pcb_thickness).abs() < 1e-9);
+}
+
+// A display bridge covering a swept USB footprint blocks with an Error (the
+// boot cannot seat under solid roof); a clear bridge stays quiet.
+#[test]
+fn display_bridge_over_usb_blocks_while_clear_bridge_stays_quiet() {
     fn framed_top_case() -> CaseIR {
         CaseIR {
             revision: 7,
@@ -891,7 +913,7 @@ fn display_bridge_over_usb_warns_while_clear_bridge_stays_quiet() {
     let config = configuration("board");
 
     // Overlapping: display at (50, 35), MCU at (50, 20) puts its USB footprint
-    // (x 43..57, y 37..44.5) under the display cover (x 41..59, y 28..42).
+    // (x ~43.3..56.7, y 37..44.5) under the display cover (x 41..59, y 28..42).
     let overlapping = switch_document(
         vec![
             part_at("display", "disp", 50.0, 35.0),
@@ -905,10 +927,10 @@ fn display_bridge_over_usb_warns_while_clear_bridge_stays_quiet() {
     let hit = diagnostics
         .iter()
         .find(|finding| finding.id == "mechanical:usb-bridge-overlap:mcu:display")
-        .expect("bridge over USB must warn");
-    assert_eq!(hit.severity, Severity::Warning);
+        .expect("bridge over USB must block");
+    assert_eq!(hit.severity, Severity::Error);
 
-    // Clear: MCU far from the display cover emits no USB warning.
+    // Clear: MCU far from the display cover emits no USB diagnostic.
     let clear = switch_document(
         vec![
             part_at("display", "disp", 50.0, 35.0),
