@@ -223,7 +223,7 @@ fn check_keepouts(
     for shape in &lowered.shapes {
         for entry in &snapshot.keepouts {
             let ignored_entry = if entry.kind == KeepoutKind::BatteryAndCable {
-                lowered.ignore_battery_keepout || lowered.ignore_owners.contains(&entry.owner)
+                lowered.ignore_battery_keepout
             } else {
                 lowered.ignore_owners.contains(&entry.owner)
             };
@@ -953,7 +953,7 @@ fn check_siblings(
     // The battery normally participates as a snapshot keepout; only fall back
     // to the sibling placement when no such keepout was built.
     if !matches!(target, DragTarget::Battery { .. })
-        && !lowered.ignore_owners.iter().any(|id| id == "battery")
+        && !lowered.ignore_battery_keepout
         && let Some(battery) = &snapshot.battery
         && !snapshot
             .keepouts

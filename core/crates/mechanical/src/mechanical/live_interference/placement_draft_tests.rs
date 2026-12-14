@@ -6456,14 +6456,13 @@ fn live_battery_evaluator_enforces_battery_named_opening_and_dedups_anonymous_po
     let port_hits: Vec<_> = anon_eval
         .obstacles
         .iter()
-        .filter(|o| {
-            !o.near && o.kind == PlacementObstacleKind::PortOpening && o.blocker_id == "port"
-        })
+        .filter(|o| !o.near && o.kind == PlacementObstacleKind::PortOpening)
         .collect();
     assert_eq!(
         port_hits.len(),
         1,
-        "expected exactly one normalized anonymous port blocker, got {:?}",
+        "expected exactly one hard anonymous PortOpening blocker, got {:?}",
         anon_eval.obstacles
     );
+    assert_eq!(port_hits[0].blocker_id, "port");
 }

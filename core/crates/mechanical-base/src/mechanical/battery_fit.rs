@@ -191,15 +191,29 @@ pub fn is_protected_underside_access(
         )
 }
 
-/// Minimum decimal precision (`1..=6`, matching `1e-6` tolerance) so both
-/// `required_mm - limit_mm` rounds strictly above zero and `required_mm` /
-/// `limit_mm` format as distinct strings.
+fn excess_min_decimals(excess: f64) -> usize {
+    let magnitude = excess.abs();
+    if !magnitude.is_finite() || magnitude <= 0.0 {
+        return 1;
+    }
+    for d in 1..=6 {
+        if magnitude >= 10_f64.powi(-(d as i32)) - 1e-12 {
+            return d;
+        }
+    }
+    6
+}
+
+/// Minimum decimal precision (`1..=6`, matching `1e-6` tolerance) so
+/// `required_mm - limit_mm` rounds strictly above zero without sub-tenth
+/// inflation (`20.06` vs `20.00` uses 2 decimals rather than 1), and
+/// `required_mm` / `limit_mm` format as distinct strings.
 pub fn violation_display_decimals(required_mm: f64, limit_mm: f64) -> usize {
     let excess = (required_mm - limit_mm).max(0.0);
     if !required_mm.is_finite() || !limit_mm.is_finite() || excess <= 0.0 {
         return 1;
     }
-    for decimals in 1..=6 {
+    for decimals in excess_min_decimals(excess)..=6 {
         let excess_str = format!("{excess:.decimals$}");
         let req_str = format!("{required_mm:.decimals$}");
         let lim_str = format!("{limit_mm:.decimals$}");
@@ -234,13 +248,7 @@ pub fn format_excess_mm(excess: f64) -> String {
     if !magnitude.is_finite() || magnitude <= 0.0 {
         return "0.0".to_owned();
     }
-    let mut decimals = 6;
-    for d in 1..=6 {
-        if magnitude >= 10_f64.powi(-(d as i32)) - 1e-12 {
-            decimals = d;
-            break;
-        }
-    }
+    let decimals = excess_min_decimals(magnitude);
     format!("{magnitude:.decimals$}")
 }
 impl BatteryObstacleQuery for KeepoutMap {
@@ -1483,6 +1491,10 @@ mod tests {
         // 4. Shared tolerance and delta helpers stay exact without 0.1 mm inflation.
         assert!(!exceeds_height_limit(18.000001, 18.0));
         assert!(exceeds_height_limit(18.000002, 18.0));
+        assert_eq!(violation_display_decimals(20.06, 20.0), 2);
+        assert_eq!(format_mm_for_violation(0.06, 20.06, 20.0), "0.06");
+        assert_eq!(format_mm_for_violation(20.06, 20.06, 20.0), "20.06");
+        assert_eq!(format_mm_for_violation(20.0, 20.06, 20.0), "20.00");
         assert_eq!(format_excess_mm(0.06), "0.06");
         assert_eq!(format_excess_mm(0.05), "0.05");
         assert_eq!(format_excess_mm(0.9), "0.9");

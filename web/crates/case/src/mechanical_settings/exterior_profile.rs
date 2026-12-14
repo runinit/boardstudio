@@ -696,6 +696,10 @@ mod tests {
             Some("Exceeds limit by 0.000002 mm · needs 18.000002 mm")
         );
         assert_eq!(
+            height_violation_notice(Some(20.06), Some(20.0)).as_deref(),
+            Some("Exceeds limit by 0.06 mm · needs 20.06 mm")
+        );
+        assert_eq!(
             height_violation_notice(Some(20.12), Some(20.06)).as_deref(),
             Some("Exceeds limit by 0.06 mm · needs 20.12 mm")
         );

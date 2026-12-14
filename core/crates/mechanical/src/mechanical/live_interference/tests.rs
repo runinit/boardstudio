@@ -1597,3 +1597,54 @@ fn battery_drag_under_switch_clears_pin_and_socket_while_catching_gasket_swept_c
         "must catch non-switch component in lowered Z band: {hits:?}"
     );
 }
+
+#[test]
+fn dragging_component_named_battery_still_hits_stationary_battery() {
+    let target = drag_rect("battery", 45.0, 25.0, 55.0, 35.0, (-5.0, -2.0));
+
+    // Case A: Snapshot keepout path (BatteryAndCable literally owned by "battery").
+    let mut keepout_snapshot = base_snapshot();
+    keepout_snapshot.keepouts = vec![keepout(
+        "battery",
+        KeepoutKind::BatteryAndCable,
+        rect(40.0, 20.0, 60.0, 40.0),
+        (-6.0, -1.6),
+    )];
+    for hits in [
+        evaluate_drag(&keepout_snapshot, &target),
+        keepout_snapshot.evaluate_drag_ignoring(&target, &["battery".into()]),
+    ] {
+        assert!(
+            hits.iter()
+                .any(|h| !h.near && h.kind == LiveBlockerKind::Battery),
+            "component literally named battery must still collide with BatteryAndCable keepout: {hits:?}"
+        );
+    }
+
+    // Case B: Sibling fallback path when no BatteryAndCable keepout exists in snapshot.
+    let mut fallback_snapshot = base_snapshot();
+    fallback_snapshot.battery = Some(MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 20.0,
+            y: 20.0,
+            z: 4.0,
+        },
+        at: v(50.0, 30.0),
+        cable_exit: v(60.0, 30.0),
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    });
+    for hits in [
+        evaluate_drag(&fallback_snapshot, &target),
+        fallback_snapshot.evaluate_drag_ignoring(&target, &["battery".into()]),
+    ] {
+        assert!(
+            hits.iter()
+                .any(|h| !h.near && h.kind == LiveBlockerKind::Battery),
+            "component literally named battery must still collide with sibling fallback battery: {hits:?}"
+        );
+    }
+}

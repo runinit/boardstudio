@@ -444,10 +444,15 @@ fn check_mounts_clearances_and_bosses(
                             "Module access geometry is unverified; qualify module or move battery."
                         }
                     };
+                    let mut targets = Vec::new();
+                    if !owner_id.is_empty() && owner_id != "battery" {
+                        targets.push(owner_id.clone());
+                    }
+                    targets.push("battery".into());
                     issue_unique(
                         &format!("battery-unknown-obstacle:{owner_id}"),
                         message,
-                        vec![owner_id.clone(), "battery".into()],
+                        targets,
                     );
                 }
                 BatteryBlockReason::ObstacleIntersection(hit) => {
@@ -3267,7 +3272,7 @@ mod exterior_tests {
             next_vertex_identity: 4,
         };
         let mut opening_cfg = rigid_configuration("board");
-        opening_cfg.battery = Some(cell);
+        opening_cfg.battery = Some(cell.clone());
         opening_cfg.openings = Some(vec![opening]);
         let mut opening_doc = switch_document(vec![], vec![]);
         opening_doc.mechanical = Some(opening_cfg);
@@ -3279,6 +3284,32 @@ mod exterior_tests {
             .find(|d| d.id == "mechanical:battery-access-corridor:battery")
             .expect("battery-named opening must emit corridor conflict");
         assert_eq!(port_diag.target_ids, vec!["battery".to_owned()]);
+
+        // Courtyard-only component literally named "battery" also emits unique target ["battery"].
+        let mut bat_part_def = definition("bat-part", "custom", None);
+        bat_part_def.courtyard = rectangle(-4.0, -4.0, 4.0, 4.0).points;
+        let mut bat_part_cfg = rigid_configuration("board");
+        bat_part_cfg.battery = Some(cell);
+        let mut bat_part_doc = switch_document(
+            vec![part_full(
+                "battery",
+                "bat-part",
+                "battery",
+                50.0,
+                35.0,
+                0.0,
+                Side::Back,
+            )],
+            vec![bat_part_def],
+        );
+        bat_part_doc.mechanical = Some(bat_part_cfg);
+        let bat_part_res = resolve(&bat_part_doc, &board);
+        let unknown_diag = bat_part_res
+            .diagnostics
+            .iter()
+            .find(|d| d.id == "mechanical:battery-unknown-obstacle:battery")
+            .expect("battery-named courtyard part must emit unknown-obstacle diagnostic");
+        assert_eq!(unknown_diag.target_ids, vec!["battery".to_owned()]);
 
         // 2. Tilted wireless Rigid case with snug switches triggers automatic bezel
         //    expansion; preview_automatic_battery must share the expanded bezel with resolve().
