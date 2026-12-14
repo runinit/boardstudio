@@ -297,12 +297,35 @@ pub fn candidate_battery_angles(contours: &[Contour], fit: &BatteryFit) -> Vec<f
     candidates
 }
 
+/// Canonical height inputs prepared by `resolve()` / `outline_prep` so automatic
+/// battery placement checks the exact same floor datums, occupied bands, and
+/// outer contours as `resolve_battery_and_datums` and `PlacementEvaluator`.
+#[derive(Clone, Copy)]
+pub struct BatterySearchHeightInputs<'a> {
+    pub nominal_floor_z: f64,
+    pub occupied_floor_z: f64,
+    pub outer_contours: &'a [Contour],
+    pub occupied_bands: &'a [(f64, f64)],
+}
+
 /// The automatic reference cell: 30 × 20 × 6 mm, else 25 × 15 × 5 mm.
 pub fn battery(
     config: &MechanicalConfiguration,
     contours: &[Contour],
     base: Option<&[Contour]>,
     map: &KeepoutMap,
+) -> Option<MechanicalBattery> {
+    battery_with_height_inputs(config, contours, base, map, None)
+}
+
+/// Like [`battery`], supplying compiler-prepared canonical height inputs so
+/// tight `max_height_mm` caps never diverge from final assembly resolution.
+pub fn battery_with_height_inputs(
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    base: Option<&[Contour]>,
+    map: &KeepoutMap,
+    height_inputs: Option<BatterySearchHeightInputs<'_>>,
 ) -> Option<MechanicalBattery> {
     [(30., 20., 6.), (25., 15., 5.)]
         .into_iter()
@@ -315,7 +338,7 @@ pub fn battery(
                 recess_in_wedge: true,
                 follow_underside: false,
             };
-            battery_fit(config, contours, base, map, &fit)
+            battery_fit_with_height_inputs(config, contours, base, map, &fit, height_inputs)
         })
 }
 
@@ -335,40 +358,68 @@ impl PlacementHeightData {
         config: &MechanicalConfiguration,
         contours: &[Contour],
         map: &KeepoutMap,
+        canonical: Option<BatterySearchHeightInputs<'_>>,
     ) -> Option<Self> {
         let limit_mm = config
             .exterior_profile
             .max_height_mm
             .filter(|limit| limit.is_finite() && *limit > 0.0)?;
-        let mut occupied_bands = vec![(-config.pcb_thickness, 0.0)];
-        let mut occupied_floor_z = -config.pcb_thickness;
-        let mut port_floor_z = -config.pcb_thickness;
-        for entry in map.entries() {
-            if matches!(
-                entry.kind,
-                KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume
-            ) && !entry.courtyard_only
-                && entry.z_range.0.is_finite()
-                && entry.z_range.1.is_finite()
-                && entry.z_range.1 > entry.z_range.0
-            {
-                occupied_bands.push(entry.z_range);
-                occupied_floor_z = occupied_floor_z.min(entry.z_range.0);
-            } else if entry.kind == KeepoutKind::PortAccessCorridor && entry.z_range.0.is_finite() {
-                port_floor_z = port_floor_z.min(entry.z_range.0);
-            }
-        }
-        let bottom_foam_z = -config.pcb_thickness - config.bottom_foam_thickness;
-        let mut nominal_floor_z = bottom_foam_z.min(occupied_floor_z).min(port_floor_z);
-        if super::dfm::bottom_rules(config).is_some() {
-            nominal_floor_z = nominal_floor_z.min(-config.pcb_thickness - 2.5);
-        }
+        let (nominal_floor_z, occupied_floor_z, occupied_bands, outer_contours) =
+            if let Some(inputs) = canonical {
+                let outer = if inputs.outer_contours.is_empty() {
+                    contours.to_vec()
+                } else {
+                    inputs.outer_contours.to_vec()
+                };
+                (
+                    inputs.nominal_floor_z,
+                    inputs.occupied_floor_z,
+                    inputs.occupied_bands.to_vec(),
+                    outer,
+                )
+            } else {
+                let mut occupied_bands = vec![(-config.pcb_thickness, 0.0)];
+                let mut occupied_floor_z = -config.pcb_thickness;
+                let mut port_floor_z = -config.pcb_thickness;
+                for entry in map.entries() {
+                    if matches!(
+                        entry.kind,
+                        KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume
+                    ) && !entry.courtyard_only
+                        && entry.z_range.0.is_finite()
+                        && entry.z_range.1.is_finite()
+                        && entry.z_range.1 > entry.z_range.0
+                    {
+                        occupied_bands.push(entry.z_range);
+                        occupied_floor_z = occupied_floor_z.min(entry.z_range.0);
+                    } else if entry.kind == KeepoutKind::PortAccessCorridor
+                        && entry.z_range.0.is_finite()
+                        && entry.z_range.0 < -config.pcb_thickness - 1e-6
+                    {
+                        port_floor_z = port_floor_z.min(entry.z_range.0);
+                    }
+                }
+                let bottom_foam_z = -config.pcb_thickness - config.bottom_foam_thickness;
+                let mut nominal_floor_z = bottom_foam_z.min(occupied_floor_z).min(port_floor_z);
+                if super::dfm::bottom_rules(config).is_some() {
+                    nominal_floor_z = nominal_floor_z.min(-config.pcb_thickness - 2.5);
+                }
+                let outer_contours = super::types::expanded_outline(
+                    contours,
+                    config.wall_thickness + config.clearance,
+                    0,
+                )
+                .unwrap_or_else(|_| contours.to_vec());
+                (
+                    nominal_floor_z,
+                    occupied_floor_z,
+                    occupied_bands,
+                    outer_contours,
+                )
+            };
         let min_pocket_floor_mm = super::dfm::bottom_rules(config)
             .map_or(1.0, |rules| rules.min_pocket_floor.0)
             .max(1.0);
-        let outer_contours =
-            super::types::expanded_outline(contours, config.wall_thickness + config.clearance, 0)
-                .unwrap_or_else(|_| contours.to_vec());
         let closures = config
             .active_closure_mounts()
             .map(|closure| closure.mount.clone())
@@ -441,6 +492,20 @@ pub fn battery_fit(
     map: &KeepoutMap,
     fit: &BatteryFit,
 ) -> Option<MechanicalBattery> {
+    battery_fit_with_height_inputs(config, contours, base, map, fit, None)
+}
+
+/// Like [`battery_fit`], using compiler-prepared canonical height inputs when
+/// available so auto-placement and final assembly resolution agree under tight
+/// `max_height_mm` caps.
+pub fn battery_fit_with_height_inputs(
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    base: Option<&[Contour]>,
+    map: &KeepoutMap,
+    fit: &BatteryFit,
+    height_inputs: Option<BatterySearchHeightInputs<'_>>,
+) -> Option<MechanicalBattery> {
     let margin = config.clearance.max(0.5);
     let pcb_bottom = map.pcb_bottom();
     let mounts: Vec<&Mount> = config
@@ -479,7 +544,7 @@ pub fn battery_fit(
         None
     };
     let sloped_for_footprint = follow_underside.then_some(wedge.as_ref()).flatten();
-    let height_check = PlacementHeightData::from_inputs(config, contours, map);
+    let height_check = PlacementHeightData::from_inputs(config, contours, map, height_inputs);
     let contour_rings = SearchRing::collect(contours);
     let body_clear =
         |at: Vec2, x: f64, y: f64, angle_deg: f64, allow_below_switches: bool| -> Option<f64> {

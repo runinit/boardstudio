@@ -142,17 +142,35 @@ pub(super) fn run_bezel_probe(
 }
 
 /// Resolve the automatic wireless battery against the settled keepouts,
-/// mirroring the inline battery block.
+/// using compiler-prepared canonical height inputs so tight `max_height_mm`
+/// caps match final assembly resolution.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_automatic_battery(
     document: &ProjectDoc,
     effective_config: &mut MechanicalConfiguration,
     contours: &[Contour],
     base: Option<&[Contour]>,
+    frame_contours: &[Contour],
+    nominal_floor_z: f64,
+    component_volumes: &[(String, CaseOpening)],
     keepouts: &mut KeepoutMap,
     diagnostics: &mut Vec<Finding>,
 ) {
     if effective_config.battery.is_none() && inputs::wants_wireless_battery(document) {
-        effective_config.battery = placement::battery(effective_config, contours, base, keepouts);
+        let (occupied_floor_z, occupied_bands) =
+            outline_prep::occupied_bands_and_floor(effective_config, component_volumes);
+        effective_config.battery = placement::battery_with_height_inputs(
+            effective_config,
+            contours,
+            base,
+            keepouts,
+            Some(placement::BatterySearchHeightInputs {
+                nominal_floor_z,
+                occupied_floor_z,
+                outer_contours: frame_contours,
+                occupied_bands: &occupied_bands,
+            }),
+        );
         if let Some(battery) = &effective_config.battery {
             let sloped = crate::mechanical::part_geometry::sloped_plane_for_battery(
                 effective_config,

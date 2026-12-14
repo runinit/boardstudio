@@ -121,14 +121,14 @@ pub trait BatteryObstacleQuery {
         unknowns.dedup();
         unknowns
     }
-    fn overlaps_excluding_battery(
+    fn all_overlaps_excluding_battery(
         &self,
         points: &[Vec2],
         bounds: (Vec2, Vec2),
         z_min: f64,
         z_max: f64,
-    ) -> Option<BatteryObstacleHit> {
-        let mut hit: Option<BatteryObstacleHit> = None;
+    ) -> Vec<BatteryObstacleHit> {
+        let mut hits: Vec<BatteryObstacleHit> = Vec::new();
         let pcb_bottom = self.pcb_bottom();
         self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, purpose, z_range| {
             let intersects = (z_range.0 < z_max - 1e-6 && z_range.1 > z_min + 1e-6)
@@ -137,25 +137,42 @@ pub trait BatteryObstacleQuery {
                 && kind != KeepoutKind::BatteryAndCable
                 && !matches!(purpose, ObstaclePurpose::Unknown(_))
                 && intersects
-                && hit.as_ref().is_none_or(|h| {
-                    (owner, kind, z_range) < (h.owner_id.as_str(), h.kind, h.z_range)
-                })
             {
-                hit = Some(BatteryObstacleHit {
+                hits.push(BatteryObstacleHit {
                     owner_id: owner.into(),
                     kind,
                     z_range,
                 });
             }
         });
-        hit
+        hits.sort_by(|a, b| {
+            (a.owner_id.as_str(), a.kind)
+                .cmp(&(b.owner_id.as_str(), b.kind))
+                .then_with(|| a.z_range.0.total_cmp(&b.z_range.0))
+                .then_with(|| a.z_range.1.total_cmp(&b.z_range.1))
+        });
+        hits.dedup();
+        hits
+    }
+
+    fn overlaps_excluding_battery(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_min: f64,
+        z_max: f64,
+    ) -> Option<BatteryObstacleHit> {
+        self.all_overlaps_excluding_battery(points, bounds, z_min, z_max)
+            .into_iter()
+            .next()
     }
 }
 
 /// Returns true when a protected underside obstacle or access corridor lies
 /// between the PCB bottom and the lowered battery floor (`battery_z_min`), so
 /// lowering the battery below stackable features never bypasses a protected
-/// control, connector, or through-stack access path.
+/// control, connector, or through-stack access path (including corridors
+/// straddling `z = 0.0`).
 pub fn is_protected_underside_access(
     kind: KeepoutKind,
     purpose: ObstaclePurpose,
@@ -166,13 +183,45 @@ pub fn is_protected_underside_access(
     purpose == ObstaclePurpose::Protected
         && z_range.0 < pcb_bottom - 1e-6
         && z_range.1 > battery_z_min + 1e-6
-        && (matches!(
+        && matches!(
             kind,
             KeepoutKind::ComponentBody
                 | KeepoutKind::ModuleVolume
                 | KeepoutKind::ExistingHardware
                 | KeepoutKind::Stabilizer
-        ) || (kind == KeepoutKind::PortAccessCorridor && z_range.1 <= 1e-6))
+                | KeepoutKind::PortAccessCorridor
+        )
+}
+
+/// Minimum decimal precision (`1..=6`, matching `1e-6` tolerance) so both
+/// `required_mm - limit_mm` rounds strictly above zero and `required_mm` /
+/// `limit_mm` format as distinct strings.
+pub fn violation_display_decimals(required_mm: f64, limit_mm: f64) -> usize {
+    let excess = (required_mm - limit_mm).max(0.0);
+    if !required_mm.is_finite() || !limit_mm.is_finite() || excess <= 0.0 {
+        return 1;
+    }
+    for decimals in 1..=6 {
+        let excess_str = format!("{excess:.decimals$}");
+        let req_str = format!("{required_mm:.decimals$}");
+        let lim_str = format!("{limit_mm:.decimals$}");
+        if excess_str.bytes().any(|b| matches!(b, b'1'..=b'9')) && req_str != lim_str {
+            return decimals;
+        }
+    }
+    6
+}
+
+/// Formats `value` using [`violation_display_decimals(required_mm, limit_mm)`].
+pub fn format_mm_for_violation(value: f64, required_mm: f64, limit_mm: f64) -> String {
+    let decimals = violation_display_decimals(required_mm, limit_mm);
+    format!("{value:.decimals$}")
+}
+
+/// Formats a positive violation delta with non-zero precision (`1..=6` decimals).
+pub fn format_excess_mm(excess: f64) -> String {
+    let magnitude = excess.abs();
+    format_mm_for_violation(magnitude, magnitude, 0.0)
 }
 impl BatteryObstacleQuery for KeepoutMap {
     fn pcb_bottom(&self) -> f64 {
@@ -792,7 +841,7 @@ pub fn solve_battery_fit(
                 .into(),
             );
         }
-        if let Some(hit) = query.overlaps_excluding_battery(
+        for hit in query.all_overlaps_excluding_battery(
             &keepout_polygon,
             keepout_bounds,
             collision_z_band.0,
@@ -1364,5 +1413,51 @@ mod tests {
                 res.findings
             );
         }
+
+        // 3. violation_display_decimals distinguishes arbitrary violations down to 1e-6
+        //    and all_overlaps_excluding_battery returns multiple protected hits without masking.
+        assert_eq!(violation_display_decimals(20.9, 20.0), 1);
+        assert_eq!(violation_display_decimals(20.101, 20.051), 2);
+        assert_eq!(violation_display_decimals(20.02, 20.0), 2);
+        assert_eq!(violation_display_decimals(20.002, 20.0), 3);
+        assert_eq!(violation_display_decimals(18.000002, 18.0), 6);
+        assert_eq!(
+            format_mm_for_violation(18.000002, 18.000002, 18.0),
+            "18.000002"
+        );
+        assert_eq!(format_mm_for_violation(18.0, 18.000002, 18.0), "18.000000");
+
+        let mut multi_map = KeepoutMap::from_configuration(&c);
+        multi_map.add_with_purpose(
+            "stab1",
+            KeepoutKind::Stabilizer,
+            ObstaclePurpose::Protected,
+            rectangle(40., 28., 60., 42.).points,
+            (-3.0, 1.5),
+        );
+        multi_map.add_with_purpose(
+            "enc1",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Protected,
+            rectangle(40., 28., 60., 42.).points,
+            (-2.0, -1.6),
+        );
+        let multi_hits = multi_map.all_overlaps_excluding_battery(
+            &rectangle(45., 30., 55., 40.).points,
+            points_bounds(&rectangle(45., 30., 55., 40.).points),
+            -9.0,
+            -3.0,
+        );
+        assert_eq!(multi_hits.len(), 2, "{multi_hits:?}");
+        assert!(
+            multi_hits
+                .iter()
+                .any(|h| h.owner_id == "stab1" && h.kind == KeepoutKind::Stabilizer)
+        );
+        assert!(
+            multi_hits
+                .iter()
+                .any(|h| h.owner_id == "enc1" && h.kind == KeepoutKind::ComponentBody)
+        );
     }
 }

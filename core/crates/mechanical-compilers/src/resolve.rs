@@ -22,6 +22,7 @@ use crate::mechanical::types::MechanicalResolver;
 use crate::stages;
 use boardstudio_core_mechanical_base::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitContext, BatteryFitFinding, solve_battery_fit,
+    violation_display_decimals,
 };
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
@@ -274,16 +275,8 @@ fn resolve_battery_and_datums(
 ) -> Option<ResolvedBatteryAndDatums> {
     let foam_exclusions = resolve_battery_space(resolver, contours)?.foam_exclusions;
     resolver.result.battery = resolver.config.battery.clone();
-    let mut occupied_bands = vec![(-resolver.config.pcb_thickness, 0.0)];
-    for (_, volume) in component_volumes {
-        if volume.z.is_finite() && volume.height.is_finite() && volume.height > 0.0 {
-            occupied_bands.push((volume.z, volume.z + volume.height));
-        }
-    }
-    let occupied_floor_z = component_volumes
-        .iter()
-        .map(|(_, volume)| volume.z)
-        .fold(-resolver.config.pcb_thickness, f64::min);
+    let (occupied_floor_z, occupied_bands) =
+        outline_prep::occupied_bands_and_floor(resolver.config, component_volumes);
     let has_tilt = SlopedUnderside::has_underside_tilt(&resolver.config.exterior_profile);
     let config = resolver.config;
     let min_pocket_floor_mm = crate::mechanical::dfm::bottom_rules(config)
@@ -429,6 +422,12 @@ fn check_mounts_clearances_and_bosses(
         ),
     );
     if resolver.config.battery.is_some() {
+        let mut issue_unique = |code: &str, message: &str, targets: Vec<String>| {
+            let full_id = format!("mechanical:{code}");
+            if !resolver.result.diagnostics.iter().any(|d| d.id == full_id) {
+                resolver.issue(code, Severity::Error, message, targets);
+            }
+        };
         for finding in fit_findings {
             match &finding.reason {
                 BatteryBlockReason::UnknownObstacle {
@@ -445,50 +444,51 @@ fn check_mounts_clearances_and_bosses(
                             "Module access geometry is unverified; qualify module or move battery."
                         }
                     };
-                    resolver.issue(
+                    issue_unique(
                         &format!("battery-unknown-obstacle:{owner_id}"),
-                        Severity::Error,
                         message,
                         vec![owner_id.clone(), "battery".into()],
                     );
                 }
-                BatteryBlockReason::ObstacleIntersection(hit) => match hit.kind {
-                    KeepoutKind::PortAccessCorridor => {
-                        let suffix = if hit.owner_id.is_empty() {
-                            "opening"
-                        } else {
-                            hit.owner_id.as_str()
-                        };
-                        let mut targets = Vec::new();
-                        if !hit.owner_id.is_empty() {
-                            targets.push(hit.owner_id.clone());
-                        }
-                        targets.push("battery".into());
-                        resolver.issue(
+                BatteryBlockReason::ObstacleIntersection(hit) => {
+                    let suffix = if hit.owner_id.is_empty() {
+                        "opening"
+                    } else {
+                        hit.owner_id.as_str()
+                    };
+                    let mut targets = Vec::new();
+                    if !hit.owner_id.is_empty() {
+                        targets.push(hit.owner_id.clone());
+                    }
+                    targets.push("battery".into());
+                    match hit.kind {
+                        KeepoutKind::PortAccessCorridor => issue_unique(
                             &format!("battery-access-corridor:{suffix}"),
-                            Severity::Error,
                             "Battery overlaps a protected port or underside access corridor.",
                             targets,
-                        );
+                        ),
+                        KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume => issue_unique(
+                            &format!("component-battery:{suffix}"),
+                            "Protected component clearance or underside access path intersects the battery space.",
+                            targets,
+                        ),
+                        KeepoutKind::Stabilizer => issue_unique(
+                            &format!("battery-stabilizer:{suffix}"),
+                            "Battery overlaps a stabilizer footprint or motion clearance.",
+                            targets,
+                        ),
+                        KeepoutKind::ExistingHardware => issue_unique(
+                            &format!("battery-hardware:{suffix}"),
+                            "Battery overlaps existing case hardware or utility footprint.",
+                            targets,
+                        ),
+                        _ => issue_unique(
+                            &format!("battery-obstacle:{suffix}"),
+                            "Battery intersects a protected switch or case obstacle.",
+                            targets,
+                        ),
                     }
-                    KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume => {
-                        let existing_id = format!("mechanical:component-battery:{}", hit.owner_id);
-                        if !resolver
-                            .result
-                            .diagnostics
-                            .iter()
-                            .any(|d| d.id == existing_id)
-                        {
-                            resolver.issue(
-                                &format!("component-battery:{}", hit.owner_id),
-                                Severity::Error,
-                                "Protected component clearance or underside access path intersects the battery space.",
-                                vec![hit.owner_id.clone(), "battery".into()],
-                            );
-                        }
-                    }
-                    _ => {}
-                },
+                }
                 _ => {}
             }
         }
@@ -834,12 +834,9 @@ fn populate_live_placement(
             && limit > 0.0
             && actual_height > limit + 1e-6
         {
-            let excess = actual_height - limit;
-            let (actual_text, limit_text) = if excess < 0.005 {
-                (format!("{actual_height:.3}"), format!("{limit:.3}"))
-            } else {
-                (format!("{actual_height:.2}"), format!("{limit:.2}"))
-            };
+            let decimals = violation_display_decimals(actual_height, limit).max(2);
+            let actual_text = format!("{actual_height:.decimals$}");
+            let limit_text = format!("{limit:.decimals$}");
             resolver.issue(
                 "enclosure-max-height",
                 Severity::Error,
@@ -1069,6 +1066,9 @@ fn resolve_pipeline(
         &mut effective_config,
         contours,
         base_board_contours,
+        &frame_contours,
+        floor_z,
+        &component_volumes,
         &mut keepouts,
         &mut result.diagnostics,
     );
@@ -2852,5 +2852,394 @@ mod exterior_tests {
         }))
         .expect("legacy LiveKeepout deserializes without purpose");
         assert_eq!(legacy_keepout.purpose, ObstaclePurpose::Protected);
+    }
+
+    #[test]
+    fn phase_2_review_findings_1_to_5_multi_hit_port_straddling_canonical_and_6dec_precision() {
+        use boardstudio_core_mechanical_base::mechanical::keepouts::KeepoutMap;
+
+        let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
+        let mut cell = battery();
+        cell.at = Vec2 { x: 50.0, y: 35.0 };
+        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+
+        // Finding 1: Battery overlapping BOTH a Stabilizer AND a ComponentBody AND an ExistingHardware Utility
+        // enforces every protected kind without one masking the others.
+        let mut stab_def = definition("stab-2u", "custom", None);
+        stab_def.kind = PartKind::Passive;
+        stab_def.kicad_source = Some(KicadSource {
+            format_version: 2,
+            source: "(footprint \"STAB_MX_2u\")".into(),
+        });
+        stab_def.courtyard = rectangle(-4.0, -4.0, 4.0, 4.0).points;
+        let mut util_def = definition("standoff-util", "custom", None);
+        util_def.kind = PartKind::Utility;
+        util_def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
+        let mut prot_def = definition("prot-ic", "custom", None);
+        prot_def.kind = PartKind::Encoder;
+        prot_def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
+        prot_def.mechanical_profile = Some(MechanicalPartProfile {
+            clearance_volumes: Some(vec![CaseOpening {
+                points: rectangle(-3.0, -3.0, 3.0, 3.0).points,
+                z: -2.5,
+                height: 0.9,
+            }]),
+            ..crate::test_support::profile("prot-ic")
+        });
+        let multi_doc = {
+            let mut d = switch_document(
+                vec![
+                    part_full("STAB1", "stab-2u", "STAB1", 45.0, 35.0, 0.0, Side::Front),
+                    part_full(
+                        "UTIL1",
+                        "standoff-util",
+                        "UTIL1",
+                        50.0,
+                        35.0,
+                        0.0,
+                        Side::Front,
+                    ),
+                    part_full("ENC1", "prot-ic", "ENC1", 55.0, 35.0, 0.0, Side::Back),
+                ],
+                vec![stab_def, util_def, prot_def],
+            );
+            let mut cfg = rigid_configuration("board");
+            cfg.battery = Some(cell.clone());
+            d.mechanical = Some(cfg);
+            d
+        };
+        let mut cache = crate::mechanical::placement::ClosureProposalCache::default();
+        let (multi_asm, multi_ir) = resolve_accepted(&multi_doc, &board, None, &mut cache);
+        assert!(multi_asm.generation_blocked && multi_ir.is_none());
+        assert!(
+            multi_asm
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:battery-stabilizer:STAB1"),
+            "missing stabilizer diagnostic: {:?}",
+            multi_asm.diagnostics
+        );
+        assert!(
+            multi_asm
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:battery-hardware:UTIL1"),
+            "missing utility ExistingHardware diagnostic: {:?}",
+            multi_asm.diagnostics
+        );
+        assert!(
+            multi_asm
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:component-battery:ENC1"),
+            "missing component diagnostic: {:?}",
+            multi_asm.diagnostics
+        );
+
+        // Finding 2: Saved battery crossing an automatic USB-C connector port path must NOT
+        // suppress the port corridor; BOTH PortAccessCorridor and battery-access-corridor error remain.
+        let mut usb_def = definition("usb-c", "connector", None);
+        usb_def.kind = PartKind::Connector;
+        usb_def.port_interfaces = vec![PortInterface {
+            id: "usb-c".into(),
+            label: "USB-C".into(),
+            at: Vec2 { x: 0.0, y: 0.0 },
+            out: Vec2 { x: 0.0, y: 1.0 },
+            width: 9.0,
+            z_bottom: 0.0,
+            height: 4.5,
+            corner_radius: 1.0,
+            max_reach: None,
+        }];
+        let mut usb_cell = battery();
+        usb_cell.at = Vec2 { x: 70.0, y: 54.0 };
+        usb_cell.cable_exit = Vec2 { x: 70.0, y: 63.0 };
+        let mut usb_doc = switch_document(
+            vec![part_full(
+                "J_USB",
+                "usb-c",
+                "J_USB",
+                70.0,
+                62.0,
+                0.0,
+                Side::Back,
+            )],
+            vec![usb_def],
+        );
+        let mut usb_cfg = rigid_configuration("board");
+        usb_cfg.battery = Some(usb_cell);
+        usb_doc.mechanical = Some(usb_cfg);
+        let usb_res = resolve(&usb_doc, &board);
+        assert!(
+            usb_res.generation_blocked
+                && usb_res
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.id == "mechanical:battery-access-corridor:J_USB"),
+            "saved battery must not suppress automatic port corridor: {:?}",
+            usb_res.diagnostics
+        );
+        assert!(
+            usb_res
+                .live_placement
+                .as_ref()
+                .unwrap()
+                .keepouts
+                .iter()
+                .any(|k| k.owner == "J_USB" && k.kind == LiveKeepoutKind::PortCorridor),
+            "PortCorridor keepout must remain published in live_placement"
+        );
+
+        // Finding 3: Straddling PortAccessCorridor (-3.0..+1.0 mm, crossing Z = 0) cannot be
+        // bypassed when a neighboring SW9 lowers the battery ceiling to -3.9 mm.
+        let sw_def = definition(
+            "mx-hs",
+            "switch",
+            Some(("ceoloide/switch_mx", serde_json::json!({"hotswap": true}))),
+        );
+        let mut straddle_def = definition("straddle-part", "custom", None);
+        straddle_def.kind = PartKind::Passive;
+        straddle_def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
+        straddle_def.mechanical_profile = Some(MechanicalPartProfile {
+            underside_purpose: Some(ObstaclePurpose::Stackable),
+            clearance_volumes: Some(vec![CaseOpening {
+                points: rectangle(-3.0, -3.0, 3.0, 3.0).points,
+                z: -2.0,
+                height: 0.4,
+            }]),
+            openings: Some(vec![CaseOpening {
+                points: rectangle(-2.0, -2.0, 2.0, 2.0).points,
+                z: -3.0,
+                height: 4.0,
+            }]),
+            ..crate::test_support::profile("straddle-part")
+        });
+        let sw_n = part_full("SW9", "mx-hs", "SW9", 46.0, 35.0, 0.0, Side::Front);
+        let straddle_part = part_full(
+            "STRAD",
+            "straddle-part",
+            "STRAD",
+            50.0,
+            35.0,
+            0.0,
+            Side::Front,
+        );
+        let mut straddle_doc =
+            switch_document(vec![sw_n, straddle_part], vec![sw_def, straddle_def]);
+        let mut straddle_cfg = rigid_configuration("board");
+        straddle_cfg.battery = Some(cell.clone());
+        straddle_doc.mechanical = Some(straddle_cfg.clone());
+        let straddle_res = resolve(&straddle_doc, &board);
+        assert!(
+            straddle_res.generation_blocked
+                && straddle_res
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.id.starts_with("mechanical:battery-access-corridor:")),
+            "straddling (-3..+1) PortAccessCorridor must block lowered battery: {:?}",
+            straddle_res.diagnostics
+        );
+        let straddle_lp = straddle_res.live_placement.as_ref().unwrap();
+        let mut straddle_map = KeepoutMap::from_configuration(&straddle_cfg);
+        for lk in &straddle_lp.keepouts {
+            straddle_map.add_with_purpose(
+                &lk.owner,
+                match lk.kind {
+                    LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket,
+                    LiveKeepoutKind::Component => KeepoutKind::ComponentBody,
+                    LiveKeepoutKind::PortCorridor => KeepoutKind::PortAccessCorridor,
+                    _ => continue,
+                },
+                lk.purpose,
+                lk.points.clone(),
+                lk.z_range,
+            );
+        }
+        let sctx = straddle_lp.battery_fit.as_ref().unwrap();
+        let straddle_fit = solve_battery_fit(
+            &BatteryFitContext {
+                config: &straddle_cfg,
+                nominal_floor_z: sctx.nominal_floor_z,
+                occupied_floor_z: sctx.occupied_floor_z,
+                min_pocket_floor_mm: sctx.min_pocket_floor_mm,
+                board_contours: &straddle_lp.effective_board_contours,
+                frame_bounds: sctx.frame_bounds,
+                base_board_contours: sctx.base_board_contours.as_deref(),
+                outer_contours: &straddle_lp.outer_shell_contours,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: false,
+                occupied_bands: &sctx.occupied_bands,
+            },
+            Some(&cell),
+            &straddle_map,
+        );
+        assert!(
+            straddle_fit.findings.iter().any(|f| matches!(
+                f.reason,
+                BatteryBlockReason::ObstacleIntersection(ref hit)
+                    if hit.kind == KeepoutKind::PortAccessCorridor
+            )),
+            "solve_battery_fit must also catch straddling (-3..+1) PortAccessCorridor: {:?}",
+            straddle_fit.findings
+        );
+
+        // Finding 4: Automatic placement uses canonical height inputs (including deep module_floor)
+        // under tight max_height_mm so resolve() admits a placement that stays within the actual cap
+        // and rejects impossible tighter caps consistently.
+        let mod_def = ModuleDefinition {
+            id: "deep-mod".into(),
+            catalogue_row: None,
+            name: "Module".into(),
+            family: "radio".into(),
+            variant: "v1".into(),
+            source: boardstudio_model::hardware::HardwareSource {
+                repository: "test".into(),
+                revision: "1".into(),
+                path: "mod".into(),
+                license: "MIT".into(),
+                sha256: None,
+                upstream_status: None,
+            },
+            board: ModuleBoard {
+                contours: vec![rectangle(-5.0, -5.0, 5.0, 5.0)],
+                holes: vec![],
+                thickness: Some(1.6),
+                pcb_source: None,
+                round_drills: vec![],
+            },
+            mounts: vec![MechanicalPcbHole {
+                source_id: "ms1".into(),
+                at: Vec2 { x: 0.0, y: 0.0 },
+                diameter: 2.0,
+            }],
+            volumes: vec![ModuleVolume {
+                id: "v1".into(),
+                geometry: CaseOpening {
+                    points: rectangle(-5.0, -5.0, 5.0, 5.0).points,
+                    z: 0.0,
+                    height: 2.0,
+                },
+                purpose: "radio".into(),
+                source: "datasheet".into(),
+                qualified: true,
+            }],
+            openings: vec![],
+            models: vec![],
+            candidate_models: vec![],
+            gates: vec![],
+            interfaces: vec![],
+            electrical: ModuleElectrical {
+                protocol: ModuleProtocol::Nonstandard,
+                required_signals: vec![],
+                logic_voltage: None,
+                current_ma: None,
+                i2c_address: None,
+                pullup_ohms: None,
+                driver: None,
+                rotary_profile: None,
+            },
+            constituents: vec![],
+            circuit: None,
+        };
+        let mut wireless_doc = switch_document(vec![], vec![]);
+        wireless_doc.hardware = Some(boardstudio_model::model::HardwareConfiguration {
+            transport: boardstudio_model::model::HardwareTransport::Wireless,
+            ..Default::default()
+        });
+        wireless_doc.module_definitions.push(mod_def);
+        wireless_doc.modules.push(MountedModule {
+            id: "M_SUP".into(),
+            definition_id: "deep-mod".into(),
+            host_board_id: "board".into(),
+            host_instance_id: None,
+            host_face: Side::Back,
+            facing_face: Side::Front,
+            at: Vec2 { x: 15.0, y: 15.0 },
+            rotation: 0.0,
+            gap: 0.0,
+            attachment: ModuleAttachment::Case,
+            detached: false,
+            connection: None,
+            service_clearance: 0.0,
+            mount_supports: vec![ModuleSupport {
+                mount_id: "ms1".into(),
+                hole_diameter: 2.0,
+                outer_diameter: 4.0,
+                z: -9.0,
+                height: 8.2,
+            }],
+        });
+        let mut wireless_cfg = rigid_configuration("board");
+        wireless_cfg.battery = None;
+        wireless_doc.mechanical = Some(wireless_cfg.clone());
+        let baseline_wireless = resolve(&wireless_doc, &board);
+        let deep_h = baseline_wireless
+            .enclosure_height_mm
+            .expect("baseline wireless assembly reports height");
+        assert!(
+            baseline_wireless.battery.is_some() && deep_h > 16.0,
+            "baseline wireless doc should admit automatic battery with deep module height {deep_h}"
+        );
+
+        wireless_cfg.exterior_profile.max_height_mm = Some(deep_h + 0.1);
+        wireless_doc.mechanical = Some(wireless_cfg.clone());
+        let roomy_res = resolve(&wireless_doc, &board);
+        assert!(
+            roomy_res.battery.is_some(),
+            "cap above baseline deep_h ({deep_h}) must admit automatic battery"
+        );
+        assert!(
+            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
+                &wireless_doc,
+                &wireless_cfg,
+                &board,
+                None,
+            )
+            .is_some(),
+            "preview_automatic_battery must match resolve when cap >= deep_h"
+        );
+
+        wireless_cfg.exterior_profile.max_height_mm = Some(deep_h - 0.2);
+        wireless_doc.mechanical = Some(wireless_cfg.clone());
+        let tight_res = resolve(&wireless_doc, &board);
+        assert!(
+            tight_res.battery.is_none(),
+            "canonical height inputs must realize module_floor makes height {deep_h} > {:.1} and omit cell",
+            deep_h - 0.2
+        );
+        assert!(
+            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
+                &wireless_doc,
+                &wireless_cfg,
+                &board,
+                None,
+            )
+            .is_none(),
+            "preview_automatic_battery must agree with resolve and omit cell when cap < deep_h"
+        );
+
+        // Finding 5: 6-decimal near-boundary violation (18.000002 vs 18.000000) shows distinct strings.
+        let mut micro_doc = switch_document(vec![], vec![]);
+        let mut micro_cfg = rigid_configuration("board");
+        micro_cfg.battery = Some(cell);
+        micro_doc.mechanical = Some(micro_cfg.clone());
+        let micro_base = resolve(&micro_doc, &board).enclosure_height_mm.unwrap();
+        micro_cfg.exterior_profile.max_height_mm = Some(micro_base - 0.000002);
+        micro_doc.mechanical = Some(micro_cfg);
+        let micro_res = resolve(&micro_doc, &board);
+        let micro_diag = micro_res
+            .diagnostics
+            .iter()
+            .find(|d| d.id == "mechanical:enclosure-max-height")
+            .expect("0.000002 mm excess emits diagnostic");
+        assert!(
+            micro_diag.message.contains(&format!("{micro_base:.6}"))
+                && micro_diag
+                    .message
+                    .contains(&format!("{:.6}", micro_base - 0.000002)),
+            "expected 6-decimal distinct values: {}",
+            micro_diag.message
+        );
     }
 }

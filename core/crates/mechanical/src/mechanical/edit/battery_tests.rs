@@ -1725,4 +1725,26 @@ fn max_height_mm_architecture_switch_local_split_tolerance_and_roundtrip() {
             .is_none(),
         "Left remains uncapped when Right is Local-owned"
     );
+
+    // 5. Micro-violation (2e-6 mm) displays distinct 6-decimal required vs limit in edit boundary error.
+    let mut micro_doc = doc.clone();
+    let base_h = resolved(&micro_doc, &target).0.enclosure_height_mm.unwrap();
+    let micro_err = apply(
+        &mut micro_doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                max_height_mm: Some(base_h - 0.000002),
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .expect_err("2e-6 mm violation outside 1e-6 tolerance must reject");
+    assert!(
+        micro_err.contains(&format!("{base_h:.6}"))
+            && micro_err.contains(&format!("{:.6}", base_h - 0.000002)),
+        "expected 6-decimal distinct required vs limit strings: {micro_err}"
+    );
 }

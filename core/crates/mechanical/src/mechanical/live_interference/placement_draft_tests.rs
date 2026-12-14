@@ -6265,3 +6265,104 @@ fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after
         MechanicalChange::Mount(MountChange::SetClosurePins(pins)) if pins == &vec![mag_id.clone()]
     )));
 }
+
+#[test]
+fn live_battery_evaluator_unmasks_multi_hits_and_preserves_micro_height_deficit() {
+    use crate::test_support::{battery, definition, part_full};
+    use boardstudio_model::model::KicadSource;
+
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut base_doc = switch_document(vec![], vec![]);
+    let mut cfg = rigid_configuration("board");
+    let mut cell = battery();
+    cell.at = Vec2 { x: 50.0, y: 35.0 };
+    cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+    cfg.battery = Some(cell.clone());
+    base_doc.mechanical = Some(cfg.clone());
+
+    let baseline_h = crate::mechanical::resolve(&base_doc, &contours)
+        .enclosure_height_mm
+        .unwrap();
+    let micro_limit = baseline_h - 0.000002;
+    let mut cap_cfg = cfg.clone();
+    cap_cfg.exterior_profile.max_height_mm = Some(micro_limit);
+    let mut cap_doc = base_doc.clone();
+    cap_doc.mechanical = Some(cap_cfg.clone());
+    let cap_asm = crate::mechanical::resolve(&cap_doc, &contours);
+    let mut cap_ev = PlacementEvaluator::new(
+        &cap_doc,
+        &inputs_for_doc(&cap_doc, &cap_cfg, &contours),
+        &cap_asm,
+    );
+    let cap_draft = PlacementDraft::from_resolved(&cap_cfg, &cap_asm);
+    let cap_eval = cap_ev.evaluate_item(
+        &cap_draft,
+        &PlacementItem::Battery {
+            battery: cell.clone(),
+        },
+    );
+    let max_h_obs = cap_eval
+        .obstacles
+        .iter()
+        .find(|o| o.blocker_id == "max-height")
+        .expect("max-height obstacle");
+    assert!(
+        max_h_obs.deficit_mm > 0.0 && max_h_obs.deficit_mm < 1e-5,
+        "deficit must remain uninflated near 2e-6 mm: {}",
+        max_h_obs.deficit_mm
+    );
+    assert!(
+        max_h_obs.label.contains(&format!("{micro_limit:.6}")),
+        "expected 6-decimal limit label: {}",
+        max_h_obs.label
+    );
+
+    // Multi-hit Stabilizer + ComponentBody both surface without masking.
+    let mut stab_def = definition("stab-2u", "custom", None);
+    stab_def.kind = PartKind::Passive;
+    stab_def.kicad_source = Some(KicadSource {
+        format_version: 2,
+        source: "(footprint \"STAB_MX_2u\")".into(),
+    });
+    stab_def.courtyard = rectangle(-4.0, -4.0, 4.0, 4.0).points;
+    let mut enc_def = definition("enc", "custom", None);
+    enc_def.kind = PartKind::Encoder;
+    enc_def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
+    enc_def.mechanical_profile = Some(MechanicalPartProfile {
+        clearance_volumes: Some(vec![CaseOpening {
+            points: rectangle(-3.0, -3.0, 3.0, 3.0).points,
+            z: -2.5,
+            height: 0.9,
+        }]),
+        ..crate::test_support::profile("enc")
+    });
+    let mut multi_doc = switch_document(
+        vec![
+            part_full("STAB1", "stab-2u", "STAB1", 45.0, 35.0, 0.0, Side::Front),
+            part_full("ENC1", "enc", "ENC1", 55.0, 35.0, 0.0, Side::Back),
+        ],
+        vec![stab_def, enc_def],
+    );
+    multi_doc.mechanical = Some(cfg.clone());
+    let multi_asm = crate::mechanical::resolve(&multi_doc, &contours);
+    let mut multi_ev = PlacementEvaluator::new(
+        &multi_doc,
+        &inputs_for_doc(&multi_doc, &cfg, &contours),
+        &multi_asm,
+    );
+    let multi_draft = PlacementDraft::from_resolved(&cfg, &multi_asm);
+    let multi_eval =
+        multi_ev.evaluate_item(&multi_draft, &PlacementItem::Battery { battery: cell });
+    assert!(
+        multi_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id == "STAB1")
+            && multi_eval
+                .obstacles
+                .iter()
+                .any(|o| !o.near && o.blocker_id == "ENC1"),
+        "expected both STAB1 and ENC1 unmasked: {:?}",
+        multi_eval.obstacles
+    );
+}

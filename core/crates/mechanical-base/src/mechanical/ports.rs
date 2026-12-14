@@ -402,6 +402,7 @@ pub fn openings(
             obstacle.intersects_z_range(bottom, top)
                 && obstacle.owner != part.id
                 && obstacle.kind != KeepoutKind::KeycapEnvelope
+                && obstacle.kind != KeepoutKind::BatteryAndCable
                 && obstacle.overlaps(&swept, bounds)
         }) {
             skip("a switch or component obstructs the access path.");

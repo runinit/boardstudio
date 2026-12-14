@@ -46,10 +46,31 @@ pub fn preview_automatic_battery(
             (!base.is_empty()).then_some(base),
         )
     });
-    let geometry = build_keepouts_direct(document, config, board, contours);
+    let (frame, geometry) = build_keepouts_direct(document, config, board, contours);
+    let (occupied_floor_z, occupied_bands) =
+        occupied_bands_and_floor(config, &geometry.part_geometry.component_volumes);
+    let height_inputs = placement::BatterySearchHeightInputs {
+        nominal_floor_z: geometry.floor_z,
+        occupied_floor_z,
+        outer_contours: &frame,
+        occupied_bands: &occupied_bands,
+    };
     match fit {
-        Some(fit) => placement::battery_fit(config, contours, base, &geometry.keepouts, fit),
-        None => placement::battery(config, contours, base, &geometry.keepouts),
+        Some(fit) => placement::battery_fit_with_height_inputs(
+            config,
+            contours,
+            base,
+            &geometry.keepouts,
+            fit,
+            Some(height_inputs),
+        ),
+        None => placement::battery_with_height_inputs(
+            config,
+            contours,
+            base,
+            &geometry.keepouts,
+            Some(height_inputs),
+        ),
     }
 }
 
@@ -281,6 +302,24 @@ fn add_base_volumes(
     }
 }
 
+/// Canonical `(occupied_floor_z, occupied_bands)` from PCB + component/module volumes.
+pub fn occupied_bands_and_floor(
+    config: &MechanicalConfiguration,
+    component_volumes: &[(String, CaseOpening)],
+) -> (f64, Vec<(f64, f64)>) {
+    let mut occupied_bands = vec![(-config.pcb_thickness, 0.0)];
+    for (_, volume) in component_volumes {
+        if volume.z.is_finite() && volume.height.is_finite() && volume.height > 0.0 {
+            occupied_bands.push((volume.z, volume.z + volume.height));
+        }
+    }
+    let occupied_floor_z = component_volumes
+        .iter()
+        .map(|(_, volume)| volume.z)
+        .fold(-config.pcb_thickness, f64::min);
+    (occupied_floor_z, occupied_bands)
+}
+
 /// Lowest occupied Z over the foam base, module floor, socket reserve, and
 /// every component volume.
 fn base_floor_z(
@@ -384,7 +423,7 @@ fn build_keepouts_direct(
     config: &MechanicalConfiguration,
     board: &Board,
     contours: &[Contour],
-) -> PlacementGeometry {
+) -> (Vec<Contour>, PlacementGeometry) {
     let mut diagnostics = Vec::new();
     let mut generation_blocked = false;
     let frame = super::types::expand_frame_contours(
@@ -405,7 +444,8 @@ fn build_keepouts_direct(
         &mut diagnostics,
         &mut generation_blocked,
     );
-    apply_frame_ports(document, config, base, &frame, &mut diagnostics)
+    let geometry = apply_frame_ports(document, config, base, &frame, &mut diagnostics);
+    (frame, geometry)
 }
 
 /// Builds the compiler-identical obstacle snapshot (`KeepoutMap` + authored,
@@ -429,7 +469,7 @@ pub fn pcb_tab_obstacles(
             openings,
         };
     };
-    let geometry = build_keepouts_direct(document, config, board, contours);
+    let geometry = build_keepouts_direct(document, config, board, contours).1;
     openings.extend(geometry.part_geometry.profile_openings);
     openings.extend(geometry.auto_openings.into_iter().map(|port| port.opening));
     PcbTabObstacles {

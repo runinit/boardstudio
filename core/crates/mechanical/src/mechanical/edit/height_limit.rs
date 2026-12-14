@@ -113,14 +113,10 @@ fn target_half_label(doc: &ProjectDoc, target: &MechanicalTarget) -> String {
     }
 }
 
-fn format_mm(value: f64, excess: f64) -> String {
-    if excess > 0.0 && excess < 0.005 {
-        format!("{value:.3} mm")
-    } else if excess < 0.05 {
-        format!("{value:.2} mm")
-    } else {
-        format!("{value:.1} mm")
-    }
+fn format_mm(value: f64, required_mm: f64, limit_mm: f64) -> String {
+    let formatted =
+        super::super::battery_fit::format_mm_for_violation(value, required_mm, limit_mm);
+    format!("{formatted} mm")
 }
 
 struct HeightViolation {
@@ -179,9 +175,8 @@ pub(super) fn enforce(
     }) else {
         return Ok(());
     };
-    let excess = (worst.required_mm - worst.limit_mm).max(0.0);
-    let required_text = format_mm(worst.required_mm, excess);
-    let limit_text = format_mm(worst.limit_mm, excess);
+    let required_text = format_mm(worst.required_mm, worst.required_mm, worst.limit_mm);
+    let limit_text = format_mm(worst.limit_mm, worst.required_mm, worst.limit_mm);
     if targets.len() > 1 || matches!(edit.target, MechanicalTarget::Instance { .. }) {
         Err(format!(
             "{} enclosure height requires at least {required_text} (exceeds maximum height limit of {limit_text}).",
