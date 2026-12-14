@@ -211,6 +211,7 @@ name = "boardstudio-body-preview"
 version = "0.1.0"
 dependencies = [
  "boardstudio-contracts",
+ "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
  "boardstudio-model",
  "i_overlay",

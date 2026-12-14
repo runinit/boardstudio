@@ -1,0 +1,580 @@
+{
+  "revision": 0,
+  "bodies": [
+    {
+      "revision": 0,
+      "body": {
+        "role": "plate",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": -0.2,
+                "y": 52.2
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.2,
+                    "y": -0.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.2,
+                    "y": -0.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.2,
+                    "y": 52.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.2,
+                    "y": 52.2
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": 13.0,
+                  "y": 13.0
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 13.0,
+                      "y": 27.0
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 27.0,
+                      "y": 27.0
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 27.0,
+                      "y": 13.0
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 13.0,
+                      "y": 13.0
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": 3.5,
+            "zMax": 5.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "component-cutout:mcu:1",
+            "ring": {
+              "start": {
+                "x": 26.6,
+                "y": 48.484
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 26.6,
+                    "y": 12.98
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 45.4,
+                    "y": 12.98
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 45.4,
+                    "y": 48.484
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 26.6,
+                    "y": 48.484
+                  }
+                }
+              ]
+            },
+            "zMin": 3.5,
+            "zMax": 5.0,
+            "semantic": "access-hole"
+          }
+        ],
+        "id": "plate",
+        "name": "Switch plate",
+        "boardId": "board",
+        "thickness": 1.5,
+        "z": 3.5
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "bottom-case",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "bottom-stock:0",
+            "outer": {
+              "start": {
+                "x": -2.2,
+                "y": 54.2
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": 54.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": 54.2
+                  }
+                }
+              ]
+            },
+            "zMin": -3.6,
+            "zMax": 3.5
+          },
+          {
+            "op": "subtract-prism",
+            "id": "cavity:0",
+            "ring": {
+              "start": {
+                "x": -0.2,
+                "y": 52.2
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.2,
+                    "y": -0.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.2,
+                    "y": -0.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 73.2,
+                    "y": 52.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -0.2,
+                    "y": 52.2
+                  }
+                }
+              ]
+            },
+            "zMin": -1.6,
+            "zMax": 3.5
+          },
+          {
+            "op": "subtract-prism",
+            "id": "port:2",
+            "ring": {
+              "start": {
+                "x": 42.547999999999995,
+                "y": 47.984
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.547999999999995,
+                    "y": 54.25
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.197999999999997,
+                    "y": 54.25
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.197999999999997,
+                    "y": 47.984
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.547999999999995,
+                    "y": 47.984
+                  }
+                }
+              ]
+            },
+            "zMin": 0.0,
+            "zMax": 3.5,
+            "semantic": "port-cutout"
+          }
+        ],
+        "id": "bottom",
+        "name": "Bottom case",
+        "boardId": "board",
+        "thickness": 2.0,
+        "z": -3.6
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "top-case",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "lower-skirt:0",
+            "outer": {
+              "start": {
+                "x": -4.5,
+                "y": 56.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.5,
+                    "y": -4.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.5,
+                    "y": -4.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.5,
+                    "y": 56.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.5,
+                    "y": 56.5
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": 73.2,
+                  "y": 52.2
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": 52.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": 52.2
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": 3.5,
+            "zMax": 5.0
+          },
+          {
+            "op": "extrude",
+            "id": "top-bezel:0",
+            "outer": {
+              "start": {
+                "x": -4.5,
+                "y": 56.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.5,
+                    "y": -4.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.5,
+                    "y": -4.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.5,
+                    "y": 56.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.5,
+                    "y": 56.5
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": 73.2,
+                  "y": 52.2
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": 52.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": 52.2
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": 5.0,
+            "zMax": 8.0
+          },
+          {
+            "op": "extrude",
+            "id": "overlap-skirt:0",
+            "outer": {
+              "start": {
+                "x": -4.5,
+                "y": 56.5
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.5,
+                    "y": -4.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.5,
+                    "y": -4.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 77.5,
+                    "y": 56.5
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -4.5,
+                    "y": 56.5
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": -2.5,
+                  "y": 54.5
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -2.5,
+                      "y": -2.5
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 75.5,
+                      "y": -2.5
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 75.5,
+                      "y": 54.5
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -2.5,
+                      "y": 54.5
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": -0.5,
+            "zMax": 3.5
+          },
+          {
+            "op": "subtract-prism",
+            "id": "port:3",
+            "ring": {
+              "start": {
+                "x": 42.547999999999995,
+                "y": 47.984
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.547999999999995,
+                    "y": 56.55
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.197999999999997,
+                    "y": 56.55
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.197999999999997,
+                    "y": 47.984
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.547999999999995,
+                    "y": 47.984
+                  }
+                }
+              ]
+            },
+            "zMin": -0.5,
+            "zMax": 8.0,
+            "semantic": "port-cutout"
+          }
+        ],
+        "id": "top-case",
+        "name": "Top case",
+        "boardId": "board",
+        "thickness": 8.5,
+        "z": -0.5
+      },
+      "regions": []
+    }
+  ]
+}

@@ -1,0 +1,394 @@
+{
+  "revision": 0,
+  "bodies": [
+    {
+      "revision": 0,
+      "body": {
+        "role": "bottom-case",
+        "explosionGroup": "bottom-shell",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "shell-stock:0",
+            "outer": {
+              "start": {
+                "x": -2.2,
+                "y": 54.2
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": 54.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": 54.2
+                  }
+                }
+              ]
+            },
+            "zMin": -7.6,
+            "zMax": -4.6
+          }
+        ],
+        "id": "bottom",
+        "name": "Base",
+        "boardId": "board",
+        "thickness": 3.0,
+        "z": -7.6
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "mid-layer",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "shell-stock:0",
+            "outer": {
+              "start": {
+                "x": -2.2,
+                "y": 54.2
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": 54.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": 54.2
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": 73.2,
+                  "y": 52.2
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": 52.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": 52.2
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": -4.6,
+            "zMax": 3.5
+          },
+          {
+            "op": "subtract-prism",
+            "id": "port:1",
+            "ring": {
+              "start": {
+                "x": 42.675,
+                "y": 46.46000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 54.25
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 54.25
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 46.46000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 46.46000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": 0.0,
+            "zMax": 3.5,
+            "semantic": "port-cutout"
+          }
+        ],
+        "id": "layer:mid",
+        "name": "Mid frame",
+        "boardId": "board",
+        "thickness": 8.1,
+        "z": -4.6
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "plate",
+        "explosionGroup": "plate",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "plate:0",
+            "outer": {
+              "start": {
+                "x": -2.2,
+                "y": 54.2
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": 54.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": 54.2
+                  }
+                }
+              ]
+            },
+            "zMin": 3.5,
+            "zMax": 5.0
+          }
+        ],
+        "id": "plate",
+        "name": "Switch plate",
+        "boardId": "board",
+        "thickness": 1.5,
+        "z": 3.5
+      },
+      "regions": []
+    },
+    {
+      "revision": 0,
+      "body": {
+        "role": "top-case",
+        "explosionGroup": "top-shell",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "shell-stock:0",
+            "outer": {
+              "start": {
+                "x": -2.2,
+                "y": 54.2
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": -2.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 75.2,
+                    "y": 54.2
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": -2.2,
+                    "y": 54.2
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": 73.2,
+                  "y": 52.2
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": -0.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": -0.2,
+                      "y": 52.2
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 73.2,
+                      "y": 52.2
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": 5.0,
+            "zMax": 8.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "port:1",
+            "ring": {
+              "start": {
+                "x": 42.675,
+                "y": 46.46000000000001
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 54.25
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 54.25
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 29.325,
+                    "y": 46.46000000000001
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 42.675,
+                    "y": 46.46000000000001
+                  }
+                }
+              ]
+            },
+            "zMin": 5.0,
+            "zMax": 8.0,
+            "semantic": "port-cutout"
+          }
+        ],
+        "id": "layer:bezel",
+        "name": "Top bezel",
+        "boardId": "board",
+        "thickness": 3.0,
+        "z": 5.0
+      },
+      "regions": []
+    }
+  ]
+}
