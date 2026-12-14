@@ -796,10 +796,31 @@ fn wave1a_unified_mount_resolves_arbitrary_contact_groups() {
             );
             assert_eq!(group.positions_board.len(), *count as usize, "{label}");
         }
-        // Separate occupancy: housing + pins + tails per strip, no carrier for
-        // machined pins, no solid block under the MCU.
+        // Separate occupancy per group: one housing strip plus discrete
+        // pins + tails per populated contact, no carrier for machined
+        // pins, no solid block under the MCU.
         let occupancy = part_mount::occupancy_volumes(&mount);
-        assert_eq!(occupancy.len(), expected.len() * 3, "{label} occupancy");
+        let expected_volumes: usize = expected.iter().map(|count| 1 + 2 * (*count as usize)).sum();
+        assert_eq!(occupancy.len(), expected_volumes, "{label} occupancy");
+        // Pins stay discrete 1.0 mm squares, one per populated contact.
+        let pins: Vec<_> = occupancy
+            .iter()
+            .filter(|volume| volume.id.contains(":pins:"))
+            .collect();
+        let expected_pins: usize = expected.iter().map(|count| *count as usize).sum();
+        assert_eq!(pins.len(), expected_pins, "{label} pins");
+        for pin in pins {
+            let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+            let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for at in &pin.opening.points {
+                min_x = min_x.min(at.x);
+                max_x = max_x.max(at.x);
+                min_y = min_y.min(at.y);
+                max_y = max_y.max(at.y);
+            }
+            assert_close(max_x - min_x, part_mount::PIN_BODY_MM);
+            assert_close(max_y - min_y, part_mount::PIN_BODY_MM);
+        }
         assert!(
             occupancy
                 .iter()
@@ -1074,9 +1095,32 @@ fn wave1a_separate_occupancy_keeps_the_under_mcu_corridor_free() {
     part.set_socket_kind(Some(SocketKind::PinHeader));
     let document = switch_document(vec![part], vec![nano]);
     let mount = mount_for(&document, &document.parts[0], &document.definitions[0]).unwrap();
-    // Two strips × (housing + pins + carrier + tails); no solid under-MCU block.
+    // Two strips × (housing + carrier) plus discrete pins + tails per
+    // populated contact; no solid under-MCU block.
     let occupancy = part_mount::occupancy_volumes(&mount);
-    assert_eq!(occupancy.len(), 8);
+    assert_eq!(occupancy.len(), 2 + 2 + 24 + 24);
+    // The retained carrier tiles the seating side of the standoff without
+    // overlapping the support-side housing.
+    let housings: Vec<_> = occupancy
+        .iter()
+        .filter(|volume| volume.id.contains(":housing:"))
+        .collect();
+    let carriers: Vec<_> = occupancy
+        .iter()
+        .filter(|volume| volume.id.contains(":carrier:"))
+        .collect();
+    assert_eq!(housings.len(), 2);
+    assert_eq!(carriers.len(), 2);
+    for (housing, carrier) in housings.iter().zip(carriers.iter()) {
+        assert_close(housing.opening.z, 0.0);
+        assert_close(housing.opening.height, 5.0 - part_mount::CARRIER_HEIGHT_MM);
+        assert_close(carrier.opening.z, 5.0 - part_mount::CARRIER_HEIGHT_MM);
+        assert_close(carrier.opening.height, part_mount::CARRIER_HEIGHT_MM);
+        assert_close(
+            housing.opening.z + housing.opening.height,
+            carrier.opening.z,
+        );
+    }
     let corridor = part_mount::under_mcu_corridor(&mount, &document.parts[0]).unwrap();
     assert_close(corridor.height_mm, 5.0);
     assert_eq!(corridor.z_range, (0.0, 5.0));
@@ -1213,7 +1257,10 @@ fn wave1a_custom_imports_auto_group_through_holes() {
     let document = switch_document(vec![part], vec![definition.clone()]);
     let mount = mount_for(&document, &document.parts[0], &definition).unwrap();
     assert_eq!(mount.groups().len(), 2);
-    assert_eq!(part_mount::occupancy_volumes(&mount).len(), 6);
+    assert_eq!(
+        part_mount::occupancy_volumes(&mount).len(),
+        2 * (1 + 12 + 12)
+    );
 }
 
 #[test]
@@ -1296,4 +1343,115 @@ fn wave1a_gaps_optionals_and_individual_builds_split_correctly() {
         .filter(|volume| volume.id.contains(":housing:"))
         .count();
     assert_eq!(housing, 5);
+}
+
+#[test]
+fn wave1a_stacked_child_occupancy_anchors_to_the_elevated_support_face() {
+    let nano = catalogue_part("ceoloide/mcu_nice_nano");
+    // Parent: MillMaxLow socket (2.5) + 4.8 controller + 0.5 gap = 7.8.
+    // Child: PinHeader socket (5.0) with two 2-contact groups.
+    let layout = SocketLayout {
+        groups: vec![
+            vgroup("left", -7.62, -12.7, 2),
+            vgroup("right", 7.62, -12.7, 2),
+        ],
+    };
+    layout.validate().unwrap();
+    let child_def = controller_with_layout("child-mcu", layout);
+    for (side, top) in [(Side::Front, true), (Side::Back, false)] {
+        let mut parent = part_at("parent", &nano.id, 20.0, 30.0);
+        parent.side = side.clone();
+        parent.set_socket_kind(Some(SocketKind::MillMaxLow));
+        let mut child = part_at("child", "child-mcu", 20.0, 30.0);
+        child.side = side;
+        child.set_socket_kind(Some(SocketKind::PinHeader));
+        child.set_stacked_on(Some(PartStackSpec {
+            parent_part_id: "parent".into(),
+            clearance_z_mm: 0.5,
+        }));
+        let document = switch_document(vec![parent, child], vec![nano.clone(), child_def.clone()]);
+        let pcb = document.boards[0].thickness;
+        let mount = mount_for(&document, &document.parts[1], &child_def).unwrap();
+        assert_close(mount.board_offset_mm(), 2.5 + 4.8 + 0.5 + 5.0);
+        let (support, seating) = if top {
+            (7.8, 12.8)
+        } else {
+            (-pcb - 7.8, -pcb - 12.8)
+        };
+        assert_close(mount.support_face_z(), support);
+        assert_close(mount.seating_plane_z(), seating);
+        let occupancy = part_mount::occupancy_volumes(&mount);
+        // Two groups × (housing + carrier + 2 pins + 2 tails).
+        assert_eq!(occupancy.len(), 2 * (1 + 1 + 2 + 2));
+        let housing_h = 5.0 - part_mount::CARRIER_HEIGHT_MM;
+        for volume in occupancy.iter().filter(|v| v.id.contains(":housing:")) {
+            assert_close(
+                volume.opening.z,
+                if top { support } else { support - housing_h },
+            );
+            assert_close(volume.opening.height, housing_h);
+        }
+        for volume in occupancy.iter().filter(|v| v.id.contains(":carrier:")) {
+            assert_close(
+                volume.opening.z,
+                if top {
+                    seating - part_mount::CARRIER_HEIGHT_MM
+                } else {
+                    seating
+                },
+            );
+            assert_close(volume.opening.height, part_mount::CARRIER_HEIGHT_MM);
+        }
+        let protrusion = part_mount::pin_protrusion_mm(SocketKind::PinHeader);
+        let pin_top = seating + part_mount::MCU_BOARD_THICKNESS_MM + protrusion;
+        let pin_bottom = seating - part_mount::MCU_BOARD_THICKNESS_MM - protrusion;
+        for volume in occupancy.iter().filter(|v| v.id.contains(":pins:")) {
+            assert_close(volume.opening.z, if top { support } else { pin_bottom });
+            assert_close(
+                volume.opening.z + volume.opening.height,
+                if top { pin_top } else { support },
+            );
+        }
+        for volume in occupancy.iter().filter(|v| v.id.contains(":tails:")) {
+            assert_close(
+                volume.opening.z,
+                if top {
+                    support - pcb - part_mount::TAIL_PROTRUSION_MM
+                } else {
+                    support + pcb
+                },
+            );
+            assert_close(volume.opening.height, part_mount::TAIL_PROTRUSION_MM);
+        }
+        // Housing and carrier tile the standoff with no overlap.
+        let housing = occupancy
+            .iter()
+            .find(|v| v.id.contains(":housing:"))
+            .unwrap();
+        let carrier = occupancy
+            .iter()
+            .find(|v| v.id.contains(":carrier:"))
+            .unwrap();
+        if top {
+            assert_close(
+                housing.opening.z + housing.opening.height,
+                carrier.opening.z,
+            );
+        } else {
+            assert_close(
+                carrier.opening.z + carrier.opening.height,
+                housing.opening.z,
+            );
+        }
+        let corridor = part_mount::under_mcu_corridor(&mount, &document.parts[1]).unwrap();
+        assert_close(corridor.height_mm, 5.0);
+        let (lo, hi) = corridor.z_range;
+        if top {
+            assert_close(lo, support);
+            assert_close(hi, seating);
+        } else {
+            assert_close(lo, seating);
+            assert_close(hi, support);
+        }
+    }
 }

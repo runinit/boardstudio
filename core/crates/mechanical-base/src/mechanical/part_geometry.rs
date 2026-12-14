@@ -197,7 +197,43 @@ impl<'a> PartGeometryAcc<'a> {
             .profiles_by_def
             .get(part.definition_id.as_str())
             .copied();
-        self.collect_part_clearance_and_foam(part, definition, profile, keepouts, &mut reporter);
+        // Wave 1A: one unified mount resolution per placed part feeds the
+        // synthesized envelope, the authored stack shift, and the socket
+        // occupancy below. Parts with missing definitions resolve part-only
+        // for stack diagnostics inside `collect_part_clearance_and_foam`.
+        let mount = definition.map(|definition| {
+            super::part_mount::resolve_part_mount_typed(
+                self.document,
+                &self.board.id,
+                part,
+                definition,
+                &self.definitions_by_id,
+                self.config.pcb_thickness,
+            )
+        });
+        // Authored volumes ride the unified socket/stack offset like
+        // synthesized envelopes (Top shifts up, Bottom shifts down). Unset
+        // and Direct mounts shift by zero, preserving legacy datums.
+        let stack_shift = mount
+            .as_ref()
+            .and_then(|resolved| resolved.as_ref().ok())
+            .map(|resolved| {
+                let top = resolved.mounting_face() == super::keepouts::Band::PcbTop;
+                if top {
+                    resolved.board_offset_mm()
+                } else {
+                    -resolved.board_offset_mm()
+                }
+            })
+            .unwrap_or(0.0);
+        self.collect_part_clearance_and_foam(
+            part,
+            definition,
+            mount.as_ref(),
+            profile,
+            keepouts,
+            &mut reporter,
+        );
         let Some(profile) = self.resolve_effective_profile(part, profile, is_switch, &mut reporter)
         else {
             return;
@@ -225,7 +261,7 @@ impl<'a> PartGeometryAcc<'a> {
             &mut self.pcb_reference_contours,
             &mut reporter,
         );
-        self.collect_clearance_volumes(part, definition, &profile, &mut reporter);
+        self.collect_clearance_volumes(part, definition, &profile, stack_shift, &mut reporter);
         self.collect_profile_openings_and_clearances(part, &profile, &mut reporter);
         self.collect_plate_cutouts(
             part,
@@ -287,67 +323,76 @@ impl<'a> PartGeometryAcc<'a> {
         &mut self,
         part: &Part,
         definition: Option<&PartDefinition>,
+        mount: Option<
+            &Result<super::part_mount::ResolvedPartMount, super::part_mount::MountResolveError>,
+        >,
         profile: Option<&MechanicalPartProfile>,
         keepouts: &mut super::keepouts::KeepoutMap,
         reporter: &mut PartReporter<'_>,
     ) {
-        let offset = clearance::part_z_offset_mm(
-            self.document,
-            &self.board.id,
-            part,
-            &self.definitions_by_id,
-        );
-        if let Err(message) = &offset {
-            reporter.report("part-stack", Severity::Error, message);
-        }
         if let Some(definition) = definition {
-            let offset_value = offset.as_ref().ok().copied();
-            let volume = offset_value.and_then(|offset| {
-                if profile
-                    .and_then(|profile| profile.clearance_volumes.as_ref())
-                    .is_some_and(|volumes| !volumes.is_empty())
-                {
-                    return None;
-                }
-                clearance::synthesized_component_volume(
-                    part,
-                    definition,
-                    self.config.pcb_thickness,
-                    offset,
-                )
-            });
-            super::keepouts::add_part(keepouts, self.config, part, definition, volume.is_some());
-            if let Some(volume) = volume {
-                let effective_profile = profile.or(definition.mechanical_profile.as_ref());
-                let purpose = classify_component_body_purpose(part, definition, effective_profile);
-                self.component_volumes.push((part.id.clone(), volume));
-                self.component_volume_purposes.push(purpose);
-            }
-            // Wave 1A: separate per-group socket occupancy (housings, pins,
-            // carriers, tails) keeps the under-MCU corridor free. Invalid
-            // layouts report without blocking the synthesized envelope.
-            match super::part_mount::resolve_part_mount(
-                self.document,
-                &self.board.id,
-                part,
-                definition,
-                &self.definitions_by_id,
-                self.config.pcb_thickness,
-            ) {
-                Ok(mount) => {
-                    for occupancy in super::part_mount::occupancy_volumes(&mount) {
+            match mount {
+                Some(Ok(resolved)) => {
+                    let volume = if profile
+                        .and_then(|profile| profile.clearance_volumes.as_ref())
+                        .is_some_and(|volumes| !volumes.is_empty())
+                    {
+                        None
+                    } else {
+                        clearance::synthesized_component_volume(
+                            part,
+                            definition,
+                            self.config.pcb_thickness,
+                            resolved.board_offset_mm(),
+                        )
+                    };
+                    super::keepouts::add_part(
+                        keepouts,
+                        self.config,
+                        part,
+                        definition,
+                        volume.is_some(),
+                    );
+                    if let Some(volume) = volume {
+                        let effective_profile = profile.or(definition.mechanical_profile.as_ref());
+                        let purpose =
+                            classify_component_body_purpose(part, definition, effective_profile);
+                        self.component_volumes.push((part.id.clone(), volume));
+                        self.component_volume_purposes.push(purpose);
+                    }
+                    // Wave 1A: separate per-group socket occupancy (housings,
+                    // pins, carriers, tails) keeps the under-MCU corridor
+                    // free.
+                    for occupancy in super::part_mount::occupancy_volumes(resolved) {
                         self.component_volumes
                             .push((part.id.clone(), occupancy.opening));
                         self.component_volume_purposes.push(occupancy.purpose);
                     }
                 }
-                Err(message) if message.contains("Socket layout") => {
-                    reporter.report("socket-layout", Severity::Error, &message);
+                Some(Err(error)) => {
+                    // Invalid mounts fail before geometry; typed failures keep
+                    // `socket-layout` vs `part-stack` reporting exact.
+                    if error.is_socket_layout() {
+                        reporter.report("socket-layout", Severity::Error, error.message());
+                    } else {
+                        reporter.report("part-stack", Severity::Error, error.message());
+                    }
+                    super::keepouts::add_part(keepouts, self.config, part, definition, false);
                 }
-                Err(_) => {
-                    // Stack/socket errors already reported as `part-stack` above.
+                None => {
+                    // Unreachable: `collect_part` always resolves a mount for
+                    // present definitions. Keep the outline keepout.
+                    super::keepouts::add_part(keepouts, self.config, part, definition, false);
                 }
             }
+        } else if let Err(message) = clearance::part_z_offset_mm(
+            self.document,
+            &self.board.id,
+            part,
+            &self.definitions_by_id,
+        ) {
+            // Missing definitions resolve part-only for stack diagnostics.
+            reporter.report("part-stack", Severity::Error, &message);
         }
         let explicit_clearances = profile.is_some_and(|profile| {
             profile
@@ -521,6 +566,7 @@ impl<'a> PartGeometryAcc<'a> {
         part: &Part,
         definition: Option<&PartDefinition>,
         profile: &MechanicalPartProfile,
+        stack_shift: f64,
         reporter: &mut PartReporter<'_>,
     ) {
         let surface_frame = definition.is_some_and(|d| {
@@ -528,25 +574,6 @@ impl<'a> PartGeometryAcc<'a> {
                 .as_ref()
                 .is_some_and(|p| p.footprint_surface_volumes)
         });
-        // Wave 1A: authored volumes ride the unified socket/stack offset like
-        // synthesized envelopes (Top shifts up, Bottom shifts down). Unset and
-        // Direct mounts shift by zero, preserving legacy datums.
-        let stack_shift = definition
-            .and_then(|definition| {
-                super::clearance::part_z_offset_mm(
-                    self.document,
-                    &self.board.id,
-                    part,
-                    &self.definitions_by_id,
-                )
-                .ok()
-                .map(|offset| {
-                    let top = super::keepouts::component_band(part, definition)
-                        == super::keepouts::Band::PcbTop;
-                    if top { offset } else { -offset }
-                })
-            })
-            .unwrap_or(0.0);
         for volume in profile.clearance_volumes.iter().flatten() {
             let Some(mut transformed) = self
                 .transform_opening(part, volume, surface_frame)
