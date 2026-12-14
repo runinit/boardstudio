@@ -80,6 +80,7 @@ pub(in crate::viewport_3d::host) fn model_entries(
     layers: &mut Vec<(String, String)>,
     rows: Option<&ModelDeliveryRows>,
     layout_document: Option<&boardstudio_model::model::ProjectDoc>,
+    socket_groups: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Vec<SceneMeshEntry> {
     let mut models = Vec::new();
     for model in rows.into_iter().flat_map(|rows| &rows.delivered) {
@@ -126,11 +127,19 @@ pub(in crate::viewport_3d::host) fn model_entries(
                 edge_ends: None,
             });
         } else {
+            // Socket hardware rides its ownership side (`pcb` or `mcu:<part_id>`
+            // via `socket_model_explosion_groups`); source models and foreign
+            // rows keep no group and ride the PCB as before. Shared mesh
+            // buffers across mirrored halves keep per-instance groups: the
+            // host packs them per entry, never per template.
+            let explosion_group = socket_groups
+                .and_then(|groups| groups.get(&model.id))
+                .cloned();
             models.push(SceneMeshEntry {
                 id: model.id.clone(),
                 name: None,
                 color: None,
-                explosion_group: None,
+                explosion_group,
                 positions: mesh.positions.clone(),
                 normals: mesh.normals.clone(),
                 colors: mesh.colors.clone(),

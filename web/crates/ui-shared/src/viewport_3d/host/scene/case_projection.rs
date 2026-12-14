@@ -2,6 +2,7 @@ use super::warm_key::{
     body_geometry_hash, hash_contours, hash_models, hash_procedural, hash_reference, hash_scope,
 };
 use super::*;
+use crate::viewport_3d::assembly_projection::socket_model_explosion_groups;
 
 pub(in crate::viewport_3d::host) struct WarmBaseScene {
     key: u64,
@@ -459,7 +460,19 @@ impl CaseBaseInputs<'_> {
             },
         );
         let mut layers = Vec::new();
-        let models = model_entries(&mut bodies, &mut layers, self.model_rows, None);
+        // Socket hardware rides its ownership side via the per-half part
+        // mapping (mirrored halves already disambiguated there); source
+        // models keep no group and ride the PCB as before.
+        let socket_groups = self.preview.zip(model_parts.as_ref()).map(|(p, parts)| {
+            socket_model_explosion_groups(p.pcb.preview().models.as_slice(), parts)
+        });
+        let models = model_entries(
+            &mut bodies,
+            &mut layers,
+            self.model_rows,
+            None,
+            socket_groups.as_ref(),
+        );
         let keycap_base = bodies.len();
         append_keycap_bodies_for_scope(
             &mut bodies,

@@ -665,6 +665,136 @@ mod native_preview_pick_tests {
     }
 
     #[test]
+    fn back_side_source_and_socket_models_share_their_part_via_evaluated_matrix_pose() {
+        use boardstudio_model::model::{
+            Contour, ExportTarget, McuPinPreset, PartDefinition, PartKind, PartModel,
+            PrepareExportRequest, encode_mcu_spec, encode_pcb_spec, is_parametric_socket_path,
+        };
+        let (mut document, _) = source();
+        document.definitions.push(PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            mechanical_profile: None,
+            port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
+            id: "controller".into(),
+            name: "Controller".into(),
+            kind: PartKind::Custom,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: BTreeMap::new(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![
+                Vec2 { x: -1.0, y: -1.0 },
+                Vec2 { x: 1.0, y: -1.0 },
+                Vec2 { x: 1.0, y: 1.0 },
+                Vec2 { x: -1.0, y: 1.0 },
+            ],
+            pads: vec![],
+            models: Some(vec![PartModel {
+                asset_id: "mcu".into(),
+                offset: Vec3::default(),
+                rotation: Vec3::default(),
+                scale: Vec3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            }]),
+            generator: None,
+        });
+        // Seat the part, export, then stale the stored pose: the
+        // matrix-evaluated transform must still seat all rows.
+        let seated = Vec2 { x: 20.0, y: 10.0 };
+        document.parts[0].pose.at = seated;
+        document.parts[0].side = Side::Back;
+        let transforms = [Transform {
+            id: "left/U1".into(),
+            pose: Pose2 {
+                at: seated,
+                rotation: 0.0,
+            },
+        }];
+        let square = |size: f64| Contour {
+            points: vec![
+                Vec2 { x: -size, y: -size },
+                Vec2 { x: size, y: -size },
+                Vec2 { x: size, y: size },
+                Vec2 { x: -size, y: size },
+            ],
+            hole: false,
+        };
+        let mut preview = boardstudio_core_artifact::artifact::preview_pcb(PrepareExportRequest {
+            snapshot_token: "back-side-export".into(),
+            expected_revision: document.revision,
+            document: document.clone(),
+            target: ExportTarget::Board {
+                board_id: "left".into(),
+            },
+            contours: vec![square(60.0)],
+            model_paths: BTreeMap::from([("mcu".into(), "models/mcu.step".into())]),
+        })
+        .unwrap();
+        assert_eq!(preview.models.len(), 1, "{:?}", preview.models);
+        // Real export seats the source at the stored back-face pose; stale
+        // the stored pose now so only the matrix transform seats the rows,
+        // then attach the parametric contact rows sharing the same seat.
+        document.parts[0].pose.at = Vec2 { x: 0.0, y: 0.0 };
+        let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
+        let pcb_spec = encode_pcb_spec(
+            &[(
+                [Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 }],
+                0.0,
+                1.8,
+            )],
+            &contacts,
+            (-2.6, 1.0),
+        );
+        let mcu_spec =
+            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts).unwrap();
+        for (id, path) in [
+            (
+                "left-U1:1",
+                format!("${{KIPRJMOD}}/models/parametric/{pcb_spec}.stl"),
+            ),
+            ("left-U1:2", format!("models/parametric/{mcu_spec}.stl")),
+        ] {
+            let mut contact = preview.models[0].clone();
+            contact.id = id.into();
+            contact.path = path;
+            preview.models.push(contact);
+        }
+        let mapped = preview_model_part_ids(&document, &transforms, "left", &preview);
+        assert_eq!(
+            mapped,
+            BTreeMap::from([
+                (preview.models[0].id.clone(), "left/U1".to_owned()),
+                ("left-U1:1".to_owned(), "left/U1".to_owned()),
+                ("left-U1:2".to_owned(), "left/U1".to_owned()),
+            ]),
+            "source and contact rows on the back face share their part via the matrix pose"
+        );
+        assert!(
+            !is_parametric_socket_path(&preview.models[0].path),
+            "rendered source MCU model is not a contact row"
+        );
+        assert!(is_parametric_socket_path(&preview.models[1].path));
+        assert!(is_parametric_socket_path(&preview.models[2].path));
+        assert!(
+            preview.models.iter().all(|model| model.side == Side::Back),
+            "all rows stay on the back face: {:?}",
+            preview
+                .models
+                .iter()
+                .map(|model| &model.side)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn native_preview_picks_and_publication_require_the_current_source_owner() {
         let (document, board_preview) = source();
         let scope = Scope {

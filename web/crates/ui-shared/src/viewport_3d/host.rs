@@ -14,7 +14,7 @@ pub use controls::{
 pub(super) use scene::layout_delivered_parts;
 use scene::*;
 
-use super::assembly_projection::{assembly_layers_with_descriptors, physical_component_layers};
+use super::assembly_projection::{assembly_layers_with_descriptors, socket_component_layers};
 use super::camera::ProjectionInputs;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{Scope, SnapshotToken};
@@ -408,7 +408,7 @@ pub fn Viewport3D(
     let overlay = ViewerOverlayConfig {
         layers: projection.payload.layers.clone(),
         assembly_layers,
-        component_layers: physical_component_layers(view.models, matching_model_rows),
+        component_layers: socket_component_layers(view.models, matching_model_rows),
         selectable_layers: selectable_layers(view.cad.map(Rc::as_ref)),
         selected_layer,
         selected_reference: case.and_then(|case| case.selected_reference.clone()),

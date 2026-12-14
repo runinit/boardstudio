@@ -430,6 +430,7 @@ pub(super) struct LoadedModelInput {
     #[serde(deserialize_with = "optional_float_buffer")]
     pub(super) lines: Option<Vec<f32>>,
     pub(super) retain: bool,
+    pub(super) explosion_group: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -479,6 +480,12 @@ pub(super) struct ModelPlacement {
     // stays in `base_transform`).
     pub(super) transform: [[u32; 4]; 4],
     pub(super) color: [u8; 4],
+    // Ownership side for socket hardware (`pcb` or `mcu:<part_id>`); `None`
+    // for source models and retained stubs (which preserve the accepted
+    // group in `accepted_placement`). Explicit groups join the
+    // retained-reuse identity so a regrouped full row never reuses a stale
+    // placement.
+    pub(super) explosion_group: Option<String>,
 }
 
 #[derive(Deserialize)]
