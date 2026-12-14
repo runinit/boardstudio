@@ -105,12 +105,165 @@ pub struct PartDefinition {
     pub top_interfaces: Vec<TopInterface>,
 }
 
+/// Minimum drill diameter (mm) for auto-grouped socket mounting pads.
+/// Excludes 0.4 mm jumper vias while keeping 1.0 mm MCU pins.
+const AUTO_SOCKET_MIN_DRILL_MM: f64 = 0.8;
+/// Minimum pad copper extent (mm) for auto-grouping; 0.8 mm via lands fail.
+const AUTO_SOCKET_MIN_PAD_MM: f64 = 1.0;
+/// XY clustering tolerance (mm) for auto-grouped rows.
+const AUTO_SOCKET_CLUSTER_TOL_MM: f64 = 0.5;
+
+/// Whether a pad is a suitable through-hole socket mounting candidate (Wave 1A
+/// A2): plated through-hole with MCU-class drill and copper, finite geometry.
+/// NPTH mounting holes (`plated == Some(false)`) and SMD pads (no drill) never
+/// qualify, and neither do sub-millimetre via lands.
+fn is_auto_socket_pad(pad: &Pad) -> bool {
+    pad.drill
+        .is_some_and(|drill| drill.is_finite() && drill >= AUTO_SOCKET_MIN_DRILL_MM)
+        && pad.plated != Some(false)
+        && pad.at.x.is_finite()
+        && pad.at.y.is_finite()
+        && pad.size.x.is_finite()
+        && pad.size.y.is_finite()
+        && pad.size.x >= AUTO_SOCKET_MIN_PAD_MM
+        && pad.size.y >= AUTO_SOCKET_MIN_PAD_MM
+}
+
+fn median_step(mut steps: Vec<f64>, fallback: f64) -> f64 {
+    steps.retain(|step| step.is_finite() && *step > 1e-9);
+    if steps.is_empty() {
+        return fallback;
+    }
+    steps.sort_by(f64::total_cmp);
+    let mid = steps.len() / 2;
+    if steps.len() % 2 == 1 {
+        steps[mid]
+    } else {
+        0.5 * (steps[mid - 1] + steps[mid])
+    }
+}
+
+/// Auto-group suitable through-hole pads into candidate socket contact groups.
+///
+/// Vertical rows (shared X, pitch along Y) win; singleton columns that share a
+/// Y regroup into horizontal extras. All groups are required strips with full
+/// population; the Parts editor (Wave 3) toggles requirement, population, and
+/// construction. Returns `None` when no suitable pads exist or the derived
+/// layout fails validation.
+pub fn auto_socket_groups(pads: &[Pad]) -> Option<SocketLayout> {
+    let mut candidates: Vec<&Pad> = pads.iter().filter(|pad| is_auto_socket_pad(pad)).collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by(|a, b| {
+        a.at.x
+            .total_cmp(&b.at.x)
+            .then_with(|| a.at.y.total_cmp(&b.at.y))
+    });
+    // Cluster by X into vertical columns.
+    let mut columns: Vec<Vec<&Pad>> = Vec::new();
+    for pad in candidates {
+        let start_new = columns
+            .last()
+            .and_then(|column: &Vec<&Pad>| column.last())
+            .is_none_or(|prev| (pad.at.x - prev.at.x).abs() > AUTO_SOCKET_CLUSTER_TOL_MM);
+        if start_new {
+            columns.push(Vec::new());
+        }
+        let Some(column) = columns.last_mut() else {
+            continue;
+        };
+        column.push(pad);
+    }
+    // Singleton columns that share a Y form horizontal extras; the rest stay
+    // vertical rows. Multi-pad columns sort along Y, extras along X.
+    let mut vertical: Vec<Vec<&Pad>> = Vec::new();
+    let mut singletons: Vec<&Pad> = Vec::new();
+    for mut column in columns {
+        if column.len() == 1 {
+            singletons.append(&mut column);
+        } else {
+            column.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+            vertical.push(column);
+        }
+    }
+    singletons.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+    let mut horizontal: Vec<Vec<&Pad>> = Vec::new();
+    for pad in singletons {
+        let start_new = horizontal
+            .last()
+            .and_then(|row: &Vec<&Pad>| row.last())
+            .is_none_or(|prev| (pad.at.y - prev.at.y).abs() > AUTO_SOCKET_CLUSTER_TOL_MM);
+        if start_new {
+            horizontal.push(Vec::new());
+        }
+        if let Some(row) = horizontal.last_mut() {
+            row.push(pad);
+        }
+    }
+    for row in &mut horizontal {
+        row.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
+    }
+
+    let mut groups: Vec<SocketContactGroup> = Vec::new();
+    for (index, column) in vertical.iter().enumerate() {
+        let steps = column
+            .windows(2)
+            .map(|pair| (pair[1].at.y - pair[0].at.y).abs())
+            .collect();
+        #[allow(clippy::cast_possible_truncation)]
+        let populated = column.len() as u32;
+        groups.push(SocketContactGroup {
+            id: format!("row-{}", index + 1),
+            pad_ids: column.iter().map(|pad| pad.id.clone()).collect(),
+            positions: column.iter().map(|pad| pad.at).collect(),
+            pitch_mm: median_step(steps, 2.54),
+            orientation_deg: 90.0,
+            spacing_mm: None,
+            populated_count: populated,
+            construction: SocketConstruction::Strip,
+            requirement: SocketRequirement::Required,
+        });
+    }
+    for (index, row) in horizontal.iter().enumerate() {
+        let steps = row
+            .windows(2)
+            .map(|pair| (pair[1].at.x - pair[0].at.x).abs())
+            .collect();
+        #[allow(clippy::cast_possible_truncation)]
+        let populated = row.len() as u32;
+        groups.push(SocketContactGroup {
+            id: format!("extra-{}", index + 1),
+            pad_ids: row.iter().map(|pad| pad.id.clone()).collect(),
+            positions: row.iter().map(|pad| pad.at).collect(),
+            pitch_mm: median_step(steps, 2.54),
+            orientation_deg: 0.0,
+            spacing_mm: None,
+            populated_count: populated,
+            construction: SocketConstruction::Strip,
+            requirement: SocketRequirement::Required,
+        });
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let layout = SocketLayout { groups };
+    layout.validate().ok().map(|()| layout)
+}
+
 impl PartDefinition {
     /// Library-level socket standoff carried on `mechanical_profile.socket`.
     pub fn socket_kind(&self) -> Option<SocketKind> {
         self.mechanical_profile
             .as_ref()
             .and_then(|profile| profile.socket)
+    }
+
+    /// Candidate socket layout from suitable through-hole pads (Wave 1A A2).
+    /// Generator-backed MCU definitions prefer their declared
+    /// `socket_layout`; this covers imported/custom footprints.
+    pub fn auto_socket_layout(&self) -> Option<SocketLayout> {
+        auto_socket_groups(&self.pads)
     }
 
     /// The effective generator parameter: a part-level override wins, else the

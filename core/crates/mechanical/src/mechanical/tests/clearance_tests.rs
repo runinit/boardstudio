@@ -662,3 +662,637 @@ fn suspension_hole_mounts_project_pcb_holes_for_tray_and_rigid() {
         Some(5.2)
     );
 }
+
+// --- Wave 1A: universal MCU mounts, separate occupancy, under-MCU corridor ---
+
+use boardstudio_core_mechanical_base::mechanical::part_mount;
+use std::collections::HashMap;
+
+fn vgroup(id: &str, x: f64, y0: f64, count: u32) -> SocketContactGroup {
+    SocketContactGroup {
+        id: id.into(),
+        pad_ids: Vec::new(),
+        positions: (0..count)
+            .map(|i| Vec2 {
+                x,
+                y: y0 + f64::from(i) * 2.54,
+            })
+            .collect(),
+        pitch_mm: 2.54,
+        orientation_deg: 90.0,
+        spacing_mm: None,
+        populated_count: count,
+        construction: SocketConstruction::Strip,
+        requirement: SocketRequirement::Required,
+    }
+}
+
+fn mount_for(
+    document: &ProjectDoc,
+    part: &Part,
+    definition: &PartDefinition,
+) -> Result<part_mount::ResolvedPartMount, String> {
+    let definitions: HashMap<_, _> = document
+        .definitions
+        .iter()
+        .map(|def| (def.id.as_str(), def))
+        .collect();
+    // Test docs have no half-frames, so the stored pose is already evaluated.
+    part_mount::resolve_part_mount(
+        document,
+        "board",
+        part,
+        definition,
+        &definitions,
+        document.boards[0].thickness,
+    )
+}
+
+fn controller_with_layout(id: &str, layout: SocketLayout) -> PartDefinition {
+    let mut definition = definition(id, "controller", None);
+    let mut profile = profile(id);
+    profile.socket_layout = Some(layout);
+    definition.mechanical_profile = Some(profile);
+    definition
+}
+
+#[test]
+fn wave1a_unified_mount_resolves_arbitrary_contact_groups() {
+    let extra = SocketContactGroup {
+        id: "extra".into(),
+        pad_ids: Vec::new(),
+        positions: [(0.0, 10.16), (2.54, 10.16), (5.08, 10.16)]
+            .map(|(x, y)| Vec2 { x, y })
+            .to_vec(),
+        pitch_mm: 2.54,
+        orientation_deg: 0.0,
+        spacing_mm: None,
+        populated_count: 3,
+        construction: SocketConstruction::Strip,
+        requirement: SocketRequirement::Optional,
+    };
+    for (label, groups, expected) in [
+        (
+            "2x12",
+            vec![
+                vgroup("left", -7.62, -12.7, 12),
+                vgroup("right", 7.62, -12.7, 12),
+            ],
+            vec![12, 12],
+        ),
+        (
+            "2x14",
+            vec![
+                vgroup("left", -7.62, -12.7, 14),
+                vgroup("right", 7.62, -12.7, 14),
+            ],
+            vec![14, 14],
+        ),
+        (
+            "2x20",
+            vec![
+                vgroup("left", -7.62, -12.7, 20),
+                vgroup("right", 7.62, -12.7, 20),
+            ],
+            vec![20, 20],
+        ),
+        (
+            "1x10+1x12",
+            vec![
+                vgroup("left", -7.62, -12.7, 10),
+                vgroup("right", 7.62, -12.7, 12),
+            ],
+            vec![10, 12],
+        ),
+        (
+            "2x12+optional3",
+            vec![
+                vgroup("left", -7.62, -12.7, 12),
+                vgroup("right", 7.62, -12.7, 12),
+                extra,
+            ],
+            vec![12, 12, 3],
+        ),
+    ] {
+        let layout = SocketLayout { groups };
+        layout.validate().unwrap();
+        let definition = controller_with_layout("mcu", layout);
+        let mut part = part_at("mcu", "mcu", 20.0, 30.0);
+        part.set_socket_kind(Some(SocketKind::Assembly {
+            pcb: PcbSocketPreset::MillMax315,
+            mcu_pin: McuPinPreset::MachinedRoundPin,
+        }));
+        let document = switch_document(vec![part.clone()], vec![definition.clone()]);
+        let mount = mount_for(&document, &document.parts[0], &definition).unwrap();
+        assert_close(mount.standoff_mm(), 2.41);
+        assert_close(mount.seating_plane_z(), 2.41);
+        assert_eq!(mount.groups().len(), expected.len(), "{label}");
+        for (group, count) in mount.groups().iter().zip(expected.iter()) {
+            assert_eq!(
+                group.positions_footprint.len(),
+                *count as usize,
+                "{label} {}",
+                group.id
+            );
+            assert_eq!(group.positions_board.len(), *count as usize, "{label}");
+        }
+        // Separate occupancy: housing + pins + tails per strip, no carrier for
+        // machined pins, no solid block under the MCU.
+        let occupancy = part_mount::occupancy_volumes(&mount);
+        assert_eq!(occupancy.len(), expected.len() * 3, "{label} occupancy");
+        assert!(
+            occupancy
+                .iter()
+                .all(|volume| volume.purpose == ObstaclePurpose::Protected),
+            "{label} purposes"
+        );
+    }
+}
+
+#[test]
+fn wave1a_mount_faces_cover_back_reverse_mirror_and_stack() {
+    use super::super::{MechanicalResolver, empty_assembly};
+    let nano = catalogue_part("ceoloide/mcu_nice_nano");
+    for (side, reverse, top, seating) in [
+        (Side::Front, false, true, 5.0),
+        (Side::Back, false, false, -6.6),
+        (Side::Front, true, false, -6.6),
+        (Side::Back, true, true, 5.0),
+    ] {
+        let mut part = part_at("mcu", &nano.id, 20.0, 30.0);
+        part.side = side.clone();
+        part.set_socket_kind(Some(SocketKind::PinHeader));
+        part.generator_parameters = Some(
+            [("reverse_mount".into(), Value::Bool(reverse))]
+                .into_iter()
+                .collect(),
+        );
+        let document = switch_document(vec![part], vec![nano.clone()]);
+        let mount = mount_for(&document, &document.parts[0], &nano).unwrap();
+        assert_eq!(
+            mount.mounting_face() == crate::mechanical::keepouts::Band::PcbTop,
+            top
+        );
+        assert_close(mount.seating_plane_z(), seating);
+        assert_close(mount.board_offset_mm(), 5.0);
+        // Unified USB datum: 3.75 mm above/below the seating plane.
+        let expected_usb = if top { seating + 3.75 } else { seating - 3.75 };
+        assert_close(mount.usb_center_z().unwrap(), expected_usb);
+        assert_eq!(mount.usb_interface_id(), Some("usb-c"));
+        // Back sides mirror X: the footprint-left row lands on +X in board frame.
+        let left = mount
+            .groups()
+            .iter()
+            .find(|group| group.id == "left")
+            .unwrap();
+        let expected_x = if matches!(side, Side::Back) {
+            20.0 + 7.62
+        } else {
+            20.0 - 7.62
+        };
+        assert_close(left.positions_board[0].x, expected_x);
+    }
+
+    // Mirrored split halves resolve the parent in the child's namespace.
+    let view = catalogue_part("ceoloide/display_nice_view");
+    let original = part_at("mcu", &nano.id, 20.0, 30.0);
+    let mut mirrored = part_at("5/right/part/mcu", &nano.id, 50.0, 30.0);
+    mirrored.set_socket_kind(Some(SocketKind::MillMaxLow));
+    let mut display = part_at("5/right/part/display", &view.id, 50.0, 30.0);
+    display.set_stacked_on(Some(PartStackSpec {
+        parent_part_id: original.id.clone(),
+        clearance_z_mm: 0.5,
+    }));
+    let document = switch_document(
+        vec![original, mirrored, display],
+        vec![nano.clone(), view.clone()],
+    );
+    let mount = mount_for(&document, &document.parts[1], &nano).unwrap();
+    assert_close(mount.board_offset_mm(), 2.5);
+    let stacked = mount_for(&document, &document.parts[2], &view).unwrap();
+    assert_close(stacked.board_offset_mm(), 2.5 + 4.8 + 0.5);
+    // The resolver geometry agrees with the pure mount.
+    let config = rigid_configuration("board");
+    let contours = [rectangle(0.0, 0.0, 100.0, 70.0)];
+    let mut resolver = MechanicalResolver {
+        document: &document,
+        config: &config,
+        result: empty_assembly(document.revision, &contours),
+    };
+    let placement = resolver.prepare_placement(&document.boards[0], &contours, &contours);
+    let (_, volume) = placement
+        .part_geometry
+        .component_volumes
+        .iter()
+        .find(|(id, _)| id == "5/right/part/display")
+        .unwrap();
+    assert_close(volume.z, 2.5 + 4.8 + 0.5);
+}
+
+#[test]
+fn wave1a_legacy_sockets_keep_exact_datums_without_new_hardware() {
+    let nano = catalogue_part("ceoloide/mcu_nice_nano");
+    for (socket, standoff, housing, carrier, pins) in [
+        (SocketKind::Direct, 0.0, 0.0, false, false),
+        (SocketKind::MillMaxLow, 2.5, 2.5, false, true),
+        (SocketKind::PinHeader, 5.0, 5.0, true, true),
+        (SocketKind::Custom { height_mm: 3.5 }, 3.5, 3.5, false, true),
+        (
+            SocketKind::Assembly {
+                pcb: PcbSocketPreset::MillMax315,
+                mcu_pin: McuPinPreset::MachinedRoundPin,
+            },
+            2.41,
+            1.80,
+            false,
+            true,
+        ),
+        (
+            SocketKind::Assembly {
+                pcb: PcbSocketPreset::FemaleHeader254,
+                mcu_pin: McuPinPreset::SquareHeaderPin,
+            },
+            5.0,
+            5.0,
+            true,
+            true,
+        ),
+    ] {
+        socket.validate().unwrap();
+        assert_close(socket.standoff_height_mm(), standoff);
+        assert_close(part_mount::housing_height_mm(socket), housing);
+        assert_eq!(part_mount::has_carrier(socket), carrier);
+        assert_eq!(part_mount::has_pins(socket), pins);
+        let mut part = part_at("mcu", &nano.id, 20.0, 30.0);
+        part.set_socket_kind(Some(socket));
+        let document = switch_document(vec![part], vec![nano.clone()]);
+        let mount = mount_for(&document, &document.parts[0], &nano).unwrap();
+        assert_close(mount.standoff_mm(), standoff);
+        assert_eq!(mount.has_hardware(), standoff > 1e-9);
+        assert_eq!(
+            part_mount::occupancy_volumes(&mount).is_empty(),
+            standoff <= 1e-9
+        );
+    }
+    // Explicit Direct overrides a socketed definition to zero without hardware;
+    // an unset instance inherits the definition default.
+    let mut socketed = nano.clone();
+    socketed.id = "socketed".into();
+    let mut profile = profile("socketed");
+    profile.socket = Some(SocketKind::PinHeader);
+    socketed.mechanical_profile = Some(profile);
+    let mut direct = part_at("direct", "socketed", 20.0, 30.0);
+    direct.set_socket_kind(Some(SocketKind::Direct));
+    let doc = switch_document(vec![direct], vec![socketed.clone()]);
+    let mount = mount_for(&doc, &doc.parts[0], &socketed).unwrap();
+    assert_close(mount.standoff_mm(), 0.0);
+    assert!(part_mount::occupancy_volumes(&mount).is_empty());
+    let inherited = part_at("inherited", "socketed", 20.0, 30.0);
+    let doc = switch_document(vec![inherited], vec![socketed]);
+    let mount = mount_for(&doc, &doc.parts[0], &doc.definitions[0]).unwrap();
+    assert_close(mount.standoff_mm(), 5.0);
+    // Oversize custom housings clamp to the seating plane for occupancy.
+    let custom = SocketKind::Assembly {
+        pcb: PcbSocketPreset::Custom {
+            housing_height_mm: 4.0,
+            seating_datum_mm: 3.2,
+        },
+        mcu_pin: McuPinPreset::MachinedRoundPin,
+    };
+    assert_close(part_mount::housing_height_mm(custom), 4.0);
+    let mut part = part_at("mcu", &nano.id, 20.0, 30.0);
+    part.set_socket_kind(Some(custom));
+    let document = switch_document(vec![part], vec![nano]);
+    let mount = mount_for(&document, &document.parts[0], &document.definitions[0]).unwrap();
+    let housing = part_mount::occupancy_volumes(&mount)
+        .into_iter()
+        .find(|volume| volume.id.contains(":housing:"))
+        .unwrap();
+    assert_close(housing.opening.height, 3.2);
+}
+
+#[test]
+fn wave1a_invalid_mounts_fail_before_geometry() {
+    let nano = catalogue_part("ceoloide/mcu_nice_nano");
+    // Invalid socket values and unparsable specs.
+    let mut bad_height = part_at("mcu", &nano.id, 20.0, 30.0);
+    bad_height.set_socket_kind(Some(SocketKind::Custom { height_mm: -0.5 }));
+    let doc = switch_document(vec![bad_height], vec![nano.clone()]);
+    assert!(mount_for(&doc, &doc.parts[0], &nano).is_err());
+    let mut bogus = part_at("mcu", &nano.id, 20.0, 30.0);
+    bogus.properties = Some(
+        [("socket".into(), serde_json::json!({"kind": "bogus"}))]
+            .into_iter()
+            .collect(),
+    );
+    let doc = switch_document(vec![bogus], vec![nano.clone()]);
+    assert!(
+        mount_for(&doc, &doc.parts[0], &nano)
+            .unwrap_err()
+            .contains("invalid socket")
+    );
+    // Invalid authored layouts fail with the part blamed.
+    for (label, groups) in [
+        ("empty", vec![]),
+        (
+            "duplicate",
+            vec![
+                vgroup("row", -7.62, -12.7, 2),
+                vgroup("row", 7.62, -12.7, 2),
+            ],
+        ),
+        (
+            "overpopulated",
+            vec![SocketContactGroup {
+                populated_count: 3,
+                ..vgroup("row", -7.62, -12.7, 2)
+            }],
+        ),
+        (
+            "required-empty",
+            vec![SocketContactGroup {
+                populated_count: 0,
+                ..vgroup("row", -7.62, -12.7, 2)
+            }],
+        ),
+    ] {
+        let definition = controller_with_layout("mcu", SocketLayout { groups });
+        let part = part_at("mcu", "mcu", 20.0, 30.0);
+        let document = switch_document(vec![part], vec![definition.clone()]);
+        assert!(
+            mount_for(&document, &document.parts[0], &definition).is_err(),
+            "{label}"
+        );
+    }
+    // Invalid stacks (cycle, missing parent, opposite faces) fail.
+    let mut first = part_at("first", &nano.id, 30.0, 30.0);
+    let mut second = part_at("second", &nano.id, 60.0, 30.0);
+    second.set_stacked_on(Some(PartStackSpec {
+        parent_part_id: "first".into(),
+        clearance_z_mm: 0.0,
+    }));
+    first.set_stacked_on(Some(PartStackSpec {
+        parent_part_id: "second".into(),
+        clearance_z_mm: 0.0,
+    }));
+    let doc = switch_document(vec![first, second], vec![nano.clone()]);
+    assert!(
+        mount_for(&doc, &doc.parts[0], &nano)
+            .unwrap_err()
+            .contains("cycle")
+    );
+    let mut orphan = part_at("orphan", &nano.id, 30.0, 30.0);
+    orphan.set_stacked_on(Some(PartStackSpec {
+        parent_part_id: "missing".into(),
+        clearance_z_mm: 0.0,
+    }));
+    let doc = switch_document(vec![orphan], vec![nano.clone()]);
+    assert!(
+        mount_for(&doc, &doc.parts[0], &nano)
+            .unwrap_err()
+            .contains("missing")
+    );
+    let mut top = part_at("top", &nano.id, 30.0, 30.0);
+    let mut bottom = part_at("bottom", &nano.id, 30.0, 30.0);
+    bottom.side = Side::Back;
+    top.set_stacked_on(Some(PartStackSpec {
+        parent_part_id: "bottom".into(),
+        clearance_z_mm: 0.0,
+    }));
+    let doc = switch_document(vec![top, bottom], vec![nano]);
+    assert!(
+        mount_for(&doc, &doc.parts[0], &doc.definitions[0])
+            .unwrap_err()
+            .contains("opposite")
+    );
+}
+
+#[test]
+fn wave1a_separate_occupancy_keeps_the_under_mcu_corridor_free() {
+    let nano = catalogue_part("ceoloide/mcu_nice_nano");
+    let mut part = part_at("mcu", &nano.id, 20.0, 30.0);
+    part.set_socket_kind(Some(SocketKind::PinHeader));
+    let document = switch_document(vec![part], vec![nano]);
+    let mount = mount_for(&document, &document.parts[0], &document.definitions[0]).unwrap();
+    // Two strips × (housing + pins + carrier + tails); no solid under-MCU block.
+    let occupancy = part_mount::occupancy_volumes(&mount);
+    assert_eq!(occupancy.len(), 8);
+    let corridor = part_mount::under_mcu_corridor(&mount, &document.parts[0]).unwrap();
+    assert_close(corridor.height_mm, 5.0);
+    assert_eq!(corridor.z_range, (0.0, 5.0));
+    for (actual, expected) in corridor.polygon_footprint.iter().zip([
+        Vec2 { x: -6.35, y: -12.7 },
+        Vec2 { x: 6.35, y: -12.7 },
+        Vec2 { x: 6.35, y: 15.24 },
+        Vec2 { x: -6.35, y: 15.24 },
+    ]) {
+        assert_close(actual.x, expected.x);
+        assert_close(actual.y, expected.y);
+    }
+    // The corridor center clears every per-group strip.
+    let center = Vec2 { x: 20.0, y: 31.27 };
+    assert!(
+        occupancy
+            .iter()
+            .all(|volume| !polygon_contains(&volume.opening.points, center)),
+        "corridor center must clear all strips"
+    );
+    // A thin-cell footprint in the corridor overlaps no housing.
+    let cell = rectangle(15.0, 26.0, 25.0, 36.0);
+    assert!(
+        occupancy
+            .iter()
+            .filter(|volume| volume.id.contains(":housing:"))
+            .all(|volume| !crate::geometry2d::overlaps(&cell.points, &volume.opening.points))
+    );
+}
+
+#[test]
+fn wave1a_authored_clearances_ride_the_socket_stack() {
+    use super::super::{MechanicalResolver, empty_assembly};
+    let mut definition = definition("tall", "custom", None);
+    definition.courtyard = rectangle(-1.0, -1.0, 1.0, 1.0).points;
+    for (socket, side, expected_z) in [
+        (SocketKind::Direct, Side::Front, 0.0),
+        (SocketKind::PinHeader, Side::Front, 5.0),
+        (SocketKind::PinHeader, Side::Back, -5.0),
+    ] {
+        let mut part = part_at("tall-part", "tall", 20.0, 20.0);
+        part.side = side.clone();
+        part.set_socket_kind(Some(socket));
+        let document = switch_document(vec![part], vec![definition.clone()]);
+        let mut config = rigid_configuration("board");
+        let mut profile = profile("tall");
+        profile.clearance_volumes = Some(vec![CaseOpening {
+            points: rectangle(-0.5, -0.5, 0.5, 0.5).points,
+            z: 0.0,
+            height: 2.0,
+        }]);
+        config.profiles = vec![profile];
+        let contours = [rectangle(0.0, 0.0, 40.0, 40.0)];
+        let mut resolver = MechanicalResolver {
+            document: &document,
+            config: &config,
+            result: empty_assembly(document.revision, &contours),
+        };
+        let placement = resolver.prepare_placement(&document.boards[0], &contours, &contours);
+        let (_, volume) = placement
+            .part_geometry
+            .component_volumes
+            .iter()
+            .find(|(id, _)| id == "tall-part")
+            .unwrap();
+        assert_close(volume.z, expected_z);
+        assert_close(volume.height, 2.0);
+    }
+}
+
+#[test]
+fn wave1a_custom_imports_auto_group_through_holes() {
+    fn tht(id: &str, x: f64, y: f64, drill: f64, size: f64, plated: Option<bool>) -> Pad {
+        Pad {
+            id: id.into(),
+            number: id.into(),
+            at: Vec2 { x, y },
+            size: Vec2 { x: size, y: size },
+            shape: PadShape::Circle,
+            drill: Some(drill),
+            plated,
+            side: None,
+            rotation: None,
+            net_id: None,
+        }
+    }
+    let mut pads = Vec::new();
+    for row in 0..12 {
+        #[allow(clippy::cast_precision_loss)]
+        let y = -12.7 + (row as f64) * 2.54;
+        pads.push(tht(&format!("l{row}"), -7.62, y, 1.0, 1.7, None));
+        pads.push(tht(&format!("r{row}"), 7.62, y, 1.0, 1.7, None));
+    }
+    // Jumper-scale vias, an NPTH hole, and an SMD pad never qualify.
+    pads.push(tht("via-l", -3.4, 0.0, 0.4, 0.8, None));
+    pads.push(tht("via-r", 3.4, 0.0, 0.4, 0.8, None));
+    pads.push(tht("hole", 0.0, -20.0, 3.0, 4.0, Some(false)));
+    pads.push(Pad {
+        id: "smd".into(),
+        number: "smd".into(),
+        at: Vec2 { x: 0.0, y: 20.0 },
+        size: Vec2 { x: 2.0, y: 2.0 },
+        shape: PadShape::Rect,
+        drill: None,
+        plated: None,
+        side: None,
+        rotation: None,
+        net_id: None,
+    });
+    let mut definition = definition("imported", "controller", None);
+    definition.pads = pads;
+    let layout = definition.auto_socket_layout().unwrap();
+    layout.validate().unwrap();
+    assert_eq!(layout.groups.len(), 2);
+    assert!(
+        layout
+            .groups
+            .iter()
+            .all(|group| group.populated_count == 12)
+    );
+    assert!(
+        layout
+            .groups
+            .iter()
+            .flat_map(|group| group.pad_ids.iter())
+            .all(|id| !["via-l", "via-r", "hole", "smd"].contains(&id.as_str()))
+    );
+    let mut part = part_at("mcu", "imported", 20.0, 30.0);
+    part.set_socket_kind(Some(SocketKind::Assembly {
+        pcb: PcbSocketPreset::MillMax315,
+        mcu_pin: McuPinPreset::MachinedRoundPin,
+    }));
+    let document = switch_document(vec![part], vec![definition.clone()]);
+    let mount = mount_for(&document, &document.parts[0], &definition).unwrap();
+    assert_eq!(mount.groups().len(), 2);
+    assert_eq!(part_mount::occupancy_volumes(&mount).len(), 6);
+}
+
+#[test]
+fn wave1a_gaps_optionals_and_individual_builds_split_correctly() {
+    // A central gap splits one strip into two housings.
+    let gapped = SocketContactGroup {
+        id: "row".into(),
+        pad_ids: Vec::new(),
+        positions: [-12.7, -10.16, -7.62, 7.62, 10.16, 12.7]
+            .map(|y| Vec2 { x: -7.62, y })
+            .to_vec(),
+        pitch_mm: 2.54,
+        orientation_deg: 90.0,
+        spacing_mm: None,
+        populated_count: 6,
+        construction: SocketConstruction::Strip,
+        requirement: SocketRequirement::Required,
+    };
+    // A disabled optional group contributes no geometry.
+    let disabled = SocketContactGroup {
+        id: "extra".into(),
+        pad_ids: Vec::new(),
+        positions: [(0.0, 10.16), (2.54, 10.16), (5.08, 10.16)]
+            .map(|(x, y)| Vec2 { x, y })
+            .to_vec(),
+        pitch_mm: 2.54,
+        orientation_deg: 0.0,
+        spacing_mm: None,
+        populated_count: 0,
+        construction: SocketConstruction::Strip,
+        requirement: SocketRequirement::Optional,
+    };
+    // Individual builds emit one receptacle per position.
+    let individual = SocketContactGroup {
+        id: "single".into(),
+        pad_ids: Vec::new(),
+        positions: [(0.0, 0.0), (2.54, 0.0), (5.08, 0.0)]
+            .map(|(x, y)| Vec2 { x, y })
+            .to_vec(),
+        pitch_mm: 2.54,
+        orientation_deg: 0.0,
+        spacing_mm: None,
+        populated_count: 3,
+        construction: SocketConstruction::Individual,
+        requirement: SocketRequirement::Required,
+    };
+    let layout = SocketLayout {
+        groups: vec![gapped, disabled, individual],
+    };
+    layout.validate().unwrap();
+    let definition = controller_with_layout("mcu", layout);
+    let mut part = part_at("mcu", "mcu", 0.0, 0.0);
+    part.set_socket_kind(Some(SocketKind::PinHeader));
+    let document = switch_document(vec![part], vec![definition.clone()]);
+    let mount = mount_for(&document, &document.parts[0], &definition).unwrap();
+    assert_eq!(
+        mount.groups().len(),
+        2,
+        "disabled optional contributes nothing"
+    );
+    let row = mount
+        .groups()
+        .iter()
+        .find(|group| group.id == "row")
+        .unwrap();
+    assert_eq!(row.housing_board.len(), 2, "central gap splits the strip");
+    let single = mount
+        .groups()
+        .iter()
+        .find(|group| group.id == "single")
+        .unwrap();
+    assert_eq!(
+        single.housing_board.len(),
+        3,
+        "individual emits per-position"
+    );
+    // Housing occupancy follows the split: 2 + 3 strips.
+    let housing = part_mount::occupancy_volumes(&mount)
+        .into_iter()
+        .filter(|volume| volume.id.contains(":housing:"))
+        .count();
+    assert_eq!(housing, 5);
+}

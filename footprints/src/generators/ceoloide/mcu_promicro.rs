@@ -17,8 +17,17 @@ use crate::generators::util::emit_courtyard_rect;
 use crate::number::js_number as n;
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::Vec2;
-use boardstudio_contracts::PortInterface;
+use boardstudio_contracts::{
+    PortInterface, SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
+};
 use serde_json::Value;
+
+/// ProMicro-family socket row geometry: two 12-position rows at X ±7.62 mm,
+/// Y from -12.7 mm step 2.54 mm (Wave 1A universal contact groups).
+pub(crate) const SOCKET_ROW_X_MM: f64 = 7.62;
+pub(crate) const SOCKET_ROW_Y0_MM: f64 = -12.7;
+pub(crate) const SOCKET_PITCH_MM: f64 = 2.54;
+pub(crate) const SOCKET_ROW_COUNT: usize = 12;
 
 pub(crate) const PIN_NAMES: [[&str; 2]; 12] = [
     ["P1", "RAW"],
@@ -61,6 +70,77 @@ pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterfa
         max_reach: None,
         cable_access: None,
     }]
+}
+
+/// Read a boolean generator parameter with a `false` default.
+fn flag_from_parameters(parameters: &BTreeMap<String, Value>, name: &str) -> bool {
+    parameters
+        .get(name)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Read the `side` generator parameter (`F` default).
+fn side_from_parameters(parameters: &BTreeMap<String, Value>) -> &str {
+    parameters
+        .get("side")
+        .and_then(Value::as_str)
+        .unwrap_or("F")
+}
+
+/// Mirror of [`invert_pins`] for registry-level layout resolution (Wave 1A).
+/// Determines whether extra-pin columns flip sides; the two main socket rows
+/// stay at fixed X ±7.62 mm regardless.
+pub(crate) fn invert_pins_from_parameters(parameters: &BTreeMap<String, Value>) -> bool {
+    let (side, rev, rm) = (
+        side_from_parameters(parameters),
+        flag_from_parameters(parameters, "reversible"),
+        flag_from_parameters(parameters, "reverse_mount"),
+    );
+    (side == "B" && !rm && !rev) || (side == "F" && rm && !rev) || (!rm && rev)
+}
+
+/// Whether the merged parameters enable the optional extra-pin pads.
+pub(crate) fn extra_pins_enabled(parameters: &BTreeMap<String, Value>) -> bool {
+    flag_from_parameters(parameters, "include_extra_pins")
+}
+
+/// Exact ProMicro-family mounting rows, excluding jumper vias (±3.4 mm) and
+/// reversible chevron pads (Wave 1A A2). Pad IDs stay empty: catalogue pad IDs
+/// (`pad-{index}`) shift with jumper/extra options, while these footprint-local
+/// positions are stable for geometry.
+pub(crate) fn base_socket_groups() -> Vec<SocketContactGroup> {
+    [(-SOCKET_ROW_X_MM, "left"), (SOCKET_ROW_X_MM, "right")]
+        .map(|(x, id)| {
+            let positions = (0..SOCKET_ROW_COUNT)
+                .map(|row| Vec2 {
+                    x,
+                    #[allow(clippy::cast_precision_loss)]
+                    y: SOCKET_ROW_Y0_MM + (row as f64) * SOCKET_PITCH_MM,
+                })
+                .collect::<Vec<_>>();
+            SocketContactGroup {
+                id: id.into(),
+                pad_ids: Vec::new(),
+                positions,
+                pitch_mm: SOCKET_PITCH_MM,
+                orientation_deg: 90.0,
+                spacing_mm: Some(2.0 * SOCKET_ROW_X_MM),
+                #[allow(clippy::cast_possible_truncation)]
+                populated_count: SOCKET_ROW_COUNT as u32,
+                construction: SocketConstruction::Strip,
+                requirement: SocketRequirement::Required,
+            }
+        })
+        .to_vec()
+}
+
+/// Socket layout for the legacy shared `ceoloide/mcu_promicro` source: the two
+/// required mounting rows with no extras.
+pub fn socket_layout(_parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
+    Some(SocketLayout {
+        groups: base_socket_groups(),
+    })
 }
 
 pub(crate) fn pin_label(p: &RenderContext<'_>, pin: &str) -> String {

@@ -301,7 +301,8 @@ impl<'a> PartGeometryAcc<'a> {
             reporter.report("part-stack", Severity::Error, message);
         }
         if let Some(definition) = definition {
-            let volume = offset.ok().and_then(|offset| {
+            let offset_value = offset.as_ref().ok().copied();
+            let volume = offset_value.and_then(|offset| {
                 if profile
                     .and_then(|profile| profile.clearance_volumes.as_ref())
                     .is_some_and(|volumes| !volumes.is_empty())
@@ -321,6 +322,31 @@ impl<'a> PartGeometryAcc<'a> {
                 let purpose = classify_component_body_purpose(part, definition, effective_profile);
                 self.component_volumes.push((part.id.clone(), volume));
                 self.component_volume_purposes.push(purpose);
+            }
+            // Wave 1A: separate per-group socket occupancy (housings, pins,
+            // carriers, tails) keeps the under-MCU corridor free. Invalid
+            // layouts report without blocking the synthesized envelope.
+            match super::part_mount::resolve_part_mount(
+                self.document,
+                &self.board.id,
+                part,
+                definition,
+                &self.definitions_by_id,
+                self.config.pcb_thickness,
+            ) {
+                Ok(mount) => {
+                    for occupancy in super::part_mount::occupancy_volumes(&mount) {
+                        self.component_volumes
+                            .push((part.id.clone(), occupancy.opening));
+                        self.component_volume_purposes.push(occupancy.purpose);
+                    }
+                }
+                Err(message) if message.contains("Socket layout") => {
+                    reporter.report("socket-layout", Severity::Error, &message);
+                }
+                Err(_) => {
+                    // Stack/socket errors already reported as `part-stack` above.
+                }
             }
         }
         let explicit_clearances = profile.is_some_and(|profile| {
@@ -502,8 +528,27 @@ impl<'a> PartGeometryAcc<'a> {
                 .as_ref()
                 .is_some_and(|p| p.footprint_surface_volumes)
         });
+        // Wave 1A: authored volumes ride the unified socket/stack offset like
+        // synthesized envelopes (Top shifts up, Bottom shifts down). Unset and
+        // Direct mounts shift by zero, preserving legacy datums.
+        let stack_shift = definition
+            .and_then(|definition| {
+                super::clearance::part_z_offset_mm(
+                    self.document,
+                    &self.board.id,
+                    part,
+                    &self.definitions_by_id,
+                )
+                .ok()
+                .map(|offset| {
+                    let top = super::keepouts::component_band(part, definition)
+                        == super::keepouts::Band::PcbTop;
+                    if top { offset } else { -offset }
+                })
+            })
+            .unwrap_or(0.0);
         for volume in profile.clearance_volumes.iter().flatten() {
-            let Some(transformed) = self
+            let Some(mut transformed) = self
                 .transform_opening(part, volume, surface_frame)
                 .filter(|t| crate::geometry2d::is_finite_polygon(&t.points))
             else {
@@ -514,6 +559,7 @@ impl<'a> PartGeometryAcc<'a> {
                 );
                 continue;
             };
+            transformed.z += stack_shift;
             let volume_bottom = transformed.z;
             let volume_top = transformed.z + transformed.height;
             let plate_foam_top = self.config.plate_foam_thickness;

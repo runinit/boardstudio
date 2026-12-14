@@ -1,7 +1,7 @@
 //! The generator registry and the provider operations over it.
 use std::collections::BTreeMap;
 
-use boardstudio_contracts::{MountingTabInterface, PortInterface, TopInterface};
+use boardstudio_contracts::{MountingTabInterface, PortInterface, SocketLayout, TopInterface};
 use serde_json::Value;
 
 use crate::context::{NetRef, RenderContext, Resolved};
@@ -326,6 +326,28 @@ pub fn top_interfaces(source: &str, parameters: &BTreeMap<String, Value>) -> Vec
             crate::generators::ceoloide::reset_switch_tht_top::top_interfaces(parameters)
         }
         _ => Vec::new(),
+    }
+}
+
+/// Universal MCU mounting contact groups for one generator (Wave 1A A2).
+///
+/// Only the ProMicro-family MCU generators declare exact groups; every other
+/// source returns `None` so imported/custom footprints fall through to
+/// through-hole auto-grouping in `boardstudio-model`. `parameters` are the
+/// merged definition + part generator parameters (empty for catalogue
+/// defaults), which matter for `include_extra_pins` / reversible extras.
+pub fn socket_layout(source: &str, parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
+    match source {
+        "ceoloide/mcu_nice_nano" => {
+            crate::generators::ceoloide::mcu_nice_nano::socket_layout(parameters)
+        }
+        "ceoloide/mcu_supermini_nrf52840" => {
+            crate::generators::ceoloide::mcu_supermini_nrf52840::socket_layout(parameters)
+        }
+        "ceoloide/mcu_promicro" => {
+            crate::generators::ceoloide::mcu_promicro::socket_layout(parameters)
+        }
+        _ => None,
     }
 }
 

@@ -82,6 +82,40 @@ pub fn is_mirrored_part_id(id: &str) -> bool {
     mirrored_part_prefix(id).is_some()
 }
 
+/// Effective socket for one placement (validate-before-use).
+///
+/// Part `properties["socket"]` wins, else the definition default, else `Direct`
+/// (0.0 mm, no hardware). Explicit `Direct` overrides a socketed definition to
+/// zero without hardware; legacy variants keep exact Z datums.
+pub fn effective_socket_kind(
+    part: &Part,
+    definition: &PartDefinition,
+) -> Result<SocketKind, String> {
+    if let Some(socket) = part.socket_kind() {
+        socket
+            .validate()
+            .map_err(|reason| format!("Part {}: {reason}", part.id))?;
+        return Ok(socket);
+    }
+    if part
+        .properties
+        .as_ref()
+        .is_some_and(|properties| properties.contains_key("socket"))
+    {
+        return Err(format!(
+            "Part {} has an invalid socket specification.",
+            part.id
+        ));
+    }
+    if let Some(socket) = definition.socket_kind() {
+        socket
+            .validate()
+            .map_err(|reason| format!("Part {}: {reason}", part.id))?;
+        return Ok(socket);
+    }
+    Ok(SocketKind::Direct)
+}
+
 pub fn part_z_offset_mm(
     document: &ProjectDoc,
     board_id: &str,
@@ -105,28 +139,22 @@ pub fn part_z_offset_mm(
                 .as_ref()
                 .is_some_and(|p| p.contains_key(key))
         };
-        let definition_socket = definitions
-            .get(current.definition_id.as_str())
-            .and_then(|definition| definition.socket_kind());
-        let standoff = match current.socket_kind() {
-            Some(socket) => {
-                socket
-                    .validate()
-                    .map_err(|reason| format!("Part {}: {reason}", current.id))?;
-                socket.standoff_height_mm()
-            }
-            None if has_property("socket") => {
-                return Err(format!(
-                    "Part {} has an invalid socket specification.",
-                    current.id
-                ));
-            }
-            None => match definition_socket {
+        // Single socket source: part override, definition default, else Direct.
+        // Missing definitions (deleted library entries) resolve part-only.
+        let standoff = match definitions.get(current.definition_id.as_str()) {
+            Some(definition) => effective_socket_kind(current, definition)?.standoff_height_mm(),
+            None => match current.socket_kind() {
                 Some(socket) => {
                     socket
                         .validate()
                         .map_err(|reason| format!("Part {}: {reason}", current.id))?;
                     socket.standoff_height_mm()
+                }
+                None if has_property("socket") => {
+                    return Err(format!(
+                        "Part {} has an invalid socket specification.",
+                        current.id
+                    ));
                 }
                 None => 0.0,
             },

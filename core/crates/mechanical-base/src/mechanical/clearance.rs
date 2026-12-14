@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[path = "part_stack.rs"]
 mod part_stack;
 pub use part_stack::{
-    is_mirrored_part_id, nominal_part_height_mm, part_z_offset_mm, resolve_top_interfaces,
-    synthesized_component_volume,
+    effective_socket_kind, is_mirrored_part_id, nominal_part_height_mm, part_z_offset_mm,
+    resolve_top_interfaces, synthesized_component_volume,
 };
 
 pub const PART_PREFIX: &str = "case-closure/";
