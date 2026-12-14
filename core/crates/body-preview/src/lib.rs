@@ -68,8 +68,8 @@ pub fn mesh_body(body: &CaseBody, options: &PreviewOptions) -> Result<PreviewMes
             _ => band_ops.push(op),
         }
     }
-    let mut tri_mesh =
-        bands::sweep(&band_ops, options).map_err(|e| format!("body {}: {e}", body.id))?;
+    let mut tri_mesh = bands::sweep(&band_ops, options, body.allow_multi_shell)
+        .map_err(|e| format!("body {}: {e}", body.id))?;
     for op in post_ops {
         match op {
             BodyOp::ClipPlane { origin, normal, .. } => {

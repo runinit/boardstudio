@@ -1544,6 +1544,39 @@ fn ops_allow_multi_shell_gates_disconnected_extrusions() {
 }
 
 #[test]
+fn redundant_coincident_cavity_hole_builds_one_frame() {
+    // Switchless flush lids extrude the window as a hole and also subtract the
+    // same cavity ring over the wall band (different vertex starts). The
+    // redundant subtract is exact-coincident with the hole throughout its span,
+    // so CAD drops it and builds one frame instead of tripping band-cap
+    // booleans on shared hole/cavity boundaries.
+    let outer = exact_rect(0., 0., 20., 16.);
+    let hole = exact_rect(2., 2., 18., 14.);
+    // Same rect, different start corner (top-right vs bottom-left).
+    let cavity = exact_ring(&[(18., 14.), (2., 14.), (2., 2.), (18., 2.)]);
+    let input = ops_case(
+        vec![
+            extrude_holed("lid-stock", outer, vec![hole], 0., 4.),
+            subtract_prism("cavity:0:0", cavity, 0., 2.),
+        ],
+        false,
+    );
+    verify(
+        &input,
+        128. * 4.,
+        [[0., 0., 0.], [20., 16., 4.]],
+        &[
+            ([1., 1., 1.], true),
+            ([10., 8., 1.], false),
+            ([1., 1., 3.], true),
+            ([10., 8., 3.], false),
+        ],
+        0,
+        0,
+    );
+}
+
+#[test]
 fn ops_reject_constrained_union_without_extrude_pcb_source_mix_and_duplicate_ids() {
     // M1: allow_exterior=false without Extrude; M2: ops + pcb_source or neither; L5: duplicate ids; L2: touching multi-shells.
     let cases = [

@@ -70,8 +70,100 @@ fn take_ring(pool: &mut Vec<&Ring>, ring: &Ring) -> bool {
     true
 }
 
+/// Whether two material regions share positive-area overlap (exact integer grid).
+/// Computes `A ∩ B` as `A - (A - B)`; a fast outer-bbox reject handles disjoint
+/// and edge-touching pairs (touching has zero area, hence disconnected).
+fn regions_overlap(a: &Region, b: &Region) -> bool {
+    let bbox = |r: &Region| {
+        r[0].iter().fold(
+            ([i32::MAX, i32::MAX], [i32::MIN, i32::MIN]),
+            |(mut lo, mut hi), p| {
+                lo[0] = lo[0].min(p.x);
+                lo[1] = lo[1].min(p.y);
+                hi[0] = hi[0].max(p.x);
+                hi[1] = hi[1].max(p.y);
+                (lo, hi)
+            },
+        )
+    };
+    let ((alo, ahi), (blo, bhi)) = (bbox(a), bbox(b));
+    if ahi[0] <= blo[0] || bhi[0] <= alo[0] || ahi[1] <= blo[1] || bhi[1] <= alo[1] {
+        return false;
+    }
+    let a_minus_b = rings::boolean(std::slice::from_ref(a), &[std::slice::from_ref(b)], false);
+    if a_minus_b.is_empty() {
+        // A ⊆ B, hence A ∩ B = A (regions from band profiles are non-degenerate).
+        return true;
+    }
+    !rings::boolean(std::slice::from_ref(a), &[&a_minus_b], false).is_empty()
+}
+
+/// Counts 3D shells via 2D material overlap across the Z-band stack (exact
+/// integer booleans, no triangle welding). Within each band, lower regions join
+/// upper regions by overlap (walls); across contiguous bands, upper regions join
+/// the next lower regions by overlap (shared cap area). Edge/point touches have
+/// zero area and stay disconnected, as in exact CAD. Empty stacks have zero shells.
+fn count_band_shells(bands: &[Band]) -> usize {
+    let mut lower_start = Vec::with_capacity(bands.len());
+    let mut upper_start = Vec::with_capacity(bands.len());
+    let mut node_count = 0;
+    for b in bands {
+        lower_start.push(node_count);
+        node_count += b.lower.len();
+        upper_start.push(node_count);
+        node_count += b.upper.len();
+    }
+    if node_count == 0 {
+        return 0;
+    }
+    let mut parent: Vec<usize> = (0..node_count).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let union = |a: usize, b: usize, parent: &mut Vec<usize>| {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    };
+    for (i, b) in bands.iter().enumerate() {
+        for (lr, lower_region) in b.lower.iter().enumerate() {
+            for (ur, upper_region) in b.upper.iter().enumerate() {
+                if regions_overlap(lower_region, upper_region) {
+                    union(lower_start[i] + lr, upper_start[i] + ur, &mut parent);
+                }
+            }
+        }
+    }
+    for i in 0..bands.len().saturating_sub(1) {
+        if (bands[i].high - bands[i + 1].low).abs() > Z_EPS {
+            continue;
+        }
+        for (ur, upper_region) in bands[i].upper.iter().enumerate() {
+            for (lr, lower_region) in bands[i + 1].lower.iter().enumerate() {
+                if regions_overlap(upper_region, lower_region) {
+                    union(upper_start[i] + ur, lower_start[i + 1] + lr, &mut parent);
+                }
+            }
+        }
+    }
+    let mut roots = std::collections::HashSet::new();
+    for i in 0..node_count {
+        roots.insert(find(&mut parent, i));
+    }
+    roots.len()
+}
+
 /// Sweeps 2.5D ops plus `PerimeterChamfer`/`SubtractSlopedPocket` into a closed `TriMesh`.
-pub(crate) fn sweep(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<TriMesh, String> {
+pub(crate) fn sweep(
+    ops: &[&BodyOp],
+    opts: &PreviewOptions,
+    allow_multi_shell: bool,
+) -> Result<TriMesh, String> {
     if !(opts.chord_tolerance_mm.is_finite() && opts.chord_tolerance_mm > 0.0)
         || opts.cylinder_segments < 3
     {
@@ -142,6 +234,16 @@ pub(crate) fn sweep(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<TriMesh, S
                 p.id
             ));
         }
+    }
+    // Exact CAD rejects multiple disconnected shells when `allow_multi_shell`
+    // is false; the preview must agree instead of meshing floating islands
+    // (e.g., screw bosses severed by a USB corridor) as one silent mesh.
+    // Post-ops (clip/bore/chamfer) preserve the band shell count.
+    let shells = count_band_shells(&bands);
+    if shells > 1 && !allow_multi_shell {
+        return Err(format!(
+            "preview has {shells} disconnected shells while allow_multi_shell is false"
+        ));
     }
     emit(&bands, &pockets, opts)
 }
@@ -945,5 +1047,97 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn disconnected_extrusions_reject_when_disallowed() {
+        let ops = vec![
+            extrude(rect(0.0, 0.0, 8.0, 8.0), vec![], 0.0, 4.0),
+            extrude(rect(12.0, 0.0, 20.0, 8.0), vec![], 0.0, 4.0),
+        ];
+        let err = mesh_body(
+            &body(ops.clone(), Pose3::IDENTITY),
+            &PreviewOptions::default(),
+        )
+        .err()
+        .expect("two disjoint slabs must fail when allow_multi_shell is false");
+        assert!(
+            err.contains("disconnected shells") && err.contains("allow_multi_shell"),
+            "{err}"
+        );
+        let mut allowed = body(ops, Pose3::IDENTITY);
+        allowed.allow_multi_shell = true;
+        let m =
+            mesh_body(&allowed, &PreviewOptions::default()).expect("allowed multi-shell previews");
+        assert_solid(&m, 512.0, 1e-5);
+    }
+
+    #[test]
+    fn usb_corridor_severing_plate_with_screw_bosses_rejects_when_disallowed() {
+        // Base plate 20x10x4 with two screw bosses (r2, bores r0.5) at X=5,15,
+        // severed by a full-height USB corridor slot (X 9..11) into left/right
+        // islands. Bosses sit 2 mm clear of the slot so caps stay strictly
+        // interior (no shared-edge degeneracy); the disconnect is purely the
+        // corridor splitting the plate.
+        let ops = vec![
+            extrude(rect(0.0, 0.0, 20.0, 10.0), vec![], 0.0, 4.0),
+            UnionCylinder {
+                id: "boss-left".into(),
+                at: v2(5.0, 5.0),
+                radius: 2.0,
+                z_min: 4.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            UnionCylinder {
+                id: "boss-right".into(),
+                at: v2(15.0, 5.0),
+                radius: 2.0,
+                z_min: 4.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            SubtractCylinder {
+                id: "bore-left".into(),
+                at: v2(5.0, 5.0),
+                radius: 0.5,
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            SubtractCylinder {
+                id: "bore-right".into(),
+                at: v2(15.0, 5.0),
+                radius: 0.5,
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            SubtractPrism {
+                id: "usb".into(),
+                ring: rect(9.0, 0.0, 11.0, 10.0),
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+        ];
+        let err = mesh_body(
+            &body(ops.clone(), Pose3::IDENTITY),
+            &PreviewOptions::default(),
+        )
+        .err()
+        .expect("severed bosses must fail when allow_multi_shell is false");
+        assert!(
+            err.contains("disconnected shells") && err.contains("allow_multi_shell"),
+            "{err}"
+        );
+        let mut allowed = body(ops, Pose3::IDENTITY);
+        allowed.allow_multi_shell = true;
+        let m =
+            mesh_body(&allowed, &PreviewOptions::default()).expect("allowed multi-shell previews");
+        // Plate band [0,4]: 200 - 20 (slot) - 2*bore05; boss band [4,6]:
+        // 2*(boss2 - bore05). Bores lie outside the slot, bosses clear of it.
+        let (a2, a05) = (ngon_area(2.0), ngon_area(0.5));
+        assert_solid(&m, 4.0 * (180.0 - 2.0 * a05) + 2.0 * 2.0 * (a2 - a05), 1e-3);
     }
 }
