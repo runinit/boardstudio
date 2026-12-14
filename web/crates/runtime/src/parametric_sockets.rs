@@ -58,6 +58,77 @@ fn push_triangle(
     ]);
 }
 
+/// Vertical prism over an oriented convex quad with outward-facing
+/// triangles. Corner winding is normalized internally (caps fan from corner
+/// 0, sides carry edge-perpendicular normals), so both windings mesh.
+fn push_prism(arrays: &mut MeshArrays, quad: &[Vec2], z0: f64, z1: f64) {
+    if quad.len() != 4 || !z0.is_finite() || !z1.is_finite() || z1 <= z0 {
+        return;
+    }
+    let area: f64 = quad
+        .iter()
+        .chain(quad.first())
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|edge| edge[0].x * edge[1].y - edge[1].x * edge[0].y)
+        .sum::<f64>()
+        / 2.0;
+    if !area.is_finite() || area.abs() <= 1e-12 {
+        return;
+    }
+    let mut corners: Vec<[f32; 2]> = quad
+        .iter()
+        .map(|at| {
+            #[allow(clippy::cast_possible_truncation)]
+            let (x, y) = (at.x as f32, at.y as f32);
+            [x, y]
+        })
+        .collect();
+    if area < 0.0 {
+        corners.reverse();
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let (lo, hi) = (z0 as f32, z1 as f32);
+    let at = |index: usize, z: f32| [corners[index][0], corners[index][1], z];
+    let down = [0.0, 0.0, -1.0];
+    let up = [0.0, 0.0, 1.0];
+    for [a, b, c] in [[0, 2, 1], [0, 3, 2]] {
+        push_triangle(arrays, at(a, lo), at(b, lo), at(c, lo), down, down, down);
+    }
+    for [a, b, c] in [[0, 1, 2], [0, 2, 3]] {
+        push_triangle(arrays, at(a, hi), at(b, hi), at(c, hi), up, up, up);
+    }
+    for index in 0..4 {
+        let (a, b) = (corners[index], corners[(index + 1) % 4]);
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        let len = ex.hypot(ey);
+        if len <= 0.0 {
+            continue;
+        }
+        // CCW outline: outward is right of the edge direction.
+        let normal = [ey / len, -ex / len, 0.0];
+        let j = (index + 1) % 4;
+        push_triangle(
+            arrays,
+            at(index, lo),
+            at(j, lo),
+            at(j, hi),
+            normal,
+            normal,
+            normal,
+        );
+        push_triangle(
+            arrays,
+            at(index, lo),
+            at(j, hi),
+            at(index, hi),
+            normal,
+            normal,
+            normal,
+        );
+    }
+}
+
 /// Axis-aligned box with outward-facing triangles (CCW from outside).
 fn push_box(arrays: &mut MeshArrays, min: Vec2, max: Vec2, z0: f64, z1: f64) {
     if !(max.x > min.x && max.y > min.y && z1 > z0) {
@@ -177,17 +248,17 @@ fn triangles_for_spec(spec: &DecodedSocketSpec) -> Result<MeshArrays, String> {
     let mut arrays = MeshArrays::default();
     match spec.owner {
         SocketHardwareOwner::Pcb => {
-            for (rect, span) in spec.rects.iter().zip(&spec.rect_spans) {
-                push_box(&mut arrays, rect[0], rect[1], span.0, span.0 + span.1);
+            for (quad, span) in spec.quads.iter().zip(&spec.quad_spans) {
+                push_prism(&mut arrays, quad, span.0, span.0 + span.1);
             }
-            if !spec.rects.is_empty() && spec.contact_size_mm > 0.0 {
+            if !spec.quads.is_empty() && spec.contact_size_mm > 0.0 {
                 let z_lo = spec
-                    .rect_spans
+                    .quad_spans
                     .iter()
                     .map(|span| span.0)
                     .fold(f64::INFINITY, f64::min);
                 let z_hi = spec
-                    .rect_spans
+                    .quad_spans
                     .iter()
                     .map(|span| span.0 + span.1)
                     .fold(f64::NEG_INFINITY, f64::max);
@@ -254,8 +325,8 @@ fn triangles_for_spec(spec: &DecodedSocketSpec) -> Result<MeshArrays, String> {
                     );
                 }
             }
-            for (rect, span) in spec.rects.iter().zip(&spec.rect_spans) {
-                push_box(&mut arrays, rect[0], rect[1], span.0, span.0 + span.1);
+            for (quad, span) in spec.quads.iter().zip(&spec.quad_spans) {
+                push_prism(&mut arrays, quad, span.0, span.0 + span.1);
             }
         }
     }
@@ -289,10 +360,35 @@ fn stl_bytes(positions: &[f32], normals: &[f32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_model::model::{McuPinPreset, encode_mcu_spec, encode_pcb_spec};
+    use boardstudio_model::model::{
+        FEMALE_CONTACT_MM, McuPinPreset, encode_mcu_spec, encode_pcb_spec,
+    };
 
     fn contacts() -> Vec<Vec2> {
         vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }]
+    }
+
+    /// Oriented 30-degree housing quad over a non-zero origin.
+    fn oblique_quad() -> Vec<Vec2> {
+        let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+        let at = |along: f64, across: f64| Vec2 {
+            x: 3.0 + cos * along - sin * across,
+            y: -5.0 + sin * along + cos * across,
+        };
+        vec![
+            at(-6.35, -1.27),
+            at(6.35, -1.27),
+            at(6.35, 1.27),
+            at(-6.35, 1.27),
+        ]
+    }
+
+    fn has_vertex(positions: &[f32], x: f32, y: f32, z: f32) -> bool {
+        positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|v| (v[0] - x).abs() < 1e-4 && (v[1] - y).abs() < 1e-4 && (v[2] - z).abs() < 1e-4)
     }
 
     fn housing() -> Vec<([Vec2; 2], f64, f64)> {
@@ -385,5 +481,125 @@ mod tests {
         let mesh = mesh_for_spec(&pcb).unwrap();
         // Strip (12) + 2 female boxes (24), no tails: 36 triangles.
         assert_eq!(mesh.positions.len(), 36 * 9);
+    }
+
+    #[test]
+    fn oblique_quads_mesh_oriented_corners_in_preview_and_stl() {
+        let quad = oblique_quad();
+        let spec = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Pcb,
+            pin_style: None,
+            rects: Vec::new(),
+            rect_spans: Vec::new(),
+            quads: vec![quad.clone()],
+            quad_spans: vec![(0.0, 1.8)],
+            contacts: contacts(),
+            contact_size_mm: FEMALE_CONTACT_MM,
+            pin_span: Some((-2.6, 1.0)),
+        }
+        .encode_spec()
+        .unwrap();
+        let mesh = mesh_for_spec(&spec).unwrap();
+        // Prism (12) + 2 female boxes (24) + 2 tail cylinders (96).
+        assert_eq!(mesh.positions.len(), 132 * 9);
+        for corner in &quad {
+            #[allow(clippy::cast_possible_truncation)]
+            let (x, y) = (corner.x as f32, corner.y as f32);
+            assert!(
+                has_vertex(&mesh.positions, x, y, 0.0) && has_vertex(&mesh.positions, x, y, 1.8),
+                "oriented corner survives the mesh: {corner:?}"
+            );
+        }
+        let bytes = stl_bytes_for_spec(&spec).unwrap();
+        let text = str::from_utf8(&bytes).unwrap();
+        assert_eq!(text.matches("facet normal").count(), 132);
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (quad[2].x as f32, quad[2].y as f32);
+        assert!(text.contains(&format!("vertex {x} {y} 1.8")));
+    }
+
+    #[test]
+    fn legacy_rect_and_quad_specs_mesh_identical_bounds() {
+        let (rect, z0, height) = housing()[0];
+        let legacy = encode_pcb_spec(&housing(), &contacts(), (-2.6, 1.0));
+        let quad_spec = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Pcb,
+            pin_style: None,
+            rects: Vec::new(),
+            rect_spans: Vec::new(),
+            quads: vec![vec![
+                Vec2 {
+                    x: rect[0].x,
+                    y: rect[0].y,
+                },
+                Vec2 {
+                    x: rect[1].x,
+                    y: rect[0].y,
+                },
+                Vec2 {
+                    x: rect[1].x,
+                    y: rect[1].y,
+                },
+                Vec2 {
+                    x: rect[0].x,
+                    y: rect[1].y,
+                },
+            ]],
+            quad_spans: vec![(z0, height)],
+            contacts: contacts(),
+            contact_size_mm: FEMALE_CONTACT_MM,
+            pin_span: Some((-2.6, 1.0)),
+        }
+        .encode_spec()
+        .unwrap();
+        let bounds = |mesh: &ValidatedMesh| {
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for v in mesh.positions.as_chunks::<3>().0 {
+                for axis in 0..3 {
+                    lo[axis] = lo[axis].min(v[axis]);
+                    hi[axis] = hi[axis].max(v[axis]);
+                }
+            }
+            (lo, hi)
+        };
+        let legacy_mesh = mesh_for_spec(&legacy).unwrap();
+        let quad_mesh = mesh_for_spec(&quad_spec).unwrap();
+        assert_eq!(legacy_mesh.positions.len(), quad_mesh.positions.len());
+        assert_eq!(bounds(&legacy_mesh), bounds(&quad_mesh));
+    }
+
+    #[test]
+    fn reversed_quad_winding_meshes_the_same_triangles() {
+        let mut quad = oblique_quad();
+        let forward = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Mcu,
+            pin_style: Some(McuPinPreset::SquareHeaderPin),
+            rects: Vec::new(),
+            rect_spans: Vec::new(),
+            quads: vec![quad.clone()],
+            quad_spans: vec![(1.96, 2.54)],
+            contacts: contacts(),
+            contact_size_mm: 0.0,
+            pin_span: Some((0.0, 5.0)),
+        }
+        .encode_spec()
+        .unwrap();
+        quad.reverse();
+        let reversed = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Mcu,
+            pin_style: Some(McuPinPreset::SquareHeaderPin),
+            rects: Vec::new(),
+            rect_spans: Vec::new(),
+            quads: vec![quad],
+            quad_spans: vec![(1.96, 2.54)],
+            contacts: contacts(),
+            contact_size_mm: 0.0,
+            pin_span: Some((0.0, 5.0)),
+        }
+        .encode_spec()
+        .unwrap();
+        // 2 square pins (24) + carrier prism (12) either winding.
+        assert_eq!(mesh_for_spec(&forward).unwrap().positions.len(), 36 * 9);
+        assert_eq!(mesh_for_spec(&reversed).unwrap().positions.len(), 36 * 9);
     }
 }
