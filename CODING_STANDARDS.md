@@ -10,7 +10,9 @@ file holds the judgement calls that no check can make.
   hand-rolled copy drifts the first time one of them changes.
 - **Keep the operation order of saved arithmetic.** Poses are persisted and hashed. Preserve
   floating-point evaluation order (`a + (b - c)` can differ from `(a + b) - c` in the last bit)
-  and pin it with an exact-equality test.
+  and pin it with an exact-equality test. Because axis-aligned angles (`0°`/`90°`) and tolerance
+  helpers (`close()`) mask float reassociation, pin a non-axis angle (`30°`/`37°`) and non-zero
+  origin with `assert_eq!` or `.to_bits()` *before* extracting or consolidating math helpers.
 - **Say why a pinned contract is pinned.** Any variant, flag, `debug-assertions` exception
   (`dioxus-cli-config`), or branch kept for a golden fixture (`core/tests/fixtures/boundary/transcript.json`)
   or runtime invariant carries a comment naming it so later cleanup does not undo it. Never delete
@@ -107,6 +109,35 @@ file holds the judgement calls that no check can make.
   instead, provide shared context bridges (`Viewport3dControlBridge`) above any hook that reads
   them, and call all Dioxus hooks (`use_signal`, `use_callback`, `use_context`) before early
   `Option` returns.
+
+## 3D caches, geometry & latency invariants
+
+- **Retain intra-project warm 3D/CAD caches across scope switches.** Keep warm 3D/CAD caches,
+  workers, and multi-slot `WARM_POOL` canvases across intra-project scope switches
+  (`instance_id: None <-> Some(...)`), evicting only on project close or `session_epoch`
+  change; never let unkeyed `Parts` or draft views clobber keyed Case/Layout 3D canvases, and
+  never drop retained same-scope 3D/Case scenes on transient `!saved` (`Durability::Saving`).
+- **Keep Case/DFM evaluation pure and geometry exact.** Never call uncached
+  `resolved_mechanical_cached` (`mechanical_export_options`) in pre-paint UI hooks (use
+  `mechanical_export_options_if_cached`); preserve `frame-outline` diagnostic order before
+  `validate_base_inputs` when `gasket_board_outline` does not replace contours; and never batch
+  overlapping shapes into a single `FillRule::EvenOdd` `geometry::overlay` slice.
+- **Profile browser latency before deferring work.** When chasing browser latency, isolate
+  bottlenecks natively first and measure `raf1`/`raf2`, `maxLoafMs`/`settleMaxLoafMs`,
+  adjacent-tab sums, and multi-run medians against a `build-web.py` release build (see
+  `chrome-wasm-profiling`) before guessing. Never add `sleep`/`setTimeout`/`yield` delays that
+  shift work past `raf2` or into the settle window unless JSON `maxLoafMs`, `settleMaxLoafMs`,
+  and the next tab's `ms` do not worsen; keep independent heavy worker jobs on separate lanes,
+  ensure idle prefetch warms the exact artifact the foreground tab consumes (with foreground
+  requests joining a matching in-flight job), and gate deferred follow-up work on the awaited
+  async result rather than a fixed timer alone. Never coarsen canonical `core/` geometry or
+  silently drop rendered UI features (`Shape::Text`, keepout cues, loading states) for
+  frame/shader gains—optimize at the render/mesh boundary instead. Use demo boards as performance
+  fixtures, base production optimizations on geometry and scene inputs, and verify across boards
+  with different shapes, architectures, and model loads.
+- **Maintain single-owner async guards and hook teardown.** Exactly one armed `Pending*` guard
+  may own `pending` across await points (with zero awaits between disarm and handoff), and every
+  delayed task in a shell/router hook must cancel on workspace change and in `use_drop`.
 
 ## Cargo & build performance
 

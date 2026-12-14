@@ -108,6 +108,56 @@ class CheckReductionTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_forbid_symbol_uses_word_boundaries_and_ignores_comments_and_strings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base, _ = _init_sample_repo(repo)
+            foo = repo / "src/foo.rs"
+            foo.write_text(
+                '// old_sym removed\n'
+                'pub fn keep() -> &\'static str { "old_sym" }\n'
+                'pub fn raw() -> (&\'static str, &\'static [u8]) { (r#"a" old_sym "b"#, br##"x"# old_sym "y"##) }\n'
+                'pub fn my_old_sym_extra() {}\n',
+                encoding="utf-8",
+            )
+            _git(repo, "add", "src/foo.rs")
+            _git(repo, "commit", "-q", "-m", "comments and strings")
+            clean_head = _git(repo, "rev-parse", "HEAD")
+
+            ok = _run_gate(repo, base, clean_head, "--forbid-symbol", "old_sym")
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("Forbidden symbol: old_sym = 0 file(s) [PASS]", ok.stdout)
+
+            foo.write_text("pub fn keep() { old_sym(); }\n", encoding="utf-8")
+            _git(repo, "add", "src/foo.rs")
+            _git(repo, "commit", "-q", "-m", "call old_sym")
+            bad_head = _git(repo, "rev-parse", "HEAD")
+
+            bad = _run_gate(repo, base, bad_head, "--forbid-symbol", "old_sym")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("FORBID-SYMBOL FAIL", bad.stdout)
+
+    def test_passing_gates_print_counts_and_matched_file_totals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base, head = _init_sample_repo(repo)
+
+            res = _run_gate(
+                repo,
+                base,
+                head,
+                "--max-pattern",
+                "src/foo.rs:old_bad=0",
+                "--max-file-lines",
+                "src/foo.rs=10",
+                "--forbid-symbol",
+                "old_sym",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("File ceiling: src/foo.rs = 1/10 code lines [PASS]", res.stdout)
+            self.assertIn("Pattern gate: src/foo.rs:old_bad = 0/0 (1 file(s)) [PASS]", res.stdout)
+            self.assertIn("Forbidden symbol: old_sym = 0 file(s) [PASS]", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

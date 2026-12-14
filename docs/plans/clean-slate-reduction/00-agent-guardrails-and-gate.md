@@ -16,6 +16,7 @@ Every track measures repository-wide deltas (`git diff <base> HEAD`) using [chec
 - **Never Strip Invariant Comments:** [check_reduction.py](check_reduction.py) counts non-comment, non-blank Rust code lines for both LOC deltas and `--max-file-lines`; never delete invariant, ordering, safety, or "why" comments to pad metrics.
 - **Advisory / Observational LOC Only (No Hard Negative LOC Quotas):**
   - Per-track numeric targets (`--target-prod-delta`, `--target-test-delta`, `--advisory-loc`) are **observational benchmarks only** — **never hard exit-1 blockers to be chased by line-golfing, weakening error handling, or amputating features/domain test invariants**.
+  - Tag slices **`[Layer/Dead-Code Deletion]`** vs **`[Modularity Split]`** (counting moved split lines as `0` net LOC in estimates) and require **`>= 3` callers, a real bug fix, or an algorithmic complexity fix** before extracting cross-module helper structs/functions.
 
 **"Tests pass" does NOT override adding wrapper bloat or leaving deleted architecture behind; conversely, never sacrifice code clarity, safety, or user-facing capabilities to hit an arbitrary line-count threshold.**
 
@@ -63,13 +64,13 @@ Every completed wave MUST verify at **wave closeout** (not inside parallel lanes
 - Cold startup and drag-to-save latency stay non-regressed (`<= 323 ms` cold startup, `<= 25 ms` drag-to-saved).
 
 ### Law 10 — Strict Orchestration & Worktree Hygiene
-- **Max 4 parallel subagent worktrees** at any time; zero overlapping file ownership between active lanes.
+- **Parallel worktree cap & provider routing:** Follow [model routing](../../agents/model-routing.md) for the active parallel worktree limit (default 2–3 lanes so parallel Rust builds do not starve `~/.cache/tmp/boardstudio-build.lock`), provider selection, and review delegation; zero overlapping file ownership between active lanes.
 - **Avoid unnecessary foundational-crate churn:** Avoid editing foundational crates (`web/crates/ui-primitives`, `core/crates/mechanical-base`) across separate sub-waves unless required; batch foundational edits into a single merge so `lint`, `test`, and `wasm-check` (`incremental = false`) do not trigger repeated full-workspace rebuilds.
-- **Tiered verification (`quick` intermediate, full at closeout):** Inside parallel worktrees, run only fast targeted `cargo check` / `cargo test -p <crate>` under the shared lock (`exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9`, `BOARDSTUDIO_BUILD_LOCK_FD=9`, `TMPDIR="$HOME/.cache/tmp"`). For intermediate sub-wave merges on the coordinator branch, run `python3 scripts/check.py repo tooling` + `python3 scripts/check.py quick`; reserve full `python3 scripts/check.py` for wave closeout (use `python3 scripts/check.py --with-case-live` as the single closeout invocation when explicitly gating Case so `case-live` + `case-placement` never run twice).
+- **Tiered verification (`quick` intermediate, full at closeout):** Inside parallel worktrees, run only fast targeted `cargo check` / `cargo test -p <crate>` via `scripts/with-build-lock.sh`. For intermediate sub-wave merges on the coordinator branch, run `python3 scripts/check.py repo tooling` + `python3 scripts/check.py quick`; reserve full `python3 scripts/check.py` for wave closeout (use `python3 scripts/check.py --with-case-live` as the single closeout invocation when explicitly gating Case so `case-live` + `case-placement` never run twice).
 - **Unattended Soft-Delete Rule:** To avoid interactive shell safety prompts during unattended runs (especially in Codex), implementers MUST delete files by moving them out of the worktree (`mkdir -p /tmp/boardstudio-trash/<track> && mv <paths> /tmp/boardstudio-trash/<track>/`) and staging with `git add -u`, NEVER `rm`, `rm -rf`, or `git rm`.
 - **Immediately `git worktree remove`** every merged or abandoned delegate worktree; never leave stale worktrees accumulating gigabytes of `target/` directories.
 - **Review the actual `git diff --stat` and `check_reduction.py` output** before merging any subagent branch.
-- **Wave-End Auto-Approval Gate (`Gemini 4 Neon`, `thought_level: "high"`):** At the end of every wave (after merges, combined `check_reduction.py`, and full `scripts/check.py` pass), dispatch one read-only audit delegate on `antigravity` / `gemini-4-neon` (`thought_level: "high"`) comparing what was built against the wave's plan and all 10 Iron Laws. If it returns `VERDICT: AUTO-APPROVE NEXT WAVE`, post the 5-line scoreboard and proceed immediately to the next wave unattended. If it returns `BLOCK`, fix any bounded gap (≤ 100 LOC) and re-audit once; if still blocked, stop and escalate to the user.
+- **Wave-End Read-Only Audit Gate:** At the end of every wave (after merges, combined `check_reduction.py`, and full `scripts/check.py` pass), dispatch one read-only audit delegate using the closeout review route in [model routing](../../agents/model-routing.md) comparing what was built against the wave's plan and all 10 Iron Laws. If it returns `VERDICT: AUTO-APPROVE NEXT WAVE`, post the 5-line scoreboard and proceed immediately to the next wave unattended. If it returns `BLOCK`, fix any bounded gap (≤ 100 LOC) and re-audit once; if still blocked, stop and escalate to the user.
 
 ---
 
@@ -119,11 +120,11 @@ Exit codes:
 
 ---
 
-## Wave-End Gate Audit Contract (Neon High Auto-Approval)
+## Wave-End Gate Audit Contract
 
-At the end of **each wave**, the Orchestrator MUST dispatch one **read-only** audit delegate using `antigravity` / `gemini-4-neon` with `thought_level: "high"` (`role: "review"`).
+At the end of **each wave**, the Orchestrator MUST dispatch one **read-only** audit delegate using the closeout review route in [model routing](../../agents/model-routing.md).
 
-### What Neon High Compares Against the Plan
+### What the Wave-End Auditor Compares Against the Plan
 1. **Plan Adherence:** Does the actual merged git diff implement the architecture specified in the wave's plan (e.g., pure derived projector, no in-memory mirror bloat, no worker/wrapper leftovers, genuine simplification rather than copy-paste folds), rather than a workaround or partial wrap?
 2. **Structural Gate & Anti-Bloat (`check_reduction.py`):** Did the combined wave commit exit `0` against the true wave base on all structural hard gates (`--must-delete`, `--forbid-symbol`, `--max-file-lines`, `--max-pattern`, `--max-relocation-ratio`, `LAYER-DIRECTION`) and the wave's anti-bloat floor (treating numeric LOC targets as advisory/observational only — never failing a clean diff for not hitting an arbitrary negative LOC quota)?
 3. **Deleted Manifest & Forbidden Symbols:** Are 100% of `--must-delete` files gone from `git ls-files` and 0 `--forbid-symbol` hits present?
