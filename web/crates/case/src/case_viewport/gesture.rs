@@ -152,6 +152,7 @@ pub(super) fn retire_drag(
     if drag.as_ref().is_some_and(|drag| drag.instant) {
         placement.discard_instant(transient, bridge);
     }
+    placement.set_height_map_drag_paused(false);
     drag
 }
 
@@ -276,6 +277,7 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, handle_id: &str, start_point: O
         );
     }
     *ctx.gesture.borrow_mut() = Some(drag);
+    placement.set_height_map_drag_paused(true);
     ctx.preview.set(None);
     ctx.message.set(Some(prompt.to_owned()));
 }
@@ -436,6 +438,7 @@ fn handle_move(mut ctx: CaseGestureContext<'_>, point: Option<Vec2>) {
     let Some(point) = point else {
         return;
     };
+    let started_ms = boardstudio_web_runtime::perf::now();
     let mut gesture = ctx.gesture.borrow_mut();
     let Some(drag) = gesture.as_mut() else {
         return;
@@ -467,6 +470,8 @@ fn handle_move(mut ctx: CaseGestureContext<'_>, point: Option<Vec2>) {
     };
     drop(gesture);
     ctx.message.set(Some(message));
+    let elapsed_ms = (boardstudio_web_runtime::perf::now() - started_ms).max(0.0);
+    ctx.placement.record_drag_frame_ms(elapsed_ms);
 }
 
 /// End: apply the release pose. An instant drag then commits its draft as one
@@ -475,6 +480,16 @@ fn handle_end(mut ctx: CaseGestureContext<'_>, identity_current: bool, point: Op
     // Not `retire_drag`: an instant draft is still needed for the commit.
     let drag = ctx.gesture.borrow_mut().take();
     ctx.preview.set(None);
+    finish_handle_end(&mut ctx, drag, identity_current, point);
+    ctx.placement.set_height_map_drag_paused(false);
+}
+
+fn finish_handle_end(
+    ctx: &mut CaseGestureContext<'_>,
+    drag: Option<CaseGestureDraft>,
+    identity_current: bool,
+    point: Option<Vec2>,
+) {
     let Some(drag) = drag else {
         return;
     };

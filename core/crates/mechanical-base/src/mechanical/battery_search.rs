@@ -69,6 +69,9 @@ pub struct BatterySearchOutcome {
     pub stats: BatterySearchStats,
 }
 
+/// Optional oracle supplying a verified routed cable length for one candidate pose.
+pub type KnownCableRouteOracle<'a> = &'a dyn Fn(&MechanicalBattery) -> Option<f64>;
+
 #[derive(Clone)]
 struct CoarseEntry {
     battery: MechanicalBattery,
@@ -321,7 +324,7 @@ pub fn search_best_battery_placement(
     query: &(impl BatteryObstacleQuery + ?Sized),
     options: &BatterySearchOptions,
     controllers: &[Vec2],
-    known_cable_route: Option<&dyn Fn(&MechanicalBattery) -> Option<f64>>,
+    known_cable_route: Option<KnownCableRouteOracle<'_>>,
 ) -> BatterySearchOutcome {
     let mut stats = BatterySearchStats::default();
     if [options.size.x, options.size.y, options.size.z]

@@ -249,6 +249,19 @@ pub(crate) fn CasePlacementToolbarControls() -> Element {
         .as_ref()
         .filter(|summary| battery || battery_touched || summary.blocked || summary.incomplete)
         .cloned();
+    let height_map_enabled = view
+        .battery_height_map
+        .as_ref()
+        .is_some_and(|legend| legend.enabled);
+    let battery_blocked = view
+        .battery_summary
+        .as_ref()
+        .is_some_and(|summary| summary.blocked);
+    let find_label = if battery_blocked {
+        "Find a fit"
+    } else {
+        "Find thinner placement"
+    };
     let can_apply = view.can_apply();
     let changes = view.diff.added.len() + view.diff.moved.len() + view.diff.removed.len();
     let (status, tone) = match (can_apply, changes) {
@@ -272,6 +285,22 @@ pub(crate) fn CasePlacementToolbarControls() -> Element {
                     onkeydown: stop_space_pan,
                     onclick: move |_| { let _ = placement.rotate_battery_by(delta); },
                     "{label}"
+                }
+            }
+            Button {
+                variant: ButtonVariant::Secondary,
+                size: ButtonSize::Sm,
+                attributes: testid("battery-find-placement"),
+                onkeydown: stop_space_pan,
+                onclick: move |_| { let _ = placement.find_thinner_battery_placement(); },
+                "{find_label}"
+            }
+            span { class: "contents", "data-testid": "battery-height-map-toggle",
+                DockButton {
+                    label: "Height map",
+                    icon: DockIcon::Grid,
+                    pressed: Some(height_map_enabled),
+                    onclick: move |_| placement.toggle_battery_height_map(),
                 }
             }
         }

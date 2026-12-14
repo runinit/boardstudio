@@ -598,6 +598,7 @@ fn live_frame_for_session(
     cache: &RefCell<PlacementLiveCache>,
     session: &PlacementDraftSession,
     selected: Option<&str>,
+    height_map: Option<&crate::battery_height_map_overlay::BatteryHeightMapOverlayState>,
 ) -> (Option<Rc<LivePreviewBuffers>>, Option<LiveCallout>) {
     let mut cache = cache.borrow_mut();
     let (mut buffers, callout) = build_placement_live_frame(
@@ -607,7 +608,7 @@ fn live_frame_for_session(
         &session.part_references,
         selected,
     );
-    let fit_callout = cache.add_battery_preview(session, selected, &mut buffers);
+    let fit_callout = cache.add_battery_preview(session, selected, height_map, &mut buffers);
     let battery_id =
         boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID;
     let callout = if selected == Some(battery_id) {
@@ -638,6 +639,16 @@ fn use_placement_live_overlay(
     let session = placement
         .with_session(|session| (session.scope == *scope).then(|| session.clone()))
         .flatten();
+    let height_map = placement.height_map_state();
+    // Key excludes `battery.at`, so pointer drags never restart or write height_map.
+    let height_map_sync_key = session
+        .as_ref()
+        .filter(|s| height_map.enabled && s.stale.is_none())
+        .and_then(PlacementDraftSession::battery_height_map_key);
+    use_effect(use_reactive(
+        (&height_map.enabled, &height_map_sync_key),
+        move |_| placement.sync_battery_height_map(),
+    ));
     let placement_live_cache = use_hook(|| Rc::new(RefCell::new(PlacementLiveCache::default())));
     let companion_half = session.as_ref().and_then(|session| {
         let identity = session.companion_identity.as_ref()?;
@@ -668,6 +679,7 @@ fn use_placement_live_overlay(
             &placement_live_cache,
             session,
             session.selected_id.as_deref(),
+            Some(&height_map),
         );
         // A half without a scene cannot project, so it joins once meshed.
         let companion = companion_half
@@ -705,6 +717,7 @@ fn use_placement_live_overlay(
                         &placement_live_cache,
                         session,
                         session.focus_ids.first().map(String::as_str),
+                        None,
                     )
                 })
             })

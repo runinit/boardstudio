@@ -59,14 +59,16 @@ use crate::runtime::Runtime;
 
 mod architecture;
 mod attachments;
+mod battery_section;
 mod exterior_profile;
+pub(crate) use exterior_profile::format_cap_summary_mm;
 mod gasket;
 mod part_mounting;
 mod tray;
 mod visual_cards;
 
 mod controls;
-mod sections;
+pub(crate) mod sections;
 mod state;
 
 pub(crate) use sections::DiagnosticsSection;
@@ -521,10 +523,18 @@ fn placement_view(
             &session.config.architecture,
             stale.as_ref(),
         );
+        let battery_proposal = session.battery_proposal.clone();
+        let battery_height_map = placement.height_map_legend_view();
+        let battery_section = session.battery_section.clone();
+        let battery_section_open = session.battery_section_open;
         sections::hardware_placement::HardwarePlacementView {
             blockers: Rc::from(blockers),
             selected,
             battery_summary,
+            battery_proposal,
+            battery_height_map,
+            battery_section,
+            battery_section_open,
             diff,
             stale,
             error: placement.error(),
@@ -592,6 +602,15 @@ fn HardwarePlacementDockPanel() -> Element {
             },
             on_unlink_gasket: move |id: String| {
                 let _ = placement.unlink_gasket_support(&id);
+            },
+            on_accept_battery_proposal: move |()| {
+                let _ = placement.accept_battery_proposal();
+            },
+            on_dismiss_battery_proposal: move |()| {
+                placement.dismiss_battery_proposal();
+            },
+            on_toggle_battery_section: move |open: bool| {
+                placement.set_battery_section_open(open);
             },
         }
     }

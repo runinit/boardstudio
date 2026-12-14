@@ -1,17 +1,27 @@
 //! Pure, non-Dioxus hardware placement draft session state and operations.
 
+use crate::battery_height_map_overlay::BatteryHeightMapKey;
 use crate::case_gesture_math::{
     move_gasket_support, move_magnetic_rail, rail_length_bounds, resize_gasket_support,
     resize_magnetic_rail,
 };
 use crate::mechanical_settings::MountCollection as Collection;
-use crate::placement_types::{BatteryPlacementSummary, PlacementDiffSummary, PlacementStaleReason};
+use crate::placement_types::{
+    BatteryPlacementCandidatePreview, BatteryPlacementSummary, BatteryProposalState,
+    PlacementDiffSummary, PlacementStaleReason, battery_local_exit, format_local_exit_label,
+    same_local_exit,
+};
 use crate::runtime::Runtime;
 use crate::shared_viewer::TransientViewSnapshot;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_core_mechanical::mechanical::battery_fit::HEIGHT_TOLERANCE_MM;
+use boardstudio_core_mechanical::mechanical::battery_search::{
+    BatteryReferencePose, BatterySearchOptions,
+};
 use boardstudio_core_mechanical::mechanical::gasket::{
     current_straight_rail_run, straight_rail_runs,
 };
+use boardstudio_core_mechanical::mechanical::live_interference::battery_section::BatteryVerticalSection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     BATTERY_ITEM_ID, MirrorPartner, PlacementDraft, PlacementEvaluation, PlacementEvaluator,
     PlacementItem, PlacementObstacleKind, partner_unavailable_label,
@@ -27,6 +37,7 @@ use boardstudio_model::model::{
     ExteriorProfileSpec, MagneticRailAnchor, MechanicalAssembly, MechanicalBattery,
     MechanicalConfiguration, MechanicalGasketSupport, MechanicalGasketTrack, ModularAttachments,
     PartDefinition, PlateMethod, ProjectDoc, ResolvedMagneticRail, SceneDelta, Vec2,
+    normalize_battery_angle_deg,
 };
 use boardstudio_web_runtime::captured_case::{
     captured_case_inputs_cached, effective_inputs_cached, live_clearance_snapshot_cached,
@@ -190,6 +201,9 @@ pub(crate) struct PlacementDraftSession {
     pub view_snapshot: Option<TransientViewSnapshot>,
     pub entry_edit_group: usize,
     pub layer_slice_enabled: bool,
+    pub battery_proposal: BatteryProposalState,
+    pub battery_section_open: bool,
+    pub battery_section: Option<BatteryVerticalSection>,
 }
 
 fn current_gasket_supports(draft: &PlacementDraft) -> Vec<MechanicalGasketSupport> {
@@ -269,6 +283,9 @@ impl PlacementDraftSession {
             view_snapshot: None,
             entry_edit_group: 0,
             layer_slice_enabled: true,
+            battery_proposal: BatteryProposalState::Idle,
+            battery_section_open: false,
+            battery_section: None,
         };
         session.re_evaluate();
         session
@@ -293,6 +310,7 @@ impl PlacementDraftSession {
         );
         next.entry_edit_group = self.entry_edit_group;
         next.layer_slice_enabled = self.layer_slice_enabled;
+        next.battery_section_open = self.battery_section_open;
         next.view_snapshot = self.view_snapshot.take();
         next.selected_id = selected_id.filter(|id| next.draft.get(id).is_some());
         *self = next;
@@ -341,6 +359,7 @@ impl PlacementDraftSession {
     }
 
     pub(crate) fn re_evaluate(&mut self) {
+        self.battery_proposal = BatteryProposalState::Idle;
         self.evaluations = match self.mode {
             DraftCommitMode::SessionDeferred => self.evaluator.evaluate_draft(&self.draft),
             DraftCommitMode::InstantOnRelease => self
@@ -350,6 +369,161 @@ impl PlacementDraftSession {
                 .map(|candidate| self.evaluator.evaluate_item(&self.draft, &candidate.item))
                 .collect(),
         };
+        self.battery_section = (self.mode == DraftCommitMode::SessionDeferred)
+            .then(|| {
+                self.evaluation_for(BATTERY_ITEM_ID)
+                    .and_then(|eval| self.evaluator.project_battery_section(&self.draft, eval))
+            })
+            .flatten();
+    }
+
+    pub(crate) fn battery_height_map_key(&self) -> Option<BatteryHeightMapKey> {
+        let battery = self.draft.battery()?;
+        let mut rev = self.base_revision.rotate_left(17) ^ self.base_token.0;
+        if let Some(instance) = self.scope.instance_id.as_deref() {
+            for &b in instance.as_bytes() {
+                rev = rev.rotate_left(5) ^ u64::from(b);
+            }
+        }
+        Some(BatteryHeightMapKey::from_inputs(
+            rev,
+            &self.config,
+            self.evaluator.accepted_enclosure_height_mm(),
+            &self.draft,
+            battery,
+        ))
+    }
+
+    pub(crate) fn is_battery_blocked(&self) -> bool {
+        BatteryPlacementSummary::project(
+            &self.draft,
+            &self.evaluations,
+            self.evaluator.accepted_enclosure_height_mm(),
+            &self.part_references,
+            &self.config.architecture,
+            self.stale.as_ref(),
+        )
+        .is_some_and(|summary| summary.blocked)
+    }
+
+    /// Evaluate candidate poses on the current half & draft peers without
+    /// modifying the draft, publishing a preview/reason in `battery_proposal`.
+    pub(super) fn find_thinner_battery_placement(&mut self) -> Result<(), String> {
+        if let Some(stale) = &self.stale {
+            return Err(stale.message.clone());
+        }
+        let Some(current_battery) = self.draft.battery().cloned() else {
+            return Err("The battery is no longer part of this case.".to_owned());
+        };
+        let from_blocked = self.is_battery_blocked();
+        let current_height_mm = if from_blocked {
+            None
+        } else {
+            self.evaluation_for(BATTERY_ITEM_ID)
+                .and_then(|eval| eval.battery_fit.as_ref())
+                .map(|fit| fit.enclosure_height_mm)
+                .filter(|height| height.is_finite())
+        };
+        let accepted_height_mm = self
+            .evaluator
+            .accepted_enclosure_height_mm()
+            .filter(|h| h.is_finite());
+
+        let options = BatterySearchOptions {
+            size: current_battery.size,
+            cable_width: current_battery.cable_width,
+            reference_pose: Some(BatteryReferencePose {
+                at: current_battery.at,
+                angle_deg: current_battery.angle_deg,
+                cable_exit: current_battery.cable_exit,
+            }),
+            allowed_angles_deg: None,
+            locked_local_exit: None,
+            recess_in_wedge: current_battery.recess_in_wedge,
+            follow_underside: current_battery.follow_underside,
+            search_margin_mm: self.config.clearance.max(0.5),
+            preset: current_battery.preset.clone(),
+            allow_dimension_swap: false,
+        };
+        let outcome = self
+            .evaluator
+            .find_best_battery_placement(&self.draft, &options, None);
+        let evaluated_count = outcome.stats.exact_solves;
+
+        let Some(winner) = outcome.best else {
+            let reason = if from_blocked {
+                format!(
+                    "Evaluated {evaluated_count} placements; no feasible placement clears all obstacles and enclosure constraints."
+                )
+            } else {
+                format!(
+                    "Evaluated {evaluated_count} placements; no alternative improved cleanly over the current placement."
+                )
+            };
+            self.battery_proposal = BatteryProposalState::NoFeasibleFit { reason };
+            return Ok(());
+        };
+
+        if let Some(current_h) = current_height_mm
+            && winner.fit.enclosure_height_mm >= current_h - HEIGHT_TOLERANCE_MM
+        {
+            self.battery_proposal = BatteryProposalState::NoImprovement {
+                reason: format!(
+                    "Current pose is already as thin as the best evaluated fit ({current_h:.1} mm across {evaluated_count} candidates)."
+                ),
+            };
+            return Ok(());
+        }
+
+        let from_angle_deg = normalize_battery_angle_deg(current_battery.angle_deg);
+        let to_angle_deg = normalize_battery_angle_deg(winner.battery.angle_deg);
+        let angle_changed = normalize_battery_angle_deg(to_angle_deg - from_angle_deg).abs() > 1e-3;
+        let current_local_exit = battery_local_exit(&current_battery);
+        let next_local_exit = battery_local_exit(&winner.battery);
+        let from_exit_label = format_local_exit_label(current_local_exit);
+        let to_exit_label = format_local_exit_label(next_local_exit);
+        let exit_changed = !same_local_exit(current_local_exit, next_local_exit);
+        let height_saving_mm =
+            current_height_mm.map(|h| (h - winner.fit.enclosure_height_mm).max(0.0));
+        let enclosure_height_mm = winner.fit.enclosure_height_mm;
+
+        self.battery_proposal = BatteryProposalState::Candidate(BatteryPlacementCandidatePreview {
+            battery: winner.battery,
+            fit: winner.fit,
+            enclosure_height_mm,
+            accepted_height_mm,
+            current_height_mm,
+            height_saving_mm,
+            from_blocked,
+            from_angle_deg,
+            to_angle_deg,
+            angle_changed,
+            from_exit_label,
+            to_exit_label,
+            exit_changed,
+            min_clearance_mm: winner.min_clearance_mm,
+            displacement_mm: winner.displacement_mm,
+            evaluated_count,
+        });
+        Ok(())
+    }
+
+    /// Stage the currently proposed battery candidate into the placement draft
+    /// (preserving all peer edits; Apply remains the only commit).
+    pub(super) fn accept_battery_proposal(&mut self) -> Result<(), String> {
+        let proposal = std::mem::take(&mut self.battery_proposal);
+        match proposal {
+            BatteryProposalState::Candidate(preview) => self.set_battery(preview.battery),
+            _ => Err("No candidate battery placement is ready to accept.".to_owned()),
+        }
+    }
+
+    pub(super) fn dismiss_battery_proposal(&mut self) {
+        self.battery_proposal = BatteryProposalState::Idle;
+    }
+
+    pub(super) fn set_battery_section_open(&mut self, open: bool) {
+        self.battery_section_open = open;
     }
 
     pub(crate) fn has_companion_half(&self) -> bool {

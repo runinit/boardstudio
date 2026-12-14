@@ -179,10 +179,24 @@ fn placement_toolbar_switches_groups_without_losing_battery_edits_or_entry_view(
     edit.set(Some(2));
     let ids = flush(&mut dom);
     assert_eq!(controller.selected_id().as_deref(), Some("battery"));
-    for label in ["Slice layer", "−15°", "+15°", "No changes"] {
+    for label in [
+        "Slice layer",
+        "−15°",
+        "+15°",
+        "Find thinner placement",
+        "Height map",
+        "No changes",
+    ] {
         assert!(contains_rendered_text(&dom, label), "missing {label}");
     }
-    assert_eq!(ids, ["placement-apply", "placement-cancel"]);
+    assert_eq!(
+        ids,
+        [
+            "battery-find-placement",
+            "placement-apply",
+            "placement-cancel"
+        ]
+    );
     let battery_z = view().section_z_mm.unwrap();
     assert_eq!(
         controller.with_session(|s| crate::case_live_preview::session_layer_slice_z_mm(s, None)),
@@ -1769,7 +1783,7 @@ fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
                     s.evaluation_for("battery").unwrap().obstacles
                 );
                 let (frame, callout) =
-                    crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"));
+                    crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"), None);
                 assert_eq!(
                     frame
                         .unwrap()
@@ -2120,7 +2134,7 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
             )
             .expect("battery summary");
             let (_frame, callout) =
-                crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"));
+                crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"), None);
             let callout = callout.expect("focused battery callout");
             assert_eq!(callout.text, summary.status_label);
             assert!(!callout.red);
@@ -2159,7 +2173,7 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
     controller
         .with_session(|s| {
             let (_frame, callout) =
-                crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"));
+                crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"), None);
             assert!(
                 callout.is_none(),
                 "zero-delta focused battery fit must not leak unrelated mount callout: {callout:?}"
@@ -4921,4 +4935,573 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
             .at,
         Vec2 { x: 25.0, y: 20.0 }
     );
+}
+
+#[test]
+fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safety() {
+    use crate::placement_types::BatteryProposalState;
+    use boardstudio_model::model::{
+        MechanicalBattery, Mount, MountKind, PartGenerator, PartKind, Vec3,
+    };
+
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+
+    // Tall SW9 pin hangs over (95, 35) while flush open board exists near (35, 25).
+    // Include one suspension mount `m1` so peer preservation and Suggest safety are covered.
+    let mut mech = default_mech_config("board");
+    mech.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: boardstudio_model::model::MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    };
+    mech.wall_thickness = 10.0;
+    mech.closure_mounts = None;
+    mech.mounts = vec![Mount {
+        id: "m1".into(),
+        kind: MountKind::Hole,
+        at: Vec2 { x: 20.0, y: 55.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    }];
+    mech.battery = Some(MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 95.0, y: 35.0 },
+        cable_exit: Vec2 { x: 109.0, y: 35.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    });
+    let doc = TestDoc::new("phase3b-search-preview")
+        .board("board", &["sw9"])
+        .rect_outline(
+            "board",
+            Vec2 { x: 70.0, y: 35.0 },
+            Vec2 { x: 140.0, y: 70.0 },
+        )
+        .part("sw9", 95.0, 35.0)
+        .with(|d| {
+            d.definitions[0].kind = PartKind::Switch;
+            d.definitions[0].generator = Some(PartGenerator {
+                source: "ceoloide/switch_mx".into(),
+                version: "1".into(),
+                parameters: Default::default(),
+            });
+            d.parts[0].generator_parameters = Some(std::collections::BTreeMap::from([(
+                "hotswap".to_owned(),
+                serde_json::json!(true),
+            )]));
+            d.mechanical = Some(mech);
+        })
+        .build();
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc.clone()).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (mut dom, controller, view) = mount_controller_dom();
+    controller.set_mounting_hole(Some(hole.clone()));
+    controller
+        .enter_from_snapshot(&accepted, &scope, 2, None)
+        .unwrap();
+
+    // Pending peer mount move before running battery search.
+    let moved_mount = Vec2 { x: 24.0, y: 55.0 };
+    controller.set_item_position("m1", moved_mount).unwrap();
+    controller.select_item(Some("battery".into()));
+
+    // Preview does NOT mutate draft; dismiss keeps both peer move and original battery pose.
+    controller.find_thinner_battery_placement().unwrap();
+    controller
+        .with_session(|s| {
+            assert!(
+                matches!(s.battery_proposal, BatteryProposalState::Candidate(ref p) if !p.from_blocked && p.height_saving_mm.is_some_and(|sv| sv > 0.5)),
+                "expected thinner candidate preview: {:?}",
+                s.battery_proposal
+            );
+            assert_eq!(s.draft.battery().unwrap().at, Vec2 { x: 95.0, y: 35.0 });
+            assert_eq!(s.draft.get("m1").unwrap().item.at(), moved_mount);
+        })
+        .unwrap();
+
+    controller.dismiss_battery_proposal();
+    controller
+        .with_session(|s| {
+            assert_eq!(s.battery_proposal, BatteryProposalState::Idle);
+            assert_eq!(s.draft.battery().unwrap().at, Vec2 { x: 95.0, y: 35.0 });
+            assert_eq!(s.draft.get("m1").unwrap().item.at(), moved_mount);
+        })
+        .unwrap();
+
+    // Accept updates only battery in draft, leaves Apply as sole commit, then commits atomically.
+    controller.find_thinner_battery_placement().unwrap();
+    let base_rev = runtime.model().accepted.unwrap().document.revision;
+    controller.accept_battery_proposal().unwrap();
+    assert_eq!(
+        runtime.model().accepted.unwrap().document.revision,
+        base_rev
+    );
+    let accepted_bat_at = controller
+        .with_session(|s| {
+            assert_eq!(s.battery_proposal, BatteryProposalState::Idle);
+            assert_eq!(s.draft.get("m1").unwrap().item.at(), moved_mount);
+            let at = s.draft.battery().unwrap().at;
+            assert_ne!(at, Vec2 { x: 95.0, y: 35.0 });
+            assert!(s.battery_section.is_some());
+            at
+        })
+        .unwrap();
+
+    // Unrelated Suggest / regenerate_unpinned must never move the pinned battery.
+    let cur_accepted = runtime.model().accepted.unwrap();
+    controller
+        .regenerate_unpinned(&cur_accepted, &scope)
+        .unwrap();
+    controller
+        .with_session(|s| {
+            assert_eq!(s.draft.battery().unwrap().at, accepted_bat_at);
+        })
+        .unwrap();
+
+    // Apply creates 1 Undo step covering both battery and peer mount.
+    assert!(matches!(
+        controller.apply(&runtime, Some(view), None, None),
+        Ok(PlacementApplyOutcome::Applied)
+    ));
+    let committed = runtime.model().accepted.unwrap();
+    assert_eq!(committed.document.revision, base_rev + 1);
+    assert_eq!(
+        committed
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap()
+            .at,
+        accepted_bat_at
+    );
+    let _ = runtime.undo().unwrap();
+    assert_eq!(
+        runtime
+            .model()
+            .accepted
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap()
+            .at,
+        Vec2 { x: 95.0, y: 35.0 }
+    );
+
+    // Already at optimal pose -> NoImprovement; manual edit/freshness stale clears proposal.
+    let mut flush_doc = doc.clone();
+    flush_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .at = accepted_bat_at;
+    flush_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .cable_exit = Vec2 {
+        x: accepted_bat_at.x + 14.0,
+        y: accepted_bat_at.y,
+    };
+    // Run against a thin flush doc where battery already sits away from sw9.
+    runtime.open_project(flush_doc).unwrap();
+    let flush_scope = runtime.scope().unwrap();
+    let flush_acc = runtime.model().accepted.unwrap();
+    controller
+        .enter_from_snapshot(&flush_acc, &flush_scope, 2, None)
+        .unwrap();
+    controller.find_thinner_battery_placement().unwrap();
+    controller
+        .with_session(|s| {
+            assert!(
+                matches!(
+                    s.battery_proposal,
+                    BatteryProposalState::NoImprovement { .. }
+                ),
+                "expected NoImprovement at best evaluated pose: {:?}",
+                s.battery_proposal
+            );
+        })
+        .unwrap();
+    controller
+        .set_item_position("battery", Vec2 { x: 30.0, y: 20.0 })
+        .unwrap();
+    controller
+        .with_session(|s| assert_eq!(s.battery_proposal, BatteryProposalState::Idle))
+        .unwrap();
+
+    // Blocked battery start (`wall` collision / protected encoder under battery) recovers via Find a fit.
+    let mut blocked_doc = doc;
+    blocked_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .at = Vec2 { x: 1.0, y: 35.0 };
+    blocked_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .cable_exit = Vec2 { x: 15.0, y: 35.0 };
+    runtime.open_project(blocked_doc.clone()).unwrap();
+    let b_scope = runtime.scope().unwrap();
+    let b_acc = runtime.model().accepted.unwrap();
+    controller
+        .enter_from_snapshot(&b_acc, &b_scope, 2, None)
+        .unwrap();
+    controller
+        .with_session(|s| assert!(s.is_battery_blocked()))
+        .unwrap();
+    controller.find_thinner_battery_placement().unwrap();
+    controller
+        .with_session(|s| {
+            assert!(
+                matches!(
+                    s.battery_proposal,
+                    BatteryProposalState::Candidate(ref p) if p.from_blocked && p.height_saving_mm.is_none()
+                ),
+                "blocked start should recover feasible Candidate: {:?}",
+                s.battery_proposal
+            );
+        })
+        .unwrap();
+
+    // Impossible oversized battery produces NoFeasibleFit.
+    let mut impossible_doc = blocked_doc;
+    let bat_mut = impossible_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap();
+    bat_mut.size.x = 220.0;
+    bat_mut.size.y = 180.0;
+    runtime.open_project(impossible_doc).unwrap();
+    let imp_scope = runtime.scope().unwrap();
+    let imp_acc = runtime.model().accepted.unwrap();
+    controller
+        .enter_from_snapshot(&imp_acc, &imp_scope, 2, None)
+        .unwrap();
+    controller.find_thinner_battery_placement().unwrap();
+    controller
+        .with_session(|s| {
+            assert!(
+                matches!(
+                    s.battery_proposal,
+                    BatteryProposalState::NoFeasibleFit { .. }
+                ),
+                "oversized cell must report NoFeasibleFit: {:?}",
+                s.battery_proposal
+            );
+        })
+        .unwrap();
+    let _ = dom.render_immediate_to_vec();
+}
+
+#[test]
+fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
+    use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
+
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    let runtime = new_native_runtime();
+    let mut doc = battery_test_doc();
+    doc.mechanical.as_mut().unwrap().mounts.clear();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (mut dom, controller, view, placement_view) = {
+        fn app() -> Element {
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            use_context_provider(|| controller);
+            use_context_provider(|| transient);
+            crate::mechanical_settings::use_placement_view_provider(controller);
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_to_vec();
+        let ctrl: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+        let tv: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+        let pv: crate::mechanical_settings::PlacementView =
+            dom.runtime().consume_context(ScopeId::APP).unwrap();
+        (dom, ctrl, tv, pv)
+    };
+    controller.set_mounting_hole(Some(hole));
+    controller
+        .enter_from_snapshot(&accepted, &scope, 2, None)
+        .unwrap();
+
+    // Toggle Height map ON and step synchronously to completion.
+    controller.toggle_battery_height_map();
+    let initial = controller.height_map_state();
+    assert!(initial.enabled && initial.key.is_some());
+    let key_before_move = initial.key.clone().unwrap();
+    while controller.step_battery_height_map(16) {}
+    let completed = controller.height_map_state();
+    assert!(completed.complete && !completed.cells.is_empty());
+    let legend = controller
+        .height_map_legend_view()
+        .expect("legend active when toggled on");
+    assert!(legend.enabled && legend.complete && legend.total > 0);
+
+    // can_apply remains completely independent of height-map state.
+    dom.render_immediate_to_vec();
+    let pv_with_map = placement_view.read().clone().unwrap();
+    assert!(pv_with_map.can_apply());
+    assert!(pv_with_map.battery_height_map.is_some());
+
+    // Moving battery XY keeps exact same key and reuses GPU buffers across live_frame_for_session.
+    let cache = RefCell::new(crate::case_live_preview::PlacementLiveCache::default());
+    let frame1 = controller
+        .with_session(|s| {
+            crate::case_viewport::live_frame_for_session(
+                &cache,
+                s,
+                Some("battery"),
+                Some(&completed),
+            )
+            .0
+            .unwrap()
+        })
+        .unwrap();
+    let map_proxy_1 = frame1
+        .proxies
+        .iter()
+        .find(|p| p.id == "live-proxy:battery-height-map")
+        .expect("height map proxy emitted");
+    assert!(
+        !frame1
+            .highlights
+            .iter()
+            .any(|h| h.id == "live-proxy:battery-height-map")
+    );
+    let rebuilds_after_first = cache.borrow().rebuild_calls;
+
+    controller
+        .set_item_position("battery", Vec2 { x: 45.0, y: 28.0 })
+        .unwrap();
+    controller.sync_battery_height_map();
+    let after_move = controller.height_map_state();
+    assert_eq!(after_move.key.as_ref(), Some(&key_before_move));
+    assert!(Rc::ptr_eq(&after_move.cells, &completed.cells));
+
+    let frame2 = controller
+        .with_session(|s| {
+            crate::case_viewport::live_frame_for_session(
+                &cache,
+                s,
+                Some("battery"),
+                Some(&after_move),
+            )
+            .0
+            .unwrap()
+        })
+        .unwrap();
+    let map_proxy_2 = frame2
+        .proxies
+        .iter()
+        .find(|p| p.id == "live-proxy:battery-height-map")
+        .expect("height map proxy reused");
+    assert!(Rc::ptr_eq(
+        &map_proxy_1.mesh.positions,
+        &map_proxy_2.mesh.positions
+    ));
+    assert_eq!(cache.borrow().rebuild_calls, rebuilds_after_first);
+
+    // Drag pause + slow-frame auto-degrade.
+    controller.rotate_battery_by(15.0).unwrap();
+    controller.sync_battery_height_map();
+    let rotated = controller.height_map_state();
+    assert_ne!(rotated.key.as_ref(), Some(&key_before_move));
+    assert!(!rotated.complete);
+    controller.set_height_map_drag_paused(true);
+    let pre_pause_completed = controller.height_map_state().completed;
+    assert!(!controller.step_battery_height_map(16));
+    assert_eq!(controller.height_map_state().completed, pre_pause_completed);
+    controller.record_drag_frame_ms(16.0);
+    controller.record_drag_frame_ms(16.0);
+    controller.record_drag_frame_ms(16.0);
+    controller.set_height_map_drag_paused(false);
+    let degraded = controller.height_map_state();
+    assert_eq!(degraded.resolution, HeightMapResolution::Degraded);
+    assert!(degraded.degraded_notice.is_some());
+
+    // Cancel clears map & resets resolution back to Standard.
+    controller.cancel(Some(view), None, None);
+    let cancelled = controller.height_map_state();
+    assert!(!cancelled.enabled);
+    assert_eq!(cancelled.resolution, HeightMapResolution::Standard);
+    assert!(cancelled.cells.is_empty());
+}
+
+#[test]
+fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_clears_on_cancel() {
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    let runtime = new_native_runtime();
+    let doc = centered_battery_doc();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (_dom, controller, view) = mount_controller_dom();
+    controller.set_mounting_hole(Some(hole));
+
+    let initial_pose = [12.0f32, 8.0, 45.0, 0.0, 0.0, 1.0, 1.0];
+    let (bridge, commands, _reg) = mock_bridge_with_pose(initial_pose);
+    let snapshot = view.read().capture_session(&bridge);
+    controller
+        .enter_from_snapshot(&accepted, &scope, 2, Some(snapshot))
+        .unwrap();
+    controller.sync_placement_view(Some(view));
+
+    let entry_slice = view.read().section_z_mm;
+    let entry_cmds = commands.borrow().len();
+    controller
+        .with_session(|s| {
+            assert!(s.battery_section.is_some());
+            assert!(s.layer_slice_enabled);
+            assert!(!s.battery_section_open);
+        })
+        .unwrap();
+
+    // Closed section emits no cut-plane ribbon proxy.
+    let cache = RefCell::new(crate::case_live_preview::PlacementLiveCache::default());
+    let closed_frame = controller
+        .with_session(|s| {
+            crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"), None)
+                .0
+                .unwrap()
+        })
+        .unwrap();
+    assert!(
+        !closed_frame
+            .proxies
+            .iter()
+            .any(|p| p.id == "live-proxy:battery-section-cut")
+    );
+
+    // Expanding section emits cut ribbon proxy WITHOUT changing XY slice or camera.
+    controller.set_battery_section_open(true);
+    controller.sync_placement_view(Some(view));
+    assert_eq!(view.read().section_z_mm, entry_slice);
+    assert_eq!(commands.borrow().len(), entry_cmds);
+    let open_frame = controller
+        .with_session(|s| {
+            assert!(s.layer_slice_enabled);
+            crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"), None)
+                .0
+                .unwrap()
+        })
+        .unwrap();
+    assert!(
+        open_frame
+            .proxies
+            .iter()
+            .any(|p| p.id == "live-proxy:battery-section-cut")
+    );
+    assert!(
+        !open_frame
+            .highlights
+            .iter()
+            .any(|h| h.id == "live-proxy:battery-section-cut")
+    );
+
+    // Cancelling placement clears session and restores entry camera & slice cleanly.
+    controller.cancel(Some(view), Some(&bridge), None);
+    assert!(!controller.is_active());
+    assert_eq!(view.read().section_z_mm, None);
+    assert_eq!(
+        commands.borrow().last(),
+        Some(&Viewport3dCommand::SetPose(initial_pose))
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismissed() {
+    use crate::cad_presentation::{
+        CasePlacementToolbarControls, CaseTransientView, test_support::contains_rendered_text,
+    };
+    use crate::workspace::{CaseWorkspaceState, use_case_workspace_state};
+    use boardstudio_web_ui_shared::tool_dock::ToolDock;
+
+    fn app() -> Element {
+        let runtime = use_context::<Rc<Runtime>>();
+        use_case_workspace_state();
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| CaseTransientView(transient));
+        let _ = crate::case_viewport::use_placement_mode_sync(
+            &runtime.scope().unwrap(),
+            transient,
+            None,
+        );
+        rsx! { ToolDock { CasePlacementToolbarControls {} } }
+    }
+
+    let runtime = new_native_runtime();
+    let doc = centered_battery_doc();
+    runtime.open_project(doc).unwrap();
+    let mut dom = VirtualDom::new(app);
+    dom.provide_root_context(runtime.clone());
+    dom.rebuild_to_vec();
+    let flush = |dom: &mut VirtualDom| {
+        for _ in 0..4 {
+            crate::case_viewport::tests::run_queued_tasks(dom);
+            dom.render_immediate_to_vec();
+        }
+    };
+    flush(&mut dom);
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let mut edit = dom
+        .runtime()
+        .consume_context::<CaseWorkspaceState>(ScopeId::APP)
+        .unwrap()
+        .edit_mode();
+    edit.set(Some(2));
+    flush(&mut dom);
+    assert!(contains_rendered_text(&dom, "Find thinner placement"));
+
+    // Move battery onto mount m1 at (20, 20) -> blocked state switches toolbar copy to "Find a fit".
+    controller
+        .set_item_position("battery", Vec2 { x: 20.0, y: 20.0 })
+        .unwrap();
+    flush(&mut dom);
+    assert!(contains_rendered_text(&dom, "Find a fit"));
 }

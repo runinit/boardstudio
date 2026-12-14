@@ -2413,7 +2413,7 @@ impl PlacementEvaluator {
         &mut self,
         draft: &PlacementDraft,
         options: &BatterySearchOptions,
-        known_cable_route: Option<&dyn Fn(&MechanicalBattery) -> Option<f64>>,
+        known_cable_route: Option<crate::mechanical::battery_search::KnownCableRouteOracle<'_>>,
     ) -> BatterySearchOutcome {
         let baseline_blocked_peers: BTreeSet<String> = self
             .evaluate_draft(draft)

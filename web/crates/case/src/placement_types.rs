@@ -5,11 +5,16 @@
 use boardstudio_core_mechanical::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitResult, SandwichSpacerSuggestion,
 };
+use boardstudio_core_mechanical::mechanical::battery_height_map::{
+    HeightMapResolution, HeightMapScaleSummary,
+};
 use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementObstacle, PlacementObstacleKind,
 };
-use boardstudio_model::model::{EnclosureArchitecture, UnknownObstacleReason, Vec2};
+use boardstudio_model::model::{
+    EnclosureArchitecture, MechanicalBattery, UnknownObstacleReason, Vec2,
+};
 use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -794,4 +799,98 @@ fn project_battery_conflict(
         blocked: true,
         incomplete: false,
     })
+}
+
+/// Transform `battery.cable_exit` (stored in board XY) into the battery's
+/// local rotated coordinate frame so translated/rotated poses share a canonical
+/// local exit direction.
+pub(crate) fn battery_local_exit(battery: &MechanicalBattery) -> Vec2 {
+    let (x_axis, y_axis) =
+        boardstudio_core_mechanical::mechanical::battery_local_frame(battery.angle_deg);
+    let rel = Vec2 {
+        x: battery.cable_exit.x - battery.at.x,
+        y: battery.cable_exit.y - battery.at.y,
+    };
+    Vec2 {
+        x: rel.x * x_axis.x + rel.y * x_axis.y,
+        y: rel.x * y_axis.x + rel.y * y_axis.y,
+    }
+}
+
+/// Format a battery local cable-exit direction for UI comparison.
+pub(crate) fn format_local_exit_label(local_exit: Vec2) -> String {
+    let len = local_exit.x.hypot(local_exit.y);
+    if !len.is_finite() || len <= 1e-6 {
+        return "(0.00, 0.00)".to_owned();
+    }
+    let ux = local_exit.x / len;
+    let uy = local_exit.y / len;
+    if (ux - 1.0).abs() <= 1e-3 && uy.abs() <= 1e-3 {
+        "+X edge".to_owned()
+    } else if (ux + 1.0).abs() <= 1e-3 && uy.abs() <= 1e-3 {
+        "-X edge".to_owned()
+    } else if (uy - 1.0).abs() <= 1e-3 && ux.abs() <= 1e-3 {
+        "+Y edge".to_owned()
+    } else if (uy + 1.0).abs() <= 1e-3 && ux.abs() <= 1e-3 {
+        "-Y edge".to_owned()
+    } else {
+        format!("({:.2}, {:.2})", local_exit.x, local_exit.y)
+    }
+}
+
+pub(crate) fn same_local_exit(a: Vec2, b: Vec2) -> bool {
+    (a.x - b.x).abs() <= 1e-4 && (a.y - b.y).abs() <= 1e-4
+}
+
+/// Non-destructive candidate evaluation preview produced by explicit search
+/// before accepting into the placement draft.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatteryPlacementCandidatePreview {
+    pub battery: MechanicalBattery,
+    pub fit: BatteryFitResult,
+    pub enclosure_height_mm: f64,
+    pub accepted_height_mm: Option<f64>,
+    pub current_height_mm: Option<f64>,
+    pub height_saving_mm: Option<f64>,
+    pub from_blocked: bool,
+    pub from_angle_deg: f64,
+    pub to_angle_deg: f64,
+    pub angle_changed: bool,
+    pub from_exit_label: String,
+    pub to_exit_label: String,
+    pub exit_changed: bool,
+    pub min_clearance_mm: f64,
+    pub displacement_mm: f64,
+    pub evaluated_count: usize,
+}
+
+/// Review state for explicit battery placement search (`Find thinner placement` / `Find a fit`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum BatteryProposalState {
+    #[default]
+    Idle,
+    Candidate(BatteryPlacementCandidatePreview),
+    NoImprovement {
+        reason: String,
+    },
+    NoFeasibleFit {
+        reason: String,
+    },
+}
+
+/// View projection for [`crate::battery_height_map_overlay::BatteryHeightMapLegend`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatteryHeightMapLegendView {
+    pub enabled: bool,
+    pub resolution: HeightMapResolution,
+    pub completed: usize,
+    pub total: usize,
+    pub complete: bool,
+    pub paused_for_drag: bool,
+    pub degraded_notice: Option<String>,
+    pub summary: Option<HeightMapScaleSummary>,
+    pub low_growth_count: usize,
+    pub medium_growth_count: usize,
+    pub high_growth_count: usize,
+    pub accepted_height_mm: Option<f64>,
 }

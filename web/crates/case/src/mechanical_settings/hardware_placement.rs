@@ -3,11 +3,14 @@
 //! [`HardwarePlacementPanel`] is stateless: it renders a [`HardwarePlacementView`] projected from
 //! the scoped placement draft and reports every intent through callback props, so the single
 //! draft owner (the scoped draft controller) stays the only writer.
+use super::super::battery_section::BatterySectionCard;
+use crate::battery_height_map_overlay::BatteryHeightMapLegend;
 use crate::placement_types::{
-    BatteryPlacementSummary, PlacementBlockerRow, PlacementDiffSummary, PlacementHalf,
-    PlacementStaleReason,
+    BatteryHeightMapLegendView, BatteryPlacementSummary, BatteryProposalState, PlacementBlockerRow,
+    PlacementDiffSummary, PlacementHalf, PlacementStaleReason,
 };
 use boardstudio_core_mechanical::mechanical::change::MountCollection;
+use boardstudio_core_mechanical::mechanical::live_interference::battery_section::BatteryVerticalSection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
 };
@@ -22,6 +25,7 @@ use boardstudio_web_ui_shared::inspector_primitives::{
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
+    badge::{Badge, BadgeSize, BadgeVariant},
     button::{Button, ButtonSize, ButtonVariant},
     callout::{Callout, CalloutVariant},
     icons,
@@ -217,6 +221,10 @@ pub struct HardwarePlacementView {
     pub blockers: Rc<[PlacementBlockerRow]>,
     pub selected: Option<PlacementSelection>,
     pub battery_summary: Option<BatteryPlacementSummary>,
+    pub battery_proposal: BatteryProposalState,
+    pub battery_height_map: Option<BatteryHeightMapLegendView>,
+    pub battery_section: Option<BatteryVerticalSection>,
+    pub battery_section_open: bool,
     pub diff: PlacementDiffSummary,
     pub stale: Option<PlacementStaleReason>,
     pub error: Option<String>,
@@ -292,6 +300,137 @@ fn BatteryFitSummaryCard(summary: BatteryPlacementSummary) -> Element {
     }
 }
 
+#[component]
+fn BatteryProposalCard(
+    state: BatteryProposalState,
+    on_accept: EventHandler<()>,
+    on_dismiss: EventHandler<()>,
+) -> Element {
+    match state {
+        BatteryProposalState::Idle => rsx! {},
+        BatteryProposalState::NoImprovement { reason } => rsx! {
+            div { "data-testid": "battery-proposal-card", class: "min-w-0",
+                Callout { variant: CalloutVariant::Info,
+                    div { class: "grid min-w-0 gap-1.5",
+                        strong { "No thinner placement found" }
+                        p { class: "m-0 text-xs text-muted-foreground", "{reason}" }
+                        div { class: "flex flex-wrap items-center gap-1.5",
+                            Button {
+                                variant: ButtonVariant::Ghost,
+                                size: ButtonSize::Sm,
+                                attributes: testid("battery-proposal-dismiss"),
+                                onclick: move |_| on_dismiss.call(()),
+                                "Dismiss"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        BatteryProposalState::NoFeasibleFit { reason } => rsx! {
+            div { "data-testid": "battery-proposal-card", class: "min-w-0",
+                Alert { variant: AlertVariant::Destructive,
+                    icons::TriangleAlert {}
+                    div { class: "grid min-w-0 gap-1.5",
+                        strong { "No feasible fit found" }
+                        p { class: "m-0 text-xs", "{reason}" }
+                        div { class: "flex flex-wrap items-center gap-1.5",
+                            Button {
+                                variant: ButtonVariant::Ghost,
+                                size: ButtonSize::Sm,
+                                attributes: testid("battery-proposal-dismiss"),
+                                onclick: move |_| on_dismiss.call(()),
+                                "Dismiss"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        BatteryProposalState::Candidate(preview) => {
+            use boardstudio_core_mechanical::mechanical::battery_fit::{
+                format_excess_mm, format_mm_for_violation,
+            };
+            let (badge_label, badge_variant, headline) = if preview.from_blocked {
+                (
+                    "Feasible fit",
+                    BadgeVariant::Success,
+                    format!("Fits · {:.1} mm case", preview.enclosure_height_mm),
+                )
+            } else {
+                let saving = preview.height_saving_mm.unwrap_or(0.0);
+                let saving_text = format_excess_mm(saving);
+                let height_text = match preview.current_height_mm {
+                    Some(cur) if cur.is_finite() => format_mm_for_violation(
+                        preview.enclosure_height_mm,
+                        cur,
+                        preview.enclosure_height_mm,
+                    ),
+                    _ => format!("{:.1}", preview.enclosure_height_mm),
+                };
+                (
+                    "Thinner pose",
+                    BadgeVariant::Info,
+                    format!("Save {saving_text} mm · {height_text} mm case"),
+                )
+            };
+            let angle_line = if preview.angle_changed {
+                format!(
+                    "Rotation: {:.0}° → {:.0}°",
+                    preview.from_angle_deg, preview.to_angle_deg
+                )
+            } else {
+                format!("Rotation unchanged ({:.0}°)", preview.to_angle_deg)
+            };
+            let exit_line = if preview.exit_changed {
+                format!(
+                    "Cable exit: {} → {}",
+                    preview.from_exit_label, preview.to_exit_label
+                )
+            } else {
+                format!("Cable exit unchanged ({})", preview.to_exit_label)
+            };
+            rsx! {
+                div {
+                    "data-testid": "battery-proposal-card",
+                    class: "grid min-w-0 gap-1.5 rounded-lg border border-border-strong bg-card p-2.5 text-xs",
+                    role: "region",
+                    "aria-label": "Proposed battery placement",
+                    div { class: "flex min-w-0 flex-wrap items-center justify-between gap-1.5",
+                        strong { class: "text-foreground", "{headline}" }
+                        Badge { variant: badge_variant, size: BadgeSize::Sm,
+                            "{badge_label}"
+                        }
+                    }
+                    p { class: "m-0 text-[0.72rem] text-muted-foreground",
+                        "Best evaluated placement across {preview.evaluated_count} candidates."
+                    }
+                    p { class: "m-0 text-[0.72rem] text-foreground", "{angle_line} · {exit_line}" }
+                    p { class: "m-0 text-[0.72rem] text-muted-foreground",
+                        "Clearance {preview.min_clearance_mm:.1} mm · move {preview.displacement_mm:.1} mm"
+                    }
+                    div { class: "flex flex-wrap items-center gap-1.5 pt-0.5",
+                        Button {
+                            variant: ButtonVariant::Default,
+                            size: ButtonSize::Sm,
+                            attributes: testid("battery-proposal-accept"),
+                            onclick: move |_| on_accept.call(()),
+                            "Accept into draft"
+                        }
+                        Button {
+                            variant: ButtonVariant::Ghost,
+                            size: ButtonSize::Sm,
+                            attributes: testid("battery-proposal-dismiss"),
+                            onclick: move |_| on_dismiss.call(()),
+                            "Dismiss"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn testid(value: &'static str) -> Vec<Attribute> {
     vec![Attribute::new("data-testid", value, None, false)]
 }
@@ -347,6 +486,9 @@ pub fn HardwarePlacementPanel(
     #[props(default)] on_remove_rail: EventHandler<String>,
     #[props(default)] on_set_gasket_length: EventHandler<(String, f64)>,
     #[props(default)] on_unlink_gasket: EventHandler<String>,
+    #[props(default)] on_accept_battery_proposal: EventHandler<()>,
+    #[props(default)] on_dismiss_battery_proposal: EventHandler<()>,
+    #[props(default)] on_toggle_battery_section: EventHandler<bool>,
 ) -> Element {
     let selected_id = view
         .selected
@@ -399,6 +541,29 @@ pub fn HardwarePlacementPanel(
                 badge: (blocked > 0).then(|| blocked.to_string()),
                 if let Some(summary) = view.battery_summary.clone() {
                     BatteryFitSummaryCard { summary }
+                }
+                BatteryProposalCard {
+                    state: view.battery_proposal.clone(),
+                    on_accept: on_accept_battery_proposal,
+                    on_dismiss: on_dismiss_battery_proposal,
+                }
+                if let Some(legend) = view.battery_height_map.clone() {
+                    BatteryHeightMapLegend { legend }
+                }
+                if let Some(section) = view.battery_section.clone()
+                    && (selected_id.as_deref() == Some(BATTERY_ITEM_ID)
+                        || view.diff.affects(BATTERY_ITEM_ID)
+                        || view.battery_section_open
+                        || view
+                            .battery_summary
+                            .as_ref()
+                            .is_some_and(|summary| summary.blocked || summary.incomplete))
+                {
+                    BatterySectionCard {
+                        section,
+                        open: view.battery_section_open,
+                        on_open_change: on_toggle_battery_section,
+                    }
                 }
                 if view.blockers.is_empty()
                     && !view
@@ -840,6 +1005,7 @@ mod tests {
             stale: Some(stale_reason(true)),
             error: None,
             block_reason: None,
+            ..Default::default()
         };
         rsx! {
             HardwarePlacementPanel {
@@ -1420,5 +1586,222 @@ mod tests {
                 assert!(has_rendered_attr(&dom, "role", "alert"));
             }
         }
+    }
+
+    #[test]
+    fn panel_renders_battery_proposal_legend_and_collapsible_section() {
+        use crate::placement_types::{
+            BatteryHeightMapLegendView, BatteryPlacementCandidatePreview,
+        };
+        use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
+        use boardstudio_core_mechanical::mechanical::battery_height_map::{
+            HeightMapResolution, HeightMapScaleSummary,
+        };
+        use boardstudio_core_mechanical::mechanical::datums::EnclosureDatums;
+        use boardstudio_core_mechanical::mechanical::live_interference::battery_section::{
+            BatteryVerticalSection, SectionCutLine,
+        };
+        use boardstudio_model::model::{MechanicalBattery, Vec3};
+
+        let battery = MechanicalBattery {
+            cable_width: Some(2.0),
+            size: Vec3 {
+                x: 24.0,
+                y: 12.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 35.0, y: 25.0 },
+            cable_exit: Vec2 { x: 49.0, y: 25.0 },
+            angle_deg: 90.0,
+            recess_in_wedge: false,
+            follow_underside: false,
+            preset: None,
+        };
+        let preview = BatteryPlacementCandidatePreview {
+            battery,
+            fit: BatteryFitResult {
+                datums: EnclosureDatums {
+                    pcb_top: 0.0,
+                    pcb_bottom: -1.6,
+                    plate_bottom: 1.5,
+                    plate_top: 3.0,
+                    plate_foam_z: 0.0,
+                    plate_foam_thickness: 1.5,
+                    bottom_foam_z: -8.0,
+                    bottom_foam_thickness: 0.0,
+                    battery_z: -7.8,
+                    battery_height: 6.0,
+                    battery_recessed: false,
+                    battery_sloped: false,
+                    battery_gasket_clearance: 0.0,
+                    floor_z: -8.0,
+                    bottom_z: -10.0,
+                    bottom_thickness: 2.0,
+                    parting_seam_z: 3.0,
+                    gasket_travel: 0.0,
+                },
+                underside_tilt: None,
+                pose: None,
+                physical_z_band: (-7.8, -1.8),
+                collision_z_band: (-8.0, -1.6),
+                envelope_polygon: vec![],
+                keepout_polygon: vec![],
+                battery_ceiling_z: -1.6,
+                floor_z: -8.0,
+                bottom_z: -10.0,
+                deepest_bottom_z: -10.0,
+                enclosure_top_z: 8.0,
+                enclosure_height_mm: 18.0,
+                recessed_in_wedge: false,
+                sloped: false,
+                gasket_clearance_mm: 0.0,
+                limiting_obstacles: vec![],
+                findings: vec![],
+                pocket_floor_stock_mm: None,
+                resolved_underside_plane: None,
+            },
+            enclosure_height_mm: 18.0,
+            accepted_height_mm: Some(20.0),
+            current_height_mm: Some(20.5),
+            height_saving_mm: Some(2.5),
+            from_blocked: false,
+            from_angle_deg: 0.0,
+            to_angle_deg: 90.0,
+            angle_changed: true,
+            from_exit_label: "+X edge".to_owned(),
+            to_exit_label: "+Y edge".to_owned(),
+            exit_changed: true,
+            min_clearance_mm: 4.0,
+            displacement_mm: 12.0,
+            evaluated_count: 18,
+        };
+        let section = BatteryVerticalSection {
+            cut_line: SectionCutLine {
+                origin: Vec2 { x: 35.0, y: 25.0 },
+                direction: Vec2 { x: 1.0, y: 0.0 },
+                start_s_mm: -15.0,
+                end_s_mm: 15.0,
+                target_label: Some("SW9".to_owned()),
+            },
+            is_schematic: false,
+            schematic_reason: None,
+            pcb_spans: vec![(-20.0, 20.0)],
+            pcb_z_band: (-1.6, 0.0),
+            battery_outline_sz: vec![],
+            battery_z_band: (-7.8, -1.8),
+            cable_spans_sz: vec![],
+            clearance_gap_mm: Some(0.4),
+            inner_floor_z: -8.0,
+            accepted_floor_z: Some(-7.0),
+            outer_bottom_profile_sz: vec![(-20.0, -10.0), (20.0, -10.0)],
+            pocket_floor_profile_sz: None,
+            sandwich_layers: vec![],
+            enclosure_top_z: 8.0,
+            enclosure_height_mm: 18.0,
+            accepted_enclosure_height_mm: Some(20.0),
+            height_delta_mm: Some(-2.0),
+            max_height_mm: None,
+            obstacles: vec![],
+            off_cut_obstacles: vec![],
+            text_summary: vec![("Total height".to_owned(), "18.0 mm (-2.0 mm)".to_owned())],
+        };
+        let render = |open: bool| {
+            let view = HardwarePlacementView {
+                selected: Some(PlacementSelection {
+                    item_id: "battery".into(),
+                    at: Vec2 { x: 35.0, y: 25.0 },
+                    pinned: true,
+                    rail: None,
+                    gasket: None,
+                }),
+                battery_proposal: BatteryProposalState::Candidate(preview.clone()),
+                battery_height_map: Some(BatteryHeightMapLegendView {
+                    enabled: true,
+                    resolution: HeightMapResolution::Standard,
+                    completed: 9,
+                    total: 9,
+                    complete: true,
+                    paused_for_drag: false,
+                    degraded_notice: None,
+                    summary: Some(HeightMapScaleSummary {
+                        min_height_mm: Some(18.0),
+                        max_height_mm: Some(20.5),
+                        ..Default::default()
+                    }),
+                    low_growth_count: 2,
+                    medium_growth_count: 1,
+                    high_growth_count: 0,
+                    accepted_height_mm: Some(18.0),
+                }),
+                battery_section: Some(section.clone()),
+                battery_section_open: open,
+                ..Default::default()
+            };
+            let mut dom = VirtualDom::new_with_props(
+                |view: HardwarePlacementView| {
+                    rsx! {
+                        HardwarePlacementPanel {
+                            view,
+                            on_select: |_| {},
+                            on_set_position: |_| {},
+                            on_nudge: |_| {},
+                            on_toggle_pin: |_| {},
+                        }
+                    }
+                },
+                view,
+            );
+            dom.rebuild_to_vec();
+            dom
+        };
+
+        let closed_dom = render(false);
+        assert!(has_rendered_attr(
+            &closed_dom,
+            "data-testid",
+            "battery-proposal-card"
+        ));
+        assert!(has_rendered_attr(
+            &closed_dom,
+            "data-testid",
+            "battery-proposal-accept"
+        ));
+        assert!(has_rendered_attr(
+            &closed_dom,
+            "data-testid",
+            "battery-proposal-dismiss"
+        ));
+        assert!(contains_rendered_text(
+            &closed_dom,
+            "Save 2.5 mm · 18.0 mm case"
+        ));
+        assert!(has_rendered_attr(
+            &closed_dom,
+            "data-testid",
+            "battery-height-map-legend"
+        ));
+        assert!(has_rendered_attr(
+            &closed_dom,
+            "data-testid",
+            "battery-section-toggle"
+        ));
+        assert!(!has_rendered_attr(
+            &closed_dom,
+            "data-testid",
+            "battery-section-svg"
+        ));
+
+        let open_dom = render(true);
+        assert!(has_rendered_attr(
+            &open_dom,
+            "data-testid",
+            "battery-section-svg"
+        ));
+        assert!(has_rendered_attr(
+            &open_dom,
+            "data-testid",
+            "battery-section-text"
+        ));
+        assert!(contains_rendered_text(&open_dom, "18.0 mm (-2.0 mm)"));
     }
 }

@@ -950,3 +950,127 @@ fn max_height_callout_preserves_sub_tenth_and_micro_precision_without_negative_z
         format_obstacle_summary(&mid)
     );
 }
+
+#[test]
+fn battery_proposal_and_section_cut_builders_emit_valid_non_empty_proxies() {
+    use crate::placement_types::BatteryPlacementCandidatePreview;
+    use boardstudio_core_mechanical::mechanical::datums::EnclosureDatums;
+    use boardstudio_core_mechanical::mechanical::live_interference::battery_section::{
+        BatteryVerticalSection, SectionCutLine,
+    };
+
+    let battery = MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at: v(35.0, 25.0),
+        cable_exit: v(49.0, 25.0),
+        angle_deg: 15.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    };
+    let fit = boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult {
+        datums: EnclosureDatums {
+            pcb_top: 0.0,
+            pcb_bottom: -1.6,
+            plate_bottom: 1.5,
+            plate_top: 3.0,
+            plate_foam_z: 0.0,
+            plate_foam_thickness: 1.5,
+            bottom_foam_z: -8.0,
+            bottom_foam_thickness: 0.0,
+            battery_z: -7.8,
+            battery_height: 6.0,
+            battery_recessed: false,
+            battery_sloped: false,
+            battery_gasket_clearance: 0.0,
+            floor_z: -8.0,
+            bottom_z: -10.0,
+            bottom_thickness: 2.0,
+            parting_seam_z: 3.0,
+            gasket_travel: 0.0,
+        },
+        underside_tilt: None,
+        pose: None,
+        physical_z_band: (-7.8, -1.8),
+        collision_z_band: (-8.0, -1.6),
+        envelope_polygon: vec![],
+        keepout_polygon: vec![],
+        battery_ceiling_z: -1.6,
+        floor_z: -8.0,
+        bottom_z: -10.0,
+        deepest_bottom_z: -10.0,
+        enclosure_top_z: 8.0,
+        enclosure_height_mm: 18.0,
+        recessed_in_wedge: false,
+        sloped: false,
+        gasket_clearance_mm: 0.0,
+        limiting_obstacles: vec![],
+        findings: vec![],
+        pocket_floor_stock_mm: None,
+        resolved_underside_plane: None,
+    };
+    let preview = BatteryPlacementCandidatePreview {
+        battery,
+        fit: fit.clone(),
+        enclosure_height_mm: 18.0,
+        accepted_height_mm: Some(20.0),
+        current_height_mm: Some(20.0),
+        height_saving_mm: Some(2.0),
+        from_blocked: false,
+        from_angle_deg: 0.0,
+        to_angle_deg: 15.0,
+        angle_changed: true,
+        from_exit_label: "+X edge".to_owned(),
+        to_exit_label: "+X edge".to_owned(),
+        exit_changed: false,
+        min_clearance_mm: 3.5,
+        displacement_mm: 8.0,
+        evaluated_count: 14,
+    };
+    let proposal_proxy = build_battery_proposal_proxy(&preview).expect("valid proposal proxy");
+    assert_eq!(proposal_proxy.id, PROPOSAL_PROXY_ID);
+    assert_eq!(proposal_proxy.mesh.id, PROPOSAL_PROXY_ID);
+    assert!(!proposal_proxy.mesh.positions.is_empty());
+
+    let section = BatteryVerticalSection {
+        cut_line: SectionCutLine {
+            origin: v(35.0, 25.0),
+            direction: v(1.0, 0.0),
+            start_s_mm: -15.0,
+            end_s_mm: 15.0,
+            target_label: Some("SW9".to_owned()),
+        },
+        is_schematic: false,
+        schematic_reason: None,
+        pcb_spans: vec![(-20.0, 20.0)],
+        pcb_z_band: (-1.6, 0.0),
+        battery_outline_sz: vec![],
+        battery_z_band: (-7.8, -1.8),
+        cable_spans_sz: vec![],
+        clearance_gap_mm: Some(0.2),
+        inner_floor_z: -8.0,
+        accepted_floor_z: Some(-8.0),
+        outer_bottom_profile_sz: vec![(-20.0, -10.0), (20.0, -10.0)],
+        pocket_floor_profile_sz: None,
+        sandwich_layers: vec![],
+        enclosure_top_z: 8.0,
+        enclosure_height_mm: 18.0,
+        accepted_enclosure_height_mm: Some(18.0),
+        height_delta_mm: Some(0.0),
+        max_height_mm: None,
+        obstacles: vec![],
+        off_cut_obstacles: vec![],
+        text_summary: vec![],
+    };
+    let cut_proxy = build_section_cut_proxy(&section, -1.65).expect("valid cut proxy");
+    assert_eq!(cut_proxy.id, SECTION_CUT_PROXY_ID);
+    assert_eq!(cut_proxy.mesh.id, SECTION_CUT_PROXY_ID);
+    assert_eq!(cut_proxy.mesh.positions.len(), 18 * 3);
+    assert_eq!(cut_proxy.mesh.lines.as_ref().map(|l| l.len()), Some(18));
+    assert!(build_section_cut_proxy(&section, f64::NAN).is_none());
+}

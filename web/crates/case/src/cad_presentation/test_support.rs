@@ -136,3 +136,64 @@ pub(crate) fn contains_rendered_text(dom: &VirtualDom, expected: &str) -> bool {
     let root = dom.base_scope().root_node();
     visit_rendered_texts(dom, root, root.template.roots, &mut |text| text == expected)
 }
+
+pub(crate) fn contains_rendered_substring(dom: &VirtualDom, substring: &str) -> bool {
+    let root = dom.base_scope().root_node();
+    visit_rendered_texts(dom, root, root.template.roots, &mut |text| {
+        text.contains(substring)
+    })
+}
+
+fn visit_rendered_attr(
+    dom: &VirtualDom,
+    node: &VNode,
+    roots: &[TemplateNode],
+    attr_name: &str,
+    expected: &str,
+) -> bool {
+    for root in roots {
+        match root {
+            TemplateNode::Element {
+                attrs, children, ..
+            } => {
+                if element_attr(node, attrs, attr_name).as_deref() == Some(expected)
+                    || visit_rendered_attr(dom, node, children, attr_name, expected)
+                {
+                    return true;
+                }
+            }
+            TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                DynamicNode::Fragment(nodes) => {
+                    for child in nodes {
+                        if visit_rendered_attr(
+                            dom,
+                            child,
+                            child.template.roots,
+                            attr_name,
+                            expected,
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+                DynamicNode::Component(child) => {
+                    if let Some(scope) = child.mounted_scope(*id, node, dom) {
+                        let root = scope.root_node();
+                        if visit_rendered_attr(dom, root, root.template.roots, attr_name, expected)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            TemplateNode::Text { .. } => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn has_rendered_attr(dom: &VirtualDom, attr_name: &str, expected: &str) -> bool {
+    let root = dom.base_scope().root_node();
+    visit_rendered_attr(dom, root, root.template.roots, attr_name, expected)
+}

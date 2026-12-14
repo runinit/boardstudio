@@ -5,9 +5,14 @@
 //! reuses the GPU upload. No CAD job, document clone, or debounce sits on the
 //! path.
 
+use crate::battery_height_map_overlay::{
+    BatteryHeightMapKey, BatteryHeightMapOverlayState, build_height_map_proxy,
+};
 use crate::case_viewport::PlacementDraftSession;
 use crate::draft_mesh::{boss_cylinder_proxy, convex_prism_proxy, oriented_box_proxy};
+use crate::placement_types::{BatteryPlacementCandidatePreview, BatteryProposalState};
 use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
+use boardstudio_core_mechanical::mechanical::live_interference::battery_section::BatteryVerticalSection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     GasketSolidGeometry, MagnetPocketGeometry, MagneticRailGeometry, PlacementEvaluation,
     PlacementGeometry, PlacementObstacle, PlacementObstacleKind, ScrewBoreGeometry,
@@ -31,6 +36,10 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 /// The renderer's battery pouch colour.
 const BATTERY_POUCH_COLOR: [f32; 4] = [0.76, 0.43, 0.24, 1.0];
+const PROPOSAL_GHOST_COLOR: [f32; 4] = [0.18, 0.72, 0.88, 1.0];
+const SECTION_CUT_RGB: [f32; 3] = [0.22, 0.65, 0.96];
+const PROPOSAL_PROXY_ID: &str = "live-proxy:battery-proposal";
+const SECTION_CUT_PROXY_ID: &str = "live-proxy:battery-section-cut";
 
 /// The single projected callout the viewport shows for the worst hit.
 #[derive(Clone, Debug, PartialEq)]
@@ -551,8 +560,18 @@ pub(crate) struct PlacementLiveCache {
     mirror_transform: Option<[f64; 16]>,
     proxies: Vec<CachedPlacementProxy>,
     floor_guide: Option<FloorGuide>,
+    height_map_proxy: Option<HeightMapProxyCache>,
     #[cfg(test)]
     pub(crate) rebuild_calls: usize,
+}
+
+struct HeightMapProxyCache {
+    key: BatteryHeightMapKey,
+    cell_count: usize,
+    completed: usize,
+    complete: bool,
+    z_mm: f64,
+    proxy: LiveProxy,
 }
 
 const FLOOR_GUIDE: &str = "live-proxy:battery-floor-guide";
@@ -608,10 +627,72 @@ impl PlacementLiveCache {
         }
     }
 
+    fn update_height_map_proxy(
+        &mut self,
+        session: &PlacementDraftSession,
+        fit: Option<&boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult>,
+        height_map: Option<&BatteryHeightMapOverlayState>,
+        buffers: &mut LivePreviewBuffers,
+    ) {
+        let Some(overlay) = height_map.filter(|m| m.enabled && !m.cells.is_empty()) else {
+            self.height_map_proxy = None;
+            return;
+        };
+        let Some(key) = overlay.key.as_ref() else {
+            self.height_map_proxy = None;
+            return;
+        };
+        let Some(target_z) = fit
+            .filter(|f| f.floor_z.is_finite() && f.physical_z_band.0.is_finite())
+            .map(|f| (f.floor_z + 0.08).min(f.physical_z_band.0 - 0.05))
+            .or_else(|| {
+                session
+                    .evaluator
+                    .accepted_floor_z()
+                    .filter(|z| z.is_finite())
+                    .map(|z| z + 0.08)
+            })
+        else {
+            return;
+        };
+        if let Some(cached) = self.height_map_proxy.as_ref()
+            && cached.key == *key
+            && cached.cell_count == overlay.cells.len()
+            && cached.completed == overlay.completed
+            && cached.complete == overlay.complete
+        {
+            buffers.proxies.push(cached.proxy.clone());
+            if (target_z - cached.z_mm).abs() > 1e-6 {
+                let mut matrix = live_translation_matrix(Vec2::default(), Vec2::default());
+                matrix[14] = (target_z - cached.z_mm) as f32;
+                push_live_pose(buffers, &cached.proxy.id, matrix);
+            }
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.rebuild_calls += 1;
+        }
+        let Some(proxy) = build_height_map_proxy(&overlay.cells, target_z) else {
+            self.height_map_proxy = None;
+            return;
+        };
+        buffers.proxies.push(proxy.clone());
+        self.height_map_proxy = Some(HeightMapProxyCache {
+            key: key.clone(),
+            cell_count: overlay.cells.len(),
+            completed: overlay.completed,
+            complete: overlay.complete,
+            z_mm: target_z,
+            proxy,
+        });
+    }
+
     pub(crate) fn add_battery_preview(
         &mut self,
         session: &PlacementDraftSession,
         selected: Option<&str>,
+        height_map: Option<&BatteryHeightMapOverlayState>,
         buffers: &mut LivePreviewBuffers,
     ) -> Option<LiveCallout> {
         use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID;
@@ -626,6 +707,22 @@ impl PlacementLiveCache {
             self.update_floor_guide(&fit.keepout_polygon, fit.floor_z, buffers);
         } else {
             self.floor_guide = None;
+        }
+        self.update_height_map_proxy(session, fit, height_map, buffers);
+        if let BatteryProposalState::Candidate(preview) = &session.battery_proposal
+            && let Some(ghost) = build_battery_proposal_proxy(preview)
+        {
+            buffers.proxies.push(ghost);
+        }
+        if session.battery_section_open
+            && let Some(section) = session.battery_section.as_ref()
+        {
+            let z_mm = fit
+                .map(|f| f.physical_z_band.1 + 0.15)
+                .unwrap_or(section.battery_z_band.1 + 0.15);
+            if let Some(ribbon) = build_section_cut_proxy(section, z_mm) {
+                buffers.proxies.push(ribbon);
+            }
         }
         if selected != Some(BATTERY_ITEM_ID) {
             return None;
@@ -686,7 +783,156 @@ impl PlacementLiveCache {
         self.mirror_transform = None;
         self.proxies.clear();
         self.floor_guide = None;
+        self.height_map_proxy = None;
     }
+}
+
+/// Build an unhighlighted cyan ghost mesh for the previewed search candidate.
+pub(crate) fn build_battery_proposal_proxy(
+    preview: &BatteryPlacementCandidatePreview,
+) -> Option<LiveProxy> {
+    let (z0, z1) = preview.fit.physical_z_band;
+    if !z0.is_finite() || !z1.is_finite() {
+        return None;
+    }
+    let z_center = (0.5 * (z0 + z1)) as f32;
+    let mut mesh = build_battery_mesh(
+        &preview.battery,
+        z_center,
+        preview.fit.pose,
+        PROPOSAL_GHOST_COLOR,
+    )?;
+    mesh.id = PROPOSAL_PROXY_ID.to_owned();
+    Some(LiveProxy {
+        id: PROPOSAL_PROXY_ID.to_owned(),
+        mesh,
+    })
+}
+
+struct ColoredQuadBuffers {
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    colors: Vec<f32>,
+}
+
+impl ColoredQuadBuffers {
+    fn with_capacity(vertices: usize) -> Self {
+        Self {
+            positions: Vec::with_capacity(vertices * 3),
+            normals: Vec::with_capacity(vertices * 3),
+            colors: Vec::with_capacity(vertices * 3),
+        }
+    }
+
+    fn push_quad(&mut self, a: Vec2, b: Vec2, perp: Vec2, half_width: f64, z: f32, rgb: [f32; 3]) {
+        let (ox, oy) = (perp.x * half_width, perp.y * half_width);
+        let corners = [
+            [(a.x - ox) as f32, (a.y - oy) as f32, z],
+            [(b.x - ox) as f32, (b.y - oy) as f32, z],
+            [(b.x + ox) as f32, (b.y + oy) as f32, z],
+            [(a.x - ox) as f32, (a.y - oy) as f32, z],
+            [(b.x + ox) as f32, (b.y + oy) as f32, z],
+            [(a.x + ox) as f32, (a.y + oy) as f32, z],
+        ];
+        for vertex in corners {
+            self.positions.extend_from_slice(&vertex);
+            self.normals.extend_from_slice(&[0.0, 0.0, 1.0]);
+            self.colors.extend_from_slice(&rgb);
+        }
+    }
+}
+
+/// Build a plan-view cut-plane indicator ribbon + perpendicular end ticks
+/// visible only while the vertical section collapsible is expanded.
+pub(crate) fn build_section_cut_proxy(
+    section: &BatteryVerticalSection,
+    z_mm: f64,
+) -> Option<LiveProxy> {
+    if !z_mm.is_finite()
+        || !section.cut_line.start_s_mm.is_finite()
+        || !section.cut_line.end_s_mm.is_finite()
+        || !section.cut_line.origin.is_finite()
+        || !section.cut_line.direction.is_finite()
+    {
+        return None;
+    }
+    let dir_len = section
+        .cut_line
+        .direction
+        .x
+        .hypot(section.cut_line.direction.y);
+    if dir_len <= 1e-6 || (section.cut_line.end_s_mm - section.cut_line.start_s_mm).abs() <= 0.5 {
+        return None;
+    }
+    let dir = Vec2 {
+        x: section.cut_line.direction.x / dir_len,
+        y: section.cut_line.direction.y / dir_len,
+    };
+    let perp = Vec2 {
+        x: -dir.y,
+        y: dir.x,
+    };
+    let origin = section.cut_line.origin;
+    let p0 = Vec2 {
+        x: origin.x + dir.x * section.cut_line.start_s_mm,
+        y: origin.y + dir.y * section.cut_line.start_s_mm,
+    };
+    let p1 = Vec2 {
+        x: origin.x + dir.x * section.cut_line.end_s_mm,
+        y: origin.y + dir.y * section.cut_line.end_s_mm,
+    };
+    let z = z_mm as f32;
+    let z_line = z + 0.01;
+    let mut quads = ColoredQuadBuffers::with_capacity(18);
+    // Main cut ribbon (0.35 mm wide).
+    quads.push_quad(p0, p1, perp, 0.175, z, SECTION_CUT_RGB);
+    // Two 2.5 mm perpendicular end ticks.
+    for endpoint in [p0, p1] {
+        let t0 = Vec2 {
+            x: endpoint.x - perp.x * 1.25,
+            y: endpoint.y - perp.y * 1.25,
+        };
+        let t1 = Vec2 {
+            x: endpoint.x + perp.x * 1.25,
+            y: endpoint.y + perp.y * 1.25,
+        };
+        quads.push_quad(t0, t1, dir, 0.15, z, SECTION_CUT_RGB);
+    }
+    let lines = vec![
+        p0.x as f32,
+        p0.y as f32,
+        z_line,
+        p1.x as f32,
+        p1.y as f32,
+        z_line,
+        (p0.x - perp.x * 1.25) as f32,
+        (p0.y - perp.y * 1.25) as f32,
+        z_line,
+        (p0.x + perp.x * 1.25) as f32,
+        (p0.y + perp.y * 1.25) as f32,
+        z_line,
+        (p1.x - perp.x * 1.25) as f32,
+        (p1.y - perp.y * 1.25) as f32,
+        z_line,
+        (p1.x + perp.x * 1.25) as f32,
+        (p1.y + perp.y * 1.25) as f32,
+        z_line,
+    ];
+    Some(LiveProxy {
+        id: SECTION_CUT_PROXY_ID.to_owned(),
+        mesh: SceneMeshEntry {
+            id: SECTION_CUT_PROXY_ID.to_owned(),
+            name: None,
+            color: None,
+            explosion_group: None,
+            positions: quads.positions.into(),
+            normals: quads.normals.into(),
+            colors: Some(quads.colors.into()),
+            lines: Some(lines.into()),
+            edge_starts: None,
+            edge_ends: None,
+        },
+    })
 }
 
 fn transform_point_2d(matrix: &[f64; 16], point: Vec2) -> Vec2 {

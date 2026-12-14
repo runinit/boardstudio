@@ -372,7 +372,11 @@ impl BatteryHeightMapJob {
                 );
                 while remaining > 0 && self.partial_refine_slot < 4 {
                     let slot = self.partial_refine_slot;
-                    let sx = if slot % 2 == 0 { -sub_half } else { sub_half };
+                    let sx = if slot.is_multiple_of(2) {
+                        -sub_half
+                    } else {
+                        sub_half
+                    };
                     let sy = if slot < 2 { -sub_half } else { sub_half };
                     let sub_center = Vec2 {
                         x: parent_center.x + sx,

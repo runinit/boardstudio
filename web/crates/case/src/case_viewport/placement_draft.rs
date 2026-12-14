@@ -17,9 +17,14 @@ pub(crate) use super::placement_session::{
     PlacementDraftSession,
 };
 use super::placement_session::{commit_session, evaluate_freshness, open_session};
+use crate::battery_height_map_overlay::{
+    BatteryHeightMapOverlayState, BatteryHeightMapRunner, HEIGHT_MAP_BATCH_SAMPLES,
+};
 use crate::case_gesture_math::validate_gasket_support_length;
 use crate::mechanical_settings::MountCollection as Collection;
-use crate::placement_types::{PlacementDiffSummary, PlacementStaleReason};
+use crate::placement_types::{
+    BatteryHeightMapLegendView, BatteryProposalState, PlacementDiffSummary, PlacementStaleReason,
+};
 use crate::runtime::Runtime;
 use crate::shared_viewer::{TransientView, TransientViewSnapshot, Viewport3dControlBridge};
 use boardstudio_application::{AcceptedSnapshot, Scope};
@@ -28,7 +33,7 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 };
 use boardstudio_model::model::{MechanicalBattery, PartDefinition, Vec2};
 use dioxus::prelude::*;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default, PartialEq)]
 struct PlacementErrors {
@@ -37,7 +42,7 @@ struct PlacementErrors {
 }
 
 /// Single-owner Dioxus controller for Case hardware placement drafts.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub(crate) struct PlacementDraftController {
     session: Signal<Option<PlacementDraftSession>>,
     /// The handle drag in flight outside placement mode. Kept apart from
@@ -45,6 +50,18 @@ pub(crate) struct PlacementDraftController {
     instant: Signal<Option<PlacementDraftSession>>,
     errors: Signal<PlacementErrors>,
     mounting_hole: Signal<Option<Rc<PartDefinition>>>,
+    height_map: Signal<BatteryHeightMapOverlayState>,
+    height_map_runner: CopyValue<Rc<RefCell<BatteryHeightMapRunner>>>,
+}
+
+impl PartialEq for PlacementDraftController {
+    fn eq(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.instant == other.instant
+            && self.errors == other.errors
+            && self.mounting_hole == other.mounting_hole
+            && self.height_map == other.height_map
+    }
 }
 
 pub(crate) fn use_placement_draft_controller() -> PlacementDraftController {
@@ -52,11 +69,16 @@ pub(crate) fn use_placement_draft_controller() -> PlacementDraftController {
     let instant = use_signal(|| None::<PlacementDraftSession>);
     let errors = use_signal(PlacementErrors::default);
     let mounting_hole = use_signal(|| None::<Rc<PartDefinition>>);
+    let height_map = use_signal(BatteryHeightMapOverlayState::default);
+    let height_map_runner =
+        use_hook(|| CopyValue::new(Rc::new(RefCell::new(BatteryHeightMapRunner::default()))));
     PlacementDraftController {
         session,
         instant,
         errors,
         mounting_hole,
+        height_map,
+        height_map_runner,
     }
 }
 
@@ -421,6 +443,7 @@ impl PlacementDraftController {
             Ok(session) => session,
             Err(err) => return Err(self.store_error(err, None)),
         };
+        self.reset_height_map();
         self.session.set(Some(session));
         self.clear_error();
         Ok(())
@@ -433,6 +456,7 @@ impl PlacementDraftController {
         bridge: Option<&Viewport3dControlBridge>,
         mut edit_mode: Option<Signal<Option<usize>>>,
     ) {
+        self.reset_height_map();
         let snapshot = self
             .session
             .write()
@@ -444,6 +468,7 @@ impl PlacementDraftController {
 
     /// Clear an out-of-scope or un-restored session without restoring view on the wrong scope.
     pub(crate) fn clear_silent(mut self) {
+        self.reset_height_map();
         self.session.set(None);
         self.instant.set(None);
         self.clear_error();
@@ -456,10 +481,19 @@ impl PlacementDraftController {
         accepted: &AcceptedSnapshot,
         scope: &Scope,
     ) -> Option<PlacementStaleReason> {
-        let mut guard = self.session.write();
-        let session = guard.as_mut()?;
-        let reason = evaluate_freshness(session, accepted, scope);
-        session.stale = reason.clone();
+        let reason = {
+            let mut guard = self.session.write();
+            let session = guard.as_mut()?;
+            let reason = evaluate_freshness(session, accepted, scope);
+            if reason.is_some() {
+                session.battery_proposal = BatteryProposalState::Idle;
+            }
+            session.stale = reason.clone();
+            reason
+        };
+        if reason.is_some() {
+            self.reset_height_map();
+        }
         reason
     }
 
@@ -521,7 +555,190 @@ impl PlacementDraftController {
         let Some(currently_pinned) = session.draft.get(id).map(|candidate| candidate.pinned) else {
             return false;
         };
+        session.battery_proposal = BatteryProposalState::Idle;
         session.draft.set_pinned(id, !currently_pinned)
+    }
+
+    /// Preview the best evaluated battery placement without altering the draft.
+    pub(crate) fn find_thinner_battery_placement(self) -> Result<(), String> {
+        self.mutate_session(None, |session| session.find_thinner_battery_placement())
+    }
+
+    /// Accept the previewed battery candidate into the active draft.
+    pub(crate) fn accept_battery_proposal(self) -> Result<(), String> {
+        self.mutate_session(None, |session| session.accept_battery_proposal())
+    }
+
+    /// Dismiss the active battery proposal without changing the draft.
+    pub(crate) fn dismiss_battery_proposal(mut self) {
+        if let Some(session) = self.session.write().as_mut() {
+            session.dismiss_battery_proposal();
+        }
+        self.clear_error();
+    }
+
+    /// Expand or collapse the contextual vertical section card without touching XY slice or camera.
+    pub(crate) fn set_battery_section_open(mut self, open: bool) {
+        if let Some(session) = self.session.write().as_mut() {
+            session.set_battery_section_open(open);
+        }
+    }
+
+    /// Read the reactive height-map overlay snapshot (subscribes callers only when map updates).
+    #[must_use]
+    pub(crate) fn height_map_state(&self) -> BatteryHeightMapOverlayState {
+        self.height_map.read().clone()
+    }
+
+    #[must_use]
+    pub(crate) fn height_map_legend_view(&self) -> Option<BatteryHeightMapLegendView> {
+        self.height_map.read().legend_view()
+    }
+
+    fn reset_height_map(mut self) {
+        let runner_rc = self.height_map_runner.read().clone();
+        let mut runner = runner_rc.borrow_mut();
+        let mut state = self.height_map.write();
+        runner.reset_all(&mut state);
+    }
+
+    /// Toggle the optional cell-center height-map overlay on or off.
+    pub(crate) fn toggle_battery_height_map(mut self) {
+        let was_enabled = self.height_map.peek().enabled;
+        if was_enabled {
+            self.reset_height_map();
+        } else {
+            self.height_map.write().enabled = true;
+            self.sync_battery_height_map();
+        }
+    }
+
+    /// Re-key or start the height-map sampler against current non-XY session inputs.
+    pub(crate) fn sync_battery_height_map(mut self) {
+        let enabled = self.height_map.peek().enabled;
+        if !enabled {
+            return;
+        }
+        let session_data = {
+            let guard = self.session.peek();
+            guard.as_ref().and_then(|s| {
+                if s.stale.is_some() {
+                    return None;
+                }
+                let key = s.battery_height_map_key()?;
+                Some((
+                    key,
+                    s.evaluator.clone(),
+                    s.draft.clone(),
+                    s.config.exterior_profile.max_height_mm,
+                ))
+            })
+        };
+        let Some((key, evaluator, draft, max_height_mm)) = session_data else {
+            self.reset_height_map();
+            return;
+        };
+        if self.height_map.peek().key.as_ref() == Some(&key) {
+            return;
+        }
+        let incomplete = {
+            let runner_rc = self.height_map_runner.read().clone();
+            let mut runner = runner_rc.borrow_mut();
+            let mut state = self.height_map.write();
+            runner.start_job(key, evaluator, draft, max_height_mm, &mut state)
+        };
+        if incomplete && !self.height_map.peek().paused_for_drag {
+            self.schedule_height_map_frame();
+        }
+    }
+
+    /// Step up to `max_samples` cells synchronously; returns `true` if more remain.
+    pub(crate) fn step_battery_height_map(mut self, max_samples: usize) -> bool {
+        let more = {
+            let runner_rc = self.height_map_runner.read().clone();
+            let mut runner = runner_rc.borrow_mut();
+            let mut state = self.height_map.write();
+            runner.step(max_samples, &mut state)
+        };
+        if more && !self.height_map.peek().paused_for_drag {
+            self.schedule_height_map_frame();
+        }
+        more
+    }
+
+    /// Pause off-pointer stepping while dragging so pointer moves never compete for frames.
+    pub(crate) fn set_height_map_drag_paused(mut self, paused: bool) {
+        if !self.height_map.peek().enabled {
+            return;
+        }
+        let (has_pending, was_paused) = {
+            let runner_rc = self.height_map_runner.read().clone();
+            let runner = runner_rc.borrow();
+            (
+                runner.has_pending_work(),
+                self.height_map.peek().paused_for_drag,
+            )
+        };
+        let needs_rebuild = {
+            let runner_rc = self.height_map_runner.read().clone();
+            let runner = runner_rc.borrow();
+            self.height_map.peek().key.is_none()
+                || runner.resolution != self.height_map.peek().resolution
+        };
+        if paused != was_paused && (has_pending || !paused) {
+            self.height_map.write().paused_for_drag = paused;
+        }
+        if !paused {
+            if needs_rebuild {
+                self.sync_battery_height_map();
+            } else if has_pending {
+                self.schedule_height_map_frame();
+            }
+        }
+    }
+
+    /// Record drag frame timing and downgrade to coarse grid resolution if drag frames stall.
+    pub(crate) fn record_drag_frame_ms(mut self, elapsed_ms: f64) {
+        if !self.height_map.peek().enabled {
+            return;
+        }
+        let degraded = {
+            let runner_rc = self.height_map_runner.read().clone();
+            let mut runner = runner_rc.borrow_mut();
+            runner.record_drag_frame_ms(elapsed_ms, true)
+        };
+        if degraded {
+            let mut state = self.height_map.write();
+            let runner_rc = self.height_map_runner.read().clone();
+            let mut runner = runner_rc.borrow_mut();
+            runner.clear_for_rebuild(&mut state);
+        }
+    }
+
+    fn schedule_height_map_frame(self) {
+        let expected_gen = {
+            let runner_rc = self.height_map_runner.read().clone();
+            let mut runner = runner_rc.borrow_mut();
+            if runner.frame_scheduled || !runner.has_pending_work() {
+                return;
+            }
+            runner.frame_scheduled = true;
+            runner.generation
+        };
+        boardstudio_web_ui_shared::dom::request_frame(move || {
+            let current_gen = {
+                let runner_rc = self.height_map_runner.read().clone();
+                let mut runner = runner_rc.borrow_mut();
+                if runner.generation != expected_gen {
+                    return;
+                }
+                runner.frame_scheduled = false;
+                runner.generation
+            };
+            if current_gen == expected_gen {
+                let _ = self.step_battery_height_map(HEIGHT_MAP_BATCH_SAMPLES);
+            }
+        });
     }
 
     /// Move a specific mount (disambiguated by collection + id) in the draft and re-evaluate.
@@ -655,6 +872,7 @@ impl PlacementDraftController {
         let hole = self.mounting_hole.read().clone();
         match commit_session(runtime, &session, hole.as_deref()) {
             Ok(outcome) => {
+                self.reset_height_map();
                 self.session.set(None);
                 restore_view_and_mode(
                     session.view_snapshot,
