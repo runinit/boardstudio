@@ -679,6 +679,7 @@ fn battery_eval(at: Vec2, angle_deg: f64, size_x: f64) -> PlacementEvaluation {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     };
     PlacementEvaluation {
         item_id: "battery".into(),
@@ -974,6 +975,7 @@ fn battery_proposal_and_section_cut_builders_emit_valid_non_empty_proxies() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     };
     let fit = boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult {
         datums: EnclosureDatums {

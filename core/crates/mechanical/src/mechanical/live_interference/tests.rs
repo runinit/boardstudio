@@ -506,6 +506,7 @@ fn travel_widening_tray_driver_and_battery_port_targets() {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             },
         },
     );
@@ -595,6 +596,7 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             },
         },
         DragTarget::Battery {
@@ -612,6 +614,7 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             },
         },
     ] {
@@ -712,6 +715,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     config.openings = Some(vec![opening("port1")]);
     let mut document = switch_document(
@@ -996,6 +1000,7 @@ fn parity_mount_red_hits_are_compiler_flagged() {
                 follow_underside: false,
                 recess_in_floor: false,
                 preset: None,
+                placement: BatteryPlacement::Manual,
             });
             let mut document = switch_document(Vec::new(), Vec::new());
             document.mechanical = Some(config);
@@ -1290,6 +1295,7 @@ fn rotated_battery_detects_oriented_interference() {
             follow_underside: false,
             recess_in_floor: false,
             preset: None,
+            placement: BatteryPlacement::Manual,
         },
     };
     assert!(evaluate_drag(&snapshot, &battery_at(0.0, v(67.0, 30.0))).is_empty());
@@ -1335,6 +1341,7 @@ fn sloped_battery_keepout_and_live_drag_respect_uphill_overhang() {
         follow_underside: true,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     };
     config.battery = Some(battery.clone());
 
@@ -1563,6 +1570,7 @@ fn battery_drag_under_switch_clears_pin_and_socket_while_catching_gasket_swept_c
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     };
     config.battery = Some(cell.clone());
     let mut sw9 =
@@ -1645,6 +1653,7 @@ fn dragging_component_named_battery_still_hits_stationary_battery() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     for hits in [
         evaluate_drag(&fallback_snapshot, &target),

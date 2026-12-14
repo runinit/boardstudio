@@ -76,6 +76,7 @@ fn document(name: &str, top_mount: bool) -> ProjectDoc {
                 parting_seam_z: Some(3.0),
                 lip: None,
                 blocker: None,
+                overlap: None,
             },
         }
     } else {

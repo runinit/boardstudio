@@ -456,6 +456,7 @@ pub fn two_piece_spec(
         parting_seam_z: None,
         lip,
         blocker,
+        overlap: None,
     }
 }
 

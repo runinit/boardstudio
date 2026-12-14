@@ -724,6 +724,7 @@ mod tests {
             follow_underside: false,
             recess_in_floor: false,
             preset: None,
+            placement: boardstudio_model::model::BatteryPlacement::Manual,
         }
     }
 

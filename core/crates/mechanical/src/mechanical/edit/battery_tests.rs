@@ -469,6 +469,7 @@ fn auto_place_moves_a_saved_origin_battery_into_one_split_half() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     let mut document = outlined(&[(-60.0, 0.0), (60.0, 0.0)], Some(configuration));
     assert!(
@@ -914,6 +915,7 @@ fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     document.mechanical = Some(cfg);
 
@@ -1553,6 +1555,7 @@ fn max_height_mm_architecture_switch_local_split_tolerance_and_roundtrip() {
             parting_seam_z: None,
             lip: None,
             blocker: None,
+            overlap: None,
         },
     };
     assert!(

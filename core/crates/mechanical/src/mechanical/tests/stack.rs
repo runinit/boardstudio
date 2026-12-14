@@ -457,6 +457,7 @@ fn cable_exit_regenerates_single_foam_envelope_without_mutation() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     doc.mechanical = Some(c);
     let outline = [rectangle(0.0, 0.0, 50.0, 50.0)];
@@ -812,6 +813,7 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
             parting_seam_z: None,
             lip: None,
             blocker: None,
+            overlap: None,
         },
     };
     let two_piece = resolve(&doc, &outline);

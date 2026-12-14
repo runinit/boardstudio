@@ -663,6 +663,7 @@ mod tests {
                 parting_seam_z: None,
                 lip: None,
                 blocker: None,
+                overlap: None,
             },
         };
         top_mount.closure_mounts = Some(vec![crate::model::ClosureMount::new(

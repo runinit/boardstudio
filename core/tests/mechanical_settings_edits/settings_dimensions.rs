@@ -28,6 +28,7 @@ fn battery_follow_underside_toggles_and_requires_an_envelope() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_core::model::BatteryPlacement::Manual,
     });
     assert_eq!(
         apply_change(
@@ -247,6 +248,7 @@ fn enabling_a_wired_battery_uses_reference_defaults_and_preserves_other_settings
             follow_underside: false,
             recess_in_floor: false,
             preset: None,
+            placement: boardstudio_core::model::BatteryPlacement::Manual,
         })
     );
     assert_eq!(after.board_id, before.board_id);
@@ -277,6 +279,7 @@ fn removing_a_battery_preserves_all_non_battery_settings() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_core::model::BatteryPlacement::Manual,
     });
     let before = stored(&doc).clone();
 
@@ -323,6 +326,7 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_core::model::BatteryPlacement::Manual,
     });
     // The 52-variant flat dimensions collapse into the typed variants:
     // size fields fold into one `SetSize`, position/exit into `SetPlacement`.
@@ -372,6 +376,7 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
             follow_underside: false,
             recess_in_floor: false,
             preset: None,
+            placement: boardstudio_core::model::BatteryPlacement::Manual,
         })
     );
 
@@ -445,6 +450,7 @@ fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: boardstudio_core::model::BatteryPlacement::Manual,
     });
     let turned = set(
         &mut doc,

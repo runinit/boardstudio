@@ -2990,6 +2990,7 @@ mod exterior_tests {
             height: 4.5,
             corner_radius: 1.0,
             max_reach: None,
+            cable_access: None,
         }];
         let mut usb_cell = battery();
         usb_cell.at = Vec2 { x: 70.0, y: 54.0 };

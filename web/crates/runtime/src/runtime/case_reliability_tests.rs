@@ -92,6 +92,7 @@ fn two_piece_document() -> ProjectDoc {
             parting_seam_z: None,
             lip: None,
             blocker: None,
+            overlap: None,
         },
     };
     document.mechanical = Some(config);

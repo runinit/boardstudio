@@ -144,6 +144,7 @@ fn backside_direct_mcu_lowers_the_floor_and_detects_an_overlapping_battery() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     let blocked = resolve(&document, &contours);
     assert!(
@@ -249,6 +250,7 @@ fn rotated_battery(angle_deg: f64) -> MechanicalBattery {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     }
 }
 

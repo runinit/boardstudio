@@ -393,6 +393,7 @@ fn labelled_document() -> ProjectDoc {
         height: 3.5,
         corner_radius: 1.0,
         max_reach: None,
+        cable_access: None,
     }];
     let mcu = crate::test_support::definition(
         "mcu-def",
@@ -2918,6 +2919,7 @@ fn cell(at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     }
 }
 
@@ -3196,6 +3198,7 @@ fn battery_cell(
         follow_underside,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     }
 }
 
@@ -6980,6 +6983,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
             follow_underside: false,
             recess_in_floor: true,
             preset: None,
+            placement: BatteryPlacement::Manual,
         });
         cfg
     };

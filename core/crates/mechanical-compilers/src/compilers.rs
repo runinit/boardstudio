@@ -140,6 +140,7 @@ mod tests {
                 parting_seam_z: None,
                 lip: None,
                 blocker: None,
+                overlap: None,
             },
         };
         assert_eq!(select_compiler(&cfg).name(), "top-mount");

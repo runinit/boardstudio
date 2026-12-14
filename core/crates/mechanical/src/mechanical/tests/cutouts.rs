@@ -39,6 +39,7 @@ fn profiles_follow_rotation_and_back_side_mirror() {
         clearances: None,
         switch_family: None,
         socket: None,
+        socket_layout: None,
         underside_purpose: None,
         definition_id: "switch".into(),
         source: "custom".into(),

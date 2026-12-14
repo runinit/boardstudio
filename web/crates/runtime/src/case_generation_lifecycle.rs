@@ -902,6 +902,7 @@ mod tests {
                 source_geometry: None,
                 switch_family: None,
                 socket: None,
+                socket_layout: None,
                 plate_to_pcb: 3.5,
                 supported_thickness: None,
                 cutouts: vec![],

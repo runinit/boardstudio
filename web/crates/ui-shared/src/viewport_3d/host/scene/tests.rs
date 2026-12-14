@@ -447,6 +447,7 @@ fn project_case_emits_battery_body_and_invalidates_warm_key() {
         follow_underside: false,
         recess_in_floor: false,
         preset: Some("301230".into()),
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     };
     let without_battery = Rc::new(CadScene {
         fidelity: CaseSceneFidelity::Exact,
@@ -547,6 +548,7 @@ fn battery_scene_with(
         follow_underside: false,
         recess_in_floor: false,
         preset: Some("301230".into()),
+        placement: boardstudio_model::model::BatteryPlacement::Manual,
     };
     let mut assembly =
         serde_json::from_value::<boardstudio_model::model::MechanicalAssembly>(json!({

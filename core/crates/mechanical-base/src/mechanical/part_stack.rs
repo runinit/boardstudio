@@ -263,6 +263,7 @@ mod tests {
                 supported_thickness: None,
                 switch_family: None,
                 socket: Some(SocketKind::PinHeader),
+                socket_layout: None,
                 underside_purpose: None,
                 definition_id: "mcu-def".into(),
                 source: "Parts library".into(),

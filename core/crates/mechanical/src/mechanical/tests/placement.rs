@@ -91,6 +91,7 @@ fn keepout_entries_have_finite_z_extents() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     config.mounts.push(Mount {
         id: "boss".into(),
@@ -1233,6 +1234,7 @@ fn follow_underside_keeps_the_choice_and_scores_the_sloped_pocket() {
         follow_underside: true,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     assert!(SlopedUnderside::supports_wedge_recess(&config));
     let map = KeepoutMap::from_configuration(&config);

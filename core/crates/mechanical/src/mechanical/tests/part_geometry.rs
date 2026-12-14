@@ -207,6 +207,7 @@ fn battery_edges_crossing_a_notch_or_enclosing_a_hole_are_reported() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     doc.mechanical = Some(configuration);
     let outer = rectangle(0., 0., 20., 20.);

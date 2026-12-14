@@ -621,6 +621,7 @@ mod tests {
             follow_underside: false,
             recess_in_floor: false,
             preset: None,
+            placement: boardstudio_model::model::BatteryPlacement::Manual,
         };
         let handle = battery_handle(&battery, z);
         assert_eq!(handle.target, ViewerHandleTarget::Battery);
@@ -646,6 +647,7 @@ mod tests {
             follow_underside: false,
             recess_in_floor: false,
             preset: None,
+            placement: boardstudio_model::model::BatteryPlacement::Manual,
         }
     }
 

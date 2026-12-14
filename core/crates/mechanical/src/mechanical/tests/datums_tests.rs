@@ -13,6 +13,7 @@ fn architectures_share_the_pcb_datum_and_resolve_their_seam_and_height() {
         parting_seam_z: Some(1.0),
         lip: None,
         blocker: None,
+        overlap: None,
     };
     for (architecture, seam, travel, floor_z, bottom_z, height) in [
         (
@@ -165,6 +166,7 @@ fn explicit_battery_starts_at_pcb_bottom_and_sets_the_floor() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     let datums = EnclosureDatums::solve({
         let mut i = DatumSolveInput::new(&config, -4.0);
@@ -193,6 +195,7 @@ fn sloped_battery_flag_tracks_the_recess() {
         follow_underside: true,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     let solve = |wedge_gain_mm, battery_sloped| {
         let mut i = DatumSolveInput::new(&config, -8.0);

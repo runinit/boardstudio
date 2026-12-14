@@ -135,6 +135,7 @@ mod tests {
             parting_seam_z: None,
             lip: None,
             blocker: None,
+            overlap: None,
         };
         for architecture in [
             EnclosureArchitecture::TwoPiece { spec: spec.clone() },

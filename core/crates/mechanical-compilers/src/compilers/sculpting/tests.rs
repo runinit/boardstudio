@@ -1283,6 +1283,7 @@ fn wedge_battery(recess_in_wedge: bool, at: Vec2) -> MechanicalBattery {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     }
 }
 
@@ -1567,6 +1568,7 @@ fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
         follow_underside: false,
         recess_in_floor: false,
         preset: None,
+        placement: BatteryPlacement::Manual,
     });
     let assembly = resolve(&doc, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -2176,6 +2178,7 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         follow_underside: false,
         recess_in_floor,
         preset: None,
+        placement: BatteryPlacement::Manual,
     };
     let has_clip = |shell: &CaseIR| {
         shell

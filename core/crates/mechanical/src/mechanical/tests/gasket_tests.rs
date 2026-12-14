@@ -741,6 +741,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
             parting_seam_z: Some(5.0),
             lip: None,
             blocker: None,
+            overlap: None,
         }),
     );
     let assembly = crate::mechanical::resolve(&doc, &contours);
@@ -793,6 +794,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
                 parting_seam_z: Some(seam),
                 lip: None,
                 blocker: None,
+                overlap: None,
             }),
         );
         let assembly = crate::mechanical::resolve(&doc, &contours);
@@ -834,6 +836,7 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
                 gap_mm: 1.0,
                 blocked_regions: vec![rect_points(51.0, 21.0, 75.0, 39.0)],
             }),
+            overlap: None,
         }),
     );
     let assembly = crate::mechanical::resolve(&doc, &contours);
@@ -897,6 +900,7 @@ fn gasket_alignment_lip_lowers_to_stepped_exact_shells() {
                 vertical_clearance: 0.15,
             }),
             blocker: None,
+            overlap: None,
         }),
     );
     let assembly = crate::mechanical::resolve(&doc, &contours);
