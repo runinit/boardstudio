@@ -47,6 +47,11 @@ pub struct MechanicalPartProfile {
     pub switch_family: Option<MechanicalSwitchFamily>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<SocketKind>,
+    /// Universal mounting contact groups (Workstream A2). `None` preserves
+    /// legacy behavior; Wave 1 declares generator groups and auto-groups
+    /// imported footprints, with manual selection in the Parts editor (Wave 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket_layout: Option<SocketLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underside_purpose: Option<ObstaclePurpose>,
     pub definition_id: String,
@@ -579,6 +584,38 @@ impl MechanicalAssembly {
     }
 }
 
+/// Battery placement mode (Workstream A3/E).
+///
+/// `Manual` preserves legacy free placement via `MechanicalBattery::at`.
+/// `UnderController` tucks the cell into the XY corridor between a socketed
+/// MCU's rows, checking underside height and lead clearance without deepening
+/// the bottom case for above-PCB conflicts (Wave 2 geometry).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(rename_all_fields = "camelCase")]
+pub enum BatteryPlacement {
+    /// Manually placed (or auto-placed) at `MechanicalBattery::at`.
+    #[default]
+    Manual,
+    /// Placed under the named controller part's socket corridor.
+    UnderController { part_id: String },
+}
+
+impl BatteryPlacement {
+    pub fn is_manual(&self) -> bool {
+        matches!(self, Self::Manual)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Self::UnderController { part_id } = self
+            && part_id.trim().is_empty()
+        {
+            return Err("Under-controller battery placement must name a part id.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalBattery {
@@ -612,6 +649,10 @@ pub struct MechanicalBattery {
     /// from; `None` is a custom size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// Placement mode (`Manual` by default, omitted in JSON when manual).
+    /// Wave 0 persists and validates; corridor fit lands in Wave 2.
+    #[serde(default, skip_serializing_if = "BatteryPlacement::is_manual")]
+    pub placement: BatteryPlacement,
 }
 
 /// Wraps a battery yaw into the canonical `(-180, 180]` degree interval.
@@ -1445,5 +1486,64 @@ mod tests {
                 serde_json::from_str(&wire).unwrap();
             assert_eq!(round, change);
         }
+    }
+
+    #[test]
+    fn legacy_battery_omits_placement_and_profile_omits_socket_layout() {
+        // Wave 0 v10 gate: batteries without `placement` default to manual
+        // and serialize without the key; profiles without `socketLayout`
+        // default to `None`.
+        let legacy = serde_json::json!({
+            "size": {"x": 30.0, "y": 20.0, "z": 6.0},
+            "at": {"x": 0.0, "y": 0.0},
+            "cableExit": {"x": 0.0, "y": 0.0},
+        });
+        let battery: MechanicalBattery = serde_json::from_value(legacy).unwrap();
+        assert!(battery.placement.is_manual());
+        battery.placement.validate().unwrap();
+        let wire = serde_json::to_value(&battery).unwrap();
+        assert!(wire.get("placement").is_none());
+
+        let mut under = battery.clone();
+        under.placement = BatteryPlacement::UnderController {
+            part_id: "mcu".into(),
+        };
+        under.placement.validate().unwrap();
+        let wire = serde_json::to_value(&under).unwrap();
+        assert_eq!(wire["placement"]["kind"], "under-controller");
+        assert_eq!(
+            serde_json::from_value::<MechanicalBattery>(wire).unwrap(),
+            under
+        );
+        assert!(
+            BatteryPlacement::UnderController {
+                part_id: "  ".into()
+            }
+            .validate()
+            .is_err()
+        );
+
+        let profile = MechanicalPartProfile {
+            source_geometry: None,
+            pcb_holes: None,
+            clearance_volumes: None,
+            openings: None,
+            clearances: None,
+            supported_thickness: None,
+            switch_family: None,
+            socket: None,
+            socket_layout: None,
+            underside_purpose: None,
+            definition_id: "d".into(),
+            source: "Parts library".into(),
+            cutouts: vec![],
+            plate_to_pcb: 0.0,
+        };
+        let wire = serde_json::to_value(&profile).unwrap();
+        assert!(wire.get("socketLayout").is_none());
+        assert_eq!(
+            serde_json::from_value::<MechanicalPartProfile>(wire).unwrap(),
+            profile
+        );
     }
 }

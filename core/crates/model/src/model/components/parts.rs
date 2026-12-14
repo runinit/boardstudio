@@ -5,6 +5,7 @@ use crate::inputs::InputProfile;
 use crate::model::MechanicalPartProfile;
 pub use boardstudio_contracts::{
     EnvelopeOrigin, EnvelopeSource, MatrixTerminals, Pad, PadShape, PartKind, PartModel,
+    SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
 };
 use boardstudio_contracts::{
     MountingTabInterface, PartStackSpec, PortInterface, Pose2, Side, SocketKind, TopInterface, Vec2,

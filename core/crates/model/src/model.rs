@@ -18,11 +18,12 @@ pub use boardstudio_contracts::{
     validate_affine_row_transform,
 };
 pub use boardstudio_contracts::{
-    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR, CasePcbCircularSupport, CasePcbDrill,
-    CasePcbSlot, CasePcbSource, CasePcbSourceContour, CasePcbSourcePrimitive, Contour, ExactRing,
-    ExplosionGroup, FeatureSemantic, GasketContactZone, MountingTabInterface, PartStackSpec,
-    PortInterface, Pose3, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
-    RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
+    BodyOp, BodyRole, CableAccessSpec, CableOvermoldSpec, CaseAssemblyIR, CaseBody, CaseIR,
+    CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
+    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, GasketContactZone,
+    McuPinPreset, MountingTabInterface, PartStackSpec, PcbSocketPreset, PortInterface, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec, RingSegment,
+    SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
 pub use boardstudio_contracts::{
     KeycapBoardSettings, KeycapConfiguration, KeycapKeySettings, KeycapMatrixSettings, KeycapMount,
