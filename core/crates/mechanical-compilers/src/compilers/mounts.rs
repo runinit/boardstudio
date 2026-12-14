@@ -8,7 +8,7 @@ use crate::mechanical::{
 use crate::model::*;
 
 pub(super) const M2_CLEARANCE: f64 = 2.2;
-pub(super) const INSERT_SEAT_DEPTH: f64 = 3.5;
+pub(super) const INSERT_SEAT_DEPTH: f64 = crate::mechanical::datums::TOP_MOUNT_INSERT_SEAT_DEPTH_MM;
 // Keep the exact receiver cylinder inside its polygonal bearing pad.
 pub(super) const BLIND_BOSS_PAD_RATIO: f64 = 0.95;
 const HEAD_CLEARANCE: f64 = 0.4;

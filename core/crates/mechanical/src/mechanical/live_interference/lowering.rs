@@ -375,10 +375,7 @@ pub(super) fn battery_keepout_and_band(
     Option<crate::mechanical::battery_fit::BatteryFitResult>,
 ) {
     if let Some(fit) = snapshot.solve_battery_fit(battery) {
-        let band = (
-            fit.physical_z_band.0,
-            fit.physical_z_band.1 + fit.gasket_clearance_mm,
-        );
+        let band = fit.collision_z_band;
         let points = fit.keepout_polygon.clone();
         (points, band, Some(fit))
     } else {

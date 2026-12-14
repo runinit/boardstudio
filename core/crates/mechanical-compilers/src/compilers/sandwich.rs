@@ -6,9 +6,7 @@ use super::shared::{
 use super::shared::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
 use crate::mechanical::{dfm, joints::JointKind, placement};
 use crate::model::*;
-use boardstudio_core_mechanical_base::mechanical::battery_fit::{
-    layer_intersects, sandwich_elevations, solid_layer,
-};
+use boardstudio_core_mechanical_base::mechanical::battery_fit::validate_sandwich_stack;
 
 pub(super) struct SandwichCompiler {
     pub(super) layers: Vec<StackLayerSpec>,
@@ -36,30 +34,41 @@ impl ArchitectureCompiler for SandwichCompiler {
             .layers
             .iter()
             .position(|layer| layer.kind == StackLayerKind::SwitchPlate);
-        let elevations = sandwich_elevations(&self.layers, ctx.datums);
-        if elevations
-            .windows(2)
-            .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[0] >= pair[1])
-        {
+        let mut occupied_bands = vec![(ctx.datums.pcb_bottom, ctx.datums.pcb_top)];
+        for (_, volume) in ctx.component_volumes {
+            if volume.z.is_finite() && volume.height.is_finite() && volume.height > 0.0 {
+                occupied_bands.push((volume.z, volume.z + volume.height));
+            }
+        }
+        let Ok(validation) = validate_sandwich_stack(&self.layers, ctx.datums, &occupied_bands)
+        else {
             return blocked(
                 "sandwich-elevations",
                 "Sandwich layers must advance to distinct finite elevations.",
             );
-        }
+        };
+        let elevations = &validation.elevations;
         let mut out = CompiledEnclosure::default();
         let low = elevations[0];
         let high = elevations[self.layers.len()];
-        let mut occupied_bands = vec![(ctx.datums.pcb_bottom, ctx.datums.pcb_top)];
-        if ctx.datums.battery_height > 0.0 {
-            occupied_bands.push((
-                ctx.datums.battery_z,
-                ctx.datums.battery_z + ctx.datums.battery_height,
-            ));
-        }
-        for (_, volume) in ctx.component_volumes {
-            if volume.height > 0.0 {
-                occupied_bands.push((volume.z, volume.z + volume.height));
-            }
+        if validation.battery_below_bottom {
+            let bottom_target = if self.layers[0].kind == StackLayerKind::ClosedPlate {
+                "bottom".to_owned()
+            } else {
+                format!("layer:{}", self.layers[0].id)
+            };
+            push_issue(
+                &mut out,
+                "sandwich-battery-below-bottom",
+                Severity::Error,
+                &format!(
+                    "Battery ({:.2}..{:.2} mm) extends below the sandwich bottom ({:.2} mm).",
+                    ctx.datums.battery_z,
+                    ctx.datums.battery_z + ctx.datums.battery_height,
+                    low
+                ),
+                vec!["battery".into(), bottom_target],
+            );
         }
         let outer = outer_rings(ctx.frame_contours);
         let config = ctx.config;
@@ -101,22 +110,19 @@ impl ArchitectureCompiler for SandwichCompiler {
                 ),
             };
             let z = elevations[index];
-            if solid_layer(spec)
-                && let Some(&(lo, hi)) = occupied_bands
-                    .iter()
-                    .find(|&&(lo, hi)| layer_intersects(spec, z, (lo, hi)))
+            if let Some(collision) = validation
+                .collisions
+                .iter()
+                .find(|collision| collision.layer_index == index)
             {
+                let (lo, hi) = collision.occupied_band;
                 push_issue(
                     &mut out,
                     "sandwich-occupied-z",
                     Severity::Error,
                     &format!(
                         "Solid sandwich layer '{}' ({:.2}..{:.2} mm) overlaps an occupied PCB/component/battery band ({:.2}..{:.2} mm).",
-                        spec.name,
-                        z,
-                        z + spec.thickness,
-                        lo,
-                        hi
+                        spec.name, collision.layer_z_band.0, collision.layer_z_band.1, lo, hi
                     ),
                     vec![id.clone()],
                 );
@@ -472,6 +478,54 @@ mod tests {
         assert!(
             openings.len() >= 2,
             "sandwich mid-layer must receive both manual opening and single-layer auto port: {openings:?}"
+        );
+    }
+
+    #[test]
+    fn sandwich_reports_battery_below_bottom_and_lowered_lid_collision() {
+        let pcb = [rectangle(0.0, 0.0, 100.0, 70.0)];
+        let mut cell = crate::test_support::battery();
+        cell.at = Vec2 { x: 50.0, y: 35.0 };
+        cell.cable_exit = cell.at;
+        cell.size.z = 5.0;
+
+        // 1. SwitchPlate-anchored Sandwich with battery below bottom emits sandwich-battery-below-bottom.
+        let mut doc1 = document(EnclosureArchitecture::Sandwich {
+            layers: crate::test_support::framed_sandwich_layers(),
+        });
+        let mut deep_cell = cell.clone();
+        deep_cell.size.z = 8.0;
+        doc1.mechanical.as_mut().unwrap().battery = Some(deep_cell);
+        let a1 = resolve(&doc1, &pcb);
+        assert!(a1.generation_blocked);
+        assert!(
+            a1.diagnostics.iter().any(|d| {
+                d.id == "mechanical:sandwich-battery-below-bottom" && d.severity == Severity::Error
+            }),
+            "{:?}",
+            a1.diagnostics
+        );
+
+        // 2. Bottom-anchored Sandwich with solid lid shifted into PCB emits sandwich-occupied-z.
+        let mut doc2 = document(EnclosureArchitecture::Sandwich {
+            layers: vec![
+                layer("base", StackLayerKind::ClosedPlate, 2.0, None),
+                layer("mid", StackLayerKind::OpenMidFrame, 4.5, None),
+                layer("lid", StackLayerKind::ClosedPlate, 2.0, None),
+            ],
+        });
+        doc2.mechanical.as_mut().unwrap().bottom_thickness = 2.0;
+        doc2.mechanical.as_mut().unwrap().battery = Some(cell);
+        let a2 = resolve(&doc2, &pcb);
+        assert!(a2.generation_blocked);
+        assert!(
+            a2.diagnostics.iter().any(|d| {
+                d.id == "mechanical:sandwich-occupied-z"
+                    && d.severity == Severity::Error
+                    && d.target_ids.iter().any(|t| t == "layer:lid")
+            }),
+            "{:?}",
+            a2.diagnostics
         );
     }
 }

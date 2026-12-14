@@ -25,6 +25,8 @@ pub struct BatteryFitContext<'a> {
     pub mounts: &'a [Mount],
     pub closure_mounts: &'a [Mount],
     pub gasket_mode: bool,
+    /// Exact PCB and component/module Z bands (excluding the battery).
+    pub occupied_bands: &'a [(f64, f64)],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +174,8 @@ pub struct BatteryFitResult {
     pub underside_tilt: Option<SlopedUnderside>,
     pub pose: Option<Pose3>,
     pub physical_z_band: (f64, f64),
+    /// Canonical Z band reserved for collision/keepout checks (includes gasket clearance when active).
+    pub collision_z_band: (f64, f64),
     pub envelope_polygon: Vec<Vec2>,
     pub keepout_polygon: Vec<Vec2>,
     pub battery_ceiling_z: f64,
@@ -185,6 +189,76 @@ pub struct BatteryFitResult {
     pub gasket_clearance_mm: f64,
     pub limiting_obstacles: Vec<LimitingObstacle>,
     pub findings: Vec<BatteryFitFinding>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SandwichLayerCollision {
+    pub layer_index: usize,
+    pub layer_id: String,
+    pub layer_name: String,
+    pub layer_z_band: (f64, f64),
+    pub occupied_band: (f64, f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SandwichValidation {
+    pub elevations: Vec<f64>,
+    pub battery_below_bottom: bool,
+    pub collisions: Vec<SandwichLayerCollision>,
+}
+
+/// Validates every solid Sandwich layer against PCB, component, and battery
+/// Z bands and checks whether the battery extends below the bottom plate.
+pub fn validate_sandwich_stack(
+    layers: &[StackLayerSpec],
+    d: &EnclosureDatums,
+    occupied_bands: &[(f64, f64)],
+) -> Result<SandwichValidation, BatteryBlockReason> {
+    if layers.is_empty()
+        || layers
+            .iter()
+            .any(|l| !l.thickness.is_finite() || l.thickness <= 0.0)
+    {
+        return Err(BatteryBlockReason::InvalidDatums);
+    }
+    let elevations = sandwich_elevations(layers, d);
+    if elevations
+        .windows(2)
+        .any(|p| !p[0].is_finite() || !p[1].is_finite() || p[0] >= p[1])
+    {
+        return Err(BatteryBlockReason::InvalidDatums);
+    }
+    let mut bands: Vec<(f64, f64)> = occupied_bands
+        .iter()
+        .copied()
+        .filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && hi > lo)
+        .collect();
+    if bands.is_empty() {
+        bands.push((d.pcb_bottom, d.pcb_top));
+    }
+    if d.battery_height.is_finite() && d.battery_height > 0.0 {
+        bands.push((d.battery_z, d.battery_z + d.battery_height));
+    }
+    let battery_below_bottom = d.battery_height > 0.0 && d.battery_z < elevations[0] - 1e-6;
+    let mut collisions = Vec::new();
+    for (layer_index, (l, &z)) in layers.iter().zip(&elevations).enumerate() {
+        if solid_layer(l)
+            && let Some(&occupied_band) = bands.iter().find(|&&band| layer_intersects(l, z, band))
+        {
+            collisions.push(SandwichLayerCollision {
+                layer_index,
+                layer_id: l.id.clone(),
+                layer_name: l.name.clone(),
+                layer_z_band: (z, z + l.thickness),
+                occupied_band,
+            });
+        }
+    }
+    Ok(SandwichValidation {
+        elevations,
+        battery_below_bottom,
+        collisions,
+    })
 }
 
 pub fn sandwich_elevations(layers: &[StackLayerSpec], d: &EnclosureDatums) -> Vec<f64> {
@@ -212,31 +286,28 @@ pub fn layer_intersects(l: &StackLayerSpec, z: f64, (lo, hi): (f64, f64)) -> boo
     z < hi - 1e-6 && z + l.thickness > lo + 1e-6
 }
 
+fn round_up_tenth_mm(raw_mm: f64) -> f64 {
+    ((raw_mm * 10.0 - 1e-9).ceil() / 10.0).max(0.1)
+}
+
 fn stack_span(
     layers: &[StackLayerSpec],
     d: &EnclosureDatums,
-    occupied_floor: f64,
+    occupied_bands: &[(f64, f64)],
     findings: &mut Vec<BatteryFitFinding>,
 ) -> (f64, f64) {
-    let zs = sandwich_elevations(layers, d);
-    if layers.is_empty()
-        || zs
-            .windows(2)
-            .any(|p| !p[0].is_finite() || !p[1].is_finite() || p[0] >= p[1])
-    {
+    let Ok(validation) = validate_sandwich_stack(layers, d, occupied_bands) else {
         findings.push(BatteryBlockReason::InvalidDatums.into());
         return (d.bottom_z, d.plate_top);
+    };
+    let zs = &validation.elevations;
+    let first = findings.len();
+    for c in &validation.collisions {
+        findings.push(BatteryBlockReason::SandwichLayer(c.layer_id.clone()).into());
     }
-    let band = (d.battery_z, d.battery_z + d.battery_height);
     if d.battery_height > 0. {
-        let first = findings.len();
-        if band.0 < zs[0] - 1e-6 {
+        if validation.battery_below_bottom {
             findings.push(BatteryBlockReason::BelowBottom.into());
-        }
-        for (l, &z) in layers.iter().zip(&zs) {
-            if solid_layer(l) && layer_intersects(l, z, band) {
-                findings.push(BatteryBlockReason::SandwichLayer(l.id.clone()).into());
-            }
         }
         // Only a spacer below a fixed switch plate can lower the bottom.
         if findings.len() > first
@@ -247,25 +318,30 @@ fn stack_span(
                 .iter()
                 .rposition(|l| l.kind == StackLayerKind::OpenMidFrame)
         {
-            let additional_mm = zs[i] - band.0.min(occupied_floor);
-            let mut revised = layers.to_vec();
-            revised[i].thickness += additional_mm;
-            let next = sandwich_elevations(&revised, d);
-            if additional_mm > 0.
-                && additional_mm.is_finite()
-                && next[0] <= band.0
-                && next.windows(2).all(|p| p[0] < p[1] && p[1].is_finite())
-                && revised.iter().zip(next).all(|(l, z)| {
-                    !solid_layer(l)
-                        || (!layer_intersects(l, z, band)
-                            && !layer_intersects(l, z, (occupied_floor, d.pcb_top)))
-                })
-            {
-                for f in &mut findings[first..] {
-                    f.suggestion = Some(SandwichSpacerSuggestion {
-                        layer_id: layers[i].id.clone(),
-                        additional_mm,
-                    });
+            let band = (d.battery_z, d.battery_z + d.battery_height);
+            let mut raw_additional = if validation.battery_below_bottom {
+                zs[i] - band.0
+            } else {
+                0.0
+            };
+            for c in &validation.collisions {
+                if c.layer_index < i {
+                    raw_additional = raw_additional.max(zs[c.layer_index + 1] - c.occupied_band.0);
+                }
+            }
+            if raw_additional > 1e-6 && raw_additional.is_finite() {
+                let additional_mm = round_up_tenth_mm(raw_additional);
+                let mut revised = layers.to_vec();
+                revised[i].thickness += additional_mm;
+                if validate_sandwich_stack(&revised, d, occupied_bands)
+                    .is_ok_and(|next| !next.battery_below_bottom && next.collisions.is_empty())
+                {
+                    for f in &mut findings[first..] {
+                        f.suggestion = Some(SandwichSpacerSuggestion {
+                            layer_id: layers[i].id.clone(),
+                            additional_mm,
+                        });
+                    }
                 }
             }
         }
@@ -469,7 +545,7 @@ pub fn solve_battery_fit(
             };
         }
     }
-    let d = EnclosureDatums::solve_for_candidate(
+    let mut d = EnclosureDatums::solve_for_candidate(
         DatumSolveInput {
             config: c,
             nominal_floor_z: ctx.nominal_floor_z,
@@ -485,10 +561,10 @@ pub fn solve_battery_fit(
         findings.push(BatteryBlockReason::InvalidDatums.into());
     }
     let mut bottom = d.bottom_z;
-    let mut top = d.enclosure_top_for_config(c).max(d.plate_top);
+    let mut top = d.resolved_shell_top_z(c);
     let mut can_wedge = true;
     if let EnclosureArchitecture::Sandwich { layers } = &c.architecture {
-        (bottom, top) = stack_span(layers, &d, ctx.occupied_floor_z, &mut findings);
+        (bottom, top) = stack_span(layers, &d, ctx.occupied_bands, &mut findings);
         can_wedge = layers
             .first()
             .is_some_and(|l| l.kind == StackLayerKind::ClosedPlate);
@@ -515,6 +591,12 @@ pub fn solve_battery_fit(
             Ok(vertical) => {
                 top = vertical.parting + vertical.top_height;
                 bottom = vertical.bottom_z;
+                d.floor_z = vertical.floor_z;
+                d.bottom_z = vertical.bottom_z;
+                if d.battery_recessed && d.floor_z <= d.battery_z + 1e-6 {
+                    d.battery_recessed = false;
+                    d.battery_sloped = false;
+                }
             }
             Err(message) => findings.push(BatteryBlockReason::ClosureReach(message).into()),
         }
@@ -528,22 +610,29 @@ pub fn solve_battery_fit(
         pose = p;
     }
     let mut physical_z_band = (d.battery_z, d.battery_z + d.battery_height);
-    if let Some(b) = cell {
-        if let Some(p) = pose {
-            physical_z_band = physical_band(b, p);
-        }
-        if let Some(hit) = query.overlaps_excluding_battery(
+    if let Some(b) = cell
+        && let Some(p) = pose
+    {
+        physical_z_band = physical_band(b, p);
+    }
+    let collision_z_band = (
+        physical_z_band.0,
+        physical_z_band.1 + d.battery_gasket_clearance,
+    );
+    if cell.is_some()
+        && let Some(hit) = query.overlaps_excluding_battery(
             &keepout_polygon,
             points_bounds(&keepout_polygon),
-            physical_z_band.0,
-            physical_z_band.1 + d.battery_gasket_clearance,
-        ) {
-            findings.push(BatteryBlockReason::ObstacleIntersection(hit).into());
-        }
+            collision_z_band.0,
+            collision_z_band.1,
+        )
+    {
+        findings.push(BatteryBlockReason::ObstacleIntersection(hit).into());
     }
     BatteryFitResult {
         pose,
         physical_z_band,
+        collision_z_band,
         envelope_polygon,
         keepout_polygon,
         battery_ceiling_z,
@@ -582,6 +671,7 @@ mod tests {
             mounts: &[],
             closure_mounts: &[],
             gasket_mode: false,
+            occupied_bands: &[],
         }
     }
     #[test]
@@ -693,5 +783,233 @@ mod tests {
         layers[1].thickness += suggestion.additional_mm;
         cfg.architecture = EnclosureArchitecture::Sandwich { layers };
         assert!(solve(&cfg).findings.is_empty());
+    }
+
+    #[test]
+    fn sandwich_validates_occupied_bands_entirely_below_bottom_and_rounds_spacer_up() {
+        let mut cfg = rigid_configuration("board");
+        let mut b = battery();
+        b.at = Vec2 { x: 50., y: 35. };
+        b.cable_exit = b.at;
+        b.size.z = 5.0;
+        cfg.battery = Some(b.clone());
+        let board = [rectangle(0., 0., 100., 70.)];
+
+        // 1. Battery sitting completely below SwitchPlate-anchored bottom plate receives valid zs[i] - band.0 spacer.
+        let mut layers = framed_sandwich_layers();
+        layers[1].thickness = 6.0;
+        cfg.architecture = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        let mut map = KeepoutMap::from_configuration(&cfg);
+        map.add_with_z(
+            "sw9",
+            KeepoutKind::HotswapSocket,
+            rectangle(40., 25., 60., 45.).points,
+            (-10.0, -1.6),
+        );
+        let ctx = context(&cfg, &board);
+        let below = solve_battery_fit(&ctx, Some(&b), &map);
+        assert!(
+            below
+                .findings
+                .iter()
+                .any(|f| matches!(f.reason, BatteryBlockReason::BelowBottom))
+        );
+        let suggestion = below
+            .findings
+            .iter()
+            .find_map(|f| f.suggestion.as_ref())
+            .expect("spacer suggestion when cell sits entirely below bottom");
+        layers[1].thickness += suggestion.additional_mm;
+        cfg.architecture = EnclosureArchitecture::Sandwich { layers };
+        let mut post_ctx = context(&cfg, &board);
+        post_ctx.occupied_bands = &[(-1.6, 0.0)];
+        assert!(
+            solve_battery_fit(&post_ctx, Some(&b), &map)
+                .findings
+                .is_empty()
+        );
+
+        // 2. Rounding up 0.1 mm spacer suggestion for 0.14 mm and 0.004 mm shortfalls (L1).
+        for (mid_thickness, cell_z, expected_add) in [(10.96, 6.0, 0.2), (11.096, 6.0, 0.1)] {
+            let mut l = framed_sandwich_layers();
+            l[1].thickness = mid_thickness;
+            let mut c = rigid_configuration("board");
+            let mut cell = b.clone();
+            cell.size.z = cell_z;
+            c.battery = Some(cell.clone());
+            c.architecture = EnclosureArchitecture::Sandwich { layers: l.clone() };
+            let fit = solve_battery_fit(
+                &context(&c, &board),
+                Some(&cell),
+                &KeepoutMap::from_configuration(&c),
+            );
+            let sug = fit
+                .findings
+                .iter()
+                .find_map(|f| f.suggestion.as_ref())
+                .expect("spacer suggestion");
+            assert!(
+                (sug.additional_mm - expected_add).abs() < 1e-9,
+                "mid={mid_thickness}, got {}, expected {expected_add}",
+                sug.additional_mm
+            );
+            l[1].thickness += sug.additional_mm;
+            let revised_ctx = BatteryFitContext {
+                config: &c,
+                ..context(&c, &board)
+            };
+            assert!(
+                validate_sandwich_stack(&l, &fit.datums, revised_ctx.occupied_bands)
+                    .is_ok_and(|v| !v.battery_below_bottom && v.collisions.is_empty())
+            );
+        }
+
+        // 3. Bottom-anchored Sandwich: lowering battery shifts solid lid onto PCB/above-PCB component.
+        let mut c3 = rigid_configuration("board");
+        c3.bottom_thickness = 2.0;
+        let solid_lid_layers = vec![
+            StackLayerSpec {
+                id: "base".into(),
+                name: "Base".into(),
+                kind: StackLayerKind::ClosedPlate,
+                thickness: 2.0,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "mid".into(),
+                name: "Mid".into(),
+                kind: StackLayerKind::OpenMidFrame,
+                thickness: 4.5,
+                inset: None,
+            },
+            StackLayerSpec {
+                id: "lid".into(),
+                name: "Lid".into(),
+                kind: StackLayerKind::ClosedPlate,
+                thickness: 2.0,
+                inset: None,
+            },
+        ];
+        c3.architecture = EnclosureArchitecture::Sandwich {
+            layers: solid_lid_layers,
+        };
+        let mut cell3 = b.clone();
+        cell3.size.z = 5.0;
+        c3.battery = Some(cell3.clone());
+        let occupied = &[(-1.6, 0.0), (0.2, 2.2)];
+        let ctx3 = BatteryFitContext {
+            occupied_bands: occupied,
+            ..context(&c3, &board)
+        };
+        let mut sw_map = KeepoutMap::from_configuration(&c3);
+        sw_map.add_with_z(
+            "sw9",
+            KeepoutKind::HotswapSocket,
+            rectangle(40., 25., 60., 45.).points,
+            (-3.6, -1.6),
+        );
+        let fit3 = solve_battery_fit(&ctx3, Some(&cell3), &sw_map);
+        assert!(
+            fit3.findings
+                .iter()
+                .any(|f| matches!(&f.reason, BatteryBlockReason::SandwichLayer(id) if id == "lid")),
+            "lowered bottom-anchored stack must flag solid lid hitting PCB/component: {:?}",
+            fit3.findings
+        );
+
+        // 4. Spacer suggestion is withheld when an above-PCB occupied band blocks a solid upper layer.
+        let mut blocked_lid = framed_sandwich_layers();
+        blocked_lid.push(StackLayerSpec {
+            id: "top_diffuser".into(),
+            name: "Diffuser".into(),
+            kind: StackLayerKind::ClosedPlate,
+            thickness: 1.5,
+            inset: None,
+        });
+        let mut c4 = rigid_configuration("board");
+        c4.battery = Some(b.clone());
+        c4.architecture = EnclosureArchitecture::Sandwich {
+            layers: blocked_lid,
+        };
+        let above_pcb = &[(-1.6, 0.0), (8.2, 9.0)];
+        let fit4 = solve_battery_fit(
+            &BatteryFitContext {
+                occupied_bands: above_pcb,
+                ..context(&c4, &board)
+            },
+            Some(&b),
+            &KeepoutMap::from_configuration(&c4),
+        );
+        assert!(
+            fit4.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::SandwichLayer(id) if id == "top_diffuser"
+            )) && fit4.findings.iter().all(|f| f.suggestion.is_none()),
+            "above-PCB collision must suppress invalid spacer suggestion: {:?}",
+            fit4.findings
+        );
+    }
+
+    #[test]
+    fn pcb_carrier_gasket_propagates_tower_floor_into_fit_result() {
+        let mut cfg = crate::test_support::rectangle_gasket_fixture()
+            .0
+            .mechanical
+            .unwrap();
+        let (compressed, downward_travel_mm) = {
+            let EnclosureArchitecture::Gasket {
+                carrier,
+                compression,
+                ..
+            } = &mut cfg.architecture
+            else {
+                panic!("expected gasket");
+            };
+            *carrier = GasketCarrier::Pcb;
+            (
+                compression.free_thickness_mm * (1.0 - compression.preload_ratio),
+                compression.downward_travel_mm,
+            )
+        };
+        let board = [rectangle(0., 0., 100., 70.)];
+        let mut cell = battery();
+        cell.size.z = 1.0;
+        cell.at = Vec2 { x: 50., y: 35. };
+        cell.cable_exit = cell.at;
+        cfg.battery = Some(cell.clone());
+        let nominal_floor_z = -cfg.pcb_thickness - 1.0;
+        let occupied_floor_z = -cfg.pcb_thickness;
+        let ctx = BatteryFitContext {
+            config: &cfg,
+            nominal_floor_z,
+            occupied_floor_z,
+            min_pocket_floor_mm: 1.0,
+            board_contours: &board,
+            base_board_contours: None,
+            outer_contours: &board,
+            frame_bounds: None,
+            mounts: &[],
+            closure_mounts: &[],
+            gasket_mode: true,
+            occupied_bands: &[(-cfg.pcb_thickness, 0.0)],
+        };
+        let settings = GasketSettings::resolve(GasketSpec::of(&cfg.architecture).unwrap());
+        let fit = solve_battery_fit(&ctx, Some(&cell), &KeepoutMap::from_configuration(&cfg));
+        let expected = super::super::datums::gasket_vertical(
+            &cfg,
+            &settings,
+            GasketSpec::of(&cfg.architecture).unwrap(),
+            fit.datums.floor_z,
+            fit.datums.pcb_bottom,
+            fit.datums.plate_top + compressed,
+            fit.datums.pcb_bottom - compressed,
+        )
+        .expect("gasket vertical");
+        assert!((fit.floor_z - expected.floor_z).abs() < 1e-9);
+        assert!((fit.bottom_z - expected.bottom_z).abs() < 1e-9);
+        assert!((fit.datums.floor_z - expected.floor_z).abs() < 1e-9);
+        assert!(fit.floor_z < nominal_floor_z - downward_travel_mm);
     }
 }

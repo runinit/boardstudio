@@ -3993,3 +3993,222 @@ fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
         mount_eval.obstacles
     );
 }
+
+#[test]
+fn missing_compiler_fit_context_stays_none_in_production_snapshot() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut cfg = rigid_configuration("board");
+    let cell = battery_cell(
+        v(30.0, 35.0),
+        v(44.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    cfg.battery = Some(cell.clone());
+    let doc = switch_under_doc(cfg.clone());
+    let inputs = inputs_for_doc(&doc, &cfg, &contours);
+
+    // 1. Bare / failed assembly with no live_placement at all.
+    let resolved = crate::mechanical::resolve(&doc, &contours);
+    let mut empty_assembly = resolved.clone();
+    empty_assembly.live_placement = None;
+    let empty_snap = build_live_snapshot(&doc, &inputs, &empty_assembly);
+    assert_eq!(empty_snap.accepted_enclosure_height_mm(), None);
+    assert!(empty_snap.solve_battery_fit(&cell).is_none());
+
+    // 2. Assembly where resolve stripped unavailable battery_fit (e.g. early error / invalid bounds).
+    let mut blocked_assembly = resolved;
+    blocked_assembly
+        .live_placement
+        .as_mut()
+        .unwrap()
+        .battery_fit = None;
+    let mut ev = PlacementEvaluator::new(&doc, &inputs, &blocked_assembly);
+    assert_eq!(ev.accepted_enclosure_height_mm(), None);
+    let draft = PlacementDraft::from_resolved(&cfg, &blocked_assembly);
+    let eval = ev.evaluate_item(&draft, &draft.get(BATTERY_ITEM_ID).unwrap().item);
+    assert!(
+        eval.battery_fit.is_none(),
+        "production snapshot must never fabricate verified fit when compiler omitted battery_fit"
+    );
+}
+
+#[test]
+fn short_saved_suspension_boss_grows_to_candidate_floor_and_attributes_battery_hit() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut cfg = rigid_configuration("board");
+    let flush_cell = battery_cell(
+        v(30.0, 35.0),
+        v(44.0, 35.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    cfg.battery = Some(flush_cell);
+    // Saved suspension boss has a short explicit height; compiler/evaluator must span it to floor_z.
+    cfg.mounts = vec![Mount {
+        id: "m_short".into(),
+        at: v(10.0, 10.0),
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.4),
+        height: Some(2.0),
+    }];
+    let doc = switch_under_doc(cfg.clone());
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    let inputs = inputs_for_doc(&doc, &cfg, &contours);
+    let mut ev = PlacementEvaluator::new(&doc, &inputs, &assembly);
+    let mut draft = PlacementDraft::from_resolved(&cfg, &assembly);
+
+    // Move battery under SW9 (lowering floor_z to -9.9) and also move m_short over SW9/battery.
+    assert!(draft.set_battery_pose(v(80.0, 35.0), 0.0));
+    let moved_mount = PlacementItem::Mount {
+        mount: Mount {
+            id: "m_short".into(),
+            at: v(80.0, 35.0),
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.4),
+            height: Some(2.0),
+        },
+        collection: MountCollection::Suspension,
+    };
+    draft.place(moved_mount.clone());
+    let eval_moved = ev.evaluate_item(&draft, &moved_mount);
+    let Some(PlacementGeometry::ScrewBore(bore)) = &eval_moved.geometry else {
+        panic!("expected screw bore");
+    };
+    assert_close(bore.z_band.0, -9.9);
+    assert!(
+        eval_moved
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.kind == PlacementObstacleKind::Battery),
+        "floor-extended mount must catch lowered battery: {:?}",
+        eval_moved.obstacles
+    );
+
+    // Moving ONLY m_short over the untouched saved flush battery attributes the red battery hit to m_short.
+    let mut mount_only_draft = PlacementDraft::from_resolved(&cfg, &assembly);
+    let onto_saved_battery = PlacementItem::Mount {
+        mount: Mount {
+            id: "m_short".into(),
+            at: v(30.0, 35.0),
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.4),
+            height: Some(2.0),
+        },
+        collection: MountCollection::Suspension,
+    };
+    mount_only_draft.place(onto_saved_battery.clone());
+    let eval_mount_only = ev.evaluate_item(&mount_only_draft, &onto_saved_battery);
+    assert!(
+        eval_mount_only
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.kind == PlacementObstacleKind::Battery),
+        "moving only mount onto untouched battery must blame the moved mount: {:?}",
+        eval_mount_only.obstacles
+    );
+}
+
+#[test]
+fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band() {
+    let (mut doc, contours) = rectangle_gasket_fixture();
+    let cfg = doc.mechanical.as_mut().unwrap();
+    cfg.exterior_profile.typing_angle_deg = 6.0;
+    let EnclosureArchitecture::Gasket {
+        carrier,
+        compression,
+        ..
+    } = &mut cfg.architecture
+    else {
+        panic!("expected gasket");
+    };
+    *carrier = GasketCarrier::Pcb;
+    compression.free_thickness_mm = 3.0;
+    compression.preload_ratio = 0.25;
+    compression.max_compression_ratio = 0.6;
+    compression.downward_travel_mm = 0.5;
+    compression.tolerance_mm = 0.05;
+    let saved_cell = battery_cell(
+        v(50.0, 30.0),
+        v(64.0, 30.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        true,
+        true,
+    );
+    cfg.battery = Some(saved_cell.clone());
+    let cfg_clone = cfg.clone();
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let mut ev = PlacementEvaluator::new(
+        &doc,
+        &inputs_for_doc(&doc, &cfg_clone, &contours),
+        &assembly,
+    );
+    let saved_keepout_band = ev
+        .snapshot
+        .keepouts
+        .iter()
+        .find(|k| k.kind == KeepoutKind::BatteryAndCable)
+        .unwrap()
+        .z_range;
+    let draft = PlacementDraft::from_resolved(&cfg_clone, &assembly);
+    let saved_eval = ev.evaluate_item(&draft, &draft.get(BATTERY_ITEM_ID).unwrap().item);
+    let saved_fit = saved_eval.battery_fit.as_ref().expect("saved fit");
+    assert_eq!(saved_keepout_band, saved_fit.collision_z_band);
+    assert_close(
+        saved_fit.collision_z_band.1,
+        saved_fit.physical_z_band.1 + saved_fit.gasket_clearance_mm,
+    );
+    assert_close(ev.accepted_floor_z().unwrap(), saved_fit.floor_z);
+
+    let orig_shell = ev.snapshot.magnetic_shell.clone();
+    let mut moved_draft = draft.clone();
+    assert!(moved_draft.set_battery_pose(v(60.0, 35.0), 15.0));
+    let moved_eval = ev.evaluate_item(
+        &moved_draft,
+        &moved_draft.get(BATTERY_ITEM_ID).unwrap().item,
+    );
+    assert!(moved_eval.battery_fit.is_some());
+    // Shell + tower floor must be completely restored after evaluating a moved battery.
+    assert_eq!(
+        ev.snapshot.magnetic_shell.as_ref().map(|s| (
+            s.floor,
+            s.roof,
+            s.gasket_tower.as_ref().map(|t| t.z_band)
+        )),
+        orig_shell
+            .as_ref()
+            .map(|s| (s.floor, s.roof, s.gasket_tower.as_ref().map(|t| t.z_band)))
+    );
+
+    // Moving back to exact saved pose produces the same collision_z_band.
+    assert!(moved_draft.set_battery_pose(saved_cell.at, saved_cell.angle_deg));
+    let returned_eval = ev.evaluate_item(
+        &moved_draft,
+        &moved_draft.get(BATTERY_ITEM_ID).unwrap().item,
+    );
+    assert_eq!(
+        returned_eval.battery_fit.as_ref().unwrap().collision_z_band,
+        saved_keepout_band
+    );
+}

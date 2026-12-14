@@ -270,6 +270,12 @@ fn resolve_battery_and_datums(
 )> {
     let foam_exclusions = resolve_battery_space(resolver, contours)?.foam_exclusions;
     resolver.result.battery = resolver.config.battery.clone();
+    let mut occupied_bands = vec![(-resolver.config.pcb_thickness, 0.0)];
+    for (_, volume) in component_volumes {
+        if volume.z.is_finite() && volume.height.is_finite() && volume.height > 0.0 {
+            occupied_bands.push((volume.z, volume.z + volume.height));
+        }
+    }
     let occupied_floor_z = component_volumes
         .iter()
         .map(|(_, volume)| volume.z)
@@ -300,6 +306,7 @@ fn resolve_battery_and_datums(
             mounts: &config.mounts,
             closure_mounts: &closures,
             gasket_mode: GasketSpec::of(&config.architecture).is_some(),
+            occupied_bands: &occupied_bands,
         },
         config.battery.as_ref(),
         keepouts,
@@ -321,6 +328,7 @@ fn resolve_battery_and_datums(
         accepted_bottom_z: fit.bottom_z,
         accepted_top_z: fit.enclosure_top_z,
         base_board_contours: base_board_contours.map(<[_]>::to_vec),
+        occupied_bands,
     };
     // A flat sheet or Sandwich bottom cannot sculpt a pocket under its floor,
     // so the requested wedge recess is reported while the floor drops to fit.
@@ -348,7 +356,7 @@ fn resolve_battery_and_datums(
         }
     }
     if resolver.config.battery.is_some() {
-        keepouts.set_battery_z_range(datums.battery_z, datums.battery_z + datums.battery_height);
+        keepouts.set_battery_z_range(fit.collision_z_band.0, fit.collision_z_band.1);
     }
     if !resolver.result.generation_blocked
         && !resolver
@@ -552,7 +560,7 @@ fn populate_live_placement(
     resolver: &mut MechanicalResolver<'_>,
     effective_contours: &[Contour],
     frame_contours: &[Contour],
-    keepouts: &KeepoutMap,
+    keepouts: &mut KeepoutMap,
     datums: Option<&datums::EnclosureDatums>,
     compiled_outer: Vec<Contour>,
     gasket: Option<LiveGasketContext>,
@@ -731,10 +739,39 @@ fn populate_live_placement(
         && datums.is_some_and(datums::EnclosureDatums::is_valid)
         && let Some(live_fit) = battery_fit.as_mut()
     {
+        live_fit.accepted_bottom_z = low;
         live_fit.accepted_top_z = high;
         live_fit.accepted_enclosure_height_mm = high - low;
         resolver.result.enclosure_z_span = Some((low, high));
         resolver.result.enclosure_height_mm = Some(high - low);
+        if let Some(battery) = config.battery.as_ref()
+            && live_fit.frame_bounds.is_some()
+        {
+            let closures: Vec<_> = config
+                .active_closure_mounts()
+                .map(|m| m.mount.clone())
+                .collect();
+            let final_fit = solve_battery_fit(
+                &BatteryFitContext {
+                    config,
+                    nominal_floor_z: live_fit.nominal_floor_z,
+                    occupied_floor_z: live_fit.occupied_floor_z,
+                    min_pocket_floor_mm: live_fit.min_pocket_floor_mm,
+                    board_contours: effective_contours,
+                    frame_bounds: live_fit.frame_bounds,
+                    base_board_contours: live_fit.base_board_contours.as_deref(),
+                    outer_contours: &outer_shell_contours,
+                    mounts: &config.mounts,
+                    closure_mounts: &closures,
+                    gasket_mode: gasket_spec.is_some(),
+                    occupied_bands: &live_fit.occupied_bands,
+                },
+                Some(battery),
+                keepouts,
+            );
+            keepouts
+                .set_battery_z_range(final_fit.collision_z_band.0, final_fit.collision_z_band.1);
+        }
     } else {
         battery_fit = None;
     }
@@ -856,7 +893,7 @@ fn resolve_pipeline(
     )
     else {
         if run_finalize_and_live {
-            let keepouts = KeepoutMap::from_configuration(resolver.config);
+            let mut keepouts = KeepoutMap::from_configuration(resolver.config);
             let fallback_frame =
                 if crate::mechanical::stack::frame_dimensions_are_valid(resolver.config) {
                     crate::mechanical::types::expanded_outline(
@@ -872,7 +909,7 @@ fn resolve_pipeline(
                 &mut resolver,
                 contours,
                 &fallback_frame,
-                &keepouts,
+                &mut keepouts,
                 None,
                 Vec::new(),
                 None,
@@ -948,7 +985,7 @@ fn resolve_pipeline(
                 &mut resolver,
                 contours,
                 &frame_contours,
-                &keepouts,
+                &mut keepouts,
                 None,
                 Vec::new(),
                 None,
@@ -1065,7 +1102,7 @@ fn resolve_pipeline(
         &mut resolver,
         contours,
         &frame_contours,
-        &keepouts,
+        &mut keepouts,
         Some(&datums),
         compiled_phase.outer_shell_contours,
         compiled_phase.live_gasket,
@@ -1575,6 +1612,7 @@ mod exterior_tests {
                         mounts: &[],
                         closure_mounts: &[],
                         gasket_mode: i == 2,
+                        occupied_bands: &live.occupied_bands,
                     },
                     Some(&cell),
                     &KeepoutMap::from_configuration(&cfg),
@@ -1603,5 +1641,198 @@ mod exterior_tests {
             }
         }
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn top_mount_unchanged_and_sw9_growth_match_battery_fit() {
+        let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
+        let spec = two_piece_spec(8.0, None, None);
+        let make_doc = |at_x: f64, with_sw9: bool| {
+            let mut cfg = configuration("board");
+            cfg.architecture = EnclosureArchitecture::TopMount {
+                two_piece: spec.clone(),
+            };
+            let mut cell = battery();
+            cell.at = Vec2 { x: at_x, y: 35.0 };
+            cell.cable_exit = Vec2 {
+                x: at_x + 14.0,
+                y: 35.0,
+            };
+            cfg.battery = Some(cell);
+            let mut doc = if with_sw9 {
+                let mut sw9 = crate::test_support::switch_part(
+                    "sw9",
+                    "sw-def",
+                    Some(serde_json::json!({ "hotswap": true })),
+                );
+                sw9.pose.at = Vec2 { x: 95.0, y: 35.0 };
+                switch_document(
+                    vec![sw9],
+                    vec![crate::test_support::generator_definition(
+                        "sw-def",
+                        "ceoloide/switch_mx",
+                        serde_json::json!({}),
+                    )],
+                )
+            } else {
+                switch_document(vec![], vec![])
+            };
+            doc.mechanical = Some(cfg);
+            doc
+        };
+
+        let flush_doc = make_doc(30.0, true);
+        let flush_assembly = resolve(&flush_doc, &board);
+        let lp = flush_assembly.live_placement.as_ref().unwrap();
+        let live = lp.battery_fit.as_ref().unwrap();
+        let flush_cell = flush_doc
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap();
+        let flush_keepouts = crate::mechanical::keepouts::KeepoutMap::from_configuration(
+            flush_doc.mechanical.as_ref().unwrap(),
+        );
+        let flush_fit = solve_battery_fit(
+            &BatteryFitContext {
+                config: flush_doc.mechanical.as_ref().unwrap(),
+                nominal_floor_z: live.nominal_floor_z,
+                occupied_floor_z: live.occupied_floor_z,
+                min_pocket_floor_mm: live.min_pocket_floor_mm,
+                board_contours: &lp.effective_board_contours,
+                frame_bounds: live.frame_bounds,
+                base_board_contours: live.base_board_contours.as_deref(),
+                outer_contours: &lp.outer_shell_contours,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: false,
+                occupied_bands: &live.occupied_bands,
+            },
+            Some(flush_cell),
+            &flush_keepouts,
+        );
+        assert!(
+            (flush_fit.enclosure_height_mm - flush_assembly.enclosure_height_mm.unwrap()).abs()
+                < 1e-6,
+            "unchanged Top Mount pose delta must be 0.0 mm: live={} accepted={:?}",
+            flush_fit.enclosure_height_mm,
+            flush_assembly.enclosure_height_mm
+        );
+        assert!((flush_fit.enclosure_top_z - 10.0).abs() < 1e-6);
+
+        let sw9_doc = make_doc(95.0, true);
+        let sw9_assembly = resolve(&sw9_doc, &board);
+        let sw9_cell = sw9_doc
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap();
+        let mut sw9_map = KeepoutMap::from_configuration(sw9_doc.mechanical.as_ref().unwrap());
+        let sw9_lp = sw9_assembly.live_placement.as_ref().unwrap();
+        for k in &sw9_lp.keepouts {
+            if k.kind == LiveKeepoutKind::HotswapSocket {
+                sw9_map.add_with_z(
+                    &k.owner,
+                    crate::mechanical::keepouts::KeepoutKind::HotswapSocket,
+                    k.points.clone(),
+                    k.z_range,
+                );
+            }
+        }
+        let sw9_live = sw9_lp.battery_fit.as_ref().unwrap();
+        let sw9_fit = solve_battery_fit(
+            &BatteryFitContext {
+                config: sw9_doc.mechanical.as_ref().unwrap(),
+                nominal_floor_z: sw9_live.nominal_floor_z,
+                occupied_floor_z: sw9_live.occupied_floor_z,
+                min_pocket_floor_mm: sw9_live.min_pocket_floor_mm,
+                board_contours: &sw9_lp.effective_board_contours,
+                frame_bounds: sw9_live.frame_bounds,
+                base_board_contours: sw9_live.base_board_contours.as_deref(),
+                outer_contours: &sw9_lp.outer_shell_contours,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: false,
+                occupied_bands: &sw9_live.occupied_bands,
+            },
+            Some(sw9_cell),
+            &sw9_map,
+        );
+        assert!(
+            (sw9_fit.enclosure_height_mm - sw9_assembly.enclosure_height_mm.unwrap()).abs() < 1e-6,
+            "Top Mount under-SW9 growth must match compiler: live={} compiled={:?}",
+            sw9_fit.enclosure_height_mm,
+            sw9_assembly.enclosure_height_mm
+        );
+        assert!(sw9_fit.enclosure_height_mm > flush_fit.enclosure_height_mm + 1.0);
+    }
+
+    #[test]
+    fn compound_tilt_notched_contour_matches_live_fit_exterior_height() {
+        let notched = [Contour {
+            points: vec![
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 100.0, y: 0.0 },
+                Vec2 { x: 100.0, y: 40.0 },
+                Vec2 { x: 70.0, y: 40.0 },
+                Vec2 { x: 70.0, y: 70.0 },
+                Vec2 { x: 0.0, y: 70.0 },
+            ],
+            hole: false,
+        }];
+        let mut cfg = rigid_configuration("board");
+        cfg.exterior_profile.typing_angle_deg = 6.0;
+        cfg.exterior_profile.tenting_angle_deg = 4.0;
+        let mut cell = battery();
+        cell.at = Vec2 { x: 35.0, y: 20.0 };
+        cell.cable_exit = Vec2 { x: 45.0, y: 20.0 };
+        cell.recess_in_wedge = true;
+        cell.follow_underside = false;
+        cfg.battery = Some(cell.clone());
+        let mut doc = switch_document(vec![], vec![]);
+        doc.mechanical = Some(cfg.clone());
+        let assembly = resolve(&doc, &notched);
+        let lp = assembly.live_placement.as_ref().unwrap();
+        let live = lp.battery_fit.as_ref().unwrap();
+        let fit = solve_battery_fit(
+            &BatteryFitContext {
+                config: &cfg,
+                nominal_floor_z: live.nominal_floor_z,
+                occupied_floor_z: live.occupied_floor_z,
+                min_pocket_floor_mm: live.min_pocket_floor_mm,
+                board_contours: &lp.effective_board_contours,
+                frame_bounds: live.frame_bounds,
+                base_board_contours: live.base_board_contours.as_deref(),
+                outer_contours: &lp.outer_shell_contours,
+                mounts: &[],
+                closure_mounts: &[],
+                gasket_mode: false,
+                occupied_bands: &live.occupied_bands,
+            },
+            Some(&cell),
+            &KeepoutMap::from_configuration(&cfg),
+        );
+        let aabb_min = live
+            .frame_bounds
+            .and_then(|(lo, hi)| {
+                SlopedUnderside::from_tilt_angles(6.0, 4.0, lo, hi, fit.bottom_z)
+                    .map(|p| p.min_height_over_bounds(lo, hi))
+            })
+            .unwrap();
+        assert!(
+            fit.deepest_bottom_z > aabb_min + 0.5,
+            "notched exterior deepest_bottom_z ({}) must be shallower than missing AABB corner ({aabb_min})",
+            fit.deepest_bottom_z
+        );
+        assert!(
+            (fit.enclosure_height_mm - assembly.enclosure_height_mm.unwrap()).abs() < 1e-6,
+            "live height {} must match compiled height {:?}",
+            fit.enclosure_height_mm,
+            assembly.enclosure_height_mm
+        );
     }
 }

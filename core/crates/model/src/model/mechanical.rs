@@ -444,6 +444,9 @@ pub struct LiveBatteryFitContext {
     pub accepted_top_z: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_board_contours: Option<Vec<Contour>>,
+    /// Exact PCB and component/module Z bands (excluding the battery) used by Sandwich layer checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occupied_bands: Vec<(f64, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

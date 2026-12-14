@@ -81,11 +81,9 @@ fn build_shells(
     // the plate. When the requested bezel is shorter, the rim itself rises to
     // the receiver height (the body and stack already report that height), so
     // the boss stock stays inside the bezel instead of poking out as posts.
-    let receiver_top = if mode == PlateMount::Top {
-        requested_top_z.max(d.plate_top + mounts::INSERT_SEAT_DEPTH + joints::MIN_BLIND_ROOF_MM)
-    } else {
-        requested_top_z
-    };
+    let receiver_top = d
+        .resolved_two_piece_top_z(&config.architecture)
+        .unwrap_or(requested_top_z);
     let top_z = receiver_top;
     let closure_depth = mounts::INSERT_SEAT_DEPTH.min(top_z - seam - joints::MIN_BLIND_ROOF_MM);
     require_land(

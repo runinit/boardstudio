@@ -160,6 +160,17 @@ impl SlopedUnderside {
         .unwrap_or(self.origin.z)
     }
 
+    /// Lowest sloped underside Z over the actual non-hole exterior shell contours.
+    pub fn min_height_over_contours(&self, contours: &[Contour]) -> f64 {
+        contours
+            .iter()
+            .filter(|contour| !contour.hole)
+            .flat_map(|contour| contour.points.iter())
+            .map(|point| self.height_at(*point))
+            .reduce(f64::min)
+            .unwrap_or(self.origin.z)
+    }
+
     /// Highest point of the sloped surface under a polygon (the shallowest
     /// floor stock); falls back to the plane origin for an empty polygon.
     pub fn max_height_under_polygon(&self, points: &[Vec2]) -> f64 {
@@ -340,9 +351,11 @@ pub struct ResolvedUnderside {
     pub plane: SlopedUnderside,
     pub lo: Vec2,
     pub hi: Vec2,
+    /// Exact exterior minimum Z on the outer shell boundary (`min_height_over_contours`).
     pub z_front: f64,
     pub z_deepest: f64,
-    /// Bottom Z from which the base stock & bottom-entry through-holes extrude (`z_deepest - 1.0`).
+    /// Conservative AABB stock Z bottom from which the base stock & bottom-entry through-holes
+    /// extrude before the planar clip (`min_height_over_bounds - 1.0`).
     pub stock_z_min: f64,
 }
 
@@ -434,8 +447,8 @@ impl ResolvedUnderside {
             hi,
             z_front,
         )?;
-        let z_deepest = sloped.min_height_over_bounds(lo, hi);
-        let stock_z_min = z_deepest - 1.0;
+        let z_deepest = sloped.min_height_over_contours(outer_contours);
+        let stock_z_min = sloped.min_height_over_bounds(lo, hi) - 1.0;
         Some(Self {
             plane: sloped,
             lo,
@@ -967,5 +980,47 @@ mod tests {
         close(origin_z, limit_ceiling.min(limit_entry));
         assert!(origin_z <= limit_ceiling + 1e-12);
         assert!(origin_z <= limit_entry + 1e-12);
+    }
+
+    #[test]
+    fn compound_tilt_resolved_underside_separates_aabb_stock_from_contour_exterior_minimum() {
+        let notched = [Contour {
+            points: vec![
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 100.0, y: 0.0 },
+                Vec2 { x: 100.0, y: 40.0 },
+                Vec2 { x: 70.0, y: 40.0 },
+                Vec2 { x: 70.0, y: 70.0 },
+                Vec2 { x: 0.0, y: 70.0 },
+            ],
+            hole: false,
+        }];
+        let mut cfg = rigid_configuration("board");
+        cfg.exterior_profile.typing_angle_deg = 6.0;
+        cfg.exterior_profile.tenting_angle_deg = 4.0;
+        let datums =
+            EnclosureDatums::solve(crate::mechanical::datums::DatumSolveInput::new(&cfg, -3.0));
+        let mut diags = Vec::new();
+        let resolved = ResolvedUnderside::resolve(
+            &cfg,
+            &datums,
+            &notched,
+            datums.bottom_z,
+            datums.floor_z,
+            None,
+            "bottom",
+            &mut diags,
+        )
+        .expect("resolved compound tilt");
+        let aabb_min = resolved
+            .plane
+            .min_height_over_bounds(resolved.lo, resolved.hi);
+        let contour_min = resolved.plane.min_height_over_contours(&notched);
+        assert!(
+            contour_min > aabb_min + 1.0,
+            "removing deepest AABB corner (100, 70) makes actual contour minimum shallower: contour={contour_min}, aabb={aabb_min}"
+        );
+        close(resolved.z_deepest, contour_min);
+        close(resolved.stock_z_min, aabb_min - 1.0);
     }
 }

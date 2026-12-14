@@ -188,6 +188,8 @@ pub fn gasket_floor_and_bottom(
 // explicit `TwoPieceSpec`: plated frames the switches, plateless sits lower.
 const PLATED_BEZEL_TOP_MM: f64 = 8.5;
 const PLATELESS_BEZEL_TOP_MM: f64 = 8.0;
+/// Shared blind receiver insert seat depth on Top Mount architectures (`compilers::mounts`).
+pub const TOP_MOUNT_INSERT_SEAT_DEPTH_MM: f64 = 3.5;
 pub fn effective_carrier(spec: GasketSpec<'_>) -> GasketCarrier {
     if spec.plate_mode == PlateMode::Plateless && spec.style == GasketStyle::ORing {
         GasketCarrier::Pcb
@@ -559,6 +561,26 @@ impl EnclosureDatums {
             }
         }
         self.enclosure_top(&config.architecture)
+    }
+
+    /// Finished bezel/receiver top Z for two-piece and plate-mounted shells,
+    /// accounting for Top Mount's blind receiver seat depth + roof clearance.
+    pub fn resolved_two_piece_top_z(&self, architecture: &EnclosureArchitecture) -> Option<f64> {
+        let spec = two_piece_spec(architecture)?;
+        let requested = self.plate_top.max(spec.bezel_top_height);
+        if matches!(architecture, EnclosureArchitecture::TopMount { .. }) {
+            Some(requested.max(
+                self.plate_top + TOP_MOUNT_INSERT_SEAT_DEPTH_MM + super::joints::MIN_BLIND_ROOF_MM,
+            ))
+        } else {
+            Some(requested)
+        }
+    }
+
+    /// Canonical finished shell top Z for `config`, matching compiled shells.
+    pub fn resolved_shell_top_z(&self, config: &MechanicalConfiguration) -> f64 {
+        self.resolved_two_piece_top_z(&config.architecture)
+            .unwrap_or_else(|| self.enclosure_top_for_config(config).max(self.plate_top))
     }
 
     /// Checks the solved stack before a compiler consumes it.

@@ -176,6 +176,7 @@ impl LiveClearanceSnapshot {
             mounts: &mounts,
             closure_mounts: &closure_mounts,
             gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture).is_some(),
+            occupied_bands: &fit_ctx.occupied_bands,
         };
         Some(solve_battery_fit(&ctx, Some(battery), self))
     }
