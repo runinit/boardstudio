@@ -65,7 +65,6 @@ impl ArchitectureCompiler for SandwichCompiler {
         );
         let mut out = CompiledEnclosure::default();
         emit_usb_headroom_assistance(ctx, &self.layers, &mut out);
-        emit_sandwich_auto_validation(ctx, &self.layers, elevations, &mut out);
         let low = elevations[0];
         let high = elevations[self.layers.len()];
         if validation.battery_below_bottom {
@@ -93,6 +92,7 @@ impl ArchitectureCompiler for SandwichCompiler {
             Some(closures) => closures.into_iter().map(|closure| closure.mount).collect(),
             None => placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low),
         };
+        emit_sandwich_auto_validation(ctx, &self.layers, elevations, &bolts, &mut out);
         // Manual/profile openings do not vary per layer; clip the same set
         // into every overlapping sandwich layer.
         let (manual_openings, _) = super::shared::enclosure_openings(ctx, false);
@@ -348,12 +348,14 @@ fn emit_sandwich_auto_validation(
     ctx: &CompileContext<'_>,
     layers: &[StackLayerSpec],
     elevations: &[f64],
+    bolts: &[Mount],
     out: &mut CompiledEnclosure,
 ) {
     use crate::mechanical::datums::{
         SANDWICH_MAX_THROUGH_BOLT_MM, sandwich_bolt_span_mm, sandwich_validate_bolt_length,
     };
-    if let Some(span) = sandwich_bolt_span_mm(layers, ctx.datums)
+    if !bolts.is_empty()
+        && let Some(span) = sandwich_bolt_span_mm(layers, ctx.datums)
         && let Err(message) = sandwich_validate_bolt_length(span, SANDWICH_MAX_THROUGH_BOLT_MM)
     {
         push_issue(
@@ -820,7 +822,9 @@ mod tests {
                 layers: tall.clone(),
             }),
             &pcb,
-            SandwichCompiler { layers: tall },
+            SandwichCompiler {
+                layers: tall.clone(),
+            },
         );
         assert!(bolted.generation_blocked, "{:?}", bolted.diagnostics);
         assert!(
@@ -829,6 +833,20 @@ mod tests {
             }),
             "{:?}",
             bolted.diagnostics
+        );
+
+        // Explicitly empty closure lists disable automatic through-bolts.
+        let mut unbolted = document(EnclosureArchitecture::Sandwich {
+            layers: tall.clone(),
+        });
+        unbolted.mechanical.as_mut().unwrap().closure_mounts = Some(vec![]);
+        let unbolted = compile(&unbolted, &pcb, SandwichCompiler { layers: tall });
+        assert!(unbolted.joints.is_empty());
+        assert!(
+            !unbolted
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:sandwich-bolt-length")
         );
 
         // 2. A closed lid above the switch plate covers switch access: warning
