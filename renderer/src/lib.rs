@@ -375,6 +375,35 @@ mod tests {
     }
 
     #[test]
+    fn back_side_socket_hardware_mirrors_footprint_and_mounting_datum() {
+        // Real Mill-Max 315 datums (Wave 3F): PCB housing 0..1.8 mm above the
+        // mounting face, tails -2.6..-1.6 mm below it. Front rides the top
+        // (1.6 mm); back mirrors Y and Z about the bottom (0 mm) so one
+        // spec serves both faces.
+        let close = |actual: [f32; 3], expected: [f32; 3]| {
+            for (a, e) in actual.into_iter().zip(expected) {
+                assert!((a - e).abs() < 0.001, "{actual:?} != {expected:?}");
+            }
+        };
+        let front =
+            pcb_model_transform([20.0, 10.0, 1.6], 0.0, false, [0.0; 3], [0.0; 3], [1.0; 3]);
+        close(
+            transform_point(front, [-7.62, 12.7, 0.0]),
+            [12.38, 22.7, 1.6],
+        );
+        close(transform_point(front, [0.0, 0.0, 1.8]), [20.0, 10.0, 3.4]);
+        close(transform_point(front, [0.0, 0.0, -2.6]), [20.0, 10.0, -1.0]);
+
+        let back = pcb_model_transform([20.0, 10.0, 0.0], 0.0, true, [0.0; 3], [0.0; 3], [1.0; 3]);
+        close(
+            transform_point(back, [-7.62, 12.7, -2.6]),
+            [12.38, -2.7, 2.6],
+        );
+        close(transform_point(back, [0.0, 0.0, 1.8]), [20.0, 10.0, -1.8]);
+        close(transform_point(back, [0.0, 0.0, 0.0]), [20.0, 10.0, 0.0]);
+    }
+
+    #[test]
     fn tessellates_board_surface() {
         let outline = [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]];
         let board = boardstudio_board_mesh::board_mesh(

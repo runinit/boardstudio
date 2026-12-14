@@ -753,11 +753,12 @@ pub(super) fn build_scene(mut input: SceneInput) -> Result<BuiltScene, JsValue> 
         input.packed_template_models.take(),
         "packedTemplateModels",
         templates.as_ref(),
-        |id, _name, _color, _explosion_group, template_id| LoadedModelInput {
+        |id, _name, _color, explosion_group, template_id| LoadedModelInput {
             id,
             mesh: template_mesh(template_id),
             lines: None,
             retain: false,
+            explosion_group,
         },
     )?;
     let bodies = interleave_packed_items(
@@ -994,10 +995,16 @@ fn append_board_models(
         } else {
             let cols: [[f32; 4]; 4] = model_transform.into();
             let c = object.color;
+            // Socket ownership (`pcb` or `mcu:<part_id>`) rides the placement
+            // so each half's pins travel with their MCU; source models keep
+            // no group and ride the PCB as before. Explode offsets stay on
+            // the shared PCB rank (see `object_explode_with_ranks`), so all
+            // board models keep their existing assembled/exploded placement.
             object.model = Some(ModelPlacement {
-                row_id: loaded.id,
+                row_id: loaded.id.clone(),
                 transform: cols.map(|col| col.map(f32::to_bits)),
                 color: [c.r, c.g, c.b, c.a],
+                explosion_group: loaded.explosion_group.clone(),
             });
             object.retain_model = loaded.retain;
         }

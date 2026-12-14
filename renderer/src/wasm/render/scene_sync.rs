@@ -1148,16 +1148,28 @@ fn retained_model_indices(
         .map(|(slot, item)| {
             let model = item.model.as_ref()?;
             let target = by_row.remove(model.row_id.as_str())??;
+            // Retained stubs carry no mesh or grouping (host sends only
+            // `id` + `retain`); match on placement identity and let
+            // `accepted_placement` preserve the accepted explosion group.
+            let placement_matches = |old: Option<&ModelPlacement>| {
+                old.is_some_and(|old| {
+                    old.row_id == model.row_id
+                        && old.transform == model.transform
+                        && old.color == model.color
+                        && (model.explosion_group.is_none()
+                            || old.explosion_group == model.explosion_group)
+                })
+            };
             let matches = match target {
                 RetainedTarget::Object(index) => {
                     let old = &previous[index];
-                    old.model.as_ref() == Some(model)
+                    placement_matches(old.model.as_ref())
                         && old.id == item.id
                         && old.groups == item.groups
                 }
                 RetainedTarget::BatchMember(b_idx, m_idx) => {
                     let old = &previous_batches[b_idx].members[m_idx];
-                    old.model.as_ref() == Some(model)
+                    placement_matches(old.model.as_ref())
                         && old.id == item.id
                         && old.groups == item.groups
                 }
@@ -1189,7 +1201,18 @@ fn reconcile_precomputed_edges(old: &mut RenderObject, next: Option<BoardEdges>)
 fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject {
     old.explode = item.explode;
     old.body = item.body;
-    old.model = item.model;
+    // Retained stubs send no grouping; keep the accepted side so a reused
+    // socket row stays with its PCB or owning MCU instead of dropping to
+    // an ungrouped placement.
+    match (old.model.as_mut(), item.model) {
+        (Some(old_model), Some(mut next_model)) if next_model.explosion_group.is_none() => {
+            next_model.explosion_group = old_model.explosion_group.clone();
+            *old_model = next_model;
+        }
+        (_, next_model) => {
+            old.model = next_model;
+        }
+    }
     old.base_transform = item.base_transform;
     old.pcb_placed = item.pcb_placed;
     reconcile_precomputed_edges(&mut old, item.precomputed_edges);

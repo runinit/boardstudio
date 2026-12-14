@@ -5,6 +5,7 @@ use boardstudio_model::model::{
     parametric_socket_spec_from_path,
 };
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayerAvailability {
@@ -132,6 +133,28 @@ pub fn socket_hardware_owner(model: &PcbModel) -> Option<SocketHardwareOwner> {
 /// caller maps the row to its part (see `preview_model_part_ids`).
 pub fn socket_explosion_group(model: &PcbModel, part_id: &str) -> Option<String> {
     socket_hardware_owner(model).map(|owner| owner.explosion_id(part_id))
+}
+
+/// Explosion groups for delivered socket rows, keyed by preview model ID.
+///
+/// `parts` maps each preview model ID to its board Part
+/// (`case_preview::preview_model_part_ids`, which disambiguates mirrored
+/// halves sharing a reference by placement). Only parametric socket rows with
+/// a known part map to a group: PCB strips to `pcb`, MCU pins/carriers to
+/// `mcu:<part_id>` so each half's hardware travels with its owning MCU.
+/// Rendered source MCU models and foreign rows keep no group, preserving
+/// their existing PCB-riding behavior.
+pub fn socket_model_explosion_groups(
+    models: &[PcbModel],
+    parts: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    models
+        .iter()
+        .filter_map(|model| {
+            let part_id = parts.get(&model.id)?;
+            socket_explosion_group(model, part_id).map(|group| (model.id.clone(), group))
+        })
+        .collect()
 }
 
 /// Socket-aware component layers: parametric rows label with their ownership
@@ -386,6 +409,64 @@ mod tests {
         assert_eq!(rows[0].label, "U1 · Socket strip ×2 (PCB)");
         assert_eq!(rows[1].label, "U1 · Pins ×2 (MCU)");
         assert_eq!(rows[2].label, "SW1 · switch.step");
+    }
+
+    #[test]
+    fn socket_groups_follow_part_mapping_and_leave_source_and_foreign_rows_ungrouped() {
+        use boardstudio_model::model::{McuPinPreset, Vec2, encode_mcu_spec, encode_pcb_spec};
+        use std::collections::BTreeMap;
+        let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
+        let pcb_spec = encode_pcb_spec(
+            &[(
+                [Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 }],
+                0.0,
+                1.8,
+            )],
+            &contacts,
+            (-2.6, 1.0),
+        );
+        let mcu_spec =
+            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts).unwrap();
+        let pcb_path = format!("${{KIPRJMOD}}/models/parametric/{pcb_spec}.stl");
+        let mcu_path = format!("models/parametric/{mcu_spec}.stl");
+        // Mirrored halves share the spec (shared mesh buffers on delivery)
+        // but map to distinct parts; the B-side row shares its half's part.
+        let mut back_mcu = model("mirror-U1:1", "U1", &mcu_path);
+        back_mcu.side = Side::Back;
+        let models = vec![
+            model("U1:0", "U1", &pcb_path),
+            model("U1:1", "U1", &mcu_path),
+            model("mirror-U1:0", "U1", &pcb_path),
+            back_mcu,
+            model("U1:source", "U1", "models/mcu.step"),
+            model("U1:stray", "U1", &mcu_path),
+        ];
+        let parts = BTreeMap::from([
+            ("U1:0".to_owned(), "left/U1".to_owned()),
+            ("U1:1".to_owned(), "left/U1".to_owned()),
+            ("mirror-U1:0".to_owned(), "mirror/left/U1".to_owned()),
+            ("mirror-U1:1".to_owned(), "mirror/left/U1".to_owned()),
+            ("U1:source".to_owned(), "left/U1".to_owned()),
+        ]);
+        let groups = socket_model_explosion_groups(&models, &parts);
+        assert_eq!(
+            groups,
+            BTreeMap::from([
+                ("U1:0".to_owned(), "pcb".to_owned()),
+                ("U1:1".to_owned(), "mcu:left/U1".to_owned()),
+                ("mirror-U1:0".to_owned(), "pcb".to_owned()),
+                ("mirror-U1:1".to_owned(), "mcu:mirror/left/U1".to_owned()),
+            ]),
+            "PCB rows ride pcb, MCU rows ride their mapped part across halves and sides"
+        );
+        assert!(
+            !groups.contains_key("U1:source"),
+            "rendered source MCU models keep no group and ride the PCB as before"
+        );
+        assert!(
+            !groups.contains_key("U1:stray"),
+            "unmapped rows keep no group instead of guessing a part"
+        );
     }
 
     #[test]

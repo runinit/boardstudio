@@ -6,7 +6,7 @@
 use super::assembly_projection::case_display_selection_id;
 pub use super::assembly_projection::{
     CaseAssemblyLayer, CaseComponentLayer, LayerAvailability, assembly_layers_with_stack,
-    physical_component_layers, standard_assembly_layers,
+    physical_component_layers, socket_component_layers, standard_assembly_layers,
 };
 use crate::case_display::CaseDisplay;
 use crate::ui::{

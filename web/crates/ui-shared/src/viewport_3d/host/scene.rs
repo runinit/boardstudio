@@ -1,4 +1,5 @@
 use super::*;
+use crate::viewport_3d::assembly_projection::socket_model_explosion_groups;
 use crate::viewport_3d::geometry::{
     ProceduralLayoutFilter, board_packet, cad_decal, enabled_board_reference, layout_models_value,
     layout_module_bodies, legacy_key_bindings, procedural_layout_geometry, reference_packet,
@@ -114,6 +115,7 @@ pub(super) fn project_source(
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
     let mut module_bodies = Vec::new();
     let mut layout_document = None;
+    let mut socket_groups = None;
     let mut reference = None;
     let (thickness, contours, pcb) = match source {
         ViewportSource::Case(case) => {
@@ -124,6 +126,12 @@ pub(super) fn project_source(
                 .board_reference
                 .as_ref()
                 .filter(|reference| reference.enabled);
+            // Socket hardware rides its ownership side via the preview's
+            // part mapping (mirrored halves already disambiguated there).
+            socket_groups = Some(socket_model_explosion_groups(
+                &preview.preview.models,
+                &preview.model_parts,
+            ));
             // Placeholders are keyed by Part ID: a model delivered for one mirrored
             // half never hides the other half's placeholder.
             let delivered_parts = layout_delivered_parts(preview, model_rows);
@@ -182,7 +190,13 @@ pub(super) fn project_source(
             (board.thickness, &preview.contours, Some(&preview.preview))
         }
     };
-    let models = model_entries(&mut bodies, &mut layers, model_rows, layout_document);
+    let models = model_entries(
+        &mut bodies,
+        &mut layers,
+        model_rows,
+        layout_document,
+        socket_groups.as_ref(),
+    );
     if !matches!(source, ViewportSource::Parts(..)) {
         append_keycap_bodies_for_scope(
             &mut bodies,

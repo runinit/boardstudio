@@ -923,3 +923,70 @@ fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across
     crate::viewport_3d::clear_warm_projection_cache();
     assert!(WARM_BASE_SCENE.with(|slot| slot.borrow().upgrade().is_none()));
 }
+
+#[test]
+fn socket_models_keep_per_instance_groups_while_sharing_cached_mesh_buffers() {
+    use boardstudio_web_runtime::model_delivery::{DeliveredModel, ValidatedMesh};
+    use std::collections::BTreeMap;
+
+    // Mirrored halves share one decoded mesh allocation (cached reuse) but
+    // ride distinct explosion groups per half's part mapping.
+    let mesh = Rc::new(ValidatedMesh {
+        positions: Rc::from([0_f32; 9].as_slice()),
+        normals: Rc::from([0_f32; 9].as_slice()),
+        colors: None,
+        step_bounds: None,
+        vendor_step: None,
+    });
+    let rows = ModelDeliveryRows {
+        delivered: vec![
+            DeliveredModel {
+                id: "U1:1".into(),
+                mesh: mesh.clone(),
+                matrix: None,
+            },
+            DeliveredModel {
+                id: "mirror-U1:1".into(),
+                mesh: mesh.clone(),
+                matrix: None,
+            },
+            DeliveredModel {
+                id: "U1:source".into(),
+                mesh: mesh.clone(),
+                matrix: None,
+            },
+        ],
+        ..ModelDeliveryRows::default()
+    };
+    let socket_groups = BTreeMap::from([
+        ("U1:1".to_owned(), "mcu:left/U1".to_owned()),
+        ("mirror-U1:1".to_owned(), "mcu:mirror/left/U1".to_owned()),
+    ]);
+    let mut bodies = Vec::new();
+    let mut layers = Vec::new();
+    let models = model_entries(
+        &mut bodies,
+        &mut layers,
+        Some(&rows),
+        None,
+        Some(&socket_groups),
+    );
+    assert_eq!(models.len(), 3);
+    assert_eq!(
+        models[0].explosion_group.as_deref(),
+        Some("mcu:left/U1"),
+        "primary half pins travel with their MCU"
+    );
+    assert_eq!(
+        models[1].explosion_group.as_deref(),
+        Some("mcu:mirror/left/U1"),
+        "mirrored half pins travel with their own MCU despite shared buffers"
+    );
+    assert_eq!(
+        models[2].explosion_group, None,
+        "rendered source MCU models keep no group and ride the PCB as before"
+    );
+    assert!(Rc::ptr_eq(&models[0].positions, &models[1].positions));
+    assert!(Rc::ptr_eq(&models[0].normals, &models[1].normals));
+    assert!(bodies.is_empty(), "board models never become module bodies");
+}
