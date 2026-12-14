@@ -106,6 +106,14 @@ pub(super) fn resolve_horizontal_envelope(
     let style = spec.style;
     let carrier = effective_carrier(spec);
     let two_piece = spec.two_piece;
+    // Fail invalid overlap specs before planning: suspension, closures, and
+    // rails resolve against the structural envelope, and an invalid skirt
+    // spec must never reach shell-dependent stages. The envelope math below
+    // intentionally ignores overlap otherwise, so the structural contour
+    // (interior fit, suspension, closures, rails) never shrinks or shifts.
+    if let Some(overlap) = two_piece.and_then(|two_piece| two_piece.overlap.as_ref()) {
+        overlap.validate()?;
+    }
     let clearance = config.clearance.max(settings.tolerance);
     let compressed = foam.compressed_thickness();
     let travel = spec.compression.downward_travel_mm;

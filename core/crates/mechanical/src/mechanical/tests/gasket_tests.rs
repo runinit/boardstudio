@@ -2386,3 +2386,400 @@ fn invalid_saved_support_anchor_degrades_to_an_editable_fit_error() {
         rerun.diagnostics
     );
 }
+
+// Wave 2 lane D: overlapping-shell integration on the gasket path. Overlap
+// must preserve the structural contour (suspension, screws, magnets, rails,
+// travel, preload) while suppressing the redundant magnetic step, seating an
+// optional non-suspension seam seal, and keeping bottom-up drivers clear.
+
+fn overlap_spec(seam_gasket: Option<SeamGasketSpec>) -> ShellOverlapSpec {
+    ShellOverlapSpec {
+        drop_mm: 6.0,
+        skirt_thickness_mm: 2.0,
+        radial_clearance_mm: 0.2,
+        edge_clearance_mm: 0.5,
+        seam_gasket,
+    }
+}
+
+fn seam_gasket_spec() -> SeamGasketSpec {
+    SeamGasketSpec {
+        thickness_mm: 1.0,
+        width_mm: 1.5,
+    }
+}
+
+fn gasket_architecture_with(
+    document: &mut ProjectDoc,
+    closure: CaseClosureSpec,
+    two_piece: Option<TwoPieceSpec>,
+) {
+    document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure,
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece,
+    };
+}
+
+fn resolve_with_closure(
+    closure: CaseClosureSpec,
+    overlap: Option<ShellOverlapSpec>,
+) -> (ProjectDoc, Vec<Contour>, MechanicalAssembly) {
+    let (mut document, contours) = rectangle_gasket_fixture();
+    let mut spec = two_piece_spec(2.0, None, None);
+    spec.overlap = overlap;
+    gasket_architecture_with(&mut document, closure, Some(spec));
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    (document, contours, assembly)
+}
+
+fn magnet_closure() -> CaseClosureSpec {
+    CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.15,
+        min_per_half: 4,
+    }
+}
+
+fn has_alignment_step(assembly: &MechanicalAssembly) -> bool {
+    assembly.case.bodies.iter().any(|entry| {
+        entry
+            .body
+            .ops
+            .iter()
+            .any(|op| op.id().starts_with("alignment-"))
+    })
+}
+
+#[test]
+fn overlap_preserves_suspension_closures_rails_preload_and_structure() {
+    for (name, closure) in [
+        ("screws", CaseClosureSpec::default_screws()),
+        ("magnets", magnet_closure()),
+        ("rails", CaseClosureSpec::default_magnetic_rails()),
+    ] {
+        let (_, _, flush) = resolve_with_closure(closure.clone(), None);
+        assert!(!flush.generation_blocked, "{name}: {:?}", flush.diagnostics);
+        let (_, _, overlapped) = resolve_with_closure(closure, Some(overlap_spec(None)));
+        assert!(
+            !overlapped.generation_blocked,
+            "{name}: {:?}",
+            overlapped.diagnostics
+        );
+        // Suspension records carry z (= contact) and thickness (= compressed):
+        // full equality pins unchanged seats, travel datums, and preload.
+        assert_eq!(overlapped.gasket_supports, flush.gasket_supports, "{name}");
+        assert_eq!(
+            overlapped.suggested_mounts, flush.suggested_mounts,
+            "{name}"
+        );
+        assert_eq!(overlapped.magnetic_rails, flush.magnetic_rails, "{name}");
+        assert_eq!(
+            body(&overlapped, "bottom").contours,
+            body(&flush, "bottom").contours,
+            "{name} structural outer"
+        );
+        assert_eq!(
+            body(&overlapped, "top-case").body.z,
+            body(&flush, "top-case").body.z,
+            "{name} parting"
+        );
+    }
+}
+
+#[test]
+fn overlap_screw_path_without_seam_is_byte_identical_to_flush() {
+    let (_, _, flush) = resolve_with_closure(CaseClosureSpec::default_screws(), None);
+    let (_, _, overlapped) =
+        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    assert_prepares(&overlapped);
+    // Blind receiver seats (roof + grip stack) lower identically.
+    for id in ["bottom", "top-case"] {
+        assert_eq!(
+            body(&overlapped, id).body.ops,
+            body(&flush, id).body.ops,
+            "{id}"
+        );
+    }
+    assert_eq!(overlapped.generated_hardware, flush.generated_hardware);
+    let ids = |assembly: &MechanicalAssembly| {
+        assembly
+            .diagnostics
+            .iter()
+            .map(|finding| finding.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&overlapped), ids(&flush));
+}
+
+#[test]
+fn overlap_suppresses_automatic_magnetic_step_but_keeps_authored_lip() {
+    // Flush magnetic closure builds the interlocking step (control).
+    let (_, _, flush) = resolve_with_closure(magnet_closure(), None);
+    assert!(!flush.generation_blocked, "{:?}", flush.diagnostics);
+    assert!(has_alignment_step(&flush));
+    // Overlap suppresses the automatic step and says so.
+    let (_, _, overlapped) = resolve_with_closure(magnet_closure(), Some(overlap_spec(None)));
+    assert!(
+        !overlapped.generation_blocked,
+        "{:?}",
+        overlapped.diagnostics
+    );
+    assert!(!has_alignment_step(&overlapped));
+    assert!(
+        overlapped
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "gasket-overlap-step-suppressed"),
+        "{:?}",
+        overlapped.diagnostics
+    );
+    // An authored lip still wins under overlap.
+    let (mut document, contours) = rectangle_gasket_fixture();
+    let mut spec = two_piece_spec(
+        2.0,
+        Some(AlignmentLipSpec {
+            width: 1.0,
+            height: 1.5,
+            radial_clearance: 0.15,
+            vertical_clearance: 0.15,
+        }),
+        None,
+    );
+    spec.overlap = Some(overlap_spec(None));
+    gasket_architecture_with(&mut document, magnet_closure(), Some(spec));
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(has_alignment_step(&assembly));
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "gasket-overlap-step-suppressed"),
+        "{:?}",
+        assembly.diagnostics
+    );
+}
+
+#[test]
+fn seam_gasket_emits_non_suspension_seal_and_bom_without_moving_seats() {
+    for style in [GasketStyle::PoronStrip, GasketStyle::ORing] {
+        let (mut document, contours) = rectangle_gasket_fixture();
+        let mut spec = two_piece_spec(2.0, None, None);
+        spec.overlap = Some(overlap_spec(Some(seam_gasket_spec())));
+        gasket_architecture_with(&mut document, CaseClosureSpec::default_screws(), Some(spec));
+        if let EnclosureArchitecture::Gasket { style: slot, .. } =
+            &mut document.mechanical.as_mut().unwrap().architecture
+        {
+            *slot = style;
+        }
+        let assembly = crate::mechanical::resolve(&document, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{style:?}: {:?}",
+            assembly.diagnostics
+        );
+        assert_prepares(&assembly);
+        // The seal is a soft element with no suspension identity: distinct
+        // IDs, no explosion group, no support record.
+        let seal = body(&assembly, "gasket:seam");
+        assert_eq!(seal.body.role, BodyRole::GasketElement);
+        assert_eq!(seal.body.explosion_group, None);
+        assert!(
+            !seal.body.ops.is_empty(),
+            "{style:?}: seal carries stock ops"
+        );
+        let material = assembly
+            .generated_materials
+            .iter()
+            .find(|material| material.id == "seam-gasket:perimeter")
+            .unwrap_or_else(|| panic!("{style:?}: {:?}", assembly.generated_materials));
+        assert_eq!(material.material.as_deref(), Some("Silicone seam gasket"));
+        assert_close(material.size.y, 1.5);
+        assert_close(material.size.z, 1.0);
+        assert!(material.size.x > 0.0);
+        assert!(
+            assembly
+                .gasket_supports
+                .iter()
+                .all(|support| !support.id.contains("seam")),
+            "{style:?}: seal must not read as a support"
+        );
+        // Suspension seats and parting match the matching seamless run.
+        let mut plain_doc = document.clone();
+        if let EnclosureArchitecture::Gasket {
+            two_piece: Some(spec),
+            ..
+        } = &mut plain_doc.mechanical.as_mut().unwrap().architecture
+        {
+            spec.overlap.as_mut().unwrap().seam_gasket = None;
+        }
+        let seamless = crate::mechanical::resolve(&plain_doc, &contours);
+        assert_eq!(assembly.gasket_supports, seamless.gasket_supports);
+        assert_eq!(
+            body(&assembly, "top-case").body.z,
+            body(&seamless, "top-case").body.z
+        );
+    }
+}
+
+#[test]
+fn seam_groove_violations_block_with_actionable_messages() {
+    for (seam, fragment) in [
+        (
+            SeamGasketSpec {
+                thickness_mm: 1.0,
+                width_mm: 0.2,
+            },
+            "must exceed the overlap radial clearance",
+        ),
+        (
+            SeamGasketSpec {
+                thickness_mm: 1.0,
+                width_mm: 2.2,
+            },
+            "breaks the 2.00 mm minimum wall",
+        ),
+    ] {
+        let (_, _, assembly) = resolve_with_closure(
+            CaseClosureSpec::default_screws(),
+            Some(overlap_spec(Some(seam))),
+        );
+        assert!(assembly.generation_blocked);
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .any(|finding| finding.message.contains(fragment)),
+            "{fragment}: {:?}",
+            assembly.diagnostics
+        );
+    }
+    // Tower-top rule derives from the resolved parting/contact datums.
+    let (_, _, plain) =
+        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let parting = body(&plain, "top-case").body.z.unwrap();
+    let contact = plain.gasket_supports[0].z;
+    let (_, _, assembly) = resolve_with_closure(
+        CaseClosureSpec::default_screws(),
+        Some(overlap_spec(Some(SeamGasketSpec {
+            thickness_mm: parting - contact,
+            width_mm: 1.5,
+        }))),
+    );
+    assert!(assembly.generation_blocked);
+    assert!(
+        assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.message.contains("reaches the suspension seats")),
+        "{:?}",
+        assembly.diagnostics
+    );
+}
+
+#[test]
+fn invalid_overlap_specs_block_with_actionable_messages() {
+    let mut cases = vec![
+        (
+            "drop",
+            ShellOverlapSpec {
+                drop_mm: 0.0,
+                ..overlap_spec(None)
+            },
+            "Overlap drop",
+        ),
+        (
+            "thickness",
+            ShellOverlapSpec {
+                skirt_thickness_mm: 0.0,
+                ..overlap_spec(None)
+            },
+            "Overlap skirt thickness",
+        ),
+        (
+            "radial",
+            ShellOverlapSpec {
+                radial_clearance_mm: -0.1,
+                ..overlap_spec(None)
+            },
+            "Overlap radial clearance",
+        ),
+        (
+            "edge",
+            ShellOverlapSpec {
+                edge_clearance_mm: -0.5,
+                ..overlap_spec(None)
+            },
+            "Overlap edge clearance",
+        ),
+        (
+            "seam",
+            overlap_spec(Some(SeamGasketSpec {
+                thickness_mm: 0.0,
+                width_mm: 1.5,
+            })),
+            "Seam gasket thickness",
+        ),
+    ];
+    for (name, spec, fragment) in cases.drain(..) {
+        let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(spec));
+        assert!(assembly.generation_blocked, "{name}");
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .any(|finding| finding.message.contains(fragment)),
+            "{name}: {:?}",
+            assembly.diagnostics
+        );
+    }
+}
+
+#[test]
+fn deep_overlap_keeps_bottom_up_screw_installation() {
+    let (_, _, plain) =
+        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let parting = body(&plain, "top-case").body.z.unwrap();
+    let bottom_z = body(&plain, "bottom").body.extrude_z_span().unwrap().0;
+    // Drop past the screw-head plane so the driver meets the skirt in Z; the
+    // M2 driver still fits and the joint installation is unchanged. (Tight
+    // shrouds blocking live in the closures unit suite, where the wall gap
+    // is directly controllable.)
+    let drop = parting - bottom_z + 2.0;
+    let mut deep = overlap_spec(None);
+    deep.drop_mm = drop;
+    let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(deep));
+    assert!(
+        !assembly.generation_blocked,
+        "M2 driver fits the shroud: {:?}",
+        assembly.diagnostics
+    );
+    let joint_ops = |assembly: &MechanicalAssembly| {
+        ["bottom", "top-case"]
+            .iter()
+            .flat_map(|id| {
+                body(assembly, id)
+                    .body
+                    .ops
+                    .iter()
+                    .map(|op| op.id().to_string())
+            })
+            .filter(|id| {
+                ["bore:", "head:", "insert:", "tap:"]
+                    .iter()
+                    .any(|prefix| id.starts_with(prefix))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(joint_ops(&assembly), joint_ops(&plain));
+    assert!(!joint_ops(&assembly).is_empty());
+    assert_eq!(assembly.generated_hardware, plain.generated_hardware);
+}

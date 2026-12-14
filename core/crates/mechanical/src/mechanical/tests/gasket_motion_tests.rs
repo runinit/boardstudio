@@ -386,3 +386,105 @@ fn foam_clears_supports_only_within_its_swept_height() {
             .contains("pcb-reference")
     );
 }
+
+#[test]
+fn skirt_like_stock_inside_swept_envelope_fails_motion_validation() {
+    use crate::test_support::rect_points;
+    let (document, contours) = rectangle_build();
+    let config = document.mechanical.as_ref().unwrap().clone();
+    let mut assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    validate(&config, &assembly, &[]).unwrap();
+    let top = assembly
+        .case
+        .bodies
+        .iter()
+        .position(|body| body.body.id == "top-case")
+        .unwrap();
+    // Fixed stock far outboard of the swept assembly stays silent.
+    let bottom = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "bottom")
+        .unwrap();
+    let outer_points: Vec<Vec2> = bottom
+        .contours
+        .iter()
+        .flat_map(|ring| ring.points.clone())
+        .collect();
+    let max = crate::geometry2d::points_bounds(&outer_points).1;
+    let outboard = rect_points(max.x + 10.0, max.y / 2.0, max.x + 14.0, max.y / 2.0 + 4.0);
+    assembly.case.bodies[top]
+        .body
+        .ops
+        .push(support("skirt-wall:outboard", &outboard, 0.05, 0.5));
+    validate(&config, &assembly, &[]).unwrap();
+    // The same wall crossing the PCB sweep (proven PCB footprint from the
+    // hard-stop suite) fails at the upward travel extreme.
+    assembly.case.bodies[top].body.ops.pop();
+    let points = rect_points(20.0, 20.0, 24.0, 24.0);
+    assembly.case.bodies[top]
+        .body
+        .ops
+        .push(support("skirt-wall:inboard", &points, 0.05, 0.5));
+    let error = validate(&config, &assembly, &[]).unwrap_err();
+    assert!(
+        error.contains("pcb-reference collides with top-case during upward travel"),
+        "{error}"
+    );
+    assert!(error.contains("Z clearance deficit 0.100 mm"), "{error}");
+}
+
+#[test]
+fn seam_gasket_body_never_blocks_motion() {
+    use crate::test_support::{rect_points, two_piece_spec};
+    let (mut document, contours) = rectangle_build();
+    let mut spec = two_piece_spec(2.0, None, None);
+    spec.overlap = Some(ShellOverlapSpec {
+        drop_mm: 6.0,
+        skirt_thickness_mm: 2.0,
+        radial_clearance_mm: 0.2,
+        edge_clearance_mm: 0.5,
+        seam_gasket: Some(SeamGasketSpec {
+            thickness_mm: 1.0,
+            width_mm: 1.5,
+        }),
+    });
+    document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: Some(spec),
+    };
+    let config = document.mechanical.as_ref().unwrap().clone();
+    let mut assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:gasket-motion"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    validate(&config, &assembly, &[]).unwrap();
+    // Even seam-body stock crossing the PCB sweep stays silent: soft
+    // elements never obstruct motion, unlike fixed skirt walls.
+    let seam = assembly
+        .case
+        .bodies
+        .iter()
+        .position(|body| body.body.id == "gasket:seam")
+        .unwrap();
+    let points = rect_points(20.0, 20.0, 24.0, 24.0);
+    assembly.case.bodies[seam]
+        .body
+        .ops
+        .push(support("seam:sweep-crossing", &points, 0.05, 0.5));
+    validate(&config, &assembly, &[]).unwrap();
+}
