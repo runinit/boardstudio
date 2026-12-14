@@ -1059,8 +1059,7 @@ mod tests {
             &body(ops.clone(), Pose3::IDENTITY),
             &PreviewOptions::default(),
         )
-        .err()
-        .expect("two disjoint slabs must fail when allow_multi_shell is false");
+        .expect_err("two disjoint slabs must fail when allow_multi_shell is false");
         assert!(
             err.contains("disconnected shells") && err.contains("allow_multi_shell"),
             "{err}"
@@ -1125,8 +1124,7 @@ mod tests {
             &body(ops.clone(), Pose3::IDENTITY),
             &PreviewOptions::default(),
         )
-        .err()
-        .expect("severed bosses must fail when allow_multi_shell is false");
+        .expect_err("severed bosses must fail when allow_multi_shell is false");
         assert!(
             err.contains("disconnected shells") && err.contains("allow_multi_shell"),
             "{err}"
