@@ -41,6 +41,8 @@ BATTERY_HEIGHT_MAP_LEGEND = '[data-testid="battery-height-map-legend"]'
 BATTERY_SECTION_TOGGLE = '[data-testid="battery-section-toggle"]'
 BATTERY_SECTION_SVG = '[data-testid="battery-section-svg"]'
 BATTERY_SECTION_TEXT = '[data-testid="battery-section-text"]'
+CASE_EDIT_HANDLE_PREFIXES = ("gasket-handle:", "case-mount:", "mag-rail-handle:")
+CASE_EDIT_HANDLE_EXACT_IDS = ("case-battery", "case-battery-rotate")
 # Locked CMR-2B choice labels (plan: Continuous Magnetic Rails).
 CLOSURE_LABELS = {"screws": "Screws", "magnets": "Magnets", "magnetic-rails": "Magnetic rails"}
 RAIL_PROFILE_LABELS = {"bar": "Bar strip", "disc-array": "Circular disc array"}
@@ -981,15 +983,10 @@ class Smoke:
             "exact geometry after adding mount", 120)
         return mount_id
 
-    def case_live_drag(self):
-        self.observe_case_live()
-        self.prepare_case_live()
-        self.case_canvas_rect()
-        # Stash a renderer instance for pick scans via one canonical upload.
-        wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
-
+    def assert_idle_handles_hidden(self, label="outside edit mode"):
         # Outside any active edit mode (49323b32a), Case edit handles stay hidden and unpickable.
         idle_handles = self.evaluate("""(() => {
+            const [prefixes, exactIds] = arguments;
             const probe = window.caseLive;
             const canvas = document.querySelector('canvas[data-scene-submissions]');
             if (!probe?.renderer || !canvas) return null;
@@ -1002,22 +999,25 @@ class Smoke:
                     if (document.elementFromPoint(rect.left + x, rect.top + y) !== canvas) continue;
                     let id = null;
                     try { id = probe.renderer.pick(x * scaleX, y * scaleY); } catch { return null; }
-                    if (id && (
-                        id.startsWith('gasket-handle:')
-                        || id.startsWith('case-mount:')
-                        || id.startsWith('case-magnetic-rail:')
-                        || id === 'case-battery'
-                        || id === 'case-battery-rotate'
-                    )) {
+                    if (id && (prefixes.some(prefix => id.startsWith(prefix)) || exactIds.includes(id))) {
                         found.push(id);
                     }
                 }
             }
             return found;
-        })()""")
+        })()""", list(CASE_EDIT_HANDLE_PREFIXES), list(CASE_EDIT_HANDLE_EXACT_IDS))
         require(idle_handles == [],
-                f"expected hidden edit handles when edit mode is inactive, picked {idle_handles}")
-        print("PASS Case idle handles stay hidden outside edit mode", flush=True)
+                f"expected hidden edit handles {label}, picked {idle_handles}")
+        print(f"PASS Case idle handles stay hidden {label}", flush=True)
+
+    def case_live_drag(self):
+        self.observe_case_live()
+        self.prepare_case_live()
+        self.case_canvas_rect()
+        # Stash a renderer instance for pick scans via one canonical upload.
+        wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
+
+        self.assert_idle_handles_hidden("outside edit mode")
 
         # --- Gasket drag: red over a blocker before pointer-up, clear, save.
         self.button("Edit gaskets")
@@ -1292,6 +1292,8 @@ class Smoke:
         print("PASS Case magnetic closure switch to discrete Magnets", flush=True)
         self.select_closure("magnetic-rails")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry back on magnetic rails", 120)
+        wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
+        self.assert_idle_handles_hidden("with magnetic rails outside edit mode")
         placement_before = self.project()
 
         # --- Translucent dual-half preview plus rail resize/drag/highlight.

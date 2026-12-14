@@ -514,6 +514,37 @@ class DragBrowserTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "cleared frame"):
                 stale_cancel.case_battery_tour()
 
+    def test_idle_handles_hidden_checks_mag_rail_handle_prefix_and_magnetic_tour_coverage(self):
+        self.assertEqual(
+            drag.CASE_EDIT_HANDLE_PREFIXES,
+            ("gasket-handle:", "case-mount:", "mag-rail-handle:"),
+        )
+        self.assertNotIn("case-magnetic-rail:", drag.CASE_EDIT_HANDLE_PREFIXES)
+        self.assertEqual(
+            drag.CASE_EDIT_HANDLE_EXACT_IDS,
+            ("case-battery", "case-battery-rotate"),
+        )
+
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(return_value=[])
+        with patch("sys.stdout", new=io.StringIO()) as stdout:
+            smoke.assert_idle_handles_hidden("with magnetic rails outside edit mode")
+        self.assertIn("PASS Case idle handles stay hidden with magnetic rails outside edit mode", stdout.getvalue())
+        js, prefixes, exact_ids = smoke.evaluate.call_args.args
+        self.assertEqual(prefixes, ["gasket-handle:", "case-mount:", "mag-rail-handle:"])
+        self.assertEqual(exact_ids, ["case-battery", "case-battery-rotate"])
+        self.assertIn("prefixes.some(prefix => id.startsWith(prefix))", js)
+
+        for bad_return in (["mag-rail-handle:rail-1"], None):
+            with self.subTest(bad_return=bad_return):
+                bad_smoke = drag.Smoke(Mock())
+                bad_smoke.evaluate = Mock(return_value=bad_return)
+                with self.assertRaisesRegex(RuntimeError, "hidden edit handles"):
+                    bad_smoke.assert_idle_handles_hidden("with magnetic rails outside edit mode")
+
+        source = Path(drag.__file__).read_text(encoding="utf-8")
+        self.assertIn('self.assert_idle_handles_hidden("with magnetic rails outside edit mode")', source)
+
 
 if __name__ == "__main__":
     unittest.main()
