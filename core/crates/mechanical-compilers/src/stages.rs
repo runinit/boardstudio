@@ -6,14 +6,13 @@
 //! orchestration in [`crate::resolve`] stays a readable stage pipeline.
 //! Diagnostic content and ordering are unchanged: helpers push the same
 //! findings the inline blocks produced.
-use crate::compilers::shared as compilers;
 use crate::construction;
 use crate::mechanical::datums;
 use crate::mechanical::inputs;
 use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
 use crate::mechanical::outline_prep::{self, BaseKeepouts, PlacementGeometry};
 use crate::mechanical::placement;
-use crate::mechanical::stack::{frame_dimensions_are_valid, resolve_profiles};
+use crate::mechanical::stack::resolve_profiles;
 use crate::mechanical::types::MechanicalResolver;
 use crate::model::*;
 
@@ -34,111 +33,32 @@ pub(super) fn select_effective_config(
 /// bosses and keep whichever layout fits more closures.
 ///
 /// Returns the winning `(frame_contours, placement, floor_z)`, applying the
-/// winning assembly to `resolver.result` exactly as the inline probe did.
-// Eight explicit stage inputs (the project-wide proposal cache rides along so
-// repeated probe/seed searches hit it); bundling them would only obscure the
-// pipeline.
+/// winning assembly to `resolver.result` via [`outline_prep::probe_winning_bezel_frame`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_bezel_probe(
     resolver: &mut MechanicalResolver<'_>,
     contours: &[Contour],
     frame_contours: Vec<Contour>,
-    mut placement: PlacementGeometry,
+    placement: PlacementGeometry,
     base_keepouts: &BaseKeepouts,
     base_board_contours: Option<&[Contour]>,
     base_diagnostics: Vec<Finding>,
-    mut proposals: Option<&mut placement::ClosureProposalCache>,
+    proposals: Option<&mut placement::ClosureProposalCache>,
 ) -> (Vec<Contour>, PlacementGeometry, f64) {
-    let mut frame_contours = frame_contours;
-    let mut floor_z = placement.floor_z;
-    let precision_plate_mount = matches!(
-        resolver.config.architecture,
-        EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. }
-    );
-    let gasket = resolver.config.architecture.is_gasket();
-    let sheet = construction::uses_sheet_bottom(resolver.config);
-    let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
-    // Note: keep auto bezel expansion before finalizing battery/closures if closure bezel needs space.
-    if !gasket
-        && !sheet
-        && !monolithic_tray
-        && !precision_plate_mount
-        && resolver.config.effective_closure_mounts().is_none()
-    {
-        let switches = placement
-            .keepouts
-            .entries()
-            .iter()
-            .filter(|entry| entry.kind == KeepoutKind::SwitchHousing)
-            .count();
-        let initial = placement::closures_with_cache(
-            resolver.config,
-            contours,
-            &resolver.result.plate_contours,
-            &placement.keepouts,
-            resolver.config.plate_to_pcb - floor_z,
-            proposals.as_deref_mut(),
-        );
-        if switches >= 1
-            && initial.len() < placement::target_count(contours)
-            && frame_dimensions_are_valid(resolver.config)
-        {
-            // Expand only the case bezel outward so closure bosses can sit outside a snug PCB
-            // without slicing into PCB corners.
-            let closure_boss_r = 2.7 / 2.0 + placement::radial_wall(resolver.config);
-            let extra = 2.0 * closure_boss_r + resolver.config.clearance.max(0.2) + 0.6;
-            let mut expanded_diagnostics = base_diagnostics;
-            let mut expanded_blocked = resolver.result.generation_blocked;
-            let (expanded_frame, expanded_ok) = crate::mechanical::types::expand_frame_contours(
-                resolver.document,
-                resolver.config,
-                contours,
-                extra,
-                &mut expanded_diagnostics,
-                &mut expanded_blocked,
-            );
-            if expanded_ok {
-                // Keep the resolved switch cutouts on the probed plate so
-                // closure search and winning `plate_contours` match.
-                let mut expanded_plate = if let Some(base) = base_board_contours {
-                    base.to_vec()
-                } else {
-                    expanded_frame.clone()
-                };
-                expanded_plate.extend(
-                    resolver
-                        .result
-                        .plate_contours
-                        .iter()
-                        .filter(|contour| contour.hole)
-                        .cloned(),
-                );
-                let expanded_placement = outline_prep::apply_frame_ports(
-                    resolver.document,
-                    resolver.config,
-                    base_keepouts.clone(),
-                    &expanded_frame,
-                    &mut expanded_diagnostics,
-                );
-                let expanded_closures = placement::closures_with_cache(
-                    resolver.config,
-                    contours,
-                    &expanded_plate,
-                    &expanded_placement.keepouts,
-                    resolver.config.plate_to_pcb - expanded_placement.floor_z,
-                    proposals,
-                );
-                if expanded_closures.len() > initial.len() {
-                    frame_contours = expanded_frame;
-                    placement = expanded_placement;
-                    floor_z = placement.floor_z;
-                    resolver.result.diagnostics = expanded_diagnostics;
-                    resolver.result.plate_contours = expanded_plate;
-                }
-            }
-        }
-    }
-    (frame_contours, placement, floor_z)
+    outline_prep::probe_winning_bezel_frame(
+        resolver.document,
+        resolver.config,
+        contours,
+        frame_contours,
+        placement,
+        base_keepouts,
+        base_board_contours,
+        &mut resolver.result.plate_contours,
+        &mut resolver.result.diagnostics,
+        resolver.result.generation_blocked,
+        base_diagnostics,
+        proposals,
+    )
 }
 
 /// Resolve the automatic wireless battery against the settled keepouts,

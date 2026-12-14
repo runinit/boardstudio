@@ -107,8 +107,7 @@ pub trait BatteryObstacleQuery {
     ) -> Vec<(String, KeepoutKind, UnknownObstacleReason)> {
         let mut unknowns = Vec::new();
         self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, purpose, z_range| {
-            if owner != "battery"
-                && kind != KeepoutKind::BatteryAndCable
+            if kind != KeepoutKind::BatteryAndCable
                 && let ObstaclePurpose::Unknown(reason) = purpose
                 && ranges
                     .iter()
@@ -133,8 +132,7 @@ pub trait BatteryObstacleQuery {
         self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, purpose, z_range| {
             let intersects = (z_range.0 < z_max - 1e-6 && z_range.1 > z_min + 1e-6)
                 || is_protected_underside_access(kind, purpose, z_range, pcb_bottom, z_min);
-            if owner != "battery"
-                && kind != KeepoutKind::BatteryAndCable
+            if kind != KeepoutKind::BatteryAndCable
                 && !matches!(purpose, ObstaclePurpose::Unknown(_))
                 && intersects
             {
@@ -218,10 +216,32 @@ pub fn format_mm_for_violation(value: f64, required_mm: f64, limit_mm: f64) -> S
     format!("{value:.decimals$}")
 }
 
-/// Formats a positive violation delta with non-zero precision (`1..=6` decimals).
+/// Canonical vertical tolerance for optional `max_height_mm` checks
+/// (matching compiler and placement solver).
+pub const HEIGHT_TOLERANCE_MM: f64 = 1e-6;
+
+/// Canonical height-cap exceedance check matching compiler and solver (`height > limit + 1e-6`).
+pub fn exceeds_height_limit(height_mm: f64, limit_mm: f64) -> bool {
+    height_mm.is_finite()
+        && limit_mm.is_finite()
+        && limit_mm > 0.0
+        && height_mm > limit_mm + HEIGHT_TOLERANCE_MM
+}
+
+/// Formats a positive violation delta without inflating sub-`0.1 mm` values (`1..=6` decimals).
 pub fn format_excess_mm(excess: f64) -> String {
     let magnitude = excess.abs();
-    format_mm_for_violation(magnitude, magnitude, 0.0)
+    if !magnitude.is_finite() || magnitude <= 0.0 {
+        return "0.0".to_owned();
+    }
+    let mut decimals = 6;
+    for d in 1..=6 {
+        if magnitude >= 10_f64.powi(-(d as i32)) - 1e-12 {
+            decimals = d;
+            break;
+        }
+    }
+    format!("{magnitude:.decimals$}")
 }
 impl BatteryObstacleQuery for KeepoutMap {
     fn pcb_bottom(&self) -> f64 {
@@ -1459,5 +1479,68 @@ mod tests {
                 .iter()
                 .any(|h| h.owner_id == "enc1" && h.kind == KeepoutKind::ComponentBody)
         );
+
+        // 4. Shared tolerance and delta helpers stay exact without 0.1 mm inflation.
+        assert!(!exceeds_height_limit(18.000001, 18.0));
+        assert!(exceeds_height_limit(18.000002, 18.0));
+        assert_eq!(format_excess_mm(0.06), "0.06");
+        assert_eq!(format_excess_mm(0.05), "0.05");
+        assert_eq!(format_excess_mm(0.9), "0.9");
+        assert_eq!(format_excess_mm(0.000002), "0.000002");
+
+        // 5. An obstacle of another kind named `"battery"` must never be excluded
+        //    alongside the typed `KeepoutKind::BatteryAndCable` envelope.
+        let mut collide_map = KeepoutMap::from_configuration(&c);
+        collide_map.add_with_purpose(
+            "battery",
+            KeepoutKind::PortAccessCorridor,
+            ObstaclePurpose::Protected,
+            rectangle(45., 30., 55., 40.).points,
+            (-3.0, -1.6),
+        );
+        collide_map.add_with_purpose(
+            "battery",
+            KeepoutKind::ComponentBody,
+            ObstaclePurpose::Unknown(UnknownObstacleReason::MissingGeometry),
+            rectangle(45., 30., 55., 40.).points,
+            (-3.5, -1.6),
+        );
+        let probe_pts = rectangle(45., 30., 55., 40.).points;
+        let probe_bounds = points_bounds(&probe_pts);
+        assert!(collide_map.overlaps_protected_underside(&probe_pts, probe_bounds, -9.0));
+        let collide_hits =
+            collide_map.all_overlaps_excluding_battery(&probe_pts, probe_bounds, -9.0, -3.0);
+        assert!(
+            collide_hits
+                .iter()
+                .any(|h| h.owner_id == "battery" && h.kind == KeepoutKind::PortAccessCorridor),
+            "expected PortAccessCorridor named battery to remain enforced: {collide_hits:?}"
+        );
+        assert!(
+            !collide_hits
+                .iter()
+                .any(|h| h.kind == KeepoutKind::BatteryAndCable)
+        );
+        let collide_unknowns = collide_map.unknown_obstacles_in_ranges(
+            &probe_pts,
+            probe_bounds,
+            &[(-9.0, -3.0), (-3.0, -1.6)],
+        );
+        assert!(collide_unknowns.iter().any(|(owner, kind, reason)| {
+            owner == "battery"
+                && *kind == KeepoutKind::ComponentBody
+                && *reason == UnknownObstacleReason::MissingGeometry
+        }));
+        let collide_fit = solve_battery_fit(&context(&c, &board), Some(&b), &collide_map);
+        assert!(collide_fit.findings.iter().any(|f| matches!(
+            &f.reason,
+            BatteryBlockReason::ObstacleIntersection(hit)
+                if hit.owner_id == "battery" && hit.kind == KeepoutKind::PortAccessCorridor
+        )));
+        assert!(collide_fit.findings.iter().any(|f| matches!(
+            &f.reason,
+            BatteryBlockReason::UnknownObstacle { owner_id, kind, .. }
+                if owner_id == "battery" && *kind == KeepoutKind::ComponentBody
+        )));
     }
 }

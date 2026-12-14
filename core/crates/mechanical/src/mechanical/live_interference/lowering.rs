@@ -24,6 +24,7 @@ pub(super) struct Lowered {
     pub(super) target_id: String,
     pub(super) shapes: Vec<LoweredShape>,
     pub(super) ignore_owners: Vec<String>,
+    pub(super) ignore_battery_keepout: bool,
     pub(super) wall_required: f64,
 }
 
@@ -225,6 +226,7 @@ fn lower_magnet_mount(snapshot: &LiveClearanceSnapshot, mount: &Mount) -> Option
             )?,
         ],
         ignore_owners: vec![mount.id.clone()],
+        ignore_battery_keepout: false,
         wall_required: 0.0,
     })
 }
@@ -262,6 +264,7 @@ pub(super) fn lower_rail(
         target_id: rail.id.clone(),
         shapes,
         ignore_owners: vec![rail.id.clone()],
+        ignore_battery_keepout: false,
         wall_required: 0.0,
     })
 }
@@ -456,6 +459,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
                 target_id: support.id.clone(),
                 shapes,
                 ignore_owners,
+                ignore_battery_keepout: false,
                 wall_required: snapshot.minimum_wall,
             })
         }
@@ -467,6 +471,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
                 snapshot.clearance,
             )?],
             ignore_owners: vec![tab_id.clone()],
+            ignore_battery_keepout: false,
             wall_required: snapshot.minimum_wall,
         }),
         DragTarget::MagneticRail { rail } => lower_rail(snapshot, rail),
@@ -503,6 +508,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
                 target_id: mount.id.clone(),
                 shapes,
                 ignore_owners: vec![mount.id.clone()],
+                ignore_battery_keepout: false,
                 wall_required: required,
             })
         }
@@ -514,6 +520,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             target_id: opening_id.clone(),
             shapes: vec![shape(points.clone(), *z, snapshot.clearance)?],
             ignore_owners: vec![opening_id.clone()],
+            ignore_battery_keepout: false,
             wall_required: snapshot.clearance,
         }),
         DragTarget::Battery { battery } => {
@@ -532,7 +539,8 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             Some(Lowered {
                 target_id: "battery".into(),
                 shapes: vec![shape(points, z_band, 0.0)?],
-                ignore_owners: vec!["battery".into()],
+                ignore_owners: Vec::new(),
+                ignore_battery_keepout: true,
                 wall_required: 0.0,
             })
         }
@@ -544,6 +552,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             target_id: part_id.clone(),
             shapes: vec![shape(footprint.clone(), *z, snapshot.clearance)?],
             ignore_owners: vec![part_id.clone()],
+            ignore_battery_keepout: false,
             wall_required: snapshot.clearance,
         }),
     }

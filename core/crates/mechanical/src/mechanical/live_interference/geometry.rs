@@ -203,6 +203,17 @@ fn blocker_kind(kind: KeepoutKind, is_mount_owner: bool) -> LiveBlockerKind {
     }
 }
 
+pub(super) fn normalized_keepout_blocker_id(owner: &str, kind: KeepoutKind) -> String {
+    if owner.is_empty() {
+        match kind {
+            KeepoutKind::PortAccessCorridor => "port".into(),
+            _ => "keepout".into(),
+        }
+    } else {
+        owner.to_owned()
+    }
+}
+
 /// Group 1: snapshot keepouts.
 fn check_keepouts(
     snapshot: &LiveClearanceSnapshot,
@@ -211,7 +222,12 @@ fn check_keepouts(
 ) {
     for shape in &lowered.shapes {
         for entry in &snapshot.keepouts {
-            if lowered.ignore_owners.contains(&entry.owner)
+            let ignored_entry = if entry.kind == KeepoutKind::BatteryAndCable {
+                lowered.ignore_battery_keepout || lowered.ignore_owners.contains(&entry.owner)
+            } else {
+                lowered.ignore_owners.contains(&entry.owner)
+            };
+            if ignored_entry
                 || (shape.ignore_keycap && entry.kind == KeepoutKind::KeycapEnvelope)
                 || !z_overlaps(shape.z_band, entry.z_range)
             {
@@ -241,14 +257,7 @@ fn check_keepouts(
             };
             hits.push(LiveInterference {
                 target_id: lowered.target_id.clone(),
-                blocker_id: if entry.owner.is_empty() {
-                    match entry.kind {
-                        KeepoutKind::PortAccessCorridor => "port".into(),
-                        _ => "keepout".into(),
-                    }
-                } else {
-                    entry.owner.clone()
-                },
+                blocker_id: normalized_keepout_blocker_id(&entry.owner, entry.kind),
                 kind: blocker_kind(entry.kind, is_mount_owner),
                 deficit_mm,
                 near,

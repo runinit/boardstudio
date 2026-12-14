@@ -46,11 +46,12 @@ pub fn preview_automatic_battery(
             (!base.is_empty()).then_some(base),
         )
     });
-    let (frame, geometry) = build_keepouts_direct(document, config, board, contours);
+    let (frame, geometry, floor_z) =
+        build_keepouts_with_bezel_probe(document, config, board, contours, base);
     let (occupied_floor_z, occupied_bands) =
         occupied_bands_and_floor(config, &geometry.part_geometry.component_volumes);
     let height_inputs = placement::BatterySearchHeightInputs {
-        nominal_floor_z: geometry.floor_z,
+        nominal_floor_z: floor_z,
         occupied_floor_z,
         outer_contours: &frame,
         occupied_bands: &occupied_bands,
@@ -416,6 +417,184 @@ pub fn tab_solid_clears_obstacles(
     !openings
         .iter()
         .any(|opening| crate::geometry2d::overlaps(solid, &opening.points))
+}
+
+/// Speculative bezel-expansion probe shared by [`stages::run_bezel_probe`]
+/// and [`preview_automatic_battery`]: when automatic closures do not fit the
+/// resolved frame, retry placement against a wider frame grown for closure
+/// bosses and keep whichever layout fits more closures.
+#[allow(clippy::too_many_arguments)]
+pub fn probe_winning_bezel_frame(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    mut frame_contours: Vec<Contour>,
+    mut placement: PlacementGeometry,
+    base_keepouts: &BaseKeepouts,
+    base_board_contours: Option<&[Contour]>,
+    plate_contours: &mut Vec<Contour>,
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: bool,
+    base_diagnostics: Vec<Finding>,
+    mut proposals: Option<&mut placement::ClosureProposalCache>,
+) -> (Vec<Contour>, PlacementGeometry, f64) {
+    let mut floor_z = placement.floor_z;
+    let precision_plate_mount = matches!(
+        config.architecture,
+        EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. }
+    );
+    let gasket = config.architecture.is_gasket();
+    let sheet = super::rules::uses_sheet_bottom(config);
+    let monolithic_tray = super::types::is_monolithic_tray(config);
+    if !gasket
+        && !sheet
+        && !monolithic_tray
+        && !precision_plate_mount
+        && config.effective_closure_mounts().is_none()
+    {
+        let switches = placement
+            .keepouts
+            .entries()
+            .iter()
+            .filter(|entry| entry.kind == keepouts::KeepoutKind::SwitchHousing)
+            .count();
+        let initial = placement::closures_with_cache(
+            config,
+            contours,
+            plate_contours,
+            &placement.keepouts,
+            config.plate_to_pcb - floor_z,
+            proposals.as_deref_mut(),
+        );
+        if switches >= 1
+            && initial.len() < placement::target_count(contours)
+            && super::stack::frame_dimensions_are_valid(config)
+        {
+            // Expand only the case bezel outward so closure bosses can sit outside a snug PCB
+            // without slicing into PCB corners.
+            let closure_boss_r = 2.7 / 2.0 + placement::radial_wall(config);
+            let extra = 2.0 * closure_boss_r + config.clearance.max(0.2) + 0.6;
+            let mut expanded_diagnostics = base_diagnostics;
+            let mut expanded_blocked = generation_blocked;
+            let (expanded_frame, expanded_ok) = super::types::expand_frame_contours(
+                document,
+                config,
+                contours,
+                extra,
+                &mut expanded_diagnostics,
+                &mut expanded_blocked,
+            );
+            if expanded_ok {
+                // Keep the resolved switch cutouts on the probed plate so
+                // closure search and winning `plate_contours` match.
+                let mut expanded_plate = if let Some(base) = base_board_contours {
+                    base.to_vec()
+                } else {
+                    expanded_frame.clone()
+                };
+                expanded_plate.extend(
+                    plate_contours
+                        .iter()
+                        .filter(|contour| contour.hole)
+                        .cloned(),
+                );
+                let expanded_placement = apply_frame_ports(
+                    document,
+                    config,
+                    base_keepouts.clone(),
+                    &expanded_frame,
+                    &mut expanded_diagnostics,
+                );
+                let expanded_closures = placement::closures_with_cache(
+                    config,
+                    contours,
+                    &expanded_plate,
+                    &expanded_placement.keepouts,
+                    config.plate_to_pcb - expanded_placement.floor_z,
+                    proposals,
+                );
+                if expanded_closures.len() > initial.len() {
+                    frame_contours = expanded_frame;
+                    placement = expanded_placement;
+                    floor_z = placement.floor_z;
+                    *diagnostics = expanded_diagnostics;
+                    *plate_contours = expanded_plate;
+                }
+            }
+        }
+    }
+    (frame_contours, placement, floor_z)
+}
+
+fn build_keepouts_with_bezel_probe(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    board: &Board,
+    contours: &[Contour],
+    base_board_contours: Option<&[Contour]>,
+) -> (Vec<Contour>, PlacementGeometry, f64) {
+    let mut diagnostics = Vec::new();
+    let mut generation_blocked = false;
+    let mut plate_contours = contours.to_vec();
+    let (frame, expanded_ok) = super::types::expand_frame_contours(
+        document,
+        config,
+        contours,
+        0.0,
+        &mut diagnostics,
+        &mut generation_blocked,
+    );
+    let monolithic_tray = super::types::is_monolithic_tray(config);
+    if expanded_ok {
+        if monolithic_tray {
+            plate_contours = contours.to_vec();
+        } else if !config.architecture.is_gasket() {
+            plate_contours = frame.clone();
+        }
+    }
+    let pcb_carrier_gasket = matches!(
+        config.architecture,
+        EnclosureArchitecture::Gasket {
+            carrier: GasketCarrier::Pcb,
+            ..
+        }
+    );
+    if let Some(base) = base_board_contours
+        && (pcb_carrier_gasket || monolithic_tray)
+    {
+        plate_contours = base.to_vec();
+    }
+    let base_keepouts = build_base_keepouts_direct(
+        document,
+        config,
+        board,
+        contours,
+        Some(&mut plate_contours),
+        &mut diagnostics,
+        &mut generation_blocked,
+    );
+    let base_diagnostics = diagnostics.clone();
+    let initial_placement = apply_frame_ports(
+        document,
+        config,
+        base_keepouts.clone(),
+        &frame,
+        &mut diagnostics,
+    );
+    probe_winning_bezel_frame(
+        document,
+        config,
+        contours,
+        frame,
+        initial_placement,
+        &base_keepouts,
+        base_board_contours,
+        &mut plate_contours,
+        &mut diagnostics,
+        generation_blocked,
+        base_diagnostics,
+        None,
+    )
 }
 
 fn build_keepouts_direct(

@@ -402,8 +402,7 @@ impl KeepoutMap {
     ) -> bool {
         let pcb_bottom = self.datums.pcb_bottom;
         self.any_overlap(points, bounds, |entry| {
-            entry.owner != "battery"
-                && entry.kind != KeepoutKind::BatteryAndCable
+            entry.kind != KeepoutKind::BatteryAndCable
                 && super::battery_fit::is_protected_underside_access(
                     entry.kind,
                     entry.purpose,

@@ -2762,9 +2762,11 @@ impl PlacementEvaluator {
                     kind,
                     reason,
                 } => {
+                    let blocker_id =
+                        super::geometry::normalized_keepout_blocker_id(owner_id, *kind);
                     let interference = LiveInterference {
                         target_id: BATTERY_ITEM_ID.into(),
-                        blocker_id: owner_id.clone(),
+                        blocker_id,
                         kind: match kind {
                             KeepoutKind::SwitchCutout
                             | KeepoutKind::SwitchHousing
@@ -2792,21 +2794,30 @@ impl PlacementEvaluator {
                     if matches!(reason, UnknownObstacleReason::MissingGeometry) {
                         obs.label = format!("{} (missing height)", obs.label);
                     }
-                    obstacles.push(obs);
+                    if let Some(existing) = obstacles
+                        .iter_mut()
+                        .find(|o| !o.near && o.blocker_id == obs.blocker_id && o.kind == obs.kind)
+                    {
+                        *existing = obs;
+                    } else {
+                        obstacles.push(obs);
+                    }
                 }
                 BatteryBlockReason::ExceedsMaxHeight {
                     limit_mm,
                     required_mm,
                     ..
                 } => {
+                    let excess = (required_mm - limit_mm).max(0.0);
+                    let excess_text = format_mm_for_violation(excess, *required_mm, *limit_mm);
                     let limit_text = format_mm_for_violation(*limit_mm, *required_mm, *limit_mm);
                     obstacles.push(PlacementObstacle {
                         blocker_id: "max-height".into(),
                         kind: PlacementObstacleKind::CaseExterior,
-                        label: format!("exceeds {limit_text} mm height limit"),
-                        deficit_mm: (required_mm - limit_mm).max(0.0),
+                        label: format!("exceeds {limit_text} mm height limit (+{excess_text} mm)"),
+                        deficit_mm: excess,
                         near: false,
-                        qualitative: false,
+                        qualitative: true,
                         marker_pose: MarkerPose {
                             at: battery.at,
                             z: fit.deepest_bottom_z,
@@ -2814,9 +2825,11 @@ impl PlacementEvaluator {
                     });
                 }
                 BatteryBlockReason::ObstacleIntersection(hit) => {
+                    let blocker_id =
+                        super::geometry::normalized_keepout_blocker_id(&hit.owner_id, hit.kind);
                     let interference = LiveInterference {
                         target_id: BATTERY_ITEM_ID.into(),
-                        blocker_id: hit.owner_id.clone(),
+                        blocker_id,
                         kind: match hit.kind {
                             KeepoutKind::SwitchCutout
                             | KeepoutKind::SwitchHousing

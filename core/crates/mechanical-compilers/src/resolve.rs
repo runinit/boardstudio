@@ -457,7 +457,7 @@ fn check_mounts_clearances_and_bosses(
                         hit.owner_id.as_str()
                     };
                     let mut targets = Vec::new();
-                    if !hit.owner_id.is_empty() {
+                    if !hit.owner_id.is_empty() && hit.owner_id != "battery" {
                         targets.push(hit.owner_id.clone());
                     }
                     targets.push("battery".into());
@@ -3240,6 +3240,158 @@ mod exterior_tests {
                     .contains(&format!("{:.6}", micro_base - 0.000002)),
             "expected 6-decimal distinct values: {}",
             micro_diag.message
+        );
+    }
+
+    #[test]
+    fn phase_2_review_recheck2_battery_owner_collision_and_tilted_bezel_preview_parity() {
+        // 1. Authored opening literally named "battery" still blocks the battery with
+        //    non-duplicated diagnostic targets.
+        let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
+        let mut cell = battery();
+        cell.at = Vec2 { x: 50.0, y: 35.0 };
+        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let opening = MechanicalOpening {
+            id: "battery".into(),
+            vertices: rectangle(45.0, 30.0, 55.0, 40.0)
+                .points
+                .into_iter()
+                .enumerate()
+                .map(|(i, point)| MechanicalOpeningVertex {
+                    id: format!("v{i}"),
+                    point,
+                })
+                .collect(),
+            z: -4.0,
+            height: 2.5,
+            next_vertex_identity: 4,
+        };
+        let mut opening_cfg = rigid_configuration("board");
+        opening_cfg.battery = Some(cell);
+        opening_cfg.openings = Some(vec![opening]);
+        let mut opening_doc = switch_document(vec![], vec![]);
+        opening_doc.mechanical = Some(opening_cfg);
+        let opening_res = resolve(&opening_doc, &board);
+        assert!(opening_res.generation_blocked);
+        let port_diag = opening_res
+            .diagnostics
+            .iter()
+            .find(|d| d.id == "mechanical:battery-access-corridor:battery")
+            .expect("battery-named opening must emit corridor conflict");
+        assert_eq!(port_diag.target_ids, vec!["battery".to_owned()]);
+
+        // 2. Tilted wireless Rigid case with snug switches triggers automatic bezel
+        //    expansion; preview_automatic_battery must share the expanded bezel with resolve().
+        let snug_board = [rectangle(0.0, 0.0, 76.2, 38.1)];
+        let sw_def = definition("sw", "switch", None);
+        let switches: Vec<_> = [9.525, 28.575, 47.625, 66.675]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(col, x)| {
+                [9.525, 28.575]
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(row, y)| part_at(&format!("sw_{col}_{row}"), "sw", x, y))
+            })
+            .collect();
+        let mut tilt_doc = switch_document(switches, vec![sw_def]);
+        tilt_doc.hardware = Some(boardstudio_model::model::HardwareConfiguration {
+            transport: boardstudio_model::model::HardwareTransport::Wireless,
+            ..Default::default()
+        });
+        let mut tilt_cfg = rigid_configuration("board");
+        tilt_cfg.closure_mounts = None;
+        tilt_cfg.battery = None;
+        tilt_cfg.exterior_profile.typing_angle_deg = 7.0;
+        tilt_doc.mechanical = Some(tilt_cfg.clone());
+        let expanded_res = resolve(&tilt_doc, &snug_board);
+        assert!(
+            expanded_res.battery.is_some(),
+            "snug tilted wireless assembly must fit an automatic battery"
+        );
+        let expanded_h = expanded_res
+            .enclosure_height_mm
+            .expect("expanded assembly height");
+
+        let min_auto_cap =
+            |base_doc: &ProjectDoc, base_cfg: &MechanicalConfiguration, upper: f64| -> (f64, f64) {
+                let mut lo = 10.0;
+                let mut hi = upper;
+                for _ in 0..10 {
+                    let mid = 0.5 * (lo + hi);
+                    let mut trial_cfg = base_cfg.clone();
+                    trial_cfg.exterior_profile.max_height_mm = Some(mid);
+                    let mut trial_doc = base_doc.clone();
+                    trial_doc.mechanical = Some(trial_cfg);
+                    if resolve(&trial_doc, &snug_board).battery.is_some() {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                (lo, hi)
+            };
+
+        let (exp_lo, exp_hi) = min_auto_cap(&tilt_doc, &tilt_cfg, expanded_h);
+
+        // Disabling automatic bezel probe (`closure_mounts: Some(vec![])`) shows the
+        // unexpanded frame admits automatic batteries at strictly lower max_height_mm caps.
+        let mut thin_cfg = tilt_cfg.clone();
+        thin_cfg.closure_mounts = Some(Vec::new());
+        let mut thin_doc = tilt_doc.clone();
+        thin_doc.mechanical = Some(thin_cfg.clone());
+        let (unexp_lo, unexp_hi) = min_auto_cap(&thin_doc, &thin_cfg, expanded_h);
+        assert!(
+            exp_lo > unexp_hi + 0.3,
+            "expected bezel expansion under 7° tilt to raise minimum auto cap ({exp_lo}..{exp_hi}) above unexpanded ({unexp_lo}..{unexp_hi})"
+        );
+
+        let mid_cap = 0.5 * (unexp_hi + exp_lo);
+        thin_cfg.exterior_profile.max_height_mm = Some(mid_cap);
+        thin_doc.mechanical = Some(thin_cfg.clone());
+        assert!(
+            resolve(&thin_doc, &snug_board).battery.is_some(),
+            "unexpanded frame must admit automatic battery at mid_cap {mid_cap}"
+        );
+        assert!(
+            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
+                &thin_doc,
+                &thin_cfg,
+                &snug_board,
+                None,
+            )
+            .is_some(),
+            "unexpanded preview_automatic_battery must admit automatic battery at {mid_cap}"
+        );
+
+        tilt_cfg.exterior_profile.max_height_mm = Some(mid_cap);
+        tilt_doc.mechanical = Some(tilt_cfg.clone());
+        assert!(
+            resolve(&tilt_doc, &snug_board).battery.is_none(),
+            "resolve must omit cell when cap {mid_cap} is below expanded minimum {exp_lo}"
+        );
+        assert!(
+            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
+                &tilt_doc,
+                &tilt_cfg,
+                &snug_board,
+                None,
+            )
+            .is_none(),
+            "preview_automatic_battery must share expanded bezel and also omit cell at {mid_cap}"
+        );
+
+        tilt_cfg.exterior_profile.max_height_mm = Some(exp_hi + 0.05);
+        tilt_doc.mechanical = Some(tilt_cfg.clone());
+        assert!(resolve(&tilt_doc, &snug_board).battery.is_some());
+        assert!(
+            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
+                &tilt_doc,
+                &tilt_cfg,
+                &snug_board,
+                None,
+            )
+            .is_some()
         );
     }
 }

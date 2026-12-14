@@ -6312,6 +6312,11 @@ fn live_battery_evaluator_unmasks_multi_hits_and_preserves_micro_height_deficit(
         max_h_obs.deficit_mm
     );
     assert!(
+        max_h_obs.qualitative && max_h_obs.label.contains("+0.000002 mm"),
+        "expected qualitative 6-decimal micro-excess label: {:?}",
+        max_h_obs
+    );
+    assert!(
         max_h_obs.label.contains(&format!("{micro_limit:.6}")),
         "expected 6-decimal limit label: {}",
         max_h_obs.label
@@ -6364,5 +6369,101 @@ fn live_battery_evaluator_unmasks_multi_hits_and_preserves_micro_height_deficit(
                 .any(|o| !o.near && o.blocker_id == "ENC1"),
         "expected both STAB1 and ENC1 unmasked: {:?}",
         multi_eval.obstacles
+    );
+}
+
+#[test]
+fn live_battery_evaluator_enforces_battery_named_opening_and_dedups_anonymous_ports() {
+    use crate::test_support::{battery, definition, part_full};
+
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut cell = battery();
+    cell.at = Vec2 { x: 50.0, y: 35.0 };
+    cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+
+    // 1. Authored opening named "battery" still blocks battery drag as PortOpening.
+    let opening = MechanicalOpening {
+        id: "battery".into(),
+        vertices: rectangle(45.0, 30.0, 55.0, 40.0)
+            .points
+            .into_iter()
+            .enumerate()
+            .map(|(i, point)| MechanicalOpeningVertex {
+                id: format!("v{i}"),
+                point,
+            })
+            .collect(),
+        z: -4.0,
+        height: 2.5,
+        next_vertex_identity: 4,
+    };
+    let mut cfg = rigid_configuration("board");
+    cfg.battery = Some(cell.clone());
+    cfg.openings = Some(vec![opening]);
+    let mut doc = switch_document(vec![], vec![]);
+    doc.mechanical = Some(cfg.clone());
+    let asm = crate::mechanical::resolve(&doc, &contours);
+    let mut ev = PlacementEvaluator::new(&doc, &inputs_for_doc(&doc, &cfg, &contours), &asm);
+    let draft = PlacementDraft::from_resolved(&cfg, &asm);
+    let eval = ev.evaluate_item(
+        &draft,
+        &PlacementItem::Battery {
+            battery: cell.clone(),
+        },
+    );
+    assert!(!eval.is_clear());
+    assert!(
+        eval.obstacles.iter().any(|o| {
+            !o.near && o.kind == PlacementObstacleKind::PortOpening && o.blocker_id == "battery"
+        }),
+        "expected battery-named opening conflict, got {:?}",
+        eval.obstacles
+    );
+
+    // 2. Anonymous profile opening overlaps battery once under normalized "port" blocker_id.
+    let mut anon_def = definition("anon-port", "connector", None);
+    anon_def.mechanical_profile = Some(MechanicalPartProfile {
+        openings: Some(vec![CaseOpening {
+            points: rectangle(-4.0, -4.0, 4.0, 4.0).points,
+            z: 0.0,
+            height: 2.5,
+        }]),
+        ..crate::test_support::profile("anon-port")
+    });
+    let mut anon_cfg = rigid_configuration("board");
+    anon_cfg.battery = Some(cell.clone());
+    let mut anon_doc = switch_document(
+        vec![part_full(
+            "J_ANON",
+            "anon-port",
+            "J_ANON",
+            50.0,
+            35.0,
+            0.0,
+            Side::Back,
+        )],
+        vec![anon_def],
+    );
+    anon_doc.mechanical = Some(anon_cfg.clone());
+    let anon_asm = crate::mechanical::resolve(&anon_doc, &contours);
+    let mut anon_ev = PlacementEvaluator::new(
+        &anon_doc,
+        &inputs_for_doc(&anon_doc, &anon_cfg, &contours),
+        &anon_asm,
+    );
+    let anon_draft = PlacementDraft::from_resolved(&anon_cfg, &anon_asm);
+    let anon_eval = anon_ev.evaluate_item(&anon_draft, &PlacementItem::Battery { battery: cell });
+    let port_hits: Vec<_> = anon_eval
+        .obstacles
+        .iter()
+        .filter(|o| {
+            !o.near && o.kind == PlacementObstacleKind::PortOpening && o.blocker_id == "port"
+        })
+        .collect();
+    assert_eq!(
+        port_hits.len(),
+        1,
+        "expected exactly one normalized anonymous port blocker, got {:?}",
+        anon_eval.obstacles
     );
 }
