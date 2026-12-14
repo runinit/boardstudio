@@ -14,7 +14,7 @@ use boardstudio_core_mechanical::mechanical::gasket::{
 };
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     BATTERY_ITEM_ID, MirrorPartner, PlacementDraft, PlacementEvaluation, PlacementEvaluator,
-    PlacementItem, PlacementObstacleKind,
+    PlacementItem, PlacementObstacleKind, partner_unavailable_label,
 };
 use boardstudio_core_mechanical::mechanical::{
     MechanicalInputs,
@@ -130,26 +130,28 @@ impl ResolvedSessionInputs {
             .instance_id
             .as_deref()
             .and_then(|id| MirrorPartner::for_instance(&accepted.document, id));
-        let mirror_snapshot = mirror
-            .as_ref()
-            .and(partner_identity.as_ref())
-            .and_then(|c| {
-                let s = Scope {
-                    board_id: c.board_id.clone(),
-                    instance_id: Some(c.half_id.clone()),
-                    ..scope.clone()
-                };
-                live_clearance_snapshot_cached(accepted, &s)
-                    .ok()
-                    .map(|snap| (*snap).clone())
-            });
-        let evaluator = PlacementEvaluator::from_snapshot(
+        let mirror_snapshot_result = mirror.as_ref().map(|mirror| {
+            let partner = partner_identity.as_ref().ok_or_else(|| {
+                format!("could not resolve partner half `{}`", mirror.instance_id)
+            })?;
+            let partner_scope = Scope {
+                board_id: partner.board_id.clone(),
+                instance_id: Some(partner.half_id.clone()),
+                ..scope.clone()
+            };
+            live_clearance_snapshot_cached(accepted, &partner_scope)
+                .map(|snap| (*snap).clone())
+                .map_err(|err| err.to_string())
+        });
+        let mut evaluator = PlacementEvaluator::from_snapshot(
             (*snapshot).clone(),
             &captured.0,
             &effective_inputs.configuration,
         )
-        .with_mirror(mirror)
-        .with_mirror_snapshot(mirror_snapshot);
+        .with_mirror(mirror);
+        if let Some(result) = mirror_snapshot_result {
+            evaluator = evaluator.with_mirror_snapshot_result(result);
+        }
         Ok(Self {
             assembly,
             captured,
@@ -627,6 +629,14 @@ impl PlacementDraftSession {
             {
                 return Some(crate::case_live_preview::format_obstacle_summary(obstacle));
             }
+        }
+        if let (Some(mirror), Some(err)) = (
+            self.evaluator.mirror(),
+            self.evaluator.partner_validation_error(),
+        ) && self.draft.candidates.iter().any(|candidate| {
+            is_touched(candidate.item.id()) && mirror.project_for_partner(&candidate.item).is_some()
+        }) {
+            return Some(partner_unavailable_label(err));
         }
         None
     }

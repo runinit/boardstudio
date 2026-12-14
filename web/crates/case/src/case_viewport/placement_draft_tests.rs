@@ -2117,15 +2117,30 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
+    use boardstudio_core_mechanical::mechanical::effective_inputs;
+    use boardstudio_model::model::{
+        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
+        MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
+    };
+
     let mut left_mech = default_mech_config("board");
-    left_mech.mounts = vec![Mount {
-        id: "m1".into(),
+    let linked_m1 = Mount {
+        id: "m1-left".into(),
         kind: MountKind::Boss,
         at: Vec2 { x: -25.0, y: 15.0 },
         hole_diameter: 2.2,
         boss_diameter: Some(4.5),
         height: Some(3.0),
-    }];
+    };
+    let local_mount = Mount {
+        id: "m-local-left".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: 30.0, y: -15.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    left_mech.mounts = vec![local_mount.clone()];
     left_mech.closure_mounts = Some(Vec::new());
     left_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
         preset: None,
@@ -2143,6 +2158,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     });
 
     let mut right_mech = left_mech.clone();
+    right_mech.mounts = Vec::new();
     right_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
         preset: None,
         cable_width: Some(2.0),
@@ -2176,7 +2192,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
                 controller_part_id: None,
                 mechanical: Some(left_mech),
                 mechanical_disabled: false,
-                construction_ownership: Default::default(),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
                 mechanical_identity_reservation: None,
             },
             PhysicalBoardInstance {
@@ -2189,7 +2205,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
                 controller_part_id: None,
                 mechanical: Some(right_mech),
                 mechanical_disabled: false,
-                construction_ownership: Default::default(),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
                 mechanical_identity_reservation: None,
             },
         ],
@@ -2203,7 +2219,44 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
             },
             construction_source: "left".into(),
             halves: None,
-            features: vec![],
+            features: vec![
+                MechanicalFeature {
+                    id: "pair-m1".into(),
+                    kind: MechanicalFeatureKind::Mount,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::Mount { mount: linked_m1 },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "m1-left".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "m1-right".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                    ],
+                },
+                MechanicalFeature {
+                    id: "pair-local".into(),
+                    kind: MechanicalFeatureKind::Mount,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::Mount { mount: local_mount },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "m-local-left".into(),
+                            state: MechanicalFeatureState::Local,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "m-local-right".into(),
+                            state: MechanicalFeatureState::Omitted,
+                        },
+                    ],
+                },
+            ],
         }],
         ..Default::default()
     });
@@ -2224,10 +2277,10 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     .unwrap();
     controller.set_mounting_hole(Some(hole));
 
-    // Move linked mount m1 to (20, 10): clear on left half ([-40..40, -30..30]), overlaps partner
-    // battery (-20, 10) on right half.
+    // Move linked mount m1-left to (20, 10): clear on left half ([-40..40, -30..30]), overlaps
+    // partner battery (-20, 10) on right half as m1-right.
     controller
-        .begin_instant(&accepted, &left_scope, "m1", Some(view), None)
+        .begin_instant(&accepted, &left_scope, "m1-left", Some(view), None)
         .expect("begin instant drag on mirrored split");
     assert_eq!(
         controller.with_instant(|s| s.has_companion_half()),
@@ -2235,11 +2288,11 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         "instant drag must keep companion rendering disabled"
     );
     controller
-        .set_item_position("m1", Vec2 { x: 20.0, y: 10.0 })
+        .set_item_position("m1-left", Vec2 { x: 20.0, y: 10.0 })
         .expect("stage partner-conflicting mount pose");
     controller
         .with_instant(|s| {
-            let eval = s.evaluation_for("m1").expect("m1 evaluation");
+            let eval = s.evaluation_for("m1-left").expect("m1-left evaluation");
             assert!(
                 eval.obstacles.iter().any(|o| !o.near
                     && o.kind == PlacementObstacleKind::Battery
@@ -2263,12 +2316,13 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     );
     assert!(controller.with_instant(|_| ()).is_none());
 
-    // Drag to (20, -15), clear on both halves -> commit succeeds cleanly with +1 revision.
+    // Drag m1-left to (20, -15), clear on both halves -> commit succeeds cleanly with +1 revision,
+    // and right's linked counterpart m1-right moves to (-20, -15).
     controller
-        .begin_instant(&accepted, &left_scope, "m1", Some(view), None)
+        .begin_instant(&accepted, &left_scope, "m1-left", Some(view), None)
         .expect("begin second instant drag");
     controller
-        .set_item_position("m1", Vec2 { x: 20.0, y: -15.0 })
+        .set_item_position("m1-left", Vec2 { x: 20.0, y: -15.0 })
         .expect("stage clear mount pose on both halves");
     assert_eq!(
         controller
@@ -2280,9 +2334,325 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         .commit_instant(&runtime, Some(view), None)
         .expect("clear pose on both halves commits");
     assert!(matches!(outcome, PlacementApplyOutcome::Applied));
+    let accepted_after_linked = runtime.model().accepted.unwrap();
+    assert_eq!(accepted_after_linked.document.revision, initial_rev + 1);
+    let right_target =
+        boardstudio_core_mechanical::mechanical::change::MechanicalTarget::Instance {
+            instance_id: "right".into(),
+        };
+    let right_inputs = effective_inputs(&accepted_after_linked.document, &[], &right_target)
+        .expect("effective inputs for right half");
+    let right_counterpart = right_inputs
+        .configuration
+        .mounts
+        .iter()
+        .find(|m| m.id == "m1-right")
+        .expect("linked counterpart m1-right on right half");
+    assert!((right_counterpart.at.x - (-20.0)).abs() < 1e-6);
+    assert!((right_counterpart.at.y - (-15.0)).abs() < 1e-6);
+
+    // Local/Omitted negative control: drag m-local-left to (20, 10) (the exact XY whose mirror
+    // hits right's battery) -> no partner preview or blocker, commits cleanly, and right's mounts
+    // stay unchanged.
+    controller
+        .begin_instant(
+            &accepted_after_linked,
+            &left_scope,
+            "m-local-left",
+            Some(view),
+            None,
+        )
+        .expect("begin local mount instant drag");
+    controller
+        .set_item_position("m-local-left", Vec2 { x: 20.0, y: 10.0 })
+        .expect("stage local mount pose");
+    controller
+        .with_instant(|s| {
+            let eval = s
+                .evaluation_for("m-local-left")
+                .expect("m-local-left evaluation");
+            assert!(eval.mirrored.is_none());
+            assert!(
+                eval.is_clear(),
+                "unexpected obstacles: {:?}",
+                eval.obstacles
+            );
+            assert_eq!(s.commit_block_reason(), None);
+        })
+        .unwrap();
+    let local_outcome = controller
+        .commit_instant(&runtime, Some(view), None)
+        .expect("local/omitted mount must commit cleanly without partner blocking");
+    assert!(matches!(local_outcome, PlacementApplyOutcome::Applied));
+    let accepted_after_local = runtime.model().accepted.unwrap();
+    assert_eq!(accepted_after_local.document.revision, initial_rev + 2);
+    let right_after_local = effective_inputs(&accepted_after_local.document, &[], &right_target)
+        .expect("effective inputs for right half after local edit");
+    assert_eq!(right_after_local.configuration.mounts.len(), 1);
+    assert_eq!(right_after_local.configuration.mounts[0].id, "m1-right");
+    assert!((right_after_local.configuration.mounts[0].at.x - (-20.0)).abs() < 1e-6);
+    assert!((right_after_local.configuration.mounts[0].at.y - (-15.0)).abs() < 1e-6);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
+    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
+    use boardstudio_model::model::{
+        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
+        MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
+    };
+
+    let mut left_mech = default_mech_config("board");
+    let linked_m1 = Mount {
+        id: "m1-left".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: -25.0, y: 15.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    let local_mount = Mount {
+        id: "m-local-left".into(),
+        kind: MountKind::Boss,
+        at: Vec2 { x: 25.0, y: -15.0 },
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    left_mech.mounts = vec![local_mount.clone()];
+    left_mech.closure_mounts = Some(Vec::new());
+    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+
+    let mut doc = TestDoc::new("split-missing-partner-clearance")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .build();
+    doc.mechanical = Some(left_mech.clone());
+    doc.hardware = Some(HardwareConfiguration {
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_mech),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                half: "right".into(),
+                role: String::new(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: None,
+                mechanical_disabled: true,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            construction,
+            mapping: boardstudio_model::model::Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: "left".into(),
+            halves: None,
+            features: vec![
+                MechanicalFeature {
+                    id: "pair-m1".into(),
+                    kind: MechanicalFeatureKind::Mount,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::Mount { mount: linked_m1 },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "m1-left".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "m1-right".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                    ],
+                },
+                MechanicalFeature {
+                    id: "pair-local".into(),
+                    kind: MechanicalFeatureKind::Mount,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::Mount { mount: local_mount },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "m-local-left".into(),
+                            state: MechanicalFeatureState::Local,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "m-local-right".into(),
+                            state: MechanicalFeatureState::Omitted,
+                        },
+                    ],
+                },
+            ],
+        }],
+        ..Default::default()
+    });
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let left_scope = Scope {
+        instance_id: Some("left".into()),
+        ..runtime.scope().unwrap()
+    };
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    fn app_with_placement_view() -> Element {
+        let controller = use_placement_draft_controller();
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| controller);
+        use_context_provider(|| transient);
+        use_placement_view_provider(controller);
+        rsx! {}
+    }
+    let mut dom = VirtualDom::new(app_with_placement_view);
+    dom.rebuild_to_vec();
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    // 1. Instant drag on linked mount m1-left must block when partner clearance fails.
+    controller
+        .begin_instant(&accepted, &left_scope, "m1-left", Some(view), None)
+        .expect("begin instant drag for linked mount");
+    controller
+        .set_item_position("m1-left", Vec2 { x: -20.0, y: 15.0 })
+        .expect("stage linked mount move");
+    controller
+        .with_instant(|s| {
+            let eval = s.evaluation_for("m1-left").expect("m1-left evaluation");
+            assert!(eval.mirrored.is_none());
+            assert!(eval.obstacles.iter().any(|o| !o.near
+                && o.qualitative
+                && o.blocker_id == "partner-clearance-unavailable"));
+            assert!(s.commit_block_reason().is_some());
+        })
+        .unwrap();
+    let instant_err = controller
+        .commit_instant(&runtime, Some(view), None)
+        .expect_err("linked instant commit must block without partner clearance");
+    assert!(instant_err.contains("Partner half"), "{instant_err}");
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+
+    // 2. Instant drag on local mount m-local-left stays unblocked and commits cleanly.
+    controller
+        .begin_instant(&accepted, &left_scope, "m-local-left", Some(view), None)
+        .expect("begin instant drag for local mount");
+    controller
+        .set_item_position("m-local-left", Vec2 { x: 20.0, y: -15.0 })
+        .expect("stage local mount move");
+    controller
+        .with_instant(|s| {
+            let eval = s
+                .evaluation_for("m-local-left")
+                .expect("m-local-left evaluation");
+            assert!(
+                eval.is_clear(),
+                "unexpected obstacles: {:?}",
+                eval.obstacles
+            );
+            assert_eq!(s.commit_block_reason(), None);
+        })
+        .unwrap();
+    let local_instant_outcome = controller
+        .commit_instant(&runtime, Some(view), None)
+        .expect("local instant commit succeeds without partner clearance");
+    assert!(matches!(
+        local_instant_outcome,
+        PlacementApplyOutcome::Applied
+    ));
+    let accepted = runtime.model().accepted.unwrap();
+    assert_eq!(accepted.document.revision, initial_rev + 1);
+
+    // 3. Deferred Apply: moving linked m1-left blocks both UI `can_apply()` and `apply()`, while
+    // moving only local m-local-left keeps `can_apply() == true` and applies cleanly.
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("open deferred placement session");
+    controller
+        .set_item_position("m1-left", Vec2 { x: -18.0, y: 15.0 })
+        .expect("stage linked move in deferred session");
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert!(s.commit_block_reason().is_some());
+        })
+        .unwrap();
+    assert!(
+        !placement_view
+            .read()
+            .as_ref()
+            .expect("placement view")
+            .can_apply(),
+        "can_apply must be false when touched linked item lacks partner clearance"
+    );
+    let deferred_err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("deferred Apply must reject linked edit when partner clearance is unavailable");
+    assert!(deferred_err.contains("Partner half"), "{deferred_err}");
     assert_eq!(
         runtime.model().accepted.as_ref().unwrap().document.revision,
         initial_rev + 1
+    );
+
+    controller.cancel(Some(view), None, None);
+    controller
+        .enter_from_snapshot(&accepted, &left_scope, 1, None)
+        .expect("reopen clean deferred placement session");
+    controller
+        .set_item_position("m-local-left", Vec2 { x: 15.0, y: -15.0 })
+        .expect("stage local move in deferred session");
+    dom.render_immediate_to_vec();
+    controller
+        .with_session(|s| {
+            assert_eq!(s.commit_block_reason(), None);
+        })
+        .unwrap();
+    let view_snapshot = placement_view.read();
+    let local_view = view_snapshot.as_ref().expect("local placement view");
+    assert!(
+        local_view.can_apply(),
+        "can_apply must allow local edit even when pre-existing linked item lacks partner clearance: {:?}",
+        local_view.blockers
+    );
+    drop(view_snapshot);
+    let deferred_ok = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect("deferred Apply allows unrelated local edit");
+    assert!(matches!(deferred_ok, PlacementApplyOutcome::Applied));
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev + 2
     );
 }
 
