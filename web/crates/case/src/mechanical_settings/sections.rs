@@ -8,11 +8,10 @@ use boardstudio_core_mechanical::mechanical::change::{
     BatteryChange, GasketSupportChange, MountChange, OpeningChange, PartMountingChange,
 };
 use boardstudio_model::model::{
-    BATTERY_PRESETS, BatteryPlacement, CaseClosureSpec, ClosureMount, EnclosureArchitecture,
-    Vec3,
+    BATTERY_PRESETS, BatteryPlacement, CaseClosureSpec, ClosureMount, EnclosureArchitecture, Vec3,
 };
-use boardstudio_web_ui_shared::inspector_primitives::KeyValueRow;
 use boardstudio_web_runtime::MechanicalPreviewPatch;
+use boardstudio_web_ui_shared::inspector_primitives::KeyValueRow;
 
 type SizeAxis = fn(&mut Vec3) -> &mut f64;
 const SIZE_X: SizeAxis = |size| &mut size.x;

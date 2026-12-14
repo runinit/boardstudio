@@ -1281,6 +1281,141 @@ mod render_tests {
         assert!(rendered("Set wall thickness to 1.20 mm"));
         assert!(!rendered("Set thickness to 2.00 mm"));
     }
+
+    fn stub_sender_host() -> Element {
+        let rows = use_context::<Rc<[super::super::part_mounting::PartMountingRow]>>();
+        let identity = use_signal(|| {
+            ScopedOwner::new(
+                Scope {
+                    session_epoch: boardstudio_application::SessionEpoch(0),
+                    scope_epoch: 0,
+                    document_id: "doc".into(),
+                    board_id: "board".into(),
+                    instance_id: None,
+                },
+                SnapshotToken(0),
+                1,
+            )
+        });
+        let sequence = use_hook(|| CopyValue::new(0_u64));
+        let on_request = use_callback(|_: MechanicalSettingsRequest| {});
+        let send = Sender {
+            identity: identity.into(),
+            sequence,
+            on_request,
+        };
+        rsx! {
+            super::super::part_mounting::ui::PartMountingSection { rows, send }
+        }
+    }
+
+    #[test]
+    fn wave3g_mount_joint_and_sandwich_sections_render() {
+        use super::super::sandwich_top::ui::SandwichTopSection;
+        use super::super::shell_joint::{default_overlap, ui::ExteriorJointSection};
+        use boardstudio_model::model::EnclosureArchitecture;
+        let (doc, mut config) = super::socketed_mount_doc();
+        let rows: Rc<[super::super::part_mounting::PartMountingRow]> =
+            super::super::part_mounting::part_mounting_rows(&doc, "board", &config).into();
+        assert_eq!(rows.len(), 3);
+
+        // Mount cards resolve and render every readout.
+        let mut mount_dom = VirtualDom::new(stub_sender_host);
+        mount_dom.provide_root_context(rows.clone());
+        mount_dom.rebuild_to_vec();
+        for text in [
+            "Seating height",
+            "Socket groups",
+            "Populated pins",
+            "Under-MCU clearance",
+            "USB-C center Z",
+            "Stacked on",
+            "Stack offset",
+        ] {
+            assert!(
+                contains_rendered_text(&mount_dom, text),
+                "missing mount readout: {text}"
+            );
+        }
+
+        // The shared joint editor renders sliders plus the seam gasket.
+        fn joint_host() -> Element {
+            let on_commit =
+                use_callback(|_: Option<boardstudio_model::model::ShellOverlapSpec>| {});
+            rsx! {
+                ExteriorJointSection {
+                    overlap: Some(default_overlap()),
+                    on_commit,
+                }
+            }
+        }
+        let mut joint_dom = VirtualDom::new(joint_host);
+        joint_dom.rebuild_to_vec();
+        for text in [
+            "Skirt drop",
+            "Skirt thickness",
+            "Radial clearance",
+            "Seam gasket",
+        ] {
+            assert!(
+                contains_rendered_text(&joint_dom, text),
+                "missing joint control: {text}"
+            );
+        }
+
+        // The Sandwich top section renders the slider, readouts and the USB
+        // raise assistance (the 9.91 mm swept corridor breaches the 8 mm top).
+        config.architecture = EnclosureArchitecture::Sandwich {
+            layers: super::super::architecture::default_sandwich_layers(),
+        };
+        config.plate_to_pcb = 3.5;
+        config.plate_thickness = 1.5;
+        let config: Rc<boardstudio_model::model::MechanicalConfiguration> = Rc::new(config);
+        fn sandwich_host() -> Element {
+            let config = use_context::<Rc<boardstudio_model::model::MechanicalConfiguration>>();
+            let mounts = use_context::<Rc<[super::super::part_mounting::PartMountingRow]>>();
+            let identity = use_signal(|| {
+                ScopedOwner::new(
+                    Scope {
+                        session_epoch: boardstudio_application::SessionEpoch(0),
+                        scope_epoch: 0,
+                        document_id: "doc".into(),
+                        board_id: "board".into(),
+                        instance_id: None,
+                    },
+                    SnapshotToken(0),
+                    1,
+                )
+            });
+            let sequence = use_hook(|| CopyValue::new(0_u64));
+            let on_request = use_callback(|_: MechanicalSettingsRequest| {});
+            let send = Sender {
+                identity: identity.into(),
+                sequence,
+                on_request,
+            };
+            rsx! {
+                SandwichTopSection { config, mounts, send }
+            }
+        }
+        let mut sandwich_dom = VirtualDom::new(sandwich_host);
+        sandwich_dom.provide_root_context(config);
+        sandwich_dom.provide_root_context(rows);
+        sandwich_dom.rebuild_to_vec();
+        for text in [
+            "Top case height",
+            "Top case elevation",
+            "USB-C clearance",
+            "Minimum recommended height",
+            "Raise top case to fit",
+            "Fit to components",
+        ] {
+            assert!(
+                contains_rendered_text(&sandwich_dom, text),
+                "missing sandwich control: {text}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1390,10 +1525,7 @@ fn socket_choice_and_patch_round_trip_presets_assemblies_and_custom() {
         (Some(SocketKind::MillMaxLow), MillMaxLow),
         (Some(SocketKind::PinHeader), PinHeader),
         (Some(SocketKind::Custom { height_mm: 3.5 }), Custom),
-        (
-            assembly(PcbSocketPreset::MillMax315),
-            AssemblyMillMax315,
-        ),
+        (assembly(PcbSocketPreset::MillMax315), AssemblyMillMax315),
         (
             assembly(PcbSocketPreset::LowProfile45),
             AssemblyLowProfile45,
@@ -1474,7 +1606,10 @@ fn stack_parent_options_offer_the_surface_and_other_eligible_parts() {
             "test".into(),
         ),
     };
-    let rows = vec![row("mcu", "U2 · nice!nano"), row("display", "U1 · nice!view")];
+    let rows = vec![
+        row("mcu", "U2 · nice!nano"),
+        row("display", "U1 · nice!view"),
+    ];
     let options = stack_parent_options(&rows, "display");
     assert_eq!(
         options,
@@ -5481,14 +5616,17 @@ fn exterior_joint_choices_preserve_dimensions_and_share_gasket_two_piece() {
 
 #[test]
 fn sandwich_upper_view_resolves_standard_and_custom_frames() {
+    use super::architecture::default_sandwich_layers;
     use super::sandwich_top::*;
     use boardstudio_model::model::StackLayerKind;
-    use super::architecture::default_sandwich_layers;
     // Standard stack: plate at 3.5, bezel 3.0 on top of the 1.5 plate.
     let layers = default_sandwich_layers();
     let view = sandwich_upper_view(&layers, 3.5, 5.0).expect("standard upper bezel");
     assert_eq!(view.layer_id, "bezel");
-    assert_eq!((view.base_z, view.top_z, view.thickness_mm), (5.0, 8.0, 3.0));
+    assert_eq!(
+        (view.base_z, view.top_z, view.thickness_mm),
+        (5.0, 8.0, 3.0)
+    );
     assert_eq!(view.height_above_plate_mm, 3.0);
     // Custom multilayer stacks adjust the topmost open frame; closed lids
     // above the plate never match.
@@ -5591,12 +5729,15 @@ fn sandwich_usb_view_agrees_with_core_resolution() {
     );
 }
 
-#[test]
-fn mount_summaries_resolve_groups_corridor_stack_and_usb() {
-    use super::part_mounting::*;
+/// Bundled-generator controller (bundled USB recognition) with an authored
+/// 2x2 layout plus an unpopulated optional group; placements cover a
+/// socketed MCU, a stacked child, and a direct back-side part.
+fn socketed_mount_doc() -> (
+    boardstudio_model::model::ProjectDoc,
+    boardstudio_model::model::MechanicalConfiguration,
+) {
     use boardstudio_model::model::{
-        Board, McuPinPreset, PcbSocketPreset, PartDefinition, PartStackSpec, ProjectDoc, SocketKind,
-        SocketRequirement,
+        Board, McuPinPreset, PartDefinition, PartStackSpec, PcbSocketPreset, ProjectDoc, SocketKind,
     };
     use serde_json::json;
     let mut doc = ProjectDoc::empty("d", "d");
@@ -5637,6 +5778,11 @@ fn mount_summaries_resolve_groups_corridor_stack_and_usb() {
             "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}, "side": "front",
         }))
         .unwrap(),
+        serde_json::from_value(json!({
+            "id": "under", "definitionId": "nano", "reference": "U4",
+            "pose": {"at": {"x": 30.0, "y": 0.0}, "rotation": 0.0}, "side": "back",
+        }))
+        .unwrap(),
     ];
     doc.parts
         .iter_mut()
@@ -5658,7 +5804,7 @@ fn mount_summaries_resolve_groups_corridor_stack_and_usb() {
         id: "board".into(),
         name: "Board".into(),
         outline_ids: vec![],
-        part_ids: vec!["mcu".into(), "child".into()],
+        part_ids: vec!["mcu".into(), "child".into(), "under".into()],
         net_ids: vec![],
         thickness: 1.6,
         traces: vec![],
@@ -5667,8 +5813,16 @@ fn mount_summaries_resolve_groups_corridor_stack_and_usb() {
     let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
     config.clearance = 0.3;
     config.pcb_thickness = 1.6;
+    (doc, config)
+}
+
+#[test]
+fn mount_summaries_resolve_groups_corridor_stack_and_usb() {
+    use super::part_mounting::*;
+    use boardstudio_model::model::SocketRequirement;
+    let (doc, config) = socketed_mount_doc();
     let rows = part_mounting_rows(&doc, "board", &config);
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     let mcu = rows.iter().find(|row| row.part_id == "mcu").unwrap();
     assert_eq!(mcu.summary.standoff_mm, 2.41);
     assert_eq!(mcu.summary.board_offset_mm, 2.41);
@@ -5705,4 +5859,12 @@ fn mount_summaries_resolve_groups_corridor_stack_and_usb() {
     // height plus its clearance (2.41 + 4.8 + 1.0).
     let child = rows.iter().find(|row| row.part_id == "child").unwrap();
     assert!((child.summary.board_offset_mm - 8.21).abs() < 1e-9);
+    // The direct back-side part hangs below the PCB: no corridor hardware,
+    // USB mirrored under the board, controller top capped at the support face.
+    let under = rows.iter().find(|row| row.part_id == "under").unwrap();
+    assert_eq!(under.summary.standoff_mm, 0.0);
+    assert!(under.summary.corridor.is_none());
+    assert!((under.summary.usb_center_z.unwrap() + 5.35).abs() < 1e-9);
+    assert!((under.summary.controller_top_z.unwrap() + 1.6).abs() < 1e-9);
+    assert!(under.summary.error.is_none());
 }

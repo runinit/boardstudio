@@ -10,7 +10,9 @@
 //! Overlapping there adopts the shared two-piece defaults.
 use super::architecture::default_two_piece;
 use super::visual_cards::CaseSectionDiagram;
-use boardstudio_model::model::{EnclosureArchitecture, SeamGasketSpec, ShellOverlapSpec, TwoPieceSpec};
+use boardstudio_model::model::{
+    EnclosureArchitecture, SeamGasketSpec, ShellOverlapSpec, TwoPieceSpec,
+};
 
 /// Exterior shell joint: flush parting seam or overlapping top shroud.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,15 +115,11 @@ pub(crate) fn joint_diagram(joint: ExteriorJoint, seam_gasket: bool) -> CaseSect
 }
 
 pub(crate) mod ui {
-    use super::{
-        ExteriorJoint, default_seam_gasket, joint_diagram, joint_of, with_joint,
-    };
     use super::super::visual_cards::CaseSectionPreview;
+    use super::{ExteriorJoint, default_seam_gasket, joint_diagram, joint_of, with_joint};
     use boardstudio_model::model::ShellOverlapSpec;
     use boardstudio_web_ui_shared::inspector_fields::{ParametricSliderField, ToggleField};
-    use boardstudio_web_ui_shared::inspector_primitives::{
-        ChoiceRow, ChoiceStyle,
-    };
+    use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, ChoiceStyle};
     use dioxus::prelude::*;
 
     /// Commit-only slider: live overlap preview needs a core preview patch the

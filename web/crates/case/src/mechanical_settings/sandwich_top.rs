@@ -81,10 +81,7 @@ pub(crate) fn sandwich_raise_view_to_fit(
     if view.top_z >= required_top_z {
         return Some(layers.to_vec());
     }
-    sandwich_upper_commit(
-        layers,
-        view.thickness_mm + (required_top_z - view.top_z),
-    )
+    sandwich_upper_commit(layers, view.thickness_mm + (required_top_z - view.top_z))
 }
 
 /// How the worst USB corridor relates to the Sandwich top: enclosed with
@@ -92,7 +89,9 @@ pub(crate) fn sandwich_raise_view_to_fit(
 /// corridor overlaps the bezel stock so a top-edge notch can release it).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SandwichUsbView {
-    FitsEnclosed { headroom_mm: f64 },
+    FitsEnclosed {
+        headroom_mm: f64,
+    },
     RaiseTopCase {
         required_top_z: f64,
         raise_delta_mm: f64,
@@ -170,11 +169,11 @@ pub(crate) fn sandwich_min_top_z(
 }
 
 pub(crate) mod ui {
+    use super::super::part_mounting::PartMountingRow;
     use super::{
         SandwichUsbView, highest_controller_top, sandwich_min_top_z, sandwich_raise_view_to_fit,
         sandwich_upper_commit, sandwich_upper_view, sandwich_usb_view, worst_usb_span,
     };
-    use super::super::part_mounting::PartMountingRow;
     use crate::mechanical_settings::{MechanicalSettingsPatch, Sender};
     use boardstudio_core_mechanical_base::mechanical::datums::SANDWICH_USB_MIN_ROOF_MM;
     use boardstudio_model::model::{EnclosureArchitecture, MechanicalConfiguration};
@@ -208,7 +207,12 @@ pub(crate) mod ui {
         let usb_view = usb_span.and_then(|(bottom, top)| sandwich_usb_view(&view, bottom, top));
         let controller_top = highest_controller_top(&mounts);
         let usb_enclosed_top = usb_span.map(|(_, top)| top + SANDWICH_USB_MIN_ROOF_MM);
-        let min_top = sandwich_min_top_z(plate_top, usb_enclosed_top, controller_top, config.clearance);
+        let min_top = sandwich_min_top_z(
+            plate_top,
+            usb_enclosed_top,
+            controller_top,
+            config.clearance,
+        );
         rsx! {
             ParametricSliderField {
                 label: "Top case height",

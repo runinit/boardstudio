@@ -12,7 +12,7 @@
 use boardstudio_core_mechanical::mechanical::part_mounting_candidates;
 use boardstudio_core_mechanical_base::mechanical::part_mount;
 use boardstudio_model::model::{
-    MechanicalConfiguration, McuPinPreset, Part, PartDefinition, PartStackSpec, PcbSocketPreset,
+    McuPinPreset, MechanicalConfiguration, Part, PartDefinition, PartStackSpec, PcbSocketPreset,
     ProjectDoc, SocketConstruction, SocketKind, SocketRequirement,
 };
 
@@ -33,7 +33,6 @@ pub(crate) struct PartMountingRow {
 pub(crate) struct MountGroupSummary {
     pub(crate) id: String,
     pub(crate) populated: usize,
-    pub(crate) positions: usize,
     pub(crate) requirement: SocketRequirement,
     pub(crate) construction: SocketConstruction,
 }
@@ -146,7 +145,6 @@ pub(crate) fn summarize_mount(
         .map(|group| MountGroupSummary {
             id: group.id.clone(),
             populated: group.positions_footprint.len(),
-            positions: group.positions_footprint.len(),
             requirement: group.requirement,
             construction: group.construction,
         })
@@ -169,8 +167,10 @@ pub(crate) fn summarize_mount(
         });
     // Top-mounted controllers rise above the seating plane; bottom-mounted
     // ones hang below their support face, which caps their top.
+    let bottom_mounted = mount.mounting_face()
+        == boardstudio_core_mechanical_base::mechanical::keepouts::Band::PcbBottom;
     let controller_top_z = mount.controller_height_mm().map(|height| {
-        if mount.support_face_z() > mount.seating_plane_z() {
+        if bottom_mounted {
             mount.support_face_z()
         } else {
             mount.seating_plane_z() + height
@@ -493,9 +493,11 @@ pub(crate) mod ui {
                 .groups
                 .iter()
                 .map(|group| {
-                    let optional = (group.requirement == SocketRequirement::Optional)
-                        .then_some(" optional")
-                        .unwrap_or_default();
+                    let optional = if group.requirement == SocketRequirement::Optional {
+                        " optional"
+                    } else {
+                        ""
+                    };
                     format!("{}: {}{optional}", group.id, group.populated)
                 })
                 .collect::<Vec<_>>()
