@@ -1645,7 +1645,7 @@ fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
     let mut findings = Vec::new();
     apply_ports(
         &mut bodies,
-        &[port.clone()],
+        std::slice::from_ref(&port),
         &[],
         &[],
         &config,
@@ -1672,7 +1672,7 @@ fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
     let mut findings = Vec::new();
     apply_ports(
         &mut single,
-        &[port.clone()],
+        std::slice::from_ref(&port),
         &[],
         &[],
         &config,

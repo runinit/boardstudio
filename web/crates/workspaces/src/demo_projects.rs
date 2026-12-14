@@ -310,7 +310,7 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         pose: Pose2 {
             at: Vec2 {
                 x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
-                y: 11.0,
+                y: 13.0,
             },
             rotation: 0.0,
         },
