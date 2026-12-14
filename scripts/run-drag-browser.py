@@ -56,6 +56,16 @@ SEAM_GASKET_WIDTH_SLIDER = '[role="slider"][aria-label="Gasket width slider"]'
 SANDWICH_HEIGHT_SLIDER = '[role="slider"][aria-label="Top case height slider"]'
 CONSTRUCTION_PREVIEW = '[aria-label="Construction preview"]'
 MOUNTING_SECTION = '[data-case-finding="mounting"]'
+# MCU fixture selectors for the socket tour: Parts catalog search/filter plus the
+# Layout placement pill. Catalog rows carry no per-row testid; the Controllers
+# group (`aria-label="Controllers"`) holds `mcu nice nano` rows matched by text.
+PARTS_CATALOG_SECTION = '[aria-label="Parts catalog"]'
+PARTS_SEARCH = '[aria-label="Search footprints"]'
+PARTS_FILTER_GROUP = '[role="group"][aria-label="Filter parts"]'
+PARTS_CONTROLLERS_GROUP = '[role="group"][aria-label="Controllers"]'
+PARTS_PLACE_CONTROLLER = "+ Place controller"
+MCU_SEARCH_TEXT = "nice nano"
+LAYOUT_PLACEMENT_HINT = "Click or Enter to place"
 MOUNT_STYLE_KINDS = {"Tray": "tray", "Top mount": "top-mount", "Bottom mount": "bottom-mount",
                      "Gasket": "gasket", "Rigid": "rigid", "Sandwich": "sandwich",
                      "Clamped": "two-piece"}
@@ -1878,6 +1888,112 @@ class Smoke:
             }
         })()""")
 
+    def open_workspace(self, name):
+        """Switch to a workspace tab (`Layout`, `Case`, `Parts`, ...) and wait
+        for its `data-workspace` slug. A no-op when already active."""
+        slug = name.lower()
+        active = self.evaluate(
+            "document.querySelector('#m1-workspace-panel')?.dataset.workspace")
+        if active == slug:
+            return
+        self.button(f"Open {name} workspace")
+        wait_for(lambda: self.evaluate(
+            "document.querySelector('#m1-workspace-panel')?.dataset.workspace") == slug,
+            f"{name} workspace active", 15)
+
+    def set_text_value(self, selector, value):
+        """Set a text/search input through the native setter so Dioxus change
+        handlers observe the edit, then wait for the exact value."""
+        self.evaluate("""(() => {
+            const [selector, val] = arguments;
+            const root = document.querySelector(selector);
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            if (!input) throw new Error('missing input ' + selector);
+            input.scrollIntoView({block: 'nearest', inline: 'nearest'});
+            input.focus();
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(input, val);
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            input.dispatchEvent(new Event('change', {bubbles: true}));
+        })()""", selector, value)
+        wait_for(lambda: self.evaluate("""(() => {
+            const [selector, expected] = arguments;
+            const root = document.querySelector(selector);
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            return input?.value === expected;
+        })()""", selector, value), f"{selector} -> {value}", 10)
+
+    def click_catalog_row(self, group_selector, substring):
+        """Click the first catalog row in `group_selector` whose text contains
+        `substring` (case-insensitive), then wait for its pressed state."""
+        self.evaluate("""(() => {
+            const [group_sel, needle] = arguments;
+            const group = document.querySelector(group_sel);
+            const row = [...(group?.querySelectorAll('button') ?? [])]
+                .find(btn => (btn.textContent || '').toLowerCase().includes(needle.toLowerCase()));
+            if (!row) throw new Error('missing catalog row ' + needle);
+            row.scrollIntoView({block: 'nearest', inline: 'nearest'});
+            row.click();
+        })()""", group_selector, substring)
+        wait_for(lambda: self.evaluate("""(() => {
+            const [group_sel, needle] = arguments;
+            const group = document.querySelector(group_sel);
+            return [...(group?.querySelectorAll('button[aria-pressed="true"]') ?? [])]
+                .some(btn => (btn.textContent || '').toLowerCase().includes(needle.toLowerCase()));
+        })()""", group_selector, substring),
+            f"catalog row {substring} selected", 10)
+
+    def add_controller_via_catalog(self, search_text=MCU_SEARCH_TEXT):
+        """Place a real controller on the 2x2 fixture through the supported
+        Parts catalog UI: filter to Controllers, search, select the row, click
+        `+ Place controller` (which auto-switches to Layout with a pending
+        placement), then commit with Enter at the default grid-snapped center.
+        Returns the single added part id."""
+        before = self.project()
+        self.open_workspace("Parts")
+        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
+                                       PARTS_CATALOG_SECTION),
+                 "Parts catalog", 15)
+        if self.choice_pressed(PARTS_FILTER_GROUP) != "Controllers":
+            self.click_choice(PARTS_FILTER_GROUP, "Controllers")
+        self.set_text_value(PARTS_SEARCH, search_text)
+        wait_for(lambda: self.evaluate("""(() => {
+            const [group_sel, needle] = arguments;
+            const group = document.querySelector(group_sel);
+            return [...(group?.querySelectorAll('button') ?? [])]
+                .some(btn => (btn.textContent || '').toLowerCase().includes(needle.toLowerCase()));
+        })()""", PARTS_CONTROLLERS_GROUP, search_text),
+            f"controller row {search_text}", 15)
+        self.click_catalog_row(PARTS_CONTROLLERS_GROUP, search_text)
+        wait_for(lambda: self.evaluate("""(() => {
+            const label = arguments[0];
+            return [...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === label
+                    && el.getClientRects().length && !el.disabled
+                    && !el.closest('[inert]'));
+        })()""", PARTS_PLACE_CONTROLLER),
+            "Place controller ready", 15)
+        revision = self.project()["revision"]
+        self.button(PARTS_PLACE_CONTROLLER)
+        wait_for(lambda: self.evaluate(
+            "document.querySelector('#m1-workspace-panel')?.dataset.workspace") == "layout",
+            "Layout workspace after Place controller", 15)
+        wait_for(lambda: self.evaluate("""(() => {
+            const hint = arguments[0];
+            return [...document.querySelectorAll('[role="status"]')]
+                .some(el => (el.textContent || '').includes(hint));
+        })()""", LAYOUT_PLACEMENT_HINT),
+            "controller placement pill", 15)
+        key(self.browser, ENTER, "keyDown", "keyUp")
+        after = wait_for(lambda: self.persisted_after(revision),
+                         "controller placement revision", 60)
+        added = added_part_ids(before, after)
+        require(len(added) == 1,
+                f"expected one added controller part, got {added}")
+        print(f"PASS Case MCU mounting controller placed via Parts catalog ({added[0]})",
+              flush=True)
+        return added[0]
+
     def restore_project(self, target, max_undos=8):
         """Undo until saved content matches `target` (ignoring revision), then
         settle exact geometry so the next tour starts clean."""
@@ -2047,11 +2163,15 @@ class Smoke:
 
     def case_socket_tour(self):
         """MCU mounting tour (Wave 4): the Case inspector always carries the
-        MCU mounting section. The controller-less 2x2 smoke fixture shows its
-        empty hint with zero cards; a controller-bearing board exposes one card
-        per mountable part whose Socket/Mating-pins selectors commit through
-        SetSocket with seating, group, corridor, and USB-C readouts. The card
-        branch activates whenever the fixture carries a controller. Runs last."""
+        MCU mounting section. The controller-less 2x2 smoke fixture first shows
+        its empty hint with zero cards; the tour then places a real controller
+        through the supported Parts catalog UI and exercises one card per
+        mountable part whose Socket/Mating-pins selectors commit through
+        SetSocket with seating, group, corridor, and USB-C readouts. A board
+        that already carries a controller skips the placement fixture. The final
+        restore Undoes every tour edit together, including the placed
+        controller. Runs last; prior 2x2 tours keep their fixture."""
+        tour_before = self.project()
         self.open_openings_section()
         wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
                                        MOUNTING_SECTION),
@@ -2074,11 +2194,20 @@ class Smoke:
             require(hint is not None and "Place a controller" in hint,
                     f"controller-less mounting section lost its empty hint: {hint!r}")
             print("PASS Case MCU mounting empty wiring", flush=True)
-            return
+            self.add_controller_via_catalog()
+            self.open_workspace("Case")
+            self.open_openings_section()
+            wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
+                                           MOUNTING_SECTION),
+                     "MCU mounting section after controller placement", 15)
+            cards = wait_for(lambda: ((count,) if (count := self.mounting_card_count())
+                                      is not None and count >= 1 else None),
+                             "MCU mounting cards after controller placement", 30)[0]
+            print(f"PASS Case MCU mounting cards after controller placement ({cards})",
+                  flush=True)
 
         # --- Controller branch: Socket selector commits exactly one part's
         # socket, readouts track the resolved mount, Mating pins retarget.
-        tour_before = self.project()
         current = self.select_text("Socket")
         first_target = (SOCKET_LABELS["direct"] if current != SOCKET_LABELS["direct"]
                         else SOCKET_LABELS["assembly-mill-max315"])
@@ -2687,6 +2816,17 @@ def changed_sockets(before, after):
     ids.update(part.get("id") for part in (after.get("parts") or []))
     return sorted(part_id for part_id in ids
                   if part_socket_of(before, part_id) != part_socket_of(after, part_id))
+
+
+def part_ids_of(project):
+    """All persisted part ids in the document (empty set when none)."""
+    return {part.get("id") for part in project.get("parts") or [] if part.get("id")}
+
+
+def added_part_ids(before, after):
+    """Part ids added between two persisted revisions, sorted."""
+    before_ids = part_ids_of(before)
+    return sorted(pid for pid in part_ids_of(after) if pid not in before_ids)
 
 
 def p95(values):

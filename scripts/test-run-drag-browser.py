@@ -942,12 +942,37 @@ class DragBrowserTests(unittest.TestCase):
             bad.case_sandwich_tour()
 
     def test_case_socket_tour_covers_empty_and_rows_branches(self):
-        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}}}
+        # Empty 2x2 fixture: verifies the empty hint, places a real controller
+        # via the Parts catalog, re-enters Case, then runs the full Socket/Pin
+        # branch and restores the original controller-less fixture.
+        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}},
+                       "parts": []}
+        after_placement = {"revision": 11, "mechanical": tour_before["mechanical"],
+                           "parts": [{"id": "mcu-1", "properties": {}}]}
+        empty_first = {"revision": 12, "mechanical": tour_before["mechanical"],
+                       "parts": [{"id": "mcu-1", "properties": {"socket": {"kind": "direct"}}}]}
+        empty_second = {"revision": 13, "mechanical": tour_before["mechanical"],
+                        "parts": [{"id": "mcu-1", "properties": {"socket": {
+                            "kind": "assembly", "pcb": {"kind": "mill-max315"},
+                            "mcuPin": "machined-round-pin"}}}]}
+        empty_pin = {"revision": 14, "mechanical": tour_before["mechanical"],
+                     "parts": [{"id": "mcu-1", "properties": {"socket": {
+                         "kind": "assembly", "pcb": {"kind": "mill-max315"},
+                         "mcuPin": "spring-pin"}}}]}
         empty = drag.Smoke(Mock())
         empty.open_openings_section = Mock()
-        empty.project = Mock(return_value=tour_before)
-        empty.mounting_card_count = Mock(return_value=0)
+        empty.project = Mock(side_effect=[tour_before, after_placement])
+        empty.mounting_card_count = Mock(side_effect=[0, 1])
+        empty.add_controller_via_catalog = Mock(return_value="mcu-1")
+        empty.open_workspace = Mock()
+        empty.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
         empty.select_option = Mock()
+        empty.persisted_after = Mock(side_effect=[empty_first, empty_second, empty_pin])
+        empty.kv_value = Mock(side_effect=lambda label, root=None: {
+            "Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
+            "Populated pins": "24", "Under-MCU clearance": "Bounds 12.7 × 27.9 mm, 2.4 mm tall",
+        }[label])
+        empty.restore_project = Mock()
 
         def empty_eval(script, *args):
             if "querySelector('h3')" in script:
@@ -959,8 +984,22 @@ class DragBrowserTests(unittest.TestCase):
         empty.evaluate = Mock(side_effect=empty_eval)
         with patch("sys.stdout", new=io.StringIO()) as stdout:
             empty.case_socket_tour()
-        self.assertIn("PASS Case MCU mounting empty wiring", stdout.getvalue())
-        empty.select_option.assert_not_called()
+        out = stdout.getvalue()
+        self.assertIn("PASS Case MCU mounting empty wiring", out)
+        self.assertIn("PASS Case MCU mounting cards after controller placement (1)", out)
+        self.assertIn("PASS Case MCU mounting Socket switch and readouts", out)
+        self.assertIn("PASS Case MCU mounting Mating pins switch", out)
+        self.assertIn("PASS Case MCU mounting exact restore", out)
+        empty.add_controller_via_catalog.assert_called_once_with()
+        empty.open_workspace.assert_called_once_with("Case")
+        self.assertEqual(empty.open_openings_section.call_count, 2)
+        self.assertEqual(empty.select_option.call_args_list,
+                         [call("Socket", "Direct solder (0 mm)"),
+                          call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
+                          call("Mating pins", "Spring pins")])
+        # Restore targets the original controller-less fixture, so the placed
+        # MCU is undone together with the socket edits.
+        empty.restore_project.assert_called_once_with(tour_before)
 
         # Controller branch: two Socket switches move one part socket, readouts
         # track the assembly, and Mating pins retarget the same part.
@@ -981,6 +1020,8 @@ class DragBrowserTests(unittest.TestCase):
         rows.open_openings_section = Mock()
         rows.project = Mock(return_value=rows_before)
         rows.mounting_card_count = Mock(return_value=1)
+        rows.add_controller_via_catalog = Mock()
+        rows.open_workspace = Mock()
         rows.evaluate = Mock(return_value="MCU mounting")
         rows.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
         rows.select_option = Mock()
@@ -996,6 +1037,10 @@ class DragBrowserTests(unittest.TestCase):
         self.assertIn("PASS Case MCU mounting Socket switch and readouts", out)
         self.assertIn("PASS Case MCU mounting Mating pins switch", out)
         self.assertIn("PASS Case MCU mounting exact restore", out)
+        self.assertNotIn("cards after controller placement", out)
+        rows.add_controller_via_catalog.assert_not_called()
+        rows.open_workspace.assert_not_called()
+        rows.open_openings_section.assert_called_once_with()
         self.assertEqual(rows.select_option.call_args_list,
                          [call("Socket", "Direct solder (0 mm)"),
                           call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
@@ -1014,6 +1059,160 @@ class DragBrowserTests(unittest.TestCase):
         with patch("sys.stdout", new=io.StringIO()), \
                 self.assertRaisesRegex(RuntimeError, "exactly one part socket"):
             stuck.case_socket_tour()
+
+        # Negative control: mounting cards that stay empty after the controller
+        # placement fail loudly instead of running the Socket branch on zero cards.
+        no_cards = drag.Smoke(Mock())
+        no_cards.open_openings_section = Mock()
+        no_cards.project = Mock(return_value=tour_before)
+        no_cards.mounting_card_count = Mock(side_effect=[0, 0, 0, 0, 0])
+        no_cards.add_controller_via_catalog = Mock(return_value="mcu-1")
+        no_cards.open_workspace = Mock()
+
+        def no_cards_eval(script, *args):
+            if "querySelector('h3')" in script:
+                return "MCU mounting"
+            if "p.od-hint" in script:
+                return "Place a controller, display or socketed part to edit its mounting."
+            return True
+
+        no_cards.evaluate = Mock(side_effect=no_cards_eval)
+        orig_wait_for = drag.wait_for
+
+        def fast_timeout_wait_for(fn, desc, timeout=10):
+            return orig_wait_for(fn, desc, min(timeout, 0.05))
+
+        with patch.object(drag, "wait_for", side_effect=fast_timeout_wait_for), \
+                patch("sys.stdout", new=io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "cards after controller placement"):
+            no_cards.case_socket_tour()
+        no_cards.add_controller_via_catalog.assert_called_once_with()
+
+    def test_controller_fixture_part_helpers(self):
+        self.assertEqual(drag.part_ids_of({}), set())
+        self.assertEqual(drag.part_ids_of({"parts": []}), set())
+        self.assertEqual(drag.part_ids_of({"parts": [{"id": "a"}, {"id": None}, {}]}), {"a"})
+        before = {"parts": [{"id": "m1"}, {"id": "m2"}]}
+        after = {"parts": [{"id": "m2"}, {"id": "mcu-1"}, {"id": "m1"}]}
+        self.assertEqual(drag.added_part_ids(before, after), ["mcu-1"])
+        self.assertEqual(drag.added_part_ids(before, before), [])
+        self.assertEqual(drag.added_part_ids({}, after), ["m1", "m2", "mcu-1"])
+        self.assertEqual(drag.PARTS_CATALOG_SECTION, '[aria-label="Parts catalog"]')
+        self.assertEqual(drag.PARTS_SEARCH, '[aria-label="Search footprints"]')
+        self.assertEqual(drag.PARTS_FILTER_GROUP, '[role="group"][aria-label="Filter parts"]')
+        self.assertEqual(drag.PARTS_CONTROLLERS_GROUP, '[role="group"][aria-label="Controllers"]')
+        self.assertEqual(drag.PARTS_PLACE_CONTROLLER, "+ Place controller")
+        self.assertEqual(drag.MCU_SEARCH_TEXT, "nice nano")
+        self.assertEqual(drag.LAYOUT_PLACEMENT_HINT, "Click or Enter to place")
+
+    def test_open_workspace_skips_click_when_already_active(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(return_value="parts")
+        smoke.button = Mock()
+        smoke.open_workspace("Parts")
+        smoke.button.assert_not_called()
+        self.assertIn("dataset.workspace", smoke.evaluate.call_args.args[0])
+
+        switching = drag.Smoke(Mock())
+        switching.evaluate = Mock(side_effect=["layout", "parts"])
+        switching.button = Mock()
+        switching.open_workspace("Parts")
+        switching.button.assert_called_once_with("Open Parts workspace")
+
+    def test_set_text_value_uses_native_setter_and_waits_for_exact_text(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(side_effect=[None, True])
+        smoke.set_text_value(drag.PARTS_SEARCH, "nice nano")
+        self.assertEqual(smoke.evaluate.call_count, 2)
+        first_js, selector_arg, value_arg = smoke.evaluate.call_args_list[0].args
+        self.assertIn("root.matches('input') ? root : root.querySelector('input')", first_js)
+        self.assertIn("dispatchEvent(new Event('input'", first_js)
+        self.assertEqual(selector_arg, drag.PARTS_SEARCH)
+        self.assertEqual(value_arg, "nice nano")
+        wait_js, wait_sel, wait_val = smoke.evaluate.call_args_list[1].args
+        self.assertIn("input?.value === expected", wait_js)
+        self.assertEqual((wait_sel, wait_val), (drag.PARTS_SEARCH, "nice nano"))
+
+    def test_click_catalog_row_matches_case_insensitively_and_waits_for_pressed(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(side_effect=[None, True])
+        smoke.click_catalog_row(drag.PARTS_CONTROLLERS_GROUP, "nice nano")
+        self.assertEqual(smoke.evaluate.call_count, 2)
+        first_js, group_arg, needle_arg = smoke.evaluate.call_args_list[0].args
+        self.assertIn("toLowerCase().includes(needle.toLowerCase())", first_js)
+        self.assertIn("row.click()", first_js)
+        self.assertEqual((group_arg, needle_arg),
+                         (drag.PARTS_CONTROLLERS_GROUP, "nice nano"))
+        wait_js, wait_group, wait_needle = smoke.evaluate.call_args_list[1].args
+        self.assertIn('button[aria-pressed="true"]', wait_js)
+        self.assertEqual((wait_group, wait_needle),
+                         (drag.PARTS_CONTROLLERS_GROUP, "nice nano"))
+
+    def test_add_controller_via_catalog_places_exactly_one_part_with_enter(self):
+        before = {"revision": 10, "parts": []}
+        after = {"revision": 11, "parts": [{"id": "mcu-1", "properties": {}}]}
+
+        def layout_eval(script, *args):
+            if "dataset.workspace" in script:
+                return "layout"
+            return True
+
+        smoke = drag.Smoke(Mock())
+        smoke.project = Mock(side_effect=[before, before])
+        smoke.open_workspace = Mock()
+        smoke.choice_pressed = Mock(return_value="All")
+        smoke.click_choice = Mock()
+        smoke.set_text_value = Mock()
+        smoke.click_catalog_row = Mock()
+        smoke.button = Mock()
+        smoke.persisted_after = Mock(return_value=after)
+        smoke.evaluate = Mock(side_effect=layout_eval)
+        with patch.object(drag, "key") as mock_key, \
+                patch("sys.stdout", new=io.StringIO()) as stdout:
+            self.assertEqual(smoke.add_controller_via_catalog(), "mcu-1")
+            mock_key.assert_called_once_with(smoke.browser, drag.ENTER, "keyDown", "keyUp")
+        self.assertIn("PASS Case MCU mounting controller placed via Parts catalog (mcu-1)",
+                      stdout.getvalue())
+        smoke.open_workspace.assert_called_once_with("Parts")
+        smoke.click_choice.assert_called_once_with(drag.PARTS_FILTER_GROUP, "Controllers")
+        smoke.set_text_value.assert_called_once_with(drag.PARTS_SEARCH, "nice nano")
+        smoke.click_catalog_row.assert_called_once_with(
+            drag.PARTS_CONTROLLERS_GROUP, "nice nano")
+        smoke.button.assert_called_once_with("+ Place controller")
+        smoke.persisted_after.assert_called_once_with(10)
+
+        # Already filtered to Controllers: no redundant filter click.
+        filtered = drag.Smoke(Mock())
+        filtered.project = Mock(side_effect=[before, before])
+        filtered.open_workspace = Mock()
+        filtered.choice_pressed = Mock(return_value="Controllers")
+        filtered.click_choice = Mock()
+        filtered.set_text_value = Mock()
+        filtered.click_catalog_row = Mock()
+        filtered.button = Mock()
+        filtered.persisted_after = Mock(return_value=after)
+        filtered.evaluate = Mock(side_effect=layout_eval)
+        with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(filtered.add_controller_via_catalog(), "mcu-1")
+        filtered.click_choice.assert_not_called()
+
+        # A placement that adds zero or two parts fails loudly.
+        for bad_after, message in ((before, "one added controller"),
+                                   ({"revision": 11, "parts": [
+                                       {"id": "a"}, {"id": "b"}]}, "one added controller")):
+            with self.subTest(bad_after=bad_after):
+                bad = drag.Smoke(Mock())
+                bad.project = Mock(side_effect=[before, before])
+                bad.open_workspace = Mock()
+                bad.choice_pressed = Mock(return_value="Controllers")
+                bad.set_text_value = Mock()
+                bad.click_catalog_row = Mock()
+                bad.button = Mock()
+                bad.persisted_after = Mock(return_value=bad_after)
+                bad.evaluate = Mock(side_effect=layout_eval)
+                with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()), \
+                        self.assertRaisesRegex(RuntimeError, message):
+                    bad.add_controller_via_catalog()
 
 
 if __name__ == "__main__":
