@@ -1,6 +1,14 @@
 # Universal MCU Socket Mounting, Pluggable USB-C Openings, Adjustable Sandwich Top Case, and Overlapping Two-Piece Enclosure Plan
 
-**Status:** Waves 0–3 complete. Wave 4 in progress.
+**Status:** Waves 0–4 complete on local `dev`. Software acceptance passed at `eef099f3f`. Physical fit remains unverified.
+
+### Final acceptance
+
+- Independent review found no blockers. Follow-ups cover asymmetric plate and foam motion relative to fixed USB ports, missing seam, tongue, bezel and insert cuts, FDM bridging, fixture freshness, and the socketed USB roof action in Chrome.
+- Formatting, repository tooling, quick and full `./scripts/with-build-lock.sh python3 scripts/check.py --with-case-live` passed. The full run passed 3,311 native tests and 438 CAD tests, with 11 native and 3 CAD skips. An earlier offline cache cleanup timeout cleared in isolation and in the complete rerun with `BOARDSTUDIO_CHECK_JOBS=2`.
+- The eight exact CAD fixtures are compared to live preparation. For intentional geometry changes, regenerate with `./scripts/with-build-lock.sh cargo test -p boardstudio-body-preview --test wave4_sections dump_wave4_cad_fixtures -- --ignored` and review the geometry diff before acceptance.
+- Battery auto-placement is provisional until resolved against switches and supports. The preview checks disconnected bands before final sculpting. Exact CAD checks connectivity after each operation. Prepared USB validation conservatively treats cross bores, sloped pockets and perimeter chamfers as uncut stock.
+- Measure the proposed 2.41 mm socket seating height, USB datum and 0.5 mm battery lead allowance on hardware. Split 42 can require a thinner overlap or a different seal to meet recess and wall limits.
 
 ### Wave tracker
 
