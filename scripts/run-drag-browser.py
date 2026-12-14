@@ -32,6 +32,15 @@ PLACEMENT_CANCEL = '[data-testid="placement-cancel"]'
 RAIL_LENGTH = '[data-testid="placement-rail-length"]'
 RAIL_FILL_RUN = '[data-testid="placement-rail-fill-run"]'
 RAIL_REMOVE = '[data-testid="placement-rail-remove"]'
+BATTERY_FIND = '[data-testid="battery-find-placement"]'
+BATTERY_PROPOSAL_CARD = '[data-testid="battery-proposal-card"]'
+BATTERY_PROPOSAL_ACCEPT = '[data-testid="battery-proposal-accept"]'
+BATTERY_PROPOSAL_DISMISS = '[data-testid="battery-proposal-dismiss"]'
+BATTERY_HEIGHT_MAP_TOGGLE = '[data-testid="battery-height-map-toggle"] button'
+BATTERY_HEIGHT_MAP_LEGEND = '[data-testid="battery-height-map-legend"]'
+BATTERY_SECTION_TOGGLE = '[data-testid="battery-section-toggle"]'
+BATTERY_SECTION_SVG = '[data-testid="battery-section-svg"]'
+BATTERY_SECTION_TEXT = '[data-testid="battery-section-text"]'
 # Locked CMR-2B choice labels (plan: Continuous Magnetic Rails).
 CLOSURE_LABELS = {"screws": "Screws", "magnets": "Magnets", "magnetic-rails": "Magnetic rails"}
 RAIL_PROFILE_LABELS = {"bar": "Bar strip", "disc-array": "Circular disc array"}
@@ -1495,6 +1504,121 @@ class Smoke:
                 "magnetic tour Escape changed saved project content")
         print("PASS Case magnetic Escape restore", flush=True)
 
+    def _toggle_battery_envelope(self, expected_enabled):
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Assembly settings'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Assembly settings")
+        self.evaluate("""(() => {
+            const details = document.querySelector('details[aria-label="Openings, battery & hardware"]');
+            if (details && !details.open) {
+                details.querySelector('summary')?.click();
+            }
+        })()""")
+        state_js = """(() => {
+            const labels = [...document.querySelectorAll('label')];
+            const lbl = labels.find(el => (el.textContent || '').includes('Include a battery envelope'));
+            if (!lbl) return null;
+            const ctrl = (lbl.htmlFor && document.getElementById(lbl.htmlFor))
+                || lbl.closest('div')?.querySelector('[role="checkbox"],input[type="checkbox"]');
+            if (!ctrl) return null;
+            return ctrl.matches('input[type="checkbox"]')
+                ? String(Boolean(ctrl.checked))
+                : ctrl.getAttribute('aria-checked');
+        })()"""
+        expected = str(expected_enabled).lower()
+        current = wait_for(lambda: self.evaluate(state_js), "battery envelope toggle state", 20)
+        if current != expected:
+            before = self.project()
+            self.evaluate("""(() => {
+                const labels = [...document.querySelectorAll('label')];
+                const lbl = labels.find(el => (el.textContent || '').includes('Include a battery envelope'));
+                const ctrl = lbl && ((lbl.htmlFor && document.getElementById(lbl.htmlFor))
+                    || lbl.closest('div')?.querySelector('[role="checkbox"],input[type="checkbox"]'));
+                if (!ctrl) throw new Error('missing Include a battery envelope control');
+                ctrl.scrollIntoView({block: 'nearest', inline: 'nearest'});
+                ctrl.click();
+            })()""")
+            wait_for(lambda: self.persisted_after(before["revision"]),
+                     f"battery envelope enabled={expected}", 60)
+            wait_for(lambda: self.evaluate(state_js) == expected,
+                     f"battery toggle aria state={expected}", 15)
+
+    def case_battery_tour(self):
+        """Exercise battery placement search preview, height-map overlay, and vertical section."""
+        before_battery = self.project()
+        self._toggle_battery_envelope(True)
+        enabled_project = self.project()
+
+        self.placement_open(target="Edit battery")
+        wait_for(lambda: self.evaluate(f"!!document.querySelector('{BATTERY_FIND}')"),
+                 "battery Find button", 15)
+        wait_for(lambda: self.evaluate(f"!!document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')"),
+                 "battery Height map toggle", 15)
+        wait_for(lambda: self.evaluate(f"!!document.querySelector('{BATTERY_SECTION_TOGGLE}')"),
+                 "battery vertical section toggle", 15)
+
+        # Collapsible section uses keep_mounted=false and preserves XY slice + camera when opened.
+        require(not self.evaluate(f"!!document.querySelector('{BATTERY_SECTION_SVG}')"),
+                "collapsed vertical section must not mount SVG before opening")
+        slice_before = self.case_live_state().get("state", {}).get("sectionZMm")
+        pose_before = self.case_live_state().get("cameraPose")
+        self.evaluate(f"document.querySelector('{BATTERY_SECTION_TOGGLE}')?.click()")
+        wait_for(lambda: self.evaluate(
+            f"!!document.querySelector('{BATTERY_SECTION_SVG}') && !!document.querySelector('{BATTERY_SECTION_TEXT}')"),
+            "expanded vertical section SVG and accessible summary", 15)
+        open_state = self.case_live_state()
+        require(open_state.get("state", {}).get("sectionPlane") == "XY"
+                and open_state.get("state", {}).get("sectionZMm") == slice_before,
+                f"opening vertical section modified XY slice: before={slice_before} state={open_state.get('state')}")
+        pose_open = open_state.get("cameraPose")
+        if isinstance(pose_before, list) and isinstance(pose_open, list):
+            require(all(abs(a - b) <= 1e-3 for a, b in zip(pose_before, pose_open)),
+                    f"opening vertical section moved camera: before={pose_before} after={pose_open}")
+        self.evaluate(f"document.querySelector('{BATTERY_SECTION_TOGGLE}')?.click()")
+        wait_for(lambda: not self.evaluate(f"!!document.querySelector('{BATTERY_SECTION_SVG}')"),
+                 "collapsed vertical section unmounted SVG", 15)
+        print("PASS Case battery vertical section toggle and slice independence", flush=True)
+
+        # Height-map toggle displays legend, reuses non-XY state, and clears cleanly on toggle off.
+        self.evaluate(f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.click()")
+        wait_for(lambda: self.evaluate(
+            f"!!document.querySelector('{BATTERY_HEIGHT_MAP_LEGEND}') && "
+            f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.getAttribute('aria-pressed') === 'true'"),
+            "battery height-map legend visible", 15)
+        require(self.project()["revision"] == enabled_project["revision"],
+                "toggling height map wrote an IndexedDB revision")
+        self.evaluate(f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.click()")
+        wait_for(lambda: self.evaluate(
+            f"!document.querySelector('{BATTERY_HEIGHT_MAP_LEGEND}') && "
+            f"document.querySelector('{BATTERY_HEIGHT_MAP_TOGGLE}')?.getAttribute('aria-pressed') === 'false'"),
+            "battery height-map cleared on toggle off", 15)
+        print("PASS Case battery height-map toggle and legend cleanup", flush=True)
+
+        # Explicit search previews candidate/reason without writing revision, dismisses cleanly,
+        # and Cancel restores clean viewport & clears session without committing rotation.
+        self.evaluate(f"document.querySelector('{BATTERY_FIND}')?.click()")
+        wait_for(lambda: self.evaluate(f"!!document.querySelector('{BATTERY_PROPOSAL_CARD}')"),
+                 "battery placement proposal card", 15)
+        require(self.project()["revision"] == enabled_project["revision"],
+                "Find placement committed before Accept/Apply")
+        if self.evaluate(f"!!document.querySelector('{BATTERY_PROPOSAL_DISMISS}')"):
+            self.evaluate(f"document.querySelector('{BATTERY_PROPOSAL_DISMISS}')?.click()")
+            wait_for(lambda: not self.evaluate(f"!!document.querySelector('{BATTERY_PROPOSAL_CARD}')"),
+                     "dismissed battery proposal card", 15)
+
+        self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
+        self.placement_close_panel()
+        require(without_revision(self.project()) == without_revision(enabled_project),
+                "Cancel after battery checks changed saved project content")
+
+        self._toggle_battery_envelope(False)
+        wait_for(lambda: without_revision(self.project()) == without_revision(before_battery),
+                 "restored fixture after battery tour", 30)
+        wait_for(lambda: self.exact_geometry_ready(),
+                 "exact geometry restored after battery tour", 120)
+        print("PASS Case battery placement tour and clean restore", flush=True)
+
     def case_placement(self):
         """Standalone entry point for `--suite case-placement`: boots the Gasket
         fixture directly (unblocked supports so single-Undo Apply executes end-to-end)
@@ -1505,6 +1629,7 @@ class Smoke:
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
         self.case_placement_tour()
         self.case_magnetic_tour()
+        self.case_battery_tour()
 
     def require_layer_slice(self):
         wait_for(lambda: (
@@ -2041,6 +2166,7 @@ def run(suite, site):
                              "exact geometry for gasket placement tour", 120)
                 smoke.case_placement_tour()
                 smoke.case_magnetic_tour()
+                smoke.case_battery_tour()
             elif suite == "case-placement":
                 smoke.case_placement()
         except (OSError, RuntimeError, ValueError) as error:

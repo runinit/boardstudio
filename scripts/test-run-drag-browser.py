@@ -248,8 +248,9 @@ class DragBrowserTests(unittest.TestCase):
         smoke.evaluate = Mock(return_value=True)
         smoke.case_placement_tour = Mock(side_effect=lambda: events.append("tour"))
         smoke.case_magnetic_tour = Mock(side_effect=lambda: events.append("magnetic"))
+        smoke.case_battery_tour = Mock(side_effect=lambda: events.append("battery"))
         smoke.case_placement()
-        self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour", "magnetic"])
+        self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour", "magnetic", "battery"])
 
     def test_magnetic_closure_helpers_read_persisted_architecture(self):
         rails = {"mechanical": {"architecture": {"style": "o-ring", "closure": {
@@ -325,6 +326,19 @@ class DragBrowserTests(unittest.TestCase):
     def test_magnetic_escape_checks_camera_displacement_before_escape(self):
         source = Path(drag.__file__).read_text(encoding="utf-8")
         self.assertIn("orbit did not move cameraPose before Escape test", source)
+
+    def test_battery_tour_selectors_and_keep_mounted_assertions_exist(self):
+        self.assertEqual(drag.BATTERY_FIND, '[data-testid="battery-find-placement"]')
+        self.assertEqual(drag.BATTERY_PROPOSAL_CARD, '[data-testid="battery-proposal-card"]')
+        self.assertEqual(drag.BATTERY_PROPOSAL_DISMISS, '[data-testid="battery-proposal-dismiss"]')
+        self.assertEqual(drag.BATTERY_HEIGHT_MAP_TOGGLE, '[data-testid="battery-height-map-toggle"] button')
+        self.assertEqual(drag.BATTERY_HEIGHT_MAP_LEGEND, '[data-testid="battery-height-map-legend"]')
+        self.assertEqual(drag.BATTERY_SECTION_TOGGLE, '[data-testid="battery-section-toggle"]')
+        self.assertEqual(drag.BATTERY_SECTION_SVG, '[data-testid="battery-section-svg"]')
+        self.assertEqual(drag.BATTERY_SECTION_TEXT, '[data-testid="battery-section-text"]')
+        source = Path(drag.__file__).read_text(encoding="utf-8")
+        self.assertIn("Edit battery", source)
+        self.assertIn("collapsed vertical section must not mount SVG before opening", source)
 
 
 if __name__ == "__main__":
