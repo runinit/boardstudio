@@ -229,8 +229,15 @@ impl LibrarySocketChoice {
         }
     }
 
-    fn to_socket(self, custom_height_mm: f64) -> Option<boardstudio_model::model::SocketKind> {
+    fn to_socket(
+        self,
+        custom_height_mm: f64,
+        original: Option<boardstudio_model::model::SocketKind>,
+    ) -> Option<boardstudio_model::model::SocketKind> {
         use boardstudio_model::model::SocketKind;
+        if Self::from_socket(original) == (self, custom_height_mm) {
+            return original;
+        }
         match self {
             Self::Direct => None,
             Self::MillMaxLow => Some(SocketKind::MillMaxLow),
@@ -240,6 +247,21 @@ impl LibrarySocketChoice {
             }),
         }
     }
+}
+
+#[test]
+fn unchanged_socket_height_preserves_the_paired_hardware() {
+    use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, SocketKind};
+    let original = Some(SocketKind::Assembly {
+        pcb: PcbSocketPreset::MillMax315,
+        mcu_pin: McuPinPreset::MachinedRoundPin,
+    });
+    let (choice, height) = LibrarySocketChoice::from_socket(original);
+    assert_eq!(choice.to_socket(height, original), original);
+    assert_eq!(
+        choice.to_socket(3.0, original),
+        Some(SocketKind::Custom { height_mm: 3.0 })
+    );
 }
 
 pub(crate) mod ui {
@@ -542,7 +564,7 @@ pub(crate) mod ui {
                                             (super::LibrarySocketChoice::Custom, "Custom".to_owned()),
                                         ],
                                         on_commit: move |choice: super::LibrarySocketChoice| {
-                                            draft.with_mut(|profile| profile.socket = choice.to_socket(socket_height));
+                                            draft.with_mut(|profile| profile.socket = choice.to_socket(socket_height, profile.socket));
                                         },
                                     }
                                     if socket_choice == super::LibrarySocketChoice::Custom {
@@ -555,7 +577,7 @@ pub(crate) mod ui {
                                             disabled_reason: read_only.clone(),
                                             on_commit: move |height| {
                                                 draft.with_mut(|profile| {
-                                                    profile.socket = Some(boardstudio_model::model::SocketKind::Custom { height_mm: height });
+                                                    profile.socket = super::LibrarySocketChoice::Custom.to_socket(height, profile.socket);
                                                 });
                                             },
                                         }

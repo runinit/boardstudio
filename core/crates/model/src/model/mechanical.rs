@@ -602,6 +602,18 @@ pub enum BatteryPlacement {
 }
 
 impl BatteryPlacement {
+    pub fn validate_target(&self, document: &ProjectDoc) -> Result<(), String> {
+        self.validate()?;
+        if let Self::UnderController { part_id } = self
+            && !document.parts.iter().any(|part| part.id == *part_id)
+        {
+            return Err(format!(
+                "Under-controller battery references missing part {part_id:?}."
+            ));
+        }
+        Ok(())
+    }
+
     pub fn is_manual(&self) -> bool {
         matches!(self, Self::Manual)
     }
@@ -1509,6 +1521,12 @@ mod tests {
             part_id: "mcu".into(),
         };
         under.placement.validate().unwrap();
+        assert!(
+            under
+                .placement
+                .validate_target(&ProjectDoc::empty("doc", "No controller"))
+                .is_err()
+        );
         let wire = serde_json::to_value(&under).unwrap();
         assert_eq!(wire["placement"]["kind"], "under-controller");
         assert_eq!(

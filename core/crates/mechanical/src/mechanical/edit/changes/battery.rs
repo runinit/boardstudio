@@ -80,6 +80,7 @@ fn try_apply_battery(
                         recess_in_wedge,
                         follow_underside,
                         recess_in_floor,
+                        placement: battery.placement.clone(),
                         ..fitted
                     })
                     .unwrap_or_else(|| MechanicalBattery {
@@ -175,6 +176,7 @@ fn try_apply_battery(
                             recess_in_wedge: battery.recess_in_wedge,
                             follow_underside: true,
                             recess_in_floor: battery.recess_in_floor,
+                            placement: battery.placement.clone(),
                             ..nudged
                         };
                     }
@@ -283,10 +285,14 @@ fn try_apply_battery(
                 recess_in_wedge: battery.recess_in_wedge,
                 follow_underside: battery.follow_underside,
                 recess_in_floor: battery.recess_in_floor,
+                placement: battery.placement.clone(),
                 ..placed
             });
         }
         _ => return Ok(None),
+    }
+    if let Some(battery) = &configuration.battery {
+        battery.placement.validate_target(document)?;
     }
     Ok(Some(()))
 }

@@ -91,6 +91,9 @@ fn validate_interface(interface: &PortInterface) -> Result<Vec2, &'static str> {
     {
         return Err("the declared port interface has non-finite or non-positive dimensions.");
     }
+    if let Some(access) = interface.cable_access {
+        access.validate().map_err(|_| "the declared cable dimensions are invalid or the overmold cannot cover the plug nose.")?;
+    }
     let len = interface.out.x.hypot(interface.out.y);
     if !len.is_finite() || len <= 1e-9 {
         return Err("the declared port interface has a zero-length outward direction.");

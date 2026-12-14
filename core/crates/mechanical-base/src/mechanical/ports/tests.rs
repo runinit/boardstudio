@@ -912,6 +912,13 @@ fn invalid_declared_port_interfaces_are_skipped_and_out_is_normalized() {
             max_reach: None,
         },
     ];
+    let mut invalid_cable = bad_def.port_interfaces[1].clone();
+    invalid_cable.id = "invalid-cable".into();
+    invalid_cable.cable_access = Some(CableAccessSpec {
+        plug_nose_width_mm: 20.0,
+        ..CableAccessSpec::usb_c_default()
+    });
+    bad_def.port_interfaces.push(invalid_cable);
     let doc = switch_document(vec![part_at("jack", "bad-usb", 36.0, 30.0)], vec![bad_def]);
     let config = configuration("board");
     let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
@@ -919,8 +926,12 @@ fn invalid_declared_port_interfaces_are_skipped_and_out_is_normalized() {
     let mut map = KeepoutMap::from_configuration(&config);
     let mut findings = Vec::new();
     let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].id, "mechanical:auto-port-skipped:jack");
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.id == "mechanical:auto-port-skipped:jack")
+    );
     assert_eq!(ports.len(), 1);
     // Width must not be doubled by non-unit `out=(0, 2)`.
     let (lo, hi) = points_bounds(&ports[0].opening.points);

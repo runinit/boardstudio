@@ -117,6 +117,32 @@ impl CoreEngine {
         if let Some(message) = validate::duplicate_top_level_identity(resolved.geometry()) {
             return Err(message);
         }
+        let geometry = resolved.geometry();
+        for profile in geometry
+            .definitions
+            .iter()
+            .filter_map(|definition| definition.mechanical_profile.as_ref())
+        {
+            if let Some(layout) = &profile.socket_layout {
+                layout.validate()?;
+            }
+            if let Some(socket) = &profile.socket {
+                socket.validate()?;
+            }
+        }
+        let instances = geometry
+            .hardware
+            .iter()
+            .flat_map(|hardware| &hardware.instances);
+        for config in geometry
+            .mechanical
+            .iter()
+            .chain(instances.filter_map(|instance| instance.mechanical.as_ref()))
+        {
+            if let Some(battery) = &config.battery {
+                battery.placement.validate_target(geometry)?;
+            }
+        }
         Ok(canonical)
     }
 
@@ -1881,6 +1907,23 @@ mod open_regression_tests {
                 ),
             ),
         ]
+    }
+
+    #[test]
+    fn open_rejects_an_empty_explicit_socket_layout() {
+        let mut doc = shell("Imported", false);
+        doc.definitions[0].mechanical_profile = Some(
+            serde_json::from_value(serde_json::json!({
+                "definitionId": "demo-switch", "source": "Imported", "cutouts": [],
+                "plateToPcb": 0.0, "socketLayout": {"groups": []}
+            }))
+            .unwrap(),
+        );
+        assert!(
+            CoreEngine::validate_open(&doc)
+                .unwrap_err()
+                .contains("Socket layout")
+        );
     }
 
     #[test]

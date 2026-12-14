@@ -202,8 +202,8 @@ impl SocketContactGroup {
     }
 }
 
-/// Universal mounting contact layout for a part definition (Workstream A2).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A present layout must have at least one group. Omit it for automatic inference.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SocketLayout {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

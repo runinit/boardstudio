@@ -346,6 +346,50 @@ fn wedge_recess_toggle_requires_an_envelope_and_updates_the_cell() {
 }
 
 #[test]
+fn battery_refit_preserves_placement_and_rejects_missing_targets() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    enable_battery(&mut document, target.clone());
+    let placement = crate::model::BatteryPlacement::UnderController {
+        part_id: document.parts[0].id.clone(),
+    };
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = placement.clone();
+    let sized = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::SetPreset(Some("302025".into()))),
+    )
+    .unwrap();
+    assert_eq!(sized.placement, placement);
+    document
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .battery
+        .as_mut()
+        .unwrap()
+        .placement = crate::model::BatteryPlacement::UnderController {
+        part_id: "missing".into(),
+    };
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetCableWidth(2.0))
+        )
+        .unwrap_err()
+        .contains("missing")
+    );
+}
+
+#[test]
 fn resizing_keeps_the_exit_on_the_same_edge_and_clears_the_preset() {
     let target = board_target();
     let mut document = outlined(&[(120.0, 90.0)], None);
