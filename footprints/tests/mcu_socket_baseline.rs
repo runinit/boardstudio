@@ -8,7 +8,9 @@
 //! (`ResolvedPartMount` + `SocketLayout`) inverts these to assert a unified
 //! datum and parametric contact groups.
 
-use crate::common::qualification::{footprint, generator, near, numbers_in_field, part, render, xyz};
+use crate::common::qualification::{
+    footprint, generator, near, numbers_in_field, part, render, xyz,
+};
 use boardstudio_footprints::{
     bundled,
     sexpr::{self, Expr},
@@ -21,13 +23,7 @@ fn model_offset(source: &str, parameters: serde_json::Value) -> [f64; 3] {
     let forms = render(
         "definition",
         &generator,
-        Some(&part(
-            "p1",
-            "U1",
-            Side::Front,
-            Vec2 { x: 0.0, y: 0.0 },
-            0.0,
-        )),
+        Some(&part("p1", "U1", Side::Front, Vec2 { x: 0.0, y: 0.0 }, 0.0)),
     )
     .unwrap_or_else(|error| panic!("{source}: {error}"));
     let root = footprint(&forms);
@@ -38,18 +34,12 @@ fn model_offset(source: &str, parameters: serde_json::Value) -> [f64; 3] {
 
 #[test]
 fn wave0_bundled_mcu_models_hardcode_five_mm_socket_stack() {
-    for source in [
-        "ceoloide/mcu_nice_nano",
-        "ceoloide/mcu_supermini_nrf52840",
-    ] {
+    for source in ["ceoloide/mcu_nice_nano", "ceoloide/mcu_supermini_nrf52840"] {
         // Default front mount: 5.0 mm socket + 1.6 mm PCB origin offset.
         let default = model_offset(source, json!({"side": "F"}));
         near(default[2], 6.6, &format!("{source} default model Z"));
         // `reverse_mount` drops the 1.6 mm PCB offset but keeps the 5.0 mm socket.
-        let reversed = model_offset(
-            source,
-            json!({"side": "F", "reverse_mount": true}),
-        );
+        let reversed = model_offset(source, json!({"side": "F", "reverse_mount": true}));
         near(reversed[2], 5.0, &format!("{source} reverse-mount model Z"));
         near(
             default[2] - reversed[2],
@@ -73,21 +63,12 @@ fn wave0_bundled_mcu_models_hardcode_five_mm_socket_stack() {
 
 #[test]
 fn wave0_mcu_socket_rows_are_two_by_twelve_at_seven_point_six_two_mm() {
-    for source in [
-        "ceoloide/mcu_nice_nano",
-        "ceoloide/mcu_supermini_nrf52840",
-    ] {
+    for source in ["ceoloide/mcu_nice_nano", "ceoloide/mcu_supermini_nrf52840"] {
         let generator = generator(source, json!({"side": "F"}));
         let forms = render(
             "definition",
             &generator,
-            Some(&part(
-                "p1",
-                "U1",
-                Side::Front,
-                Vec2 { x: 0.0, y: 0.0 },
-                0.0,
-            )),
+            Some(&part("p1", "U1", Side::Front, Vec2 { x: 0.0, y: 0.0 }, 0.0)),
         )
         .unwrap_or_else(|error| panic!("{source}: {error}"));
         let root = footprint(&forms);
@@ -100,11 +81,7 @@ fn wave0_mcu_socket_rows_are_two_by_twelve_at_seven_point_six_two_mm() {
             })
             .filter(|at| (at[0].abs() - 7.62).abs() < 1e-9)
             .collect();
-        rows.sort_by(|a, b| {
-            a[1]
-                .total_cmp(&b[1])
-                .then_with(|| a[0].total_cmp(&b[0]))
-        });
+        rows.sort_by(|a, b| a[1].total_cmp(&b[1]).then_with(|| a[0].total_cmp(&b[0])));
         // Two rows of twelve at X +/-7.62 mm, Y from -12.7 mm step 2.54 mm.
         assert_eq!(rows.len(), 24, "{source} socket pad count");
         for (index, row) in rows.iter().enumerate() {

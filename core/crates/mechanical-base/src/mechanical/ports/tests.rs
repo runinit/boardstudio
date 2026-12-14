@@ -1019,10 +1019,7 @@ fn wave0_unset_socket_resolves_to_zero_while_bundled_models_assume_five_mm() {
     assert_eq!(SocketKind::Direct.standoff_height_mm(), 0.0);
     assert_eq!(SocketKind::MillMaxLow.standoff_height_mm(), 2.5);
     assert_eq!(SocketKind::PinHeader.standoff_height_mm(), 5.0);
-    for source in [
-        "ceoloide/mcu_nice_nano",
-        "ceoloide/mcu_supermini_nrf52840",
-    ] {
+    for source in ["ceoloide/mcu_nice_nano", "ceoloide/mcu_supermini_nrf52840"] {
         let def = definition("mcu-def", "controller", Some((source, json!({}))));
         let part = part_at("mcu", "mcu-def", 36.0, 30.0);
         let doc = switch_document(vec![part.clone()], vec![def]);
@@ -1031,13 +1028,9 @@ fn wave0_unset_socket_resolves_to_zero_while_bundled_models_assume_five_mm() {
             .iter()
             .map(|definition| (definition.id.as_str(), definition))
             .collect();
-        let offset = crate::mechanical::clearance::part_z_offset_mm(
-            &doc,
-            "board",
-            &part,
-            &definitions,
-        )
-        .unwrap();
+        let offset =
+            crate::mechanical::clearance::part_z_offset_mm(&doc, "board", &part, &definitions)
+                .unwrap();
         assert_eq!(offset, 0.0, "{source} unset socket datum");
         let mut config = configuration("board");
         config.architecture = EnclosureArchitecture::Tray {
@@ -1063,10 +1056,7 @@ fn wave0_unset_socket_resolves_to_zero_while_bundled_models_assume_five_mm() {
 // practical overmold default (+ gasket travel).
 #[test]
 fn wave0_usb_c_corridor_is_receptacle_only_without_overmold() {
-    for source in [
-        "ceoloide/mcu_nice_nano",
-        "ceoloide/mcu_supermini_nrf52840",
-    ] {
+    for source in ["ceoloide/mcu_nice_nano", "ceoloide/mcu_supermini_nrf52840"] {
         let def = definition("mcu-def", "controller", Some((source, json!({}))));
         let part = part_at("mcu", "mcu-def", 36.0, 30.0);
         let resolved = spec(&part, &def).unwrap_or_else(|| panic!("missing {source} spec"));
@@ -1177,8 +1167,7 @@ fn wave0_sandwich_upper_bezel_is_fixed_at_three_mm_with_diverging_elevation_path
             battery_sloped: false,
         },
     );
-    let elevations =
-        crate::mechanical::battery_fit::sandwich_elevations(&layers, &datums);
+    let elevations = crate::mechanical::battery_fit::sandwich_elevations(&layers, &datums);
     let sandwich_top = elevations[elevations.len() - 1];
     let wall_top = crate::mechanical::datums::enclosure_wall_top(&config);
     let enclosure_top = datums.enclosure_top(&config.architecture);
