@@ -669,6 +669,96 @@ mod mechanical_edit_engine_tests {
             .collect()
     }
 
+    #[test]
+    fn socket_bezel_and_skirt_survive_history_and_reopen() {
+        use crate::mechanical::change::PartMountingChange;
+        use crate::model::*;
+        let mut doc = ProjectDoc::empty("mounts", "Mounts");
+        doc.boards.push(board());
+        doc.boards[0].part_ids.push("mcu".into());
+        doc.definitions.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"controller","name":"Controller","kind":"controller","courtyard":[],"pads":[]
+            }))
+            .unwrap(),
+        );
+        doc.parts.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"mcu","definitionId":"controller","reference":"U1",
+                "pose":{"at":{"x":0.0,"y":0.0},"rotation":0.0},"side":"front"
+            }))
+            .unwrap(),
+        );
+        doc.mechanical = Some(configuration("board"));
+        let mut engine = CoreEngine::new();
+        open(&mut engine, doc);
+        let socket = SocketKind::Assembly {
+            pcb: PcbSocketPreset::LowProfile45,
+            mcu_pin: McuPinPreset::MachinedRoundPin,
+        };
+        let layer = |id: &str, kind, thickness| StackLayerSpec {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            thickness,
+            inset: None,
+        };
+        let sandwich = EnclosureArchitecture::Sandwich {
+            layers: vec![
+                layer("base", StackLayerKind::ClosedPlate, 3.0),
+                layer("mid", StackLayerKind::OpenMidFrame, 8.1),
+                layer("plate", StackLayerKind::SwitchPlate, 1.5),
+                layer("bezel", StackLayerKind::OpenMidFrame, 3.0),
+            ],
+        };
+        let raised = sandwich.with_sandwich_upper_bezel_thickness(5.5).unwrap();
+        let overlap = EnclosureArchitecture::TwoPiece {
+            spec: TwoPieceSpec {
+                bezel_top_height: 8.0,
+                bezel_margin: 2.0,
+                bezel_overhang: 0.0,
+                parting_seam_z: None,
+                lip: None,
+                blocker: None,
+                overlap: Some(ShellOverlapSpec {
+                    drop_mm: 3.0,
+                    skirt_thickness_mm: 2.0,
+                    radial_clearance_mm: 0.2,
+                    edge_clearance_mm: 0.5,
+                    seam_gasket: None,
+                }),
+            },
+        };
+        let state = |doc: &ProjectDoc| {
+            (
+                doc.parts[0].socket_kind(),
+                doc.mechanical.as_ref().unwrap().architecture.clone(),
+            )
+        };
+        for change in [
+            MechanicalChange::PartMounting(PartMountingChange::SetSocket {
+                part_id: "mcu".into(),
+                socket: Some(socket),
+            }),
+            MechanicalChange::SetArchitecture(sandwich),
+            MechanicalChange::SetArchitecture(raised),
+            MechanicalChange::SetArchitecture(overlap),
+        ] {
+            let before = state(&engine.document);
+            let revision = engine.document.revision;
+            let (_, committed) =
+                scene(engine.commit_edit(command(revision, edit_op("board", change, false))));
+            let after = state(&committed);
+            assert_ne!(before, after);
+            assert_eq!(after.0, Some(socket));
+            assert_eq!(state(&scene(engine.undo()).1), before);
+            assert_eq!(state(&scene(engine.redo()).1), after);
+            let wire = serde_json::to_vec(&engine.document).unwrap();
+            open(&mut engine, serde_json::from_slice(&wire).unwrap());
+            assert_eq!(state(&engine.document), after);
+        }
+    }
+
     /// Case 3: a no-op mechanical edit adds no history step and no revision bump.
     #[test]
     fn a_no_op_mechanical_edit_keeps_revision_and_history() {
