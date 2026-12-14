@@ -160,12 +160,39 @@ pub(crate) fn dimension(
 /// latest-wins controller first. Pointer release, `Enter`, or focus leaving
 /// the field commits exactly once through `commit`; `Escape` reverts. Without
 /// a controller (setup guides) this degrades to a plain committing slider.
+/// The `patch` closure maps the scrubbed value to its preview patch, so
+/// sliders whose display unit differs from the preview field (Sandwich height
+/// above the plate vs upper frame thickness) convert here.
 pub(crate) fn parametric_slider(
     label: &str,
     unit: &'static str,
     (min, max, step): FieldRange,
     value: f64,
-    patch: fn(f64) -> MechanicalPreviewPatch,
+    patch: impl Fn(f64) -> MechanicalPreviewPatch + 'static,
+    commit: impl FnMut(f64) + 'static,
+    controller: Option<CaseParametricPreviewController>,
+) -> Element {
+    parametric_slider_described(
+        label,
+        unit,
+        (min, max, step),
+        value,
+        None,
+        patch,
+        commit,
+        controller,
+    )
+}
+
+/// [`parametric_slider`] with a help line under the field.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parametric_slider_described(
+    label: &str,
+    unit: &'static str,
+    (min, max, step): FieldRange,
+    value: f64,
+    description: Option<&str>,
+    patch: impl Fn(f64) -> MechanicalPreviewPatch + 'static,
     mut commit: impl FnMut(f64) + 'static,
     controller: Option<CaseParametricPreviewController>,
 ) -> Element {
@@ -178,6 +205,7 @@ pub(crate) fn parametric_slider(
             min,
             max: max.unwrap_or(min + step),
             step,
+            description: description.map(str::to_owned),
             on_preview: move |next: f64| {
                 if let Some(controller) = controller {
                     controller.preview(patch(next));

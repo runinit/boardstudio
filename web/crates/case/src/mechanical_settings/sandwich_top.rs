@@ -67,6 +67,18 @@ pub(crate) fn sandwich_upper_commit(
     sandwich_set_upper_thickness(layers, thickness_mm).ok()
 }
 
+/// Converts a `Top case height` slider value (above the switch plate) to the
+/// designated upper frame thickness Core previews and commits. The delta rides
+/// on the resolved view, so custom multilayer stacks (where the adjustable
+/// frame sits above lids or extra frames) convert exactly like the standard
+/// upper bezel. Core rejects non-positive results.
+pub(crate) fn sandwich_height_to_thickness(
+    view: &SandwichUpperView,
+    height_above_plate_mm: f64,
+) -> f64 {
+    view.thickness_mm + (height_above_plate_mm - view.height_above_plate_mm)
+}
+
 /// Raises the upper frame so the stack top reaches `required_top_z`, leaving
 /// fitting stacks untouched. Mirrors `sandwich_raise_top_to_fit` on the
 /// plate-anchored view (agreement-tested).
@@ -169,15 +181,20 @@ pub(crate) fn sandwich_min_top_z(
 }
 
 pub(crate) mod ui {
+    use super::super::controls::parametric_slider_described;
     use super::super::part_mounting::PartMountingRow;
     use super::{
-        SandwichUsbView, highest_controller_top, sandwich_min_top_z, sandwich_raise_view_to_fit,
-        sandwich_upper_commit, sandwich_upper_view, sandwich_usb_view, worst_usb_span,
+        SandwichUsbView, highest_controller_top, sandwich_height_to_thickness, sandwich_min_top_z,
+        sandwich_raise_view_to_fit, sandwich_upper_commit, sandwich_upper_view, sandwich_usb_view,
+        worst_usb_span,
     };
     use crate::mechanical_settings::{MechanicalSettingsPatch, Sender};
-    use boardstudio_core_mechanical_base::mechanical::datums::SANDWICH_USB_MIN_ROOF_MM;
+    use crate::parametric_preview::CaseParametricPreviewController;
+    use boardstudio_core_mechanical_base::mechanical::datums::{
+        DatumSolveInput, EnclosureDatums, SANDWICH_USB_MIN_ROOF_MM, sandwich_fit_report,
+    };
     use boardstudio_model::model::{EnclosureArchitecture, MechanicalConfiguration};
-    use boardstudio_web_ui_shared::inspector_fields::ParametricSliderField;
+    use boardstudio_web_runtime::MechanicalPreviewPatch;
     use boardstudio_web_ui_shared::inspector_primitives::KeyValueRow;
     use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
     use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
@@ -193,6 +210,7 @@ pub(crate) mod ui {
         mounts: Rc<[PartMountingRow]>,
         send: Sender,
     ) -> Element {
+        let preview = try_use_context::<CaseParametricPreviewController>();
         let EnclosureArchitecture::Sandwich { layers } = &config.architecture else {
             return rsx! {};
         };
@@ -213,34 +231,52 @@ pub(crate) mod ui {
             controller_top,
             config.clearance,
         );
+        // Through-bolt span/validation from Core's fit report. Anchored stacks
+        // elevate from the switch plate, so the nominal floor only feeds
+        // below-anchor datums the report ignores here; the view above already
+        // guarantees an anchor. Switch access stays 0 (it validates
+        // compiler-side, as in `sandwich_min_top_z`).
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -config.pcb_thickness));
+        let fit = sandwich_fit_report(
+            layers,
+            &datums,
+            usb_span,
+            0.0,
+            controller_top,
+            config.clearance,
+            None,
+        );
         rsx! {
-            ParametricSliderField {
-                label: "Top case height",
-                unit: "mm",
-                value: view.height_above_plate_mm,
-                min: 0.5,
-                max: 30.0,
-                step: 0.1,
-                description: "Measured above the switch plate; edits the upper frame thickness.",
-                // No live preview patch exists for the Sandwich upper frame yet
-                // (core preview lane), so drags commit on release.
-                on_preview: move |_: f64| {},
-                on_commit: {
+            {parametric_slider_described(
+                "Top case height",
+                "mm",
+                (0.5, Some(30.0), 0.1),
+                view.height_above_plate_mm,
+                Some("Measured above the switch plate; edits the upper frame thickness."),
+                {
+                    let view = view.clone();
+                    move |height: f64| {
+                        MechanicalPreviewPatch::SandwichUpperBezelThicknessMm(
+                            sandwich_height_to_thickness(&view, height),
+                        )
+                    }
+                },
+                {
                     let layers = layers.clone();
                     let view = view.clone();
                     move |height: f64| {
-                        let delta = height - view.height_above_plate_mm;
-                        if let Some(next) =
-                            sandwich_upper_commit(&layers, view.thickness_mm + delta)
-                        {
+                        if let Some(next) = sandwich_upper_commit(
+                            &layers,
+                            sandwich_height_to_thickness(&view, height),
+                        ) {
                             send.send(MechanicalSettingsPatch::SetArchitecture(
                                 EnclosureArchitecture::Sandwich { layers: next },
                             ));
                         }
                     }
                 },
-                on_cancel: move |_| {},
-            }
+                preview,
+            )}
             KeyValueRow {
                 label: "Top case elevation".to_owned(),
                 value: format!("{:.2} – {:.2} mm", view.base_z, view.top_z),
@@ -248,6 +284,18 @@ pub(crate) mod ui {
             KeyValueRow {
                 label: "Top case wall thickness".to_owned(),
                 value: format!("{:.1} mm", config.wall_thickness),
+            }
+            if let Some((low, high)) = fit.bolt_span {
+                KeyValueRow {
+                    label: "Through-bolt span".to_owned(),
+                    value: format!("{:.2} mm", high - low),
+                }
+            }
+            if let Err(message) = &fit.bolt_validation {
+                Callout {
+                    variant: CalloutVariant::Warning,
+                    "{message}"
+                }
             }
             if let Some(SandwichUsbView::FitsEnclosed { headroom_mm }) = usb_view.clone() {
                 KeyValueRow {
@@ -323,5 +371,64 @@ pub(crate) mod ui {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sandwich_height_to_thickness, sandwich_upper_commit, sandwich_upper_view};
+    use boardstudio_model::model::{StackLayerKind, StackLayerSpec};
+
+    fn layer(id: &str, kind: StackLayerKind, thickness: f64) -> StackLayerSpec {
+        StackLayerSpec {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            thickness,
+            inset: None,
+        }
+    }
+
+    /// Height-above-plate converts to the designated upper frame thickness on
+    /// standard and custom stacks; non-positive results never commit.
+    #[test]
+    fn height_to_thickness_converts_standard_and_custom_frames() {
+        let layers = vec![
+            layer("bottom", StackLayerKind::ClosedPlate, 3.0),
+            layer("plate", StackLayerKind::SwitchPlate, 1.5),
+            layer("bezel", StackLayerKind::OpenMidFrame, 3.0),
+        ];
+        let view = sandwich_upper_view(&layers, 3.5, 5.0).expect("standard upper bezel");
+        assert_eq!(view.height_above_plate_mm, 3.0);
+        // Rest height round-trips; deltas ride onto the frame thickness.
+        assert_eq!(sandwich_height_to_thickness(&view, 3.0), 3.0);
+        assert_eq!(sandwich_height_to_thickness(&view, 5.0), 5.0);
+        assert_eq!(sandwich_height_to_thickness(&view, 0.5), 0.5);
+        // Custom stacks convert against the designated frame above the plate,
+        // ignoring closed lids (which never match as the upper frame).
+        let custom = vec![
+            layer("bottom", StackLayerKind::ClosedPlate, 3.0),
+            layer("plate", StackLayerKind::SwitchPlate, 1.5),
+            layer("bezel", StackLayerKind::OpenMidFrame, 3.0),
+            layer("frame", StackLayerKind::OpenMidFrame, 2.0),
+            layer("lid", StackLayerKind::ClosedPlate, 1.0),
+        ];
+        let view = sandwich_upper_view(&custom, 3.5, 5.0).expect("custom upper frame");
+        assert_eq!(view.layer_id, "frame");
+        assert_eq!(view.height_above_plate_mm, 5.0);
+        assert_eq!(sandwich_height_to_thickness(&view, 5.0), 2.0);
+        assert_eq!(sandwich_height_to_thickness(&view, 6.5), 3.5);
+        let revised = sandwich_upper_commit(&custom, sandwich_height_to_thickness(&view, 6.5))
+            .expect("raise");
+        assert_eq!(revised[3].thickness, 3.5);
+        assert_eq!(revised[2].thickness, 3.0);
+        // Heights below the frame base convert to non-positive thickness, which
+        // Core rejects on both preview and commit (the commit drops silently).
+        assert_eq!(sandwich_height_to_thickness(&view, 0.5), -2.5);
+        assert_eq!(sandwich_upper_commit(&custom, -2.5), None);
+        assert_eq!(
+            sandwich_upper_commit(&custom, sandwich_height_to_thickness(&view, f64::NAN)),
+            None
+        );
     }
 }

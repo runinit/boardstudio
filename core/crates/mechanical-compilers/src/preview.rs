@@ -27,6 +27,15 @@ pub enum MechanicalPreviewPatch {
     BatteryAngleDeg(f64),
     /// Sandwich upper bezel/frame thickness above the switch plate (C1).
     SandwichUpperBezelThicknessMm(f64),
+    /// Overlapping exterior joint dimensions (C2): each edits one field of
+    /// the accepted `TwoPieceSpec.overlap` across rigid two-piece and gasket
+    /// shells, matching the committed compiler exactly.
+    OverlapDropMm(f64),
+    OverlapSkirtThicknessMm(f64),
+    OverlapRadialClearanceMm(f64),
+    OverlapEdgeClearanceMm(f64),
+    OverlapSeamGasketThicknessMm(f64),
+    OverlapSeamGasketWidthMm(f64),
 }
 
 /// Preview-only compilation options for [`resolve_preview_bodies`].
@@ -149,17 +158,56 @@ pub fn resolve_preview_bodies_with_outline(
             }
             _ => return Err("Sandwich upper bezel requires a Sandwich architecture.".into()),
         },
+        OverlapDropMm(v) => {
+            let spec = overlap_spec_mut(&mut cfg, "Overlap drop")?;
+            pos(&mut spec.drop_mm, v, "Overlap drop")?;
+        }
+        OverlapSkirtThicknessMm(v) => {
+            let spec = overlap_spec_mut(&mut cfg, "Overlap skirt thickness")?;
+            pos(&mut spec.skirt_thickness_mm, v, "Overlap skirt thickness")?;
+        }
+        OverlapRadialClearanceMm(v) => {
+            let spec = overlap_spec_mut(&mut cfg, "Overlap radial clearance")?;
+            m::require_finite_nonnegative(v, "Overlap radial clearance")
+                .map(|_| spec.radial_clearance_mm = v)?;
+        }
+        OverlapEdgeClearanceMm(v) => {
+            let spec = overlap_spec_mut(&mut cfg, "Overlap edge clearance")?;
+            m::require_finite_nonnegative(v, "Overlap edge clearance")
+                .map(|_| spec.edge_clearance_mm = v)?;
+        }
+        OverlapSeamGasketThicknessMm(v) => {
+            let gasket = seam_gasket_spec_mut(&mut cfg, "Seam gasket thickness")?;
+            pos(&mut gasket.thickness_mm, v, "Seam gasket thickness")?;
+        }
+        OverlapSeamGasketWidthMm(v) => {
+            let gasket = seam_gasket_spec_mut(&mut cfg, "Seam gasket width")?;
+            pos(&mut gasket.width_mm, v, "Seam gasket width")?;
+        }
     }
     match patch {
         TypingAngleDeg(_) | TentingAngleDeg(_) | FrontChinHeightMm(_) | TopChamferMm(_)
         | BottomChamferMm(_) => cfg.exterior_profile.validate()?,
-        BezelTopHeightMm(_) | TrayRimHeightMm(_) | SandwichUpperBezelThicknessMm(_) => {
-            cfg.architecture.validate()?
-        }
+        BezelTopHeightMm(_)
+        | TrayRimHeightMm(_)
+        | SandwichUpperBezelThicknessMm(_)
+        | OverlapDropMm(_)
+        | OverlapSkirtThicknessMm(_)
+        | OverlapRadialClearanceMm(_)
+        | OverlapEdgeClearanceMm(_)
+        | OverlapSeamGasketThicknessMm(_)
+        | OverlapSeamGasketWidthMm(_) => cfg.architecture.validate()?,
         _ => {}
     }
     eff.mechanical = Some(cfg);
-    let xy = matches!(patch, WallThickness(_) | Clearance(_));
+    // Skirt thickness and radial clearance re-offset the exterior shroud
+    // perimeters like wall/clearance re-offset the frame; drop, edge, and seal
+    // dimensions only move Z/groove geometry, so they reuse dense contours
+    // verbatim like the other Z-only patches.
+    let xy = matches!(
+        patch,
+        WallThickness(_) | Clearance(_) | OverlapSkirtThicknessMm(_) | OverlapRadialClearanceMm(_)
+    );
     let asm = crate::resolve::resolve_preview(&eff, &bc, outline, (xy && ev > 0.0).then_some(ev));
     let err = asm
         .diagnostics
@@ -176,6 +224,48 @@ pub fn resolve_preview_bodies_with_outline(
             .or_else(|| asm.diagnostics.first().filter(|_| blocked))
             .map(|d| d.message.clone()),
     })
+}
+
+/// Mutable accepted overlap spec for the four rigid two-piece variants and
+/// gasket shells carrying a two-piece spec — the same spec the committed
+/// `SetArchitecture` joint edits write. Flush joints and architectures without
+/// a spec reject with the same field label the committed validator reports.
+fn overlap_spec_mut<'a>(
+    cfg: &'a mut m::MechanicalConfiguration,
+    label: &str,
+) -> Result<&'a mut m::ShellOverlapSpec, String> {
+    use m::EnclosureArchitecture as EA;
+    let spec = match &mut cfg.architecture {
+        EA::TopMount { two_piece: spec }
+        | EA::BottomMount { two_piece: spec }
+        | EA::IntegratedPlate { two_piece: spec }
+        | EA::TwoPiece { spec }
+        | EA::Gasket {
+            two_piece: Some(spec),
+            ..
+        } => spec,
+        _ => {
+            return Err(format!(
+                "{label} requires a two-piece or gasket architecture."
+            ));
+        }
+    };
+    spec.overlap.as_mut().ok_or_else(|| {
+        format!("{label} requires the Overlapping joint (the current joint is Flush).")
+    })
+}
+
+/// Mutable accepted seam gasket: the overlap must exist and carry an enabled
+/// gasket, matching the committed joint sliders (seal sliders only render on
+/// an enabled gasket).
+fn seam_gasket_spec_mut<'a>(
+    cfg: &'a mut m::MechanicalConfiguration,
+    label: &str,
+) -> Result<&'a mut m::SeamGasketSpec, String> {
+    overlap_spec_mut(cfg, label)?
+        .seam_gasket
+        .as_mut()
+        .ok_or_else(|| format!("{label} requires an enabled seam gasket."))
 }
 
 fn sw_family(
@@ -301,6 +391,58 @@ mod tests {
 
     fn ops<'a>(bodies: &'a [m::CaseIR], id: &str) -> &'a [m::BodyOp] {
         &bodies.iter().find(|ir| ir.body.id == id).unwrap().body.ops
+    }
+
+    type OverlapDimCase = (fn(f64) -> P, fn(&mut m::ShellOverlapSpec, f64), f64);
+    type BadOverlapCase = (fn(f64) -> P, f64, &'static str);
+
+    fn overlap_base() -> m::ShellOverlapSpec {
+        m::ShellOverlapSpec {
+            drop_mm: 4.0,
+            skirt_thickness_mm: 2.0,
+            radial_clearance_mm: 0.3,
+            edge_clearance_mm: 0.5,
+            seam_gasket: Some(m::SeamGasketSpec {
+                thickness_mm: 0.8,
+                width_mm: 1.0,
+            }),
+        }
+    }
+
+    fn set_overlap(doc: &mut m::ProjectDoc, overlap: Option<m::ShellOverlapSpec>) {
+        let cfg = doc.mechanical.as_mut().unwrap();
+        match &mut cfg.architecture {
+            m::EnclosureArchitecture::TwoPiece { spec } => spec.overlap = overlap,
+            m::EnclosureArchitecture::Gasket {
+                two_piece: Some(spec),
+                ..
+            } => spec.overlap = overlap,
+            other => panic!("expected a two-piece or gasket architecture, got {other:?}"),
+        }
+    }
+
+    fn gasket_overlap_doc() -> (m::ProjectDoc, Vec<m::BoardContours>) {
+        let (mut doc, contours) = rectangle_gasket_fixture();
+        doc.mechanical.as_mut().unwrap().architecture = m::EnclosureArchitecture::Gasket {
+            style: m::GasketStyle::PoronStrip,
+            carrier: m::GasketCarrier::Plate,
+            plate_mode: m::PlateMode::Plated,
+            compression: m::GasketCompressionSpec::poron_default(),
+            closure: m::CaseClosureSpec::default_screws(),
+            tuning: m::GasketTuningSpec::default(),
+            pad: m::GasketPadSpec::default(),
+            two_piece: Some(m::TwoPieceSpec {
+                bezel_top_height: 8.5,
+                bezel_margin: 2.0,
+                bezel_overhang: 0.0,
+                parting_seam_z: Some(5.0),
+                lip: None,
+                blocker: None,
+                overlap: Some(overlap_base()),
+            }),
+        };
+        let board_id = doc.mechanical.as_ref().unwrap().board_id.clone();
+        (doc, vec![m::BoardContours { board_id, contours }])
     }
 
     #[test]
@@ -462,6 +604,287 @@ mod tests {
                 run(&doc, &bc, P::SandwichUpperBezelThicknessMm(bad)).is_err(),
                 "thickness {bad} must be rejected"
             );
+        }
+    }
+
+    /// Every overlap dimension previews exactly what committing the same value
+    /// builds, on both the rigid two-piece and gasket shell paths, and leaves
+    /// the accepted document untouched (scrub cancellation drops the frame).
+    #[test]
+    fn preview_overlap_dimensions_match_committed_two_piece_and_gasket() {
+        let dims: [OverlapDimCase; 6] = [
+            (P::OverlapDropMm, |s, v| s.drop_mm = v, 6.0),
+            (
+                P::OverlapSkirtThicknessMm,
+                |s, v| s.skirt_thickness_mm = v,
+                2.5,
+            ),
+            (
+                P::OverlapRadialClearanceMm,
+                |s, v| s.radial_clearance_mm = v,
+                0.5,
+            ),
+            (
+                P::OverlapEdgeClearanceMm,
+                |s, v| s.edge_clearance_mm = v,
+                0.8,
+            ),
+            (
+                P::OverlapSeamGasketThicknessMm,
+                |s, v| s.seam_gasket.as_mut().unwrap().thickness_mm = v,
+                1.1,
+            ),
+            (
+                P::OverlapSeamGasketWidthMm,
+                |s, v| s.seam_gasket.as_mut().unwrap().width_mm = v,
+                1.4,
+            ),
+        ];
+        let (mut doc, bc) = fixture(true);
+        set_overlap(&mut doc, Some(overlap_base()));
+        let (target, opts) = (
+            MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+            PreviewCompileOptions::default(),
+        );
+        let run = |d, c, p| resolve_preview_bodies(d, c, &target, &p, &opts);
+        let frozen = doc.clone();
+        let (acc, _) = resolve_accepted(
+            &doc,
+            &bc[0].contours,
+            None,
+            &mut ClosureProposalCache::default(),
+        );
+        assert!(
+            !acc.generation_blocked,
+            "overlap base must resolve: {:?}",
+            acc.diagnostics
+        );
+        // A no-op preview reproduces the accepted bodies exactly.
+        let base = run(&doc, &bc, P::OverlapDropMm(4.0)).unwrap();
+        assert!(!base.blocked, "{:?}", base.summary_diagnostic);
+        assert_eq!(base.bodies.len(), acc.case.bodies.len());
+        for (got, want) in base.bodies.iter().zip(&acc.case.bodies) {
+            assert_eq!(
+                (&got.body.id, &got.body.ops),
+                (&want.body.id, &want.body.ops)
+            );
+        }
+        for &(patch_of, apply, value) in &dims {
+            let preview = run(&doc, &bc, patch_of(value)).unwrap();
+            assert!(!preview.blocked, "{:?}", preview.summary_diagnostic);
+            let mut committed = doc.clone();
+            let cfg = committed.mechanical.as_mut().unwrap();
+            let m::EnclosureArchitecture::TwoPiece { spec } = &mut cfg.architecture else {
+                panic!("two-piece fixture keeps its architecture");
+            };
+            apply(spec.overlap.as_mut().unwrap(), value);
+            let (want, _) = resolve_accepted(
+                &committed,
+                &bc[0].contours,
+                None,
+                &mut ClosureProposalCache::default(),
+            );
+            assert!(
+                !want.generation_blocked,
+                "committed overlap must resolve: {:?}",
+                want.diagnostics
+            );
+            assert_eq!(preview.bodies.len(), want.case.bodies.len());
+            for (got, want) in preview.bodies.iter().zip(&want.case.bodies) {
+                assert_eq!(
+                    (&got.body.id, &got.body.ops),
+                    (&want.body.id, &want.body.ops)
+                );
+            }
+            assert!(
+                preview
+                    .bodies
+                    .iter()
+                    .zip(&base.bodies)
+                    .any(|(got, rest)| got.body.ops != rest.body.ops),
+                "value {value} must move at least one body"
+            );
+        }
+        assert_eq!(doc, frozen, "preview must not mutate the accepted document");
+        // Gasket shells carrying a two-piece spec preview the same fields; one
+        // skirt dimension plus one seal dimension cover both mutators.
+        let (gasket, gbc) = gasket_overlap_doc();
+        let gasket_target = MechanicalTarget::Board {
+            board_id: gbc[0].board_id.clone(),
+        };
+        let grun = |d, c, p| resolve_preview_bodies(d, c, &gasket_target, &p, &opts);
+        let gasket_dims: [OverlapDimCase; 2] = [
+            (P::OverlapDropMm, dims[0].1, 6.0),
+            (P::OverlapSeamGasketWidthMm, dims[5].1, 1.4),
+        ];
+        for (patch_of, apply, value) in gasket_dims {
+            let preview = grun(&gasket, &gbc, patch_of(value)).unwrap();
+            assert!(!preview.blocked, "{:?}", preview.summary_diagnostic);
+            let mut committed = gasket.clone();
+            set_overlap_commit(&mut committed, |spec| apply(spec, value));
+            let (want, _) = resolve_accepted(
+                &committed,
+                &gbc[0].contours,
+                None,
+                &mut ClosureProposalCache::default(),
+            );
+            assert!(
+                !want.generation_blocked,
+                "committed gasket overlap must resolve: {:?}",
+                want.diagnostics
+            );
+            assert_eq!(preview.bodies.len(), want.case.bodies.len());
+            for (got, want) in preview.bodies.iter().zip(&want.case.bodies) {
+                assert_eq!(
+                    (&got.body.id, &want.body.ops),
+                    (&want.body.id, &want.body.ops)
+                );
+            }
+        }
+    }
+
+    fn set_overlap_commit(doc: &mut m::ProjectDoc, apply: impl FnOnce(&mut m::ShellOverlapSpec)) {
+        let cfg = doc.mechanical.as_mut().unwrap();
+        let m::EnclosureArchitecture::Gasket {
+            two_piece: Some(spec),
+            ..
+        } = &mut cfg.architecture
+        else {
+            panic!("gasket fixture keeps its two-piece spec");
+        };
+        apply(spec.overlap.as_mut().unwrap());
+    }
+
+    #[test]
+    fn preview_overlap_rejects_flush_wrong_arch_missing_gasket_and_invalid() {
+        let (mut overlapping, bc) = fixture(true);
+        set_overlap(&mut overlapping, Some(overlap_base()));
+        let (mut flush, _) = fixture(true);
+        set_overlap(&mut flush, None);
+        let (tray, _) = fixture(false);
+        let (mut gasket_bare, gbc) = gasket_overlap_doc();
+        set_overlap(
+            &mut gasket_bare,
+            Some(m::ShellOverlapSpec {
+                seam_gasket: None,
+                ..overlap_base()
+            }),
+        );
+        let (mut gasket_plain, _) = gasket_overlap_doc();
+        gasket_plain.mechanical.as_mut().unwrap().architecture = m::EnclosureArchitecture::Gasket {
+            style: m::GasketStyle::PoronStrip,
+            carrier: m::GasketCarrier::Plate,
+            plate_mode: m::PlateMode::Plated,
+            compression: m::GasketCompressionSpec::poron_default(),
+            closure: m::CaseClosureSpec::default_screws(),
+            tuning: m::GasketTuningSpec::default(),
+            pad: m::GasketPadSpec::default(),
+            two_piece: None,
+        };
+        let (target, gasket_target, opts) = (
+            MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+            MechanicalTarget::Board {
+                board_id: gbc[0].board_id.clone(),
+            },
+            PreviewCompileOptions::default(),
+        );
+        // Flush joints, non-two-piece architectures, and gaskets without a
+        // two-piece spec reject every overlap dimension.
+        for patch in [
+            P::OverlapDropMm(6.0),
+            P::OverlapSkirtThicknessMm(2.5),
+            P::OverlapRadialClearanceMm(0.5),
+            P::OverlapEdgeClearanceMm(0.8),
+            P::OverlapSeamGasketThicknessMm(1.1),
+            P::OverlapSeamGasketWidthMm(1.4),
+        ] {
+            assert!(
+                resolve_preview_bodies(&flush, &bc, &target, &patch, &opts).is_err(),
+                "flush must reject {patch:?}"
+            );
+            assert!(
+                resolve_preview_bodies(&tray, &bc, &target, &patch, &opts).is_err(),
+                "tray must reject {patch:?}"
+            );
+            assert!(
+                resolve_preview_bodies(&gasket_plain, &gbc, &gasket_target, &patch, &opts).is_err(),
+                "gasket without two-piece must reject {patch:?}"
+            );
+        }
+        // Seal dimensions reject an overlapping joint whose gasket is off, while
+        // the skirt dimensions still preview there.
+        for patch in [
+            P::OverlapSeamGasketThicknessMm(1.1),
+            P::OverlapSeamGasketWidthMm(1.4),
+        ] {
+            assert!(
+                resolve_preview_bodies(&gasket_bare, &gbc, &gasket_target, &patch, &opts).is_err(),
+                "missing gasket must reject {patch:?}"
+            );
+        }
+        assert!(
+            resolve_preview_bodies(
+                &gasket_bare,
+                &gbc,
+                &gasket_target,
+                &P::OverlapDropMm(6.0),
+                &opts
+            )
+            .is_ok()
+        );
+        // Non-positive drops/skirts/seals and negative clearances reject, with
+        // the committed validator's field labels.
+        let bad: [BadOverlapCase; 13] = [
+            (P::OverlapDropMm, 0.0, "Overlap drop"),
+            (P::OverlapDropMm, -1.0, "Overlap drop"),
+            (P::OverlapDropMm, f64::NAN, "Overlap drop"),
+            (P::OverlapSkirtThicknessMm, 0.0, "Overlap skirt thickness"),
+            (
+                P::OverlapSkirtThicknessMm,
+                f64::NAN,
+                "Overlap skirt thickness",
+            ),
+            (
+                P::OverlapRadialClearanceMm,
+                -0.1,
+                "Overlap radial clearance",
+            ),
+            (
+                P::OverlapRadialClearanceMm,
+                f64::NAN,
+                "Overlap radial clearance",
+            ),
+            (P::OverlapEdgeClearanceMm, -0.5, "Overlap edge clearance"),
+            (
+                P::OverlapEdgeClearanceMm,
+                f64::INFINITY,
+                "Overlap edge clearance",
+            ),
+            (
+                P::OverlapSeamGasketThicknessMm,
+                0.0,
+                "Seam gasket thickness",
+            ),
+            (
+                P::OverlapSeamGasketThicknessMm,
+                f64::NAN,
+                "Seam gasket thickness",
+            ),
+            (P::OverlapSeamGasketWidthMm, -1.0, "Seam gasket width"),
+            (
+                P::OverlapSeamGasketWidthMm,
+                f64::INFINITY,
+                "Seam gasket width",
+            ),
+        ];
+        for (patch_of, value, label) in bad {
+            let err = resolve_preview_bodies(&overlapping, &bc, &target, &patch_of(value), &opts)
+                .expect_err("invalid value must reject");
+            assert!(err.contains(label), "error {err:?} must name {label}");
         }
     }
 }
