@@ -81,56 +81,70 @@ const EXTRA_Y_MM: f64 = -13.2548 + 25.4;
 
 /// Universal mounting contact groups (Wave 1A A2): the two required ProMicro
 /// rows plus the optional extra-pin row when `include_extra_pins` renders it.
-/// The reversible `only_required_jumpers` build splits the extras across both
-/// sides with a central gap; jumper vias stay excluded.
+/// Positions are footprint-local Y-up. The reversible `only_required_jumpers`
+/// build splits the extras across both sides with a central gap; jumper vias
+/// stay excluded. Extra `pad-{index}` IDs follow the shared emission ordering
+/// after the socket rows, aligned with the X-sorted positions.
 pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
-    let mut groups = mcu_promicro::base_socket_groups();
-    let reversible = parameters
-        .get("reversible")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let only_required = parameters
-        .get("only_required_jumpers")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let reversible = mcu_promicro::reversible_from_parameters(parameters);
+    let only_required = mcu_promicro::only_required_from_parameters(parameters);
+    let mut groups = mcu_promicro::base_socket_groups(reversible, only_required);
     if !mcu_promicro::extra_pins_enabled(parameters) {
         return Some(SocketLayout { groups });
     }
     let invert = mcu_promicro::invert_pins_from_parameters(parameters);
     let s = if invert { 1.0 } else { -1.0 };
     let (x26, x29) = if invert { (2.0, -2.0) } else { (-2.0, 2.0) };
-    let mut extra: Vec<Vec2> = Vec::new();
+    let total_rows = mcu_promicro::total_row_pads(reversible, only_required);
+    // Emission order with pad indices, mirroring `body`: pads 25-27 (plain) or
+    // 25, 26, 28, 29 (reversible + only-required).
+    let mut extra_emission: Vec<(f64, f64, usize)> = Vec::new();
     if !reversible {
-        extra.extend(
+        extra_emission.extend(
             [
                 (s * 4.54, EXTRA_Y_MM),
                 (x26, EXTRA_Y_MM),
                 (-s * 0.54, EXTRA_Y_MM),
             ]
-            .map(|(x, y)| Vec2 { x, y }),
+            .into_iter()
+            .enumerate()
+            .map(|(offset, (x, y))| (x, y, total_rows + offset)),
         );
     }
     if reversible && only_required {
-        extra.extend(
+        extra_emission.extend(
             [
                 (s * 4.54, EXTRA_Y_MM),
                 (x26, EXTRA_Y_MM),
                 (-s * 4.54, EXTRA_Y_MM),
                 (x29, EXTRA_Y_MM),
             ]
-            .map(|(x, y)| Vec2 { x, y }),
+            .into_iter()
+            .enumerate()
+            .map(|(offset, (x, y))| (x, y, total_rows + offset)),
         );
     }
-    if extra.is_empty() {
+    if extra_emission.is_empty() {
         return Some(SocketLayout { groups });
     }
-    extra.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+    extra_emission.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let positions = extra_emission
+        .iter()
+        .map(|(x, y, _)| Vec2 {
+            x: *x,
+            y: mcu_promicro::footprint_y(*y),
+        })
+        .collect::<Vec<_>>();
+    let pad_ids = extra_emission
+        .iter()
+        .map(|(_, _, index)| format!("pad-{index}"))
+        .collect::<Vec<_>>();
     #[allow(clippy::cast_possible_truncation)]
-    let populated = extra.len() as u32;
+    let populated = positions.len() as u32;
     groups.push(SocketContactGroup {
         id: "extra".into(),
-        pad_ids: Vec::new(),
-        positions: extra,
+        pad_ids,
+        positions,
         pitch_mm: mcu_promicro::SOCKET_PITCH_MM,
         orientation_deg: 0.0,
         spacing_mm: None,
