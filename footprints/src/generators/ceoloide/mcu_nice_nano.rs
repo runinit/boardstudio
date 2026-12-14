@@ -13,7 +13,9 @@ use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::Drill;
 use crate::types::{PartKind, Vec2};
-use boardstudio_contracts::PortInterface;
+use boardstudio_contracts::{
+    PortInterface, SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
+};
 use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
@@ -74,17 +76,66 @@ pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterfa
     }]
 }
 
+/// Universal mounting contact groups (Wave 1A A2): the two required ProMicro
+/// rows plus the optional extra-pin row when `include_extra_pins` renders it.
+/// Jumper vias (±3.4 mm) and chevron pads never join a group.
+pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
+    let mut groups = mcu_promicro::base_socket_groups();
+    let reversible = parameters
+        .get("reversible")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let only_required = parameters
+        .get("only_required_jumpers")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !mcu_promicro::extra_pins_enabled(parameters) {
+        return Some(SocketLayout { groups });
+    }
+    let invert = mcu_promicro::invert_pins_from_parameters(parameters);
+    let s = if invert { 1.0 } else { -1.0 };
+    let mut extra: Vec<Vec2> = Vec::new();
+    if !reversible || only_required {
+        extra.extend(
+            [(s * 5.08, 10.16), (s * 2.54, 10.16), (0.0, 10.16)].map(|(x, y)| Vec2 { x, y }),
+        );
+    }
+    if reversible && only_required {
+        extra.extend([(-s * 5.08, 10.16), (-s * 2.54, 10.16)].map(|(x, y)| Vec2 { x, y }));
+    }
+    if extra.is_empty() {
+        return Some(SocketLayout { groups });
+    }
+    extra.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+    #[allow(clippy::cast_possible_truncation)]
+    let populated = extra.len() as u32;
+    groups.push(SocketContactGroup {
+        id: "extra".into(),
+        pad_ids: Vec::new(),
+        positions: extra,
+        pitch_mm: mcu_promicro::SOCKET_PITCH_MM,
+        orientation_deg: 0.0,
+        spacing_mm: None,
+        populated_count: populated,
+        construction: SocketConstruction::Strip,
+        requirement: SocketRequirement::Optional,
+    });
+    Some(SocketLayout { groups })
+}
+
 const USB_LINES: &str =
     "3.556 -18.034 3.556 -16.51; -3.81 -16.51 -3.81 -18.034; -3.81 -18.034 3.556 -18.034";
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     mcu_promicro::reject_inverted_jumpers(SPEC.source, p)?;
     p.vec3("mcu_3dmodel_xyz_scale")?;
-    // Match the bundled 5 mm socket stack and the model's board datum.
+    // Wave 1A: the footprint carries only the PCB origin offset; the resolved
+    // `SocketKind` standoff applies downstream in `ResolvedPartMount` so STEP
+    // and USB datums agree. Explicit `mcu_3dmodel_xyz_offset` still wins.
     let moff = p.vec3("mcu_3dmodel_xyz_offset")?.unwrap_or([
         0.0,
         if p.side() == "B" { 0.01002 } else { -0.01002 },
-        5.0 + if p.flag("reverse_mount") { 0.0 } else { 1.6 },
+        if p.flag("reverse_mount") { 0.0 } else { 1.6 },
     ]);
     let mrot = p.vec3("mcu_3dmodel_xyz_rotation")?.unwrap_or([
         0.0,
