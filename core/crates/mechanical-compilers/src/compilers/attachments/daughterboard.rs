@@ -6,7 +6,8 @@ use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
 use crate::geometry2d::inside_outline;
 use crate::mechanical::joints::{JointKind, JointSpec};
 use crate::mechanical::ports::{
-    AutoPort, THROUGH_WALL as PORT_THROUGH_WALL, daughterboard_port_interface,
+    AutoPort, THROUGH_WALL as PORT_THROUGH_WALL, access as port_access,
+    daughterboard_port_interface,
 };
 use crate::model::{
     BodyRole, CaseOpening, DaughterboardPreset, DaughterboardSpec, EnclosureArchitecture,
@@ -159,10 +160,22 @@ fn push_daughterboard_port(
         x: -outward.y,
         y: outward.x,
     };
+    // Fixed case mount: zero gasket travel even on gasket builds (the bay is
+    // screwed to the floor, not riding the plate). The corridor still sweeps
+    // the overmold default so a booted cable seats.
+    let (travel_down, travel_up, travel_tol) =
+        crate::mechanical::datums::port_vertical_travel(ctx.config, true);
+    debug_assert_eq!((travel_down, travel_up, travel_tol), (0.0, 0.0, 0.0));
     let pad = ctx.config.clearance.max(0.2);
+    let (swept_width, swept_bottom, swept_height) = port_access::swept_dimensions(
+        interface.width,
+        interface.z_bottom,
+        interface.height,
+        interface.cable_access,
+    );
     let offset = Vec2 {
-        x: lateral.x * (interface.width / 2.0 + pad),
-        y: lateral.y * (interface.width / 2.0 + pad),
+        x: lateral.x * (swept_width / 2.0 + pad),
+        y: lateral.y * (swept_width / 2.0 + pad),
     };
     let start = Vec2 {
         x: anchor.x - outward.x * PORT_THROUGH_WALL,
@@ -172,12 +185,13 @@ fn push_daughterboard_port(
         x: anchor.x + outward.x * (reach + PORT_THROUGH_WALL),
         y: anchor.y + outward.y * (reach + PORT_THROUGH_WALL),
     };
-    let bottom = bay_floor_z + spec.thickness + interface.z_bottom - pad;
-    let top = bay_floor_z + spec.thickness + interface.z_bottom + interface.height + pad;
+    let bottom = bay_floor_z + spec.thickness + swept_bottom - pad;
+    let top = bay_floor_z + spec.thickness + swept_bottom + swept_height + pad;
     out.extra_ports.push(AutoPort {
         part_id: format!("{}:usb-c", spec.id),
         max_reach: (reach + PORT_THROUGH_WALL + 4.0).max(18.0),
         corner_radius: interface.corner_radius,
+        cable: interface.cable_access,
         opening: CaseOpening {
             points: vec![
                 Vec2 {

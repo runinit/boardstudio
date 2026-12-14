@@ -5,6 +5,12 @@
 //! hardcoded entries here; generator-backed definitions that predate the
 //! metadata keep the legacy source table below. Openings that straddle the
 //! parting seam of a multi-body enclosure split across the straddled bodies.
+//!
+//! USB-C cable corridors sweep the receptacle datum plus the
+//! [`CableAccessSpec`] overmold envelope via [`access`]; see that module for the
+//! stack seam (`part_z_offset_mm` until the coordinator wires `ResolvedPartMount`).
+
+pub mod access;
 
 use super::datums::{body_z_span, enclosure_wall_top};
 use super::dfm::minimum_web;
@@ -43,6 +49,7 @@ struct PortSpec<'a> {
     height: f64,
     corner_radius: f64,
     max_reach: f64,
+    cable: Option<CableAccessSpec>,
 }
 
 /// Vertical sweep envelope applied to board-mounted edge ports (e.g. gasket
@@ -161,14 +168,12 @@ fn interface_spec<'a>(
         height: interface.height,
         corner_radius: interface.corner_radius,
         max_reach: interface.max_reach.unwrap_or(MAX_REACH),
+        cable: access::effective_cable_access(interface, definition),
     }
 }
 
 /// Registry fallback for saved definitions that predate `port_interfaces`.
-pub(crate) fn registry_port_interfaces(
-    part: &Part,
-    definition: &PartDefinition,
-) -> Vec<PortInterface> {
+pub fn registry_port_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {
     boardstudio_core_kernel::ports::registry_interfaces(part, definition)
 }
 
@@ -276,6 +281,10 @@ pub struct AutoPort {
     pub max_reach: f64,
     pub corner_radius: f64,
     pub opening: CaseOpening,
+    /// Effective USB cable spec when this port sweeps an overmold corridor;
+    /// `None` preserves legacy receptacle-only geometry for TRRS, switches,
+    /// and custom non-USB ports.
+    pub cable: Option<CableAccessSpec>,
 }
 
 fn skipped(part_id: &str, reason: &str) -> Finding {
@@ -354,13 +363,25 @@ pub fn openings(
             y: out.x,
         };
         let band = component_band(&part, definition);
-        let sweep = PortVerticalSweep::for_config(config);
+        // Board parts ride the moving PCB/plate stack, so gasket travel applies
+        // exactly once here; fixed case-mounted daughterboards bypass this path
+        // (see `daughterboard.rs`, which resolves zero travel explicitly).
+        let (travel_down, travel_up, travel_tol) =
+            super::datums::port_vertical_travel(config, false);
+        let sweep = PortVerticalSweep {
+            down: travel_down,
+            up: travel_up,
+            tolerance: travel_tol,
+        };
         let pad = if sweep.is_active() {
             config.clearance.max(0.50)
         } else {
             config.clearance.max(0.2)
         };
-        let half_width = spec.width / 2.0 + pad;
+        // USB-C sweeps receptacle + overmold; non-USB keeps receptacle dims.
+        let (swept_width, swept_bottom, swept_height) =
+            access::swept_dimensions(spec.width, spec.bottom, spec.height, spec.cable);
+        let half_width = swept_width / 2.0 + pad;
         // Check both jambs as well as the center, so an oblique cut actually
         // crosses the wall for its full width, even on a chamfered outline.
         let anchors = [-half_width, 0., half_width].map(|shift| add(at, scale(lateral, shift)));
@@ -368,6 +389,13 @@ pub fn openings(
             skip(&unreachable_wall_message(spec.max_reach));
             continue;
         };
+        // Blocking recess: a wall deeper than `max_recess_mm` cannot seat the boot.
+        if let Some(cable) = spec.cable
+            && let Some(blocked) = access::check_recess(&part.id, reach, cable)
+        {
+            findings.push(blocked);
+            continue;
+        }
         let rectangle = |half_width, reach| {
             let offset = scale(lateral, half_width);
             let start = sub(at, scale(out, THROUGH_WALL));
@@ -382,12 +410,14 @@ pub fn openings(
         // Gasket walls are built after the support layout. Reserve the full
         // bounded continuation so a later lobe or tower cannot close the port.
         let reserved_reach = if extends_wall { spec.max_reach } else { reach };
-        let offset_bottom = z_offset + spec.bottom;
+        // Stack seam: `z_offset` is the existing part-stack elevation; the
+        // coordinator swaps in `ResolvedPartMount` board datum after merge.
+        let offset_bottom = z_offset + swept_bottom;
         let (mut bottom, mut top) = if band == Band::PcbBottom {
             let top = -config.pcb_thickness - offset_bottom + pad;
-            (top - spec.height - 2.0 * pad, top)
+            (top - swept_height - 2.0 * pad, top)
         } else {
-            (offset_bottom - pad, offset_bottom + spec.height + pad)
+            (offset_bottom - pad, offset_bottom + swept_height + pad)
         };
         if sweep.is_active() {
             bottom -= sweep.down + sweep.tolerance;
@@ -434,6 +464,7 @@ pub fn openings(
                 z,
                 height: top - z,
             },
+            cable: spec.cable,
         });
         map.add_with_z(
             &part.id,
@@ -448,10 +479,13 @@ pub fn openings(
 /// USB-C access interface for a modular daughterboard bay.
 ///
 /// Unified C3/S1/C5 bays and custom bays share the interchangeable USB-C
-/// insert envelope: a 12.0 x 6.5 mm opening with a 1.5 mm corner radius,
+/// insert envelope: a 12.0 x 6.5 mm receptacle datum with a 1.5 mm corner radius,
 /// centered on the daughterboard's rear edge (+Y) at the bay offset. The
 /// anchor sits flush with the bay mounting surface; the bay compiler offsets
 /// it by the bay Z when it resolves the opening against the case walls.
+///
+/// The bay is a fixed case mount (zero gasket travel), but the corridor still
+/// sweeps the practical overmold default so a booted cable seats.
 // Wave 5C's attachment compiler is the first caller; unit tests pin it now.
 pub fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInterface {
     // The USB-C connector envelope is identical across unified presets and
@@ -474,7 +508,7 @@ pub fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInterface {
             height: 6.5,
             corner_radius: 1.5,
             max_reach: None,
-            cable_access: None,
+            cable_access: Some(CableAccessSpec::usb_c_default()),
         },
     }
 }
@@ -519,36 +553,37 @@ fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f6
 
 /// Walled enclosure bodies straddled by `port`, with their exact Z overlaps.
 ///
-/// A body straddles the port when its role is `BottomCase`/`TopCase`/`MidLayer`,
-/// the port's Z span overlaps the body's span, and the port corridor crosses
-/// the body's outer wall within `max_reach`. Returns body indices with their
-/// exact `[overlap_lo, overlap_hi]`.
-pub fn straddled_bodies(
-    bodies: &[CaseIR],
-    port: &CaseOpening,
-    max_reach: f64,
-) -> Vec<(usize, f64, f64)> {
-    if !port.z.is_finite() || !port.height.is_finite() || port.height <= 0.0 {
+/// A body straddles the port when its role is `BottomCase`/`TopCase`/`MidLayer`
+/// (or a lid shell), the port's Z span overlaps the body's span, and the port
+/// corridor crosses the body's outer wall within `max_reach`. USB cable ports
+/// (`cable.is_some()`) additionally straddle `SidePanel` attachments so booted
+/// cables cut modular side walls; TRRS, switches, and custom non-USB keep the
+/// legacy walled-only set. Returns body indices with their exact
+/// `[overlap_lo, overlap_hi]`.
+pub fn straddled_bodies(bodies: &[CaseIR], port: &AutoPort) -> Vec<(usize, f64, f64)> {
+    let opening = &port.opening;
+    if !opening.z.is_finite() || !opening.height.is_finite() || opening.height <= 0.0 {
         return Vec::new();
     }
-    let Some((out, anchors)) = corridor_anchors(&port.points) else {
+    let Some((out, anchors)) = corridor_anchors(&opening.points) else {
         return Vec::new();
     };
-    let top = port.z + port.height;
+    let top = opening.z + opening.height;
     bodies
         .iter()
         .enumerate()
         .filter_map(|(index, body)| {
-            if !is_walled_enclosure_body(body) {
+            let side_panel_usb = body.body.role == BodyRole::SidePanel && port.cable.is_some();
+            if !is_walled_enclosure_body(body) && !side_panel_usb {
                 return None;
             }
             let (body_lo, body_hi) = body_z_span(body)?;
-            let overlap_lo = port.z.max(body_lo);
+            let overlap_lo = opening.z.max(body_lo);
             let overlap_hi = top.min(body_hi);
             if overlap_hi <= overlap_lo {
                 return None;
             }
-            wall_reach(anchors, out, &body.contours, max_reach)?;
+            wall_reach(anchors, out, &body.contours, port.max_reach)?;
             Some((index, overlap_lo, overlap_hi))
         })
         .collect()
@@ -649,29 +684,43 @@ fn rounded_opening_ring(points: &[Vec2], corner_radius: f64) -> ExactRing {
 
 fn split_port_across_bodies_with_radius(
     bodies: &mut [CaseIR],
-    port: &CaseOpening,
-    max_reach: f64,
-    corner_radius: f64,
+    port: &AutoPort,
     insert: Option<&PortInsertSpec>,
+    config: &MechanicalConfiguration,
     diagnostics: &mut Vec<Finding>,
 ) {
-    let straddled = straddled_bodies(bodies, port, max_reach);
+    let straddled = straddled_bodies(bodies, port);
     if straddled.len() < 2 {
         return;
     }
     let mut fitted_reference: Option<CaseOpening> = None;
     for &(index, overlap_lo, overlap_hi) in &straddled {
+        // Independent per-body thin-film elimination: each share snaps to its
+        // own faces, so a seam split never leaves a film that the single-body
+        // path would have removed (Wave 0 baseline, now inverted).
+        let (z, height) = body_z_span(&bodies[index]).map_or(
+            (overlap_lo, overlap_hi - overlap_lo),
+            |(lo, hi)| {
+                snap_span_to_faces(
+                    overlap_lo,
+                    overlap_hi - overlap_lo,
+                    lo,
+                    hi,
+                    min_pocket_floor(&bodies[index], config),
+                )
+            },
+        );
         let mut opening = CaseOpening {
-            points: port.points.clone(),
-            z: overlap_lo,
-            height: overlap_hi - overlap_lo,
+            points: port.opening.points.clone(),
+            z,
+            height,
         };
-        fit_port_to_contours(&mut opening.points, &bodies[index].contours, max_reach);
+        fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
         if fitted_reference.is_none() {
             fitted_reference = Some(CaseOpening {
                 points: opening.points.clone(),
-                z: port.z,
-                height: port.height,
+                z: port.opening.z,
+                height: port.opening.height,
             });
         }
         if let Some(insert) = insert.filter(|insert| valid_insert(insert)) {
@@ -679,15 +728,47 @@ fn split_port_across_bodies_with_radius(
         }
         push_port_cut(
             &mut bodies[index].body,
-            rounded_opening_ring(&opening.points, corner_radius),
+            rounded_opening_ring(&opening.points, port.corner_radius),
             opening.z,
             opening.z + opening.height,
         );
     }
     if let Some(insert) = insert {
-        let insert_ref = fitted_reference.as_ref().unwrap_or(port);
-        emit_port_insert(bodies, &straddled, insert_ref, insert, diagnostics);
+        let insert_ref = fitted_reference.as_ref().unwrap_or(&port.opening);
+        emit_port_insert(bodies, &straddled, insert_ref, insert, config, diagnostics);
     }
+    // Independent stock check: the split shares must cover the swept span.
+    if let Err(message) =
+        access::verify_corridor_clear(bodies, port, min_split_floor(bodies, &straddled, config))
+    {
+        diagnostics.push(super::types::case_finding(
+            format!("mechanical:port-stock-blocked:{}", port.part_id),
+            Severity::Error,
+            format!(
+                "Port '{}' leaves stock inside its cable corridor after splitting: {message}",
+                port.part_id,
+            ),
+            vec![port.part_id.clone()],
+        ));
+    }
+}
+
+/// Conservative floor threshold across a split: the largest printable film
+/// among the straddled bodies, so verification never passes a film that one
+/// body's process would have snapped.
+fn min_split_floor(
+    bodies: &[CaseIR],
+    straddled: &[(usize, f64, f64)],
+    config: &MechanicalConfiguration,
+) -> f64 {
+    straddled
+        .iter()
+        .map(|(index, _, _)| {
+            bodies
+                .get(*index)
+                .map_or(0.8, |body| min_pocket_floor(body, config))
+        })
+        .fold(0.8_f64, f64::max)
 }
 
 /// Whether an insert spec carries usable pocket dimensions.
@@ -733,12 +814,16 @@ fn unit_or(vector: Vec2, fallback: Vec2) -> Vec2 {
 /// The attachment compiler allocates the `PortInsert` body shell (identity,
 /// kind, process); the split works over a fixed body slice, so the solver
 /// only settles the plug footprint and Z span here. The plug fills the full
-/// port span so it crosses the parting seam with the pocket.
+/// port span so it crosses the parting seam with the pocket, then a
+/// through-aperture (the swept cable corridor) is cut across its full depth so
+/// a booted cable passes; when the pocket cannot contain the corridor plus DFM
+/// walls the plug stays a solid blank and a blocking diagnostic fires.
 fn emit_port_insert(
     bodies: &mut [CaseIR],
     straddled: &[(usize, f64, f64)],
     port: &CaseOpening,
     insert: &PortInsertSpec,
+    config: &MechanicalConfiguration,
     diagnostics: &mut Vec<Finding>,
 ) {
     let targets: Vec<String> = straddled
@@ -823,6 +908,72 @@ fn emit_port_insert(
             semantic: None,
         });
     }
+    cut_insert_aperture(
+        slot,
+        port,
+        insert,
+        lateral,
+        outward,
+        center,
+        z,
+        config,
+        targets,
+        diagnostics,
+    );
+}
+
+/// Cut the swept cable corridor through the settled insert plug as a full-depth
+/// slot (leaving DFM side cheeks); when the pocket cannot contain the corridor
+/// the plug stays a solid blank and a blocking diagnostic fires instead.
+#[allow(clippy::too_many_arguments)]
+fn cut_insert_aperture(
+    slot: &mut CaseIR,
+    port: &CaseOpening,
+    insert: &PortInsertSpec,
+    lateral: Vec2,
+    outward: Vec2,
+    center: Vec2,
+    z: f64,
+    config: &MechanicalConfiguration,
+    targets: Vec<String>,
+    diagnostics: &mut Vec<Finding>,
+) {
+    let corridor_half = port
+        .points
+        .first()
+        .map(|start| {
+            let inner = scale(add(*start, port.points[3.min(port.points.len() - 1)]), 0.5);
+            distance(*start, inner)
+        })
+        .unwrap_or(0.0);
+    if !corridor_half.is_finite() || corridor_half <= 1e-9 {
+        return;
+    }
+    let corridor_width = 2.0 * corridor_half;
+    let min_wall = super::dfm::minimum_wall(config).max(0.2);
+    let (fits, _, _) = access::insert_fits_port(insert, corridor_width, port.height, min_wall);
+    if !fits {
+        let mut blank_targets = targets;
+        blank_targets.push(slot.body.id.clone());
+        diagnostics.push(access::insert_clash_finding(
+            insert,
+            corridor_width,
+            port.height,
+            blank_targets,
+        ));
+        return;
+    }
+    // Full-depth slot across the plug: the vertical prism spans the insert Z
+    // so the horizontal cable passes between the remaining side cheeks.
+    let half_corridor = scale(lateral, corridor_half);
+    let through = scale(outward, insert.depth / 2.0 + THROUGH_WALL);
+    let ring = ExactRing::from_polygon(&[
+        sub(sub(center, half_corridor), through),
+        add(sub(center, through), half_corridor),
+        add(add(center, half_corridor), through),
+        sub(add(center, through), half_corridor),
+    ]);
+    push_port_cut(&mut slot.body, ring, z, z + insert.height);
 }
 
 /// Cut automatic board ports and attachment-emitted ports (such as a
@@ -857,26 +1008,25 @@ fn cut_port(
     config: &MechanicalConfiguration,
     findings: &mut Vec<Finding>,
 ) {
-    let straddled = straddled_bodies(bodies, &port.opening, port.max_reach);
+    let straddled = straddled_bodies(bodies, port);
     if straddled.is_empty() {
-        findings.push(skipped(
-            &port.part_id,
-            &finished_wall_message(port.max_reach),
-        ));
+        // USB corridors block (no wall stock to cut is a structural miss);
+        // non-USB keeps the legacy skip warning.
+        if port.cable.is_some() {
+            findings.push(access::missing_wall_finding(&port.part_id, port.max_reach));
+        } else {
+            findings.push(skipped(
+                &port.part_id,
+                &finished_wall_message(port.max_reach),
+            ));
+        }
         return;
     }
     let insert = port_inserts
         .iter()
         .find(|spec| spec.port_id == port.part_id);
     if straddled.len() >= 2 {
-        split_port_across_bodies_with_radius(
-            bodies,
-            &port.opening,
-            port.max_reach,
-            port.corner_radius,
-            insert,
-            findings,
-        );
+        split_port_across_bodies_with_radius(bodies, port, insert, config, findings);
         return;
     }
     let (index, overlap_lo, overlap_hi) = straddled[0];

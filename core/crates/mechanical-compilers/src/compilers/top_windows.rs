@@ -13,6 +13,8 @@
 //! Every cut lands as a tagged [`BodyOp::SubtractPrism`]; a bridged display
 //! roof over a framed bezel lands as a [`BodyOp::UnionPrism`].
 
+pub mod usb_relief;
+
 use crate::geometry2d::{as_ccw, outer_rings};
 use crate::mechanical::clearance::resolve_top_interfaces;
 use crate::mechanical::datums::{body_ops_z_span, body_z_span};
@@ -48,11 +50,15 @@ pub fn apply(
         .filter_map(body_z_span)
         .map(|(_, top)| top)
         .fold(f64::NEG_INFINITY, f64::max);
+    // Swept USB footprints for bridge-overlap warnings (Lane B); empty when no
+    // USB cable ports sit on the board.
+    let usb_footprints = usb_relief::usb_footprints(document, config);
     let mut cutter = Cutter {
         config,
         bodies,
         diagnostics,
         enclosure_top_z,
+        usb_footprints: &usb_footprints,
     };
     let definitions: std::collections::HashMap<&str, &PartDefinition> = document
         .definitions
@@ -91,6 +97,7 @@ struct Cutter<'a> {
     bodies: &'a mut [CaseIR],
     diagnostics: &'a mut Vec<Finding>,
     enclosure_top_z: f64,
+    usb_footprints: &'a [(String, Vec<Vec2>, f64, f64)],
 }
 
 impl Cutter<'_> {
@@ -237,6 +244,28 @@ impl Cutter<'_> {
             (None, Vec::new())
         };
         let bridged = bridge.is_some();
+
+        // Lane B: a display bridge covering a swept USB footprint blocks the
+        // cable path. Warn (coordinator/Wave 2 moves hardware); never brick.
+        if bridged && !self.usb_footprints.is_empty() {
+            let hits = usb_relief::bridge_usb_overlaps(
+                &cover_rings,
+                self.usb_footprints,
+                shell_lo,
+                shell_hi,
+            );
+            for usb_part in hits {
+                self.diagnostics.push(case_finding(
+                    format!("mechanical:usb-bridge-overlap:{usb_part}:{}", part.id),
+                    Severity::Warning,
+                    format!(
+                        "Display '{}' roof bridge overlaps the USB-C cable corridor of '{usb_part}'; move one of them so the boot seats.",
+                        part.id,
+                    ),
+                    vec![part.id.clone(), usb_part],
+                ));
+            }
+        }
 
         let (roof_lo, roof_hi) = if bridged {
             let desired_roof = iface

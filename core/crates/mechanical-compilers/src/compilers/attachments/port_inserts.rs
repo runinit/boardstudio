@@ -70,7 +70,9 @@ pub(super) fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledE
             );
             continue;
         };
-        let straddles = straddled_bodies(&out.bodies, &port.opening, port.max_reach).len() >= 2;
+        // Swept USB corridors (overmold + travel) straddle side panels too;
+        // the Stage 3 settle cuts the through-aperture or marks a blank.
+        let straddles = straddled_bodies(&out.bodies, port).len() >= 2;
         if !straddles {
             push_issue(
                 out,

@@ -66,6 +66,22 @@ pub fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64, f64, f
         })
 }
 
+/// Port vertical travel for one mount: moving board/plate hardware applies the
+/// gasket envelope exactly once; fixed case-mounted hardware (daughterboard
+/// bays, side-panel jacks) resolves zero travel so the corridor never grows
+/// twice. Lane A `ResolvedPartMount` carries the moving flag after merge; until
+/// then board parts pass `false` and daughterboards pass `true`.
+pub fn port_vertical_travel(
+    config: &MechanicalConfiguration,
+    is_fixed_mount: bool,
+) -> (f64, f64, f64) {
+    if is_fixed_mount {
+        (0.0, 0.0, 0.0)
+    } else {
+        effective_gasket_travel(config)
+    }
+}
+
 /// Vertical span a body occupies: `[z_min, z_max]` across its additive
 /// `BodyOp`s, falling back to `[z, z + thickness]` when ops are empty.
 pub fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
@@ -878,5 +894,24 @@ mod tests {
         });
         assert!(datums.battery_recessed);
         assert!(!datums.battery_sloped);
+    }
+
+    // Lane B B1/B2: moving mounts take the gasket envelope once; fixed mounts
+    // (daughterboard bays) resolve zero so corridors never grow twice.
+    #[test]
+    fn port_vertical_travel_splits_moving_and_fixed_mounts() {
+        let mut config = battery_config();
+        let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+        if let EnclosureArchitecture::Gasket { compression, .. } = &mut architecture {
+            compression.downward_travel_mm = 0.40;
+            compression.upward_travel_mm = 0.25;
+            compression.tolerance_mm = 0.10;
+        }
+        config.architecture = architecture;
+        assert_eq!(port_vertical_travel(&config, false), (0.40, 0.25, 0.10));
+        assert_eq!(port_vertical_travel(&config, true), (0.0, 0.0, 0.0));
+        let rigid = battery_config();
+        assert_eq!(port_vertical_travel(&rigid, false), (0.0, 0.0, 0.0));
+        assert_eq!(port_vertical_travel(&rigid, true), (0.0, 0.0, 0.0));
     }
 }
