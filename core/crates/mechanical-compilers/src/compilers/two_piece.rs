@@ -412,11 +412,15 @@ fn build_shells(
             .map_err(geometry_error)?
     };
     // Common overlapping finish (shared with the gasket compiler via
-    // `overlap::apply_overlap_to_top`): real top stock below the seam, the
-    // exterior shroud as the live-placement/USB-reach perimeter, and full-depth
-    // manual cuts through the skirt. Bottom-up closures are untouched.
+    // `overlap::apply_overlap_to_top` / `overlap::apply_seam_seat`): real top
+    // stock below the seam, the exterior shroud as the
+    // live-placement/USB-reach perimeter, full-depth manual cuts through the
+    // skirt, and the optional seam-gasket groove in the bottom structural
+    // wall. Bottom-up closures are untouched.
     if let Some(section) = &overlap_section {
         overlap::apply_overlap_to_top(&mut top, section, wall, top_z, ctx.document.revision)
+            .map_err(|message| ("shell-overlap", message))?;
+        overlap::apply_seam_seat(&mut bottom, section, wall, ctx.document.revision)
             .map_err(|message| ("shell-overlap", message))?;
         out.outer_shell_contours = section.skirt_outer.clone();
     }
@@ -480,12 +484,135 @@ fn build_shells(
         }
     }
     out.bodies.extend([bottom, top]);
+    if let Some(section) = &overlap_section {
+        build_seam_seal(ctx, &mut out, section).map_err(|message| ("shell-overlap", message))?;
+    }
     if precise {
         // Stage 4 checks authored hardware against the full stock. Stage 5
         // publishes the separate, clipped tabbed plate for fabrication.
         out.plate_contours = Some(frame_profile(&outer, &cutouts));
     }
     Ok(out)
+}
+
+/// Emits the optional silicone seam seal as separate soft bodies plus BOM
+/// materials on the rigid overlap path, mirroring the gasket path's
+/// `build_seam_gasket_elements`: one annular [`BodyRole::GasketElement`] band
+/// per structural outer region (no suspension explosion group, no support
+/// record, never affecting travel or preload) with matching `seam-gasket:*`
+/// material entries. The groove void is cut by
+/// [`overlap::apply_seam_seat`]; this builds the seal that fills it.
+fn build_seam_seal(
+    ctx: &CompileContext<'_>,
+    out: &mut CompiledEnclosure,
+    section: &overlap::ShellSection,
+) -> Result<(), String> {
+    let Some(gasket) = section.seam_gasket else {
+        return Ok(());
+    };
+    let depth = gasket.width_mm - section.radial_clearance_mm;
+    if depth <= 0.0 {
+        return Err(format!(
+            "Seam gasket width ({:.2} mm) must exceed the overlap radial clearance ({:.2} mm) so the seal spans the sliding gap and meets the skirt.",
+            gasket.width_mm, section.radial_clearance_mm
+        ));
+    }
+    let (inner_offset, outer_offset) = (-depth, section.radial_clearance_mm);
+    let (z, thickness) = (
+        section.structural_parting_z - gasket.thickness_mm,
+        gasket.thickness_mm,
+    );
+    let multi = section.bottom_outer.len() > 1;
+    let region_ids = crate::gasket::shared::region_ids_for_rings(
+        ctx.document,
+        &ctx.config.board_id,
+        &section.bottom_outer,
+    );
+    for (outer, region) in section.bottom_outer.iter().zip(region_ids.iter()) {
+        let bands = crate::case::offset_polygon(&outer.points, outer_offset, "seam-gasket")?;
+        if bands.is_empty() {
+            return Err(
+                "The seam gasket offset vanished; narrow the gasket or check the case outline."
+                    .into(),
+            );
+        }
+        let mut contours: Vec<Contour> = bands
+            .into_iter()
+            .map(|points| Contour {
+                hole: false,
+                points,
+            })
+            .collect();
+        let inners = crate::case::offset_polygon(&outer.points, inner_offset, "seam-gasket")?;
+        if inners.is_empty() {
+            return Err(format!(
+                "Case region {region} is too small for the {depth:.2} mm seam gasket groove; narrow the gasket or add radial clearance."
+            ));
+        }
+        for mut inner in inners {
+            inner.reverse();
+            contours.push(Contour {
+                hole: true,
+                points: inner,
+            });
+        }
+        let center = (outer_offset + inner_offset) / 2.0;
+        let centerline = crate::case::offset_polygon(&outer.points, center, "seam-gasket")?;
+        let measured = if centerline.is_empty() {
+            crate::case::offset_polygon(&outer.points, outer_offset, "seam-gasket")?
+        } else {
+            centerline
+        };
+        let perimeter: f64 = measured
+            .iter()
+            .filter(|points| points.len() >= 2)
+            .map(|points| {
+                points
+                    .iter()
+                    .enumerate()
+                    .map(|(index, point)| {
+                        crate::geometry2d::distance(*point, points[(index + 1) % points.len()])
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        let body_id = if multi {
+            format!("gasket:seam:{region}")
+        } else {
+            "gasket:seam".into()
+        };
+        crate::gasket::shared::push_gasket_element_body(
+            ctx.config,
+            ctx.document.revision,
+            out,
+            body_id.clone(),
+            z,
+            thickness,
+            contours,
+        );
+        // Deliberately no explosion-group tag: the step seal carries no
+        // suspension load and must never read as an upper/lower gasket.
+        out.generated_materials
+            .push(MechanicalMaterialSpecification {
+                adhesive_thickness: 0.0,
+                id: if multi {
+                    format!("seam-gasket:{region}")
+                } else {
+                    "seam-gasket:perimeter".into()
+                },
+                feature_id: body_id,
+                quantity: 1,
+                size: Vec3 {
+                    x: perimeter,
+                    y: gasket.width_mm,
+                    z: gasket.thickness_mm,
+                },
+                preset_id: None,
+                material: Some("Silicone seam gasket".into()),
+                notes: "Step-seam dust seal; carries no suspension load.".into(),
+            });
+    }
+    Ok(())
 }
 /// Precision/lip two-piece shells: a bottom tub whose cavity carries the
 /// closure lands, and a top bezel built from skirt/bezel (or integrated

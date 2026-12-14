@@ -19,10 +19,16 @@
 //!
 //! Closures keep bottom-up screw installation into blind top receivers, and an
 //! optional [`SeamGasketSpec`] cuts a [`FeatureSemantic::GasketSeat`] groove
-//! into the bezel stock above the seam without touching suspension preload.
-//! The telescoping skirt registers the shells, so callers suppress redundant
-//! automatic alignment lips/steps whenever a section resolves.
+//! into the bottom structural wall below the seam (matching
+//! `gasket/internal/overlap.rs`: `z ∈ [parting − thickness, parting]`, outer
+//! offset `radial_clearance`, inner offset `radial_clearance − width`) without
+//! touching suspension preload. The groove is a true annular subtraction
+//! partitioned into hole-free [`BodyOp::SubtractPrism`] cuts: the interior
+//! cavity is never covered, so no [`BodyOp::UnionPrism`] restore can refill
+//! it. The telescoping skirt registers the shells, so callers suppress
+//! redundant automatic alignment lips/steps whenever a section resolves.
 
+use crate::geometry::BooleanOverlayRule;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 
@@ -144,67 +150,184 @@ pub fn descending_skirt_ops(
         .collect())
 }
 
-/// Optional seam-gasket seat: an annulus groove centered on the sliding gap,
-/// cut upward into the bezel stock above the seam and tagged
-/// [`FeatureSemantic::GasketSeat`]. A subtract/union op pair expresses the
-/// annulus (outer disc removed, inner disc restored); empty when the section
-/// carries no [`SeamGasketSpec`]. `wall_mm` is the structural bottom wall so
-/// the groove width can be validated against the bezel stock it cuts.
+/// Shared seam-groove derivation matching `gasket/internal/overlap.rs`: the
+/// groove bites `width − radial_clearance` into the bottom wall face, spans
+/// `z ∈ [parting − thickness, parting]`, and seals flush to the skirt inner
+/// wall at `+radial_clearance`.
+struct SeamGroove {
+    inner_offset: f64,
+    outer_offset: f64,
+    z_min: f64,
+    z_max: f64,
+}
+
+fn seam_groove(section: &ShellSection, wall_mm: f64) -> Result<Option<SeamGroove>, String> {
+    let Some(gasket) = section.seam_gasket else {
+        return Ok(None);
+    };
+    let depth = gasket.width_mm - section.radial_clearance_mm;
+    if depth <= 0.0 {
+        return Err(format!(
+            "Seam gasket width ({:.2} mm) must exceed the overlap radial clearance ({:.2} mm) so the seal spans the sliding gap and meets the skirt.",
+            gasket.width_mm, section.radial_clearance_mm
+        ));
+    }
+    if depth > wall_mm + 1e-9 {
+        return Err(format!(
+            "Seam gasket groove ({depth:.2} mm deep) breaks through the {wall_mm:.2} mm wall into the interior cavity; narrow the gasket, add radial clearance, or thicken the wall."
+        ));
+    }
+    Ok(Some(SeamGroove {
+        inner_offset: -depth,
+        outer_offset: section.radial_clearance_mm,
+        z_min: section.structural_parting_z - gasket.thickness_mm,
+        z_max: section.structural_parting_z,
+    }))
+}
+
+/// Optional seam-gasket seat: an annulus groove cut into the bottom
+/// structural wall below the seam and tagged [`FeatureSemantic::GasketSeat`].
+/// Each wall ring is partitioned into hole-free [`BodyOp::SubtractPrism`]
+/// cuts covering only the wall band — never the interior — so no union
+/// restore exists to refill the cavity. Empty when the section carries no
+/// [`SeamGasketSpec`]. `wall_mm` is the structural bottom wall so the groove
+/// depth can be validated against the stock it cuts.
 pub fn seam_gasket_seat_ops(
     section: &ShellSection,
     wall_mm: f64,
     revision: u64,
 ) -> Result<Vec<BodyOp>, String> {
-    let Some(gasket) = section.seam_gasket else {
+    let Some(groove) = seam_groove(section, wall_mm)? else {
         return Ok(Vec::new());
     };
-    let center = section.radial_clearance_mm / 2.0;
-    let half = gasket.width_mm / 2.0;
-    let inner_offset = center - half;
-    let outer_offset = center + half;
-    if outer_offset > section.exterior_expansion_mm() + 1e-9 {
-        return Err(format!(
-            "Seam gasket width {:.2} mm reaches past the skirt outer face; narrow it to {:.2} mm or thicken the skirt.",
-            gasket.width_mm,
-            section.exterior_expansion_mm() * 2.0,
-        ));
-    }
-    if inner_offset < -wall_mm - 1e-9 {
-        return Err(format!(
-            "Seam gasket width {:.2} mm reaches past the {:.2} mm wall into the bezel window; narrow the gasket.",
-            gasket.width_mm, wall_mm,
-        ));
-    }
-    let inner = offset_rings(&section.bottom_outer, inner_offset, revision)?;
-    let outer = offset_rings(&section.bottom_outer, outer_offset, revision)?;
-    if inner.len() != section.bottom_outer.len() || outer.len() != section.bottom_outer.len() {
+    let outer = offset_rings(&section.bottom_outer, groove.outer_offset, revision)?;
+    let inner = offset_rings(&section.bottom_outer, groove.inner_offset, revision)?;
+    if outer.len() != section.bottom_outer.len() || inner.len() != section.bottom_outer.len() {
         return Err(
             "The seam gasket offsets merge or split case regions; narrow the gasket.".into(),
         );
     }
-    let z_min = section.structural_parting_z;
-    let z_max = z_min + gasket.thickness_mm;
-    let mut ops = Vec::with_capacity(2 * outer.len());
-    for (index, (outer, inner)) in outer.iter().zip(inner.iter()).enumerate() {
-        ops.push(BodyOp::SubtractPrism {
-            id: format!("seam-gasket-seat:{index}"),
-            ring: ExactRing::from_polygon(&outer.points),
-            z_min,
-            z_max,
-            semantic: Some(FeatureSemantic::GasketSeat),
-        });
-        // Ops apply in order: the restore runs after the groove cut, so only
-        // the annulus between the discs stays removed.
-        ops.push(BodyOp::UnionPrism {
-            id: format!("seam-gasket-seat-restore:{index}"),
-            ring: ExactRing::from_polygon(&inner.points),
-            z_min,
-            z_max,
-            allow_exterior: false,
-            semantic: None,
-        });
+    let mut ops = Vec::new();
+    for (region, (outer, inner)) in outer.iter().zip(inner.iter()).enumerate() {
+        for (piece, contour) in partition_annulus(outer, inner)?.iter().enumerate() {
+            ops.push(BodyOp::SubtractPrism {
+                id: format!("seam-gasket-seat:{region}:{piece}"),
+                ring: ExactRing::from_polygon(&contour.points),
+                z_min: groove.z_min,
+                z_max: groove.z_max,
+                semantic: Some(FeatureSemantic::GasketSeat),
+            });
+        }
+    }
+    if ops.is_empty() {
+        return Err(
+            "The seam gasket groove partition vanished; narrow the gasket or check the case outline."
+                .into(),
+        );
     }
     Ok(ops)
+}
+
+/// Cuts the shared seam-gasket groove into the bottom structural wall for
+/// both the rigid and gasket overlap paths (the gasket path calls this for
+/// the groove void while keeping its own seal emission). No-op when the
+/// section carries no [`SeamGasketSpec`].
+pub fn apply_seam_seat(
+    bottom: &mut CaseIR,
+    section: &ShellSection,
+    wall_mm: f64,
+    revision: u64,
+) -> Result<(), String> {
+    bottom
+        .body
+        .ops
+        .extend(seam_gasket_seat_ops(section, wall_mm, revision)?);
+    Ok(())
+}
+
+/// Partitions the wall annulus (`outer` minus `inner`) into hole-free
+/// subtraction-ready pieces via adaptive quadtree subdivision over the outer
+/// bounding box. Cells tile the box exactly, so the union of the pieces is
+/// exactly the annulus; cells whose wall still carries a hole split further
+/// until every piece is a simple polygon the [`BodyOp::SubtractPrism`]
+/// single-ring cutter can express without touching the interior.
+fn partition_annulus(outer: &Contour, inner: &Contour) -> Result<Vec<Contour>, String> {
+    let (lo, hi) = crate::geometry2d::contour_bounds(std::slice::from_ref(outer));
+    let mut pieces = Vec::new();
+    partition_cell(outer, inner, lo.x, lo.y, hi.x, hi.y, 0, &mut pieces)?;
+    Ok(pieces)
+}
+
+const SEAT_PARTITION_MAX_DEPTH: u8 = 10;
+
+#[allow(clippy::too_many_arguments)]
+fn partition_cell(
+    outer: &Contour,
+    inner: &Contour,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    depth: u8,
+    pieces: &mut Vec<Contour>,
+) -> Result<(), String> {
+    let cell = Contour {
+        points: vec![
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ],
+        hole: false,
+    };
+    let cell_slice = std::slice::from_ref(&cell);
+    let outer_cell = crate::geometry2d::overlay_contours(
+        std::slice::from_ref(outer),
+        cell_slice,
+        BooleanOverlayRule::Intersect,
+    )?;
+    if outer_cell.is_empty() {
+        return Ok(());
+    }
+    let inner_cell = crate::geometry2d::overlay_contours(
+        std::slice::from_ref(inner),
+        cell_slice,
+        BooleanOverlayRule::Intersect,
+    )?;
+    let wall = crate::geometry2d::overlay_contours(
+        &outer_cell,
+        &inner_cell,
+        BooleanOverlayRule::Difference,
+    )?;
+    if wall.is_empty() {
+        return Ok(());
+    }
+    if wall.iter().all(|contour| !contour.hole) {
+        pieces.extend(wall.into_iter().filter(|contour| contour.points.len() >= 3));
+        return Ok(());
+    }
+    if depth >= SEAT_PARTITION_MAX_DEPTH {
+        return Err(
+            "The seam gasket groove partition cannot resolve the wall band; narrow the gasket or check the case outline."
+                .into(),
+        );
+    }
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    if !(mx > x0 && mx < x1 && my > y0 && my < y1) {
+        return Err(
+            "The seam gasket groove partition cannot resolve the wall band; narrow the gasket or check the case outline."
+                .into(),
+        );
+    }
+    for (qx0, qy0, qx1, qy1) in [
+        (x0, y0, mx, my),
+        (mx, y0, x1, my),
+        (x0, my, mx, y1),
+        (mx, my, x1, y1),
+    ] {
+        partition_cell(outer, inner, qx0, qy0, qx1, qy1, depth + 1, pieces)?;
+    }
+    Ok(())
 }
 
 /// Offsets each ring outward (`expanded_outline`) or inward (per-ring erosion,
@@ -231,10 +354,12 @@ fn offset_rings(contours: &[Contour], amount: f64, revision: u64) -> Result<Vec<
 }
 
 /// Common overlapping top-case finish shared by the rigid two-piece and gasket
-/// compilers: appends the descending skirt plus the optional gasket seat,
-/// expands the exterior contours to the shroud (windows/holes unchanged), and
-/// extends the body Z span below the seam. `wall_mm` is the structural bottom
-/// wall; `top_z` the finished bezel top.
+/// compilers: appends the descending skirt, expands the exterior contours to
+/// the shroud (windows/holes unchanged), and extends the body Z span below
+/// the seam. Skirt only: the optional seam-gasket groove cuts into the bottom
+/// structural wall via [`apply_seam_seat`], which each path calls on its
+/// bottom shell. `wall_mm` is the structural bottom wall (reserved for the
+/// seat call); `top_z` the finished bezel top.
 pub fn apply_overlap_to_top(
     top: &mut CaseIR,
     section: &ShellSection,
@@ -242,8 +367,8 @@ pub fn apply_overlap_to_top(
     top_z: f64,
     revision: u64,
 ) -> Result<(), String> {
-    let mut ops = descending_skirt_ops(section, "overlap-skirt")?;
-    ops.extend(seam_gasket_seat_ops(section, wall_mm, revision)?);
+    let _ = (wall_mm, revision);
+    let ops = descending_skirt_ops(section, "overlap-skirt")?;
     top.body.ops.extend(ops);
     let mut contours = section.skirt_outer.clone();
     contours.extend(top.contours.iter().filter(|ring| ring.hole).cloned());
@@ -346,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn gasket_seat_cuts_an_annulus_groove_above_the_seam() {
+    fn gasket_seat_partitions_a_below_seam_groove_with_no_refill() {
         let bottom = [rectangle(0.0, 0.0, 60.0, 40.0)];
         let section = ShellSection::resolve(&bottom, 3.0, &spec(), 7, -4.0).unwrap();
         assert!(seam_gasket_seat_ops(&section, 4.0, 7).unwrap().is_empty());
@@ -357,37 +482,108 @@ mod tests {
         });
         let section = ShellSection::resolve(&bottom, 3.0, &gasketed, 7, -4.0).unwrap();
         let ops = seam_gasket_seat_ops(&section, 4.0, 7).unwrap();
-        assert_eq!(ops.len(), 2);
-        match &ops[0] {
-            BodyOp::SubtractPrism {
-                id,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => {
-                assert_eq!(id, "seam-gasket-seat:0");
-                assert_eq!((*z_min, *z_max), (3.0, 3.8));
-                assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
+        // A rectangle annulus partitions into its four quadrant pieces.
+        assert_eq!(ops.len(), 4);
+        for (piece, op) in ops.iter().enumerate() {
+            match op {
+                BodyOp::SubtractPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                } => {
+                    assert_eq!(id, &format!("seam-gasket-seat:0:{piece}"));
+                    assert!(
+                        (z_min - 2.2).abs() < 1e-9 && (z_max - 3.0).abs() < 1e-9,
+                        "seat band drifted: ({z_min}, {z_max})"
+                    );
+                    assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
+                    assert!(!crate::geometry::tessellate_exact_ring(ring, 0.005).is_empty());
+                }
+                op => panic!("expected a gasket groove cut, got {op:?}"),
             }
-            op => panic!("expected a gasket groove, got {op:?}"),
         }
-        match &ops[1] {
-            BodyOp::UnionPrism {
-                id, z_min, z_max, ..
-            } => {
-                assert_eq!(id, "seam-gasket-seat-restore:0");
-                assert_eq!((*z_min, *z_max), (3.0, 3.8));
+        // No union restore exists to refill the cavity.
+        assert!(
+            !ops.iter().any(|op| matches!(op, BodyOp::UnionPrism { .. })),
+            "seat must not emit restores: {ops:?}"
+        );
+        // Every cut stays inside the wall band (outer +0.3, inner -0.7) and
+        // none reaches the cavity center.
+        let center = Vec2 { x: 30.0, y: 20.0 };
+        for op in &ops {
+            let BodyOp::SubtractPrism { ring, .. } = op else {
+                continue;
+            };
+            let points = crate::geometry::tessellate_exact_ring(ring, 0.005);
+            assert!(
+                !boardstudio_contracts::polygon_contains(&points, center),
+                "seat cut must not cover the cavity center"
+            );
+            for point in &points {
+                assert!(
+                    point.x >= -0.31 && point.x <= 60.31 && point.y >= -0.31 && point.y <= 40.31,
+                    "seat cut escapes the wall band: {point:?}"
+                );
             }
-            op => panic!("expected the groove restore, got {op:?}"),
         }
-        // A gasket wider than the wall plus the shroud cannot seat.
+        // Wall samples around the ring are all cut; the center is not.
+        // (Offset from the x=30/y=20 partition lines so edge ownership is unambiguous.)
+        let wall_samples = [
+            Vec2 { x: 29.0, y: -0.2 },
+            Vec2 { x: 31.0, y: 40.2 },
+            Vec2 { x: -0.2, y: 19.0 },
+            Vec2 { x: 60.2, y: 21.0 },
+        ];
+        let cut_polys: Vec<Vec<Vec2>> = ops
+            .iter()
+            .map(|op| match op {
+                BodyOp::SubtractPrism { ring, .. } => {
+                    crate::geometry::tessellate_exact_ring(ring, 0.005)
+                }
+                op => panic!("expected a gasket groove cut, got {op:?}"),
+            })
+            .collect();
+        for sample in wall_samples {
+            assert!(
+                cut_polys
+                    .iter()
+                    .any(|poly| boardstudio_contracts::polygon_contains(poly, sample)),
+                "wall sample {sample:?} is not cut"
+            );
+        }
+        assert!(
+            !cut_polys
+                .iter()
+                .any(|poly| boardstudio_contracts::polygon_contains(poly, center)),
+            "cavity center must stay uncut"
+        );
+    }
+
+    #[test]
+    fn gasket_seat_validates_span_and_wall_breakthrough() {
+        let bottom = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        // Width at or below the radial clearance never reaches the skirt.
+        let mut narrow = spec();
+        narrow.seam_gasket = Some(SeamGasketSpec {
+            thickness_mm: 0.8,
+            width_mm: 0.3,
+        });
+        let section = ShellSection::resolve(&bottom, 3.0, &narrow, 7, -4.0).unwrap();
+        let err = seam_gasket_seat_ops(&section, 4.0, 7).unwrap_err();
+        assert!(
+            err.contains("must exceed the overlap radial clearance"),
+            "{err}"
+        );
+        // A groove deeper than the wall breaks into the interior cavity.
         let mut wide = spec();
         wide.seam_gasket = Some(SeamGasketSpec {
             thickness_mm: 0.8,
             width_mm: 20.0,
         });
         let section = ShellSection::resolve(&bottom, 3.0, &wide, 7, -4.0).unwrap();
-        assert!(seam_gasket_seat_ops(&section, 4.0, 7).is_err());
+        let err = seam_gasket_seat_ops(&section, 4.0, 7).unwrap_err();
+        assert!(err.contains("breaks through the 4.00 mm wall"), "{err}");
     }
 }
