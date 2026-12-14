@@ -257,6 +257,43 @@ pub(crate) fn camera_pan_delta(
     })
 }
 
+/// One exploded-view rank step (mm) between a socketed MCU assembly and its PCB.
+///
+/// Socketed controller source models and their mating MCU pins/carriers ride
+/// `mcu:<part_id>` and lift one full rank off the shared PCB offset so they
+/// separate physically during explosion; PCB strips and every other board
+/// model keep lift `0` and ride the PCB rank exactly as before.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const MCU_EXPLODE_LIFT_MM: f32 = 12.0;
+
+/// Lift direction for a board model from its socket ownership group and
+/// rendered side: `+1` above the PCB (front), `-1` below it (back, whose
+/// `pcb_model_transform` side flip reverses Z), `0` for PCB strips, ungrouped
+/// models and retained stubs (whose accepted lift is preserved on reuse).
+/// Mirrored companion halves keep their half-local side, so the same rule
+/// applies per half.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn mcu_model_lift_dir(explosion_group: Option<&str>, back: bool) -> i8 {
+    match explosion_group {
+        Some(group) if group.starts_with("mcu:") => {
+            if back {
+                -1
+            } else {
+                1
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Exploded-view offset for a board model: the shared PCB rank plus the MCU
+/// lift. Assembled views ignore all offsets (`exploded_view_offset` returns
+/// zero), so this only separates socketed assemblies during explosion.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn model_explode_with_mcu_lift(pcb_explode: f32, lift_dir: i8) -> f32 {
+    pcb_explode + f32::from(lift_dir) * MCU_EXPLODE_LIFT_MM
+}
+
 /// Copper, mask and silkscreen print layers, batched under the board's `"pcb"` id.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn is_print_layer(groups: &[String]) -> bool {
@@ -753,5 +790,45 @@ mod aabb_tests {
             max,
             f32::INFINITY,
         ));
+    }
+}
+
+#[cfg(test)]
+mod socket_explode_tests {
+    use super::*;
+
+    #[test]
+    fn socketed_mcu_assemblies_lift_one_rank_off_the_pcb_toward_their_face() {
+        // Representative PCB ranks: stacked rank 2 (-24) and unstacked (0).
+        // Front MCUs (source + pins) lift +12 above the PCB; backside MCUs
+        // drop -12 below it; strips and every other row ride the PCB rank.
+        let cases: [(Option<&str>, bool, f32, f32); 12] = [
+            (Some("mcu:left/U1"), false, -24.0, -12.0),
+            (Some("mcu:left/U1"), true, -24.0, -36.0),
+            (Some("mcu:mirror/left/U1"), true, -24.0, -36.0),
+            (Some("mcu:left/U1"), false, 0.0, 12.0),
+            (Some("mcu:left/U1"), true, 0.0, -12.0),
+            (Some("pcb"), false, -24.0, -24.0),
+            (Some("pcb"), true, -24.0, -24.0),
+            (None, false, -24.0, -24.0),
+            (None, true, 0.0, 0.0),
+            // Decoys that must never lift: bare `mcu`, near-miss prefixes,
+            // and empty groups ride the PCB rank on both faces.
+            (Some("mcu"), false, -24.0, -24.0),
+            (Some("mcux:left/U1"), true, -24.0, -24.0),
+            (Some(""), true, 0.0, 0.0),
+        ];
+        for (group, back, pcb_explode, expected) in cases {
+            let lift = mcu_model_lift_dir(group, back);
+            assert_eq!(
+                model_explode_with_mcu_lift(pcb_explode, lift),
+                expected,
+                "group {group:?} back={back} on PCB rank {pcb_explode}"
+            );
+        }
+        assert_eq!(MCU_EXPLODE_LIFT_MM, 12.0);
+        // One full rank of physical separation each way from the PCB.
+        assert_eq!(model_explode_with_mcu_lift(-24.0, 1) - -24.0, 12.0,);
+        assert_eq!(-24.0 - model_explode_with_mcu_lift(-24.0, -1), 12.0,);
     }
 }

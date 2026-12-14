@@ -480,12 +480,18 @@ pub(super) struct ModelPlacement {
     // stays in `base_transform`).
     pub(super) transform: [[u32; 4]; 4],
     pub(super) color: [u8; 4],
-    // Ownership side for socket hardware (`pcb` or `mcu:<part_id>`); `None`
-    // for source models and retained stubs (which preserve the accepted
-    // group in `accepted_placement`). Explicit groups join the
-    // retained-reuse identity so a regrouped full row never reuses a stale
-    // placement.
+    // Ownership side for socket hardware (`pcb` for PCB strips,
+    // `mcu:<part_id>` for mating pins/carriers and the socketed part's own
+    // source controller models); `None` for ungrouped rows and retained
+    // stubs (which preserve the accepted group in `accepted_placement`).
+    // Explicit groups join the retained-reuse identity so a regrouped full
+    // row never reuses a stale placement.
     pub(super) explosion_group: Option<String>,
+    // Exploded-view lift off the shared PCB rank (`+1` front, `-1` back,
+    // `0` otherwise; see `mcu_model_lift_dir`). Derived from the group and
+    // rendered side at scene build; retained stubs preserve the accepted
+    // lift alongside the accepted group.
+    pub(super) mcu_lift: i8,
 }
 
 #[derive(Deserialize)]

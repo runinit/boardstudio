@@ -42,7 +42,8 @@ use crate::{
     decode_stl, decode_wrl, is_stale_scene_revision,
     math::{
         aabb_corners, bounds_of, camera_pan_delta, is_board_body, is_print_layer,
-        live_pose_matrices, pcb_model_transform, physical_pcb_transform,
+        live_pose_matrices, mcu_model_lift_dir, model_explode_with_mcu_lift, pcb_model_transform,
+        physical_pcb_transform,
     },
 };
 use boardstudio_board_mesh::{

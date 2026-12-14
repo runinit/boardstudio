@@ -849,6 +849,7 @@ pub(super) fn build_scene(mut input: SceneInput) -> Result<BuiltScene, JsValue> 
             &object.id,
             &object.groups,
             None,
+            object.model.as_ref(),
             (pcb_index >= 0).then(|| explode_offset(pcb_index)),
         );
     }
@@ -995,16 +996,18 @@ fn append_board_models(
         } else {
             let cols: [[f32; 4]; 4] = model_transform.into();
             let c = object.color;
-            // Socket ownership (`pcb` or `mcu:<part_id>`) rides the placement
-            // so each half's pins travel with their MCU; source models keep
-            // no group and ride the PCB as before. Explode offsets stay on
-            // the shared PCB rank (see `object_explode_with_ranks`), so all
-            // board models keep their existing assembled/exploded placement.
+            // Socket ownership (`pcb` for strips, `mcu:<part_id>` for mating
+            // pins/carriers and the socketed part's own source controller
+            // models) rides the placement so each half's assembly travels
+            // with its MCU. MCU rows lift one rank off the PCB toward their
+            // mounting face (backside reversed); strips and ungrouped rows
+            // keep lift 0 and ride the PCB rank as before.
             object.model = Some(ModelPlacement {
                 row_id: loaded.id.clone(),
                 transform: cols.map(|col| col.map(f32::to_bits)),
                 color: [c.r, c.g, c.b, c.a],
                 explosion_group: loaded.explosion_group.clone(),
+                mcu_lift: mcu_model_lift_dir(loaded.explosion_group.as_deref(), back),
             });
             object.retain_model = loaded.retain;
         }
@@ -1070,22 +1073,31 @@ pub(super) fn object_explode_with_ranks(
     id: &str,
     groups: &[String],
     body: Option<&BodyPlacement>,
+    model: Option<&ModelPlacement>,
     pcb_explode: Option<f32>,
 ) -> f32 {
     if is_keycap_id(id) {
         return if ranks.is_empty() { 0.0 } else { 12.0 };
     }
-    let layer = if id.starts_with("pcb") || groups.iter().any(|group| group == "Models") {
-        if let Some(explode) = pcb_explode {
-            return explode;
-        }
-        "pcb"
-    } else {
-        id
-    };
+    if id.starts_with("pcb") || groups.iter().any(|group| group == "Models") {
+        let base = if let Some(explode) = pcb_explode {
+            explode
+        } else {
+            body_explode_offset_with_ranks(
+                ranks,
+                "pcb",
+                body.and_then(|body| body.explosion_group.as_deref()),
+            )
+        };
+        // Socketed MCU assemblies (controller source + mating pins/carriers)
+        // lift one rank off the PCB toward their mounting face; strips and
+        // every other board model keep lift 0 and ride the PCB rank.
+        let lift = model.map(|placed| placed.mcu_lift).unwrap_or(0);
+        return model_explode_with_mcu_lift(base, lift);
+    }
     body_explode_offset_with_ranks(
         ranks,
-        layer,
+        id,
         body.and_then(|body| body.explosion_group.as_deref()),
     )
 }
@@ -1160,7 +1172,8 @@ fn build_body_object_with_ranks_and_templates(
     }
 
     let groups = body_groups(&body.id, &placement, mechanical_stack);
-    let explode = object_explode_with_ranks(stack_ranks, &body.id, &groups, Some(&placement), None);
+    let explode =
+        object_explode_with_ranks(stack_ranks, &body.id, &groups, Some(&placement), None, None);
     let transform = if view == "exploded" {
         // Preserve the authored view of standalone scene packets.
         let offset = if is_component || (keycap && !mechanical_stack.is_empty()) {

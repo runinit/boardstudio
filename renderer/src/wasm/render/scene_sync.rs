@@ -628,6 +628,7 @@ impl Renderer {
                 &object.id,
                 &object.groups,
                 object.body.as_ref(),
+                object.model.as_ref(),
                 pcb_explode,
             );
             if object.explode != next_explode {
@@ -1150,7 +1151,8 @@ fn retained_model_indices(
             let target = by_row.remove(model.row_id.as_str())??;
             // Retained stubs carry no mesh or grouping (host sends only
             // `id` + `retain`); match on placement identity and let
-            // `accepted_placement` preserve the accepted explosion group.
+            // `accepted_placement` preserve the accepted explosion group
+            // and MCU lift.
             let placement_matches = |old: Option<&ModelPlacement>| {
                 old.is_some_and(|old| {
                     old.row_id == model.row_id
@@ -1203,10 +1205,13 @@ fn accepted_placement(mut old: RenderObject, item: SceneObject) -> RenderObject 
     old.body = item.body;
     // Retained stubs send no grouping; keep the accepted side so a reused
     // socket row stays with its PCB or owning MCU instead of dropping to
-    // an ungrouped placement.
+    // an ungrouped placement. The accepted lift travels with the accepted
+    // group (a stub's transform already matched, so its side is unchanged);
+    // explicit full rows replace both, refreshing remapped same-bytes rows.
     match (old.model.as_mut(), item.model) {
         (Some(old_model), Some(mut next_model)) if next_model.explosion_group.is_none() => {
             next_model.explosion_group = old_model.explosion_group.clone();
+            next_model.mcu_lift = old_model.mcu_lift;
             *old_model = next_model;
         }
         (_, next_model) => {
