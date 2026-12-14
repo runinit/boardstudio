@@ -1101,7 +1101,7 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(drag.PARTS_SEARCH, '[aria-label="Search footprints"]')
         self.assertEqual(drag.PARTS_FILTER_GROUP, '[role="group"][aria-label="Filter parts"]')
         self.assertEqual(drag.PARTS_CONTROLLERS_GROUP, '[role="group"][aria-label="Controllers"]')
-        self.assertEqual(drag.PARTS_PLACE_CONTROLLER, "+ Place controller")
+        self.assertEqual(drag.PARTS_PLACE_CONTROLLER, "+ Place on board")
         self.assertEqual(drag.MCU_SEARCH_TEXT, "nice nano")
         self.assertEqual(drag.LAYOUT_PLACEMENT_HINT, "Click or Enter to place")
 
@@ -1167,10 +1167,10 @@ class DragBrowserTests(unittest.TestCase):
         smoke.button = Mock()
         smoke.persisted_after = Mock(return_value=after)
         smoke.evaluate = Mock(side_effect=layout_eval)
-        with patch.object(drag, "key") as mock_key, \
+        with patch.object(smoke, "click") as click_stage, \
                 patch("sys.stdout", new=io.StringIO()) as stdout:
             self.assertEqual(smoke.add_controller_via_catalog(), "mcu-1")
-            mock_key.assert_called_once_with(smoke.browser, drag.ENTER, "keyDown", "keyUp")
+            click_stage.assert_called_once_with("#stage-2d")
         self.assertIn("PASS Case MCU mounting controller placed via Parts catalog (mcu-1)",
                       stdout.getvalue())
         smoke.open_workspace.assert_called_once_with("Parts")
@@ -1178,7 +1178,7 @@ class DragBrowserTests(unittest.TestCase):
         smoke.set_text_value.assert_called_once_with(drag.PARTS_SEARCH, "nice nano")
         smoke.click_catalog_row.assert_called_once_with(
             drag.PARTS_CONTROLLERS_GROUP, "nice nano")
-        smoke.button.assert_called_once_with("+ Place controller")
+        smoke.button.assert_called_once_with("+ Place on board")
         smoke.persisted_after.assert_called_once_with(10)
 
         # Already filtered to Controllers: no redundant filter click.
@@ -1192,7 +1192,7 @@ class DragBrowserTests(unittest.TestCase):
         filtered.button = Mock()
         filtered.persisted_after = Mock(return_value=after)
         filtered.evaluate = Mock(side_effect=layout_eval)
-        with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()):
+        with patch.object(filtered, "click"), patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(filtered.add_controller_via_catalog(), "mcu-1")
         filtered.click_choice.assert_not_called()
 
@@ -1210,7 +1210,7 @@ class DragBrowserTests(unittest.TestCase):
                 bad.button = Mock()
                 bad.persisted_after = Mock(return_value=bad_after)
                 bad.evaluate = Mock(side_effect=layout_eval)
-                with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()), \
+                with patch.object(bad, "click"), patch("sys.stdout", new=io.StringIO()), \
                         self.assertRaisesRegex(RuntimeError, message):
                     bad.add_controller_via_catalog()
 

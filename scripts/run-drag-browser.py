@@ -63,7 +63,7 @@ PARTS_CATALOG_SECTION = '[aria-label="Parts catalog"]'
 PARTS_SEARCH = '[aria-label="Search footprints"]'
 PARTS_FILTER_GROUP = '[role="group"][aria-label="Filter parts"]'
 PARTS_CONTROLLERS_GROUP = '[role="group"][aria-label="Controllers"]'
-PARTS_PLACE_CONTROLLER = "+ Place controller"
+PARTS_PLACE_CONTROLLER = "+ Place on board"
 MCU_SEARCH_TEXT = "nice nano"
 LAYOUT_PLACEMENT_HINT = "Click or Enter to place"
 MOUNT_STYLE_KINDS = {"Tray": "tray", "Top mount": "top-mount", "Bottom mount": "bottom-mount",
@@ -1946,8 +1946,8 @@ class Smoke:
     def add_controller_via_catalog(self, search_text=MCU_SEARCH_TEXT):
         """Place a real controller on the 2x2 fixture through the supported
         Parts catalog UI: filter to Controllers, search, select the row, click
-        `+ Place controller` (which auto-switches to Layout with a pending
-        placement), then commit with Enter at the default grid-snapped center.
+        `+ Place on board` (which auto-switches to Layout with a pending
+        placement), then click the center of the 2D stage to commit.
         Returns the single added part id."""
         before = self.project()
         self.open_workspace("Parts")
@@ -1984,7 +1984,7 @@ class Smoke:
                 .some(el => (el.textContent || '').includes(hint));
         })()""", LAYOUT_PLACEMENT_HINT),
             "controller placement pill", 15)
-        key(self.browser, ENTER, "keyDown", "keyUp")
+        self.click("#stage-2d")
         after = wait_for(lambda: self.persisted_after(revision),
                          "controller placement revision", 60)
         added = added_part_ids(before, after)
