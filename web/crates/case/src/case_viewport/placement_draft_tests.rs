@@ -4277,17 +4277,37 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
     let _ = dom.render_immediate_to_vec();
 }
 
+fn battery_frame(
+    cache: &RefCell<crate::case_live_preview::PlacementLiveCache>,
+    session: &PlacementDraftSession,
+    map: Option<&BatteryHeightMapOverlayState>,
+) -> Rc<boardstudio_web_host::renderer_host::LivePreviewBuffers> {
+    super::super::live_frame_for_session(cache, session, Some("battery"), map)
+        .0
+        .unwrap()
+}
+
+fn enter_battery_view(
+    controller: PlacementDraftController,
+    accepted: &AcceptedSnapshot,
+    scope: &Scope,
+    view: Signal<TransientView>,
+) {
+    controller.set_mounting_hole(Some(load_mounting_hole()));
+    controller
+        .enter_from_snapshot(accepted, scope, 2, None)
+        .unwrap();
+    controller.sync_placement_view(Some(view));
+}
+
 #[test]
 fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
     use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
 
     let hole = load_mounting_hole();
-    let runtime = new_native_runtime();
     let mut doc = battery_test_doc();
     doc.mechanical.as_mut().unwrap().mounts.clear();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (_runtime, scope, accepted) = open_battery_project(doc);
     let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
     controller.set_mounting_hole(Some(hole));
     controller
@@ -4316,16 +4336,7 @@ fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
     // Moving battery XY keeps exact same key and reuses GPU buffers across live_frame_for_session.
     let cache = RefCell::new(crate::case_live_preview::PlacementLiveCache::default());
     let frame1 = controller
-        .with_session(|s| {
-            crate::case_viewport::live_frame_for_session(
-                &cache,
-                s,
-                Some("battery"),
-                Some(&completed),
-            )
-            .0
-            .unwrap()
-        })
+        .with_session(|s| battery_frame(&cache, s, Some(&completed)))
         .unwrap();
     let map_proxy_1 = frame1
         .proxies
@@ -4349,16 +4360,7 @@ fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
     assert!(Rc::ptr_eq(&after_move.cells, &completed.cells));
 
     let frame2 = controller
-        .with_session(|s| {
-            crate::case_viewport::live_frame_for_session(
-                &cache,
-                s,
-                Some("battery"),
-                Some(&after_move),
-            )
-            .0
-            .unwrap()
-        })
+        .with_session(|s| battery_frame(&cache, s, Some(&after_move)))
         .unwrap();
     let map_proxy_2 = frame2
         .proxies
@@ -4400,11 +4402,7 @@ fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
 #[test]
 fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_clears_on_cancel() {
     let hole = load_mounting_hole();
-    let runtime = new_native_runtime();
-    let doc = centered_battery_doc();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
     let (_dom, controller, view) = mount_controller_dom();
     controller.set_mounting_hole(Some(hole));
 
@@ -4429,11 +4427,7 @@ fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_cle
     // Closed section emits no cut-plane ribbon proxy.
     let cache = RefCell::new(crate::case_live_preview::PlacementLiveCache::default());
     let closed_frame = controller
-        .with_session(|s| {
-            crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"), None)
-                .0
-                .unwrap()
-        })
+        .with_session(|s| battery_frame(&cache, s, None))
         .unwrap();
     assert!(
         !closed_frame
@@ -4450,9 +4444,7 @@ fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_cle
     let open_frame = controller
         .with_session(|s| {
             assert!(s.layer_slice_enabled);
-            crate::case_viewport::live_frame_for_session(&cache, s, Some("battery"), None)
-                .0
-                .unwrap()
+            battery_frame(&cache, s, None)
         })
         .unwrap();
     assert!(
@@ -4511,19 +4503,9 @@ fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismisse
 fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades() {
     use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
 
-    let hole = load_mounting_hole();
-    let runtime = new_native_runtime();
-    let doc = centered_battery_doc();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
     let (_dom, controller, view) = mount_controller_dom();
-    controller.set_mounting_hole(Some(hole));
-    controller
-        .enter_from_snapshot(&accepted, &scope, 2, None)
-        .unwrap();
-    controller.sync_placement_view(Some(view));
-
+    enter_battery_view(controller, &accepted, &scope, view);
     controller.toggle_battery_height_map();
     while controller.step_battery_height_map(32) {}
     let completed = controller.height_map_state();
@@ -4615,18 +4597,9 @@ fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades()
 
 #[test]
 fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
-    let hole = load_mounting_hole();
-    let runtime = new_native_runtime();
-    let doc = centered_battery_doc();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
     let (dom, controller, view) = mount_controller_dom();
-    controller.set_mounting_hole(Some(hole));
-    controller
-        .enter_from_snapshot(&accepted, &scope, 2, None)
-        .unwrap();
-    controller.sync_placement_view(Some(view));
+    enter_battery_view(controller, &accepted, &scope, view);
     controller.toggle_battery_height_map();
 
     let runner_rc = controller.height_map_runner_rc().expect("runner");
@@ -4651,10 +4624,8 @@ fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
 
 #[test]
 fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
-    let hole = load_mounting_hole();
     let runtime = new_native_runtime();
-    let doc = centered_battery_doc();
-    runtime.open_project(doc).unwrap();
+    runtime.open_project(centered_battery_doc()).unwrap();
     let scope = runtime.scope().unwrap();
     runtime
         .commit_with("bump wall for undo", |accepted| {
@@ -4670,27 +4641,14 @@ fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
         .unwrap();
     let accepted = runtime.model().accepted.unwrap();
     let (_dom, controller, view) = mount_controller_dom();
-    controller.set_mounting_hole(Some(hole));
-    controller
-        .enter_from_snapshot(&accepted, &scope, 2, None)
-        .unwrap();
-    controller.sync_placement_view(Some(view));
+    enter_battery_view(controller, &accepted, &scope, view);
     controller.set_battery_section_open(true);
     controller.toggle_battery_height_map();
 
     let cache = RefCell::new(crate::case_live_preview::PlacementLiveCache::default());
     let fresh_hm = controller.height_map_state();
     let fresh_frame = controller
-        .with_session(|s| {
-            crate::case_viewport::live_frame_for_session(
-                &cache,
-                s,
-                Some("battery"),
-                Some(&fresh_hm),
-            )
-            .0
-            .unwrap()
-        })
+        .with_session(|s| battery_frame(&cache, s, Some(&fresh_hm)))
         .unwrap();
     assert!(
         fresh_frame
@@ -4711,14 +4669,7 @@ fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
             assert!(s.stale.is_some());
             assert!(s.battery_section.is_none());
             assert!(!s.battery_section_open);
-            crate::case_viewport::live_frame_for_session(
-                &cache,
-                s,
-                Some("battery"),
-                Some(&stale_hm),
-            )
-            .0
-            .unwrap()
+            battery_frame(&cache, s, Some(&stale_hm))
         })
         .unwrap();
     assert!(
@@ -4755,18 +4706,8 @@ fn non_degrading_raf_drag_probes_do_not_dirty_height_map_signal_and_degraded_ski
         RenderCounter(renders.clone()),
         |counter, _, _| rsx! { HeightMapSubscriber { counter } },
     );
-    let hole = load_mounting_hole();
-    let runtime = new_native_runtime();
-    let doc = centered_battery_doc();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
-
-    controller.set_mounting_hole(Some(hole));
-    controller
-        .enter_from_snapshot(&accepted, &scope, 2, None)
-        .unwrap();
-    controller.sync_placement_view(Some(view));
+    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
+    enter_battery_view(controller, &accepted, &scope, view);
     controller.toggle_battery_height_map();
     while controller.step_battery_height_map(32) {}
     dom.render_immediate_to_vec();
