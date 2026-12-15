@@ -16,8 +16,8 @@
     "edits": [
       {
         "file": "core/crates/mechanical-base/src/mechanical/ports.rs",
-        "old": "    let straddled = straddled_bodies(bodies, port);\n    if straddled.is_empty() {\n        return;\n    }\n    // Interrupt the seal through its full thickness to avoid a loose flap.",
-        "new": "    let straddled = straddled_bodies(bodies, port);\n    let straddled: Vec<_> = straddled.into_iter().filter(|(i, _, _)| bodies[*i].body.id != \"top-case\").collect();\n    if straddled.is_empty() {\n        return;\n    }\n    // Interrupt the seal through its full thickness to avoid a loose flap."
+        "old": "    if straddled.is_empty() {\n        return;\n    }\n    let Some((out, anchors)) = corridor_anchors(&port.opening.points) else {\n        return;\n    };\n    // Interrupt the seal through its full thickness to avoid a loose flap.",
+        "new": "    let filtered: Vec<_> = straddled.iter().copied().filter(|(index, _, _, _)| bodies[*index].body.id != \"top-case\").collect();\n    let straddled = filtered.as_slice();\n    if straddled.is_empty() {\n        return;\n    }\n    let Some((out, anchors)) = corridor_anchors(&port.opening.points) else {\n        return;\n    };\n    // Interrupt the seal through its full thickness to avoid a loose flap."
       }
     ]
   }

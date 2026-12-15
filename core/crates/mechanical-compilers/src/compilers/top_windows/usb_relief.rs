@@ -1,8 +1,8 @@
 //! Detect display roofs that obstruct a cable on its way to the wall.
 
-use crate::mechanical::datums::port_vertical_travel;
-use crate::mechanical::keepouts::Band;
-use crate::mechanical::ports::access as port_access;
+use crate::mechanical::ports::{
+    access as port_access, board_port_datum, oriented_rectangle, swept_aperture_for_mount,
+};
 use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::part_mount::resolve_part_mount;
 use std::collections::HashMap;
@@ -27,8 +27,6 @@ pub fn usb_footprints(
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
     let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
-    let travel = port_vertical_travel(config, false);
-    let pad = port_access::fit_pad(config.clearance, travel);
     let mut out = Vec::new();
     for part in document
         .parts
@@ -57,8 +55,6 @@ pub fn usb_footprints(
         ) else {
             continue;
         };
-        let is_underside = mount.mounting_face() == Band::PcbBottom;
-        let base_z = mount.seating_plane_z();
         for interface in &interfaces {
             let Some(cable) = port_access::effective_cable_access(interface, definition) else {
                 continue;
@@ -69,71 +65,35 @@ pub fn usb_footprints(
             {
                 continue;
             }
-            let (swept_width, bottom, top) = port_access::swept_aperture(
+            let (swept_width, bottom, top) = swept_aperture_for_mount(
                 interface.width,
                 interface.z_bottom,
                 interface.height,
                 Some(cable),
-                pad,
-                travel,
-                is_underside,
-                base_z,
+                &mount,
+                config,
             );
-            let world = |point: Vec2| {
-                crate::geometry::part_to_world(point, &evaluated.pose, evaluated.side.clone())
-            };
-            let at = world(interface.at);
-            let out_dir = {
-                let tip = world(Vec2 {
-                    x: interface.at.x + interface.out.x,
-                    y: interface.at.y + interface.out.y,
-                });
-                Vec2 {
-                    x: tip.x - at.x,
-                    y: tip.y - at.y,
-                }
-            };
-            let len = out_dir.x.hypot(out_dir.y);
+            let (at, out_raw, _) =
+                board_port_datum(&evaluated.pose, evaluated.side.clone(), interface.at, interface.out);
+            // Renormalize after the shared datum so unnormalized custom inputs
+            // keep the relief's exact unit exit (board ports pre-normalize).
+            let len = out_raw.x.hypot(out_raw.y);
             if !len.is_finite() || len <= 1e-9 {
                 continue;
             }
             let out_unit = Vec2 {
-                x: out_dir.x / len,
-                y: out_dir.y / len,
+                x: out_raw.x / len,
+                y: out_raw.y / len,
             };
-            let lateral = Vec2 {
-                x: -out_unit.y,
-                y: out_unit.x,
-            };
-            let half = swept_width / 2.0;
             // Footprint from 1 mm inside the face (receptacle body) to the
             // overmold shoulder so the bridge overlap test covers the boot entry.
-            let inner = Vec2 {
-                x: at.x - out_unit.x * 1.0,
-                y: at.y - out_unit.y * 1.0,
-            };
-            let outer = Vec2 {
-                x: at.x + out_unit.x * cable.seating_offset_mm,
-                y: at.y + out_unit.y * cable.seating_offset_mm,
-            };
-            let footprint = vec![
-                Vec2 {
-                    x: inner.x - lateral.x * half,
-                    y: inner.y - lateral.y * half,
-                },
-                Vec2 {
-                    x: outer.x - lateral.x * half,
-                    y: outer.y - lateral.y * half,
-                },
-                Vec2 {
-                    x: outer.x + lateral.x * half,
-                    y: outer.y + lateral.y * half,
-                },
-                Vec2 {
-                    x: inner.x + lateral.x * half,
-                    y: inner.y + lateral.y * half,
-                },
-            ];
+            let footprint = oriented_rectangle(
+                at,
+                out_unit,
+                swept_width / 2.0,
+                1.0,
+                cable.seating_offset_mm,
+            );
             out.push((part.id.clone(), footprint, bottom, top));
         }
     }

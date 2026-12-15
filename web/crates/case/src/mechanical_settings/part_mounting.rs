@@ -160,13 +160,13 @@ pub(crate) fn summarize_mount(
         })
     });
     let usb_interface_id = mount.usb_interface_id().map(str::to_owned);
-    let swept_usb_span_z = usb_interface_id
-        .as_deref()
-        .and_then(|id| find_port_interface(part, definition, id))
-        .and_then(|interface| {
-            swept_usb_span(config, &mount, definition, &interface)
-                .map(|(_, bottom, top)| (bottom, top))
-        });
+    // Swept USB span via the compiler's shared helper (merged interface by the
+    // mount's USB id, effective cable, moving travel, seating base).
+    let swept_usb_span_z =
+        boardstudio_core_mechanical_base::mechanical::ports::swept_usb_span_for_mount(
+            config, part, definition, &mount,
+        )
+        .map(|(_, bottom, top)| (bottom, top));
     // Top-mounted controllers rise above the seating plane; bottom-mounted
     // ones hang below their support face, which caps their top.
     let bottom_mounted = mount.mounting_face()
@@ -216,54 +216,6 @@ fn corridor_spans(polygon: &[boardstudio_model::model::Vec2]) -> Option<(f64, f6
         max_y = max_y.max(at.y);
     }
     (max_x > min_x && max_y > min_y).then_some((max_x - min_x, max_y - min_y))
-}
-
-/// Merged port interfaces for one placement: authored definition list wins,
-/// else the generator registry fallback (mirrors `part_mount`'s merge).
-fn find_port_interface(
-    part: &Part,
-    definition: &PartDefinition,
-    id: &str,
-) -> Option<boardstudio_model::model::PortInterface> {
-    use boardstudio_core_mechanical_base::mechanical::ports::registry_port_interfaces;
-    if !definition.port_interfaces.is_empty() {
-        return definition
-            .port_interfaces
-            .iter()
-            .find(|interface| interface.id == id)
-            .cloned();
-    }
-    registry_port_interfaces(part, definition)
-        .into_iter()
-        .find(|interface| interface.id == id)
-}
-
-/// Swept USB aperture `(width, bottom, top)` in world Z via the shared sweep,
-/// with the compiler's exact inputs (mount seating base, mounting face side).
-fn swept_usb_span(
-    config: &MechanicalConfiguration,
-    mount: &part_mount::ResolvedPartMount,
-    definition: &PartDefinition,
-    interface: &boardstudio_model::model::PortInterface,
-) -> Option<(f64, f64, f64)> {
-    use boardstudio_core_mechanical_base::mechanical::datums::port_vertical_travel;
-    use boardstudio_core_mechanical_base::mechanical::keepouts::Band;
-    use boardstudio_core_mechanical_base::mechanical::ports::access::{
-        effective_cable_access, fit_pad, swept_aperture,
-    };
-    let cable = effective_cable_access(interface, definition);
-    let travel = port_vertical_travel(config, false);
-    let pad = fit_pad(config.clearance, travel);
-    Some(swept_aperture(
-        interface.width,
-        interface.z_bottom,
-        interface.height,
-        cable,
-        pad,
-        travel,
-        mount.mounting_face() == Band::PcbBottom,
-        mount.seating_plane_z(),
-    ))
 }
 
 /// One-line socket name with its seating height for default hints.

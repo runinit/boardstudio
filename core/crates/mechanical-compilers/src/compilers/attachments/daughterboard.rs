@@ -7,7 +7,7 @@ use crate::geometry2d::inside_outline;
 use crate::mechanical::joints::{JointKind, JointSpec};
 use crate::mechanical::ports::{
     AutoPort, THROUGH_WALL as PORT_THROUGH_WALL, access as port_access,
-    daughterboard_port_interface,
+    daughterboard_port_interface, oriented_rectangle,
 };
 use crate::model::{
     BodyRole, CaseOpening, DaughterboardPreset, DaughterboardSpec, EnclosureArchitecture,
@@ -165,10 +165,6 @@ fn push_daughterboard_port(
     } else {
         Vec2 { x: 0.0, y: 1.0 }
     };
-    let lateral = Vec2 {
-        x: -outward.y,
-        y: outward.x,
-    };
     // Fixed case mount: zero gasket travel even on gasket builds (the bay is
     // screwed to the floor, not riding the plate). One shared sweep with the
     // board ports: finished overmold, no duplicate pad, travel once (zero).
@@ -185,18 +181,6 @@ fn push_daughterboard_port(
         false,
         bay_floor_z + spec.thickness,
     );
-    let offset = Vec2 {
-        x: lateral.x * (swept_width / 2.0),
-        y: lateral.y * (swept_width / 2.0),
-    };
-    let start = Vec2 {
-        x: anchor.x - outward.x * PORT_THROUGH_WALL,
-        y: anchor.y - outward.y * PORT_THROUGH_WALL,
-    };
-    let end = Vec2 {
-        x: anchor.x + outward.x * (reach + PORT_THROUGH_WALL),
-        y: anchor.y + outward.y * (reach + PORT_THROUGH_WALL),
-    };
     out.extra_ports.push(AutoPort {
         part_id: format!("{}:usb-c", spec.id),
         max_reach: (reach + PORT_THROUGH_WALL + 4.0).max(18.0),
@@ -204,24 +188,13 @@ fn push_daughterboard_port(
         corner_radius: 0.0,
         cable: interface.cable_access,
         opening: CaseOpening {
-            points: vec![
-                Vec2 {
-                    x: start.x - offset.x,
-                    y: start.y - offset.y,
-                },
-                Vec2 {
-                    x: end.x - offset.x,
-                    y: end.y - offset.y,
-                },
-                Vec2 {
-                    x: end.x + offset.x,
-                    y: end.y + offset.y,
-                },
-                Vec2 {
-                    x: start.x + offset.x,
-                    y: start.y + offset.y,
-                },
-            ],
+            points: oriented_rectangle(
+                anchor,
+                outward,
+                swept_width / 2.0,
+                PORT_THROUGH_WALL,
+                reach + PORT_THROUGH_WALL,
+            ),
             z: bottom,
             height: top - bottom,
         },
