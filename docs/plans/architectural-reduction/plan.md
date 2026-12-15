@@ -143,3 +143,11 @@ The baseline failed on the missing Layout title after warm tabs. `62a837d08` use
 Release `all` with open and 100 ms settles passed all 24 Split 42 rows and 22 Studio 60 rows. Studio had zero nets and no gasket editor. All 10 Python IDs passed before and after. Both missing View and canvas nudge mutations failed as intended, restored exactly and passed on rerun. Repo, tooling and scoped quick passed. This clears the observer navigation hold without a performance claim.
 
 Pointer clicks on Split 42 exposed a separate product issue. Keycaps 3D → PCB 3D → View → 2D trapped in WASM with `unreachable` and no 2D stage appeared. The standard run enters PCB in 2D. Logs are in `.evidence/reduction-11eae8aed/navigation-5a674c2cb/`, including `pcb-real-pointer.log`.
+
+## Workspace renders from `ba27c1962`
+
+`aa6f7a7e5` and `653567707` removed the frame, second owner lookup, reveal flag and duplicate PCB source. Owner identity uses the supplied scope and snapshot. Canvas reads preview and selection directly and peeks camera. The four frame callers went from two full clones each to one in Layout and zero in PCB and both key stages. Layout shares its model across selection, inspectors, delete and overlays. Live callback guards remain. The diff removes 17 production model clone sites net. The refactor measured −140 production, +14 tests and support, 0 scripts, −126 total.
+
+Fresh Split 42 → Keycaps 3D → PCB 3D → View → 2D reproduced the release trap on base. Supplying layers skipped a context hook in WorkspaceChrome. `20a753a61` uses a hook-free lookup while still observing presence. The mount regression failed before and passed after. This repair added 32 test lines, 0 production and 0 scripts, giving −94 combined.
+
+Discovery retained 611 passing IDs and added the PCB regression, with one benchmark ignored. All three mutations failed as intended, restored exactly and passed on rerun. Scoped quick passed 851 native tests and 51 browser tests. Page WASM passed. Trusted clicks reached active PCB 2D and expanded PCB layers without page errors. Three fresh release runs per demo matched all 24 Split 42 and 22 Studio 60 rows with open and 100 ms settles. No speed claim. Logs are in `.evidence/reduction-11eae8aed/workspace-ba27c1962/`.
