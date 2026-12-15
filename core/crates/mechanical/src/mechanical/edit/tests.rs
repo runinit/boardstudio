@@ -3280,6 +3280,60 @@ fn mount_positions_enforce_the_coordinate_limit() {
 }
 
 #[test]
+fn closure_writers_preserve_empty_collections_and_reject_hidden_mounts() {
+    use MountChange::{AdoptClosurePositions, SetClosureMounts};
+    let mut rigid = document();
+    assert_rejected_unchanged(
+        &mut rigid,
+        board_target(),
+        true,
+        [MechanicalChange::Mount(AdoptClosurePositions(vec![]))],
+    );
+    for write in [SetClosureMounts, AdoptClosurePositions] {
+        let mut doc = document_with_outline();
+        doc.revision = 7;
+        doc.mechanical.as_mut().unwrap().architecture =
+            EnclosureArchitecture::plate_tab_gasket_default();
+        assert_eq!(stored(&doc).closure_mounts, None);
+        let clear = MechanicalChange::Mount(write(vec![]));
+        assert_eq!(apply_change(&mut doc, clear.clone()).unwrap(), ["board"]);
+        assert_eq!(stored(&doc).closure_mounts, Some(vec![]));
+        assert!(apply_change(&mut doc, clear.clone()).unwrap().is_empty());
+
+        let saved = ClosureMount::new(ClosureMountKind::GasketScrew, stale_closure_mount("saved"));
+        apply_change(
+            &mut doc,
+            MechanicalChange::Mount(write(vec![saved.clone()])),
+        )
+        .unwrap();
+        assert_eq!(stored(&doc).closure_mounts, Some(vec![saved.clone()]));
+        doc.mechanical.as_mut().unwrap().pinned_closure_mount_ids = Some(vec!["saved".into()]);
+        let mut invalid = saved.clone();
+        invalid.mount.hole_diameter = 0.0;
+        assert_rejected_unchanged(
+            &mut doc,
+            board_target(),
+            true,
+            [MechanicalChange::Mount(write(vec![invalid]))],
+        );
+
+        let wrong = ClosureMount::new(ClosureMountKind::Screw, stale_closure_mount("other"));
+        let mismatch = MechanicalChange::Mount(write(vec![wrong]));
+        assert_rejected_unchanged(&mut doc, board_target(), true, [mismatch.clone()]);
+        use_magnetic_rails(doc.mechanical.as_mut().unwrap());
+        assert_rejected_unchanged(
+            &mut doc,
+            board_target(),
+            true,
+            [mismatch, MechanicalChange::Mount(write(vec![saved]))],
+        );
+        apply_change(&mut doc, clear).unwrap();
+        assert_eq!(stored(&doc).closure_mounts, Some(vec![]));
+        assert_eq!(stored(&doc).pinned_closure_mount_ids, Some(vec![]));
+    }
+}
+
+#[test]
 fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     // Magnetic rails refuse closures.
     let mut doc = document();

@@ -406,18 +406,17 @@ fn try_apply_mounts(
             validate_mounts(mounts.iter())?;
             configuration.mounts = mounts.clone();
         }
-        MechanicalChange::Mount(MountChange::SetClosureMounts(closures)) => {
+        MechanicalChange::Mount(MountChange::AdoptClosurePositions(_))
+            if !configuration.architecture.is_gasket() =>
+        {
+            return Err("Closure positions can only be adopted for an internal gasket.".into());
+        }
+        MechanicalChange::Mount(
+            MountChange::SetClosureMounts(closures) | MountChange::AdoptClosurePositions(closures),
+        ) => {
             validate_mounts(closures.iter().map(|c| &c.mount))?;
             validate_closure_kinds(configuration, closures)?;
             configuration.closure_mounts = Some(closures.clone());
-            prune_closure_pins(configuration);
-        }
-        MechanicalChange::Mount(MountChange::AdoptClosurePositions(mounts)) => {
-            if !configuration.architecture.is_gasket() {
-                return Err("Closure positions can only be adopted for an internal gasket.".into());
-            }
-            validate_mounts(mounts.iter().map(|closure| &closure.mount))?;
-            configuration.closure_mounts = Some(mounts.clone());
             prune_closure_pins(configuration);
         }
         MechanicalChange::Mount(MountChange::SetHoleDiameter {
