@@ -5,8 +5,7 @@ use boardstudio_core_mechanical_base::mechanical::{
     default_plate_thickness, generator_switch_family, mounting_datum,
 };
 use boardstudio_model::model::{
-    McuPinPreset, MechanicalBuiltinProfile, MechanicalPartProfile, MechanicalSwitchFamily,
-    PartDefinition, PcbSocketPreset,
+    MechanicalBuiltinProfile, MechanicalPartProfile, MechanicalSwitchFamily, PartDefinition,
 };
 
 use crate::parts_custom_definition::{
@@ -213,154 +212,9 @@ pub fn clearance_summary(definition: &PartDefinition) -> (String, String) {
     (socket, contours)
 }
 
-// The library choice omits the Case selector's `Inherit`: this editor owns
-// the library default itself, so `Direct` is the default choice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LibrarySocketChoice {
-    Direct,
-    MillMaxLow,
-    PinHeader,
-    Custom,
-    AssemblyMillMax315,
-    AssemblyLowProfile45,
-    AssemblyFemaleHeader,
-    AssemblyCustom,
-}
-
-/// Conditional field drafts carried alongside the library socket selector.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct LibrarySocketDraft {
-    height_mm: f64,
-    pin: McuPinPreset,
-    housing_mm: f64,
-    datum_mm: f64,
-}
-
-impl LibrarySocketChoice {
-    fn from_socket(
-        socket: Option<boardstudio_model::model::SocketKind>,
-    ) -> (Self, LibrarySocketDraft) {
-        use boardstudio_model::model::SocketKind;
-        let kind = socket.unwrap_or(SocketKind::Direct);
-        let standoff = kind.standoff_height_mm();
-        let (choice, pin, housing_mm, datum_mm) = match kind {
-            SocketKind::Direct => (Self::Direct, McuPinPreset::MachinedRoundPin, 1.8, standoff),
-            SocketKind::MillMaxLow => (
-                Self::MillMaxLow,
-                McuPinPreset::MachinedRoundPin,
-                1.8,
-                standoff,
-            ),
-            SocketKind::PinHeader => (
-                Self::PinHeader,
-                McuPinPreset::MachinedRoundPin,
-                1.8,
-                standoff,
-            ),
-            SocketKind::Custom { .. } => {
-                (Self::Custom, McuPinPreset::MachinedRoundPin, 1.8, standoff)
-            }
-            SocketKind::Assembly { pcb, mcu_pin } => {
-                let choice = match pcb {
-                    PcbSocketPreset::MillMax315 => Self::AssemblyMillMax315,
-                    PcbSocketPreset::LowProfile45 => Self::AssemblyLowProfile45,
-                    PcbSocketPreset::FemaleHeader254 => Self::AssemblyFemaleHeader,
-                    PcbSocketPreset::Custom { .. } => Self::AssemblyCustom,
-                };
-                let housing = match pcb {
-                    PcbSocketPreset::MillMax315 => 1.8,
-                    PcbSocketPreset::LowProfile45 => 4.5,
-                    PcbSocketPreset::FemaleHeader254 => 5.0,
-                    PcbSocketPreset::Custom {
-                        housing_height_mm, ..
-                    } => housing_height_mm.max(0.0),
-                };
-                (choice, mcu_pin, housing, pcb.seating_datum_mm())
-            }
-        };
-        (
-            choice,
-            LibrarySocketDraft {
-                height_mm: standoff,
-                pin,
-                housing_mm,
-                datum_mm,
-            },
-        )
-    }
-
-    fn is_assembly(self) -> bool {
-        matches!(
-            self,
-            Self::AssemblyMillMax315
-                | Self::AssemblyLowProfile45
-                | Self::AssemblyFemaleHeader
-                | Self::AssemblyCustom
-        )
-    }
-
-    fn to_socket(
-        self,
-        draft: LibrarySocketDraft,
-        original: Option<boardstudio_model::model::SocketKind>,
-    ) -> Option<boardstudio_model::model::SocketKind> {
-        use boardstudio_model::model::SocketKind;
-        if Self::from_socket(original) == (self, draft) {
-            return original;
-        }
-        match self {
-            Self::Direct => None,
-            Self::MillMaxLow => Some(SocketKind::MillMaxLow),
-            Self::PinHeader => Some(SocketKind::PinHeader),
-            Self::Custom => Some(SocketKind::Custom {
-                height_mm: draft.height_mm,
-            }),
-            Self::AssemblyMillMax315 => Some(SocketKind::Assembly {
-                pcb: PcbSocketPreset::MillMax315,
-                mcu_pin: draft.pin,
-            }),
-            Self::AssemblyLowProfile45 => Some(SocketKind::Assembly {
-                pcb: PcbSocketPreset::LowProfile45,
-                mcu_pin: draft.pin,
-            }),
-            Self::AssemblyFemaleHeader => Some(SocketKind::Assembly {
-                pcb: PcbSocketPreset::FemaleHeader254,
-                mcu_pin: draft.pin,
-            }),
-            Self::AssemblyCustom => Some(SocketKind::Assembly {
-                pcb: PcbSocketPreset::Custom {
-                    housing_height_mm: draft.housing_mm,
-                    seating_datum_mm: draft.datum_mm,
-                },
-                mcu_pin: draft.pin,
-            }),
-        }
-    }
-}
-
-#[test]
-fn unchanged_socket_draft_preserves_the_paired_hardware() {
-    use boardstudio_model::model::SocketKind;
-    let original = Some(SocketKind::Assembly {
-        pcb: PcbSocketPreset::MillMax315,
-        mcu_pin: McuPinPreset::MachinedRoundPin,
-    });
-    let (choice, draft) = LibrarySocketChoice::from_socket(original);
-    assert_eq!(choice.to_socket(draft, original), original);
-    assert_eq!(
-        choice.to_socket(
-            LibrarySocketDraft {
-                pin: McuPinPreset::BarePin,
-                ..draft
-            },
-            original
-        ),
-        Some(SocketKind::Assembly {
-            pcb: PcbSocketPreset::MillMax315,
-            mcu_pin: McuPinPreset::BarePin,
-        })
-    );
-}
+use boardstudio_web_ui_model::socket::{
+    SocketDraft as LibrarySocketDraft, SocketKindChoice as LibrarySocketChoice,
+};
 
 pub(crate) mod ui {
     use super::*;
@@ -731,18 +585,12 @@ pub(crate) mod ui {
                                             },
                                         }
                                     }
-                                    if socket_choice.is_assembly() {
+                                    if boardstudio_web_ui_model::socket::socket_choice_is_assembly(socket_choice) {
                                         SelectField::<McuPinPreset> {
                                             label: "Mating pins",
                                             value: socket_draft.pin,
                                             disabled_reason: read_only.clone(),
-                                            options: vec![
-                                                (McuPinPreset::MachinedRoundPin, "Machined round pins".to_owned()),
-                                                (McuPinPreset::BarePin, "Bare pins".to_owned()),
-                                                (McuPinPreset::SquareHeaderPin, "Square header + carrier".to_owned()),
-                                                (McuPinPreset::SpringPin, "Spring pins".to_owned()),
-                                                (McuPinPreset::DirectSolder, "Direct solder".to_owned()),
-                                            ],
+                                            options: boardstudio_web_ui_model::socket::pin_options(),
                                             on_commit: move |pin: McuPinPreset| {
                                                 draft.with_mut(|profile| {
                                                     profile.socket = socket_choice.to_socket(

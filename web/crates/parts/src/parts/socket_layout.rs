@@ -11,45 +11,12 @@ use boardstudio_model::model::{
     Pad, PartDefinition, SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
 };
 
-/// Where the effective socket layout comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LayoutSource {
-    /// Authored on the definition's mechanical profile.
-    Authored,
-    /// Declared by the footprint generator with catalogue defaults.
-    Generator,
-    /// Auto-grouped from suitable through-hole pads.
-    Automatic,
-    /// No mounting contacts.
-    None,
-}
+pub(crate) use boardstudio_core_mechanical_base::mechanical::part_mount::LayoutSource;
 
-/// Effective layout plus its source. Generator groups use catalogue-default
-/// parameters (part-level overrides apply at resolve time in Core).
 pub(crate) fn effective_layout(
     definition: &PartDefinition,
 ) -> (Option<SocketLayout>, LayoutSource) {
-    if let Some(layout) = definition
-        .mechanical_profile
-        .as_ref()
-        .and_then(|profile| profile.socket_layout.clone())
-    {
-        return (Some(layout), LayoutSource::Authored);
-    }
-    if let Some(generator) = definition.generator.as_ref()
-        && let Some(layout) = boardstudio_footprints::registry::socket_layout(
-            &generator.source,
-            &generator.parameters,
-        )
-    {
-        return (Some(layout), LayoutSource::Generator);
-    }
-    if definition.kind == boardstudio_model::model::PartKind::Controller
-        && let Some(layout) = definition.auto_socket_layout()
-    {
-        return (Some(layout), LayoutSource::Automatic);
-    }
-    (None, LayoutSource::None)
+    boardstudio_core_mechanical_base::mechanical::part_mount::select_socket_layout(definition, None)
 }
 
 /// Clones the effective layout for draft editing: authored layouts edit in
@@ -286,6 +253,14 @@ mod tests {
         assert_eq!(effective_layout(&passive).1, LayoutSource::None);
         // Authored layouts win over every inference.
         let mut authored = imported.clone();
+        authored.generator = Some(boardstudio_model::model::PartGenerator {
+            source: "ceoloide/mcu_nice_nano".into(),
+            version: "1".into(),
+            parameters: Default::default(),
+        });
+        let (generated, source) = effective_layout(&authored);
+        assert_eq!(source, LayoutSource::Generator);
+        assert_eq!(populated_pins(&generated.unwrap()), 24);
         authored.mechanical_profile = Some(boardstudio_model::model::MechanicalPartProfile {
             socket_layout: Some(SocketLayout {
                 groups: vec![SocketContactGroup {
@@ -305,6 +280,10 @@ mod tests {
         let (layout, source) = effective_layout(&authored);
         assert_eq!(source, LayoutSource::Authored);
         assert_eq!(layout.expect("authored").groups[0].id, "custom");
+        let mut invalid = materialize_layout(&authored).unwrap();
+        invalid.groups[0].populated_count = 2;
+        authored.mechanical_profile.as_mut().unwrap().socket_layout = Some(invalid.clone());
+        assert_eq!(materialize_layout(&authored), Some(invalid));
     }
 
     fn authored_profile(

@@ -626,7 +626,6 @@ dependencies = [
  "boardstudio-application",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical-base",
- "boardstudio-footprints",
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-runtime",
@@ -689,6 +688,7 @@ name = "boardstudio-web-ui-model"
 version = "0.1.0"
 dependencies = [
  "boardstudio-application",
+ "boardstudio-core-mechanical-base",
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-host",

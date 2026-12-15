@@ -747,19 +747,34 @@ mod mechanical_edit_engine_tests {
                     .clone(),
             )
         };
-        for change in [
+        let custom = SocketKind::Assembly {
+            pcb: PcbSocketPreset::Custom {
+                housing_height_mm: 2.375,
+                seating_datum_mm: 3.125,
+            },
+            mcu_pin: McuPinPreset::SpringPin,
+        };
+        let mount = |socket| {
             MechanicalChange::PartMounting(PartMountingChange::SetSocket {
                 part_id: "mcu".into(),
-                socket: Some(socket),
-            }),
+                socket,
+            })
+        };
+        let battery =
             MechanicalChange::Battery(crate::mechanical::change::BatteryChange::SetPlacementMode(
                 BatteryPlacement::UnderController {
                     part_id: "mcu".into(),
                 },
-            )),
-            MechanicalChange::SetArchitecture(sandwich),
-            MechanicalChange::SetArchitecture(raised),
-            MechanicalChange::SetArchitecture(overlap),
+            ));
+        for (change, expected_socket) in [
+            (mount(Some(custom)), Some(custom)),
+            (mount(Some(SocketKind::Direct)), Some(SocketKind::Direct)),
+            (mount(None), None),
+            (mount(Some(socket)), Some(socket)),
+            (battery, Some(socket)),
+            (MechanicalChange::SetArchitecture(sandwich), Some(socket)),
+            (MechanicalChange::SetArchitecture(raised), Some(socket)),
+            (MechanicalChange::SetArchitecture(overlap), Some(socket)),
         ] {
             let before = state(&engine.document);
             let revision = engine.document.revision;
@@ -767,7 +782,7 @@ mod mechanical_edit_engine_tests {
                 scene(engine.commit_edit(command(revision, edit_op("board", change, false))));
             let after = state(&committed);
             assert_ne!(before, after);
-            assert_eq!(after.0, Some(socket));
+            assert_eq!(after.0, expected_socket);
             assert_eq!(state(&scene(engine.undo()).1), before);
             assert_eq!(state(&scene(engine.redo()).1), after);
             let wire = serde_json::to_vec(&engine.document).unwrap();

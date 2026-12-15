@@ -12,8 +12,8 @@
 use boardstudio_core_mechanical::mechanical::part_mounting_candidates;
 use boardstudio_core_mechanical_base::mechanical::part_mount;
 use boardstudio_model::model::{
-    McuPinPreset, MechanicalConfiguration, Part, PartDefinition, PartStackSpec, PcbSocketPreset,
-    ProjectDoc, SocketConstruction, SocketKind, SocketRequirement,
+    MechanicalConfiguration, Part, PartDefinition, PartStackSpec, PcbSocketPreset, ProjectDoc,
+    SocketConstruction, SocketKind, SocketRequirement,
 };
 
 /// One mountable board part with its accepted socket and stacking values plus
@@ -266,121 +266,6 @@ fn swept_usb_span(
     ))
 }
 
-/// Socket selector value: inherit the library default, legacy presets,
-/// custom heights, and paired PCB/pin assemblies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SocketKindChoice {
-    Inherit,
-    Direct,
-    MillMaxLow,
-    PinHeader,
-    Custom,
-    AssemblyMillMax315,
-    AssemblyLowProfile45,
-    AssemblyFemaleHeader,
-    AssemblyCustom,
-}
-
-/// Conditional field drafts carried alongside the selector so switching
-/// choices never jumps the resolved height or drops the pin preset.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SocketDraft {
-    pub(crate) height_mm: f64,
-    pub(crate) pin: McuPinPreset,
-    pub(crate) housing_mm: f64,
-    pub(crate) datum_mm: f64,
-}
-
-impl SocketDraft {
-    fn seed(socket: SocketKind) -> Self {
-        let standoff = socket.standoff_height_mm();
-        let (pin, housing_mm, datum_mm) = match socket {
-            SocketKind::Assembly { pcb, mcu_pin } => (
-                mcu_pin,
-                part_mount::housing_height_mm(socket),
-                pcb.seating_datum_mm(),
-            ),
-            _ => (McuPinPreset::MachinedRoundPin, 1.8, standoff),
-        };
-        Self {
-            height_mm: standoff,
-            pin,
-            housing_mm,
-            datum_mm,
-        }
-    }
-}
-
-/// Splits an accepted socket into its selector choice and field draft. `None`
-/// inherits the library default; explicit `Direct` overrides a socketed
-/// library part down to 0 mm without hardware.
-pub(crate) fn socket_choice(socket: Option<SocketKind>) -> (SocketKindChoice, SocketDraft) {
-    let Some(kind) = socket else {
-        return (
-            SocketKindChoice::Inherit,
-            SocketDraft::seed(SocketKind::Direct),
-        );
-    };
-    let choice = match kind {
-        SocketKind::Direct => SocketKindChoice::Direct,
-        SocketKind::MillMaxLow => SocketKindChoice::MillMaxLow,
-        SocketKind::PinHeader => SocketKindChoice::PinHeader,
-        SocketKind::Custom { .. } => SocketKindChoice::Custom,
-        SocketKind::Assembly { pcb, .. } => match pcb {
-            PcbSocketPreset::MillMax315 => SocketKindChoice::AssemblyMillMax315,
-            PcbSocketPreset::LowProfile45 => SocketKindChoice::AssemblyLowProfile45,
-            PcbSocketPreset::FemaleHeader254 => SocketKindChoice::AssemblyFemaleHeader,
-            PcbSocketPreset::Custom { .. } => SocketKindChoice::AssemblyCustom,
-        },
-    };
-    (choice, SocketDraft::seed(kind))
-}
-
-/// Translates a socket selector commit back to the stored value. `Inherit`
-/// clears the part override; every other choice stores explicitly (including
-/// `Direct`, which overrides a socketed library default).
-pub(crate) fn socket_patch(choice: SocketKindChoice, draft: SocketDraft) -> Option<SocketKind> {
-    match choice {
-        SocketKindChoice::Inherit => None,
-        SocketKindChoice::Direct => Some(SocketKind::Direct),
-        SocketKindChoice::MillMaxLow => Some(SocketKind::MillMaxLow),
-        SocketKindChoice::PinHeader => Some(SocketKind::PinHeader),
-        SocketKindChoice::Custom => Some(SocketKind::Custom {
-            height_mm: draft.height_mm,
-        }),
-        SocketKindChoice::AssemblyMillMax315 => Some(SocketKind::Assembly {
-            pcb: PcbSocketPreset::MillMax315,
-            mcu_pin: draft.pin,
-        }),
-        SocketKindChoice::AssemblyLowProfile45 => Some(SocketKind::Assembly {
-            pcb: PcbSocketPreset::LowProfile45,
-            mcu_pin: draft.pin,
-        }),
-        SocketKindChoice::AssemblyFemaleHeader => Some(SocketKind::Assembly {
-            pcb: PcbSocketPreset::FemaleHeader254,
-            mcu_pin: draft.pin,
-        }),
-        SocketKindChoice::AssemblyCustom => Some(SocketKind::Assembly {
-            pcb: PcbSocketPreset::Custom {
-                housing_height_mm: draft.housing_mm,
-                seating_datum_mm: draft.datum_mm,
-            },
-            mcu_pin: draft.pin,
-        }),
-    }
-}
-
-/// Whether the choice carries a paired assembly (shows the mating-pin selector).
-pub(crate) fn socket_choice_is_assembly(choice: SocketKindChoice) -> bool {
-    matches!(
-        choice,
-        SocketKindChoice::AssemblyMillMax315
-            | SocketKindChoice::AssemblyLowProfile45
-            | SocketKindChoice::AssemblyFemaleHeader
-            | SocketKindChoice::AssemblyCustom
-    )
-}
-
 /// One-line socket name with its seating height for default hints.
 pub(crate) fn socket_short_label(socket: SocketKind) -> String {
     let height = socket.standoff_height_mm();
@@ -424,9 +309,7 @@ pub(crate) fn stack_patch(parent_id: &str, clearance_z_mm: f64) -> Option<PartSt
 
 pub(crate) mod ui {
     use super::{
-        MountSummary, PartMountingRow, SocketDraft, SocketKindChoice, socket_choice,
-        socket_choice_is_assembly, socket_patch, socket_short_label, stack_parent_options,
-        stack_patch,
+        MountSummary, PartMountingRow, socket_short_label, stack_parent_options, stack_patch,
     };
     use crate::mechanical_settings::{MechanicalSettingsPatch, Sender};
     use boardstudio_core_mechanical::mechanical::change::PartMountingChange;
@@ -473,21 +356,10 @@ pub(crate) mod ui {
         ]
     }
 
-    fn pin_options() -> Vec<(McuPinPreset, String)> {
-        vec![
-            (
-                McuPinPreset::MachinedRoundPin,
-                "Machined round pins".to_owned(),
-            ),
-            (McuPinPreset::BarePin, "Bare pins".to_owned()),
-            (
-                McuPinPreset::SquareHeaderPin,
-                "Square header + carrier".to_owned(),
-            ),
-            (McuPinPreset::SpringPin, "Spring pins".to_owned()),
-            (McuPinPreset::DirectSolder, "Direct solder".to_owned()),
-        ]
-    }
+    use boardstudio_web_ui_model::socket::{
+        SocketDraft, SocketKindChoice, pin_options, socket_choice, socket_choice_is_assembly,
+        socket_patch,
+    };
 
     fn group_summary_text(summary: &MountSummary) -> Option<String> {
         (!summary.groups.is_empty()).then(|| {

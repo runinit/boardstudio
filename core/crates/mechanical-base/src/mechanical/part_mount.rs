@@ -200,52 +200,63 @@ pub fn has_pins(socket: SocketKind) -> bool {
     }
 }
 
-/// Effective socket layout for one placement (validate-before-use).
-///
-/// Returns `Err` when authored library data fails validation; generator and
-/// auto-grouped layouts are validated before return and fall through to the
-/// next source on failure.
-pub fn resolve_socket_layout(
-    part: &Part,
+/// Where the effective socket layout comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutSource {
+    /// Authored on the definition's mechanical profile.
+    Authored,
+    /// Declared by the footprint generator with catalogue defaults.
+    Generator,
+    /// Auto-grouped from suitable through-hole pads.
+    Automatic,
+    /// No mounting contacts.
+    None,
+}
+
+/// Select without validation so Parts can edit incomplete authored groups.
+/// Only placed parts contribute instance generator parameters.
+pub fn select_socket_layout(
     definition: &PartDefinition,
-) -> Result<Option<SocketLayout>, String> {
+    part: Option<&Part>,
+) -> (Option<SocketLayout>, LayoutSource) {
     if let Some(layout) = definition
         .mechanical_profile
         .as_ref()
-        .and_then(|profile| profile.socket_layout.as_ref())
+        .and_then(|profile| profile.socket_layout.clone())
     {
-        layout
-            .validate()
-            .map_err(|reason| format!("Part {}: {reason}", part.id))?;
-        return Ok(Some(layout.clone()));
+        return (Some(layout), LayoutSource::Authored);
     }
     if let Some(generator) = definition.generator.as_ref() {
         let mut parameters = generator.parameters.clone();
-        if let Some(overrides) = &part.generator_parameters {
-            parameters.extend(
-                overrides
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
+        if let Some(overrides) = part.and_then(|part| part.generator_parameters.as_ref()) {
+            parameters.extend(overrides.clone());
         }
         if let Some(layout) =
             boardstudio_footprints::registry::socket_layout(&generator.source, &parameters)
         {
-            layout
-                .validate()
-                .map_err(|reason| format!("Part {}: {reason}", part.id))?;
-            return Ok(Some(layout));
+            return (Some(layout), LayoutSource::Generator);
         }
     }
     if definition.kind == PartKind::Controller
         && let Some(layout) = definition.auto_socket_layout()
     {
+        return (Some(layout), LayoutSource::Automatic);
+    }
+    (None, LayoutSource::None)
+}
+
+/// Production rejects invalid layouts from any source without falling back.
+pub fn resolve_socket_layout(
+    part: &Part,
+    definition: &PartDefinition,
+) -> Result<Option<SocketLayout>, String> {
+    let (layout, _) = select_socket_layout(definition, Some(part));
+    if let Some(layout) = &layout {
         layout
             .validate()
             .map_err(|reason| format!("Part {}: {reason}", part.id))?;
-        return Ok(Some(layout));
     }
-    Ok(None)
+    Ok(layout)
 }
 
 fn merged_port_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {

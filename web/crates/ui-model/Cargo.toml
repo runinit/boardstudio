@@ -11,6 +11,7 @@ description = "BoardStudio page UI vocabulary shared by every presentation crate
 test-support = ["boardstudio-web-runtime/test-support"]
 
 [dependencies]
+boardstudio-core-mechanical-base = { path = "../../../core/crates/mechanical-base" }
 boardstudio-application = { path = "../../../application" }
 boardstudio-model = { path = "../../../core/crates/model" }
 boardstudio-web-catalogue = { path = "../catalogue" }
