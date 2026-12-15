@@ -1,6 +1,9 @@
 use super::*;
 use crate::case_generation_lifecycle::CaseSceneFidelity;
 use crate::runtime::CollisionCheckInput;
+use crate::test_support::{PlacementBag, gasket_architecture, mount_placement_bag};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::test_support::{SettingsBag, mount_settings_bag};
 use boardstudio_application::SnapshotToken;
 use boardstudio_model::model::Vec2;
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
@@ -39,12 +42,8 @@ fn scene_host() -> Element {
     rsx! {}
 }
 
-/// Poll the runtime's queued tasks once, as the browser's microtask queue would.
-pub(super) fn run_queued_tasks(dom: &mut VirtualDom) {
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    let mut work = std::pin::pin!(dom.wait_for_work());
-    let _ = std::future::Future::poll(work.as_mut(), &mut cx);
-}
+// Re-exported so placement tests keep their `crate::case_viewport::tests::…` path.
+pub(super) use crate::test_support::run_queued_tasks;
 
 fn overlay_test_scene(token: u64, revision: u64, fidelity: CaseSceneFidelity) -> Rc<CadScene> {
     use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
@@ -293,7 +292,7 @@ fn companion_half_is_served_from_worker_meshes_without_a_page_resolve() {
 #[test]
 fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
     use crate::case_handles::{ViewerHandle, ViewerHandleTarget};
-    use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+    use crate::shared_viewer::HandleGesturePhase;
     use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
     use boardstudio_model::model::{Mount, MountKind};
 
@@ -332,53 +331,18 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
         contours: Rc::from([]),
     });
 
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Signal<Option<String>>,
-        Signal<Option<Vec<ViewerHandle>>>,
-        CaseSelection,
-        Viewport3dControlBridge,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let gesture_msg = use_signal(|| None::<String>);
-        let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-        let selection = CaseSelection {
-            layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
-        };
-        let bridge = Viewport3dControlBridge::default();
-        let reg = bridge.register_viewport(Viewport3dQueries {
-            dispatch: Rc::new(|_| {}),
-            project_points: Rc::new(|_| Vec::new()),
-            canvas_css_size: Rc::new(|| (800.0, 600.0)),
-            pick_at_client: Rc::new(|_, _| None),
-            point_on_plane_at_client: Rc::new(|_, _, _| None),
-            camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
-        });
-        *slot.borrow_mut() = Some((
-            controller,
-            transient,
-            gesture_msg,
-            handle_preview,
-            selection,
-            bridge,
-            reg,
-        ));
-        rsx! {}
-    }
+    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
 
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-
-    let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
-        bag_slot.borrow().as_ref().unwrap().clone();
+    let PlacementBag {
+        controller,
+        transient: transient_sig,
+        message: gesture_msg,
+        preview: handle_preview,
+        selection,
+        bridge,
+        reg: _reg,
+        ..
+    } = bag;
 
     controller
         .enter(
@@ -487,25 +451,18 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
 #[test]
 fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
     use crate::case_handles::ViewerHandleTarget;
-    use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+    use crate::shared_viewer::HandleGesturePhase;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
-    use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
-        PlateMode,
-    };
+    use boardstudio_model::model::{CaseClosureSpec, GasketCarrier, GasketStyle, PlateMode};
 
     let runtime = new_native_runtime();
     let mut mech = default_mech_config("board");
-    mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_magnetic_rails(),
+    );
     let document = TestDoc::new("case-rail-drag")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
@@ -531,53 +488,18 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         contours: Rc::from([]),
     });
 
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Signal<Option<String>>,
-        Signal<Option<Vec<ViewerHandle>>>,
-        CaseSelection,
-        Viewport3dControlBridge,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let gesture_msg = use_signal(|| None::<String>);
-        let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-        let selection = CaseSelection {
-            layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
-        };
-        let bridge = Viewport3dControlBridge::default();
-        let reg = bridge.register_viewport(Viewport3dQueries {
-            dispatch: Rc::new(|_| {}),
-            project_points: Rc::new(|_| Vec::new()),
-            canvas_css_size: Rc::new(|| (800.0, 600.0)),
-            pick_at_client: Rc::new(|_, _| None),
-            point_on_plane_at_client: Rc::new(|_, _, _| None),
-            camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
-        });
-        *slot.borrow_mut() = Some((
-            controller,
-            transient,
-            gesture_msg,
-            handle_preview,
-            selection,
-            bridge,
-            reg,
-        ));
-        rsx! {}
-    }
+    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
 
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-
-    let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
-        bag_slot.borrow().as_ref().unwrap().clone();
+    let PlacementBag {
+        controller,
+        transient: transient_sig,
+        message: gesture_msg,
+        preview: handle_preview,
+        selection,
+        bridge,
+        reg: _reg,
+        ..
+    } = bag;
 
     controller
         .enter(
@@ -702,25 +624,18 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
 #[test]
 fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() {
     use crate::case_handles::ViewerHandleTarget;
-    use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+    use crate::shared_viewer::HandleGesturePhase;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
-    use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
-        PlateMode,
-    };
+    use boardstudio_model::model::{CaseClosureSpec, GasketCarrier, GasketStyle, PlateMode};
 
     let runtime = new_native_runtime();
     let mut mech = default_mech_config("board");
-    mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     let document = TestDoc::new("case-gasket-handle-edit")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 80.0 })
@@ -745,52 +660,17 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
         contours: Rc::from([]),
     });
 
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Signal<Option<String>>,
-        Signal<Option<Vec<ViewerHandle>>>,
-        CaseSelection,
-        Viewport3dControlBridge,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let gesture_msg = use_signal(|| None::<String>);
-        let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-        let selection = CaseSelection {
-            layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
-        };
-        let bridge = Viewport3dControlBridge::default();
-        let reg = bridge.register_viewport(Viewport3dQueries {
-            dispatch: Rc::new(|_| {}),
-            project_points: Rc::new(|_| Vec::new()),
-            canvas_css_size: Rc::new(|| (800.0, 600.0)),
-            pick_at_client: Rc::new(|_, _| None),
-            point_on_plane_at_client: Rc::new(|_, _, _| None),
-            camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
-        });
-        *slot.borrow_mut() = Some((
-            controller,
-            transient,
-            gesture_msg,
-            handle_preview,
-            selection,
-            bridge,
-            reg,
-        ));
-        rsx! {}
-    }
-
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
-        bag_slot.borrow().as_ref().unwrap().clone();
+    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
+    let PlacementBag {
+        controller,
+        transient: transient_sig,
+        message: gesture_msg,
+        preview: handle_preview,
+        selection,
+        bridge,
+        reg: _reg,
+        ..
+    } = bag;
 
     controller
         .enter(
@@ -1045,31 +925,27 @@ fn failed_placement_enter_resets_edit_mode_and_surfaces_error() {
 #[test]
 fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
     use crate::case_handles::ViewerHandleTarget;
-    use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+    use crate::shared_viewer::HandleGesturePhase;
     use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
     use boardstudio_model::model::{
-        CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketCarrier,
-        GasketCompressionSpec, GasketStyle, Mount, MountKind, PlateMode,
+        CaseClosureSpec, ClosureMount, ClosureMountKind, GasketCarrier, GasketStyle, Mount,
+        MountKind, PlateMode,
     };
 
     let runtime = new_native_runtime();
     let mut mech = default_mech_config("board");
-    mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::Magnets {
+    mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.15,
             min_per_half: 4,
         },
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    );
     // The mount pins a region id that does not exist, so the drag can
     // never snap onto an eligible closure site.
     let mut missing_region = ClosureMount::new(
@@ -1109,52 +985,17 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
         contours: Rc::from([]),
     });
 
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Signal<Option<String>>,
-        Signal<Option<Vec<ViewerHandle>>>,
-        CaseSelection,
-        Viewport3dControlBridge,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let gesture_msg = use_signal(|| None::<String>);
-        let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-        let selection = CaseSelection {
-            layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
-        };
-        let bridge = Viewport3dControlBridge::default();
-        let reg = bridge.register_viewport(Viewport3dQueries {
-            dispatch: Rc::new(|_| {}),
-            project_points: Rc::new(|_| Vec::new()),
-            canvas_css_size: Rc::new(|| (800.0, 600.0)),
-            pick_at_client: Rc::new(|_, _| None),
-            point_on_plane_at_client: Rc::new(|_, _, _| None),
-            camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
-        });
-        *slot.borrow_mut() = Some((
-            controller,
-            transient,
-            gesture_msg,
-            handle_preview,
-            selection,
-            bridge,
-            reg,
-        ));
-        rsx! {}
-    }
-
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
-        bag_slot.borrow().as_ref().unwrap().clone();
+    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
+    let PlacementBag {
+        controller,
+        transient: transient_sig,
+        message: gesture_msg,
+        preview: handle_preview,
+        selection,
+        bridge,
+        reg: _reg,
+        ..
+    } = bag;
 
     controller
         .enter(
@@ -1239,10 +1080,8 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
 #[test]
 fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
     use crate::case_handles::ViewerHandleTarget;
-    use crate::mechanical_settings::use_mechanical_settings;
     use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
     use boardstudio_model::model::EnclosureArchitecture;
-    use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
 
     // Seed scope for the failed enter (empty runtime has no accepted snapshot).
     let seed_rt = new_native_runtime();
@@ -1287,37 +1126,14 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
         contours: Rc::from([]),
     });
 
-    type Bag = (
-        PlacementDraftController,
-        MechanicalSettingsState,
-        Signal<Option<String>>,
-        Signal<Option<Vec<ViewerHandle>>>,
-        CaseSelection,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-        use_hook(move || store.workspace.set(Workspace::Case));
-        let case_state = crate::workspace::use_case_workspace_state();
-        let on_finding = use_callback(|_: String| {});
-        let settings = use_mechanical_settings(case_state, on_finding);
-        let controller = use_placement_draft_controller();
-        let gesture_msg = use_signal(|| None::<String>);
-        let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-        let selection = CaseSelection {
-            layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
-        };
-        *slot.borrow_mut() = Some((controller, settings, gesture_msg, handle_preview, selection));
-        rsx! {}
-    }
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(runtime.clone());
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, settings, gesture_msg, handle_preview, selection) =
-        bag_slot.borrow().as_ref().unwrap().clone();
+    let (_dom, bag) = mount_settings_bag(&runtime);
+    let SettingsBag {
+        controller,
+        settings,
+        message: gesture_msg,
+        preview: handle_preview,
+        selection,
+    } = bag;
 
     // Failed enter on the empty seed runtime's counterpart: use a fresh empty runtime.
     let empty_runtime = new_native_runtime();

@@ -771,6 +771,7 @@ pub fn HardwarePlacementPanel(
 mod tests {
     use super::*;
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use crate::test_support::{manual_battery, mount_placement_panel};
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::MagnetPocketGeometry;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
@@ -973,8 +974,8 @@ mod tests {
         assert_eq!(nudge_for_key(&Key::Enter, false), None);
     }
 
-    fn panel_host() -> Element {
-        let view = HardwarePlacementView {
+    fn panel_view() -> HardwarePlacementView {
+        HardwarePlacementView {
             blockers: Rc::from([PlacementBlockerRow {
                 item_id: "m1".into(),
                 half: PlacementHalf::Left,
@@ -1007,22 +1008,12 @@ mod tests {
             error: None,
             block_reason: None,
             ..Default::default()
-        };
-        rsx! {
-            HardwarePlacementPanel {
-                view,
-                on_select: |_| {},
-                on_set_position: |_| {},
-                on_nudge: |_| {},
-                on_toggle_pin: |_| {},
-            }
         }
     }
 
     #[test]
     fn panel_renders_rows_controls_diff_and_stale_banner() {
-        let mut dom = VirtualDom::new(panel_host);
-        let edits = dom.rebuild_to_vec().edits;
+        let (dom, edits) = mount_placement_panel(panel_view());
         let rendered = |text| contains_rendered_text(&dom, text);
         assert!(rendered(
             "Left half · Closure screw at 1.0, 2.0 · USB-C opening"
@@ -1101,8 +1092,8 @@ mod tests {
         );
     }
 
-    fn rail_panel_host() -> Element {
-        let view = HardwarePlacementView {
+    fn rail_panel_view() -> HardwarePlacementView {
+        HardwarePlacementView {
             selected: Some(PlacementSelection {
                 item_id: "r1".into(),
                 at: Vec2 { x: 42.0, y: 0.0 },
@@ -1116,22 +1107,12 @@ mod tests {
                 gasket: None,
             }),
             ..Default::default()
-        };
-        rsx! {
-            HardwarePlacementPanel {
-                view,
-                on_select: |_| {},
-                on_set_position: |_| {},
-                on_nudge: |_| {},
-                on_toggle_pin: |_| {},
-            }
         }
     }
 
     #[test]
     fn rail_selection_renders_length_fill_run_remove_and_pin() {
-        let mut dom = VirtualDom::new(rail_panel_host);
-        let edits = dom.rebuild_to_vec().edits;
+        let (dom, edits) = mount_placement_panel(rail_panel_view());
         assert!(contains_rendered_text(&dom, "Fill run"));
         assert!(contains_rendered_text(&dom, "Remove"));
         assert!(contains_rendered_text(&dom, "Pin"));
@@ -1190,34 +1171,22 @@ mod tests {
 
     #[test]
     fn gasket_selection_renders_length_error_and_unlink_action() {
-        fn gasket_panel_host() -> Element {
-            let item = gasket_support("g1", 30.0, false).item;
-            let view = HardwarePlacementView {
-                selected: Some(PlacementSelection {
-                    item_id: "g1".into(),
-                    at: Vec2 { x: 20.0, y: 0.0 },
-                    pinned: true,
-                    rail: None,
-                    gasket: PlacementGasketSelection::for_item(
-                        &item,
-                        false,
-                        Some("Cut length must be at least 20 mm in 10 mm increments.".to_owned()),
-                    ),
-                }),
-                ..Default::default()
-            };
-            rsx! {
-                HardwarePlacementPanel {
-                    view,
-                    on_select: |_| {},
-                    on_set_position: |_| {},
-                    on_nudge: |_| {},
-                    on_toggle_pin: |_| {},
-                }
-            }
-        }
-        let mut dom = VirtualDom::new(gasket_panel_host);
-        let edits = dom.rebuild_to_vec().edits;
+        let item = gasket_support("g1", 30.0, false).item;
+        let view = HardwarePlacementView {
+            selected: Some(PlacementSelection {
+                item_id: "g1".into(),
+                at: Vec2 { x: 20.0, y: 0.0 },
+                pinned: true,
+                rail: None,
+                gasket: PlacementGasketSelection::for_item(
+                    &item,
+                    false,
+                    Some("Cut length must be at least 20 mm in 10 mm increments.".to_owned()),
+                ),
+            }),
+            ..Default::default()
+        };
+        let (dom, edits) = mount_placement_panel(view);
         assert!(contains_rendered_text(&dom, "Cut length"));
         assert!(contains_rendered_text(
             &dom,
@@ -1239,35 +1208,23 @@ mod tests {
 
     #[test]
     fn panel_renders_controller_error_alert_and_rail_length_error() {
-        fn error_panel_host() -> Element {
-            let view = HardwarePlacementView {
-                selected: Some(PlacementSelection {
-                    item_id: "r1".into(),
-                    at: Vec2 { x: 42.0, y: 0.0 },
-                    pinned: false,
-                    rail: Some(PlacementRailSelection {
-                        length_mm: 30.0,
-                        min_mm: Some(15.0),
-                        max_mm: Some(60.0),
-                        length_error: Some("Rail length must be positive.".to_owned()),
-                    }),
-                    gasket: None,
+        let view = HardwarePlacementView {
+            selected: Some(PlacementSelection {
+                item_id: "r1".into(),
+                at: Vec2 { x: 42.0, y: 0.0 },
+                pinned: false,
+                rail: Some(PlacementRailSelection {
+                    length_mm: 30.0,
+                    min_mm: Some(15.0),
+                    max_mm: Some(60.0),
+                    length_error: Some("Rail length must be positive.".to_owned()),
                 }),
-                error: Some("Scope changed; reopen placement.".to_owned()),
-                ..Default::default()
-            };
-            rsx! {
-                HardwarePlacementPanel {
-                    view,
-                    on_select: |_| {},
-                    on_set_position: |_| {},
-                    on_nudge: |_| {},
-                    on_toggle_pin: |_| {},
-                }
-            }
-        }
-        let mut dom = VirtualDom::new(error_panel_host);
-        let edits = dom.rebuild_to_vec().edits;
+                gasket: None,
+            }),
+            error: Some("Scope changed; reopen placement.".to_owned()),
+            ..Default::default()
+        };
+        let (dom, edits) = mount_placement_panel(view);
         assert!(contains_rendered_text(
             &dom,
             "Scope changed; reopen placement."
@@ -1547,21 +1504,7 @@ mod tests {
                 battery_summary: Some(summary),
                 ..Default::default()
             };
-            let mut dom = VirtualDom::new_with_props(
-                |view: HardwarePlacementView| {
-                    rsx! {
-                        HardwarePlacementPanel {
-                            view,
-                            on_select: |_| {},
-                            on_set_position: |_| {},
-                            on_nudge: |_| {},
-                            on_toggle_pin: |_| {},
-                        }
-                    }
-                },
-                view,
-            );
-            dom.rebuild_to_vec();
+            let (dom, _) = mount_placement_panel(view);
             assert!(
                 contains_rendered_text(&dom, &expected_status),
                 "missing status {expected_status:?}"
@@ -1605,20 +1548,17 @@ mod tests {
         use boardstudio_model::model::{MechanicalBattery, Vec3};
 
         let battery = MechanicalBattery {
-            cable_width: Some(2.0),
-            size: Vec3 {
-                x: 24.0,
-                y: 12.0,
-                z: 6.0,
-            },
-            at: Vec2 { x: 35.0, y: 25.0 },
-            cable_exit: Vec2 { x: 49.0, y: 25.0 },
             angle_deg: 90.0,
-            recess_in_wedge: false,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_model::model::BatteryPlacement::Manual,
+            ..manual_battery(
+                Some(2.0),
+                Vec3 {
+                    x: 24.0,
+                    y: 12.0,
+                    z: 6.0,
+                },
+                Vec2 { x: 35.0, y: 25.0 },
+                Vec2 { x: 49.0, y: 25.0 },
+            )
         };
         let preview = BatteryPlacementCandidatePreview {
             battery,
@@ -1742,21 +1682,7 @@ mod tests {
                 battery_section_open: open,
                 ..Default::default()
             };
-            let mut dom = VirtualDom::new_with_props(
-                |view: HardwarePlacementView| {
-                    rsx! {
-                        HardwarePlacementPanel {
-                            view,
-                            on_select: |_| {},
-                            on_set_position: |_| {},
-                            on_nudge: |_| {},
-                            on_toggle_pin: |_| {},
-                        }
-                    }
-                },
-                view,
-            );
-            dom.rebuild_to_vec();
+            let (dom, _) = mount_placement_panel(view);
             dom
         };
 

@@ -1,158 +1,45 @@
 use super::super::placement_session::{ConstructionFingerprint, build_regeneration_suggestions};
 use super::*;
-use crate::shared_viewer::{Viewport3dCommand, Viewport3dQueries};
+use crate::shared_viewer::Viewport3dCommand;
+use crate::test_support::{
+    PlacementBag, battery_test_doc, centered_battery_doc, gasket_architecture, load_mounting_hole,
+    magnetic_rails_test_doc, manual_battery, mock_bridge_with_pose, mount_controller_dom,
+    mount_placement_bag, mount_placement_view_dom, placement_test_doc, split_pair_instances,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::test_support::{SettingsBag, mount_settings_bag, mount_toolbar_dom, settle_dom};
 use boardstudio_application::Resolution;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_model::model::ProjectDoc;
 use boardstudio_model::model::{
     CaseClosureSpec, ClosureMount, ClosureMountKind, EditOperation, EnclosureArchitecture,
     HardwareConfiguration, MagneticRailAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
-    MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance, ProjectDoc, SharedEnclosureSpec,
+    MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance, SharedEnclosureSpec,
 };
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
+#[cfg(not(target_arch = "wasm32"))]
 use dioxus::core::VirtualDom;
 use std::cell::RefCell;
-
-fn placement_test_doc() -> ProjectDoc {
-    let mut mech = default_mech_config("board");
-    mech.mounts = vec![
-        Mount {
-            id: "m1".into(),
-            kind: MountKind::Boss,
-            at: Vec2 { x: 20.0, y: 20.0 },
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.5),
-            height: Some(3.0),
-        },
-        Mount {
-            id: "m2".into(),
-            kind: MountKind::Boss,
-            at: Vec2 { x: 60.0, y: 40.0 },
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.5),
-            height: Some(3.0),
-        },
-    ];
-    mech.closure_mounts = Some(vec![ClosureMount::new(
-        ClosureMountKind::Screw,
-        Mount {
-            id: "closure-1".into(),
-            kind: MountKind::Boss,
-            at: Vec2 { x: 10.0, y: 50.0 },
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.0),
-            height: Some(3.0),
-        },
-    )]);
-    TestDoc::new("placement-test")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-        .with(|doc| {
-            doc.mechanical = Some(mech);
-        })
-        .build()
-}
-
-fn mount_controller_dom() -> (VirtualDom, PlacementDraftController, Signal<TransientView>) {
-    fn app() -> Element {
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| controller);
-        use_context_provider(|| transient);
-        rsx! {}
-    }
-    let mut dom = VirtualDom::new(app);
-    dom.rebuild_to_vec();
-    let controller = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    (dom, controller, view)
-}
-
-fn mock_bridge_with_pose(
-    initial_pose: [f32; 7],
-) -> (
-    Viewport3dControlBridge,
-    Rc<RefCell<Vec<Viewport3dCommand>>>,
-    u64,
-) {
-    let commands = Rc::new(RefCell::new(Vec::new()));
-    let pose_cell = Rc::new(RefCell::new(Some(initial_pose)));
-    let bridge = Viewport3dControlBridge::default();
-    let commands_clone = commands.clone();
-    let pose_for_dispatch = pose_cell.clone();
-    let pose_for_query = pose_cell.clone();
-    let reg = bridge.register_viewport(Viewport3dQueries {
-        dispatch: Rc::new(move |cmd| {
-            if let Viewport3dCommand::SetPose(pose) = cmd {
-                *pose_for_dispatch.borrow_mut() = Some(pose);
-            }
-            commands_clone.borrow_mut().push(cmd);
-        }),
-        project_points: Rc::new(|_| Vec::new()),
-        canvas_css_size: Rc::new(|| (800.0, 600.0)),
-        pick_at_client: Rc::new(|_, _| None),
-        point_on_plane_at_client: Rc::new(|_, _, _| None),
-        camera_pose: Rc::new(move || *pose_for_query.borrow()),
-    });
-    (bridge, commands, reg)
-}
-
-fn battery_test_doc() -> ProjectDoc {
-    let mut doc = placement_test_doc();
-    doc.mechanical.as_mut().unwrap().battery = Some(boardstudio_model::model::MechanicalBattery {
-        cable_width: None,
-        size: boardstudio_model::model::Vec3 {
-            x: 20.0,
-            y: 12.0,
-            z: 4.0,
-        },
-        at: Vec2 { x: 40.0, y: 30.0 },
-        cable_exit: Vec2 { x: 52.0, y: 30.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
-    doc
-}
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn placement_toolbar_switches_groups_without_losing_battery_edits_or_entry_view() {
     use crate::cad_presentation::{
-        CasePlacementToolbarControls, CaseTransientView,
+        CaseTransientView,
         test_support::{attribute_values, contains_rendered_text},
     };
-    use crate::workspace::{CaseWorkspaceState, use_case_workspace_state};
-    use boardstudio_web_ui_shared::tool_dock::ToolDock;
-    fn app() -> Element {
-        let runtime = use_context::<Rc<Runtime>>();
-        use_case_workspace_state();
-        let transient = use_signal(|| TransientView {
-            show_hidden: true,
-            ..Default::default()
-        });
-        use_context_provider(|| CaseTransientView(transient));
-        let _ = crate::case_viewport::use_placement_mode_sync(
-            &runtime.scope().unwrap(),
-            transient,
-            None,
-        );
-        rsx! { ToolDock { CasePlacementToolbarControls {} } }
-    }
+    use crate::workspace::CaseWorkspaceState;
     let runtime = new_native_runtime();
     // A suspension screw and a flat battery both end at the PCB underside.
     // Use a perimeter rail and a gasket to exercise distinct slice heights.
     let mut doc = magnetic_rails_test_doc();
     doc.mechanical.as_mut().unwrap().battery = battery_test_doc().mechanical.unwrap().battery;
     runtime.open_project(doc).unwrap();
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
+    let mut dom = mount_toolbar_dom(&runtime, true);
     let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
     let view = dom
         .runtime()
@@ -368,41 +255,28 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
 
 #[test]
 fn session_pins_and_nudges_do_not_mutate_project_doc_and_apply_is_single_undo() {
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Viewport3dControlBridge,
-        Rc<RefCell<Vec<Viewport3dCommand>>>,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(|| TransientView {
-            show_hidden: true,
-            ..TransientView::default()
-        });
-        let (bridge, cmds, reg) = mock_bridge_with_pose([10.0, 20.0, 50.0, 0.0, 0.0, 1.0, 1.0]);
-        *slot.borrow_mut() = Some((controller, transient, bridge, cmds, reg));
-        rsx! {}
-    }
-
     let runtime = new_native_runtime();
     runtime.open_project(placement_test_doc()).unwrap();
     let scope = runtime.scope().unwrap();
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig, bridge, commands, _reg) =
-        bag_slot.borrow().as_ref().unwrap().clone();
+    let (_dom, bag) = mount_placement_bag([10.0, 20.0, 50.0, 0.0, 0.0, 1.0, 1.0], true);
+    let PlacementBag {
+        controller,
+        transient: mut transient_sig,
+        bridge,
+        commands,
+        reg: _reg,
+        ..
+    } = bag;
+    // The host renders nothing, so seeding the resting view after mounting is
+    // identical to providing it as the initial signal value.
+    transient_sig.set(TransientView {
+        show_hidden: true,
+        ..TransientView::default()
+    });
 
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
     controller
         .enter(
@@ -619,35 +493,21 @@ fn regenerate_unpinned_refreshes_half_label_and_part_references() {
 
 #[test]
 fn escape_cancels_draft_without_committing_and_restores_transient_snapshot() {
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Signal<Option<usize>>,
-        Viewport3dControlBridge,
-        Rc<RefCell<Vec<Viewport3dCommand>>>,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let edit_mode = use_signal(|| None::<usize>);
-        let (bridge, cmds, reg) = mock_bridge_with_pose([5.0, 6.0, 30.0, 0.0, 0.0, 1.0, 1.0]);
-        *slot.borrow_mut() = Some((controller, transient, edit_mode, bridge, cmds, reg));
-        rsx! {}
-    }
-
     let runtime = new_native_runtime();
     runtime.open_project(placement_test_doc()).unwrap();
     let scope = runtime.scope().unwrap();
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig, mut edit_mode, bridge, commands, _reg) =
-        bag_slot.borrow().as_ref().unwrap().clone();
+    let (_dom, bag) = mount_placement_bag([5.0, 6.0, 30.0, 0.0, 0.0, 1.0, 1.0], true);
+    let PlacementBag {
+        controller,
+        transient: transient_sig,
+        mut edit_mode,
+        bridge,
+        commands,
+        reg: _reg,
+        ..
+    } = bag;
 
     edit_mode.set(Some(1));
     controller
@@ -686,19 +546,10 @@ fn escape_cancels_draft_without_committing_and_restores_transient_snapshot() {
 
 #[test]
 fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
-    type Bag = (PlacementDraftController, Signal<TransientView>);
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        *slot.borrow_mut() = Some((controller, transient));
-        rsx! {}
-    }
-
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{
-        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
-        MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
+        MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureMember, MechanicalFeatureState,
+        MechanicalFeatureValue,
     };
 
     let runtime = new_native_runtime();
@@ -733,34 +584,12 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
             }
         };
     let hardware = HardwareConfiguration {
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(member_mech.clone()),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(member_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances(
+            "board",
+            Some(member_mech.clone()),
+            "board",
+            Some(member_mech),
+        ),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -802,11 +631,7 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
         ..runtime.scope().unwrap()
     };
 
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig) = *bag_slot.borrow().as_ref().unwrap();
+    let (_dom, controller, transient_sig) = mount_controller_dom();
 
     controller
         .enter(&runtime, &left_scope, 1, Some(transient_sig), None, None)
@@ -816,56 +641,21 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
     assert!(m1_eval.mirrored.is_some());
 }
 
-fn magnetic_rails_test_doc() -> ProjectDoc {
-    use boardstudio_model::model::{GasketCarrier, GasketCompressionSpec, GasketStyle, PlateMode};
-
-    let mut mech = default_mech_config("board");
-    mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
-    TestDoc::new("magnetic-rails-placement")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 180.0, y: 80.0 })
-        .with(|doc| {
-            doc.mechanical = Some(mech);
-        })
-        .build()
-}
-
 #[test]
 fn rail_drag_nudge_resize_fill_remove_and_single_undo_apply() {
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Viewport3dControlBridge,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let (bridge, _cmds, reg) = mock_bridge_with_pose([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0]);
-        *slot.borrow_mut() = Some((controller, transient, bridge, reg));
-        rsx! {}
-    }
-
     let runtime = new_native_runtime();
     runtime.open_project(magnetic_rails_test_doc()).unwrap();
     let scope = runtime.scope().unwrap();
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig, bridge, _reg) = bag_slot.borrow().as_ref().unwrap().clone();
+    let (_dom, bag) = mount_placement_bag([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0], true);
+    let PlacementBag {
+        controller,
+        transient: transient_sig,
+        bridge,
+        reg: _reg,
+        ..
+    } = bag;
 
     controller
         .enter(
@@ -999,22 +789,18 @@ fn rail_drag_nudge_resize_fill_remove_and_single_undo_apply() {
 #[test]
 fn construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes() {
     let mut config = default_mech_config("board");
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: boardstudio_model::model::GasketStyle::PoronStrip,
-        carrier: boardstudio_model::model::GasketCarrier::Plate,
-        plate_mode: boardstudio_model::model::PlateMode::Plated,
-        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::Magnets {
+    config.architecture = gasket_architecture(
+        boardstudio_model::model::GasketStyle::PoronStrip,
+        boardstudio_model::model::GasketCarrier::Plate,
+        boardstudio_model::model::PlateMode::Plated,
+        CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.2,
             min_per_half: 4,
         },
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    );
     let base = ConstructionFingerprint::from_configuration(&config);
 
     let mut pinned_changed = config.clone();
@@ -1064,39 +850,21 @@ fn construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes() {
 #[test]
 fn o_ring_fill_rail_run_ignores_gasket_support_spans() {
     use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
-    type HarnessBag = (PlacementDraftController, Signal<TransientView>);
-    type HarnessSlot = Rc<RefCell<Option<HarnessBag>>>;
-
-    fn app() -> Element {
-        let slot = use_context::<HarnessSlot>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        *slot.borrow_mut() = Some((controller, transient));
-        rsx! {}
-    }
 
     let mut doc = magnetic_rails_test_doc();
     let mech = doc.mechanical.as_mut().unwrap();
-    mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::ORing,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plateless,
-        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    mech.architecture = gasket_architecture(
+        GasketStyle::ORing,
+        GasketCarrier::Pcb,
+        PlateMode::Plateless,
+        CaseClosureSpec::default_magnetic_rails(),
+    );
 
     let runtime = new_native_runtime();
     runtime.open_project(doc).unwrap();
     let scope = runtime.scope().unwrap();
 
-    let bag_slot: HarnessSlot = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig) = *bag_slot.borrow().as_ref().unwrap();
+    let (_dom, controller, transient_sig) = mount_controller_dom();
 
     controller
         .enter(&runtime, &scope, 1, Some(transient_sig), None, None)
@@ -1142,22 +910,18 @@ fn regeneration_suggestions_fall_back_to_current_suggested_mounts_for_foreign_on
     use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
 
     let mut config = default_mech_config("board");
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::Magnets {
+    config.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.2,
             min_per_half: 4,
         },
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    );
     // Saved closure_mounts holds only a foreign screw entry (wrong closure kind).
     config.closure_mounts = Some(vec![ClosureMount::new(
         ClosureMountKind::GasketScrew,
@@ -1208,32 +972,14 @@ fn regeneration_suggestions_fall_back_to_current_suggested_mounts_for_foreign_on
 #[test]
 fn gasket_length_edit_preserves_mirror_link_validates_and_commits_single_undo() {
     use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
-    type Bag = (
-        PlacementDraftController,
-        Signal<TransientView>,
-        Viewport3dControlBridge,
-        u64,
-    );
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let (bridge, _cmds, reg) = mock_bridge_with_pose([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0]);
-        *slot.borrow_mut() = Some((controller, transient, bridge, reg));
-        rsx! {}
-    }
 
     let mut mech = default_mech_config("board");
-    mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     let doc = TestDoc::new("gasket-length-controller")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 80.0 })
@@ -1245,11 +991,14 @@ fn gasket_length_edit_preserves_mirror_link_validates_and_commits_single_undo() 
     let scope = runtime.scope().unwrap();
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
-    let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(bag_slot.clone());
-    dom.rebuild_to_vec();
-    let (controller, transient_sig, bridge, _reg) = bag_slot.borrow().as_ref().unwrap().clone();
+    let (_dom, bag) = mount_placement_bag([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0], true);
+    let PlacementBag {
+        controller,
+        transient: transient_sig,
+        bridge,
+        reg: _reg,
+        ..
+    } = bag;
 
     controller
         .enter(
@@ -1575,22 +1324,18 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
 
     // 2. Discrete magnet snapping failure never places at an unsnapped coordinate.
     let mut mag_mech = default_mech_config("board");
-    mag_mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::Magnets {
+    mag_mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.15,
             min_per_half: 4,
         },
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    );
     // The mount pins a region id that does not exist, so no closure site
     // can accept it.
     let mut missing_region = ClosureMount::new(
@@ -1707,22 +1452,6 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
 fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
     use boardstudio_web_host::accepted_mechanical::preview_bodies_packet;
     use boardstudio_web_runtime::captured_case::publish_preview_packet;
-    fn app() -> Element {
-        let runtime = use_context::<Rc<Runtime>>();
-        let controller = use_placement_draft_controller();
-        use_context_provider(|| controller);
-        let view = use_signal(TransientView::default);
-        use_context_provider(|| view);
-        let _ =
-            crate::case_viewport::use_placement_mode_sync(&runtime.scope().unwrap(), view, None);
-        rsx! {}
-    }
-    fn settle(dom: &mut VirtualDom) {
-        for _ in 0..4 {
-            crate::case_viewport::tests::run_queued_tasks(dom);
-            dom.render_immediate_to_vec();
-        }
-    }
     let doc = TestDoc::new("sw9-placement")
         .board("board", &["sw9"])
         .part("sw9", 80., 30.)
@@ -1753,12 +1482,16 @@ fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
     // Fast previews carry display meshes only. Picking uses the prepared bottom body.
     Rc::make_mut(&mut scene).prepared =
         Rc::new(boardstudio_core_kernel::case::prepare(&assembly.case).unwrap());
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
-    settle(&mut dom);
-    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let (mut dom, controller, view) =
+        crate::test_support::mount_controller_with(runtime.clone(), |runtime, _, view| {
+            let _ = crate::case_viewport::use_placement_mode_sync(
+                &runtime.scope().unwrap(),
+                view,
+                None,
+            );
+            rsx! {}
+        });
+    settle_dom(&mut dom);
     let original = view();
     let pose = [5., 6., 30., 0., 0., 1., 1.];
     let (bridge, commands, _) = mock_bridge_with_pose(pose);
@@ -1803,21 +1536,21 @@ fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
             })
             .unwrap();
     };
-    settle(&mut dom);
+    settle_dom(&mut dom);
     check(-1.6, false, false);
     controller.nudge_selected(40., 0.).unwrap();
-    settle(&mut dom);
+    settle_dom(&mut dom);
     // Socket underside at -3.6 mm plus the default 0.4 mm clearance.
     check(-4.0, true, false);
     controller.nudge_selected(-40., 0.).unwrap();
-    settle(&mut dom);
+    settle_dom(&mut dom);
     check(-1.6, false, false);
     controller.nudge_selected(-39., 0.).unwrap();
-    settle(&mut dom);
+    settle_dom(&mut dom);
     check(-1.6, false, true);
     controller.nudge_selected(79., 0.).unwrap();
     controller.cancel(Some(view), Some(&bridge), None);
-    settle(&mut dom);
+    settle_dom(&mut dom);
     assert_eq!(view(), original);
     assert_eq!(
         commands.borrow().last(),
@@ -1828,42 +1561,18 @@ fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
     controller
         .begin_instant(&accepted, &scope, "battery", Some(view), Some(&bridge))
         .unwrap();
-    settle(&mut dom);
+    settle_dom(&mut dom);
     let mut moved = controller
         .with_instant(|s| s.draft.battery().unwrap().clone())
         .unwrap();
     moved.at.x += 40.;
     moved.cable_exit.x += 40.;
     controller.set_battery(moved).unwrap();
-    settle(&mut dom);
+    settle_dom(&mut dom);
     assert_eq!(view().section_z_mm, Some(-3.4));
     controller.discard_instant(Some(view), Some(&bridge));
-    settle(&mut dom);
+    settle_dom(&mut dom);
     assert_eq!(view(), original);
-}
-
-fn centered_battery_doc() -> ProjectDoc {
-    let mut doc = battery_test_doc();
-    doc.outline = vec![boardstudio_model::model::OutlineFeature::Rect {
-        id: "board-outline".into(),
-        center: Vec2 { x: 50.0, y: 35.0 },
-        size: Vec2 { x: 100.0, y: 70.0 },
-        radius: 0.0,
-        operation: boardstudio_model::model::Operation::Add,
-        rotation: None,
-        anchor_part_id: None,
-    }];
-    let mech = doc.mechanical.as_mut().unwrap();
-    mech.mounts[0].at = Vec2 { x: 20.0, y: 20.0 };
-    mech.mounts[1].at = Vec2 { x: 80.0, y: 50.0 };
-    if let Some(closures) = mech.closure_mounts.as_mut() {
-        closures[0].mount.at = Vec2 { x: 50.0, y: 62.0 };
-    }
-    if let Some(bat) = mech.battery.as_mut() {
-        bat.at = Vec2 { x: 50.0, y: 35.0 };
-        bat.cable_exit = Vec2 { x: 62.0, y: 35.0 };
-    }
-    doc
 }
 
 #[test]
@@ -1957,10 +1666,7 @@ fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelate
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
     let (_dom, controller, view) = mount_controller_dom();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
     let pose = [4.0, 5.0, 35.0, 0.0, 0.0, 1.0, 1.0];
     let (bridge, _commands, _reg) = mock_bridge_with_pose(pose);
@@ -2189,8 +1895,8 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
 fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     use boardstudio_core_mechanical::mechanical::{effective_inputs, features};
     use boardstudio_model::model::{
-        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
-        MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
+        MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureMember, MechanicalFeatureState,
+        MechanicalFeatureValue,
     };
 
     let mut left_mech = default_mech_config("board");
@@ -2236,41 +1942,29 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     };
     left_mech.mounts = vec![local_mount, plain_local_mount];
     left_mech.closure_mounts = Some(Vec::new());
-    left_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
-        preset: None,
-        cable_width: Some(2.0),
-        size: boardstudio_model::model::Vec3 {
+    left_mech.battery = Some(manual_battery(
+        Some(2.0),
+        boardstudio_model::model::Vec3 {
             x: 12.0,
             y: 10.0,
             z: 3.0,
         },
-        at: Vec2 { x: -20.0, y: -15.0 },
-        cable_exit: Vec2 { x: -13.0, y: -15.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: -20.0, y: -15.0 },
+        Vec2 { x: -13.0, y: -15.0 },
+    ));
 
     let mut right_mech = left_mech.clone();
     right_mech.mounts = Vec::new();
-    right_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
-        preset: None,
-        cable_width: Some(2.0),
-        size: boardstudio_model::model::Vec3 {
+    right_mech.battery = Some(manual_battery(
+        Some(2.0),
+        boardstudio_model::model::Vec3 {
             x: 20.0,
             y: 12.0,
             z: 3.0,
         },
-        at: Vec2 { x: -20.0, y: 10.0 },
-        cable_exit: Vec2 { x: -9.0, y: 10.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: -20.0, y: 10.0 },
+        Vec2 { x: -9.0, y: 10.0 },
+    ));
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
     let mut doc = TestDoc::new("split-instant-partner-battery")
@@ -2279,34 +1973,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(right_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances("board", Some(left_mech), "board", Some(right_mech)),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -2392,10 +2059,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     let initial_rev = accepted.document.revision;
 
     let (_dom, controller, view) = mount_controller_dom();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     // Move linked mount m1-left to (20, 10): clear on left half ([-40..40, -30..30]), overlaps
@@ -2529,11 +2193,10 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
-    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{
-        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
-        MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue,
+        MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureMember, MechanicalFeatureState,
+        MechanicalFeatureValue,
     };
 
     let mut left_mech = default_mech_config("board");
@@ -2599,34 +2262,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board-right".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(right_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -2711,23 +2347,8 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     let accepted = runtime.model().accepted.unwrap();
     let initial_rev = accepted.document.revision;
 
-    fn app_with_placement_view() -> Element {
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| controller);
-        use_context_provider(|| transient);
-        use_placement_view_provider(controller);
-        rsx! {}
-    }
-    let mut dom = VirtualDom::new(app_with_placement_view);
-    dom.rebuild_to_vec();
-    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     // 1. Instant drag on linked mount m1-left must block when partner clearance fails.
@@ -2856,10 +2477,8 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply() {
-    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
     use crate::placement_types::PlacementDiffSummary;
     use boardstudio_core_mechanical::mechanical::features;
-    use boardstudio_model::model::MechanicalConstructionOwnership;
 
     let mut left_mech = default_mech_config("board");
     left_mech.architecture = EnclosureArchitecture::Rigid {
@@ -2869,39 +2488,27 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
     };
     left_mech.wall_thickness = 10.0;
     left_mech.closure_mounts = None;
-    left_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
-        preset: None,
-        cable_width: Some(2.0),
-        size: boardstudio_model::model::Vec3 {
+    left_mech.battery = Some(manual_battery(
+        Some(2.0),
+        boardstudio_model::model::Vec3 {
             x: 24.0,
             y: 12.0,
             z: 6.0,
         },
-        at: Vec2 { x: 15.0, y: 0.0 },
-        cable_exit: Vec2 { x: 29.0, y: 0.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: 15.0, y: 0.0 },
+        Vec2 { x: 29.0, y: 0.0 },
+    ));
     let mut right_mech = left_mech.clone();
-    right_mech.battery = Some(boardstudio_model::model::MechanicalBattery {
-        preset: None,
-        cable_width: Some(2.0),
-        size: boardstudio_model::model::Vec3 {
+    right_mech.battery = Some(manual_battery(
+        Some(2.0),
+        boardstudio_model::model::Vec3 {
             x: 24.0,
             y: 12.0,
             z: 10.0,
         },
-        at: Vec2 { x: 40.0, y: 0.0 },
-        cable_exit: Vec2 { x: 54.0, y: 0.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: 40.0, y: 0.0 },
+        Vec2 { x: 54.0, y: 0.0 },
+    ));
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
     let mut doc = TestDoc::new("split-removal-only-closure")
@@ -2910,34 +2517,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(right_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances("board", Some(left_mech), "board", Some(right_mech)),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -2963,23 +2543,8 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
     let accepted = runtime.model().accepted.unwrap();
     let initial_rev = accepted.document.revision;
 
-    fn app_with_placement_view() -> Element {
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| controller);
-        use_context_provider(|| transient);
-        use_placement_view_provider(controller);
-        rsx! {}
-    }
-    let mut dom = VirtualDom::new(app_with_placement_view);
-    dom.rebuild_to_vec();
-    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     controller
@@ -3042,25 +2607,19 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_session() {
-    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{
-        GasketCarrier, GasketCompressionSpec, GasketPlacement, GasketStyle,
-        MechanicalConstructionOwnership, MechanicalFeature, MechanicalFeatureKind,
+        GasketCarrier, GasketPlacement, GasketStyle, MechanicalFeature, MechanicalFeatureKind,
         MechanicalFeatureMember, MechanicalFeatureState, MechanicalFeatureValue, PlateMode,
     };
 
     let mut left_mech = default_mech_config("board");
-    left_mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    left_mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Pcb,
+        PlateMode::Plated,
+        CaseClosureSpec::default_magnetic_rails(),
+    );
     let baseline_doc = TestDoc::new("split-rail-partner-baseline")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
@@ -3104,34 +2663,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board-right".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(right_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -3176,23 +2708,8 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
     let accepted = runtime.model().accepted.unwrap();
     let initial_rev = accepted.document.revision;
 
-    fn app_with_placement_view() -> Element {
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| controller);
-        use_context_provider(|| transient);
-        use_placement_view_provider(controller);
-        rsx! {}
-    }
-    let mut dom = VirtualDom::new(app_with_placement_view);
-    dom.rebuild_to_vec();
-    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     // 1. Pin-only change on linked magnetic rail blocks Apply + can_apply when partner clearance is unavailable.
@@ -3350,9 +2867,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
 #[cfg(not(target_arch = "wasm32"))]
 fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_stale() {
     use super::super::gesture::{CaseDrag, CaseGestureContext, handle_case_gesture};
-    use super::super::selection::CaseSelection;
     use crate::case_generation_lifecycle::CaseSceneFidelity;
-    use crate::mechanical_settings::MechanicalSettingsState;
     use crate::runtime::CadScene;
     use crate::shared_viewer::{
         HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity,
@@ -3361,7 +2876,6 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         PlacementDraft, PlacementEvaluator,
     };
-    use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
 
     fn make_scene(accepted: &AcceptedSnapshot, scope: &Scope) -> Rc<CadScene> {
         let (assembly, _) =
@@ -3382,42 +2896,6 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         })
     }
 
-    type Bag = (
-        PlacementDraftController,
-        MechanicalSettingsState,
-        Signal<Option<String>>,
-        Signal<Option<Vec<ViewerHandle>>>,
-        CaseSelection,
-    );
-    fn mount_bag(runtime: &Rc<Runtime>) -> (VirtualDom, Bag) {
-        fn app() -> Element {
-            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
-            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-            use_hook(move || store.workspace.set(Workspace::Case));
-            let case_state = crate::workspace::use_case_workspace_state();
-            let on_finding = use_callback(|_: String| {});
-            let settings =
-                crate::mechanical_settings::use_mechanical_settings(case_state, on_finding);
-            let controller = use_placement_draft_controller();
-            let gesture_msg = use_signal(|| None::<String>);
-            let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-            let selection = CaseSelection {
-                layer: use_signal(|| None),
-                display: use_signal(std::collections::BTreeMap::new),
-            };
-            *slot.borrow_mut() =
-                Some((controller, settings, gesture_msg, handle_preview, selection));
-            rsx! {}
-        }
-        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
-        let mut dom = VirtualDom::new(app);
-        dom.provide_root_context(runtime.clone());
-        dom.provide_root_context(bag_slot.clone());
-        dom.rebuild_to_vec();
-        let bag = bag_slot.borrow().as_ref().unwrap().clone();
-        (dom, bag)
-    }
-
     // 1. Amber primary + red linked gasket support across deferred and instant gesture flows.
     let mut gk_mech = default_mech_config("board");
     gk_mech.architecture = EnclosureArchitecture::plate_tab_gasket_default();
@@ -3431,7 +2909,14 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
     let gk_scope = gk_rt.scope().unwrap();
     let gk_accepted = gk_rt.model().accepted.unwrap();
     let gk_scene = make_scene(&gk_accepted, &gk_scope);
-    let (_gk_dom, (gk_ctrl, gk_settings, gk_msg, gk_preview, gk_sel)) = mount_bag(&gk_rt);
+    let (_gk_dom, gk_bag) = mount_settings_bag(&gk_rt);
+    let SettingsBag {
+        controller: gk_ctrl,
+        settings: gk_settings,
+        message: gk_msg,
+        preview: gk_preview,
+        selection: gk_sel,
+    } = gk_bag;
 
     let gk_mech_asm = gk_scene.mechanical.as_ref().unwrap();
     let track = gk_mech_asm
@@ -3702,7 +3187,14 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
     let bat_scope = bat_rt.scope().unwrap();
     let bat_accepted = bat_rt.model().accepted.unwrap();
     let bat_scene = make_scene(&bat_accepted, &bat_scope);
-    let (_bat_dom, (bat_ctrl, bat_settings, bat_msg, bat_preview, bat_sel)) = mount_bag(&bat_rt);
+    let (_bat_dom, bat_bag) = mount_settings_bag(&bat_rt);
+    let SettingsBag {
+        controller: bat_ctrl,
+        settings: bat_settings,
+        message: bat_msg,
+        preview: bat_preview,
+        selection: bat_sel,
+    } = bat_bag;
     let bat_handles = vec![
         ViewerHandle {
             id: "case-battery".into(),
@@ -3883,25 +3375,17 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
-    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
     use crate::placement_types::PlacementDiffSummary;
     use boardstudio_core_mechanical::mechanical::features;
-    use boardstudio_model::model::{
-        GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalConstructionOwnership,
-        PlateMode,
-    };
+    use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
 
     let mut left_mech = default_mech_config("board");
-    left_mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    left_mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Pcb,
+        PlateMode::Plated,
+        CaseClosureSpec::default_magnetic_rails(),
+    );
     let baseline_doc = TestDoc::new("split-rail-pin-collision-baseline")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
@@ -3939,34 +3423,7 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board-right".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(right_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -3992,23 +3449,8 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
     let accepted = runtime.model().accepted.unwrap();
     let initial_rev = accepted.document.revision;
 
-    fn app_with_placement_view() -> Element {
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| controller);
-        use_context_provider(|| transient);
-        use_placement_view_provider(controller);
-        rsx! {}
-    }
-    let mut dom = VirtualDom::new(app_with_placement_view);
-    dom.rebuild_to_vec();
-    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     controller
@@ -4056,34 +3498,26 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet() {
-    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
     use crate::placement_types::PlacementDiffSummary;
     use boardstudio_core_mechanical::geometry2d::distance;
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_core_mechanical::mechanical::inputs::effective_inputs;
     use boardstudio_model::mechanical::change::MechanicalTarget;
-    use boardstudio_model::model::{
-        GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalConstructionOwnership,
-        PlateMode,
-    };
+    use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
 
     let mut left_mech = default_mech_config("board");
-    left_mech.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::Magnets {
+    left_mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Pcb,
+        PlateMode::Plated,
+        CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.2,
             min_per_half: 4,
         },
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    );
     let baseline_doc = TestDoc::new("split-magnet-baseline")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
@@ -4175,34 +3609,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
         .build();
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board-right".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(right_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -4228,23 +3635,8 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
     let accepted = runtime.model().accepted.unwrap();
     let initial_rev = accepted.document.revision;
 
-    fn app_with_placement_view() -> Element {
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| controller);
-        use_context_provider(|| transient);
-        use_placement_view_provider(controller);
-        rsx! {}
-    }
-    let mut dom = VirtualDom::new(app_with_placement_view);
-    dom.rebuild_to_vec();
-    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     // 1. Pin only m_clear: unpinned m_blocked must NOT be treated as materialized.
@@ -4354,10 +3746,7 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
     let accepted_v1 = runtime.model().accepted.unwrap();
 
     let (_dom, controller, view) = mount_controller_dom();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     controller
@@ -4440,12 +3829,10 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
 #[cfg(not(target_arch = "wasm32"))]
 fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected_unknown_and_max_height()
  {
-    use crate::mechanical_settings::{PlacementView, use_placement_view_provider};
     use crate::placement_types::format_mm_with_violation_precision;
     use boardstudio_core_mechanical::mechanical::battery_fit::BatteryBlockReason;
     use boardstudio_model::model::{
-        MechanicalBattery, MechanicalPartProfile, Part, PartDefinition, PartGenerator, PartKind,
-        Pose2, Side,
+        MechanicalPartProfile, Part, PartDefinition, PartGenerator, PartKind, Pose2, Side,
     };
 
     fn make_base_doc(id: &str) -> ProjectDoc {
@@ -4457,22 +3844,16 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         };
         mech.wall_thickness = 10.0;
         mech.closure_mounts = None;
-        mech.battery = Some(MechanicalBattery {
-            cable_width: Some(2.0),
-            size: boardstudio_model::model::Vec3 {
+        mech.battery = Some(manual_battery(
+            Some(2.0),
+            boardstudio_model::model::Vec3 {
                 x: 24.0,
                 y: 12.0,
                 z: 6.0,
             },
-            at: Vec2 { x: 25.0, y: 20.0 },
-            cable_exit: Vec2 { x: 37.0, y: 20.0 },
-            angle_deg: 0.0,
-            recess_in_wedge: false,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_model::model::BatteryPlacement::Manual,
-        });
+            Vec2 { x: 25.0, y: 20.0 },
+            Vec2 { x: 37.0, y: 20.0 },
+        ));
         TestDoc::new(id)
             .board("board", &["sw9"])
             .rect_outline(
@@ -4495,28 +3876,6 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
                 d.mechanical = Some(mech);
             })
             .build()
-    }
-
-    fn mount_dom_with_view() -> (
-        VirtualDom,
-        PlacementDraftController,
-        Signal<TransientView>,
-        PlacementView,
-    ) {
-        fn app() -> Element {
-            let controller = use_placement_draft_controller();
-            let transient = use_signal(TransientView::default);
-            use_context_provider(|| controller);
-            use_context_provider(|| transient);
-            use_placement_view_provider(controller);
-            rsx! {}
-        }
-        let mut dom = VirtualDom::new(app);
-        dom.rebuild_to_vec();
-        let controller = dom.runtime().consume_context(ScopeId::APP).unwrap();
-        let view = dom.runtime().consume_context(ScopeId::APP).unwrap();
-        let placement_view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
-        (dom, controller, view, placement_view)
     }
 
     fn add_part_with_volume(
@@ -4594,10 +3953,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         doc.boards[0].part_ids.push(part_id.into());
     }
 
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
 
     // 1. Tall Stackable passive: fits underneath, allows Apply, 1 Undo restores, Redo reapplies, compiler matches.
     let mut stack_doc = make_base_doc("stackable-fit");
@@ -4630,7 +3986,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         .enclosure_height_mm
         .unwrap();
 
-    let (mut dom, controller, view, placement_view) = mount_dom_with_view();
+    let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
     controller.set_mounting_hole(Some(hole.clone()));
     controller
         .enter_from_snapshot(&stack_accepted, &stack_scope, 1, None)
@@ -4709,7 +4065,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     prot_rt.open_project(prot_doc).unwrap();
     let prot_scope = prot_rt.scope().unwrap();
     let prot_accepted = prot_rt.model().accepted.unwrap();
-    let (mut dom_prot, ctrl_prot, view_prot, pv_prot) = mount_dom_with_view();
+    let (mut dom_prot, ctrl_prot, view_prot, pv_prot) = mount_placement_view_dom();
     ctrl_prot.set_mounting_hole(Some(hole.clone()));
     ctrl_prot
         .enter_from_snapshot(&prot_accepted, &prot_scope, 1, None)
@@ -4772,7 +4128,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     unk_rt.open_project(unk_doc).unwrap();
     let unk_scope = unk_rt.scope().unwrap();
     let unk_accepted = unk_rt.model().accepted.unwrap();
-    let (mut dom_unk, ctrl_unk, view_unk, pv_unk) = mount_dom_with_view();
+    let (mut dom_unk, ctrl_unk, view_unk, pv_unk) = mount_placement_view_dom();
     ctrl_unk.set_mounting_hole(Some(hole.clone()));
     ctrl_unk
         .enter_from_snapshot(&unk_accepted, &unk_scope, 1, None)
@@ -4851,7 +4207,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     cap_rt.open_project(cap_doc).unwrap();
     let cap_scope = cap_rt.scope().unwrap();
     let cap_accepted = cap_rt.model().accepted.unwrap();
-    let (mut dom_cap, ctrl_cap, view_cap, pv_cap) = mount_dom_with_view();
+    let (mut dom_cap, ctrl_cap, view_cap, pv_cap) = mount_placement_view_dom();
     ctrl_cap.set_mounting_hole(Some(hole));
     ctrl_cap
         .enter_from_snapshot(&cap_accepted, &cap_scope, 1, None)
@@ -4953,14 +4309,9 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
 #[test]
 fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safety() {
     use crate::placement_types::BatteryProposalState;
-    use boardstudio_model::model::{
-        MechanicalBattery, Mount, MountKind, PartGenerator, PartKind, Vec3,
-    };
+    use boardstudio_model::model::{Mount, MountKind, PartGenerator, PartKind};
 
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
 
     // Tall SW9 pin hangs over (95, 35) while flush open board exists near (35, 25).
     // Include one suspension mount `m1` so peer preservation and Suggest safety are covered.
@@ -4980,22 +4331,16 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         boss_diameter: Some(4.5),
         height: Some(3.0),
     }];
-    mech.battery = Some(MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
+    mech.battery = Some(manual_battery(
+        Some(2.0),
+        boardstudio_model::model::Vec3 {
             x: 24.0,
             y: 12.0,
             z: 6.0,
         },
-        at: Vec2 { x: 95.0, y: 35.0 },
-        cable_exit: Vec2 { x: 109.0, y: 35.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: 95.0, y: 35.0 },
+        Vec2 { x: 109.0, y: 35.0 },
+    ));
     let doc = TestDoc::new("phase3b-search-preview")
         .board("board", &["sw9"])
         .rect_outline(
@@ -5249,33 +4594,14 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
 fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
     use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
 
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     let runtime = new_native_runtime();
     let mut doc = battery_test_doc();
     doc.mechanical.as_mut().unwrap().mounts.clear();
     runtime.open_project(doc).unwrap();
     let scope = runtime.scope().unwrap();
     let accepted = runtime.model().accepted.unwrap();
-    let (mut dom, controller, view, placement_view) = {
-        fn app() -> Element {
-            let controller = use_placement_draft_controller();
-            let transient = use_signal(TransientView::default);
-            use_context_provider(|| controller);
-            use_context_provider(|| transient);
-            crate::mechanical_settings::use_placement_view_provider(controller);
-            rsx! {}
-        }
-        let mut dom = VirtualDom::new(app);
-        dom.rebuild_to_vec();
-        let ctrl: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-        let tv: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
-        let pv: crate::mechanical_settings::PlacementView =
-            dom.runtime().consume_context(ScopeId::APP).unwrap();
-        (dom, ctrl, tv, pv)
-    };
+    let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
     controller.set_mounting_hole(Some(hole));
     controller
         .enter_from_snapshot(&accepted, &scope, 2, None)
@@ -5386,10 +4712,7 @@ fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
 
 #[test]
 fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_clears_on_cancel() {
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     let runtime = new_native_runtime();
     let doc = centered_battery_doc();
     runtime.open_project(doc).unwrap();
@@ -5471,38 +4794,14 @@ fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_cle
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismissed() {
-    use crate::cad_presentation::{
-        CasePlacementToolbarControls, CaseTransientView, test_support::contains_rendered_text,
-    };
-    use crate::workspace::{CaseWorkspaceState, use_case_workspace_state};
-    use boardstudio_web_ui_shared::tool_dock::ToolDock;
-
-    fn app() -> Element {
-        let runtime = use_context::<Rc<Runtime>>();
-        use_case_workspace_state();
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| CaseTransientView(transient));
-        let _ = crate::case_viewport::use_placement_mode_sync(
-            &runtime.scope().unwrap(),
-            transient,
-            None,
-        );
-        rsx! { ToolDock { CasePlacementToolbarControls {} } }
-    }
+    use crate::cad_presentation::test_support::contains_rendered_text;
+    use crate::workspace::CaseWorkspaceState;
 
     let runtime = new_native_runtime();
     let doc = centered_battery_doc();
     runtime.open_project(doc).unwrap();
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
-    let flush = |dom: &mut VirtualDom| {
-        for _ in 0..4 {
-            crate::case_viewport::tests::run_queued_tasks(dom);
-            dom.render_immediate_to_vec();
-        }
-    };
-    flush(&mut dom);
+    let mut dom = mount_toolbar_dom(&runtime, false);
+    settle_dom(&mut dom);
     let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
     let mut edit = dom
         .runtime()
@@ -5510,14 +4809,14 @@ fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismisse
         .unwrap()
         .edit_mode();
     edit.set(Some(2));
-    flush(&mut dom);
+    settle_dom(&mut dom);
     assert!(contains_rendered_text(&dom, "Find thinner placement"));
 
     // Move battery onto mount m1 at (20, 20) -> blocked state switches toolbar copy to "Find a fit".
     controller
         .set_item_position("battery", Vec2 { x: 20.0, y: 20.0 })
         .unwrap();
-    flush(&mut dom);
+    settle_dom(&mut dom);
     assert!(contains_rendered_text(&dom, "Find a fit"));
 }
 
@@ -5525,10 +4824,7 @@ fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismisse
 fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades() {
     use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
 
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     let runtime = new_native_runtime();
     let doc = centered_battery_doc();
     runtime.open_project(doc).unwrap();
@@ -5632,10 +4928,7 @@ fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades()
 
 #[test]
 fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     let runtime = new_native_runtime();
     let doc = centered_battery_doc();
     runtime.open_project(doc).unwrap();
@@ -5671,10 +4964,7 @@ fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
 
 #[test]
 fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     let runtime = new_native_runtime();
     let doc = centered_battery_doc();
     runtime.open_project(doc).unwrap();
@@ -5774,27 +5064,11 @@ fn non_degrading_raf_drag_probes_do_not_dirty_height_map_signal_and_degraded_ski
     }
 
     let renders = Rc::new(Cell::new(0));
-    fn app() -> Element {
-        let controller = use_placement_draft_controller();
-        let transient = use_signal(TransientView::default);
-        let counter = use_context::<RenderCounter>();
-        use_context_provider(|| controller);
-        use_context_provider(|| transient);
-        rsx! {
-            HeightMapSubscriber { counter }
-        }
-    }
-
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(RenderCounter(renders.clone()));
-    dom.rebuild_to_vec();
-
-    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let view: Signal<TransientView> = dom.runtime().consume_context(ScopeId::APP).unwrap();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let (mut dom, controller, view) = crate::test_support::mount_controller_with(
+        RenderCounter(renders.clone()),
+        |counter, _, _| rsx! { HeightMapSubscriber { counter } },
+    );
+    let hole = load_mounting_hole();
     let runtime = new_native_runtime();
     let doc = centered_battery_doc();
     runtime.open_project(doc).unwrap();
@@ -5896,10 +5170,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_commit_and_apply() {
     let initial_rev = accepted.document.revision;
 
     let (_dom, controller, view) = mount_controller_dom();
-    let hole = boardstudio_web_runtime::test_support::block_on(
-        crate::parts::load_mounting_hole_definition(),
-    )
-    .unwrap();
+    let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
 
     // 1. Instant drag of ONLY the mount into CNC annulus blocks commit and leaves revision unchanged.

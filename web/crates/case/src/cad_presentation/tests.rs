@@ -11,6 +11,7 @@ use crate::case_preview::{NativePreviewSnapshot, accept_native_preview, capture_
 use crate::model_delivery::{ModelDeliveryRows, ModelFailure};
 use crate::runtime::{CadScene, Runtime};
 use crate::selection::SelectionAdapter;
+use crate::test_support::{mount_with_props, run_render_tasks};
 use crate::{ResolvedAppearance, WorkspaceState, use_test_case_generation_state};
 use boardstudio_application::{AcceptedSnapshot, Durability, GenerationStatus, Scope};
 use boardstudio_model::model::{
@@ -276,14 +277,13 @@ fn mount_preview_host(doc_id: &str, models: Vec<PcbModel>) -> MountedPreviewHost
     let scope = runtime.scope().unwrap();
     let preview = test_preview(&snapshot, &scope, models);
     let slices = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let dom = mount_with_props(
         PreviewHost,
         PreviewHostProps {
             slices: slices.clone(),
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
     // Drive one store signal at a time so a different preview notification
     // cannot hide a missing subscription in CasePanelBody.
     runtime.unsubscribe();
@@ -349,27 +349,19 @@ fn WorkspaceHost(state: PtrRc<Cell<Option<MountedCaseState>>>) -> Element {
 }
 
 fn flush_case(dom: &mut VirtualDom) {
-    for _ in 0..4 {
-        dom.render_immediate_to_vec();
-        let mut work = std::pin::pin!(dom.wait_for_work());
-        let _ = std::future::Future::poll(
-            work.as_mut(),
-            &mut std::task::Context::from_waker(std::task::Waker::noop()),
-        );
-    }
+    run_render_tasks(dom, 4);
     dom.render_immediate_to_vec();
 }
 
 fn mount_workspace(runtime: &Rc<Runtime>) -> (VirtualDom, MountedCaseState) {
     let state = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let dom = mount_with_props(
         WorkspaceHost,
         WorkspaceHostProps {
             state: state.clone(),
         },
+        runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
     (dom, state.0.get().unwrap())
 }
 
@@ -773,15 +765,14 @@ fn camera_revision_does_not_rebuild_the_case_viewport_stage() {
     let preview = test_preview(&snapshot, &scope, Vec::new());
     let slices = PtrRc(Rc::new(Cell::new(None)));
     let bridge_slot = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = mount_with_props(
         CameraBridgePreviewHost,
         CameraBridgePreviewHostProps {
             slices: slices.clone(),
             bridge_slot: bridge_slot.clone(),
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
     runtime.unsubscribe();
     let mut slices = slices.0.get().unwrap();
     slices.native_case_preview.set(NativeCasePreviewSlice {
@@ -840,15 +831,14 @@ fn case_tool_dock_menus_reflect_display_state_without_host_rerender() {
 
     let host_renders = PtrRc(Rc::new(Cell::new(0)));
     let transient_cell = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = mount_with_props(
         ToolDockHost,
         ToolDockHostProps {
             host_renders: host_renders.clone(),
             transient_cell: transient_cell.clone(),
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
     for label in ["Display", "Build", "Camera"] {
         assert!(
             contains_rendered_text(&dom, label),
@@ -1071,16 +1061,15 @@ fn diagnostics_banner_texts(generation_ready: bool, errors: usize, warnings: usi
         }
     }
 
-    let mut dom = VirtualDom::new_with_props(
+    let dom = mount_with_props(
         WarningCapHost,
         WarningCapHostProps {
             generation_ready,
             errors,
             warnings,
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime);
-    dom.rebuild_to_vec();
     overlay_banners(&dom, dom.base_scope().root_node())
         .into_iter()
         .filter(|banner| banner.tag == "button")
