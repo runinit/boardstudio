@@ -28,6 +28,74 @@ fn ring_points(ring: &ExactRing) -> Vec<Vec2> {
     points
 }
 
+fn board_openings(
+    doc: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    mut floor: f64,
+) -> (Vec<AutoPort>, Vec<Finding>) {
+    let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
+    let mut map = KeepoutMap::from_configuration(config);
+    let mut findings = Vec::new();
+    let ports = openings(doc, config, &wall, &mut floor, &mut map, &mut findings);
+    (ports, findings)
+}
+
+fn recessed_tray(rim_height_mm: Option<f64>) -> MechanicalConfiguration {
+    let mut config = configuration("board");
+    config.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::Recessed,
+        rim_height_mm,
+    };
+    config
+}
+
+fn pcb_gasket() -> MechanicalConfiguration {
+    let mut config = configuration("board");
+    config.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec {
+            free_thickness_mm: 2.0,
+            preload_ratio: 0.15,
+            downward_travel_mm: 0.40,
+            upward_travel_mm: 0.25,
+            tolerance_mm: 0.10,
+            max_compression_ratio: 0.50,
+            lateral_clearance_mm: 0.50,
+            hard_stop_clearance_mm: 0.40,
+        },
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: None,
+    };
+    config
+}
+
+fn nano_definition() -> PartDefinition {
+    definition(
+        "mcu-def",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", json!({}))),
+    )
+}
+
+fn custom_usb_interface() -> PortInterface {
+    PortInterface {
+        id: "usb-c".into(),
+        label: "USB-C".into(),
+        at: Vec2 { x: 0.0, y: 16.51 },
+        out: Vec2 { x: 0.0, y: 1.0 },
+        width: 9.0,
+        z_bottom: 1.5,
+        height: 4.5,
+        corner_radius: 1.2,
+        max_reach: None,
+        cable_access: None,
+    }
+}
+
 fn auto_port(part_id: &str, opening: CaseOpening) -> AutoPort {
     AutoPort {
         part_id: part_id.into(),
@@ -314,12 +382,7 @@ fn mcu_usb_c_standoff_uses_the_effective_mounting_face() {
     assert_close(swept_width, 13.35);
     assert_close(swept_bottom, 0.0);
     assert_close(swept_height, 7.5);
-    let mut config = configuration("board");
-    config.architecture = EnclosureArchitecture::Tray {
-        profile: TrayProfile::Recessed,
-        rim_height_mm: Some(14.0),
-    };
-    let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
+    let config = recessed_tray(Some(14.0));
     for (socket, standoff) in [
         (SocketKind::Direct, 0.0),
         (SocketKind::MillMaxLow, 2.5),
@@ -336,10 +399,7 @@ fn mcu_usb_c_standoff_uses_the_effective_mounting_face() {
             mcu.set_socket_kind(Some(socket));
             mcu.generator_parameters = Some([("reverse_mount".into(), json!(reverse))].into());
             let doc = switch_document(vec![mcu], vec![nano.clone()]);
-            let mut floor = -4.1;
-            let mut map = KeepoutMap::from_configuration(&config);
-            let mut findings = Vec::new();
-            let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+            let (ports, findings) = board_openings(&doc, &config, -4.1);
             assert!(findings.is_empty(), "{socket:?}, {back}: {findings:?}");
             let [port] = ports.as_slice() else {
                 panic!("expected one USB-C access opening");
@@ -389,18 +449,7 @@ fn declared_interfaces_win_over_the_generator_table() {
 #[test]
 fn custom_definitions_without_generators_get_automatic_ports() {
     let mut definition = definition("usb-c", "connector", None);
-    definition.port_interfaces = vec![PortInterface {
-        cable_access: None,
-        id: "usb-c".into(),
-        label: "USB-C".into(),
-        at: Vec2 { x: 0.0, y: 16.51 },
-        out: Vec2 { x: 0.0, y: 1.0 },
-        width: 9.0,
-        z_bottom: 1.5,
-        height: 4.5,
-        corner_radius: 1.2,
-        max_reach: None,
-    }];
+    definition.port_interfaces = vec![custom_usb_interface()];
     let doc = switch_document(vec![part_at("jack", "usb-c", 36.0, 30.0)], vec![definition]);
     let candidates: Vec<_> = auto_port_candidates(&doc, "board").collect();
     assert_eq!(candidates.len(), 1);
@@ -850,11 +899,7 @@ fn invalid_declared_port_interfaces_are_skipped_and_out_is_normalized() {
     bad_def.port_interfaces.push(invalid_cable);
     let doc = switch_document(vec![part_at("jack", "bad-usb", 36.0, 30.0)], vec![bad_def]);
     let config = configuration("board");
-    let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
-    let mut floor = -4.1;
-    let mut map = KeepoutMap::from_configuration(&config);
-    let mut findings = Vec::new();
-    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    let (ports, findings) = board_openings(&doc, &config, -4.1);
     assert_eq!(findings.len(), 2);
     assert!(
         findings
@@ -883,31 +928,8 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
         max_reach: None,
     }];
     let doc = switch_document(vec![part_at("mcu", "usb", 36.0, 30.0)], vec![usb_def]);
-    let mut config = configuration("board");
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec {
-            free_thickness_mm: 2.0,
-            preload_ratio: 0.15,
-            downward_travel_mm: 0.40,
-            upward_travel_mm: 0.25,
-            tolerance_mm: 0.10,
-            max_compression_ratio: 0.50,
-            lateral_clearance_mm: 0.50,
-            hard_stop_clearance_mm: 0.40,
-        },
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
-    let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
-    let mut floor = -4.85;
-    let mut map = KeepoutMap::from_configuration(&config);
-    let mut findings = Vec::new();
-    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    let config = pcb_gasket();
+    let (ports, findings) = board_openings(&doc, &config, -4.85);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(ports.len(), 1);
     assert_close(ports[0].corner_radius, 1.25);
@@ -936,22 +958,8 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
         vec![part_at("aux", "high-port", 36.0, 30.0)],
         vec![high_def],
     );
-    let mut tray_cfg = configuration("board");
-    tray_cfg.architecture = EnclosureArchitecture::Tray {
-        profile: TrayProfile::Recessed,
-        rim_height_mm: None,
-    };
-    let mut tray_floor = -4.6;
-    let mut tray_map = KeepoutMap::from_configuration(&tray_cfg);
-    let mut tray_findings = Vec::new();
-    let tray_ports = openings(
-        &high_doc,
-        &tray_cfg,
-        &wall,
-        &mut tray_floor,
-        &mut tray_map,
-        &mut tray_findings,
-    );
+    let tray_cfg = recessed_tray(None);
+    let (tray_ports, tray_findings) = board_openings(&high_doc, &tray_cfg, -4.6);
     assert!(tray_findings.is_empty(), "{tray_findings:?}");
     assert_eq!(tray_ports.len(), 1);
     assert_close(tray_ports[0].corner_radius, 0.5);
@@ -976,16 +984,8 @@ fn unset_socket_uses_the_bare_board_datum_for_usb_access() {
             crate::mechanical::clearance::part_z_offset_mm(&doc, "board", &part, &definitions)
                 .unwrap();
         assert_eq!(offset, 0.0, "{source} unset socket datum");
-        let mut config = configuration("board");
-        config.architecture = EnclosureArchitecture::Tray {
-            profile: TrayProfile::Recessed,
-            rim_height_mm: Some(14.0),
-        };
-        let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
-        let mut floor = -4.1;
-        let mut map = KeepoutMap::from_configuration(&config);
-        let mut findings = Vec::new();
-        let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        let config = recessed_tray(Some(14.0));
+        let (ports, findings) = board_openings(&doc, &config, -4.1);
         assert!(findings.is_empty(), "{source}: {findings:?}");
         assert_eq!(ports.len(), 1, "{source} one USB-C opening");
         // Finished overmold centered on 3.75 gives exactly 0.0..7.5 mm; no
@@ -1015,11 +1015,7 @@ fn wave1_usb_c_corridor_sweeps_the_overmold_default() {
         );
         let doc = switch_document(vec![part], vec![def]);
         let config = configuration("board");
-        let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
-        let mut floor = -4.1;
-        let mut map = KeepoutMap::from_configuration(&config);
-        let mut findings = Vec::new();
-        let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        let (ports, findings) = board_openings(&doc, &config, -4.1);
         assert!(findings.is_empty(), "{source}: {findings:?}");
         assert_eq!(ports.len(), 1);
         assert!(
@@ -1136,11 +1132,7 @@ fn wave2_sandwich_upper_bezel_is_adjustable_with_unified_elevation() {
 // the practical default, TRRS/switches/custom-without-cable stay receptacle-only.
 #[test]
 fn usb_cable_recognition_explicit_mcu_default_and_non_usb_passthrough() {
-    let mcu_def = definition(
-        "mcu-def",
-        "controller",
-        Some(("ceoloide/mcu_nice_nano", json!({}))),
-    );
+    let mcu_def = nano_definition();
     let mcu_part = part_at("mcu", "mcu-def", 36.0, 30.0);
     let mcu_iface = &registry_port_interfaces(&mcu_part, &mcu_def)[0];
     assert_eq!(mcu_iface.cable_access, None);
@@ -1181,24 +1173,11 @@ fn usb_cable_recognition_explicit_mcu_default_and_non_usb_passthrough() {
     }
     // Custom definition without explicit cable stays receptacle-only (opt-in).
     let custom = definition("usb-c", "connector", None);
-    let custom_part = part_at("jack", "usb-c", 0.0, 0.0);
-    let bare = PortInterface {
-        id: "usb-c".into(),
-        label: "USB-C".into(),
-        at: Vec2 { x: 0.0, y: 16.51 },
-        out: Vec2 { x: 0.0, y: 1.0 },
-        width: 9.0,
-        z_bottom: 1.5,
-        height: 4.5,
-        corner_radius: 1.2,
-        max_reach: None,
-        cable_access: None,
-    };
+    let bare = custom_usb_interface();
     assert_eq!(access::effective_cable_access(&bare, &custom), None);
     let mut opted_in = bare.clone();
     opted_in.cable_access = Some(CableAccessSpec::usb_c_default());
     assert!(access::effective_cable_access(&opted_in, &custom).is_some());
-    let _ = custom_part;
 }
 
 // Custom overmold override (finished envelope, like the default) resizes the
@@ -1208,15 +1187,6 @@ fn usb_cable_recognition_explicit_mcu_default_and_non_usb_passthrough() {
 fn custom_overmold_override_resizes_the_swept_corridor() {
     let mut def = definition("usb-c", "connector", None);
     def.port_interfaces = vec![PortInterface {
-        id: "usb-c".into(),
-        label: "USB-C".into(),
-        at: Vec2 { x: 0.0, y: 16.51 },
-        out: Vec2 { x: 0.0, y: 1.0 },
-        width: 9.0,
-        z_bottom: 1.5,
-        height: 4.5,
-        corner_radius: 1.2,
-        max_reach: None,
         cable_access: Some(CableAccessSpec {
             overmold: Some(boardstudio_contracts::CableOvermoldSpec {
                 width_mm: 16.0,
@@ -1224,14 +1194,11 @@ fn custom_overmold_override_resizes_the_swept_corridor() {
             }),
             ..CableAccessSpec::usb_c_default()
         }),
+        ..custom_usb_interface()
     }];
     let doc = switch_document(vec![part_at("jack", "usb-c", 36.0, 30.0)], vec![def]);
     let config = configuration("board");
-    let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
-    let mut floor = -4.1;
-    let mut map = KeepoutMap::from_configuration(&config);
-    let mut findings = Vec::new();
-    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    let (ports, findings) = board_openings(&doc, &config, -4.1);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(ports.len(), 1);
     assert!(ports[0].cable.is_some());
@@ -1247,20 +1214,12 @@ fn custom_overmold_override_resizes_the_swept_corridor() {
 // Error (the boot cannot seat) instead of silently clipping the connector.
 #[test]
 fn usb_recess_beyond_max_blocks_with_an_actionable_error() {
-    let def = definition(
-        "mcu-def",
-        "controller",
-        Some(("ceoloide/mcu_nice_nano", json!({}))),
-    );
+    let def = nano_definition();
     // Anchor y ~38 (part y 20 + local 18.034); reach to y=52 wall is ~14 mm,
     // beyond the 12.0 mm default max recess but within the 18 mm max reach.
     let doc = switch_document(vec![part_at("mcu", "mcu-def", 36.0, 20.0)], vec![def]);
     let config = configuration("board");
-    let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
-    let mut floor = -4.1;
-    let mut map = KeepoutMap::from_configuration(&config);
-    let mut findings = Vec::new();
-    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    let (ports, findings) = board_openings(&doc, &config, -4.1);
     assert!(ports.is_empty(), "blocked recess must cut no opening");
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:usb-recess-blocked:mcu");
@@ -1272,26 +1231,7 @@ fn usb_recess_beyond_max_blocks_with_an_actionable_error() {
 // resolve zero travel so corridors never grow twice.
 #[test]
 fn moving_mounts_apply_gasket_travel_once_while_fixed_mounts_resolve_zero() {
-    let mut config = configuration("board");
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec {
-            free_thickness_mm: 2.0,
-            preload_ratio: 0.15,
-            downward_travel_mm: 0.40,
-            upward_travel_mm: 0.25,
-            tolerance_mm: 0.10,
-            max_compression_ratio: 0.50,
-            lateral_clearance_mm: 0.50,
-            hard_stop_clearance_mm: 0.40,
-        },
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    let config = pcb_gasket();
     assert_eq!(
         crate::mechanical::datums::port_vertical_travel(&config, false),
         (0.40, 0.25, 0.10)
@@ -1303,17 +1243,9 @@ fn moving_mounts_apply_gasket_travel_once_while_fixed_mounts_resolve_zero() {
     // Moving MCU USB: finished 0.0..7.5 plus travel once (0.40 down, 0.25
     // up, 0.10 tolerance); the 0.50 fit pad applies to the receptacle only and
     // the overmold still wins, so width stays 13.35.
-    let def = definition(
-        "mcu-def",
-        "controller",
-        Some(("ceoloide/mcu_nice_nano", json!({}))),
-    );
+    let def = nano_definition();
     let doc = switch_document(vec![part_at("mcu", "mcu-def", 36.0, 30.0)], vec![def]);
-    let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
-    let mut floor = -4.85;
-    let mut map = KeepoutMap::from_configuration(&config);
-    let mut findings = Vec::new();
-    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    let (ports, findings) = board_openings(&doc, &config, -4.85);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(ports.len(), 1);
     assert_close(ports[0].opening.z, 0.0 - 0.40 - 0.10);
@@ -1625,11 +1557,7 @@ fn trrs_and_switches_keep_receptacle_geometry() {
         let part = part_at("p", "d", at.0, at.1);
         let doc = switch_document(vec![part], vec![def]);
         let config = configuration("board");
-        let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
-        let mut floor = -4.1;
-        let mut map = KeepoutMap::from_configuration(&config);
-        let mut findings = Vec::new();
-        let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        let (ports, findings) = board_openings(&doc, &config, -4.1);
         assert!(findings.is_empty(), "{source}: {findings:?}");
         assert_eq!(ports.len(), 1, "{source}");
         assert_eq!(ports[0].cable, None, "{source} must not sweep cable");
@@ -1799,29 +1727,24 @@ fn usb_obstruction_blocks_while_trrs_warns() {
     let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
     // USB control via production `openings`: MCU plus a switch body dropped
     // directly onto the corridor centerline.
-    let mcu_def = definition(
-        "mcu-def",
-        "controller",
-        Some(("ceoloide/mcu_nice_nano", json!({}))),
-    );
+    let mcu_def = nano_definition();
     let mcu = part_at("mcu", "mcu-def", 36.0, 30.0);
     let doc = switch_document(vec![mcu], vec![mcu_def]);
     let config = configuration("board");
-    let mut floor = -4.1;
-    let mut map = KeepoutMap::from_configuration(&config);
-    map.add_with_z(
-        "switch",
-        KeepoutKind::SwitchHousing,
-        vec![
-            Vec2 { x: 30.0, y: 44.0 },
-            Vec2 { x: 42.0, y: 44.0 },
-            Vec2 { x: 42.0, y: 50.0 },
-            Vec2 { x: 30.0, y: 50.0 },
-        ],
-        (0.0, 7.5),
-    );
-    let mut findings = Vec::new();
-    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    let obstructed = |doc: &ProjectDoc, height| {
+        let mut floor = -4.1;
+        let mut map = KeepoutMap::from_configuration(&config);
+        map.add_with_z(
+            "switch",
+            KeepoutKind::SwitchHousing,
+            crate::test_support::rect_points(30.0, 44.0, 42.0, 50.0),
+            (0.0, height),
+        );
+        let mut findings = Vec::new();
+        let ports = openings(doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        (ports, findings)
+    };
+    let (ports, findings) = obstructed(&doc, 7.5);
     assert!(ports.is_empty(), "obstructed USB cuts no opening");
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:usb-obstructed:mcu");
@@ -1834,28 +1757,7 @@ fn usb_obstruction_blocks_while_trrs_warns() {
     );
     let trrs = part_at("jack", "trrs-def", 36.0, 40.0);
     let trrs_doc = switch_document(vec![trrs], vec![trrs_def]);
-    let mut floor = -4.1;
-    let mut map = KeepoutMap::from_configuration(&config);
-    map.add_with_z(
-        "switch",
-        KeepoutKind::SwitchHousing,
-        vec![
-            Vec2 { x: 30.0, y: 44.0 },
-            Vec2 { x: 42.0, y: 44.0 },
-            Vec2 { x: 42.0, y: 50.0 },
-            Vec2 { x: 30.0, y: 50.0 },
-        ],
-        (0.0, 6.5),
-    );
-    let mut findings = Vec::new();
-    let ports = openings(
-        &trrs_doc,
-        &config,
-        &wall,
-        &mut floor,
-        &mut map,
-        &mut findings,
-    );
+    let (ports, findings) = obstructed(&trrs_doc, 6.5);
     assert!(ports.is_empty(), "obstructed TRRS cuts no opening");
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:auto-port-skipped:jack");
