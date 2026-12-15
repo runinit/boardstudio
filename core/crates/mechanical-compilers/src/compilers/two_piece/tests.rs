@@ -117,6 +117,7 @@ pub(in crate::compilers) fn compile(
         keepouts: &KeepoutMap::from_configuration(config),
         datums: &d,
         suspension_bosses: &[],
+        battery_mount: None,
         prior_blocked: false,
         underside_tilt: None,
     })

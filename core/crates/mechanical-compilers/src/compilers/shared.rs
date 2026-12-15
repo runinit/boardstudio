@@ -33,6 +33,9 @@ pub struct CompileContext<'a> {
     pub keepouts: &'a KeepoutMap,
     pub datums: &'a EnclosureDatums,
     pub suspension_bosses: &'a [Mount],
+    /// Retain hardware even if the mount has no usable battery corridor.
+    pub battery_mount:
+        Option<&'a boardstudio_core_mechanical_base::mechanical::part_mount::ResolvedPartMount>,
     pub prior_blocked: bool,
     /// Non-`None` when the exterior profile has a positive typing angle or a
     /// non-zero tenting angle, anchored at `z_origin = 0.0` over Stage-1 bounds.

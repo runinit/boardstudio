@@ -288,6 +288,7 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
         keepouts: &keepouts,
         datums: &datums,
         suspension_bosses: &[],
+        battery_mount: None,
         prior_blocked: false,
         underside_tilt: None,
     };
@@ -919,6 +920,7 @@ impl WedgeHarness {
             keepouts: &self.keepouts,
             datums: &self.datums,
             suspension_bosses: &[],
+            battery_mount: None,
             prior_blocked: false,
             underside_tilt: None,
         }

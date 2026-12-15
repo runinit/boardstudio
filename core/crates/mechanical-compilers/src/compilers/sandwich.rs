@@ -782,6 +782,7 @@ mod tests {
                 keepouts: &keepouts,
                 datums: &datums,
                 suspension_bosses: &[],
+                battery_mount: None,
                 prior_blocked: false,
                 underside_tilt: None,
             })

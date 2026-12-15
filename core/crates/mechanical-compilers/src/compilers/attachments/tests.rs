@@ -47,6 +47,7 @@ impl Harness {
             keepouts: &self.keepouts,
             datums: &self.datums,
             suspension_bosses: &[],
+            battery_mount: None,
             prior_blocked: false,
             underside_tilt: None,
         }

@@ -1261,6 +1261,9 @@ fn resolve_pipeline(
         keepouts: &keepouts,
         datums: &datums,
         suspension_bosses: &suspension_bosses,
+        battery_mount: under_controller_mount
+            .as_ref()
+            .and_then(|resolved| resolved.mount.as_ref()),
         prior_blocked,
         underside_tilt,
     };

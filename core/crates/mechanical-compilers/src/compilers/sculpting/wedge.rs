@@ -135,15 +135,7 @@ fn under_controller_hardware_blocks_pocket(
     let BatteryPlacement::UnderController { part_id } = &battery.placement else {
         return false;
     };
-    let Ok(resolved) = under::resolve_under_controller_target_mount(
-        ctx.document,
-        &ctx.config.board_id,
-        part_id,
-        ctx.config.pcb_thickness,
-    ) else {
-        return false;
-    };
-    let Some(mount) = resolved.mount.as_ref() else {
+    let Some(mount) = ctx.battery_mount else {
         return false;
     };
     let Some(volume_id) = under::pocket_hits_mount_hardware(points, pocket_z_band, mount) else {
@@ -785,6 +777,7 @@ mod tests {
             keepouts,
             datums,
             suspension_bosses: &[],
+            battery_mount: None,
             prior_blocked: false,
             underside_tilt: None,
         }
@@ -925,7 +918,7 @@ mod tests {
         let shell = [rectangle(0.0, 0.0, 60.0, 40.0)];
         let map = KeepoutMap::from_configuration(&config);
         let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -config.pcb_thickness));
-        let ctx = compile_context(&document, &config, &shell, &map, &datums);
+        let mut ctx = compile_context(&document, &config, &shell, &map, &datums);
         let battery = under_controller_battery();
         let resolved = under::resolve_under_controller_mount(
             &document,
@@ -939,6 +932,7 @@ mod tests {
             resolved.mount.as_ref().unwrap(),
             resolved.corridor.as_ref().unwrap(),
         );
+        ctx.battery_mount = Some(mount);
         // A pocket ring across a housing at the corridor band blocks.
         let housing = mount.groups()[0].housing_board[0].clone();
         let mut diagnostics = Vec::new();
@@ -978,7 +972,15 @@ mod tests {
         ));
         let mut legacy = document.clone();
         legacy.parts[0].set_socket_kind(Some(SocketKind::PinHeader));
-        let legacy_ctx = compile_context(&legacy, &config, &shell, &map, &datums);
+        let mut legacy_ctx = compile_context(&legacy, &config, &shell, &map, &datums);
+        let legacy_mount = under::resolve_under_controller_target_mount(
+            &legacy,
+            "board",
+            "mcu",
+            config.pcb_thickness,
+        )
+        .unwrap();
+        legacy_ctx.battery_mount = Some(legacy_mount.mount.as_ref().unwrap());
         assert!(!under_controller_hardware_blocks_pocket(
             &legacy_ctx,
             &battery,
