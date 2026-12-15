@@ -108,6 +108,44 @@ fn assert_layout_matches_projection(source: &str, parameters: serde_json::Value)
         .get("reversible")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
+    let only_required = params
+        .get("only_required_jumpers")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let extras = params
+        .get("include_extra_pins")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let expect_extra_group = extras && (!reversible || only_required);
+    assert_eq!(
+        layout.groups.len(),
+        if expect_extra_group { 3 } else { 2 },
+        "{label} contact group count"
+    );
+    if expect_extra_group {
+        let extra = &layout.groups[2];
+        assert_eq!(extra.id, "extra", "{label} optional group ID");
+        assert_eq!(
+            extra.requirement,
+            boardstudio_contracts::SocketRequirement::Optional,
+            "{label} optional group requirement"
+        );
+        assert!(
+            extra.positions.windows(2).all(|pair| pair[0].x < pair[1].x),
+            "{label} optional group positions sorted by X: {:?}",
+            extra.positions
+        );
+    }
+    for pad in pads
+        .iter()
+        .filter(|pad| pad.drill.is_some() && (pad.at.x.abs() - 3.4).abs() > 1e-6)
+    {
+        assert!(
+            layout_ids.contains(pad.id.as_str()),
+            "{label} projected THT {} joins a contact group",
+            pad.id
+        );
+    }
     let via_ids: Vec<&str> = pads
         .iter()
         .filter(|pad| (pad.at.x.abs() - 3.4).abs() < 1e-6)

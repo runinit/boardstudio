@@ -188,6 +188,41 @@ pub(crate) fn base_socket_groups(reversible: bool, only_required: bool) -> Vec<S
         .to_vec()
 }
 
+/// Finalize the optional `"extra"` contact group from KiCad `(x, y, pad_index)`
+/// emission entries. Sort by KiCad X then Y before converting to footprint-local Y-up.
+pub(crate) fn optional_contact_group(
+    mut extra_emission: Vec<(f64, f64, usize)>,
+) -> Option<SocketContactGroup> {
+    if extra_emission.is_empty() {
+        return None;
+    }
+    extra_emission.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let positions = extra_emission
+        .iter()
+        .map(|(x, y, _)| Vec2 {
+            x: *x,
+            y: footprint_y(*y),
+        })
+        .collect::<Vec<_>>();
+    let pad_ids = extra_emission
+        .iter()
+        .map(|(_, _, index)| format!("pad-{index}"))
+        .collect::<Vec<_>>();
+    #[allow(clippy::cast_possible_truncation)]
+    let populated = positions.len() as u32;
+    Some(SocketContactGroup {
+        id: "extra".into(),
+        pad_ids,
+        positions,
+        pitch_mm: SOCKET_PITCH_MM,
+        orientation_deg: 0.0,
+        spacing_mm: None,
+        populated_count: populated,
+        construction: SocketConstruction::Strip,
+        requirement: SocketRequirement::Optional,
+    })
+}
+
 /// Socket layout for the legacy shared `ceoloide/mcu_promicro` source: the two
 /// required mounting rows with no extras.
 pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {

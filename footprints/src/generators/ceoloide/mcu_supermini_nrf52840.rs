@@ -13,9 +13,7 @@ use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::Drill;
 use crate::types::{PartKind, Vec2};
-use boardstudio_contracts::{
-    PortInterface, SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
-};
+use boardstudio_contracts::{PortInterface, SocketLayout};
 use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
@@ -124,34 +122,7 @@ pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayou
             .map(|(offset, (x, y))| (x, y, total_rows + offset)),
         );
     }
-    if extra_emission.is_empty() {
-        return Some(SocketLayout { groups });
-    }
-    extra_emission.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let positions = extra_emission
-        .iter()
-        .map(|(x, y, _)| Vec2 {
-            x: *x,
-            y: mcu_promicro::footprint_y(*y),
-        })
-        .collect::<Vec<_>>();
-    let pad_ids = extra_emission
-        .iter()
-        .map(|(_, _, index)| format!("pad-{index}"))
-        .collect::<Vec<_>>();
-    #[allow(clippy::cast_possible_truncation)]
-    let populated = positions.len() as u32;
-    groups.push(SocketContactGroup {
-        id: "extra".into(),
-        pad_ids,
-        positions,
-        pitch_mm: mcu_promicro::SOCKET_PITCH_MM,
-        orientation_deg: 0.0,
-        spacing_mm: None,
-        populated_count: populated,
-        construction: SocketConstruction::Strip,
-        requirement: SocketRequirement::Optional,
-    });
+    groups.extend(mcu_promicro::optional_contact_group(extra_emission));
     Some(SocketLayout { groups })
 }
 
