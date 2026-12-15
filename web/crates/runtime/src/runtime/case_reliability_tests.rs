@@ -468,8 +468,7 @@ fn mechanical_packages_export_only_the_requested_process_from_an_incomplete_snap
         assert!(!snapshot.scene.readiness.pcb);
         assert!(runtime.cad_scene().is_none());
 
-        let (worker, seen) = recording_package_worker();
-        *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+        let (worker, seen) = install_recording_package_worker(&runtime);
         runtime.export_mechanical_package(mode);
         let downloads = runtime.files.take_downloads();
         if !bottom_cnc && mode == JlcCncStep || bottom_error && mode != Jlc3dpStl {
@@ -565,7 +564,7 @@ fn mechanical_packages_export_only_the_requested_process_from_an_incomplete_snap
 
 type PackageRequests = Rc<RefCell<Vec<(CadOperation, Vec<String>)>>>;
 
-fn recording_package_worker() -> (Rc<CadWorker>, PackageRequests) {
+fn install_recording_package_worker(runtime: &Runtime) -> (Rc<CadWorker>, PackageRequests) {
     use boardstudio_web_host::cad_jobs::{ExportMeshQuality, StlVerificationReport};
     let seen = Rc::new(RefCell::new(Vec::new()));
     let worker = Rc::new(CadWorker::mock({
@@ -603,6 +602,7 @@ fn recording_package_worker() -> (Rc<CadWorker>, PackageRequests) {
             Ok(success_reply(request, Some(result)))
         }
     }));
+    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
     (worker, seen)
 }
 
@@ -751,8 +751,7 @@ fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
             .iter()
             .any(|part| part.reference.starts_with("MH"))
     );
-    let (worker, _) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(worker);
+    install_recording_package_worker(&runtime);
     runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
     assert_eq!(
         runtime.files.take_downloads().len(),
@@ -898,8 +897,7 @@ fn non_draft_kicad_handoff_rejects_unsaved_pcb_holes_on_sibling_instance_of_same
 #[test]
 fn retained_export_worker_reuses_across_exports_and_closes_on_epoch_and_close_all() {
     let runtime = open(generated_case_document());
-    let (worker, seen) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+    let (worker, seen) = install_recording_package_worker(&runtime);
 
     runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
     assert_eq!(runtime.files.take_downloads().len(), 1);
@@ -938,8 +936,7 @@ fn retained_export_worker_reuses_across_exports_and_closes_on_epoch_and_close_al
     assert!(runtime.workers.retained_export_worker().is_none());
 
     // A fresh export after epoch change installs a new worker, which close_all() closes.
-    let (worker2, _) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(worker2.clone());
+    let (worker2, _) = install_recording_package_worker(&runtime);
     runtime.export_mechanical_package(MechanicalPackageScope::Jlc3dpStl);
     assert_eq!(runtime.files.take_downloads().len(), 1);
     assert!(!worker2.is_closed());
@@ -951,10 +948,9 @@ fn retained_export_worker_reuses_across_exports_and_closes_on_epoch_and_close_al
 #[test]
 fn overlapping_exports_serialize_on_retained_export_worker() {
     let runtime = open(generated_case_document());
-    let (worker, _) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+    let (worker, _) = install_recording_package_worker(&runtime);
 
-    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
+    let (gate_tx, gate_rx) = oneshot::channel();
     let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let worker_ptrs = Rc::new(RefCell::new(Vec::<*const CadWorker>::new()));
     let results = Rc::new(RefCell::new(Vec::<Result<(), String>>::new()));
@@ -1011,39 +1007,37 @@ fn overlapping_exports_serialize_on_retained_export_worker() {
     assert!(!worker.is_closed());
 }
 
+type ExportResult = Rc<RefCell<Option<Result<(), String>>>>;
+
+fn spawn_export(
+    runtime: &Rc<Runtime>,
+    operation: OperationId,
+    gate: Option<oneshot::Receiver<()>>,
+) -> ExportResult {
+    let result = Rc::new(RefCell::new(None));
+    let output = result.clone();
+    let task = runtime.clone();
+    runtime.scheduler.spawn(async move {
+        let res = task
+            .with_export_worker(operation, async |_| {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                Ok(())
+            })
+            .await;
+        *output.borrow_mut() = Some(res);
+    });
+    result
+}
+
 #[test]
 fn cancel_export_closes_shared_worker_and_fails_other_exports_retryably() {
     let runtime = open(generated_case_document());
-    let (worker, _) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
-
-    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
-    let first_result = Rc::new(RefCell::new(None::<Result<(), String>>));
-    let second_result = Rc::new(RefCell::new(None::<Result<(), String>>));
-
-    {
-        let task = runtime.clone();
-        let first_result = first_result.clone();
-        runtime.scheduler.spawn(async move {
-            let res = task
-                .with_export_worker(OperationId(201), async |_w| {
-                    let _ = gate_rx.await;
-                    Ok(())
-                })
-                .await;
-            *first_result.borrow_mut() = Some(res);
-        });
-    }
-    {
-        let task = runtime.clone();
-        let second_result = second_result.clone();
-        runtime.scheduler.spawn(async move {
-            let res = task
-                .with_export_worker(OperationId(202), async |_w| Ok(()))
-                .await;
-            *second_result.borrow_mut() = Some(res);
-        });
-    }
+    let (worker, _) = install_recording_package_worker(&runtime);
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let first_result = spawn_export(&runtime, OperationId(201), Some(gate_rx));
+    let second_result = spawn_export(&runtime, OperationId(202), None);
 
     runtime.scheduler.pump();
     assert!(!worker.is_closed());
@@ -1067,19 +1061,8 @@ fn cancel_export_closes_shared_worker_and_fails_other_exports_retryably() {
     );
 
     // Subsequent export recovers with a fresh worker.
-    let (fresh_worker, _) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(fresh_worker.clone());
-    let third_result = Rc::new(RefCell::new(None::<Result<(), String>>));
-    {
-        let task = runtime.clone();
-        let third_result = third_result.clone();
-        runtime.scheduler.spawn(async move {
-            let res = task
-                .with_export_worker(OperationId(203), async |_w| Ok(()))
-                .await;
-            *third_result.borrow_mut() = Some(res);
-        });
-    }
+    let (fresh_worker, _) = install_recording_package_worker(&runtime);
+    let third_result = spawn_export(&runtime, OperationId(203), None);
     runtime.scheduler.pump();
     assert_eq!(*third_result.borrow(), Some(Ok(())));
     assert!(!fresh_worker.is_closed());
@@ -1088,36 +1071,10 @@ fn cancel_export_closes_shared_worker_and_fails_other_exports_retryably() {
 #[test]
 fn cancel_waiting_export_leaves_active_export_and_worker_alive() {
     let runtime = open(generated_case_document());
-    let (worker, _) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
-
-    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
-    let first_result = Rc::new(RefCell::new(None::<Result<(), String>>));
-    let second_result = Rc::new(RefCell::new(None::<Result<(), String>>));
-
-    {
-        let task = runtime.clone();
-        let first_result = first_result.clone();
-        runtime.scheduler.spawn(async move {
-            let res = task
-                .with_export_worker(OperationId(301), async |_w| {
-                    let _ = gate_rx.await;
-                    Ok(())
-                })
-                .await;
-            *first_result.borrow_mut() = Some(res);
-        });
-    }
-    {
-        let task = runtime.clone();
-        let second_result = second_result.clone();
-        runtime.scheduler.spawn(async move {
-            let res = task
-                .with_export_worker(OperationId(302), async |_w| Ok(()))
-                .await;
-            *second_result.borrow_mut() = Some(res);
-        });
-    }
+    let (worker, _) = install_recording_package_worker(&runtime);
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let first_result = spawn_export(&runtime, OperationId(301), Some(gate_rx));
+    let second_result = spawn_export(&runtime, OperationId(302), None);
 
     runtime.scheduler.pump();
     assert!(!worker.is_closed());
@@ -1182,26 +1139,10 @@ fn prewarm_case_preview_worker_does_not_evict_mismatched_scope_pool() {
 #[test]
 fn dropped_waiting_export_future_advances_next_waiter() {
     let runtime = open(generated_case_document());
-    let (worker, _) = recording_package_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(worker);
+    install_recording_package_worker(&runtime);
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let first_result = spawn_export(&runtime, OperationId(311), Some(gate_rx));
 
-    let (gate_tx, gate_rx) = futures_channel::oneshot::channel::<()>();
-    let first_result = Rc::new(RefCell::new(None::<Result<(), String>>));
-    let fourth_result = Rc::new(RefCell::new(None::<Result<(), String>>));
-
-    {
-        let task = runtime.clone();
-        let first_result = first_result.clone();
-        runtime.scheduler.spawn(async move {
-            let res = task
-                .with_export_worker(OperationId(311), async |_w| {
-                    let _ = gate_rx.await;
-                    Ok(())
-                })
-                .await;
-            *first_result.borrow_mut() = Some(res);
-        });
-    }
     // Second waiter (312): dropped while still queued (`waiter.tx.send(...).is_ok()` skips it).
     let (cancel2_tx, cancel2_rx) = futures_channel::oneshot::channel::<()>();
     let second_cancelled = Rc::new(Cell::new(false));
@@ -1244,16 +1185,7 @@ fn dropped_waiting_export_future_advances_next_waiter() {
             third_dropped_on_grant.set(res);
         });
     }
-    {
-        let task = runtime.clone();
-        let fourth_result = fourth_result.clone();
-        runtime.scheduler.spawn(async move {
-            let res = task
-                .with_export_worker(OperationId(314), async |_w| Ok(()))
-                .await;
-            *fourth_result.borrow_mut() = Some(res);
-        });
-    }
+    let fourth_result = spawn_export(&runtime, OperationId(314), None);
 
     runtime.scheduler.pump();
     assert!(first_result.borrow().is_none());
