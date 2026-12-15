@@ -2183,6 +2183,13 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         preset: None,
         placement: BatteryPlacement::Manual,
     };
+    let flat_tray = |slab, cell| {
+        let mut doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.bottom_thickness = slab;
+        cfg.battery = Some(cell);
+        doc
+    };
     let has_clip = |shell: &CaseIR| {
         shell
             .body
@@ -2208,11 +2215,12 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         },
     ] {
         let mut flat_doc = arch_doc(arch.clone(), ExteriorProfileSpec::default());
-        flat_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
-        flat_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(false, 6.0));
+        let cfg = flat_doc.mechanical.as_mut().unwrap();
+        cfg.bottom_thickness = 3.0;
+        cfg.battery = Some(flat_bat(false, 6.0));
         let flat_asm = resolve(&flat_doc, &pcb());
 
-        let mut recess_doc = flat_doc.clone();
+        let mut recess_doc = flat_doc;
         recess_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
         let recess_asm = resolve(&recess_doc, &pcb());
         assert!(
@@ -2252,19 +2260,21 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     }
 
     // 2. Strict CNC Metal & CNC Plastic produce analytic arc fillets and process-aware floor targets.
-    for (profile, expected_stock) in [
-        (ManufacturingProcessProfile::JlcCncMetal, 1.0),
-        (ManufacturingProcessProfile::JlcCncPlastic, 1.5),
-    ] {
-        let mut cnc_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-        let cfg = cnc_doc.mechanical.as_mut().unwrap();
+    let cnc_tray = |profile: ManufacturingProcessProfile, cell| {
+        let mut doc = flat_tray(3.0, cell);
+        let cfg = doc.mechanical.as_mut().unwrap();
         cfg.method = PlateMethod::Cnc;
-        cfg.bottom_thickness = 3.0;
         let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
         proc.profile = Some(profile);
         proc.material = profile.material_options()[0].into();
         cfg.part_processes = Some(vec![proc]);
-        cfg.battery = Some(flat_bat(true, 6.0));
+        doc
+    };
+    for (profile, expected_stock) in [
+        (ManufacturingProcessProfile::JlcCncMetal, 1.0),
+        (ManufacturingProcessProfile::JlcCncPlastic, 1.5),
+    ] {
+        let cnc_doc = cnc_tray(profile, flat_bat(true, 6.0));
         let asm = resolve(&cnc_doc, &pcb());
         assert!(
             !asm.generation_blocked,
@@ -2294,43 +2304,26 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         GasketCarrier::Plate,
         CaseClosureSpec::default_screws(),
     );
-    gasket_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
-    let mut gasket_cell = flat_bat(true, 6.0);
-    gasket_cell.at = Vec2 { x: 50.0, y: 35.0 };
-    gasket_cell.cable_exit = Vec2 { x: 64.0, y: 35.0 };
-    gasket_doc.mechanical.as_mut().unwrap().battery = Some(gasket_cell.clone());
+    let gasket_cell = |recess, height| MechanicalBattery {
+        at: Vec2 { x: 50.0, y: 35.0 },
+        cable_exit: Vec2 { x: 64.0, y: 35.0 },
+        ..flat_bat(recess, height)
+    };
+    let cfg = gasket_doc.mechanical.as_mut().unwrap();
+    cfg.bottom_thickness = 3.0;
+    cfg.battery = Some(gasket_cell(true, 6.0));
     let gasket_recess = resolve(&gasket_doc, &gasket_contours);
-    assert!(
-        !gasket_recess.generation_blocked,
-        "{:?}",
-        gasket_recess.diagnostics
-    );
+    assert_prepares(&gasket_recess);
     let gasket_bottom = body(&gasket_recess, "bottom");
     assert!(battery_pocket(gasket_bottom).is_some());
-    assert_prepares(&gasket_recess);
 
     // Thin battery on deep-cavity flat Gasket must match recess_in_floor=false floor_z identically.
-    let mut thin_gasket_base = gasket_doc.clone();
-    let mut deep_bat = flat_bat(false, 1.5);
-    deep_bat.at = Vec2 { x: 50.0, y: 35.0 };
-    deep_bat.cable_exit = Vec2 { x: 64.0, y: 35.0 };
-    thin_gasket_base
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .bottom_foam_thickness = 4.4;
-    thin_gasket_base.mechanical.as_mut().unwrap().battery = Some(deep_bat.clone());
-    let mut thin_gasket_opt = thin_gasket_base.clone();
-    thin_gasket_opt
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .recess_in_floor = true;
-    let thin_base_asm = resolve(&thin_gasket_base, &gasket_contours);
-    let thin_opt_asm = resolve(&thin_gasket_opt, &gasket_contours);
+    let cfg = gasket_doc.mechanical.as_mut().unwrap();
+    cfg.bottom_foam_thickness = 4.4;
+    cfg.battery = Some(gasket_cell(false, 1.5));
+    let thin_base_asm = resolve(&gasket_doc, &gasket_contours);
+    gasket_doc.mechanical.as_mut().unwrap().battery = Some(gasket_cell(true, 1.5));
+    let thin_opt_asm = resolve(&gasket_doc, &gasket_contours);
     assert!(battery_pocket(body(&thin_opt_asm, "bottom")).is_none());
     assert!(
         (thin_base_asm.enclosure_height_mm.unwrap() - thin_opt_asm.enclosure_height_mm.unwrap())
@@ -2342,9 +2335,7 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     );
 
     // 4. Zero spare stock (bottom_thickness == 1.2 on FDM) cuts no pocket.
-    let mut zero_stock = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    zero_stock.mechanical.as_mut().unwrap().bottom_thickness = 1.2;
-    zero_stock.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
+    let zero_stock = flat_tray(1.2, flat_bat(true, 6.0));
     let zero_asm = resolve(&zero_stock, &pcb());
     assert!(battery_pocket(body(&zero_asm, "bottom")).is_none());
 
@@ -2378,16 +2369,16 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     assert!(battery_pocket(body(&sandwich_asm, "bottom")).is_none());
 
     // 6. Flat-bottom internal weight overlap blocks & suppresses pocket cut; thick-web exposed weight passes.
-    let mut weight_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    weight_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
-    weight_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
-    weight_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .attachments
-        .weights
-        .push(WeightBaySpec {
+    let resolve_weight = |slab, cell, weight| {
+        let mut doc = flat_tray(slab, cell);
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.attachments.weights.push(weight);
+        resolve(&doc, &pcb())
+    };
+    let weight_asm = resolve_weight(
+        3.0,
+        flat_bat(true, 6.0),
+        WeightBaySpec {
             id: "flat-int-weight".into(),
             name: "Flat Internal Weight".into(),
             exposed: false,
@@ -2395,8 +2386,8 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
             depth: 16.0,
             thickness: 1.5,
             offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-    let weight_asm = resolve(&weight_doc, &pcb());
+        },
+    );
     assert!(
         weight_asm.diagnostics.iter().any(|d| {
             d.id == "mechanical:battery-weight-overlap" && d.severity == Severity::Error
@@ -2405,20 +2396,10 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     assert!(battery_pocket(body(&weight_asm, "bottom")).is_none());
 
     // Narrow exposed weight whose fasteners fall inside the pocket must block & suppress the cut.
-    let mut fastener_exposed_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    fastener_exposed_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .bottom_thickness = 3.5;
-    fastener_exposed_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 2.0));
-    fastener_exposed_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .attachments
-        .weights
-        .push(WeightBaySpec {
+    let fastener_exposed_asm = resolve_weight(
+        3.5,
+        flat_bat(true, 2.0),
+        WeightBaySpec {
             id: "flat-exp-fastener".into(),
             name: "Flat Exposed Fastener Conflict".into(),
             exposed: true,
@@ -2426,8 +2407,8 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
             depth: 16.0,
             thickness: 0.8,
             offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-    let fastener_exposed_asm = resolve(&fastener_exposed_doc, &pcb());
+        },
+    );
     assert!(fastener_exposed_asm.generation_blocked);
     assert!(
         fastener_exposed_asm.diagnostics.iter().any(|d| {
@@ -2439,20 +2420,14 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     assert!(battery_pocket(body(&fastener_exposed_asm, "bottom")).is_none());
 
     // Wide exposed weight with corner fasteners outside pocket + DFM web margin passes cleanly.
-    let mut ok_exposed_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    ok_exposed_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.5;
     let mut small_cell = flat_bat(true, 2.0);
     small_cell.size.x = 18.0;
     small_cell.size.y = 12.0;
     small_cell.cable_exit = Vec2 { x: 40.0, y: 20.0 };
-    ok_exposed_doc.mechanical.as_mut().unwrap().battery = Some(small_cell);
-    ok_exposed_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .attachments
-        .weights
-        .push(WeightBaySpec {
+    let ok_exposed_asm = resolve_weight(
+        3.5,
+        small_cell,
+        WeightBaySpec {
             id: "flat-exp-ok".into(),
             name: "Flat Exposed Wide Thick Web".into(),
             exposed: true,
@@ -2460,38 +2435,32 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
             depth: 34.0,
             thickness: 0.8,
             offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-    let ok_exposed_asm = resolve(&ok_exposed_doc, &pcb());
-    assert!(
-        !ok_exposed_asm.generation_blocked,
-        "{:?}",
-        ok_exposed_asm.diagnostics
+        },
     );
-    assert!(battery_pocket(body(&ok_exposed_asm, "bottom")).is_some());
     assert_prepares(&ok_exposed_asm);
+    assert!(battery_pocket(body(&ok_exposed_asm, "bottom")).is_some());
 
     // 7. Flat-bottom badge conflicts: breakthrough and thin-web bottom badges block & suppress pocket cut;
     // sufficient-web, disjoint bottom badges, and overlapping top badges pass.
+    let resolve_badge = |mut doc: ProjectDoc, badge| {
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.attachments.badges.push(badge);
+        resolve(&doc, &pcb())
+    };
+    let centered_badge = |id: &str, name: &str, thickness| BadgeSpec {
+        id: id.into(),
+        name: name.into(),
+        side: AttachmentSide::Bottom,
+        width: 24.0,
+        height: 16.0,
+        thickness,
+        offset: Vec2 { x: 0.0, y: 0.0 },
+    };
     for (badge_id, thickness) in [("breakthrough-badge", 1.5), ("thin-web-badge", 0.6)] {
-        let mut badge_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-        badge_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
-        badge_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
-        badge_doc
-            .mechanical
-            .as_mut()
-            .unwrap()
-            .attachments
-            .badges
-            .push(BadgeSpec {
-                id: badge_id.into(),
-                name: badge_id.into(),
-                side: AttachmentSide::Bottom,
-                width: 24.0,
-                height: 16.0,
-                thickness,
-                offset: Vec2 { x: 0.0, y: 0.0 },
-            });
-        let badge_asm = resolve(&badge_doc, &pcb());
+        let badge_asm = resolve_badge(
+            flat_tray(3.0, flat_bat(true, 6.0)),
+            centered_badge(badge_id, badge_id, thickness),
+        );
         assert!(badge_asm.generation_blocked, "{badge_id}");
         assert!(
             badge_asm.diagnostics.iter().any(|d| {
@@ -2503,71 +2472,39 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         assert!(battery_pocket(body(&badge_asm, "bottom")).is_none());
     }
 
-    let mut ok_badge_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    ok_badge_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.5;
-    ok_badge_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 2.0));
-    ok_badge_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .attachments
-        .badges
-        .extend([
-            BadgeSpec {
-                id: "ok-bottom-badge".into(),
-                name: "Thick-Web Bottom Badge".into(),
-                side: AttachmentSide::Bottom,
-                width: 24.0,
-                height: 16.0,
-                thickness: 0.5,
-                offset: Vec2 { x: 0.0, y: 0.0 },
-            },
-            BadgeSpec {
-                id: "disjoint-bottom-badge".into(),
-                name: "Disjoint Bottom Badge".into(),
-                side: AttachmentSide::Bottom,
-                width: 8.0,
-                height: 8.0,
-                thickness: 1.5,
-                offset: Vec2 { x: 24.0, y: 0.0 },
-            },
-            BadgeSpec {
-                id: "top-badge".into(),
-                name: "Top Badge".into(),
-                side: AttachmentSide::Top,
-                width: 24.0,
-                height: 16.0,
-                thickness: 1.5,
-                offset: Vec2 { x: 0.0, y: 0.0 },
-            },
-        ]);
+    let mut ok_badge_doc = flat_tray(3.5, flat_bat(true, 2.0));
+    let cfg = ok_badge_doc.mechanical.as_mut().unwrap();
+    cfg.attachments.badges.extend([
+        centered_badge("ok-bottom-badge", "Thick-Web Bottom Badge", 0.5),
+        BadgeSpec {
+            width: 8.0,
+            height: 8.0,
+            offset: Vec2 { x: 24.0, y: 0.0 },
+            ..centered_badge("disjoint-bottom-badge", "Disjoint Bottom Badge", 1.5)
+        },
+        BadgeSpec {
+            side: AttachmentSide::Top,
+            ..centered_badge("top-badge", "Top Badge", 1.5)
+        },
+    ]);
     let ok_badge_asm = resolve(&ok_badge_doc, &pcb());
-    assert!(
-        !ok_badge_asm.generation_blocked,
-        "{:?}",
-        ok_badge_asm.diagnostics
-    );
-    assert!(battery_pocket(body(&ok_badge_asm, "bottom")).is_some());
     assert_prepares(&ok_badge_asm);
+    assert!(battery_pocket(body(&ok_badge_asm, "bottom")).is_some());
 
     // 8. Strict CNC cutter expansion checks mount & boundary parity across solver and compiler.
-    let mut cnc_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    {
-        let cfg = cnc_doc.mechanical.as_mut().unwrap();
-        cfg.method = PlateMethod::Cnc;
-        cfg.bottom_thickness = 3.0;
-        let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-        cfg.part_processes = Some(vec![proc]);
-        let mut cell = flat_bat(true, 6.0);
-        cell.size = Vec3 {
+    let cnc_cell = MechanicalBattery {
+        size: Vec3 {
             x: 20.0,
             y: 12.0,
             z: 6.0,
-        };
-        cell.cable_exit = Vec2 { x: 38.0, y: 20.0 };
-        cfg.battery = Some(cell);
+        },
+        cable_exit: Vec2 { x: 38.0, y: 20.0 },
+        ..flat_bat(true, 6.0)
+    };
+    let cnc_clean_doc = cnc_tray(ManufacturingProcessProfile::JlcCncMetal, cnc_cell);
+    let mut cnc_doc = cnc_clean_doc.clone();
+    {
+        let cfg = cnc_doc.mechanical.as_mut().unwrap();
         // Unexpanded keepout y_max = 26.3; CNC expanded pocket y_max = 26.7213.
         // Mount at y = 27.5 with r = 1.0 reaches down to 26.5 -> misses keepout, hits CNC pocket.
         cfg.mounts.push(Mount {
@@ -2608,24 +2545,6 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     assert!(battery_pocket(body(&cnc_edge_asm, "bottom")).is_none());
 
     // 9. Sub-chord CNC fillet badge breakthrough: corner between chord samples blocks resolve and suppresses cut.
-    let mut cnc_clean_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    {
-        let cfg = cnc_clean_doc.mechanical.as_mut().unwrap();
-        cfg.method = PlateMethod::Cnc;
-        cfg.bottom_thickness = 3.0;
-        let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-        cfg.part_processes = Some(vec![proc]);
-        let mut cell = flat_bat(true, 6.0);
-        cell.size = Vec3 {
-            x: 20.0,
-            y: 12.0,
-            z: 6.0,
-        };
-        cell.cable_exit = Vec2 { x: 38.0, y: 20.0 };
-        cfg.battery = Some(cell);
-    }
     let cnc_clean_asm = resolve(&cnc_clean_doc, &pcb());
     assert!(
         !cnc_clean_asm.generation_blocked,
@@ -2671,21 +2590,7 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
             x: arc_center.x + d_mm * dir.x,
             y: arc_center.y + d_mm * dir.y,
         };
-        let rect = vec![
-            corner,
-            Vec2 {
-                x: corner.x + 6.0,
-                y: corner.y,
-            },
-            Vec2 {
-                x: corner.x + 6.0,
-                y: corner.y + 6.0,
-            },
-            Vec2 {
-                x: corner.x,
-                y: corner.y + 6.0,
-            },
-        ];
+        let rect = rect_points(corner.x, corner.y, corner.x + 6.0, corner.y + 6.0);
         let spec = BadgeSpec {
             id: id.into(),
             name: id.into(),
@@ -2705,15 +2610,7 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         !crate::geometry2d::overlaps(&clean_sampled, &sub_chord_rect),
         "control premise: sampled chords miss corner between arc steps"
     );
-    let mut sub_chord_doc = cnc_clean_doc.clone();
-    sub_chord_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .attachments
-        .badges
-        .push(sub_chord_spec);
-    let sub_chord_asm = resolve(&sub_chord_doc, &pcb());
+    let sub_chord_asm = resolve_badge(cnc_clean_doc.clone(), sub_chord_spec);
     assert!(sub_chord_asm.generation_blocked);
     assert!(
         sub_chord_asm.diagnostics.iter().any(|d| {
@@ -2726,15 +2623,7 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
 
     // Geometric clear control right outside exact arc (0.002 mm clearance): no badge overlap; pocket cut stays active.
     let (_, clear_arc_spec) = make_corner_badge("cnc-clear-arc-badge", arc_r + 0.002);
-    let mut clear_arc_doc = cnc_clean_doc.clone();
-    clear_arc_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .attachments
-        .badges
-        .push(clear_arc_spec);
-    let clear_arc_asm = resolve(&clear_arc_doc, &pcb());
+    let clear_arc_asm = resolve_badge(cnc_clean_doc.clone(), clear_arc_spec);
     assert!(
         !clear_arc_asm
             .diagnostics
@@ -2747,18 +2636,9 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
 
     // DFM-spaced control (>= 0.8 mm web between badge and pocket): resolves and prepares cleanly.
     let (_, clear_dfm_spec) = make_corner_badge("cnc-clear-dfm-badge", arc_r + 1.0);
-    let mut clear_doc = cnc_clean_doc;
-    clear_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .attachments
-        .badges
-        .push(clear_dfm_spec);
-    let clear_asm = resolve(&clear_doc, &pcb());
-    assert!(!clear_asm.generation_blocked, "{:?}", clear_asm.diagnostics);
-    assert!(battery_pocket(body(&clear_asm, "bottom")).is_some());
+    let clear_asm = resolve_badge(cnc_clean_doc, clear_dfm_spec);
     assert_prepares(&clear_asm);
+    assert!(battery_pocket(body(&clear_asm, "bottom")).is_some());
 }
 
 fn overlap_two_piece_doc(edge_clearance_mm: f64) -> ProjectDoc {
