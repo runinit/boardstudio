@@ -38,6 +38,33 @@ fn auto_port(part_id: &str, opening: CaseOpening) -> AutoPort {
     }
 }
 
+fn roomy_usb_port(opening: CaseOpening) -> AutoPort {
+    AutoPort {
+        cable: Some(CableAccessSpec {
+            max_recess_mm: 20.0,
+            ..CableAccessSpec::usb_c_default()
+        }),
+        ..auto_port("mcu", opening)
+    }
+}
+
+fn apply_automatic(
+    bodies: &mut [CaseIR],
+    port: AutoPort,
+    inserts: &[PortInsertSpec],
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    apply_ports(
+        bodies,
+        &[port],
+        &[],
+        inserts,
+        &configuration("board"),
+        &mut findings,
+    );
+    findings
+}
+
 fn walled_body(
     id: &str,
     role: BodyRole,
@@ -81,6 +108,30 @@ fn seam_port() -> CaseOpening {
         z: 1.5,
         height: 4.5,
     }
+}
+
+fn single_shell() -> Vec<CaseIR> {
+    vec![walled_body(
+        "bottom",
+        BodyRole::BottomCase,
+        -4.0,
+        Some(13.0),
+        2.0,
+    )]
+}
+
+fn three_layer_housing() -> Vec<CaseIR> {
+    vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(4.5), 2.0),
+        walled_body("middle-frame", BodyRole::MidLayer, 2.5, None, 2.0),
+        walled_body("top-case", BodyRole::TopCase, 4.5, Some(4.5), 2.0),
+    ]
+}
+
+fn insert_housing() -> Vec<CaseIR> {
+    let mut bodies = top_port_housing();
+    bodies.push(insert_body());
+    bodies
 }
 
 fn insert_body() -> CaseIR {
@@ -447,21 +498,10 @@ fn daughterboard_presets_share_the_unified_usb_c_envelope() {
 fn seam_ports_split_across_two_bodies_with_exact_clips() {
     // bottom: z=-4, thickness=2, wall_height=5.5 => top = -4 + 2 + 5.5 = 3.5.
     // top-case: z=3.5, thickness=2, wall_height=5.5 => top = 11.0.
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-        // Soft elements never take wall cutouts even when Z-overlapping.
-        walled_body("foam", BodyRole::Foam, -4.0, None, 15.0),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let mut bodies = top_port_housing();
+    // Soft elements never take wall cutouts even when Z-overlapping.
+    bodies.push(walled_body("foam", BodyRole::Foam, -4.0, None, 15.0));
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let bottom = cuts(&bodies[0]);
     assert_eq!(bottom.len(), 1);
@@ -478,21 +518,8 @@ fn seam_ports_split_across_two_bodies_with_exact_clips() {
 #[test]
 fn seam_ports_split_across_three_stacked_layers() {
     // bottom: [-4, 2.5] (z=-4, t=2, wall=4.5); mid: [2.5, 4.5] (Plate); top: [4.5, 11.0]
-    let mid = walled_body("middle-frame", BodyRole::MidLayer, 2.5, None, 2.0);
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(4.5), 2.0),
-        mid,
-        walled_body("top-case", BodyRole::TopCase, 4.5, Some(4.5), 2.0),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let mut bodies = three_layer_housing();
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let spans: Vec<(f64, f64)> = bodies
         .iter()
@@ -516,15 +543,7 @@ fn single_body_ports_are_cut_directly_without_pre_population() {
         Some(15.0),
         2.0,
     )];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let port_cuts = cuts(&bodies[0]);
     let [cut] = port_cuts.as_slice() else {
@@ -535,21 +554,10 @@ fn single_body_ports_are_cut_directly_without_pre_population() {
 
 #[test]
 fn degenerate_ports_do_not_split() {
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
+    let mut bodies = top_port_housing();
     let mut triangle = seam_port();
     triangle.points.pop();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", triangle)],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", triangle), &[]);
     assert!(bodies.iter().all(|body| cuts(body).is_empty()));
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:auto-port-skipped:mcu");
@@ -557,26 +565,12 @@ fn degenerate_ports_do_not_split() {
 
 #[test]
 fn unreachable_ports_warn_and_cut_nothing() {
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
+    let mut bodies = top_port_housing();
     let short = AutoPort {
-        part_id: "mcu".into(),
         max_reach: 0.5,
-        corner_radius: 0.0,
-        opening: seam_port(),
-        cable: None,
+        ..auto_port("mcu", seam_port())
     };
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[short],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, short, &[]);
     assert!(bodies.iter().all(|body| cuts(body).is_empty()));
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:auto-port-skipped:mcu");
@@ -585,10 +579,7 @@ fn unreachable_ports_warn_and_cut_nothing() {
 
 #[test]
 fn repeated_ports_do_not_double_cut() {
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
+    let mut bodies = top_port_housing();
     let config = configuration("board");
     let mut findings = Vec::new();
     for _ in 0..2 {
@@ -608,20 +599,8 @@ fn repeated_ports_do_not_double_cut() {
 
 #[test]
 fn inserts_widen_the_pocket_and_settle_the_insert_body() {
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-        insert_body(),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[insert_spec()],
-        &configuration("board"),
-        &mut findings,
-    );
+    let mut bodies = insert_housing();
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[insert_spec()]);
     assert!(findings.is_empty(), "{findings:?}");
     for body in &bodies[..2] {
         let body_cuts = cuts(body);
@@ -697,24 +676,12 @@ fn inserts_widen_the_pocket_and_settle_the_insert_body() {
 
 #[test]
 fn oversize_inserts_warn_but_still_cut_pockets() {
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-        insert_body(),
-    ];
+    let mut bodies = insert_housing();
     let tall = PortInsertSpec {
         height: 7.5,
         ..insert_spec()
     };
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[tall],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[tall]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:port-insert-misfit:usb-insert");
     assert_eq!(findings[0].severity, Severity::Warning);
@@ -725,24 +692,12 @@ fn oversize_inserts_warn_but_still_cut_pockets() {
 
 #[test]
 fn invalid_inserts_keep_exact_pockets() {
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-        insert_body(),
-    ];
+    let mut bodies = insert_housing();
     let broken = PortInsertSpec {
         width: 0.0,
         ..insert_spec()
     };
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[broken],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[broken]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:port-insert-invalid:usb-insert");
     assert_eq!(ring_points(cuts(&bodies[0])[0].0), seam_port().points);
@@ -752,19 +707,8 @@ fn invalid_inserts_keep_exact_pockets() {
 
 #[test]
 fn missing_insert_bodies_warn() {
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[insert_spec()],
-        &configuration("board"),
-        &mut findings,
-    );
+    let mut bodies = top_port_housing();
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[insert_spec()]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:port-insert-missing:usb-insert");
     // The housing pockets are still widened without the solid.
@@ -803,15 +747,7 @@ fn apply_ports_snaps_only_thin_films_on_single_body_ports() {
     ] {
         let mut bodies = top_port_housing();
         let lower = bodies[0].clone();
-        let mut findings = Vec::new();
-        apply_ports(
-            &mut bodies,
-            &[auto_port("mcu", top_body_port(z, 4.0))],
-            &[],
-            &[],
-            &configuration("board"),
-            &mut findings,
-        );
+        let findings = apply_automatic(&mut bodies, auto_port("mcu", top_body_port(z, 4.0)), &[]);
         let port_cuts = cuts(&bodies[1]);
         let [cut] = port_cuts.as_slice() else {
             panic!("{case}: expected one upper cut, got {}", port_cuts.len());
@@ -1119,19 +1055,8 @@ fn wave1_multibody_seam_split_snaps_thin_film_per_body() {
     let mut port = seam_port();
     port.z = 1.5;
     port.height = 9.2;
-    let mut two = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut two,
-        &[auto_port("mcu", port.clone())],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let mut two = top_port_housing();
+    let findings = apply_automatic(&mut two, auto_port("mcu", port.clone()), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let bottom = cuts(&two[0]);
     assert_eq!(bottom.len(), 1);
@@ -1139,22 +1064,8 @@ fn wave1_multibody_seam_split_snaps_thin_film_per_body() {
     let top = cuts(&two[1]);
     assert_eq!(top.len(), 1);
     assert_eq!((top[0].1, top[0].2), (3.5, 11.0));
-    let mut one = vec![walled_body(
-        "bottom",
-        BodyRole::BottomCase,
-        -4.0,
-        Some(13.0),
-        2.0,
-    )];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut one,
-        &[auto_port("mcu", port)],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let mut one = single_shell();
+    let findings = apply_automatic(&mut one, auto_port("mcu", port), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let single = cuts(&one[0]);
     assert_eq!(single.len(), 1);
@@ -1418,24 +1329,11 @@ fn moving_mounts_apply_gasket_travel_once_while_fixed_mounts_resolve_zero() {
 // face while lower shares at faces stay exact).
 #[test]
 fn multibody_split_snaps_each_layer_independently() {
-    let mid = walled_body("middle-frame", BodyRole::MidLayer, 2.5, None, 2.0);
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(4.5), 2.0),
-        mid,
-        walled_body("top-case", BodyRole::TopCase, 4.5, Some(4.5), 2.0),
-    ];
+    let mut bodies = three_layer_housing();
     let mut port = seam_port();
     port.z = 1.5;
     port.height = 9.2;
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", port)],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", port), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let spans: Vec<(f64, f64)> = bodies
         .iter()
@@ -1455,25 +1353,13 @@ fn multibody_split_snaps_each_layer_independently() {
 #[test]
 fn undersize_insert_marks_a_blank_and_blocks() {
     for (width, height, label) in [(14.0, 4.0, "short"), (10.2, 4.5, "narrow")] {
-        let mut bodies = vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-            insert_body(),
-        ];
+        let mut bodies = insert_housing();
         let tight = PortInsertSpec {
             width,
             height,
             ..insert_spec()
         };
-        let mut findings = Vec::new();
-        apply_ports(
-            &mut bodies,
-            &[auto_port("mcu", seam_port())],
-            &[],
-            &[tight],
-            &configuration("board"),
-            &mut findings,
-        );
+        let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[tight]);
         assert_eq!(findings.len(), 1, "{label}");
         assert_eq!(findings[0].id, "mechanical:port-insert-blocked:usb-insert");
         assert_eq!(findings[0].severity, Severity::Error);
@@ -1506,26 +1392,9 @@ fn usb_cuts_side_panels_while_non_usb_skips_them() {
     }
     // Roomy recess (fitted reach ~14.95 mm) so the side-panel cut proves
     // through without tripping the 12.0 mm default block.
-    let usb = AutoPort {
-        part_id: "mcu".into(),
-        max_reach: MAX_REACH,
-        corner_radius: 0.0,
-        opening: seam_port(),
-        cable: Some(CableAccessSpec {
-            max_recess_mm: 20.0,
-            ..CableAccessSpec::usb_c_default()
-        }),
-    };
+    let usb = roomy_usb_port(seam_port());
     let mut bodies = panel_housing();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[usb],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, usb, &[]);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(cuts(&bodies[0]).len(), 1);
     assert_eq!(cuts(&bodies[1]).len(), 1);
@@ -1542,15 +1411,7 @@ fn usb_cuts_side_panels_while_non_usb_skips_them() {
     );
 
     let mut bodies = panel_housing();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("jack", seam_port())],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut bodies, auto_port("jack", seam_port()), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     assert!(cuts(&bodies[2]).is_empty(), "non-USB must skip side panels");
     assert!(bodies[3..].iter().all(|body| cuts(body).is_empty()));
@@ -1560,48 +1421,24 @@ fn usb_cuts_side_panels_while_non_usb_skips_them() {
 // non-USB keeps the legacy skip warning.
 #[test]
 fn usb_missing_wall_blocks_while_non_usb_warns() {
-    let bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
+    let bodies = top_port_housing();
     let short_usb = AutoPort {
-        part_id: "mcu".into(),
         max_reach: 0.5,
-        corner_radius: 0.0,
-        opening: seam_port(),
         cable: Some(CableAccessSpec::usb_c_default()),
+        ..auto_port("mcu", seam_port())
     };
     let mut usb_bodies = bodies.clone();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut usb_bodies,
-        &[short_usb],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut usb_bodies, short_usb, &[]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:usb-wall-blocked:mcu");
     assert_eq!(findings[0].severity, Severity::Error);
 
     let short_plain = AutoPort {
-        part_id: "jack".into(),
         max_reach: 0.5,
-        corner_radius: 0.0,
-        opening: seam_port(),
-        cable: None,
+        ..auto_port("jack", seam_port())
     };
     let mut plain_bodies = bodies;
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut plain_bodies,
-        &[short_plain],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut plain_bodies, short_plain, &[]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:auto-port-skipped:jack");
     assert_eq!(findings[0].severity, Severity::Warning);
@@ -1612,10 +1449,7 @@ fn usb_missing_wall_blocks_while_non_usb_warns() {
 #[test]
 fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
     let config = configuration("board");
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
+    let mut bodies = top_port_housing();
     let port = auto_port("mcu", seam_port());
     assert!(
         access::verify_corridor_clear(&bodies, &port, &config).is_err(),
@@ -1637,13 +1471,7 @@ fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
     );
     // Single-body production control: one tall shell cut via `apply_ports`
     // verifies clear through the same unified path.
-    let mut single = vec![walled_body(
-        "bottom",
-        BodyRole::BottomCase,
-        -4.0,
-        Some(13.0),
-        2.0,
-    )];
+    let mut single = single_shell();
     assert!(
         access::verify_corridor_clear(&single, &port, &config).is_err(),
         "uncut single body must fail verification"
@@ -1663,13 +1491,7 @@ fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
         "cut single body must verify clear"
     );
     // A cut stopping 0.3 mm short of the top face fails the film guard.
-    let mut filmed = vec![walled_body(
-        "bottom",
-        BodyRole::BottomCase,
-        -4.0,
-        Some(13.0),
-        2.0,
-    )];
+    let mut filmed = single_shell();
     let mut short = seam_port();
     short.z = 1.5;
     short.height = 9.2;
@@ -1692,13 +1514,7 @@ fn verify_corridor_clear_ignores_decoy_cuts_at_the_same_z() {
     let config = configuration("board");
     let port = auto_port("mcu", seam_port());
     // Decoy far from the corridor (x 50..60 vs corridor x -5..5).
-    let mut decoyed = vec![walled_body(
-        "bottom",
-        BodyRole::BottomCase,
-        -4.0,
-        Some(13.0),
-        2.0,
-    )];
+    let mut decoyed = single_shell();
     push_port_cut(
         &mut decoyed[0].body,
         ExactRing::from_polygon(&[
@@ -1736,13 +1552,7 @@ fn verify_corridor_clear_allows_open_notches_and_gaps_between_bodies() {
     let config = configuration("board");
     // Open-top notch: port 1.5..12.0 on a single shell spanning -4..11. The
     // share 1.5..11.0 is cut; 11.0..12.0 is air above the shell.
-    let mut notched = vec![walled_body(
-        "bottom",
-        BodyRole::BottomCase,
-        -4.0,
-        Some(13.0),
-        2.0,
-    )];
+    let mut notched = single_shell();
     let mut findings = Vec::new();
     let mut tall = seam_port();
     tall.z = 1.5;
@@ -1836,16 +1646,6 @@ fn trrs_and_switches_keep_receptacle_geometry() {
 // would pinch the plug entry); non-USB keeps its rounded aperture.
 #[test]
 fn usb_cuts_stay_rectangular_while_non_usb_keeps_rounding() {
-    fn housing() -> Vec<CaseIR> {
-        vec![walled_body(
-            "bottom",
-            BodyRole::BottomCase,
-            -4.0,
-            Some(13.0),
-            2.0,
-        )]
-    }
-    let config = configuration("board");
     let has_arc = |ring: &ExactRing| {
         ring.segments
             .iter()
@@ -1854,33 +1654,22 @@ fn usb_cuts_stay_rectangular_while_non_usb_keeps_rounding() {
     // USB with a 1.5 mm radius still cuts a line-only rectangle. Roomy
     // recess so the ~14.95 mm fitted reach does not block the shape proof.
     let usb = AutoPort {
-        part_id: "mcu".into(),
-        max_reach: MAX_REACH,
         corner_radius: 1.5,
-        opening: seam_port(),
-        cable: Some(CableAccessSpec {
-            max_recess_mm: 20.0,
-            ..CableAccessSpec::usb_c_default()
-        }),
+        ..roomy_usb_port(seam_port())
     };
-    let mut bodies = housing();
-    let mut findings = Vec::new();
-    apply_ports(&mut bodies, &[usb], &[], &[], &config, &mut findings);
+    let mut bodies = single_shell();
+    let findings = apply_automatic(&mut bodies, usb, &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let usb_cuts = cuts(&bodies[0]);
     assert_eq!(usb_cuts.len(), 1);
     assert!(!has_arc(usb_cuts[0].0), "USB cut must be rectangular");
     // Non-USB with the same radius keeps its arcs.
     let plain = AutoPort {
-        part_id: "jack".into(),
-        max_reach: MAX_REACH,
         corner_radius: 1.5,
-        opening: seam_port(),
-        cable: None,
+        ..auto_port("jack", seam_port())
     };
-    let mut bodies = housing();
-    let mut findings = Vec::new();
-    apply_ports(&mut bodies, &[plain], &[], &[], &config, &mut findings);
+    let mut bodies = single_shell();
+    let findings = apply_automatic(&mut bodies, plain, &[]);
     assert!(findings.is_empty(), "{findings:?}");
     let plain_cuts = cuts(&bodies[0]);
     assert_eq!(plain_cuts.len(), 1);
@@ -1891,20 +1680,9 @@ fn usb_cuts_stay_rectangular_while_non_usb_keeps_rounding() {
 // the housing widens to the pocket and the plug cuts its through-aperture.
 #[test]
 fn single_body_ports_settle_inserts_like_splits() {
-    let config = configuration("board");
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(13.0), 2.0),
-        insert_body(),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[insert_spec()],
-        &config,
-        &mut findings,
-    );
+    let mut bodies = single_shell();
+    bodies.push(insert_body());
+    let findings = apply_automatic(&mut bodies, auto_port("mcu", seam_port()), &[insert_spec()]);
     assert!(findings.is_empty(), "{findings:?}");
     // Housing pocket widened to the 14 mm insert (corridor is 10 mm).
     let housing = cuts(&bodies[0]);
@@ -1945,41 +1723,16 @@ fn usb_insert_aperture_needs_bridges_to_stay_connected() {
         ];
         opening.z = 0.0;
         opening.height = 7.5;
-        AutoPort {
-            part_id: "mcu".into(),
-            max_reach: MAX_REACH,
-            corner_radius: 0.0,
-            opening,
-            cable: Some(CableAccessSpec {
-                max_recess_mm: 20.0,
-                ..CableAccessSpec::usb_c_default()
-            }),
-        }
+        roomy_usb_port(opening)
     }
-    fn housing() -> Vec<CaseIR> {
-        vec![
-            walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-            walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-            insert_body(),
-        ]
-    }
-    let config = configuration("board");
     // Flush-height plug: no room for bridges, so it stays a blank and blocks.
     let flush = PortInsertSpec {
         width: 14.0,
         height: 7.5,
         ..insert_spec()
     };
-    let mut bodies = housing();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[usb_port()],
-        &[],
-        &[flush],
-        &config,
-        &mut findings,
-    );
+    let mut bodies = insert_housing();
+    let findings = apply_automatic(&mut bodies, usb_port(), &[flush]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:port-insert-blocked:usb-insert");
     assert_eq!(findings[0].severity, Severity::Error);
@@ -1991,16 +1744,8 @@ fn usb_insert_aperture_needs_bridges_to_stay_connected() {
         height: 9.0,
         ..insert_spec()
     };
-    let mut bodies = housing();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[usb_port()],
-        &[],
-        &[tall],
-        &config,
-        &mut findings,
-    );
+    let mut bodies = insert_housing();
+    let findings = apply_automatic(&mut bodies, usb_port(), &[tall]);
     assert!(findings.is_empty(), "{findings:?}");
     let slot = &bodies[2];
     assert_eq!(slot.body.thickness, 9.0);
@@ -2029,53 +1774,19 @@ fn fitted_wall_beyond_max_recess_blocks_at_stage_two() {
     // seam_port anchors at y -4.95; body walls at y 10 give ~14.95 mm fitted
     // reach, beyond the 12.0 default but within the 18 mm max reach.
     let usb = AutoPort {
-        part_id: "mcu".into(),
-        max_reach: MAX_REACH,
-        corner_radius: 0.0,
-        opening: seam_port(),
         cable: Some(CableAccessSpec::usb_c_default()),
+        ..auto_port("mcu", seam_port())
     };
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[usb],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let mut bodies = top_port_housing();
+    let findings = apply_automatic(&mut bodies, usb, &[]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:usb-recess-blocked:mcu");
     assert_eq!(findings[0].severity, Severity::Error);
     assert!(bodies.iter().all(|body| cuts(body).is_empty()));
     // Control: a generous recess limit (20 mm) cuts both shares.
-    let roomy = AutoPort {
-        part_id: "mcu".into(),
-        max_reach: MAX_REACH,
-        corner_radius: 0.0,
-        opening: seam_port(),
-        cable: Some(CableAccessSpec {
-            max_recess_mm: 20.0,
-            ..CableAccessSpec::usb_c_default()
-        }),
-    };
-    let mut bodies = vec![
-        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
-        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
-    ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[roomy],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
+    let roomy = roomy_usb_port(seam_port());
+    let mut bodies = top_port_housing();
+    let findings = apply_automatic(&mut bodies, roomy, &[]);
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(cuts(&bodies[0]).len(), 1);
     assert_eq!(cuts(&bodies[1]).len(), 1);
