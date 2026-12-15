@@ -1,5 +1,4 @@
 use super::cache::{CLOSURE_PROPOSALS, CasePreparation, RESOLVED_MECHANICAL_CACHE};
-use super::inputs::captured_case_inputs;
 use super::prepare::{preparation_inputs, prepared_case_cached};
 use super::*;
 use boardstudio_application::{SessionEpoch, SnapshotToken};
@@ -320,8 +319,9 @@ fn prepared_case_cache_reuses_exact_identity_and_isolates_pcb_reference() {
     );
     let reference = CoreEngine::prepare_case(&assembly.case).unwrap();
     assert_eq!(wire(&capture.prepared), wire(&reference));
-    let (effective, scene) = captured_case_inputs(&snapshot, &scope).unwrap();
-    let before = CoreEngine::resolve_mechanical(&effective, &scene.board_contours[0].contours);
+    let inputs = captured_case_inputs_cached(&snapshot, &scope).unwrap();
+    let (effective, scene) = inputs.as_ref();
+    let before = CoreEngine::resolve_mechanical(effective, &scene.board_contours[0].contours);
     assert_eq!(wire(&capture.mechanical_assembly.unwrap()), wire(&before));
 
     let mut subset = assembly.case.clone();

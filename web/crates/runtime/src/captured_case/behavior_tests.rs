@@ -75,18 +75,19 @@ fn pcb_source_capture_blocks_unusable_sources_and_missing_targets() {
 #[test]
 fn case_inputs_reject_targets_that_are_missing_or_belong_to_another_board() {
     let (snapshot, _) = snapshot_with_reference(&"0".repeat(64), 1.);
-    assert!(captured_case_scene(&snapshot, &scope("board", None)).is_ok());
-    assert!(captured_case_document(&snapshot, &scope("board", None)).is_ok());
+    let inputs = captured_case_inputs_cached(&snapshot, &scope("board", None)).unwrap();
+    assert_eq!(inputs.0.id, snapshot.document.id);
+    assert_eq!(inputs.1.revision, snapshot.document.revision);
     for target in [scope("absent", None), scope("board", Some("missing"))] {
         assert!(matches!(
-            captured_case_scene(&snapshot, &target),
+            captured_case_inputs_cached(&snapshot, &target),
             Err(CadJobError::Blocked(_))
         ));
     }
     let mut stale = scope("board", None);
     stale.document_id = "other".into();
     assert!(matches!(
-        captured_case_document(&snapshot, &stale),
+        captured_case_inputs_cached(&snapshot, &stale),
         Err(CadJobError::Stale(_))
     ));
 }
@@ -116,7 +117,8 @@ fn incomplete_board_prepares_auto_case_with_capture_only_contours() {
             .iter()
             .all(|entry| entry.contours.is_empty())
     );
-    let (effective, scene) = captured_case_inputs(&snapshot, &scope).unwrap();
+    let inputs = captured_case_inputs_cached(&snapshot, &scope).unwrap();
+    let (effective, scene) = inputs.as_ref();
     assert!(effective.mechanical.is_some());
     let contours = &scene
         .board_contours

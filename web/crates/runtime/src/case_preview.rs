@@ -341,7 +341,7 @@ pub fn capture_native_preview(
         request_token.clone(),
         content_fingerprint,
     );
-    // `captured_case_document` already projects `mirrored_pairs` via `resolved_document`.
+    // `captured_case_inputs_cached` already projects `mirrored_pairs` via `resolved_document`.
     // Re-running `resolved_document` here would duplicate every mirrored part ID.
     let request = capture_board_preview_request(
         document,

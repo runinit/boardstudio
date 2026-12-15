@@ -31,16 +31,6 @@ pub fn captured_case_inputs_cached(
     Ok(computed)
 }
 
-/// Return consumer-owned geometry for the selected physical board instance.
-/// The accepted snapshot remains immutable; callers use this scene alongside
-/// the corresponding `PreparedCadSnapshot` for preview rendering.
-pub fn captured_case_scene(
-    snapshot: &AcceptedSnapshot,
-    scope: &Scope,
-) -> Result<SceneDelta, CadJobError> {
-    captured_case_inputs_cached(snapshot, scope).map(|entry| (*entry.1).clone())
-}
-
 /// The snapshot still matches `scope`; anything else is stale, never partial.
 pub(super) fn check_scope_current(
     snapshot: &AcceptedSnapshot,
@@ -60,16 +50,6 @@ fn single<T>(mut items: impl Iterator<Item = T>, message: &str) -> Result<T, Cad
         (Some(item), None) => Ok(item),
         _ => Err(CadJobError::Blocked(message.into())),
     }
-}
-
-/// Return the consumer-owned document projection for a selected physical
-/// board instance, including effective shared mechanical defaults and flip
-/// transforms. The accepted snapshot is never mutated.
-pub fn captured_case_document(
-    snapshot: &AcceptedSnapshot,
-    scope: &Scope,
-) -> Result<ProjectDoc, CadJobError> {
-    captured_case_inputs_cached(snapshot, scope).map(|entry| entry.0.clone())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,14 +130,6 @@ pub fn captured_pcb_source(
         placement,
         flipped,
     }))
-}
-
-#[cfg(test)]
-pub(super) fn captured_case_inputs(
-    snapshot: &AcceptedSnapshot,
-    scope: &Scope,
-) -> Result<(ProjectDoc, SceneDelta), CadJobError> {
-    captured_case_inputs_cached(snapshot, scope).map(|entry| (entry.0.clone(), (*entry.1).clone()))
 }
 
 fn effective_case_inputs(

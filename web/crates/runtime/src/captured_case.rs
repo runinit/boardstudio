@@ -6,8 +6,8 @@ mod prepare;
 
 pub use cache::clear_captured_case_caches;
 pub use inputs::{
-    CapturedPcbSource, captured_case_document, captured_case_inputs_cached, captured_case_scene,
-    captured_pcb_source, effective_inputs_cached, try_effective_inputs_cached,
+    CapturedPcbSource, captured_case_inputs_cached, captured_pcb_source, effective_inputs_cached,
+    try_effective_inputs_cached,
 };
 pub use prepare::{
     mechanical_request, prepare_captured_case, prepare_captured_case_cached,
@@ -25,8 +25,6 @@ use boardstudio_web_host::cad_jobs::CadJobError;
 use cache::LIVE_CLEARANCE_CACHE;
 #[cfg(test)]
 use cache::{CasePreparation, RESOLVED_MECHANICAL_CACHE};
-#[cfg(test)]
-use inputs::captured_case_inputs;
 use inputs::check_scope_current;
 #[cfg(test)]
 use prepare::{error_messages, preparation_inputs};

@@ -50,74 +50,8 @@ impl Runtime {
         }
         fingerprint
     }
-    /// Resolve mechanical settings against the exact accepted source and the proposed canonical
-    /// document. The proposal carrier exists only for the existing effective-case projection;
-    /// it is never installed in Session or any accepted/display authority.
-    pub fn resolve_mechanical_settings(
-        &self,
-        accepted: AcceptedSnapshot,
-        scope: Scope,
-        proposed: ProjectDoc,
-    ) -> Result<(MechanicalAssembly, MechanicalConfiguration), String> {
-        self.ensure_keycaps_source_current(&accepted, &scope)?;
-        if proposed.id != accepted.document.id
-            || proposed.revision != accepted.document.revision
-            || proposed.physical_instance_id != accepted.document.physical_instance_id
-        {
-            return Err(
-                "The proposed mechanical settings do not match the accepted board scope.".into(),
-            );
-        }
 
-        if let Some(id) = &scope.instance_id
-            && proposed
-                .hardware
-                .iter()
-                .flat_map(|hardware| &hardware.instances)
-                .filter(|instance| instance.id == *id)
-                .count()
-                > 1
-        {
-            return Err("The proposed mechanical instance is ambiguous.".into());
-        }
-        // This temporary carrier lets the established projection apply physical-instance
-        // defaults (including wireless battery defaults) without granting it Session authority.
-        let proposal_projection_input = AcceptedSnapshot {
-            document: std::sync::Arc::new(proposed),
-            ..accepted.clone()
-        };
-        let effective_document =
-            crate::captured_case::captured_case_document(&proposal_projection_input, &scope)
-                .map_err(|error| {
-                    format!("Could not project proposed mechanical settings: {error:?}")
-                })?;
-        let configuration = effective_document
-            .mechanical
-            .clone()
-            .filter(|configuration| configuration.board_id == scope.board_id)
-            .ok_or_else(|| {
-                "The selected board has no effective mechanical configuration to resolve."
-                    .to_owned()
-            })?;
-        if effective_document.physical_instance_id != scope.instance_id {
-            return Err(
-                "The effective mechanical document resolved another physical instance.".into(),
-            );
-        }
-
-        // Physical contours come from the real accepted scene. Its projection performs the
-        // required X reflection and winding reversal for flipped instances; never reflect twice.
-        let contours = captured_board_contours(&accepted, &scope)
-            .map_err(|error| format!("Could not project accepted case contours: {error:?}"))?
-            .unwrap_or_default();
-
-        let assembly =
-            boardstudio_core_mechanical::mechanical::resolve(&effective_document, &contours);
-        Ok((assembly, configuration))
-    }
-
-    /// Resolve mechanical settings directly against the accepted snapshot without cloning
-    /// a proposal document, reusing the cached mechanical resolution.
+    /// Resolve settings against the current accepted snapshot, reusing the cached assembly.
     pub fn resolve_accepted_mechanical_settings(
         &self,
         accepted: AcceptedSnapshot,
