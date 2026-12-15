@@ -701,7 +701,7 @@ pub fn mount_z_band(mount: &Mount, top: f64, stack_range: (f64, f64)) -> (f64, f
 }
 
 /// Compiled `(z_from, z_to)` span of a closure joint above `floor_z`,
-/// shared by `compilers/shared.rs::closure_joint` and `compiled_mount_z_band`.
+/// shared by `compilers/shared.rs::closure_joint` and [`compiled_mount_z_band_with_closure_mode`].
 pub fn closure_boss_span(mount: &Mount, floor_z: f64) -> (f64, f64) {
     let height = if mount.kind == MountKind::Boss {
         mount.height.unwrap_or(0.0)
@@ -712,28 +712,7 @@ pub fn closure_boss_span(mount: &Mount, floor_z: f64) -> (f64, f64) {
 }
 
 /// Compiled Z span for a suspension or closure mount matching architecture compilers.
-pub fn compiled_mount_z_band(
-    mount: &Mount,
-    is_closure: bool,
-    config: &MechanicalConfiguration,
-    floor_z: f64,
-    pcb_bottom: f64,
-    plate_bottom: f64,
-    stack_range: (f64, f64),
-) -> (f64, f64) {
-    compiled_mount_z_band_with_closure_mode(
-        mount,
-        is_closure,
-        config,
-        floor_z,
-        pcb_bottom,
-        plate_bottom,
-        stack_range,
-        false,
-    )
-}
-
-/// Like [`compiled_mount_z_band`], optionally evaluating unauthored `Rigid`/`Tray`
+/// Optionally evaluate unauthored `Rigid`/`Tray`
 /// closures with their explicit `mount.height` (`closure_boss_span`) to preview
 /// newly materialized `SetClosureMounts` persistence before commit.
 #[allow(clippy::too_many_arguments)]
