@@ -789,6 +789,9 @@ fn rail_drag_nudge_resize_fill_remove_and_single_undo_apply() {
 #[test]
 fn construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes() {
     let mut config = default_mech_config("board");
+    let tray = ConstructionFingerprint::from_configuration(&config);
+    assert_eq!(tray, ConstructionFingerprint::from_configuration(&config));
+
     config.architecture = gasket_architecture(
         boardstudio_model::model::GasketStyle::PoronStrip,
         boardstudio_model::model::GasketCarrier::Plate,
@@ -802,6 +805,10 @@ fn construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes() {
         },
     );
     let base = ConstructionFingerprint::from_configuration(&config);
+    assert_ne!(
+        tray, base,
+        "switching from tray to gasket invalidates the draft"
+    );
 
     let mut pinned_changed = config.clone();
     pinned_changed.pinned_closure_mount_ids = Some(vec!["closure-0".into()]);

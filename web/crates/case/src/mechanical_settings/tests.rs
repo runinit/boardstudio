@@ -2262,7 +2262,6 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
 // `EditOperation::ApplyMechanicalEdits` batch: one revision, one Undo step.
 #[cfg(not(target_arch = "wasm32"))]
 mod placement_draft_case {
-    use super::super::architecture::{MountStyle, construction_axes, with_mount_style};
     use super::super::state::{MechanicalSettingsEdit, MechanicalSettingsRequest, plan_patch};
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
@@ -2346,14 +2345,6 @@ mod placement_draft_case {
         )
         .expect("the placement fixture has mechanical inputs");
         PlacementEvaluator::new(&accepted.document, &inputs, assembly)
-    }
-
-    /// The placement tool's construction fingerprint: the architecture axes
-    /// the accepted configuration resolves to. A construction change (mount
-    /// style, case style, plate design) moves the fingerprint even when the
-    /// mounts themselves are untouched, so a recorded draft goes stale.
-    fn construction_fingerprint(config: &MechanicalConfiguration) -> String {
-        format!("{:?}", construction_axes(&config.architecture))
     }
 
     #[test]
@@ -2463,27 +2454,6 @@ mod placement_draft_case {
         assert_eq!(
             error,
             "The keyboard changed; review the settings and try again."
-        );
-    }
-
-    #[test]
-    fn construction_changes_move_the_draft_fingerprint() {
-        let (_runtime, configuration, _assembly) = placement_case_fixture("placement-print");
-        let before = construction_fingerprint(&configuration);
-        // The recorded fingerprint round-trips with no false staleness.
-        assert_eq!(before, construction_fingerprint(&configuration));
-
-        let current = configuration.architecture.clone();
-        let switched = if construction_axes(&current).1 == MountStyle::Gasket {
-            with_mount_style(&current, MountStyle::Tray)
-        } else {
-            with_mount_style(&current, MountStyle::Gasket)
-        };
-        let after = format!("{:?}", construction_axes(&switched));
-        assert_ne!(
-            before, after,
-            "switching the mount style moves the recorded construction fingerprint, \
-             so a draft opened before the switch must be treated as stale"
         );
     }
 
