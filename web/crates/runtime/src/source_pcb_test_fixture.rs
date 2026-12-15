@@ -5,9 +5,12 @@ use boardstudio_model::model::{
 pub fn rejected_sources() -> [(Vec<u8>, bool, &'static str); 7] {
     let valid = r#"(kicad_pcb (general (thickness 1.6))
         (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (tstamp board)))"#;
+    let prefix = valid
+        .strip_suffix(')')
+        .unwrap_or_else(|| panic!("missing PCB closing delimiter"));
     let incomplete = format!(
         r#"{} (gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 2) (xy 3 3)) (layer "Edge.Cuts") (tstamp extra)))"#,
-        valid.strip_suffix(')').unwrap()
+        prefix
     ).into_bytes();
     [
         (valid.as_bytes().to_vec(), true, "accepted SHA-256"),
@@ -18,9 +21,9 @@ pub fn rejected_sources() -> [(Vec<u8>, bool, &'static str); 7] {
             "does not match",
         ),
         (incomplete, false, "Unsupported PCB Edge.Cuts"),
-        (format!(r#"{} (via blind (at 5 5) (size 0.8) (drill 0.4) (layers "F.Cu" "In1.Cu") (uuid blind-via)))"#, valid.strip_suffix(')').unwrap()).into_bytes(), false, "blind-via"),
-        (format!(r#"{} (via micro (at 5 5) (size 0.8) (drill 0.4) (layers "F.Cu" "In1.Cu") (tstamp micro-via)))"#, valid.strip_suffix(')').unwrap()).into_bytes(), false, "micro-via"),
-        (format!(r#"{} (via blind (at 5 5) (size 0.8) (drill 0.4) (layers "In1.Cu" "In2.Cu") (uuid buried-via)))"#, valid.strip_suffix(')').unwrap()).into_bytes(), false, "buried-via"),
+        (format!(r#"{} (via blind (at 5 5) (size 0.8) (drill 0.4) (layers "F.Cu" "In1.Cu") (uuid blind-via)))"#, prefix).into_bytes(), false, "blind-via"),
+        (format!(r#"{} (via micro (at 5 5) (size 0.8) (drill 0.4) (layers "F.Cu" "In1.Cu") (tstamp micro-via)))"#, prefix).into_bytes(), false, "micro-via"),
+        (format!(r#"{} (via blind (at 5 5) (size 0.8) (drill 0.4) (layers "In1.Cu" "In2.Cu") (uuid buried-via)))"#, prefix).into_bytes(), false, "buried-via"),
     ]
 }
 
@@ -60,7 +63,7 @@ pub fn document(sha256: &str) -> ProjectDoc {
             "openingAllowance":0.25,
             "mounts":[],"closureMounts":[],"profiles":[]
         }))
-        .unwrap(),
+        .unwrap_or_else(|error| panic!("invalid source PCB fixture: {error}")),
     );
     document.assets.push(Asset {
         id: "pcb".into(),

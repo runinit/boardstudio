@@ -1282,6 +1282,23 @@ pub fn FilePickerButton(
     }
 }
 
+/// Text values carried by one attribute across `edits`, shared by the
+/// inspector field render tests.
+#[cfg(test)]
+fn collect_attrs(edits: &[dioxus_core::Mutation], attr_name: &str) -> Vec<String> {
+    edits
+        .iter()
+        .filter_map(|edit| match edit {
+            dioxus_core::Mutation::SetAttribute {
+                name,
+                value: dioxus_core::AttributeValue::Text(val),
+                ..
+            } if *name == attr_name => Some(val.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Commit-row behavior: dirty-gated idempotent commits, Escape revert, and
 /// inline `FieldError` refusal. Behavior runs through the real commit
 /// functions; error wiring renders through a real `VirtualDom`.
@@ -1336,9 +1353,14 @@ mod commit_field_tests {
         rsx! {}
     }
 
-    fn harness() -> Harness {
+    fn mount_dom(fixture: fn() -> Element) -> VirtualDom {
         let mut dom = VirtualDom::new(fixture);
         dom.rebuild_in_place();
+        dom
+    }
+
+    fn harness() -> Harness {
+        let dom = mount_dom(fixture);
         let (state, draft) = STASH.take().expect("fixture stashes commit state");
         Harness {
             _dom: dom,
@@ -1458,8 +1480,7 @@ mod commit_field_tests {
             PROBE_VAL.set(Some(val));
             rsx! { Probe { value: val() } }
         }
-        let mut dom = VirtualDom::new(fixture);
-        dom.rebuild_in_place();
+        let mut dom = mount_dom(fixture);
         PROBE_VAL
             .take()
             .expect("probe signal stashed")
@@ -1500,8 +1521,7 @@ mod commit_field_tests {
             STATE.set(Some((owner, accepted, state, draft, epoch)));
             rsx! {}
         }
-        let mut dom = VirtualDom::new(fixture);
-        dom.rebuild_in_place();
+        let mut dom = mount_dom(fixture);
         let (mut owner, mut accepted, mut state, mut draft, epoch) = STATE.get().unwrap();
         draft.set((epoch, "3".into()));
         state.dirty_epoch.set(Some(epoch));
@@ -1562,8 +1582,7 @@ mod commit_field_tests {
             }));
             rsx! {}
         }
-        let mut dom = VirtualDom::new(probe_fixture);
-        dom.rebuild_in_place();
+        let mut dom = mount_dom(probe_fixture);
         let ProbeState {
             mut id,
             mut accepted,
@@ -1798,20 +1817,6 @@ mod color_swatch_picker_tests {
     use super::*;
     use dioxus_core::{AttributeValue, Mutation};
     use std::{cell::RefCell, rc::Rc};
-
-    fn collect_attrs(edits: &[Mutation], attr_name: &str) -> Vec<String> {
-        edits
-            .iter()
-            .filter_map(|edit| match edit {
-                Mutation::SetAttribute {
-                    name,
-                    value: AttributeValue::Text(val),
-                    ..
-                } if *name == attr_name => Some(val.clone()),
-                _ => None,
-            })
-            .collect()
-    }
 
     fn has_color_input(dom: &VirtualDom) -> bool {
         fn check_template(node: &dioxus_core::TemplateNode) -> bool {
@@ -2059,17 +2064,7 @@ mod parametric_slider_tests {
         )));
         dom.provide_root_context(Commits(Rc::new(std::cell::RefCell::new(Vec::<f64>::new()))));
         let edits = dom.rebuild_to_vec().edits;
-        let labels: Vec<String> = edits
-            .iter()
-            .filter_map(|edit| match edit {
-                dioxus_core::Mutation::SetAttribute {
-                    name: "aria-label",
-                    value: dioxus_core::AttributeValue::Text(label),
-                    ..
-                } => Some(label.clone()),
-                _ => None,
-            })
-            .collect();
+        let labels = collect_attrs(&edits, "aria-label");
         assert!(
             labels.iter().any(|label| label == "Wall thickness slider"),
             "slider carries an accessible label, got {labels:?}"

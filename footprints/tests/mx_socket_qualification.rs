@@ -15,8 +15,8 @@
 //! host lands with an electrical terminal number.
 
 use crate::common::qualification::{
-    self, field, footprint, kicad_world_delta, near as assert_near, numbers_in_field, smd_pad,
-    socket_model_rotation, xyz as xyz_numbers_in_field,
+    self, assert_vector_near, footprint, kicad_world_delta, near as assert_near, numbers_in_field,
+    quoted_values, round_drill, smd_pad, socket_model_rotation, xyz as xyz_numbers_in_field,
 };
 use boardstudio_footprints::{
     sexpr::{self, Expr},
@@ -67,7 +67,7 @@ fn socket_holes(forms: &[Expr]) -> Vec<&[Expr]> {
         .filter(|pad| {
             matches!(&pad[1], Expr::Str(value) if value.is_empty())
                 && matches!(&pad[2], Expr::Atom(kind) if kind == "np_thru_hole")
-                && quoted_values_in_field(pad, "layers").contains(&"F&B.Cu".to_owned())
+                && quoted_values(pad, "layers").contains(&"F&B.Cu".to_owned())
         })
         .collect()
 }
@@ -76,9 +76,8 @@ fn hole_delta(text: &[Expr]) -> [f64; 2] {
     let holes = socket_holes(text);
     assert_eq!(holes.len(), 2, "socket hole count");
     for (index, hole) in holes.iter().enumerate() {
-        let drill = numbers_in_field(hole, "drill");
-        assert_eq!(drill.len(), 1, "hole {index} drill");
-        assert_near(drill[0], 3.0, "manufacturer nominal hole drill");
+        let drill = round_drill(hole, &format!("hole {index} drill"));
+        assert_near(drill, 3.0, "manufacturer nominal hole drill");
     }
     let points = holes
         .iter()
@@ -105,18 +104,7 @@ fn expected_kicad_delta(side: &str, rotation: u16) -> [f64; 2] {
 fn assert_socket_spacing(text: &[Expr], side: &str, rotation: u16) {
     let actual = kicad_world_delta(footprint(text), hole_delta(text));
     let expected = expected_kicad_delta(side, rotation);
-    assert_near(actual[0], expected[0], &format!("{side} at {rotation}° x"));
-    assert_near(actual[1], expected[1], &format!("{side} at {rotation}° y"));
-}
-
-fn quoted_values_in_field(items: &[Expr], name: &str) -> Vec<String> {
-    field(items, name)[1..]
-        .iter()
-        .filter_map(|item| match item {
-            Expr::Str(value) => Some(value.clone()),
-            _ => None,
-        })
-        .collect()
+    assert_vector_near(actual, expected, &format!("{side} at {rotation}°"));
 }
 
 #[test]
@@ -189,16 +177,16 @@ fn socket_terminals_keep_distinct_nets_and_effective_side_layers() {
             "{side} pad 2 is distinct"
         );
         assert_eq!(
-            quoted_values_in_field(pad_1, "layers"),
+            quoted_values(pad_1, "layers"),
             expected_layers,
             "{side} pad 1 layers"
         );
         assert_eq!(
-            quoted_values_in_field(pad_2, "layers"),
+            quoted_values(pad_2, "layers"),
             expected_layers,
             "{side} pad 2 layers"
         );
-        let hole_layers = quoted_values_in_field(socket_holes(&text)[0], "layers");
+        let hole_layers = quoted_values(socket_holes(&text)[0], "layers");
         assert_eq!(
             hole_layers,
             ["F&B.Cu", "*.Mask"],

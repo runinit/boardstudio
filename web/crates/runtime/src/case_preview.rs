@@ -743,16 +743,9 @@ mod native_preview_pick_tests {
         // the stored pose now so only the matrix transform seats the rows,
         // then attach the parametric contact rows sharing the same seat.
         document.parts[0].pose.at = Vec2 { x: 0.0, y: 0.0 };
-        let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
-        let pcb_spec = encode_pcb_spec(
-            &[(
-                [Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 }],
-                0.0,
-                1.8,
-            )],
-            &contacts,
-            (-2.6, 1.0),
-        );
+        use crate::test_support::socket::{contacts, housing};
+        let contacts = contacts();
+        let pcb_spec = encode_pcb_spec(&housing(), &contacts, (-2.6, 1.0));
         let mcu_spec =
             encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts).unwrap();
         for (id, path) in [
@@ -812,15 +805,7 @@ mod native_preview_pick_tests {
             content_fingerprint: [0; 32],
         };
         let lease = CasePreviewOwnerLease::new(owner.clone());
-        let empty_scene: std::sync::Arc<boardstudio_model::model::SceneDelta> = std::sync::Arc::new(
-            serde_json::from_value(serde_json::json!({
-                "revision": 0, "transactionId": "fixture", "changedIds": [],
-                "transforms": [], "matrixScenes": [], "contours": [], "boardContours": [],
-                "boardReadiness": [], "findings": [],
-                "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
-            }))
-            .unwrap(),
-        );
+        let empty_scene = crate::test_support::empty_scene(0);
         let preview = NativePreviewSnapshot {
             content_fingerprint: [0; 32],
             owner,
@@ -877,21 +862,7 @@ mod capture_error_tests {
         let board_id = document.boards[0].id.clone();
         let document_id = document.id.clone();
         let session_epoch = boardstudio_application::SessionEpoch(1);
-        let empty_scene: Arc<boardstudio_model::model::SceneDelta> = Arc::new(
-            serde_json::from_value(serde_json::json!({
-                "revision": document.revision,
-                "transactionId": "fixture",
-                "changedIds": [],
-                "transforms": [],
-                "matrixScenes": [],
-                "contours": [],
-                "boardContours": [],
-                "boardReadiness": [],
-                "findings": [],
-                "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
-            }))
-            .unwrap(),
-        );
+        let empty_scene = crate::test_support::empty_scene(document.revision);
         let snapshot = AcceptedSnapshot {
             token: SnapshotToken(1),
             session_epoch,

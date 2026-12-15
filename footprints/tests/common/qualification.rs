@@ -73,8 +73,55 @@ pub fn layers(pad: &[Expr]) -> Vec<&str> {
         .collect()
 }
 
+/// Owned scalar values of a named field, skipping the field head. Used for
+/// order-independent layer-set comparisons.
+pub fn scalar_values(items: &[Expr], name: &str) -> Vec<String> {
+    field(items, name)
+        .iter()
+        .skip(1)
+        .map(|item| item.value().expect("scalar field").to_owned())
+        .collect()
+}
+
+/// Owned quoted-string values of a named field, skipping the field head and
+/// ignoring bare atoms. Used for exact ordered layer assertions.
+pub fn quoted_values(items: &[Expr], name: &str) -> Vec<String> {
+    field(items, name)[1..]
+        .iter()
+        .filter_map(|item| match item {
+            Expr::Str(value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn net_name(pad: &[Expr]) -> Option<&str> {
     sexpr::child(pad, "net").map(|net| scalar(net, 2))
+}
+
+/// The `(name, index)` net assignment of a pad, if any.
+pub fn net_assignment(pad: &[Expr]) -> Option<(&str, f64)> {
+    sexpr::child(pad, "net").map(|net| (scalar(net, 2), number(net, 1)))
+}
+
+/// Every `np_thru_hole` pad in emission order. Callers keep their own
+/// identity selection (index range, layer set, shape) on top.
+pub fn npth_pads(footprint: &[Expr]) -> Vec<&[Expr]> {
+    sexpr::children(footprint, "pad")
+        .filter(|pad| {
+            pad.get(2)
+                .is_some_and(|kind| kind.value().ok() == Some("np_thru_hole"))
+        })
+        .collect()
+}
+
+/// The single drill diameter of a round hole, asserting the drill field
+/// carries exactly one diameter.
+#[track_caller]
+pub fn round_drill(pad: &[Expr], label: &str) -> f64 {
+    let drill = numbers_in_field(pad, "drill");
+    assert_eq!(drill.len(), 1, "{label}");
+    drill[0]
 }
 
 pub fn smd_pad<'a>(footprint: &'a [Expr], number: &str) -> &'a [Expr] {
@@ -85,11 +132,21 @@ pub fn smd_pad<'a>(footprint: &'a [Expr], number: &str) -> &'a [Expr] {
 
 #[track_caller]
 pub fn near(actual: f64, expected: f64, label: &str) {
-    let epsilon = 1e-6;
+    near_eps(actual, expected, 1e-6, label);
+}
+
+#[track_caller]
+pub fn near_eps(actual: f64, expected: f64, epsilon: f64, label: &str) {
     assert!(
         (actual - expected).abs() <= epsilon,
         "{label}: expected {expected}, found {actual} (epsilon {epsilon})"
     );
+}
+
+#[track_caller]
+pub fn assert_vector_near(actual: [f64; 2], expected: [f64; 2], label: &str) {
+    near(actual[0], expected[0], &format!("{label} x"));
+    near(actual[1], expected[1], &format!("{label} y"));
 }
 
 pub fn kicad_world_delta(footprint: &[Expr], [x, y]: [f64; 2]) -> [f64; 2] {

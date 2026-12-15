@@ -636,12 +636,22 @@ mod tests {
 
     type Fixture = (Rc<Cell<Option<CompactPanelState>>>, Rc<Cell<usize>>);
 
-    fn panel_fixture((signals, dropped): Fixture) -> Element {
+    fn panel_state(signals: Rc<Cell<Option<CompactPanelState>>>, initial: Option<PanelSide>) {
         let state = CompactPanelState {
-            active: use_signal(|| Some(PanelSide::Objects)),
+            active: use_signal(|| initial),
         };
         signals.set(Some(state));
         use_context_provider(|| state);
+    }
+
+    fn mount_dom<P: Clone + 'static>(fixture: fn(P) -> Element, props: P) -> VirtualDom {
+        let mut dom = VirtualDom::new_with_props(fixture, props);
+        dom.rebuild_in_place();
+        dom
+    }
+
+    fn panel_fixture((signals, dropped): Fixture) -> Element {
+        panel_state(signals, Some(PanelSide::Objects));
         rsx! {
             DockLayout {
                 objects: Some(rsx! { DraftOwner { dropped: dropped.clone() } }),
@@ -661,8 +671,7 @@ mod tests {
     fn switching_and_collapsing_the_panel_preserve_both_pane_owners() {
         let signals = Rc::new(Cell::new(None));
         let dropped = Rc::new(Cell::new(0));
-        let mut dom = VirtualDom::new_with_props(panel_fixture, (signals.clone(), dropped.clone()));
-        dom.rebuild_in_place();
+        let mut dom = mount_dom(panel_fixture, (signals.clone(), dropped.clone()));
         let state = signals.get().expect("panel fixture signals");
         for side in [Some(PanelSide::Inspector), None, Some(PanelSide::Objects)] {
             select_panel(state, side);
@@ -680,11 +689,7 @@ mod tests {
         fn fixture(
             (signals, tabs): (Rc<Cell<Option<CompactPanelState>>>, WorkspacePanelTabs),
         ) -> Element {
-            let state = CompactPanelState {
-                active: use_signal(|| Some(tabs.default_side)),
-            };
-            signals.set(Some(state));
-            use_context_provider(|| state);
+            panel_state(signals, Some(tabs.default_side));
             rsx! {
                 DockLayout {
                     panel_tabs: tabs,
@@ -784,8 +789,7 @@ mod tests {
         CopyValue<PanelTabMemory>,
     ) {
         let stash: TransitionStash = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(transition_fixture, stash.clone());
-        dom.rebuild_in_place();
+        let dom = mount_dom(transition_fixture, stash.clone());
         let (panels, requested, memory) = stash.take().expect("transition signals");
         (dom, panels, requested, memory)
     }
@@ -873,11 +877,7 @@ mod tests {
         );
 
         fn fixture((signals, mounted, dropped): LazyFixture) -> Element {
-            let state = CompactPanelState {
-                active: use_signal(|| Some(PanelSide::Objects)),
-            };
-            signals.set(Some(state));
-            use_context_provider(|| state);
+            panel_state(signals, Some(PanelSide::Objects));
             rsx! {
                 DockLayout {
                     objects: Some(rsx! { div { "Objects" } }),
@@ -887,11 +887,7 @@ mod tests {
             }
         }
 
-        let mut dom = VirtualDom::new_with_props(
-            fixture,
-            (signals.clone(), mounted.clone(), dropped.clone()),
-        );
-        dom.rebuild_in_place();
+        let mut dom = mount_dom(fixture, (signals.clone(), mounted.clone(), dropped.clone()));
         assert_eq!(
             mounted.get(),
             0,
@@ -925,8 +921,7 @@ mod tests {
             rsx! {}
         }
         let stash = Rc::new(Cell::new(None));
-        let mut dom = VirtualDom::new_with_props(fixture, stash.clone());
-        dom.rebuild_in_place();
+        let _dom = mount_dom(fixture, stash.clone());
         let warning = stash.get().expect("warning signal");
 
         assert_eq!(normalize_workbench_theme("original"), "original");
@@ -947,11 +942,7 @@ mod tests {
         use dioxus::core::{AttributeValue, Mutation};
 
         fn fixture(signals: Rc<Cell<Option<CompactPanelState>>>) -> Element {
-            let state = CompactPanelState {
-                active: use_signal(|| Some(PanelSide::Inspector)),
-            };
-            signals.set(Some(state));
-            use_context_provider(|| state);
+            panel_state(signals, Some(PanelSide::Inspector));
             rsx! {
                 DockLayout {
                     panel_tabs: WorkspacePanelTabs::layout(),

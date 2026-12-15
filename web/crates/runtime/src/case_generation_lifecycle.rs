@@ -678,17 +678,13 @@ mod tests {
             board_id: "left".into(),
             instance_id: None,
         };
-        let mut document = ProjectDoc::empty("keyboard", "Test");
-        document.boards.push(Board {
-            id: "left".into(),
-            name: "Left".into(),
-            outline_ids: vec![],
-            part_ids: vec![],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
+        let mut document = crate::test_support::TestDoc::new("keyboard")
+            .board("left", &[])
+            .with(|document| {
+                document.name = "Test".into();
+                document.boards[0].name = "Left".into();
+            })
+            .build();
         let scene = |revision| SceneDelta {
             module_scenes: vec![],
             revision,
@@ -1021,29 +1017,20 @@ mod tests {
             instance_id: None,
         };
         let make_doc = |revision: u64, thickness: f64| {
-            let mut document = ProjectDoc::empty("cache-keyboard", "Cache Test");
-            document.revision = revision;
-            document.boards.push(Board {
-                id: "left".into(),
-                name: "Left".into(),
-                outline_ids: vec![],
-                part_ids: vec![],
-                net_ids: vec![],
-                thickness,
-                traces: vec![],
-                vias: vec![],
-            });
-            document.boards.push(Board {
-                id: "right".into(),
-                name: "Right".into(),
-                outline_ids: vec![],
-                part_ids: vec![],
-                net_ids: vec![],
-                thickness: 2.0,
-                traces: vec![],
-                vias: vec![],
-            });
-            Arc::new(document)
+            Arc::new(
+                crate::test_support::TestDoc::new("cache-keyboard")
+                    .board("left", &[])
+                    .board("right", &[])
+                    .with(|document| {
+                        document.name = "Cache Test".into();
+                        document.boards[0].name = "Left".into();
+                        document.boards[1].name = "Right".into();
+                        document.revision = revision;
+                        document.boards[0].thickness = thickness;
+                        document.boards[1].thickness = 2.0;
+                    })
+                    .build(),
+            )
         };
         let make_scene = |revision: u64| {
             Arc::new(SceneDelta {

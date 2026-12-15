@@ -1,10 +1,9 @@
+use crate::captured_case::captured_pcb_source;
 use crate::physical_pcb::{install_source_pcb, verify_source_digest};
+use crate::test_support::source_pcb_test_fixture as fixture;
 use boardstudio_application::CoreEngine;
 use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::CaseAssemblyIR;
-#[path = "source_pcb_test_fixture.rs"]
-mod fixture;
-use crate::captured_case::captured_pcb_source;
 use boardstudio_web_host::cad_jobs::{CadSnapshotIdentity, PreparedCadSnapshot};
 
 #[test]

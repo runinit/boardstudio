@@ -15,6 +15,71 @@ fn build_demo(name: &str) -> ProjectDoc {
         .expect("build demo")
 }
 
+fn board_target(board_id: &str) -> MechanicalTarget {
+    MechanicalTarget::Board {
+        board_id: board_id.into(),
+    }
+}
+
+fn board_edit(target: &MechanicalTarget, change: MechanicalChange) -> EditOperation {
+    EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: None,
+        }),
+    }
+}
+
+fn accepted_contours(doc: &ProjectDoc) -> Vec<boardstudio_model::model::BoardContours> {
+    CoreEngine::new()
+        .open(doc.clone())
+        .expect("open demo")
+        .scene
+        .board_contours
+}
+
+fn effective_pair(
+    doc: &ProjectDoc,
+    target: &MechanicalTarget,
+) -> (ProjectDoc, Vec<boardstudio_model::model::Contour>) {
+    boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(doc, target)
+        .expect("effective_document")
+}
+
+fn resolve_effective(
+    doc: &ProjectDoc,
+    target: &MechanicalTarget,
+) -> boardstudio_model::model::MechanicalAssembly {
+    let (effective, contours) = effective_pair(doc, target);
+    CoreEngine::resolve_mechanical(&effective, &contours)
+}
+
+fn resolve_effective_with(
+    doc: &ProjectDoc,
+    target: &MechanicalTarget,
+    accepted: &[boardstudio_model::model::BoardContours],
+) -> boardstudio_model::model::MechanicalAssembly {
+    let (effective, contours) =
+        boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours(
+            doc, target, accepted,
+        )
+        .expect("effective");
+    CoreEngine::resolve_mechanical(&effective, &contours)
+}
+
+fn resolve_prepared(
+    doc: &ProjectDoc,
+    target: &MechanicalTarget,
+) -> (
+    boardstudio_model::model::MechanicalAssembly,
+    boardstudio_model::model::PreparedCaseAssemblyIR,
+) {
+    let assembly = resolve_effective(doc, target);
+    let prepared = CoreEngine::prepare_case(&assembly.case).expect("prepare_case");
+    (assembly, prepared)
+}
+
 #[test]
 fn all_demos_build_through_core_with_expected_key_counts_and_invariants() {
     for (name, expected_keys) in [("Split 42", 42), ("Studio 60", 60), ("Macro 12", 12)] {
@@ -158,14 +223,8 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
         "the resolved case should keep the demo gasket configuration"
     );
     let assembly = CoreEngine::resolve_mechanical(&case_doc, contours);
-    let (eff_doc, eff_contours) =
-        boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-            &doc,
-            &MechanicalTarget::Board {
-                board_id: "demo-board".into(),
-            },
-        )
-        .expect("effective_document");
+    let target = board_target("demo-board");
+    let (eff_doc, eff_contours) = effective_pair(&doc, &target);
     let eff_assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
     assert!(
         !eff_assembly.generation_blocked,
@@ -374,17 +433,12 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     {
         let mut wireless_builder = DemoBuilder::open(doc).expect("open split42 for wireless");
         (doc, _) = wireless_builder
-            .commit(EditOperation::ApplyMechanicalEdit {
-                edit: Box::new(MechanicalEdit {
-                    target: MechanicalTarget::Board {
-                        board_id: "demo-board".into(),
-                    },
-                    change: MechanicalChange::SetArchitecture(
-                        EnclosureArchitecture::floating_pcb_gasket_default(),
-                    ),
-                    mounting_hole: None,
-                }),
-            })
+            .commit(board_edit(
+                &board_target("demo-board"),
+                MechanicalChange::SetArchitecture(
+                    EnclosureArchitecture::floating_pcb_gasket_default(),
+                ),
+            ))
             .expect("switch wireless fixture to floating PCB gasket");
     }
     let display_def =
@@ -556,15 +610,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         "wireless fixture keeps 2 clean split halves"
     );
 
-    let (eff_doc, eff_contours) =
-        boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-            &doc,
-            &MechanicalTarget::Board {
-                board_id: "demo-board".into(),
-            },
-        )
-        .expect("effective_document");
-    let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+    let assembly = resolve_effective(&doc, &board_target("demo-board"));
     assert!(
         !assembly.generation_blocked,
         "wireless fixture resolution must not be blocked: {:?}",
@@ -782,25 +828,14 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
                 transaction_id: format!("preset-{label}"),
                 target_ids: Vec::new(),
                 phase: EditPhase::Commit,
-                operation: EditOperation::ApplyMechanicalEdit {
-                    edit: Box::new(MechanicalEdit {
-                        target: MechanicalTarget::Board {
-                            board_id: "demo-board".into(),
-                        },
-                        change: MechanicalChange::SetArchitecture(arch),
-                        mounting_hole: None,
-                    }),
-                },
+                operation: board_edit(
+                    &board_target("demo-board"),
+                    MechanicalChange::SetArchitecture(arch),
+                ),
             })
             .unwrap_or_else(|err| panic!("{label}: commit failed: {err}"));
         let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                &updated.document,
-                &MechanicalTarget::Board {
-                    board_id: "demo-board".into(),
-                },
-            )
-            .unwrap_or_else(|err| panic!("{label}: effective_document failed: {err}"));
+            effective_pair(&updated.document, &board_target("demo-board"));
         // Acoustic foam is on by default (MX: 3.0 mm plate foam, 1.5 mm
         // bottom foam) and every preset must resolve with it in place.
         let mechanical = eff_doc.mechanical.as_ref().expect("effective mechanical");
@@ -830,27 +865,14 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
 /// regenerates enclosure bodies with a floor deep enough for the cell.
 #[test]
 fn demo_battery_toggle_regenerates_a_deeper_case() {
-    use boardstudio_core_mechanical_compilers::mechanical::inputs::{
-        effective_document_with_contours, effective_inputs,
-    };
+    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_inputs;
     use boardstudio_model::model::Severity;
-    let target = MechanicalTarget::Board {
-        board_id: "demo-board".into(),
-    };
+    let target = board_target("demo-board");
     for demo in DEMO_PROJECTS {
         let name = demo.name;
         let mut builder =
             DemoBuilder::open(demo.document().expect("build demo")).expect("open demo");
-        let accepted = CoreEngine::new()
-            .open(demo.document().expect("build demo"))
-            .expect("reopen demo")
-            .scene
-            .board_contours;
-        let case = |doc: &ProjectDoc| {
-            let (effective, contours) =
-                effective_document_with_contours(doc, &target, &accepted).expect("effective");
-            CoreEngine::resolve_mechanical(&effective, &contours)
-        };
+        let accepted = accepted_contours(&demo.document().expect("build demo"));
         let floor = |assembly: &boardstudio_model::model::MechanicalAssembly| {
             assembly
                 .stack
@@ -858,22 +880,20 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
                 .map(|layer| layer.z)
                 .fold(f64::INFINITY, f64::min)
         };
-        let before = case(&demo.document().expect("build demo"));
+        let before =
+            resolve_effective_with(&demo.document().expect("build demo"), &target, &accepted);
         let (doc, _) = builder
-            .commit(EditOperation::ApplyMechanicalEdit {
-                edit: Box::new(MechanicalEdit {
-                    target: target.clone(),
-                    change: MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
-                    mounting_hole: None,
-                }),
-            })
+            .commit(board_edit(
+                &target,
+                MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+            ))
             .expect("enable battery");
         let battery = effective_inputs(&doc, &accepted, &target)
             .expect("inputs")
             .configuration
             .battery
             .expect("battery envelope");
-        let after = case(&doc);
+        let after = resolve_effective_with(&doc, &target, &accepted);
         let errors: Vec<_> = after
             .diagnostics
             .iter()
@@ -907,47 +927,33 @@ fn assert_demo_battery_presets_fit_or_explain_filtered(
     demo_name: &str,
     mut include: impl FnMut(usize) -> bool,
 ) {
-    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
     use boardstudio_model::model::{BATTERY_PRESETS, Severity};
     let demo = DEMO_PROJECTS
         .iter()
         .find(|d| d.name == demo_name)
         .unwrap_or_else(|| panic!("unknown demo project {demo_name}"));
-    let target = MechanicalTarget::Board {
-        board_id: "demo-board".into(),
-    };
-    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: target.clone(),
-            change,
-            mounting_hole: None,
-        }),
-    };
+    let target = board_target("demo-board");
     let name = demo.name;
     let doc_base = demo.document().expect("build demo");
-    let accepted = CoreEngine::new()
-        .open(doc_base.clone())
-        .expect("reopen demo")
-        .scene
-        .board_contours;
+    let accepted = accepted_contours(&doc_base);
     for (index, preset) in BATTERY_PRESETS.iter().enumerate() {
         if !include(index) {
             continue;
         }
         let mut builder = DemoBuilder::open(doc_base.clone()).expect("open demo");
         builder
-            .commit(change(MechanicalChange::Battery(
-                BatteryChange::SetEnabled(true),
-            )))
+            .commit(board_edit(
+                &target,
+                MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+            ))
             .expect("enable battery");
         let (doc, _) = builder
-            .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
-                Some(preset.id.into()),
-            ))))
+            .commit(board_edit(
+                &target,
+                MechanicalChange::Battery(BatteryChange::SetPreset(Some(preset.id.into()))),
+            ))
             .expect("a preset is always selectable");
-        let (effective, contours) =
-            effective_document_with_contours(&doc, &target, &accepted).expect("effective");
-        let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
+        let assembly = resolve_effective_with(&doc, &target, &accepted);
         let errors: Vec<String> = assembly
             .diagnostics
             .into_iter()
@@ -970,7 +976,10 @@ fn assert_demo_battery_presets_fit_or_explain_filtered(
             preset.id
         );
         let refused = builder
-            .commit(change(MechanicalChange::Battery(BatteryChange::AutoPlace)))
+            .commit(board_edit(
+                &target,
+                MechanicalChange::Battery(BatteryChange::AutoPlace),
+            ))
             .expect_err("auto-place must explain a misfit");
         assert!(
             format!("{refused:?}").contains("No clear underside fits"),
@@ -1040,24 +1049,10 @@ fn demo_battery_presets_fit_or_explain_covers_all_demos() {
 
 #[test]
 fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_error() {
-    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
     use boardstudio_model::model::{ManufacturingProcessProfile, Severity};
-    let target = MechanicalTarget::Board {
-        board_id: "demo-board".into(),
-    };
-    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: target.clone(),
-            change,
-            mounting_hole: None,
-        }),
-    };
+    let target = board_target("demo-board");
     let doc = split42("Split 42");
-    let accepted = CoreEngine::new()
-        .open(doc.clone())
-        .expect("open Split 42")
-        .scene
-        .board_contours;
+    let accepted = accepted_contours(&doc);
     let floor = |assembly: &boardstudio_model::model::MechanicalAssembly| {
         assembly
             .stack
@@ -1067,31 +1062,30 @@ fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_er
     };
     let mut builder = DemoBuilder::open(doc).expect("open Split 42");
     builder
-        .commit(change(MechanicalChange::Battery(
-            BatteryChange::SetEnabled(true),
-        )))
+        .commit(board_edit(
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+        ))
         .expect("enable battery");
     let (thin_doc, _) = builder
-        .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
-            Some("301230".into()),
-        ))))
+        .commit(board_edit(
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetPreset(Some("301230".into()))),
+        ))
         .expect("301230");
-    let (thin_eff, contours) =
-        effective_document_with_contours(&thin_doc, &target, &accepted).expect("effective");
-    let thin = CoreEngine::resolve_mechanical(&thin_eff, &contours);
+    let thin = resolve_effective_with(&thin_doc, &target, &accepted);
     assert!(!thin.generation_blocked, "{:?}", thin.diagnostics);
     assert!(thin.battery.is_some());
 
     // 503450 (5.0 x 34 x 50 mm) is wider than the MCU bay, so it stacks below
     // the Kailh hotswap sockets inside a split half and drops the case floor.
     let (wide_doc, _) = builder
-        .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
-            Some("503450".into()),
-        ))))
+        .commit(board_edit(
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetPreset(Some("503450".into()))),
+        ))
         .expect("503450");
-    let (wide_eff, contours) =
-        effective_document_with_contours(&wide_doc, &target, &accepted).expect("effective");
-    let wide = CoreEngine::resolve_mechanical(&wide_eff, &contours);
+    let wide = resolve_effective_with(&wide_doc, &target, &accepted);
     assert!(!wide.generation_blocked, "{:?}", wide.diagnostics);
     assert!(wide.battery.is_some());
     assert!(
@@ -1104,21 +1098,21 @@ fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_er
     // Oversized YDL546280 under CNC metal must report only battery containment
     // errors, never a spurious cascade `dfm:web:bottom` on an un-fitted port.
     builder
-        .commit(change(MechanicalChange::Process(
-            ProcessChange::SetPreset {
+        .commit(board_edit(
+            &target,
+            MechanicalChange::Process(ProcessChange::SetPreset {
                 part_id: "bottom".into(),
                 profile: ManufacturingProcessProfile::JlcCncMetal,
-            },
-        )))
+            }),
+        ))
         .expect("cnc preset");
     let (oversized_doc, _) = builder
-        .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
-            Some("YDL546280".into()),
-        ))))
+        .commit(board_edit(
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetPreset(Some("YDL546280".into()))),
+        ))
         .expect("YDL546280");
-    let (ov_eff, contours) =
-        effective_document_with_contours(&oversized_doc, &target, &accepted).expect("effective");
-    let ov = CoreEngine::resolve_mechanical(&ov_eff, &contours);
+    let ov = resolve_effective_with(&oversized_doc, &target, &accepted);
     let errors: Vec<String> = ov
         .diagnostics
         .iter()
@@ -1273,14 +1267,7 @@ fn export_case_demo_mechanical_bench_inputs() {
         ("Macro 12", "macro-12"),
     ] {
         let doc = build_demo(name);
-        let (effective, contours) =
-            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                &doc,
-                &MechanicalTarget::Board {
-                    board_id: doc.boards[0].id.clone(),
-                },
-            )
-            .expect("effective_document");
+        let (effective, contours) = effective_pair(&doc, &board_target(&doc.boards[0].id));
         // Match the worker: resolve the projected geometry document.
         let document = boardstudio_core::project_document(&effective)
             .geometry()
@@ -1405,15 +1392,7 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
             keycap_fit.findings
         );
 
-        let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                &doc,
-                &MechanicalTarget::Board {
-                    board_id: "demo-board".into(),
-                },
-            )
-            .unwrap_or_else(|err| panic!("{name} effective_document: {err}"));
-        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        let assembly = resolve_effective(&doc, &board_target("demo-board"));
         assert!(
             !assembly.generation_blocked,
             "{name} case generation must not be blocked: {:?}",
@@ -1609,37 +1588,25 @@ fn split42_diodes_are_key_assemblies_that_follow_moves_and_swap_cleanly() {
 
 #[test]
 fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
-    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
     use boardstudio_model::model::{BodyOp, ExteriorProfileSpec, FeatureSemantic};
 
     for name in ["Split 42", "Studio 60", "Macro 12"] {
         let doc_base = build_demo(name);
-        let accepted = CoreEngine::new()
-            .open(doc_base.clone())
-            .expect("open demo")
-            .scene
-            .board_contours;
-        let target = MechanicalTarget::Board {
-            board_id: doc_base.boards[0].id.clone(),
-        };
+        let accepted = accepted_contours(&doc_base);
+        let target = board_target(&doc_base.boards[0].id);
         let mut builder = DemoBuilder::open(doc_base).expect("open builder");
         let (doc, _) = builder
-            .commit(EditOperation::ApplyMechanicalEdit {
-                edit: Box::new(MechanicalEdit {
-                    target: target.clone(),
-                    change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
-                        top_chamfer_mm: 1.0,
-                        bottom_chamfer_mm: 1.0,
-                        ..ExteriorProfileSpec::default()
-                    }),
-                    mounting_hole: None,
+            .commit(board_edit(
+                &target,
+                MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                    top_chamfer_mm: 1.0,
+                    bottom_chamfer_mm: 1.0,
+                    ..ExteriorProfileSpec::default()
                 }),
-            })
+            ))
             .expect("apply top/bottom chamfers");
 
-        let (effective, contours) =
-            effective_document_with_contours(&doc, &target, &accepted).expect("effective contours");
-        let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
+        let assembly = resolve_effective_with(&doc, &target, &accepted);
         assert!(
             !assembly.generation_blocked,
             "{name} blocked with top/bottom chamfers: {:?}",
@@ -1699,32 +1666,21 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
 
     // Wedged demo board emits target_normal on the sloped bottom chamfer while keeping top None.
     let doc_base = build_demo("Studio 60");
-    let accepted = CoreEngine::new()
-        .open(doc_base.clone())
-        .expect("open demo")
-        .scene
-        .board_contours;
-    let target = MechanicalTarget::Board {
-        board_id: doc_base.boards[0].id.clone(),
-    };
+    let accepted = accepted_contours(&doc_base);
+    let target = board_target(&doc_base.boards[0].id);
     let mut builder = DemoBuilder::open(doc_base).expect("open builder");
     let (doc, _) = builder
-        .commit(EditOperation::ApplyMechanicalEdit {
-            edit: Box::new(MechanicalEdit {
-                target: target.clone(),
-                change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
-                    typing_angle_deg: 6.0,
-                    top_chamfer_mm: 1.0,
-                    bottom_chamfer_mm: 1.0,
-                    ..ExteriorProfileSpec::default()
-                }),
-                mounting_hole: None,
+        .commit(board_edit(
+            &target,
+            MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                typing_angle_deg: 6.0,
+                top_chamfer_mm: 1.0,
+                bottom_chamfer_mm: 1.0,
+                ..ExteriorProfileSpec::default()
             }),
-        })
+        ))
         .expect("apply wedged chamfers");
-    let (effective, contours) =
-        effective_document_with_contours(&doc, &target, &accepted).expect("effective contours");
-    let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
+    let assembly = resolve_effective_with(&doc, &target, &accepted);
     assert!(
         !assembly.generation_blocked,
         "Studio 60 blocked with wedged chamfers: {:?}",
@@ -1778,17 +1734,12 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
             transaction_id: "preset-pcb-gasket".into(),
             target_ids: Vec::new(),
             phase: EditPhase::Commit,
-            operation: EditOperation::ApplyMechanicalEdit {
-                edit: Box::new(MechanicalEdit {
-                    target: MechanicalTarget::Board {
-                        board_id: "demo-board".into(),
-                    },
-                    change: MechanicalChange::SetArchitecture(
-                        EnclosureArchitecture::floating_pcb_gasket_default(),
-                    ),
-                    mounting_hole: None,
-                }),
-            },
+            operation: board_edit(
+                &board_target("demo-board"),
+                MechanicalChange::SetArchitecture(
+                    EnclosureArchitecture::floating_pcb_gasket_default(),
+                ),
+            ),
         })
         .expect("pcb gasket commits");
     // Four canonical source tabs, eight across the mirror projection.
@@ -1880,19 +1831,9 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
 
 #[test]
 fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_cutouts() {
-    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
     use boardstudio_model::model::{ExteriorProfileSpec, Severity, TrayProfile};
 
-    let target = MechanicalTarget::Board {
-        board_id: "demo-board".into(),
-    };
-    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: target.clone(),
-            change,
-            mounting_hole: None,
-        }),
-    };
+    let target = board_target("demo-board");
     for (label, typing, tenting, follow, make_tray) in [
         ("gasket-flat", 0.0, 0.0, false, false),
         ("tray-typing6-sloped", 6.0, 0.0, true, true),
@@ -1900,47 +1841,47 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
         ("gasket-typing6-sloped", 6.0, 0.0, true, false),
     ] {
         let doc = split42("Split 42");
-        let accepted = CoreEngine::new()
-            .open(doc.clone())
-            .expect("open")
-            .scene
-            .board_contours;
+        let accepted = accepted_contours(&doc);
         let mut builder = DemoBuilder::open(doc).expect("open");
         if make_tray {
             builder
-                .commit(change(MechanicalChange::SetArchitecture(
-                    boardstudio_model::model::EnclosureArchitecture::Tray {
-                        profile: TrayProfile::default(),
-                        rim_height_mm: None,
-                    },
-                )))
+                .commit(board_edit(
+                    &target,
+                    MechanicalChange::SetArchitecture(
+                        boardstudio_model::model::EnclosureArchitecture::Tray {
+                            profile: TrayProfile::default(),
+                            rim_height_mm: None,
+                        },
+                    ),
+                ))
                 .expect("tray");
         }
         if typing > 0.0 || tenting != 0.0 {
             builder
-                .commit(change(MechanicalChange::SetExteriorProfile(
-                    ExteriorProfileSpec {
+                .commit(board_edit(
+                    &target,
+                    MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
                         typing_angle_deg: typing,
                         tenting_angle_deg: tenting,
                         ..ExteriorProfileSpec::default()
-                    },
-                )))
+                    }),
+                ))
                 .expect("tilt");
         }
         builder
-            .commit(change(MechanicalChange::Battery(
-                BatteryChange::SetEnabled(true),
-            )))
+            .commit(board_edit(
+                &target,
+                MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+            ))
             .expect("enable battery");
         if follow {
             let (nudged_doc, _) = builder
-                .commit(change(MechanicalChange::Battery(
-                    BatteryChange::SetFollowUnderside(true),
-                )))
+                .commit(board_edit(
+                    &target,
+                    MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
+                ))
                 .expect("enable follow_underside");
-            let (eff, contours) =
-                effective_document_with_contours(&nudged_doc, &target, &accepted).expect("eff");
-            let after_toggle = CoreEngine::resolve_mechanical(&eff, &contours);
+            let after_toggle = resolve_effective_with(&nudged_doc, &target, &accepted);
             assert!(
                 !after_toggle.generation_blocked,
                 "[{label}] enabling follow_underside must not self-block: {:?}",
@@ -1948,11 +1889,12 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
             );
         }
         let (final_doc, _) = builder
-            .commit(change(MechanicalChange::Battery(BatteryChange::AutoPlace)))
+            .commit(board_edit(
+                &target,
+                MechanicalChange::Battery(BatteryChange::AutoPlace),
+            ))
             .expect("auto-place must succeed");
-        let (eff, contours) =
-            effective_document_with_contours(&final_doc, &target, &accepted).expect("eff");
-        let assembly = CoreEngine::resolve_mechanical(&eff, &contours);
+        let assembly = resolve_effective_with(&final_doc, &target, &accepted);
         let errors: Vec<_> = assembly
             .diagnostics
             .iter()
@@ -2076,15 +2018,7 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
             pcb_errors.is_empty(),
             "seam {parting_seam_z:?}: PCB errors: {pcb_errors:?}"
         );
-        let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                &doc,
-                &MechanicalTarget::Board {
-                    board_id: "demo-board".into(),
-                },
-            )
-            .expect("effective_document");
-        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        let assembly = resolve_effective(&doc, &board_target("demo-board"));
         let case_errors: Vec<_> = assembly
             .diagnostics
             .iter()
@@ -2110,26 +2044,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     use boardstudio_core_mechanical_compilers::mechanical::change::PartMountingChange;
     use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, Severity, SocketKind};
 
-    let target = MechanicalTarget::Board {
-        board_id: "demo-board".into(),
-    };
-    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: target.clone(),
-            change,
-            mounting_hole: None,
-        }),
-    };
-    let resolve_all = |doc: &ProjectDoc| {
-        let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                doc, &target,
-            )
-            .expect("effective_document");
-        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
-        let prepared = CoreEngine::prepare_case(&assembly.case).expect("prepare_case");
-        (assembly, prepared)
-    };
+    let target = board_target("demo-board");
     let port_cuts = |prepared: &boardstudio_model::model::PreparedCaseAssemblyIR| {
         prepared
             .bodies
@@ -2140,7 +2055,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
 
     let doc = build_demo("Split 42");
     let (from, out) = mcu_left_usb_ray(&doc);
-    let (baseline_assembly, baseline_prepared) = resolve_all(&doc);
+    let (baseline_assembly, baseline_prepared) = resolve_prepared(&doc, &target);
     assert!(
         !baseline_assembly.generation_blocked
             && baseline_assembly
@@ -2162,12 +2077,13 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     };
     let mut builder = DemoBuilder::open(doc).expect("open");
     let (seated_doc, _) = builder
-        .commit(change(MechanicalChange::PartMounting(
-            PartMountingChange::SetSocket {
+        .commit(board_edit(
+            &target,
+            MechanicalChange::PartMounting(PartMountingChange::SetSocket {
                 part_id: "mcu-left".into(),
                 socket: Some(socket),
-            },
-        )))
+            }),
+        ))
         .expect("seat mcu-left on Mill-Max 315");
     let seated_part = seated_doc
         .parts
@@ -2176,7 +2092,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
         .expect("mcu-left");
     assert_eq!(seated_part.socket_kind(), Some(socket));
 
-    let (seated_assembly, seated_prepared) = resolve_all(&seated_doc);
+    let (seated_assembly, seated_prepared) = resolve_prepared(&seated_doc, &target);
     let seated_errors: Vec<_> = seated_assembly
         .diagnostics
         .iter()
@@ -2226,7 +2142,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
         .find(|part| part.id == "mcu-left")
         .expect("mcu-left");
     assert_eq!(reloaded_part.socket_kind(), Some(socket));
-    let (reloaded_assembly, _) = resolve_all(&reloaded);
+    let (reloaded_assembly, _) = resolve_prepared(&reloaded, &target);
     assert!(
         !reloaded_assembly.generation_blocked
             && reloaded_assembly
@@ -2248,30 +2164,11 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
 fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
     use boardstudio_model::model::{SeamGasketSpec, Severity, ShellOverlapSpec, TwoPieceSpec};
 
-    let target = MechanicalTarget::Board {
-        board_id: "demo-board".into(),
-    };
-    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: target.clone(),
-            change,
-            mounting_hole: None,
-        }),
-    };
-    let resolve_all = |doc: &ProjectDoc| {
-        let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                doc, &target,
-            )
-            .expect("effective_document");
-        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
-        let prepared = CoreEngine::prepare_case(&assembly.case).expect("prepare_case");
-        (assembly, prepared)
-    };
+    let target = board_target("demo-board");
 
     let doc = build_demo("Split 42");
     let (from, out) = mcu_left_usb_ray(&doc);
-    let (baseline_assembly, baseline_prepared) = resolve_all(&doc);
+    let (baseline_assembly, baseline_prepared) = resolve_prepared(&doc, &target);
     let baseline_json = serde_json::to_value(&baseline_prepared).expect("serialize");
     let gasket_with_overlap = |doc: &ProjectDoc, overlap: ShellOverlapSpec| {
         let mut arch = doc
@@ -2307,7 +2204,10 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
     let overlap_arch = gasket_with_overlap(&doc, overlap);
     let mut builder = DemoBuilder::open(doc).expect("open");
     let (overlapped_doc, _) = builder
-        .commit(change(MechanicalChange::SetArchitecture(overlap_arch)))
+        .commit(board_edit(
+            &target,
+            MechanicalChange::SetArchitecture(overlap_arch),
+        ))
         .expect("overlap");
     assert!(
         matches!(
@@ -2319,7 +2219,7 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
         ),
         "overlap switch must persist the skirt spec"
     );
-    let (overlapped_assembly, overlapped_prepared) = resolve_all(&overlapped_doc);
+    let (overlapped_assembly, overlapped_prepared) = resolve_prepared(&overlapped_doc, &target);
     let overlap_errors: Vec<_> = overlapped_assembly
         .diagnostics
         .iter()
@@ -2363,9 +2263,12 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
     };
     let sealed_arch = gasket_with_overlap(&overlapped_doc, sealed_overlap);
     let (sealed_doc, _) = builder
-        .commit(change(MechanicalChange::SetArchitecture(sealed_arch)))
+        .commit(board_edit(
+            &target,
+            MechanicalChange::SetArchitecture(sealed_arch),
+        ))
         .expect("seam gasket");
-    let (sealed_assembly, _) = resolve_all(&sealed_doc);
+    let (sealed_assembly, _) = resolve_prepared(&sealed_doc, &target);
     let sealed_errors: Vec<_> = sealed_assembly
         .diagnostics
         .iter()
@@ -2387,9 +2290,12 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
     };
     let tight_arch = gasket_with_overlap(&overlapped_doc, tight_overlap);
     let (tight_doc, _) = builder
-        .commit(change(MechanicalChange::SetArchitecture(tight_arch)))
+        .commit(board_edit(
+            &target,
+            MechanicalChange::SetArchitecture(tight_arch),
+        ))
         .expect("tight skirt");
-    let (tight_assembly, tight_prepared) = resolve_all(&tight_doc);
+    let (tight_assembly, tight_prepared) = resolve_prepared(&tight_doc, &target);
     assert!(
         !tight_assembly.generation_blocked
             && tight_assembly
@@ -2421,26 +2327,7 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
 fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb() {
     use boardstudio_model::model::{Severity, StackLayerKind, StackLayerSpec};
 
-    let target = MechanicalTarget::Board {
-        board_id: "demo-board".into(),
-    };
-    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: target.clone(),
-            change,
-            mounting_hole: None,
-        }),
-    };
-    let resolve_all = |doc: &ProjectDoc| {
-        let (eff_doc, eff_contours) =
-            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
-                doc, &target,
-            )
-            .expect("effective_document");
-        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
-        let prepared = CoreEngine::prepare_case(&assembly.case).expect("prepare_case");
-        (assembly, prepared)
-    };
+    let target = board_target("demo-board");
     let layers_with_bezel = |thickness: f64| {
         vec![
             StackLayerSpec {
@@ -2478,13 +2365,14 @@ fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb(
     let (from, out) = mcu_left_usb_ray(&doc);
     let mut builder = DemoBuilder::open(doc).expect("open");
     let (thin_doc, _) = builder
-        .commit(change(MechanicalChange::SetArchitecture(
-            EnclosureArchitecture::Sandwich {
+        .commit(board_edit(
+            &target,
+            MechanicalChange::SetArchitecture(EnclosureArchitecture::Sandwich {
                 layers: layers_with_bezel(1.0),
-            },
-        )))
+            }),
+        ))
         .expect("thin bezel");
-    let (thin_assembly, thin_prepared) = resolve_all(&thin_doc);
+    let (thin_assembly, thin_prepared) = resolve_prepared(&thin_doc, &target);
     let headroom: Vec<_> = thin_assembly
         .diagnostics
         .iter()
@@ -2517,13 +2405,14 @@ fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb(
     );
 
     let (thick_doc, _) = builder
-        .commit(change(MechanicalChange::SetArchitecture(
-            EnclosureArchitecture::Sandwich {
+        .commit(board_edit(
+            &target,
+            MechanicalChange::SetArchitecture(EnclosureArchitecture::Sandwich {
                 layers: layers_with_bezel(8.0),
-            },
-        )))
+            }),
+        ))
         .expect("thick bezel");
-    let (thick_assembly, thick_prepared) = resolve_all(&thick_doc);
+    let (thick_assembly, thick_prepared) = resolve_prepared(&thick_doc, &target);
     assert!(
         thick_assembly
             .diagnostics
