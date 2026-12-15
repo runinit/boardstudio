@@ -1032,6 +1032,19 @@ pub struct SandwichFitReport {
     pub min_recommended_top_z: Option<f64>,
 }
 
+impl SandwichFitReport {
+    /// Absolute target for an actionable Fit to components edit.
+    pub fn fit_target(&self) -> Option<f64> {
+        let top = self.upper.as_ref()?.top_z;
+        // Applying the saved thickness delta and adding the frame base back
+        // can land one ULP below the recommendation. Avoid a second edit for
+        // that rounding residue, but never suppress a required USB roof raise.
+        let needs_roof = matches!(self.usb, Some(SandwichUsbResolution::RaiseTopCase { .. }));
+        self.min_recommended_top_z
+            .filter(|target| top < *target && (needs_roof || top.next_up() < *target))
+    }
+}
+
 /// Computes [`SandwichFitReport`] for `layers` at `datums`.
 ///
 /// `usb` is the resolved USB corridor Z band (`None` skips USB resolution);
@@ -1570,6 +1583,21 @@ mod tests {
             Some(8.0),
             "repeated Fit must be idempotent"
         );
+
+        let fractional = sandwich_set_upper_thickness(&layers, 3.3).unwrap();
+        let report_for = |layers: &[StackLayerSpec]| {
+            sandwich_fit_report(layers, &datums, Some((4.0, 6.51)), 0.0, None, 0.5, None)
+        };
+        let target = report_for(&fractional).fit_target().unwrap();
+        assert_eq!(target, 8.51);
+        let fitted = sandwich_raise_top_to_fit(&fractional, &datums, target).unwrap();
+        let after = report_for(&fitted);
+        let upper = after.upper.as_ref().unwrap();
+        assert_eq!(upper.thickness_mm, 3.3 + (8.51 - 8.3));
+        assert_eq!(upper.top_z, 8.509999999999998);
+        assert_eq!(after.fit_target(), None);
+        let roof = sandwich_fit_report(&fitted, &datums, Some((4.0, 7.01)), 0.0, None, 0.0, None);
+        assert_eq!(roof.fit_target(), Some(8.51));
     }
 
     // P1.2: pin nontrivial fractional Sandwich arithmetic exactly (assert_eq!,

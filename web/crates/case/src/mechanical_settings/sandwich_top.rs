@@ -122,6 +122,7 @@ pub(crate) mod ui {
             config.clearance,
             None,
         );
+        let fit_target = fit.fit_target();
         let Some(upper) = fit.upper.filter(|upper| {
             sandwich_has_adjustable_upper(layers, plate_bottom, plate_top, Some(upper))
         }) else {
@@ -237,31 +238,26 @@ pub(crate) mod ui {
                     p { class: "od-hint", "The corridor clears the bezel stock, so a top-edge notch cannot release it." }
                 }
             }
-            {
-                let fit_target = min_top.filter(|top| upper.top_z < *top);
-                rsx! {
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        disabled: fit_target.is_none(),
-                        onclick: {
-                            let layers = layers.clone();
-                            let datums = datums.clone();
-                            move |_| {
-                                if let Some(target) = fit_target
-                                    && let Some(next) =
-                                        sandwich_raise_top_to_fit(&layers, &datums, target)
-                                {
-                                    send.send(MechanicalSettingsPatch::SetArchitecture(
-                                        EnclosureArchitecture::Sandwich { layers: next },
-                                    ));
-                                }
-                            }
-                        },
-                        "Fit to components"
+            Button {
+                variant: ButtonVariant::Secondary,
+                disabled: fit_target.is_none(),
+                onclick: {
+                    let layers = layers.clone();
+                    let datums = datums.clone();
+                    move |_| {
+                        if let Some(target) = fit_target
+                            && let Some(next) =
+                                sandwich_raise_top_to_fit(&layers, &datums, target)
+                        {
+                            send.send(MechanicalSettingsPatch::SetArchitecture(
+                                EnclosureArchitecture::Sandwich { layers: next },
+                            ));
+                        }
                     }
-                    p { class: "od-hint", "Raises the upper frame to clear mounted parts and USB. Switch and keycap access still validate automatically." }
-                }
+                },
+                "Fit to components"
             }
+            p { class: "od-hint", "Raises the upper frame to clear mounted parts and USB. Switch and keycap access still validate automatically." }
         }
     }
 }
