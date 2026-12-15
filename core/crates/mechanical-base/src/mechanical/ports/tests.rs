@@ -793,71 +793,34 @@ fn top_port_housing() -> Vec<CaseIR> {
 }
 
 #[test]
-fn apply_ports_merges_a_single_body_port_a_film_above_the_seam_into_the_seam() {
-    // Port bottom 0.1 mm above the top body's base (the parting seam) would
-    // leave an unprintable 0.1 mm floor; the cut extends to the seam instead.
-    let mut bodies = top_port_housing();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", top_body_port(3.6, 4.0))],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
-    assert!(findings.is_empty(), "{findings:?}");
-    let port_cuts = cuts(&bodies[1]);
-    let [cut] = port_cuts.as_slice() else {
-        panic!("expected one snapped cut");
-    };
-    assert_close(cut.1, 3.5);
-    assert_close(cut.2 - cut.1, 4.1);
-    assert!(cuts(&bodies[0]).is_empty());
-}
-
-#[test]
-fn apply_ports_merges_a_single_body_port_a_film_below_the_top_face_into_it() {
-    // Top body spans 3.5..11.0; a port ending 0.1 mm below its top merges up.
-    let mut bodies = top_port_housing();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", top_body_port(6.9, 4.0))],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
-    assert!(findings.is_empty(), "{findings:?}");
-    let port_cuts = cuts(&bodies[1]);
-    let [cut] = port_cuts.as_slice() else {
-        panic!("expected one snapped cut");
-    };
-    assert_close(cut.1, 6.9);
-    assert_close(cut.2 - cut.1, 4.1);
-}
-
-#[test]
-fn apply_ports_keeps_a_single_body_port_with_a_printable_floor() {
-    // A 1.0 mm floor above the seam is printable stock, not a film.
-    let mut bodies = top_port_housing();
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        &[auto_port("mcu", top_body_port(4.5, 4.0))],
-        &[],
-        &[],
-        &configuration("board"),
-        &mut findings,
-    );
-    assert!(findings.is_empty(), "{findings:?}");
-    let port_cuts = cuts(&bodies[1]);
-    let [cut] = port_cuts.as_slice() else {
-        panic!("expected one unsnapped cut");
-    };
-    assert_close(cut.1, 4.5);
-    assert_close(cut.2 - cut.1, 4.0);
+fn apply_ports_snaps_only_thin_films_on_single_body_ports() {
+    // The top shell spans 3.5..11.0 mm. Remove a 0.1 mm film against either
+    // face, but keep a printable 1.0 mm floor above the parting seam.
+    for (case, z, expected_z, expected_height) in [
+        ("near seam", 3.6, 3.5, 4.1),
+        ("near roof", 6.9, 6.9, 4.1),
+        ("printable floor", 4.5, 4.5, 4.0),
+    ] {
+        let mut bodies = top_port_housing();
+        let lower = bodies[0].clone();
+        let mut findings = Vec::new();
+        apply_ports(
+            &mut bodies,
+            &[auto_port("mcu", top_body_port(z, 4.0))],
+            &[],
+            &[],
+            &configuration("board"),
+            &mut findings,
+        );
+        let port_cuts = cuts(&bodies[1]);
+        let [cut] = port_cuts.as_slice() else {
+            panic!("{case}: expected one upper cut, got {}", port_cuts.len());
+        };
+        assert_close(cut.1, expected_z);
+        assert_close(cut.2 - cut.1, expected_height);
+        assert_eq!(bodies[0], lower, "{case}");
+        assert!(findings.is_empty(), "{case}: {findings:?}");
+    }
 }
 
 #[test]
