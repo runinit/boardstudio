@@ -2960,6 +2960,33 @@ fn deep_overlap_keeps_bottom_up_screw_installation() {
 }
 
 #[test]
+fn blocked_closure_keeps_live_overlap_perimeters() {
+    let mut closure = magnet_closure();
+    if let CaseClosureSpec::Magnets { min_per_half, .. } = &mut closure {
+        *min_per_half = 100;
+    }
+    let (_, _, blocked) = resolve_with_closure(closure, Some(overlap_spec(None)));
+    assert!(blocked.generation_blocked);
+    let live = blocked.live_placement.as_ref().unwrap();
+    assert!(live.gasket.is_some());
+    let (_, _, valid) = resolve_with_closure(magnet_closure(), Some(overlap_spec(None)));
+    let expected = valid.live_placement.as_ref().unwrap();
+    // The generic fallback can supply a gasket but lacks the planned key window.
+    let windows = &expected.magnetic_shell.as_ref().unwrap().top_cutouts;
+    assert!(!windows.is_empty());
+    assert_eq!(&live.magnetic_shell.as_ref().unwrap().top_cutouts, windows);
+    assert_ne!(
+        expected.outer_shell_contours,
+        expected.structural_shell_contours
+    );
+    assert_eq!(live.outer_shell_contours, expected.outer_shell_contours);
+    assert_eq!(
+        live.structural_shell_contours,
+        expected.structural_shell_contours
+    );
+}
+
+#[test]
 fn over_limit_drop_blocks_with_maximum_drop() {
     let (_, _, plain) =
         resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
@@ -2969,6 +2996,17 @@ fn over_limit_drop_blocks_with_maximum_drop() {
     over.drop_mm = parting - (bottom_z + 0.5) + 1.0;
     let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(over));
     assert!(assembly.generation_blocked);
+    let live = assembly.live_placement.as_ref().unwrap();
+    assert!(live.gasket.is_some());
+    assert_eq!(live.outer_shell_contours, live.structural_shell_contours);
+    assert_eq!(
+        live.structural_shell_contours,
+        plain
+            .live_placement
+            .as_ref()
+            .unwrap()
+            .structural_shell_contours
+    );
     assert!(
         assembly
             .diagnostics

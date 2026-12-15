@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 /// Accumulates direct `BodyOp` emission state for the two gasket shells.
 /// Openings lower to `SubtractPrism` ops with `opening:{index}` IDs, and the
 /// staged feature ops append in supports-then-seats order.
-struct ShellAssemblyState {
+pub(super) struct ShellAssemblyState {
+    underside: Option<ResolvedUnderside>,
+    section: Result<Option<ShellSection>, String>,
     openings: Vec<CaseOpening>,
     top_openings: Vec<CaseOpening>,
     bottom_features: Vec<BodyOp>,
@@ -194,14 +196,14 @@ impl InternalGasket<'_> {
     pub(super) fn build_case(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        openings: Vec<CaseOpening>,
+        shells: ShellAssemblyState,
         out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let mut live_grooves: Option<Vec<CaseOpening>> = None;
         let mut live_step_interior: Option<Vec<Contour>> = None;
         let res = self.build_case_inner(
             chosen,
-            openings,
+            shells,
             out,
             &mut live_grooves,
             &mut live_step_interior,
@@ -213,23 +215,13 @@ impl InternalGasket<'_> {
     fn build_case_inner(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        openings: Vec<CaseOpening>,
+        mut shells: ShellAssemblyState,
         out: &mut CompiledEnclosure,
         live_grooves: &mut Option<Vec<CaseOpening>>,
         live_step_interior: &mut Option<Vec<Contour>>,
     ) -> Result<(), String> {
         self.prepare_plate_for_gasket(chosen, out)?;
 
-        let bottom_semantics: BTreeMap<String, FeatureSemantic> = BTreeMap::new();
-        let top_semantics = bottom_semantics.clone();
-        let mut shells = ShellAssemblyState {
-            top_openings: openings.clone(),
-            openings,
-            bottom_features: vec![],
-            top_features: vec![],
-            bottom_semantics,
-            top_semantics,
-        };
         // Round-cord diameter: the compression free thickness.
         let o_ring_cs = self.compression.free_thickness_mm.clamp(1.5, 4.0);
 
@@ -780,8 +772,10 @@ impl InternalGasket<'_> {
     /// only the top band exterior and the descending skirt below read the
     /// section's expanded shroud. Drops past the tilted lower limit fail here
     /// with the maximum admissible drop.
-    fn overlap_section(&self) -> Result<Option<ShellSection>, String> {
-        self.two_piece
+    pub(super) fn prepare_shells(&self, out: &mut CompiledEnclosure) -> ShellAssemblyState {
+        let underside = self.shell_underside();
+        let section = self
+            .two_piece
             .and_then(|two_piece| two_piece.overlap.as_ref())
             .map(|spec| {
                 resolve_shell_section(
@@ -790,10 +784,28 @@ impl InternalGasket<'_> {
                     self.env.parting,
                     self.env.bottom_z,
                     self.document.revision,
-                    self.shell_underside(),
+                    underside,
                 )
             })
-            .transpose()
+            .transpose();
+        // Publish before closure planning can block. A failed skirt falls back
+        // to the skeleton for live placement, but its error stays deferred
+        // until shell assembly so earlier diagnostics retain precedence.
+        out.structural_shell_contours = self.outer.to_vec();
+        out.outer_shell_contours = match &section {
+            Ok(Some(section)) => section.skirt_outer.clone(),
+            _ => self.outer.to_vec(),
+        };
+        ShellAssemblyState {
+            underside,
+            section,
+            openings: self.shell_openings.to_vec(),
+            top_openings: self.shell_openings.to_vec(),
+            bottom_features: vec![],
+            top_features: vec![],
+            bottom_semantics: BTreeMap::new(),
+            top_semantics: BTreeMap::new(),
+        }
     }
 
     fn assemble_shells(
@@ -802,10 +814,7 @@ impl InternalGasket<'_> {
         step: Option<LipStepSpec>,
     ) -> Result<(CaseIR, CaseIR, Option<Vec<Contour>>), String> {
         let env = self.env;
-        // Lane D/C marker: the shared section resolves from the preserved
-        // structural `self.outer` (never shrunk). Drops past the lower limit
-        // fail here with the maximum admissible drop.
-        let overlap_section = self.overlap_section()?;
+        let overlap_section = shells.section?;
         let top_z = env.parting + env.top_height;
         let bottom_top = step
             .as_ref()
@@ -823,7 +832,7 @@ impl InternalGasket<'_> {
             bottom_top,
             env.wall,
             dfm::cavity_corner_radius(self.config, "bottom", env.parting - env.floor_z),
-            self.shell_underside(),
+            shells.underside,
             self.outer.to_vec(),
         )?;
         let outer_contours = self.outer.to_vec();
@@ -1091,16 +1100,6 @@ impl InternalGasket<'_> {
                 pockets,
                 bar_rounded,
             });
-        // The exterior shroud — not the structural skeleton — is the
-        // live-placement and USB-reach perimeter under overlap. On resolution
-        // failure the build is already blocked, so fall back to structural.
-        // Wave 3G preserves the structural skeleton directly alongside it.
-        out.structural_shell_contours = self.outer.to_vec();
-        out.outer_shell_contours = self
-            .overlap_section()
-            .ok()
-            .flatten()
-            .map_or_else(|| self.outer.to_vec(), |section| section.skirt_outer);
         out.live_gasket = Some(live_gasket);
         out.live_magnetic_shell = live_magnetic_shell;
     }

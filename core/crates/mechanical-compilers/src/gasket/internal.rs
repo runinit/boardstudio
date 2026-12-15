@@ -260,6 +260,7 @@ pub(super) fn generate(
         two_piece: spec.two_piece,
         env: &env,
     };
+    let shells = gasket.prepare_shells(out);
     gasket.publish_live_outputs(None, None, out);
     gasket.resolve_closures(&caps, &|_| 0., out)?;
     let pair_features = pair_gasket_features(document, config, accepted_contours)?;
@@ -296,7 +297,7 @@ pub(super) fn generate(
     if out.generation_blocked {
         return Ok(());
     }
-    gasket.build_case(&chosen, shell_openings.to_vec(), out)?;
+    gasket.build_case(&chosen, shells, out)?;
     // Lane D2 validates motion post-finalization against the real moving PCB
     // body; staging only clears foam overlap here.
     motion::clear_foam_bodies(config, settings, travel, document.revision, &mut out.bodies)?;
