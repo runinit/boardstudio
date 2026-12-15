@@ -1,6 +1,6 @@
 use super::super::tests::test_support::{
-    apply_edits, battery_24x12, battery_cell, board_target, cell, closure, draft, empty_document,
-    evaluator, fixture_gasket_layout, gasket_with, keepout, magnets_spec, mount,
+    apply_edits, battery_24x12, battery_cell, board_target, boss, cell, closure, draft,
+    empty_document, evaluator, fixture_gasket_layout, gasket_with, keepout, magnets_spec, mount,
     placement_snapshot as snapshot, plain_hole, rail_spec, split_pair_rigid_fixture,
     support_with_anchor as support, suspension, switch_mx_doc, switch_under_doc, test_rail, v,
     valid_pair_hardware,
@@ -3923,13 +3923,27 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
     assert_close(restored_tower.width, orig_tower.width);
 }
 
-#[test]
-fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overlap() {
-    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+fn linked_mount_feature(id: &str, mount: &Mount) -> MechanicalFeature {
+    MechanicalFeature {
+        id: id.into(),
+        kind: MechanicalFeatureKind::Mount,
+        author: "left".into(),
+        value: MechanicalFeatureValue::Mount {
+            mount: mount.clone(),
+        },
+        members: ["left", "right"]
+            .into_iter()
+            .map(|instance_id| MechanicalFeatureMember {
+                instance_id: instance_id.into(),
+                feature_id: mount.id.clone(),
+                state: MechanicalFeatureState::Linked,
+            })
+            .collect(),
+    }
+}
 
-    // Left half has a shallow flush battery away from (80, 35).
-    let mut left_cfg = rigid_configuration("board");
-    left_cfg.battery = Some(battery_cell(
+fn shallow_cell_away_from_sw9() -> MechanicalBattery {
+    battery_cell(
         v(25.0, 35.0),
         v(35.0, 35.0),
         Vec3 {
@@ -3940,15 +3954,17 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
         0.0,
         false,
         false,
-    ));
-    let m_shared_mount = Mount {
-        id: "m_shared".into(),
-        at: v(15.0, 15.0),
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.4),
-        height: Some(2.0),
-    };
+    )
+}
+
+#[test]
+fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overlap() {
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+
+    // Left half has a shallow flush battery away from (80, 35).
+    let mut left_cfg = rigid_configuration("board");
+    left_cfg.battery = Some(shallow_cell_away_from_sw9());
+    let m_shared_mount = mount("m_shared", v(15.0, 15.0), 2.2, 4.4, Some(2.0));
     left_cfg.mounts = vec![m_shared_mount.clone()];
     let left_doc = switch_under_doc(left_cfg.clone());
     let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
@@ -3978,26 +3994,7 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
     pair_left_cfg.mounts.clear();
     let mut pair_right_cfg = right_cfg.clone();
     pair_right_cfg.mounts.clear();
-    let shared_feature = MechanicalFeature {
-        id: "pair-m-shared".into(),
-        kind: MechanicalFeatureKind::Mount,
-        author: "left".into(),
-        value: MechanicalFeatureValue::Mount {
-            mount: m_shared_mount,
-        },
-        members: vec![
-            MechanicalFeatureMember {
-                instance_id: "left".into(),
-                feature_id: "m_shared".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-            MechanicalFeatureMember {
-                instance_id: "right".into(),
-                feature_id: "m_shared".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-        ],
-    };
+    let shared_feature = linked_mount_feature("pair-m-shared", &m_shared_mount);
     doc.hardware = Some(valid_pair_hardware(
         &pair_left_cfg,
         &pair_right_cfg,
@@ -4033,12 +4030,8 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
     let mut draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
     let moved_mount = PlacementItem::Mount {
         mount: Mount {
-            id: "m_shared".into(),
             at: v(80.0, 35.0),
-            kind: MountKind::Boss,
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.4),
-            height: Some(2.0),
+            ..m_shared_mount
         },
         collection: MountCollection::Suspension,
     };
@@ -4191,18 +4184,7 @@ fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
     let mut left_cfg = rigid_configuration("board");
     left_cfg.architecture = gasket_arch.clone();
     left_cfg.closure_mounts = None;
-    left_cfg.battery = Some(battery_cell(
-        v(25.0, 35.0),
-        v(35.0, 35.0),
-        Vec3 {
-            x: 14.0,
-            y: 10.0,
-            z: 2.0,
-        },
-        0.0,
-        false,
-        false,
-    ));
+    left_cfg.battery = Some(shallow_cell_away_from_sw9());
     let left_doc = switch_under_doc(left_cfg.clone());
     let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
     assert!(
@@ -4552,42 +4534,50 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
     assert_close(authored_bore.z_band.1, authored_z_to);
 }
 
+fn shallow_split_cells() -> (MechanicalBattery, MechanicalBattery) {
+    (
+        battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0)),
+        battery_24x12(v(40.0, 0.0), v(54.0, 0.0)),
+    )
+}
+
+fn half_target(id: &str) -> MechanicalTarget {
+    MechanicalTarget::Instance {
+        instance_id: id.into(),
+    }
+}
+
+fn resolve_half(
+    doc: &ProjectDoc,
+    target: &MechanicalTarget,
+) -> (ProjectDoc, MechanicalInputs, MechanicalAssembly) {
+    let (effective, contours) =
+        crate::mechanical::inputs::effective_document(doc, target).expect("effective doc");
+    let config = effective.mechanical.as_ref().expect("effective cfg");
+    let inputs = inputs_for_doc(&effective, config, &contours);
+    let assembly = crate::mechanical::resolve(&effective, &contours);
+    (effective, inputs, assembly)
+}
+
 #[test]
 fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withholds_mismatch() {
-    use crate::mechanical::inputs::effective_document;
-
-    let left_shallow_cell = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
-    let mut left_deeper_cell = left_shallow_cell.clone();
-    left_deeper_cell.at = v(15.0, 0.0);
-    left_deeper_cell.cable_exit = v(29.0, 0.0);
-    let mut right_shallow_cell = left_shallow_cell.clone();
-    right_shallow_cell.at = v(40.0, 0.0);
-    right_shallow_cell.cable_exit = v(54.0, 0.0);
+    let (left_shallow_cell, right_shallow_cell) = shallow_split_cells();
+    let left_deeper_cell = battery_24x12(v(15.0, 0.0), v(29.0, 0.0));
     let mut right_deeper_cell = right_shallow_cell.clone();
     right_deeper_cell.size.z = 10.0;
 
-    let left_target = MechanicalTarget::Instance {
-        instance_id: "left".into(),
-    };
-    let right_target = MechanicalTarget::Instance {
-        instance_id: "right".into(),
-    };
+    let left_target = half_target("left");
+    let right_target = half_target("right");
 
     let build_half_state = |doc: &ProjectDoc, target: &MechanicalTarget| {
-        let (eff_doc, eff_contours) = effective_document(doc, target).expect("effective doc");
-        let cfg = eff_doc.mechanical.clone().expect("effective cfg");
-        let assembly = crate::mechanical::resolve(&eff_doc, &eff_contours);
+        let (eff_doc, inputs, assembly) = resolve_half(doc, target);
         assert!(
             !assembly.generation_blocked,
             "{target:?} blocked: {:?}",
             assembly.diagnostics
         );
-        let snap = build_live_snapshot(
-            &eff_doc,
-            &inputs_for_doc(&eff_doc, &cfg, &eff_contours),
-            &assembly,
-        );
-        (eff_doc, cfg, assembly, snap)
+        let snap = build_live_snapshot(&eff_doc, &inputs, &assembly);
+        (eff_doc, inputs.configuration, assembly, snap)
     };
 
     // Sub-case A: Both halves start shallow; left moves battery deeper and moves an unauthored
@@ -5090,59 +5080,17 @@ fn closure_boss_preview_matches_compiled_joints_across_architectures() {
 fn suspension_plus_deeper_battery_edit_does_not_initialize_unauthored_closures() {
     use crate::mechanical::inputs::effective_document;
 
-    let shallow_left = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
-    let mut deeper_left = shallow_left.clone();
-    deeper_left.at = v(15.0, 0.0);
-    deeper_left.cable_exit = v(29.0, 0.0);
-    let mut shallow_right = shallow_left.clone();
-    shallow_right.at = v(40.0, 0.0);
-    shallow_right.cable_exit = v(54.0, 0.0);
-
-    let linked_susp = Mount {
-        id: "m-susp".into(),
-        at: v(-35.0, -20.0),
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.4),
-        height: None,
-    };
-    let left_target = MechanicalTarget::Instance {
-        instance_id: "left".into(),
-    };
-    let right_target = MechanicalTarget::Instance {
-        instance_id: "right".into(),
-    };
-    let feature = MechanicalFeature {
-        id: "pair-susp".into(),
-        kind: MechanicalFeatureKind::Mount,
-        author: "left".into(),
-        value: MechanicalFeatureValue::Mount {
-            mount: linked_susp.clone(),
-        },
-        members: vec![
-            MechanicalFeatureMember {
-                instance_id: "left".into(),
-                feature_id: "m-susp".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-            MechanicalFeatureMember {
-                instance_id: "right".into(),
-                feature_id: "m-susp".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-        ],
-    };
-
+    let (shallow_left, shallow_right) = shallow_split_cells();
+    let deeper_left = battery_24x12(v(15.0, 0.0), v(29.0, 0.0));
+    let linked_susp = boss("m-susp", v(-35.0, -20.0), 4.4);
+    let left_target = half_target("left");
+    let right_target = half_target("right");
+    let feature = linked_mount_feature("pair-susp", &linked_susp);
     let (mut doc, board_contours) =
         split_pair_rigid_fixture(shallow_left, shallow_right, 2.0, vec![], vec![feature]);
-    let (eff_left, eff_contours) = effective_document(&doc, &left_target).expect("left effective");
-    let cfg_left = eff_left.mechanical.clone().unwrap();
-    let asm_left = crate::mechanical::resolve(&eff_left, &eff_contours);
-    let ev = PlacementEvaluator::new(
-        &eff_left,
-        &inputs_for_doc(&eff_left, &cfg_left, &eff_contours),
-        &asm_left,
-    );
+    let (eff_left, inputs, asm_left) = resolve_half(&doc, &left_target);
+    let ev = PlacementEvaluator::new(&eff_left, &inputs, &asm_left);
+    let cfg_left = inputs.configuration;
     let orig_closure_id = asm_left.suggested_mounts[0].mount.id.clone();
 
     // Combined suspension move + deeper battery emits SetSuspensionMounts before Battery.
@@ -5255,80 +5203,25 @@ fn reordered_unauthored_closures_after_pin_and_regenerate_do_not_materialize() {
 
 #[test]
 fn loaded_partner_snapshot_without_floor_datum_blocks_linked_edits() {
-    let shallow_left = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
-    let mut shallow_right = shallow_left.clone();
-    shallow_right.at = v(40.0, 0.0);
-    shallow_right.cable_exit = v(54.0, 0.0);
-    let linked_susp = Mount {
-        id: "m-susp".into(),
-        at: v(-35.0, -20.0),
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.4),
-        height: None,
-    };
-    let feature = MechanicalFeature {
-        id: "pair-susp".into(),
-        kind: MechanicalFeatureKind::Mount,
-        author: "left".into(),
-        value: MechanicalFeatureValue::Mount {
-            mount: linked_susp.clone(),
-        },
-        members: vec![
-            MechanicalFeatureMember {
-                instance_id: "left".into(),
-                feature_id: "m-susp".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-            MechanicalFeatureMember {
-                instance_id: "right".into(),
-                feature_id: "m-susp".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-        ],
-    };
+    let (shallow_left, shallow_right) = shallow_split_cells();
+    let linked_susp = boss("m-susp", v(-35.0, -20.0), 4.4);
+    let feature = linked_mount_feature("pair-susp", &linked_susp);
     let (doc, _) =
         split_pair_rigid_fixture(shallow_left, shallow_right, 2.0, vec![], vec![feature]);
-    let (eff_left, contours) = crate::mechanical::inputs::effective_document(
-        &doc,
-        &MechanicalTarget::Instance {
-            instance_id: "left".into(),
-        },
-    )
-    .unwrap();
-    let cfg_left = eff_left.mechanical.clone().unwrap();
-    let asm_left = crate::mechanical::resolve(&eff_left, &contours);
-    let snap_left = build_live_snapshot(
-        &eff_left,
-        &inputs_for_doc(&eff_left, &cfg_left, &contours),
-        &asm_left,
-    );
-
-    let (eff_right, rc) = crate::mechanical::inputs::effective_document(
-        &doc,
-        &MechanicalTarget::Instance {
-            instance_id: "right".into(),
-        },
-    )
-    .unwrap();
-    let cfg_right = eff_right.mechanical.clone().unwrap();
-    let asm_right = crate::mechanical::resolve(&eff_right, &rc);
-    let mut incomplete_partner = build_live_snapshot(
-        &eff_right,
-        &inputs_for_doc(&eff_right, &cfg_right, &rc),
-        &asm_right,
-    );
+    let (eff_left, left_inputs, asm_left) = resolve_half(&doc, &half_target("left"));
+    let (eff_right, right_inputs, asm_right) = resolve_half(&doc, &half_target("right"));
+    let mut incomplete_partner = build_live_snapshot(&eff_right, &right_inputs, &asm_right);
     incomplete_partner.battery_fit_context = None;
     assert_eq!(incomplete_partner.accepted_floor_z(), None);
 
     let mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
-    let mut ev = PlacementEvaluator::from_snapshot(snap_left, &eff_left, &cfg_left)
+    let mut ev = PlacementEvaluator::new(&eff_left, &left_inputs, &asm_left)
         .with_mirror(Some(mirror))
         .with_mirror_snapshot(Some(incomplete_partner));
     assert!(ev.partner_validation_error().is_some());
 
     // Linked suspension mount must block and omit mirrored fallback geometry.
-    let base = PlacementDraft::from_resolved(&cfg_left, &asm_left);
+    let base = PlacementDraft::from_resolved(&left_inputs.configuration, &asm_left);
     let eval_susp = ev.evaluate_item(
         &base,
         &PlacementItem::Mount {
@@ -5365,18 +5258,9 @@ fn loaded_partner_snapshot_without_floor_datum_blocks_linked_edits() {
 
 #[test]
 fn existing_member_local_mount_without_pair_record_stays_unmirrored() {
-    let shallow_left = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
-    let mut shallow_right = shallow_left.clone();
-    shallow_right.at = v(40.0, 0.0);
-    shallow_right.cable_exit = v(54.0, 0.0);
-    let local_mount = Mount {
-        id: "m-local".into(),
-        at: v(-40.0, 0.0), // Mirroring onto (40, 0) would hit partner battery.
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.4),
-        height: None,
-    };
+    let (shallow_left, shallow_right) = shallow_split_cells();
+    // Mirroring onto (40, 0) would hit partner battery.
+    let local_mount = boss("m-local", v(-40.0, 0.0), 4.4);
     let (doc, _) = split_pair_rigid_fixture(
         shallow_left,
         shallow_right,
@@ -5396,24 +5280,11 @@ fn existing_member_local_mount_without_pair_record_stays_unmirrored() {
     };
     assert!(mirror.project_for_partner(&item).is_none());
 
-    let (eff_left, contours) = crate::mechanical::inputs::effective_document(
-        &doc,
-        &MechanicalTarget::Instance {
-            instance_id: "left".into(),
-        },
-    )
-    .unwrap();
-    let cfg_left = eff_left.mechanical.clone().unwrap();
-    let asm_left = crate::mechanical::resolve(&eff_left, &contours);
-    let snap_left = build_live_snapshot(
-        &eff_left,
-        &inputs_for_doc(&eff_left, &cfg_left, &contours),
-        &asm_left,
-    );
-    let mut ev = PlacementEvaluator::from_snapshot(snap_left, &eff_left, &cfg_left)
+    let (eff_left, inputs, asm_left) = resolve_half(&doc, &half_target("left"));
+    let mut ev = PlacementEvaluator::new(&eff_left, &inputs, &asm_left)
         .with_mirror(Some(mirror))
         .with_mirror_snapshot_result(Err("partner unavailable".into()));
-    let draft = PlacementDraft::from_resolved(&cfg_left, &asm_left);
+    let draft = PlacementDraft::from_resolved(&inputs.configuration, &asm_left);
     let eval = ev.evaluate_item(&draft, &item);
     assert!(eval.mirrored.is_none());
     assert!(
@@ -6344,14 +6215,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
     };
 
     // 1. Local half: move ONLY mount into CNC annulus (inner edge 41.5: outside 41.3 keepout, inside 41.7213 pocket).
-    let local_mount = Mount {
-        id: "m_local".into(),
-        at: v(20.0, 50.0),
-        kind: MountKind::Boss,
-        hole_diameter: 2.0,
-        boss_diameter: Some(4.4),
-        height: Some(2.0),
-    };
+    let local_mount = mount("m_local", v(20.0, 50.0), 2.0, 4.4, Some(2.0));
     let local_cfg = cnc_cfg_with(v(50.0, 35.0), v(62.0, 35.0), local_mount.clone());
     let mut local_doc = switch_document(vec![], vec![]);
     local_doc.mechanical = Some(local_cfg.clone());
@@ -6398,14 +6262,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
     );
 
     // 2. Mirrored split partner: move left mount so mirrored partner enters right half's CNC pocket annulus.
-    let m_shared_mount = Mount {
-        id: "m_shared".into(),
-        at: v(20.0, 50.0),
-        kind: MountKind::Boss,
-        hole_diameter: 2.0,
-        boss_diameter: Some(4.4),
-        height: Some(2.0),
-    };
+    let m_shared_mount = mount("m_shared", v(20.0, 50.0), 2.0, 4.4, Some(2.0));
     let mut left_cfg = rigid_configuration("board");
     left_cfg.mounts = vec![m_shared_mount.clone()];
     left_cfg.closure_mounts = None;
@@ -6440,26 +6297,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
     pair_left_cfg.mounts.clear();
     let mut pair_right_cfg = right_cfg.clone();
     pair_right_cfg.mounts.clear();
-    let shared_feature = MechanicalFeature {
-        id: "pair-m-shared".into(),
-        kind: MechanicalFeatureKind::Mount,
-        author: "left".into(),
-        value: MechanicalFeatureValue::Mount {
-            mount: m_shared_mount.clone(),
-        },
-        members: vec![
-            MechanicalFeatureMember {
-                instance_id: "left".into(),
-                feature_id: "m_shared".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-            MechanicalFeatureMember {
-                instance_id: "right".into(),
-                feature_id: "m_shared".into(),
-                state: MechanicalFeatureState::Linked,
-            },
-        ],
-    };
+    let shared_feature = linked_mount_feature("pair-m-shared", &m_shared_mount);
     pair_doc.hardware = Some(valid_pair_hardware(
         &pair_left_cfg,
         &pair_right_cfg,
@@ -6519,18 +6357,7 @@ fn mirrored_snapshots_carry_the_structural_split_on_both_halves() {
 
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mut left_cfg = rigid_configuration("board");
-    left_cfg.battery = Some(battery_cell(
-        v(25.0, 35.0),
-        v(35.0, 35.0),
-        Vec3 {
-            x: 14.0,
-            y: 10.0,
-            z: 2.0,
-        },
-        0.0,
-        false,
-        false,
-    ));
+    left_cfg.battery = Some(shallow_cell_away_from_sw9());
     let left_doc = switch_under_doc(left_cfg.clone());
     let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
     let left_snap = build_live_snapshot(
@@ -6552,14 +6379,7 @@ fn mirrored_snapshots_carry_the_structural_split_on_both_halves() {
     }
     // The partner snapshot evaluates structural wall deficits directly: the
     // boss edge touches the wall, below the required setback.
-    let wall_mount = Mount {
-        id: "m_wall".into(),
-        at: v(0.0, 10.0),
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.4),
-        height: None,
-    };
+    let wall_mount = boss("m_wall", v(0.0, 10.0), 4.4);
     let hits = evaluate_drag(
         &right_snap,
         &DragTarget::Mount {
