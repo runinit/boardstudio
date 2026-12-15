@@ -470,6 +470,12 @@ class Smoke:
         """)
         require(result is None, f"Installing packaged renderer probe failed: {result}")
 
+    def select_transform(self, name):
+        self.click("button.dock-transform", name)
+        wait_for(lambda: self.evaluate("""[...document.querySelectorAll(
+            'button.dock-transform[aria-pressed="true"]')].map(el => el.getAttribute('aria-label'))""")
+            == [name], f"{name} active in the Layout dock")
+
     def drag(self):
         self.view_menu("Fit board")
         self.scope("Part")
@@ -486,14 +492,16 @@ class Smoke:
         self.scope("Column")
         before = self.project()
         scene = self.evaluate(SCENE)
-        self.button("Stagger")
-        self.gesture("Stagger cancel", HIT_AREA, scene, cancel=True)
+        # Dock selection does not wire a Stagger transform to the part hit area.
+        # Check activation separately from the ordinary column drag and Escape.
+        self.select_transform("Stagger")
+        self.gesture("Column drag cancel", HIT_AREA, scene, cancel=True)
         wait_for(lambda: self.evaluate(SCENE) == scene, "Escape restoring the scene")
         self.saved()
-        require(self.project() == before, "Stagger cancel wrote an IndexedDB revision")
-        print("PASS Stagger cancel", flush=True)
-        self.button("Offset")
-        self.commit_and_undo("Column Offset tool", HIT_AREA,
+        require(self.project() == before, "Column drag cancel wrote an IndexedDB revision")
+        print("PASS Column drag cancel", flush=True)
+        self.select_transform("Offset")
+        self.commit_and_undo("Column drag", HIT_AREA,
                              matrix_id, "columnCells")
         before_3d = self.project()
         self.observe_3d_drag()
@@ -1364,15 +1372,27 @@ class Smoke:
                 .some(el => el.textContent.trim() === 'Assembly settings'
                     && el.getClientRects().length && !el.disabled)"""):
             self.button("Assembly settings")
-        if self.wall_thickness_value() is None:
-            self.click("summary", "Dimensions & clearances")
+        dimensions = 'details[aria-label="Dimensions & clearances"]'
+        if not self.evaluate("document.querySelector(arguments[0])?.open", dimensions):
+            self.click(dimensions + " > summary")
+        wait_for(lambda: self.evaluate("""[...document.querySelectorAll(arguments[0] + ' input')]
+            .some(el => el.getAttribute('aria-label') === 'Wall thickness' && el.getClientRects().length)""",
+            dimensions), "visible wall thickness control")
         wall_before = wait_for(lambda: self.wall_thickness_value(), "Wall thickness input", 30)
         edited_wall = round(wall_before + 0.1, 2)
+
+        def saved_wall(project):
+            configs = [project.get("mechanical")]
+            configs.extend(i.get("mechanical") for i in (project.get("hardware") or {}).get("instances", []))
+            [wall] = [config["wallThickness"] for config in configs if config]
+            return wall
+
         before_wall = self.project()
         self.set_dimension("Wall thickness", str(edited_wall))
         walled = wait_for(lambda: self.persisted_after(before_wall["revision"]),
                           "wall thickness durable revision", 60)
-        require(abs((self.wall_thickness_value() or 0) - edited_wall) < 0.05,
+        require(abs(saved_wall(walled) - edited_wall) < 0.05
+                and abs((self.wall_thickness_value() or 0) - edited_wall) < 0.05,
                 f"Wall thickness did not settle at {edited_wall}")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry after wall change", 120)
         print("PASS Case wall change regenerated exact geometry", flush=True)
@@ -1385,6 +1405,8 @@ class Smoke:
         self.button("Reset case to defaults")
         reset = wait_for(lambda: self.persisted_after(before_reset["revision"]),
                          "case reset durable revision", 60)
+        # Board reset removes the saved override. The UI resolves the automatic wall.
+        require(mechanical_mounts(reset) == [], "Reset retained a saved mechanical override")
         require(abs((self.wall_thickness_value() or 0) - wall_before) < 0.05,
                 f"Reset did not restore wall thickness {wall_before}")
         reset_lengths = gasket_lengths(reset)
@@ -1397,6 +1419,7 @@ class Smoke:
         self.undo()
         undone = wait_for(lambda: self.persisted_after(reset["revision"]),
                           "case reset durable Undo", 60)
+        require(abs(saved_wall(undone) - edited_wall) < 0.05, "Undo lost the saved wall thickness")
         require(without_revision(undone) == without_revision(walled),
                 "single Undo did not restore the pre-reset case settings")
         require(abs((gasket_lengths(undone).get(support_id) or 0) - target) < 0.25,
@@ -2990,17 +3013,14 @@ def verify_edit(name, field, before, after):
             == {key: value for key, value in after.items() if key != excluded},
             f"{name}: changed unrelated fields in the saved matrix")
     if field == "columnCells":
-        # The Offset tool in Column scope writes one uniform per-cell offset
-        # for every cell in the dragged column; `columnLayout` is not used.
-        require({key: value for key, value in before.items() if key != "cells"}
-                == {key: value for key, value in after.items() if key != "cells"},
-                f"{name}: changed fields besides cells in the saved matrix")
         def cell_offsets(matrix):
             return {(cell["row"], cell["column"]): cell.get("offset") for cell in matrix.get("cells", [])}
         left, right = cell_offsets(before), cell_offsets(after)
         changed = {cell for cell in left.keys() | right.keys() if left.get(cell) != right.get(cell)}
-        require(changed and all(column == 1 for _, column in changed),
-                f"{name}: expected only column 1 cell offsets to change, got {changed}")
+        expected = {(cell["row"], 1) for cell in before["cells"]
+                    if cell["column"] == 1 and cell.get("enabled", True)}
+        require(len(expected) > 1 and changed == expected,
+                f"{name}: expected the whole column {expected}, got {changed}")
         offsets = {json.dumps(right[cell], sort_keys=True) for cell in changed}
         require(len(offsets) == 1 and all(right[cell] for cell in changed),
                 f"{name}: column cell offsets are not one uniform offset: {[right[c] for c in changed]}")
