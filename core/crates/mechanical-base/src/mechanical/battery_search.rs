@@ -346,6 +346,66 @@ pub fn cmp_ranked_candidate(
         .then_with(|| quant_f(a.battery.size.y).cmp(&quant_f(b.battery.size.y)))
 }
 
+fn search_options_valid(options: &BatterySearchOptions) -> bool {
+    [options.size.x, options.size.y, options.size.z]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+        && options.cable_width.is_none_or(|w| w.is_finite() && w > 0.0)
+}
+
+fn candidate_size_pairs(options: &BatterySearchOptions) -> Vec<(f64, f64)> {
+    if options.allow_dimension_swap && (options.size.x - options.size.y).abs() > 1e-6 {
+        vec![
+            (options.size.x, options.size.y),
+            (options.size.y, options.size.x),
+        ]
+    } else {
+        vec![(options.size.x, options.size.y)]
+    }
+}
+
+fn build_search_candidate(
+    options: &BatterySearchOptions,
+    at: Vec2,
+    cable_exit: Vec2,
+    (x, y): (f64, f64),
+    angle_deg: f64,
+    placement: BatteryPlacement,
+) -> MechanicalBattery {
+    MechanicalBattery {
+        at,
+        cable_exit,
+        size: Vec3 {
+            x,
+            y,
+            z: options.size.z,
+        },
+        cable_width: options.cable_width,
+        angle_deg,
+        recess_in_wedge: options.recess_in_wedge,
+        follow_underside: options.follow_underside,
+        recess_in_floor: options.recess_in_floor,
+        preset: options.preset.clone(),
+        placement,
+    }
+}
+
+fn finish_search_outcome(
+    options: &BatterySearchOptions,
+    mut stats: BatterySearchStats,
+    mut ranked: Vec<RankedBatteryCandidate>,
+) -> BatterySearchOutcome {
+    let ref_angle = options.reference_pose.map(|r| r.angle_deg);
+    stats.feasible_candidates = ranked.len();
+    ranked.sort_by(|a, b| cmp_ranked_candidate(a, b, ref_angle));
+    let best = ranked.first().cloned();
+    BatterySearchOutcome {
+        best,
+        finalists: ranked,
+        stats,
+    }
+}
+
 /// Evaluates feasible positions, angles, and cable exits in one unified search
 /// without early-returning on flush spots when recessed spots below stackable
 /// components yield a thinner enclosure.
@@ -379,13 +439,7 @@ pub fn search_best_battery_placement_excluding(
     excluded: &HashSet<CandidateKey>,
 ) -> BatterySearchOutcome {
     let mut stats = BatterySearchStats::default();
-    if [options.size.x, options.size.y, options.size.z]
-        .iter()
-        .any(|v| !v.is_finite() || *v <= 0.0)
-        || options
-            .cable_width
-            .is_some_and(|w| !w.is_finite() || w <= 0.0)
-    {
+    if !search_options_valid(options) {
         return BatterySearchOutcome {
             best: None,
             finalists: Vec::new(),
@@ -456,37 +510,21 @@ pub fn search_best_battery_placement_excluding(
                 .any(|(ring, &has_ctrl)| has_ctrl && polygon_contains(&ring.points, pt))
     };
     let angles = resolve_candidate_angles(ctx, options);
-    let size_pairs: Vec<(f64, f64)> =
-        if options.allow_dimension_swap && (options.size.x - options.size.y).abs() > 1e-6 {
-            vec![
-                (options.size.x, options.size.y),
-                (options.size.y, options.size.x),
-            ]
-        } else {
-            vec![(options.size.x, options.size.y)]
-        };
+    let size_pairs = candidate_size_pairs(options);
 
     let cheap_eval = |positions: &[Vec2]| -> Vec<CoarseEntry> {
         let mut results = Vec::new();
         for &at in positions {
             for (angle_slot, &angle_deg) in angles.iter().enumerate() {
                 for &(x, y) in &size_pairs {
-                    let probe = MechanicalBattery {
+                    let probe = build_search_candidate(
+                        options,
                         at,
-                        cable_exit: at,
-                        size: Vec3 {
-                            x,
-                            y,
-                            z: options.size.z,
-                        },
-                        cable_width: options.cable_width,
+                        at,
+                        (x, y),
                         angle_deg,
-                        recess_in_wedge: options.recess_in_wedge,
-                        follow_underside: options.follow_underside,
-                        recess_in_floor: options.recess_in_floor,
-                        preset: options.preset.clone(),
-                        placement: BatteryPlacement::Manual,
-                    };
+                        BatteryPlacement::Manual,
+                    );
                     let body_points =
                         effective_battery_envelope(&probe, sloped_for_footprint, margin);
                     if mounts
@@ -535,22 +573,14 @@ pub fn search_best_battery_placement_excluding(
                         if !SearchRing::contains(&contour_rings, cable_exit) {
                             continue;
                         }
-                        let battery = MechanicalBattery {
+                        let battery = build_search_candidate(
+                            options,
                             at,
                             cable_exit,
-                            size: Vec3 {
-                                x,
-                                y,
-                                z: options.size.z,
-                            },
-                            cable_width: options.cable_width,
+                            (x, y),
                             angle_deg,
-                            recess_in_wedge: options.recess_in_wedge,
-                            follow_underside: options.follow_underside,
-                            recess_in_floor: options.recess_in_floor,
-                            preset: options.preset.clone(),
-                            placement: BatteryPlacement::Manual,
-                        };
+                            BatteryPlacement::Manual,
+                        );
                         let keepout_points =
                             effective_battery_keepout(&battery, sloped_for_footprint, margin);
                         if mounts
@@ -1030,15 +1060,7 @@ pub fn search_best_battery_placement_excluding(
         }
     }
 
-    let ref_angle = options.reference_pose.map(|r| r.angle_deg);
-    stats.feasible_candidates = ranked.len();
-    ranked.sort_by(|a, b| cmp_ranked_candidate(a, b, ref_angle));
-    let best = ranked.first().cloned();
-    BatterySearchOutcome {
-        best,
-        finalists: ranked,
-        stats,
-    }
+    finish_search_outcome(options, stats, ranked)
 }
 
 /// Resolved search target for an under-controller seat: the controller part
@@ -1066,13 +1088,7 @@ pub fn search_best_under_controller_placement(
     use super::battery_under_controller as under_controller;
 
     let mut stats = BatterySearchStats::default();
-    if [options.size.x, options.size.y, options.size.z]
-        .iter()
-        .any(|v| !v.is_finite() || *v <= 0.0)
-        || options
-            .cable_width
-            .is_some_and(|w| !w.is_finite() || w <= 0.0)
-    {
+    if !search_options_valid(options) {
         return BatterySearchOutcome {
             best: None,
             finalists: Vec::new(),
@@ -1126,15 +1142,7 @@ pub fn search_best_under_controller_placement(
     stats.coarse_positions_tested = positions.len();
     let contour_rings = SearchRing::collect(ctx.board_contours);
     let angles = resolve_candidate_angles(ctx, options);
-    let size_pairs: Vec<(f64, f64)> =
-        if options.allow_dimension_swap && (options.size.x - options.size.y).abs() > 1e-6 {
-            vec![
-                (options.size.x, options.size.y),
-                (options.size.y, options.size.x),
-            ]
-        } else {
-            vec![(options.size.x, options.size.y)]
-        };
+    let size_pairs = candidate_size_pairs(options);
     let mut ranked = Vec::new();
     let mut evaluated: HashSet<CandidateKey> = HashSet::new();
     const MAX_UNDER_CONTROLLER_EXACT_SOLVES: usize = 96;
@@ -1145,24 +1153,16 @@ pub fn search_best_under_controller_placement(
                     if !SearchRing::contains(&contour_rings, cable_exit) {
                         continue;
                     }
-                    let candidate = MechanicalBattery {
-                        at: *at,
+                    let candidate = build_search_candidate(
+                        options,
+                        *at,
                         cable_exit,
-                        size: Vec3 {
-                            x,
-                            y,
-                            z: options.size.z,
-                        },
-                        cable_width: options.cable_width,
-                        angle_deg: *angle_deg,
-                        recess_in_wedge: options.recess_in_wedge,
-                        follow_underside: options.follow_underside,
-                        recess_in_floor: options.recess_in_floor,
-                        preset: options.preset.clone(),
-                        placement: BatteryPlacement::UnderController {
+                        (x, y),
+                        *angle_deg,
+                        BatteryPlacement::UnderController {
                             part_id: target.part_id.into(),
                         },
-                    };
+                    );
                     if !evaluated.insert(candidate_key(&candidate)) {
                         continue;
                     }
@@ -1220,15 +1220,7 @@ pub fn search_best_under_controller_placement(
             }
         }
     }
-    let ref_angle = options.reference_pose.map(|r| r.angle_deg);
-    stats.feasible_candidates = ranked.len();
-    ranked.sort_by(|a, b| cmp_ranked_candidate(a, b, ref_angle));
-    let best = ranked.first().cloned();
-    BatterySearchOutcome {
-        best,
-        finalists: ranked,
-        stats,
-    }
+    finish_search_outcome(options, stats, ranked)
 }
 
 #[cfg(test)]
@@ -1966,5 +1958,110 @@ mod tests {
         let blocked = search_best_under_controller_placement(&ctx, &map, &tall, &target, None);
         assert!(blocked.best.is_none());
         assert_eq!(blocked.stats.feasible_candidates, 0);
+    }
+
+    #[test]
+    fn nonzero_origin_37_deg_search_pins_exact_bits() {
+        let (_document, mount, corridor) = under_controller_search_fixture();
+        let config = rigid_configuration("board");
+        let board = [rectangle(13.25, 17.5, 133.25, 97.5)];
+        let map = KeepoutMap::from_configuration(&config);
+        let ctx = test_ctx(&config, &board, &board);
+        let options = BatterySearchOptions {
+            size: Vec3 {
+                x: 4.0,
+                y: 6.0,
+                z: 2.0,
+            },
+            cable_width: Some(2.0),
+            reference_pose: None,
+            allowed_angles_deg: Some(vec![37.0]),
+            locked_local_exit: None,
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: false,
+            search_margin_mm: 0.3,
+            preset: None,
+            allow_dimension_swap: true,
+        };
+        let manual = search_best_battery_placement(&ctx, &map, &options, &[], None)
+            .best
+            .expect("manual 37 deg candidate");
+        let target = UnderControllerSearchTarget {
+            part_id: "mcu",
+            mount: &mount,
+            corridor: &corridor,
+        };
+        let under = search_best_under_controller_placement(&ctx, &map, &options, &target, None)
+            .best
+            .expect("under-controller 37 deg candidate");
+        assert_eq!(manual.battery.at.x.to_bits(), 0x404aabead054beae);
+        assert_eq!(manual.battery.at.y.to_bits(), 0x404cc00000000000);
+        assert_eq!(manual.battery.cable_exit.x.to_bits(), 0x404c44d1913ee64f);
+        assert_eq!(manual.battery.cable_exit.y.to_bits(), 0x404df42119455beb);
+        assert_eq!(manual.battery.size.x.to_bits(), 0x4010000000000000);
+        assert_eq!(manual.battery.size.y.to_bits(), 0x4018000000000000);
+        assert_eq!(manual.battery.angle_deg.to_bits(), 0x4042800000000000);
+        assert_eq!(manual.fit.enclosure_height_mm.to_bits(), 0x4027333333333333);
+
+        assert_eq!(under.battery.at.x.to_bits(), 0x4034000000000000);
+        assert_eq!(under.battery.at.y.to_bits(), 0x403f451eb851eb86);
+        assert_eq!(under.battery.cable_exit.x.to_bits(), 0x40370252bf2d65cc);
+        assert_eq!(under.battery.cable_exit.y.to_bits(), 0x403b46ddd6088873);
+        assert_eq!(under.battery.size.x.to_bits(), 0x4010000000000000);
+        assert_eq!(under.battery.size.y.to_bits(), 0x4018000000000000);
+        assert_eq!(under.battery.angle_deg.to_bits(), 0x4042800000000000);
+        assert_eq!(under.fit.enclosure_height_mm.to_bits(), 0x4027333333333333);
+        assert_eq!(under.min_clearance_mm.to_bits(), 0x40043799c39bd60c);
+    }
+
+    #[test]
+    fn under_controller_search_respects_96_solve_cap_and_dimension_swap() {
+        let (_document, mount, corridor) = under_controller_search_fixture();
+        let config = rigid_configuration("board");
+        let board = [rectangle(0.0, 0.0, 60.0, 60.0)];
+        let map = KeepoutMap::from_configuration(&config);
+        let ctx = test_ctx(&config, &board, &board);
+        // Only the swapped (4 x 18 -> 18 x 4? no, 18 x 4 swaps to 4 x 18) cell
+        // fits the ~12.7 mm wide corridor.
+        let swap_only = BatterySearchOptions {
+            size: Vec3 {
+                x: 18.0,
+                y: 4.0,
+                z: 2.0,
+            },
+            cable_width: Some(2.0),
+            reference_pose: None,
+            allowed_angles_deg: Some(vec![0.0]),
+            locked_local_exit: None,
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: false,
+            search_margin_mm: 0.3,
+            preset: None,
+            allow_dimension_swap: true,
+        };
+        let target = UnderControllerSearchTarget {
+            part_id: "mcu",
+            mount: &mount,
+            corridor: &corridor,
+        };
+        let swapped = search_best_under_controller_placement(&ctx, &map, &swap_only, &target, None);
+        let best = swapped.best.expect("dimension swap must fit corridor");
+        assert_eq!(best.battery.size.x, 4.0);
+        assert_eq!(best.battery.size.y, 18.0);
+
+        let many = BatterySearchOptions {
+            size: Vec3 {
+                x: 4.0,
+                y: 6.0,
+                z: 2.0,
+            },
+            allowed_angles_deg: Some(vec![0.0, 15.0, 30.0, 45.0, 60.0, 90.0]),
+            ..swap_only
+        };
+        let capped = search_best_under_controller_placement(&ctx, &map, &many, &target, None);
+        assert_eq!(capped.stats.exact_solves, 96);
+        assert!(capped.best.is_some());
     }
 }
