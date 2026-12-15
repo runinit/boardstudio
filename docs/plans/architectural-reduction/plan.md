@@ -63,3 +63,15 @@ All 418 mechanical test IDs and 570 assertion expressions with their enclosing f
 `f3c4c69be` shared switch rows, split contours, gasket inputs, pinned supports, rail pairs, openings and seam setup. Plateless O-ring cases still replace the entire mechanical configuration. Overlap cases retain the rectangle stack and change only its architecture before scenario-specific edits. The reduction gate measured −315 test and support lines including helpers, 0 production, 0 scripts, −315 total.
 
 All 418 selected mechanical tests passed before and after with identical IDs, including 46 gasket tests. All 374 gasket assertions stayed in their original functions. Input traces matched byte for byte across 99 resolutions and two instance projections. Independent geometry review found no issues. Scoped quick passed with 2,274 native passes, seven skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/gasket-508aec498/`.
+
+## Port geometry from `9f6587aa4`
+
+`9683fb924` through `689ce7689` shared housings, automatic cuts and board opening fixtures. Each row in `apply_ports_snaps_only_thin_films_on_single_body_ports` requires one upper cut, no findings and an unchanged lower shell. The two-port and attachment cases remain separate.
+
+| Retired test | Row | Expected Z and height (mm) |
+| --- | --- | --- |
+| `apply_ports_merges_a_single_body_port_a_film_above_the_seam_into_the_seam` | Near seam | 3.5, 4.1 |
+| `apply_ports_merges_a_single_body_port_a_film_below_the_top_face_into_it` | Near roof | 6.9, 4.1 |
+| `apply_ports_keeps_a_single_body_port_with_a_printable_floor` | Printable floor | 4.5, 4.0 |
+
+Before retirement the table caught missed snaps at each face, over-snapping, a lower cut, a second upper cut and a spurious finding. Restoration was byte-exact and the rerun passed. All 212 mechanical-base tests passed before and 210 after (45 to 43 port IDs). Fixture traces matched across 36 calls to `apply_ports` and 29 to `openings`. Scoped quick passed with 2,729 native passes, eight skips and 51 browser tests observed. The gate measured −430 test and support lines, 0 production, 0 scripts, −430 total. Logs are in `.evidence/reduction-11eae8aed/ports-9f6587aa4/`.
