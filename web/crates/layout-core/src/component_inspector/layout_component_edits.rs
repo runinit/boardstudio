@@ -713,56 +713,6 @@ pub fn nudge_resolver(part_ids: Vec<String>, board_id: String, delta: Vec2) -> E
     })
 }
 
-/// Resolve only the coordinates edited in the old Inspector, translating the selection
-/// from its first part. Keep the preview transaction when replacing the preview.
-pub fn commit_position_resolver(
-    part_ids: Vec<String>,
-    board_id: String,
-    x: Option<f64>,
-    y: Option<f64>,
-    transaction_id: String,
-) -> EditResolver {
-    EditResolver::new("layout-old-position", move |accepted: &AcceptedSnapshot| {
-        let document = &accepted.document;
-        let Some(anchor) = part_ids.first().and_then(|id| part_of(document, id)) else {
-            return Resolution::Retire("The selected part no longer exists.".into());
-        };
-        let Some(board) = board_of(document, &board_id) else {
-            return Resolution::Retire("The board no longer exists.".into());
-        };
-        let delta = Vec2 {
-            x: x.map_or(0.0, |value| value - anchor.pose.at.x),
-            y: y.map_or(0.0, |value| value - anchor.pose.at.y),
-        };
-        let mut positions = Vec::with_capacity(part_ids.len());
-        for id in &part_ids {
-            let Some(part) = part_of(document, id).filter(|_| board.part_ids.contains(id)) else {
-                return Resolution::Retire(
-                    "A selected part no longer belongs to this board.".into(),
-                );
-            };
-            if let Some(reason) = position_ineligible_reason(document, &board_id, id) {
-                return Resolution::Retire(reason.into());
-            }
-            positions.push(Position {
-                id: id.clone(),
-                at: Vec2 {
-                    x: part.pose.at.x + delta.x,
-                    y: part.pose.at.y + delta.y,
-                },
-            });
-        }
-        if delta == Vec2::default() {
-            return Resolution::Unchanged;
-        }
-        Resolution::submit_with_transaction_id(
-            part_ids.clone(),
-            transaction_id.clone(),
-            EditOperation::MoveParts { positions },
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_driven_or_departed_parts_retire_position_nudge_and_commit_edits() {
+    fn locked_driven_or_departed_parts_retire_position_and_nudge_edits() {
         let mut locked = two_parts();
         locked.parts[1].locked = Some(true);
         let mut driven = two_parts();
@@ -871,12 +821,12 @@ mod tests {
         }
         let snapshot = snapshot(off_board);
         assert!(retired(
-            commit_position_resolver(
+            position_resolver(
+                "a".into(),
                 vec!["a".into(), "b".into()],
                 "board".into(),
-                Some(3.0),
-                None,
-                "t".into()
+                ComponentPositionAxis::X,
+                3.0
             )
             .resolve(&snapshot)
         ));
@@ -886,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn nudges_and_old_inspector_commits_move_from_the_accepted_positions() {
+    fn nudges_move_from_the_accepted_positions() {
         let snapshot = snapshot(two_parts());
         let nudged = nudge_resolver(
             vec!["a".into(), "b".into()],
@@ -900,40 +850,6 @@ mod tests {
                 ("a".to_owned(), Vec2 { x: 0.5, y: -1.0 }),
                 ("b".to_owned(), Vec2 { x: 40.5, y: -1.0 })
             ]
-        );
-
-        let committed = commit_position_resolver(
-            vec!["a".into(), "b".into()],
-            "board".into(),
-            Some(10.0),
-            None,
-            "preview-1".into(),
-        )
-        .resolve(&snapshot);
-        let Resolution::Submit(command) = &committed else {
-            panic!("expected a submitted edit, got {committed:?}")
-        };
-        assert_eq!(
-            command.transaction_id, "preview-1",
-            "the preview transaction is kept"
-        );
-        assert_eq!(
-            moved(committed),
-            [
-                ("a".to_owned(), Vec2 { x: 10.0, y: 0.0 }),
-                ("b".to_owned(), Vec2 { x: 50.0, y: 0.0 })
-            ]
-        );
-        assert_eq!(
-            commit_position_resolver(
-                vec!["a".into()],
-                "board".into(),
-                Some(0.0),
-                Some(0.0),
-                "t".into()
-            )
-            .resolve(&snapshot),
-            Resolution::Unchanged
         );
     }
 

@@ -45,6 +45,16 @@ fn locked_and_matrix_driven_parts_cannot_be_moved() {
     let mut document = two_parts();
     assert_eq!(part_locked_or_generated_reason(&document, "a"), None);
     assert_eq!(part_locked_or_generated_reason(&document, "missing"), None);
+    document.matrices = serde_json::from_value(serde_json::json!([{
+        "id": "keys", "boardId": "board", "definitionId": document.parts[1].definition_id,
+        "rows": 1, "columns": 1, "pitch": {"x": 19, "y": 19}, "origin": {"x": 10, "y": 5},
+        "partIds": ["b"]
+    }]))
+    .unwrap();
+    assert!(matches!(
+        resolve(document.clone(), &["a", "b"], "board", 3.0, 4.0),
+        Resolution::Retire(reason) if reason.contains("matrix")
+    ));
     document.parts[0].locked = Some(true);
     assert!(
         part_locked_or_generated_reason(&document, "a")
@@ -55,19 +65,18 @@ fn locked_and_matrix_driven_parts_cannot_be_moved() {
 
 #[test]
 fn moving_parts_shifts_every_selected_part_by_the_anchor_delta() {
-    match resolve(two_parts(), &["a", "b"], "board", 3.0, 4.0) {
-        Resolution::Submit(command) => match command.operation {
-            EditOperation::MoveParts { positions } => {
-                let at: Vec<_> = positions
-                    .iter()
-                    .map(|p| (p.id.as_str(), p.at.x, p.at.y))
-                    .collect();
-                assert_eq!(at, [("a", 3.0, 4.0), ("b", 13.0, 9.0)]);
-            }
-            other => panic!("unexpected operation {other:?}"),
-        },
-        other => panic!("expected a submitted move, got {other:?}"),
-    }
+    let Resolution::Submit(command) = resolve(two_parts(), &["a", "b"], "board", 3.0, 4.0) else {
+        panic!("expected a submitted move");
+    };
+    assert_eq!(command.transaction_id, "tx");
+    let EditOperation::MoveParts { positions } = command.operation else {
+        panic!("expected MoveParts");
+    };
+    let at: Vec<_> = positions
+        .iter()
+        .map(|p| (p.id.as_str(), p.at.x, p.at.y))
+        .collect();
+    assert_eq!(at, [("a", 3.0, 4.0), ("b", 13.0, 9.0)]);
     assert!(matches!(
         resolve(two_parts(), &["a", "b"], "board", 0.0, 0.0),
         Resolution::Unchanged
