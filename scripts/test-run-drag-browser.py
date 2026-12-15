@@ -12,6 +12,70 @@ from urllib.request import urlopen
 drag = importlib.import_module("run-drag-browser")
 
 
+def _gasket_project(revision, parts=None):
+    """Gasket smoke fixture with an optional parts list."""
+    project = {"revision": revision, "mechanical": {"architecture": {"kind": "gasket"}}}
+    if parts is not None:
+        project["parts"] = parts
+    return project
+
+
+def _overlap_project(revision, drop=4.0, seam=False, flushed=False):
+    """Gasket overlap fixture: drop=None omits twoPiece (tour entry)."""
+    arch = {"kind": "gasket"}
+    if flushed:
+        arch["twoPiece"] = {"overlap": None}
+    elif drop is not None:
+        overlap = {"dropMm": drop, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
+                   "edgeClearanceMm": 0.5}
+        if seam:
+            overlap["seamGasket"] = {"thicknessMm": 0.8, "widthMm": 1.0}
+        arch["twoPiece"] = {"overlap": overlap}
+    return {"revision": revision, "mechanical": {"architecture": arch}}
+
+
+def _sandwich_project(revision, bezel):
+    """Sandwich fixture with the standard 2x2 stack and adjustable bezel."""
+    return {"revision": revision, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
+        {"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
+        {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
+        {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
+        {"id": "bezel", "kind": "open-mid-frame", "thickness": bezel}]}}}
+
+
+def _mounting_project(revision, part_id=None, kind=None, pin=None):
+    """Gasket mounting fixture with zero or one mountable part."""
+    if part_id is None:
+        parts = []
+    elif kind is None:
+        parts = [{"id": part_id, "properties": {}}]
+    elif kind == "direct":
+        parts = [{"id": part_id, "properties": {"socket": {"kind": "direct"}}}]
+    else:
+        parts = [{"id": part_id, "properties": {"socket": {
+            "kind": "assembly", "pcb": {"kind": "mill-max315"}, "mcuPin": pin}}}]
+    return _gasket_project(revision, parts)
+
+
+_SOCKET_SWITCH_CALLS = [call("Socket", "Direct solder (0 mm)"),
+                        call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
+                        call("Mating pins", "Spring pins")]
+
+
+def _mounting_readouts(clearance):
+    return {"Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
+            "USB-C center Z": "6.16 mm", "Populated pins": "24",
+            "Under-MCU clearance": clearance}
+
+
+def _empty_mounting_eval(script, *args):
+    if "querySelector('h3')" in script:
+        return "MCU mounting"
+    if "p.od-hint" in script:
+        return "Place a controller, display or socketed part to edit its mounting."
+    return True
+
+
 class DragBrowserTests(unittest.TestCase):
     def test_undo_and_view_menu_open_only_when_collapsed_and_wait_for_collapse(self):
         for expanded in ("false", "true"):
@@ -755,26 +819,12 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(stuck.undo.call_count, 2)
 
     def test_case_overlap_tour_toggles_joint_previews_drop_and_restores(self):
-        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}}}
-        overlapped = {"revision": 11, "mechanical": {"architecture": {
-            "kind": "gasket", "twoPiece": {"overlap": {
-                "dropMm": 4.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
-                "edgeClearanceMm": 0.5}}}}}
-        committed = {"revision": 12, "mechanical": {"architecture": {
-            "kind": "gasket", "twoPiece": {"overlap": {
-                "dropMm": 5.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
-                "edgeClearanceMm": 0.5}}}}}
-        gasketed = {"revision": 13, "mechanical": {"architecture": {
-            "kind": "gasket", "twoPiece": {"overlap": {
-                "dropMm": 5.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
-                "edgeClearanceMm": 0.5,
-                "seamGasket": {"thicknessMm": 0.8, "widthMm": 1.0}}}}}}
-        ungasketed = {"revision": 14, "mechanical": {"architecture": {
-            "kind": "gasket", "twoPiece": {"overlap": {
-                "dropMm": 5.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
-                "edgeClearanceMm": 0.5}}}}}
-        flushed = {"revision": 15, "mechanical": {"architecture": {
-            "kind": "gasket", "twoPiece": {"overlap": None}}}}
+        tour_before = _overlap_project(10, drop=None)
+        overlapped = _overlap_project(11, drop=4.0)
+        committed = _overlap_project(12, drop=5.0)
+        gasketed = _overlap_project(13, drop=5.0, seam=True)
+        ungasketed = _overlap_project(14, drop=5.0)
+        flushed = _overlap_project(15, flushed=True)
         chain = [tour_before, overlapped, committed, gasketed, ungasketed, flushed]
         holder = {"current": tour_before, "phase": "flush"}
 
@@ -834,10 +884,7 @@ class DragBrowserTests(unittest.TestCase):
 
         # Negative control: an overlap that skips the shared defaults fails loudly.
         bad_chain = [dict(tour_before, revision=20)]
-        bad_overlap = {"revision": 21, "mechanical": {"architecture": {
-            "kind": "gasket", "twoPiece": {"overlap": {
-                "dropMm": 9.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
-                "edgeClearanceMm": 0.5}}}}}
+        bad_overlap = _overlap_project(21, drop=9.0)
         bad_chain.append(bad_overlap)
         bad = drag.Smoke(Mock())
         bad.open_construction_settings = Mock()
@@ -853,22 +900,10 @@ class DragBrowserTests(unittest.TestCase):
             bad.case_overlap_tour()
 
     def test_case_sandwich_tour_covers_readouts_height_and_fit_branches(self):
-        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}}}
-        sandwich = {"revision": 11, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
-            {"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
-            {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
-            {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
-            {"id": "bezel", "kind": "open-mid-frame", "thickness": 3.0}]}}}
-        committed = {"revision": 12, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
-            {"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
-            {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
-            {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
-            {"id": "bezel", "kind": "open-mid-frame", "thickness": 3.3}]}}}
-        fitted = {"revision": 13, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
-            {"id": "bottom", "kind": "closed-plate", "thickness": 3.0},
-            {"id": "mid", "kind": "open-mid-frame", "thickness": 8.1},
-            {"id": "plate", "kind": "switch-plate", "thickness": 1.5},
-            {"id": "bezel", "kind": "open-mid-frame", "thickness": 4.0}]}}}
+        tour_before = _gasket_project(10)
+        sandwich = _sandwich_project(11, 3.0)
+        committed = _sandwich_project(12, 3.3)
+        fitted = _sandwich_project(13, 4.0)
         readouts = {"Top case elevation": "1.50 – 4.50 mm",
                     "Top case wall thickness": "2.0 mm",
                     "Minimum recommended height": "0.30 mm above plate"}
@@ -928,20 +963,11 @@ class DragBrowserTests(unittest.TestCase):
         # Empty 2x2 fixture: verifies the empty hint, places a real controller
         # via the Parts catalog, re-enters Case, then runs the full Socket/Pin
         # branch and restores the original controller-less fixture.
-        tour_before = {"revision": 10, "mechanical": {"architecture": {"kind": "gasket"}},
-                       "parts": []}
-        after_placement = {"revision": 11, "mechanical": tour_before["mechanical"],
-                           "parts": [{"id": "mcu-1", "properties": {}}]}
-        empty_first = {"revision": 12, "mechanical": tour_before["mechanical"],
-                       "parts": [{"id": "mcu-1", "properties": {"socket": {"kind": "direct"}}}]}
-        empty_second = {"revision": 13, "mechanical": tour_before["mechanical"],
-                        "parts": [{"id": "mcu-1", "properties": {"socket": {
-                            "kind": "assembly", "pcb": {"kind": "mill-max315"},
-                            "mcuPin": "machined-round-pin"}}}]}
-        empty_pin = {"revision": 14, "mechanical": tour_before["mechanical"],
-                     "parts": [{"id": "mcu-1", "properties": {"socket": {
-                         "kind": "assembly", "pcb": {"kind": "mill-max315"},
-                         "mcuPin": "spring-pin"}}}]}
+        tour_before = _mounting_project(10)
+        after_placement = _mounting_project(11, "mcu-1")
+        empty_first = _mounting_project(12, "mcu-1", "direct")
+        empty_second = _mounting_project(13, "mcu-1", "assembly", "machined-round-pin")
+        empty_pin = _mounting_project(14, "mcu-1", "assembly", "spring-pin")
         empty = drag.Smoke(Mock())
         empty.open_openings_section = Mock()
         empty.project = Mock(side_effect=[tour_before, after_placement])
@@ -951,21 +977,11 @@ class DragBrowserTests(unittest.TestCase):
         empty.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
         empty.select_option = Mock()
         empty.persisted_after = Mock(side_effect=[empty_first, empty_second, empty_pin])
-        empty.kv_value = Mock(side_effect=lambda label, root=None: {
-            "Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
-            "USB-C center Z": "6.16 mm", "Populated pins": "24", "Under-MCU clearance": "Bounds 12.7 × 27.9 mm, 2.4 mm tall",
-        }[label])
+        empty.kv_value = Mock(side_effect=lambda label, root=None:
+                              _mounting_readouts("Bounds 12.7 × 27.9 mm, 2.4 mm tall")[label])
         empty.raise_usb_roof = Mock()
         empty.restore_project = Mock()
-
-        def empty_eval(script, *args):
-            if "querySelector('h3')" in script:
-                return "MCU mounting"
-            if "p.od-hint" in script:
-                return "Place a controller, display or socketed part to edit its mounting."
-            return True
-
-        empty.evaluate = Mock(side_effect=empty_eval)
+        empty.evaluate = Mock(side_effect=_empty_mounting_eval)
         with patch("sys.stdout", new=io.StringIO()) as stdout:
             empty.case_socket_tour()
         out = stdout.getvalue()
@@ -977,28 +993,17 @@ class DragBrowserTests(unittest.TestCase):
         empty.add_controller_via_catalog.assert_called_once_with()
         empty.open_workspace.assert_called_once_with("Case")
         self.assertEqual(empty.open_openings_section.call_count, 2)
-        self.assertEqual(empty.select_option.call_args_list,
-                         [call("Socket", "Direct solder (0 mm)"),
-                          call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
-                          call("Mating pins", "Spring pins")])
+        self.assertEqual(empty.select_option.call_args_list, _SOCKET_SWITCH_CALLS)
         # Restore targets the original controller-less fixture, so the placed
         # MCU is undone together with the socket edits.
         empty.restore_project.assert_called_once_with(tour_before)
 
         # Controller branch: two Socket switches move one part socket, readouts
         # track the assembly, and Mating pins retarget the same part.
-        rows_before = {"revision": 20, "mechanical": {"architecture": {"kind": "gasket"}},
-                       "parts": [{"id": "m1", "properties": {}}]}
-        after_first = {"revision": 21, "mechanical": rows_before["mechanical"],
-                       "parts": [{"id": "m1", "properties": {"socket": {"kind": "direct"}}}]}
-        after_second = {"revision": 22, "mechanical": rows_before["mechanical"],
-                        "parts": [{"id": "m1", "properties": {"socket": {
-                            "kind": "assembly", "pcb": {"kind": "mill-max315"},
-                            "mcuPin": "machined-round-pin"}}}]}
-        after_pin = {"revision": 23, "mechanical": rows_before["mechanical"],
-                     "parts": [{"id": "m1", "properties": {"socket": {
-                         "kind": "assembly", "pcb": {"kind": "mill-max315"},
-                         "mcuPin": "spring-pin"}}}]}
+        rows_before = _mounting_project(20, "m1")
+        after_first = _mounting_project(21, "m1", "direct")
+        after_second = _mounting_project(22, "m1", "assembly", "machined-round-pin")
+        after_pin = _mounting_project(23, "m1", "assembly", "spring-pin")
         chain = [after_first, after_second, after_pin]
         rows = drag.Smoke(Mock())
         rows.open_openings_section = Mock()
@@ -1010,10 +1015,8 @@ class DragBrowserTests(unittest.TestCase):
         rows.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
         rows.select_option = Mock()
         rows.persisted_after = Mock(side_effect=chain)
-        rows.kv_value = Mock(side_effect=lambda label, root=None: {
-            "Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
-            "USB-C center Z": "6.16 mm", "Populated pins": "24", "Under-MCU clearance": "12.7 × 27.9 mm, 2.4 mm tall",
-        }[label])
+        rows.kv_value = Mock(side_effect=lambda label, root=None:
+                              _mounting_readouts("12.7 × 27.9 mm, 2.4 mm tall")[label])
         rows.raise_usb_roof = Mock()
         rows.restore_project = Mock()
         with patch("sys.stdout", new=io.StringIO()) as stdout:
@@ -1026,10 +1029,7 @@ class DragBrowserTests(unittest.TestCase):
         rows.add_controller_via_catalog.assert_not_called()
         rows.open_workspace.assert_not_called()
         rows.open_openings_section.assert_called_once_with()
-        self.assertEqual(rows.select_option.call_args_list,
-                         [call("Socket", "Direct solder (0 mm)"),
-                          call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
-                          call("Mating pins", "Spring pins")])
+        self.assertEqual(rows.select_option.call_args_list, _SOCKET_SWITCH_CALLS)
         rows.restore_project.assert_called_once_with(rows_before)
 
         # Negative control: a Socket switch that moves zero parts fails loudly.
@@ -1053,15 +1053,7 @@ class DragBrowserTests(unittest.TestCase):
         no_cards.mounting_card_count = Mock(side_effect=[0, 0, 0, 0, 0])
         no_cards.add_controller_via_catalog = Mock(return_value="mcu-1")
         no_cards.open_workspace = Mock()
-
-        def no_cards_eval(script, *args):
-            if "querySelector('h3')" in script:
-                return "MCU mounting"
-            if "p.od-hint" in script:
-                return "Place a controller, display or socketed part to edit its mounting."
-            return True
-
-        no_cards.evaluate = Mock(side_effect=no_cards_eval)
+        no_cards.evaluate = Mock(side_effect=_empty_mounting_eval)
         orig_wait_for = drag.wait_for
 
         def fast_timeout_wait_for(fn, desc, timeout=10):

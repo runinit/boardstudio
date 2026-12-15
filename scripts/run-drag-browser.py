@@ -2283,6 +2283,13 @@ class Smoke:
         self.case_sandwich_tour()
         self.case_socket_tour()
 
+    def case_hardware_tours(self):
+        """Ordered hardware tours shared by standalone and combined suites."""
+        self.case_placement_tour()
+        self.case_magnetic_tour()
+        self.case_battery_tour()
+        self.case_construction_tours()
+
     def case_placement(self):
         """Standalone entry point for `--suite case-placement`: boots the Gasket
         fixture directly (unblocked supports so single-Undo Apply executes end-to-end)
@@ -2291,10 +2298,7 @@ class Smoke:
         self.prepare_case_live(mount="gasket")
         self.case_canvas_rect()
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
-        self.case_placement_tour()
-        self.case_magnetic_tour()
-        self.case_battery_tour()
-        self.case_construction_tours()
+        self.case_hardware_tours()
 
     def require_layer_slice(self):
         wait_for(lambda: (
@@ -2904,10 +2908,7 @@ def run(suite, site):
                              "gasket mount restore before placement tour", 60)
                     wait_for(lambda: smoke.exact_geometry_ready(),
                              "exact geometry for gasket placement tour", 120)
-                smoke.case_placement_tour()
-                smoke.case_magnetic_tour()
-                smoke.case_battery_tour()
-                smoke.case_construction_tours()
+                smoke.case_hardware_tours()
             elif suite == "case-placement":
                 smoke.case_placement()
         except (OSError, RuntimeError, ValueError) as error:
