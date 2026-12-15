@@ -14,3 +14,32 @@ Hold the rail, mirror exceptions, pair review and firmware surfaces pending prod
 ## Verification
 
 Use the shared lock, compare matching nextest discovery, run affected tests and inspect mutation failures and byte restoration. Review each bounded diff and run integration gates against the combined changes. Count production, tests including helpers, and scripts from the baseline, reporting correctness separately. Stop a refactor if controls weaken, ownership becomes unclear or total code grows. Retain logs under `.evidence/reduction-11eae8aed/`.
+
+## Results on dev
+
+- **Layout** (`7e6faa0a2`). Layout and PCB Apply and Enter call the shared `move_parts_resolver`. The scoped commit reaches Runtime and Session, which preserves a nonempty transaction ID. All three old resolver calls were in two mixed tests. Before deletion the shared delta test passed, failed on `wrong-tx` versus `tx` under `mutation-check.py`, restored byte for byte and passed again. The shared path checks matrix retirement, board membership, locks, no-op and exact multi-part movement. Typed X/Y and nudge checks stay in Layout.
+- **Case peers** (`9c42c28bc`). Only the linked, local and omitted mount pair construction moved. Both named tests retain their own poses, battery and clearance inputs, controller setup and distinct immediate and deferred outcomes.
+- **Closure correctness** (`b76b2d405`). Direct Core edits demonstrated that adoption accepted a rigid screw under gasket screws and magnetic rails, pruning a pin where replacement rejected the edit. Adoption keeps its gasket guard and now uses replacement validation before writing. Both commands preserve the document, pins and revision on rejection. An absent collection becomes explicitly empty on clear, and a repeated clear is unchanged. Append is independent. The regression failed on adoption before the fix. No malformed UI suggestion was needed to reproduce the writer defect.
+- **Core draft** (`b5bae0283`). Materialization, partner checks and edits borrow committed mounts for each comparison. Preview shares the unordered comparison with its own snapshot and pending item. Pin filtering, removal by ID, reverse membership during lowering and floor-dependent spans remain distinct. Ignoring the last removal failed the partner assertion. The restored test passed.
+- **Unused paths** (`84ab1184e`, `1f76e368a`, `38b8816ea`, `606ccadfc`). Retained mode-aware spans, accepted snapshot resolution, cached inputs and cached export readiness. Ignoring document identity failed the transferred stale-scope assertion and the restored test passed. History (`08195ada9`) and the live Parts editor confirm the Case profile callback and projections had lost their consumer. The retired profile-target assertion exited on a missing board. Manufacturing and stabilizer assertions remain.
+
+### Discovery and size
+
+Matching nextest lists retained 397 Layout and shared tests. The two renamed controls were `locked_driven_or_departed_parts_retire_position_nudge_and_commit_edits` → `locked_driven_or_departed_parts_retire_position_and_nudge_edits` and `nudges_and_old_inspector_commits_move_from_the_accepted_positions` → `nudges_move_from_the_accepted_positions`. Case retained 237, Case with Parts retained 285, and mechanical-base with Runtime and UI model retained 445. Core added only `closure_writers_preserve_empty_collections_and_reject_hidden_mounts` for 1,129 passing tests. The five ignored probes and benchmarks are separate. These groups overlap.
+
+| Net code lines from `11eae8aed` | Production Rust | Tests and support | Scripts | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Refactors | −334 | −145 | 0 | −479 |
+| Closure correctness | −1 | +51 | 0 | +50 |
+| Review coverage | 0 | +6 | 0 | +6 |
+| Delivered | −335 | −88 | 0 | −423 |
+
+The reduction checker excludes blank lines, comments and documentation from these code totals. All 13 checked obsolete Rust symbols were absent. Formatting, repository tooling, focused native and WASM checks and `quick --base 11eae8aed` passed (3,329 native passes, 11 skipped).
+
+### Independent review and holds
+
+Read-only review of `11eae8aed..606ccadfc` found no introduced regression. The full gate including Case live and placement passed. Review identified a missing control in the migrated test. In `c47bda8e5` the same physical instance succeeds for its own board and returns `Stale` for another existing board. Disabling that guard failed the new assertion. Exact restoration, the focused rerun and all 445 tests passed with unchanged discovery.
+
+The post-review `python3 scripts/check.py --with-case-live` passed with 3,329 native passes and 11 skips, including successful browser runs for Case live and placement. See `review-full.log` and `board-mutation/` in the evidence directory.
+
+Profile-related diagnostics still request a Case focus target that was absent before this campaign. Decide how those findings should open the Parts editor before changing navigation. Stop before combining battery sampling with drag and search. Their temporary geometry, obstacle inputs and allocation costs need independent proof. Live magnet admission and saved recovery still need a product decision on tolerance. The Layout rail remains untouched.
