@@ -103,6 +103,21 @@ def _make_smoke(project, evaluate, **stubs):
     return smoke
 
 
+def _magnetic_smoke(picks, orbit=0.25):
+    pose = [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0]
+    restored = {"cameraPose": pose, "state": {"dimNonSelected": False, "translucentAssembly": False}}
+
+    def evaluate(script, prefixes=None, exact_ids=None):
+        return picks if prefixes is not None else True
+
+    return _make_smoke(
+        _gasket_project(1), evaluate, _prepare_magnetic_rails=None, _edit_magnetic_rails=None,
+        placement_open=None, require_placement_slice=None, case_handle_point={"x": 320, "y": 240},
+        case_canvas_rect={"left": 0, "top": 0, "width": 800, "height": 600},
+        case_live_state=[{"cameraPose": pose}, {"cameraPose": [orbit, *pose[1:]]}, restored, restored],
+    )
+
+
 def _battery_smoke(harness, handle_id="case-battery"):
     """Smoke harness wired to a BatteryTourHarness's project and live state."""
     def toggle_battery(expected):
@@ -450,8 +465,13 @@ class DragBrowserTests(unittest.TestCase):
         self.assertIn("probe.lastState", state_js)
 
     def test_magnetic_escape_checks_camera_displacement_before_escape(self):
-        source = Path(drag.__file__).read_text(encoding="utf-8")
-        self.assertIn("orbit did not move cameraPose before Escape test", source)
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(drag, "key", wraps=drag.key) as key:
+            with self.assertRaisesRegex(RuntimeError, "orbit did not move"):
+                _magnetic_smoke([], orbit=0.0).case_magnetic_tour()
+            key.assert_not_called()
+            smoke = _magnetic_smoke([])
+            smoke.case_magnetic_tour()
+            key.assert_called_once_with(smoke.browser, drag.ESCAPE, "keyDown", "keyUp")
 
     def test_case_handle_point_exact_mode_forwards_exact_match_flag(self):
         smoke = drag.Smoke(Mock())
@@ -617,19 +637,8 @@ class DragBrowserTests(unittest.TestCase):
                 stale_cancel.case_battery_tour()
 
     def test_idle_handles_hidden_checks_mag_rail_handle_prefix_and_magnetic_tour_coverage(self):
-        self.assertEqual(
-            drag.CASE_EDIT_HANDLE_PREFIXES,
-            ("gasket-handle:", "case-mount:", "mag-rail-handle:"),
-        )
-        self.assertNotIn("case-magnetic-rail:", drag.CASE_EDIT_HANDLE_PREFIXES)
-        self.assertEqual(
-            drag.CASE_EDIT_HANDLE_EXACT_IDS,
-            ("case-battery", "case-battery-rotate"),
-        )
-
-        smoke = drag.Smoke(Mock())
-        smoke.evaluate = Mock(return_value=[])
-        with patch("sys.stdout", new=io.StringIO()) as stdout:
+        smoke = _magnetic_smoke([])
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
             smoke.assert_idle_handles_hidden("with magnetic rails outside edit mode")
         self.assertIn("PASS Case idle handles stay hidden with magnetic rails outside edit mode", stdout.getvalue())
         js, prefixes, exact_ids = smoke.evaluate.call_args.args
@@ -639,13 +648,10 @@ class DragBrowserTests(unittest.TestCase):
 
         for bad_return in (["mag-rail-handle:rail-1"], None):
             with self.subTest(bad_return=bad_return):
-                bad_smoke = drag.Smoke(Mock())
-                bad_smoke.evaluate = Mock(return_value=bad_return)
+                smoke = _magnetic_smoke(bad_return)
                 with self.assertRaisesRegex(RuntimeError, "hidden edit handles"):
-                    bad_smoke.assert_idle_handles_hidden("with magnetic rails outside edit mode")
-
-        source = Path(drag.__file__).read_text(encoding="utf-8")
-        self.assertIn('self.assert_idle_handles_hidden("with magnetic rails outside edit mode")', source)
+                    smoke.case_magnetic_tour()
+                smoke._edit_magnetic_rails.assert_not_called()
 
     def test_overlap_sandwich_and_socket_persisted_helpers(self):
         overlap = {"dropMm": 4.0, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
