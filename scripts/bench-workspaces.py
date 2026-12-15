@@ -30,8 +30,7 @@ DESIGN_CANVAS = f'#stage-3d {CANVAS}'
 CASE_CANVAS = f'{CANVAS}[data-case-viewer-canvas]'
 KEY = 'svg g[role="button"][aria-label^="Edit key "]'
 NET = '[aria-label="Board nets"] button'
-VIEW_3D = '[title="3D view"]'
-VIEW_2D = '[title="2D view"]'
+OBJECTS_TAB = '#workspace-objects-tab[role="tab"]'
 TAB_READY = {
     "Layout": "#stage-2d svg",
     "PCB": "#stage-2d svg defs g, #stage-2d svg",
@@ -230,11 +229,14 @@ function summarizePhasesWindow(windowStart, windowEnd, strictStart = false) {
 # A paint opportunity follows the first frame that observes the expected state.
 # Keep all timing in the page clock so WebDriver round-trip time is excluded.
 MEASURE = LOAF_AND_PHASES_HELPERS + """
-const [selector, ready, contentReady, enter3D, targetState, done] = arguments;
-const pick = selector => [...document.querySelectorAll(selector)]
-    .find(el => el.getClientRects().length && !el.disabled && !el.closest('[inert]'));
-const start = performance.now();
-let toggled = false;
+const [selector, ready, contentReady, view, targetState, done] = arguments;
+const pick = (selector, label) => [...document.querySelectorAll(selector)]
+    .find(el => el.getClientRects().length && !el.disabled && !el.closest('[inert]') &&
+        (!view || el.checkVisibility({visibilityProperty: true, opacityProperty: true})) &&
+        (!label || el.textContent.trim() === label));
+let start = performance.now();
+const deadline = start + 45000;
+let opened = false, chosen = false;
 let target;
 let activeMatchMs = null;
 let activePaintMs = null;
@@ -321,15 +323,33 @@ function finish(contentEl, endTime) {
     };
     channel.port2.postMessage(null);
 }
-function poll() {
-    if (enter3D && !toggled && !document.querySelector('#stage-3d')) {
-        const toggle = pick('[title="3D view"]');
-        if (toggle) {
-            toggled = true;
-            click(toggle);
+function pendingView() {
+    const [dock, mode, source] = view;
+    const trigger = pick(dock + ' [data-dock-menu="view"]');
+    if (!trigger) return dock + ' View trigger';
+    const expanded = trigger.getAttribute('aria-expanded') === 'true';
+    const menu = dock + ' [data-dock-flyout="view"]';
+    if (chosen) return expanded || pick(menu) ? dock + ' View collapse' : null;
+    // A tab can retain its view. Only toggle once the opposite stage is live.
+    if (!opened && !pick(source)) return selector ? null : source;
+    if (!expanded) {
+        if (!opened) click(trigger);
+        opened = true;
+    } else {
+        const item = pick(menu + ' [role="menuitemradio"][aria-checked="false"]', mode);
+        if (item) {
+            chosen = true;
+            // Exclude opening the flyout only for a standalone mode click.
+            // A switch including a mode change starts at the original tab click.
+            if (!selector) start = performance.now();
+            click(item);
         }
     }
-    if (activeMatchMs === null) {
+    return dock + ' View → ' + mode;
+}
+function poll() {
+    const pending = view && pendingView();
+    if (!pending && activeMatchMs === null) {
         const result = targetState ? (target?.matches(ready) ? target : null) : pick(ready);
         if (result) {
             activeMatchMs = performance.now() - start;
@@ -354,8 +374,8 @@ function poll() {
     if (activeMatchMs !== null && !contentReady) {
         return;
     }
-    if (performance.now() - start > 45000) {
-        done({error: 'Timed out waiting for ' + (activeMatchMs === null ? ready : contentReady)});
+    if (performance.now() > deadline) {
+        done({error: 'Timed out waiting for ' + (pending || (activeMatchMs === null ? ready : contentReady))});
     } else {
         requestAnimationFrame(poll);
     }
@@ -607,11 +627,20 @@ def active(name):
     return f'{tab(name)}[aria-current="page"]'
 
 
-def measure(browser, selector, ready, *, content_ready=None, enter_3d=False, target_state=False):
-    result = browser.execute_async(MEASURE, selector, ready, content_ready, enter_3d, target_state, timeout=50)
+def measure(browser, selector, ready, *, content_ready=None, view=None, target_state=False):
+    result = browser.execute_async(MEASURE, selector, ready, content_ready, view, target_state, timeout=50)
     if "error" in result:
         raise RuntimeError(result["error"])
     return result
+
+
+def measure_view(browser, name, mode, *, switch=False):
+    workspace = f"body:has({active(name)})"
+    dock = f'{workspace} [aria-label="{name} tools"]'
+    stage_2d = f"#stage-2d {KEY}" if name in ("Keycaps", "Keymap") else "#stage-2d svg"
+    # A warm canvas draws the retained scene without a new scene submission.
+    source, ready = (stage_2d, DESIGN_CANVAS) if mode == "3D" else (DESIGN_CANVAS, stage_2d)
+    return measure(browser, tab(name) if switch else None, f"{workspace} {ready}", view=(dock, mode, source))
 
 
 def settle_with_loaf(browser, settle_ms):
@@ -764,7 +793,7 @@ hit.dispatchEvent(new PointerEvent('pointerdown', {...init, buttons: 1}));
 hit.dispatchEvent(new PointerEvent('pointerup', {...init, buttons: 0}));
 const start = performance.now();
 (function poll() {
-    if (document.querySelector(selectedSelector)) {
+    if (part?.querySelector(selectedSelector)) {
         done({partId: part?.dataset?.partId ?? null});
     } else if (performance.now() - start > 10000) {
         done({error: 'Timed out waiting for ' + selectedSelector});
@@ -778,17 +807,18 @@ const start = performance.now();
 # actually changes, so the Case switch is timed against a real edit.
 NUDGE_PART_SCRIPT = """
 const [partId, done] = arguments;
-const svg = document.querySelector('#stage-2d svg[role="group"]');
+const key = document.querySelector(
+    '[aria-label="CAD structure"] [role="treeitem"][aria-selected="true"] > button[id^="m1-object-tree-key:"]');
 const partSelector = `#stage-2d svg [data-geometry="scene-part"][data-part-id="${CSS.escape(partId)}"]`;
 const transformOf = () => document.querySelector(partSelector)?.getAttribute('transform') ?? null;
 const before = transformOf();
-if (!svg || before === null) {
-    done({error: 'Layout 2D SVG canvas or selected part missing for edit-to-case scenario'});
+if (!key?.checkVisibility({visibilityProperty: true}) || key.closest('[inert]') || before === null) {
+    done({error: 'Missing selected Board key or Layout part for edit-to-case'});
     return;
 }
-svg.focus();
+key.focus();
 for (const type of ['keydown', 'keyup']) {
-    svg.dispatchEvent(new KeyboardEvent(type, {
+    key.dispatchEvent(new KeyboardEvent(type, {
         key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true,
     }));
 }
@@ -1010,17 +1040,21 @@ def run_case_gasket_drag(browser, run_action, prep_step, settle_ms, *, required=
 
 def run_layout_edit_to_case(browser, run_action, prep_step, settle_ms):
     """Edit a key in Layout (kicking off a mechanical job) and immediately open Case."""
-    prep_step(lambda: measure(browser, tab("Layout"), active("Layout")))
-    if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
-        prep_step(lambda: measure(browser, VIEW_2D, "#stage-2d svg"))
+    prep_step(lambda: measure_view(browser, "Layout", "2D", switch=True))
     # Wait for any prior mechanical job to finish so the edit triggers a fresh one.
     settle_with_loaf(browser, max(settle_ms, 1000))
     key_hit = '#stage-2d svg [data-geometry="scene-part"]:has([data-geometry="keycap"]) [data-geometry="part-hit-area"]'
-    key_selected = '#stage-2d svg [data-geometry="keycap"][data-selected="true"]'
+    key_selected = '[data-geometry="keycap"][data-selected="true"]'
     selected = {}
 
     def select_key():
         selected["part_id"] = select_part(browser, key_hit, key_selected)
+        # Arrow keys nudge existing keys in the Board tree. The canvas handles placement.
+        measure(browser, OBJECTS_TAB, '[aria-label="CAD structure"]')
+        for group in ("half", "matrix", "column"):
+            row = f'[role="treeitem"][aria-labelledby^="m1-object-tree-{group}:"]'
+            if browser.execute_sync("return document.querySelector(arguments[0])?.ariaExpanded === 'false'", row):
+                measure(browser, f'{row} button[aria-expanded="false"]', f'{row}[aria-expanded="true"]')
 
     prep_step(select_key)
 
@@ -1133,20 +1167,23 @@ def run(
         prep_step(lambda: measure(browser, cherry, '[aria-pressed="true"]', target_state=True))
         prep_step(lambda: measure(browser, tab("Layout"), active("Layout")))
 
-        run_action("3D", "Layout 2D → 3D", lambda: measure(browser, VIEW_3D, DESIGN_CANVAS))
-        run_action("3D", "Layout 3D → Case", lambda: measure(browser, tab("Case"), CASE_CANVAS))
+        run_action("3D", "Layout 2D → 3D", lambda: measure_view(browser, "Layout", "3D"))
+        run_action(
+            "3D", "Layout 3D → Case",
+            lambda: measure(browser, tab("Case"), f"body:has({active('Case')}) {CASE_CANVAS}"),
+        )
         run_action(
             "3D",
             "Case → Layout 3D",
-            lambda: measure(browser, tab("Layout"), f"body:has({active('Layout')}) {DESIGN_CANVAS}", enter_3d=True),
+            lambda: measure_view(browser, "Layout", "3D", switch=True),
         )
         run_action("interaction", "Layout 3D right-drag pan", lambda: pan(browser))
         run_action(
             "3D",
             "Layout 3D → Keycaps 3D",
-            lambda: measure(browser, tab("Keycaps"), f"body:has({active('Keycaps')}) {DESIGN_CANVAS}", enter_3d=True),
+            lambda: measure_view(browser, "Keycaps", "3D", switch=True),
         )
-        prep_step(lambda: measure(browser, VIEW_2D, KEY))
+        prep_step(lambda: measure_view(browser, "Keycaps", "2D"))
         selected = '[aria-pressed="true"]'
         run_action(
             "interaction",
@@ -1154,26 +1191,19 @@ def run(
             lambda: measure(browser, f"{KEY}:not({selected})", selected, target_state=True),
         )
 
-        prep_step(lambda: measure(browser, tab("Keymap"), active("Keymap")))
-        if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
-            prep_step(lambda: measure(browser, VIEW_2D, KEY))
+        prep_step(lambda: measure_view(browser, "Keymap", "2D", switch=True))
         keymap_selected = '[class~="[&>rect]:fill-selected"]'
         run_action(
             "interaction",
             "Keymap key click",
             lambda: measure(browser, f"{KEY}:not({keymap_selected})", keymap_selected, target_state=True),
         )
-        prep_step(lambda: measure(browser, tab("PCB"), active("PCB")))
-        if browser.execute_sync("return Boolean(document.querySelector('#stage-3d'))"):
-            prep_step(lambda: measure(browser, VIEW_2D, '#stage-2d svg'))
-        if browser.execute_sync("""
-            const btn = [...document.querySelectorAll('button,[role="button"]')]
-                .find(el => el.textContent.trim().startsWith('Nets') && el.getAttribute('aria-expanded') === 'false');
-            if (btn) btn.click();
-            const el = document.querySelector(arguments[0]);
-            return Boolean(el && el.getClientRects().length);
-        """, f"{NET}:not({selected})"):
-            settle_with_loaf(browser, settle_ms)
+        prep_step(lambda: measure_view(browser, "PCB", "2D", switch=True))
+        # Split 42 has preview nets. Controller-free demos can have an empty Nets panel.
+        require_nets = demo_name == "Split 42"
+        nets_ready = NET if require_nets else '[aria-label="PCB nets"]'
+        prep_step(lambda: measure(browser, OBJECTS_TAB, nets_ready))
+        if require_nets or browser.execute_sync("return !!document.querySelector(arguments[0])", NET):
             run_action(
                 "interaction",
                 "PCB net click",
@@ -1182,7 +1212,8 @@ def run(
     if scenario in ("edit-to-case", "all"):
         run_layout_edit_to_case(browser, run_action, prep_step, settle_ms)
     if scenario in ("gasket-drag", "all"):
-        run_case_gasket_drag(browser, run_action, prep_step, settle_ms, required=(scenario == "gasket-drag"))
+        run_case_gasket_drag(browser, run_action, prep_step, settle_ms,
+                             required=scenario == "gasket-drag" or demo_name == "Split 42")
     return results
 
 
