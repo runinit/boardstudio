@@ -3,7 +3,9 @@ use super::keymaps::{kp, mo};
 use super::*;
 use boardstudio_core_kernel::document_format::CURRENT_VERSION;
 use boardstudio_core_mechanical_compilers::mechanical::change::{BatteryChange, ProcessChange};
-use boardstudio_model::{matrix::member_id, mirrored_half::mirrored_part_id};
+use boardstudio_model::{
+    matrix::member_id, mirrored_half::mirrored_part_id, model::BATTERY_PRESETS,
+};
 use std::collections::BTreeSet;
 
 fn build_demo(name: &str) -> ProjectDoc {
@@ -923,23 +925,13 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
 /// Split 42 and Macro 12 fit all presets except `YDL546280` (62 × 80 mm),
 /// stacking wider cells beneath hotswap sockets / switch pins and deepening the
 /// case cavity accordingly.
-fn assert_demo_battery_presets_fit_or_explain_filtered(
-    demo_name: &str,
-    mut include: impl FnMut(usize) -> bool,
-) {
-    use boardstudio_model::model::{BATTERY_PRESETS, Severity};
-    let demo = DEMO_PROJECTS
-        .iter()
-        .find(|d| d.name == demo_name)
-        .unwrap_or_else(|| panic!("unknown demo project {demo_name}"));
+fn assert_demo_battery_presets_fit_or_explain(name: &str, indices: impl Iterator<Item = usize>) {
+    use boardstudio_model::model::Severity;
     let target = board_target("demo-board");
-    let name = demo.name;
-    let doc_base = demo.document().expect("build demo");
+    let doc_base = build_demo(name);
     let accepted = accepted_contours(&doc_base);
-    for (index, preset) in BATTERY_PRESETS.iter().enumerate() {
-        if !include(index) {
-            continue;
-        }
+    for index in indices {
+        let preset = &BATTERY_PRESETS[index];
         let mut builder = DemoBuilder::open(doc_base.clone()).expect("open demo");
         builder
             .commit(board_edit(
@@ -989,41 +981,35 @@ fn assert_demo_battery_presets_fit_or_explain_filtered(
     }
 }
 
-fn assert_demo_battery_presets_fit_or_explain(demo_name: &str) {
-    assert_demo_battery_presets_fit_or_explain_filtered(demo_name, |_| true);
-}
-
 const SPLIT42_BATTERY_PRESET_SHARDS: usize = 3;
+
+fn split42_shard(start: usize) -> impl Iterator<Item = usize> {
+    (start..BATTERY_PRESETS.len()).step_by(SPLIT42_BATTERY_PRESET_SHARDS)
+}
 
 #[test]
 fn demo_battery_presets_fit_or_explain_split42_part1() {
-    assert_demo_battery_presets_fit_or_explain_filtered("Split 42", |index| {
-        index % SPLIT42_BATTERY_PRESET_SHARDS == 0
-    });
+    assert_demo_battery_presets_fit_or_explain("Split 42", split42_shard(0));
 }
 
 #[test]
 fn demo_battery_presets_fit_or_explain_split42_part2() {
-    assert_demo_battery_presets_fit_or_explain_filtered("Split 42", |index| {
-        index % SPLIT42_BATTERY_PRESET_SHARDS == 1
-    });
+    assert_demo_battery_presets_fit_or_explain("Split 42", split42_shard(1));
 }
 
 #[test]
 fn demo_battery_presets_fit_or_explain_split42_part3() {
-    assert_demo_battery_presets_fit_or_explain_filtered("Split 42", |index| {
-        index % SPLIT42_BATTERY_PRESET_SHARDS == 2
-    });
+    assert_demo_battery_presets_fit_or_explain("Split 42", split42_shard(2));
 }
 
 #[test]
 fn demo_battery_presets_fit_or_explain_studio60() {
-    assert_demo_battery_presets_fit_or_explain("Studio 60");
+    assert_demo_battery_presets_fit_or_explain("Studio 60", 0..BATTERY_PRESETS.len());
 }
 
 #[test]
 fn demo_battery_presets_fit_or_explain_macro12() {
-    assert_demo_battery_presets_fit_or_explain("Macro 12");
+    assert_demo_battery_presets_fit_or_explain("Macro 12", 0..BATTERY_PRESETS.len());
 }
 
 #[test]
