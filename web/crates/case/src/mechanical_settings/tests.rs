@@ -1,4 +1,6 @@
 use super::*;
+use boardstudio_core_mechanical::mechanical::effective_inputs;
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementEvaluator;
 
 #[test]
 fn gasket_layers_are_the_group_or_a_known_support_side() {
@@ -2256,6 +2258,47 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
     );
 }
 
+fn board_target() -> MechanicalTarget {
+    MechanicalTarget::Board {
+        board_id: "board".into(),
+    }
+}
+
+/// Resolve the empty 80x60 board and accepted assembly used to seed placement drafts.
+fn placement_case_fixture(
+    id: &str,
+    config: MechanicalConfiguration,
+) -> (Rc<Runtime>, MechanicalConfiguration, Rc<MechanicalAssembly>) {
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::test_support::TestDoc;
+
+    let document = TestDoc::new(id)
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .with(|doc| doc.mechanical = Some(config))
+        .build();
+    let runtime = Runtime::new().unwrap();
+    runtime.open_project(document).unwrap();
+    let (assembly, configuration) = runtime
+        .resolve_accepted_mechanical_settings(
+            runtime.model().accepted.unwrap(),
+            runtime.scope().unwrap(),
+        )
+        .expect("the placement fixture resolves");
+    (runtime, configuration, assembly)
+}
+
+fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> PlacementEvaluator {
+    let accepted = runtime.model().accepted.unwrap();
+    let inputs = effective_inputs(
+        &accepted.document,
+        &accepted.scene.board_contours,
+        &board_target(),
+    )
+    .expect("the placement fixture has mechanical inputs");
+    PlacementEvaluator::new(&accepted.document, &inputs, assembly)
+}
+
 // Wave UI-4b lane D3b: hardware placement drafts in the Case settings context.
 // The Case placement tool edits a session-only [`PlacementDraft`] seeded from
 // the accepted configuration and applies it as one atomic
@@ -2266,12 +2309,11 @@ mod placement_draft_case {
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
     use boardstudio_core_mechanical::mechanical::edit::MechanicalIdentityLedger;
-    use boardstudio_core_mechanical::mechanical::effective_inputs;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-        PlacementDraft, PlacementEvaluator, PlacementItem, commit_placement_draft,
+        PlacementDraft, PlacementItem, commit_placement_draft,
     };
     use boardstudio_model::model::{ClosureMount, ClosureMountKind, Mount, MountKind, Vec2};
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_runtime::test_support::default_mech_config;
 
     fn boss_mount(id: &str, x: f64, y: f64) -> Mount {
         Mount {
@@ -2298,58 +2340,20 @@ mod placement_draft_case {
         }
     }
 
-    fn board_target() -> MechanicalTarget {
-        MechanicalTarget::Board {
-            board_id: "board".into(),
-        }
-    }
-
-    /// Case fixture with authored suspension and closure mounts on an empty
-    /// 80x60 board, plus the accepted snapshot's resolved configuration and
-    /// assembly the placement tool seeds its draft from.
-    fn placement_case_fixture(
-        id: &str,
-    ) -> (
-        Rc<Runtime>,
-        MechanicalConfiguration,
-        std::rc::Rc<MechanicalAssembly>,
-    ) {
+    fn authored_mount_config() -> MechanicalConfiguration {
         let mut config = default_mech_config("board");
         config.mounts = vec![boss_mount("s1", 20.0, 20.0), boss_mount("s2", 60.0, 40.0)];
         config.closure_mounts = Some(vec![ClosureMount::new(
             ClosureMountKind::Screw,
             boss_mount("c1", 60.0, 10.0),
         )]);
-        let document = TestDoc::new(id)
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-            .with(|doc| doc.mechanical = Some(config))
-            .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
-        let (assembly, configuration) = runtime
-            .resolve_accepted_mechanical_settings(
-                runtime.model().accepted.unwrap(),
-                runtime.scope().unwrap(),
-            )
-            .expect("the placement fixture resolves");
-        (runtime, configuration, assembly)
-    }
-
-    fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> PlacementEvaluator {
-        let accepted = runtime.model().accepted.unwrap();
-        let inputs = effective_inputs(
-            &accepted.document,
-            &accepted.scene.board_contours,
-            &board_target(),
-        )
-        .expect("the placement fixture has mechanical inputs");
-        PlacementEvaluator::new(&accepted.document, &inputs, assembly)
+        config
     }
 
     #[test]
     fn regeneration_preserves_pinned_locations_and_stays_session_only() {
-        let (runtime, configuration, assembly) = placement_case_fixture("placement-pins");
+        let (runtime, configuration, assembly) =
+            placement_case_fixture("placement-pins", authored_mount_config());
         let revision = runtime.model().accepted.unwrap().document.revision;
         let evaluator = evaluator_for(&runtime, &assembly);
 
@@ -2399,7 +2403,8 @@ mod placement_draft_case {
 
     #[test]
     fn apply_is_blocked_once_the_accepted_snapshot_moves() {
-        let (runtime, configuration, assembly) = placement_case_fixture("placement-stale");
+        let (runtime, configuration, assembly) =
+            placement_case_fixture("placement-stale", authored_mount_config());
         let accepted = runtime.model().accepted.unwrap();
         let base = PlacementDraft::from_accepted(&configuration, &assembly);
         let mut next = base.clone();
@@ -2459,7 +2464,8 @@ mod placement_draft_case {
 
     #[test]
     fn apply_commits_atomically_and_reverts_with_a_single_undo() {
-        let (runtime, configuration, assembly) = placement_case_fixture("placement-apply");
+        let (runtime, configuration, assembly) =
+            placement_case_fixture("placement-apply", authored_mount_config());
         let accepted = runtime.model().accepted.unwrap();
         let base = PlacementDraft::from_accepted(&configuration, &assembly);
         let mut next = base.clone();
@@ -2562,26 +2568,21 @@ mod magnetic_rail_placement_case {
     use boardstudio_core_mechanical::mechanical::change::{
         MagneticRailChange, MechanicalChange, MountChange,
     };
-    use boardstudio_core_mechanical::mechanical::effective_inputs;
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-        PlacementDraft, PlacementEvaluation, PlacementEvaluator, PlacementItem, PlacementObstacle,
+        PlacementDraft, PlacementEvaluation, PlacementItem, PlacementObstacle,
         PlacementObstacleKind, commit_placement_draft,
     };
     use boardstudio_model::model::{
         CaseClosureSpec, GasketCarrier, GasketPlacement, GasketStyle, Mount, PlateMode,
         ResolvedMagneticRail, Vec2,
     };
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_runtime::test_support::default_mech_config;
 
     fn rail_case_fixture(
         id: &str,
         closure: CaseClosureSpec,
-    ) -> (
-        Rc<Runtime>,
-        MechanicalConfiguration,
-        std::rc::Rc<MechanicalAssembly>,
-    ) {
+    ) -> (Rc<Runtime>, MechanicalConfiguration, Rc<MechanicalAssembly>) {
         let mut config = default_mech_config("board");
         config.architecture = gasket_architecture(
             GasketStyle::PoronStrip,
@@ -2589,39 +2590,7 @@ mod magnetic_rail_placement_case {
             PlateMode::Plated,
             closure,
         );
-        let document = TestDoc::new(id)
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-            .with(|doc| doc.mechanical = Some(config))
-            .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
-        let (assembly, configuration) = runtime
-            .resolve_accepted_mechanical_settings(
-                runtime.model().accepted.unwrap(),
-                runtime.scope().unwrap(),
-            )
-            .expect("the magnetic fixture resolves");
-        (runtime, configuration, assembly)
-    }
-
-    fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> PlacementEvaluator {
-        let accepted = runtime.model().accepted.unwrap();
-        let inputs = effective_inputs(
-            &accepted.document,
-            &accepted.scene.board_contours,
-            &MechanicalTarget::Board {
-                board_id: "board".into(),
-            },
-        )
-        .expect("the magnetic fixture has mechanical inputs");
-        PlacementEvaluator::new(&accepted.document, &inputs, assembly)
-    }
-
-    fn board_target() -> MechanicalTarget {
-        MechanicalTarget::Board {
-            board_id: "board".into(),
-        }
+        placement_case_fixture(id, config)
     }
 
     fn rail_item(rail: &ResolvedMagneticRail) -> PlacementItem {
