@@ -20,18 +20,16 @@ def _gasket_project(revision, parts=None):
     return project
 
 
-def _overlap_project(revision, drop=4.0, seam=False, flushed=False):
-    """Gasket overlap fixture: drop=None omits twoPiece (tour entry)."""
-    arch = {"kind": "gasket"}
-    if flushed:
-        arch["twoPiece"] = {"overlap": None}
-    elif drop is not None:
+def _overlap_project(revision, drop, seam=False):
+    project = _gasket_project(revision)
+    overlap = None
+    if drop is not None:
         overlap = {"dropMm": drop, "skirtThicknessMm": 2.0, "radialClearanceMm": 0.3,
                    "edgeClearanceMm": 0.5}
         if seam:
             overlap["seamGasket"] = {"thicknessMm": 0.8, "widthMm": 1.0}
-        arch["twoPiece"] = {"overlap": overlap}
-    return {"revision": revision, "mechanical": {"architecture": arch}}
+    project["mechanical"]["architecture"]["twoPiece"] = {"overlap": overlap}
+    return project
 
 
 def _sandwich_project(revision, bezel):
@@ -43,29 +41,9 @@ def _sandwich_project(revision, bezel):
         {"id": "bezel", "kind": "open-mid-frame", "thickness": bezel}]}}}
 
 
-def _mounting_project(revision, part_id=None, kind=None, pin=None):
-    """Gasket mounting fixture with zero or one mountable part."""
-    if part_id is None:
-        parts = []
-    elif kind is None:
-        parts = [{"id": part_id, "properties": {}}]
-    elif kind == "direct":
-        parts = [{"id": part_id, "properties": {"socket": {"kind": "direct"}}}]
-    else:
-        parts = [{"id": part_id, "properties": {"socket": {
-            "kind": "assembly", "pcb": {"kind": "mill-max315"}, "mcuPin": pin}}}]
-    return _gasket_project(revision, parts)
-
-
-_SOCKET_SWITCH_CALLS = [call("Socket", "Direct solder (0 mm)"),
-                        call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
-                        call("Mating pins", "Spring pins")]
-
-
-def _mounting_readouts(clearance):
-    return {"Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
-            "USB-C center Z": "6.16 mm", "Populated pins": "24",
-            "Under-MCU clearance": clearance}
+def _mounting_project(revision, part_id, socket=None):
+    properties = {} if socket is None else {"socket": socket}
+    return _gasket_project(revision, [{"id": part_id, "properties": properties}])
 
 
 def _empty_mounting_eval(script, *args):
@@ -819,12 +797,12 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(stuck.undo.call_count, 2)
 
     def test_case_overlap_tour_toggles_joint_previews_drop_and_restores(self):
-        tour_before = _overlap_project(10, drop=None)
+        tour_before = _gasket_project(10)
         overlapped = _overlap_project(11, drop=4.0)
         committed = _overlap_project(12, drop=5.0)
         gasketed = _overlap_project(13, drop=5.0, seam=True)
         ungasketed = _overlap_project(14, drop=5.0)
-        flushed = _overlap_project(15, flushed=True)
+        flushed = _overlap_project(15, drop=None)
         chain = [tour_before, overlapped, committed, gasketed, ungasketed, flushed]
         holder = {"current": tour_before, "phase": "flush"}
 
@@ -883,13 +861,11 @@ class DragBrowserTests(unittest.TestCase):
                          [call(drag.OVERLAP_DROP_SLIDER, 1), call(drag.OVERLAP_DROP_SLIDER, 2)])
 
         # Negative control: an overlap that skips the shared defaults fails loudly.
-        bad_chain = [dict(tour_before, revision=20)]
         bad_overlap = _overlap_project(21, drop=9.0)
-        bad_chain.append(bad_overlap)
         bad = drag.Smoke(Mock())
         bad.open_construction_settings = Mock()
         bad.exact_geometry_ready = Mock(return_value=True)
-        bad.project = Mock(side_effect=lambda: bad_chain[0])
+        bad.project = Mock(return_value=_gasket_project(20))
         bad.persisted_after = Mock(return_value=bad_overlap)
         bad.click_choice = Mock()
         bad.choice_pressed = Mock(return_value="Flush")
@@ -960,77 +936,67 @@ class DragBrowserTests(unittest.TestCase):
             bad.case_sandwich_tour()
 
     def test_case_socket_tour_covers_empty_and_rows_branches(self):
-        # Empty 2x2 fixture: verifies the empty hint, places a real controller
-        # via the Parts catalog, re-enters Case, then runs the full Socket/Pin
-        # branch and restores the original controller-less fixture.
-        tour_before = _mounting_project(10)
-        after_placement = _mounting_project(11, "mcu-1")
-        empty_first = _mounting_project(12, "mcu-1", "direct")
-        empty_second = _mounting_project(13, "mcu-1", "assembly", "machined-round-pin")
-        empty_pin = _mounting_project(14, "mcu-1", "assembly", "spring-pin")
-        empty = drag.Smoke(Mock())
-        empty.open_openings_section = Mock()
-        empty.project = Mock(side_effect=[tour_before, after_placement])
-        empty.mounting_card_count = Mock(side_effect=[0, 1])
-        empty.add_controller_via_catalog = Mock(return_value="mcu-1")
-        empty.open_workspace = Mock()
-        empty.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
-        empty.select_option = Mock()
-        empty.persisted_after = Mock(side_effect=[empty_first, empty_second, empty_pin])
-        empty.kv_value = Mock(side_effect=lambda label, root=None:
-                              _mounting_readouts("Bounds 12.7 × 27.9 mm, 2.4 mm tall")[label])
-        empty.raise_usb_roof = Mock()
-        empty.restore_project = Mock()
-        empty.evaluate = Mock(side_effect=_empty_mounting_eval)
-        with patch("sys.stdout", new=io.StringIO()) as stdout:
-            empty.case_socket_tour()
-        out = stdout.getvalue()
-        self.assertIn("PASS Case MCU mounting empty wiring", out)
-        self.assertIn("PASS Case MCU mounting cards after controller placement (1)", out)
-        self.assertIn("PASS Case MCU mounting Socket switch and readouts", out)
-        self.assertIn("PASS Case MCU mounting Mating pins switch", out)
-        self.assertIn("PASS Case MCU mounting exact restore", out)
-        empty.add_controller_via_catalog.assert_called_once_with()
-        empty.open_workspace.assert_called_once_with("Case")
-        self.assertEqual(empty.open_openings_section.call_count, 2)
-        self.assertEqual(empty.select_option.call_args_list, _SOCKET_SWITCH_CALLS)
-        # Restore targets the original controller-less fixture, so the placed
-        # MCU is undone together with the socket edits.
-        empty.restore_project.assert_called_once_with(tour_before)
-
-        # Controller branch: two Socket switches move one part socket, readouts
-        # track the assembly, and Mating pins retarget the same part.
+        tour_before = _gasket_project(10, [])
         rows_before = _mounting_project(20, "m1")
-        after_first = _mounting_project(21, "m1", "direct")
-        after_second = _mounting_project(22, "m1", "assembly", "machined-round-pin")
-        after_pin = _mounting_project(23, "m1", "assembly", "spring-pin")
-        chain = [after_first, after_second, after_pin]
-        rows = drag.Smoke(Mock())
-        rows.open_openings_section = Mock()
-        rows.project = Mock(return_value=rows_before)
-        rows.mounting_card_count = Mock(return_value=1)
-        rows.add_controller_via_catalog = Mock()
-        rows.open_workspace = Mock()
-        rows.evaluate = Mock(return_value="MCU mounting")
-        rows.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
-        rows.select_option = Mock()
-        rows.persisted_after = Mock(side_effect=chain)
-        rows.kv_value = Mock(side_effect=lambda label, root=None:
-                              _mounting_readouts("12.7 × 27.9 mm, 2.4 mm tall")[label])
-        rows.raise_usb_roof = Mock()
-        rows.restore_project = Mock()
-        with patch("sys.stdout", new=io.StringIO()) as stdout:
-            rows.case_socket_tour()
-        out = stdout.getvalue()
-        self.assertIn("PASS Case MCU mounting Socket switch and readouts", out)
-        self.assertIn("PASS Case MCU mounting Mating pins switch", out)
-        self.assertIn("PASS Case MCU mounting exact restore", out)
-        self.assertNotIn("cards after controller placement", out)
-        rows.add_controller_via_catalog.assert_not_called()
-        rows.open_workspace.assert_not_called()
-        rows.open_openings_section.assert_called_once_with()
-        self.assertEqual(rows.select_option.call_args_list, _SOCKET_SWITCH_CALLS)
-        rows.restore_project.assert_called_once_with(rows_before)
+        for empty, part_id, before, clearance in (
+            (True, "mcu-1", tour_before, "Bounds 12.7 × 27.9 mm, 2.4 mm tall"),
+            (False, "m1", rows_before, "12.7 × 27.9 mm, 2.4 mm tall"),
+        ):
+            with self.subTest(empty=empty):
+                smoke = drag.Smoke(Mock())
+                smoke.open_openings_section = Mock()
+                smoke.open_workspace = Mock()
+                smoke.add_controller_via_catalog = Mock(return_value=part_id)
+                if empty:
+                    # Place through the Parts catalog, then re-enter Case.
+                    placed = _mounting_project(11, part_id)
+                    smoke.project = Mock(side_effect=[before, placed])
+                    smoke.mounting_card_count = Mock(side_effect=[0, 1])
+                    smoke.evaluate = Mock(side_effect=_empty_mounting_eval)
+                else:
+                    placed = before
+                    smoke.project = Mock(return_value=before)
+                    smoke.mounting_card_count = Mock(return_value=1)
+                    smoke.evaluate = Mock(return_value="MCU mounting")
+
+                revision = placed["revision"]
+                assembly = {"kind": "assembly", "pcb": {"kind": "mill-max315"}}
+                smoke.persisted_after = Mock(side_effect=[
+                    _mounting_project(revision + 1, part_id, {"kind": "direct"}),
+                    _mounting_project(revision + 2, part_id, dict(assembly, mcuPin="machined-round-pin")),
+                    _mounting_project(revision + 3, part_id, dict(assembly, mcuPin="spring-pin")),
+                ])
+                smoke.select_text = Mock(side_effect=["Library default · direct", "Machined round pins"])
+                smoke.select_option = Mock()
+                readouts = {"Seating height": "2.41 mm", "Socket groups": "left: 12 · right: 12",
+                            "USB-C center Z": "6.16 mm", "Populated pins": "24",
+                            "Under-MCU clearance": clearance}
+                smoke.kv_value = Mock(side_effect=lambda label, root=None: readouts[label])
+                smoke.raise_usb_roof = Mock()
+                smoke.restore_project = Mock()
+                with patch("sys.stdout", new=io.StringIO()) as stdout:
+                    smoke.case_socket_tour()
+                out = stdout.getvalue()
+                if empty:
+                    self.assertIn("PASS Case MCU mounting empty wiring", out)
+                    self.assertIn("PASS Case MCU mounting cards after controller placement (1)", out)
+                    smoke.add_controller_via_catalog.assert_called_once_with()
+                    smoke.open_workspace.assert_called_once_with("Case")
+                    self.assertEqual(smoke.open_openings_section.call_count, 2)
+                else:
+                    self.assertNotIn("cards after controller placement", out)
+                    smoke.add_controller_via_catalog.assert_not_called()
+                    smoke.open_workspace.assert_not_called()
+                    smoke.open_openings_section.assert_called_once_with()
+                self.assertIn("PASS Case MCU mounting Socket switch and readouts", out)
+                self.assertIn("PASS Case MCU mounting Mating pins switch", out)
+                self.assertIn("PASS Case MCU mounting exact restore", out)
+                self.assertEqual(smoke.select_option.call_args_list,
+                                 [call("Socket", "Direct solder (0 mm)"),
+                                  call("Socket", "Mill-Max 315 + pins (2.41 mm)"),
+                                  call("Mating pins", "Spring pins")])
+                # Restore also undoes catalogue placement in the empty fixture.
+                smoke.restore_project.assert_called_once_with(before)
 
         # Negative control: a Socket switch that moves zero parts fails loudly.
         stuck = drag.Smoke(Mock())
