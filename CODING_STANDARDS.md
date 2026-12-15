@@ -191,6 +191,23 @@ file holds the judgement calls that no check can make.
   (a moved margin, a loosened bound, a renamed expectation), name it in the report with the
   behavior change it reflects, so a hidden regression never passes as a fixture tweak.
 
+- **Guard test consolidation against silent coverage loss, float drift, and WASM feature leakage.**
+  When refactoring or consolidating tests:
+  - **Diff test discovery before and after:** Capture `cargo nextest list` for every touched crate
+    before and after the batch so zero tests are silently dropped or skipped
+    (`scripts/check_native_tests.py` enforces complete execution, and `autotests = false` crates
+    require explicit target/module registration).
+  - **Keep geometry/math assertions exact:** Never replace `assert_eq!` or `.to_bits()`
+    float-pinning assertions with tolerance helpers (`close`/`assert_close`) during consolidation,
+    preserve independent geometry/projection oracles (`cad/core/src/layered/tests/oracle.rs`,
+    per-part datasheet nominals), and name any intentionally adjusted expectation per the geometry
+    review rule above.
+  - **Verify `test-support` isolation on WASM:** Whenever a `test-support` feature is added or
+    wired into `[dev-dependencies]`, re-run
+    `cargo tree --locked --offline --target wasm32-unknown-unknown` across `boardstudio-web`,
+    workers, and `renderer` to confirm production/release `.wasm` builds never unify or pull test
+    helpers.
+
 - **Match surrounding tests and isolate shared browser state with RAII.** Follow sibling fixture
   shape and naming. Because `wasm-bindgen-test-runner` shares one document and WASM memory per
   crate, own mounted DOM roots, injected `<style>` nodes, and modified `localStorage` through RAII
