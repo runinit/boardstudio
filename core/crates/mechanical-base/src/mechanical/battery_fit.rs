@@ -2166,8 +2166,15 @@ mod tests {
 
     #[test]
     fn flat_floor_pocket_reclaims_process_aware_stock_avoids_zero_stock_and_checks_weights() {
+        use crate::test_support::rect_points;
+
         let board = [rectangle(0.0, 0.0, 120.0, 70.0)];
         let mut cell = battery();
+        cell.size = Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        };
         cell.at = Vec2 { x: 60.0, y: 35.0 };
         cell.cable_exit = Vec2 { x: 75.0, y: 35.0 };
         cell.recess_in_floor = true;
@@ -2176,14 +2183,11 @@ mod tests {
         let mut fdm_cfg = rigid_configuration("board");
         fdm_cfg.bottom_thickness = 3.0;
         let map = KeepoutMap::from_configuration(&fdm_cfg);
-        let fdm_flat = solve_battery_fit(
-            &context(&fdm_cfg, &board),
-            Some(&MechanicalBattery {
-                recess_in_floor: false,
-                ..cell.clone()
-            }),
-            &map,
-        );
+        let flat_cell = MechanicalBattery {
+            recess_in_floor: false,
+            ..cell.clone()
+        };
+        let fdm_flat = solve_battery_fit(&context(&fdm_cfg, &board), Some(&flat_cell), &map);
         let fdm_recessed = solve_battery_fit(&context(&fdm_cfg, &board), Some(&cell), &map);
         assert!(!fdm_flat.recessed_in_floor && !fdm_flat.is_recessed());
         assert!(fdm_recessed.recessed_in_floor && !fdm_recessed.recessed_in_wedge);
@@ -2203,26 +2207,23 @@ mod tests {
         );
 
         // 2. Strict CNC Metal (1.0 mm target -> 2.0 mm gain) & CNC Plastic (1.5 mm target -> 1.5 mm gain).
-        for (profile, expected_stock, expected_gain) in [
-            (ManufacturingProcessProfile::JlcCncMetal, 1.0, 2.0),
-            (ManufacturingProcessProfile::JlcCncPlastic, 1.5, 1.5),
-        ] {
-            let mut cnc_cfg = fdm_cfg.clone();
-            cnc_cfg.method = PlateMethod::Cnc;
+        let cnc_config = |profile: ManufacturingProcessProfile| {
+            let mut cfg = fdm_cfg.clone();
+            cfg.method = PlateMethod::Cnc;
             let mut proc =
                 super::super::profiles::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
             proc.profile = Some(profile);
             proc.material = profile.material_options()[0].into();
-            cnc_cfg.part_processes = Some(vec![proc]);
-            let base_h = solve_battery_fit(
-                &context(&cnc_cfg, &board),
-                Some(&MechanicalBattery {
-                    recess_in_floor: false,
-                    ..cell.clone()
-                }),
-                &map,
-            )
-            .enclosure_height_mm;
+            cfg.part_processes = Some(vec![proc]);
+            cfg
+        };
+        for (profile, expected_stock, expected_gain) in [
+            (ManufacturingProcessProfile::JlcCncMetal, 1.0, 2.0),
+            (ManufacturingProcessProfile::JlcCncPlastic, 1.5, 1.5),
+        ] {
+            let cnc_cfg = cnc_config(profile);
+            let base_h = solve_battery_fit(&context(&cnc_cfg, &board), Some(&flat_cell), &map)
+                .enclosure_height_mm;
             let min_rule = super::dfm::bottom_rules(&cnc_cfg)
                 .map_or(1.0, |r| r.min_pocket_floor.0)
                 .max(1.0);
@@ -2251,32 +2252,23 @@ mod tests {
         let mut thin_cell = cell.clone();
         thin_cell.size.z = 2.0;
         let gasket_ctx = BatteryFitContext {
-            config: &gasket_cfg,
             nominal_floor_z: -8.0,
             occupied_floor_z: -8.0,
             min_pocket_floor_mm: 1.2,
-            board_contours: &board,
-            base_board_contours: None,
-            outer_contours: &board,
-            frame_bounds: None,
-            mounts: &[],
-            closure_mounts: &[],
             gasket_mode: true,
             occupied_bands: &[(-8.0, -1.6)],
+            ..context(&gasket_cfg, &board)
         };
+        let gasket_map = KeepoutMap::from_configuration(&gasket_cfg);
         let gasket_no_recess = solve_battery_fit(
             &gasket_ctx,
             Some(&MechanicalBattery {
                 recess_in_floor: false,
                 ..thin_cell.clone()
             }),
-            &KeepoutMap::from_configuration(&gasket_cfg),
+            &gasket_map,
         );
-        let gasket_thin_recess = solve_battery_fit(
-            &gasket_ctx,
-            Some(&thin_cell),
-            &KeepoutMap::from_configuration(&gasket_cfg),
-        );
+        let gasket_thin_recess = solve_battery_fit(&gasket_ctx, Some(&thin_cell), &gasket_map);
         assert!(!gasket_thin_recess.recessed_in_floor);
         assert!(
             (gasket_thin_recess.floor_z - gasket_no_recess.floor_z).abs() < 1e-9,
@@ -2286,35 +2278,33 @@ mod tests {
         );
 
         // 5. Internal weight bay and thin-web exposed weight block; thick-web exposed weight passes.
-        let mut internal_weight_cfg = fdm_cfg.clone();
-        internal_weight_cfg.attachments.weights.push(WeightBaySpec {
-            id: "w-int".into(),
-            name: "Internal".into(),
-            exposed: false,
+        let weight = |id: &str, name: &str, exposed, thickness| WeightBaySpec {
+            id: id.into(),
+            name: name.into(),
+            exposed,
             width: 24.0,
             depth: 16.0,
-            thickness: 1.5,
+            thickness,
             offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-        let internal_hit =
-            solve_battery_fit(&context(&internal_weight_cfg, &board), Some(&cell), &map);
+        };
+        let fit_weight = |slab, battery: &MechanicalBattery, bay| {
+            let mut cfg = fdm_cfg.clone();
+            cfg.bottom_thickness = slab;
+            cfg.attachments.weights.push(bay);
+            solve_battery_fit(&context(&cfg, &board), Some(battery), &map)
+        };
+        let internal_hit = fit_weight(3.0, &cell, weight("w-int", "Internal", false, 1.5));
         assert!(internal_hit.findings.iter().any(|f| matches!(
             &f.reason,
             BatteryBlockReason::WeightOverlap { weight_id, exposed: false, .. } if weight_id == "w-int"
         )));
 
-        let mut thin_exposed_cfg = fdm_cfg.clone();
-        thin_exposed_cfg.attachments.weights.push(WeightBaySpec {
-            id: "w-exp-thin".into(),
-            name: "Exposed Thin Web".into(),
-            exposed: true,
-            width: 24.0,
-            depth: 16.0,
-            thickness: 1.0, // leaves 1.2 - 1.0 = 0.2 mm < 1.0 mm required web
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-        let thin_exp_hit =
-            solve_battery_fit(&context(&thin_exposed_cfg, &board), Some(&cell), &map);
+        // Leaves 1.2 - 1.0 = 0.2 mm < 1.0 mm required web.
+        let thin_exp_hit = fit_weight(
+            3.0,
+            &cell,
+            weight("w-exp-thin", "Exposed Thin Web", true, 1.0),
+        );
         assert!(thin_exp_hit.findings.iter().any(|f| matches!(
             &f.reason,
             BatteryBlockReason::WeightOverlap { weight_id, exposed: true, remaining_web_mm, .. }
@@ -2322,23 +2312,10 @@ mod tests {
         )));
 
         // Narrow exposed weight whose fasteners hit the pocket must fail even with thick web.
-        let mut narrow_exposed_cfg = fdm_cfg.clone();
-        narrow_exposed_cfg.bottom_thickness = 3.5;
-        narrow_exposed_cfg.attachments.weights.push(WeightBaySpec {
-            id: "w-exp-fastener".into(),
-            name: "Exposed Fastener Hit".into(),
-            exposed: true,
-            width: 24.0,
-            depth: 16.0,
-            thickness: 0.8,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-        let mut partial_cell = cell.clone();
-        partial_cell.size.z = 2.0;
-        let fastener_hit = solve_battery_fit(
-            &context(&narrow_exposed_cfg, &board),
-            Some(&partial_cell),
-            &map,
+        let fastener_hit = fit_weight(
+            3.5,
+            &thin_cell,
+            weight("w-exp-fastener", "Exposed Fastener Hit", true, 0.8),
         );
         assert!(
             fastener_hit.findings.iter().any(|f| matches!(
@@ -2355,40 +2332,42 @@ mod tests {
         );
 
         // Wide exposed weight with corner fasteners outside the pocket and >= 1.0 mm web passes.
-        let mut wide_exposed_cfg = fdm_cfg.clone();
-        wide_exposed_cfg.bottom_thickness = 3.5;
-        wide_exposed_cfg.attachments.weights.push(WeightBaySpec {
-            id: "w-exp-ok".into(),
-            name: "Exposed Thick Web Wide".into(),
-            exposed: true,
-            width: 60.0,
-            depth: 40.0,
-            thickness: 0.8,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
         // `floor_z = -2.0`, `pcb_bottom = -1.6`, 2.0 mm cell -> `battery_z = -3.6`,
         // leaving 3.5 - 1.6 = 1.9 mm floor stock and 1.1 mm web over the 0.8 mm weight,
         // with corner fasteners at (34|86, 19|51) clear of the centered cell pocket.
-        let ok_res = solve_battery_fit(
-            &context(&wide_exposed_cfg, &board),
-            Some(&partial_cell),
-            &map,
+        let ok_res = fit_weight(
+            3.5,
+            &thin_cell,
+            WeightBaySpec {
+                width: 60.0,
+                depth: 40.0,
+                ..weight("w-exp-ok", "Exposed Thick Web Wide", true, 0.8)
+            },
         );
         assert!(ok_res.recessed_in_floor);
         assert!(ok_res.findings.is_empty(), "{:?}", ok_res.findings);
 
         // 6. Bottom badge breakthrough and thin-web conflict checks; sufficient-web, disjoint, and top badges pass.
-        let mut break_badge_cfg = fdm_cfg.clone();
-        break_badge_cfg.attachments.badges.push(BadgeSpec {
-            id: "b-break".into(),
-            name: "Bottom Breakthrough Badge".into(),
+        let bottom_badge = |id: &str, name: &str, thickness| BadgeSpec {
+            id: id.into(),
+            name: name.into(),
             side: AttachmentSide::Bottom,
             width: 24.0,
             height: 16.0,
-            thickness: 1.5, // leaves 1.2 - 1.5 = -0.3 mm web
+            thickness,
             offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-        let break_hit = solve_battery_fit(&context(&break_badge_cfg, &board), Some(&cell), &map);
+        };
+        let fit_badge = |cfg: &MechanicalConfiguration, battery: &MechanicalBattery, badge| {
+            let mut cfg = cfg.clone();
+            cfg.attachments.badges.push(badge);
+            solve_battery_fit(&context(&cfg, &board), Some(battery), &map)
+        };
+        // Leaves 1.2 - 1.5 = -0.3 mm web.
+        let break_hit = fit_badge(
+            &fdm_cfg,
+            &cell,
+            bottom_badge("b-break", "Bottom Breakthrough Badge", 1.5),
+        );
         assert!(
             break_hit.findings.iter().any(|f| matches!(
                 &f.reason,
@@ -2402,17 +2381,12 @@ mod tests {
             break_hit.findings
         );
 
-        let mut thin_badge_cfg = fdm_cfg.clone();
-        thin_badge_cfg.attachments.badges.push(BadgeSpec {
-            id: "b-thin".into(),
-            name: "Bottom Thin-Web Badge".into(),
-            side: AttachmentSide::Bottom,
-            width: 24.0,
-            height: 16.0,
-            thickness: 0.6, // leaves 1.2 - 0.6 = 0.6 mm < 1.0 mm required
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-        let thin_hit = solve_battery_fit(&context(&thin_badge_cfg, &board), Some(&cell), &map);
+        // Leaves 1.2 - 0.6 = 0.6 mm < 1.0 mm required.
+        let thin_hit = fit_badge(
+            &fdm_cfg,
+            &cell,
+            bottom_badge("b-thin", "Bottom Thin-Web Badge", 0.6),
+        );
         assert!(
             thin_hit.findings.iter().any(|f| matches!(
                 &f.reason,
@@ -2428,35 +2402,22 @@ mod tests {
 
         let mut ok_badge_cfg = fdm_cfg.clone();
         ok_badge_cfg.bottom_thickness = 3.5;
-        ok_badge_cfg.attachments.badges.push(BadgeSpec {
-            id: "b-ok".into(),
-            name: "Bottom Thick-Web Badge".into(),
-            side: AttachmentSide::Bottom,
-            width: 24.0,
-            height: 16.0,
-            thickness: 0.5, // leaves 1.9 - 0.5 = 1.4 mm >= 1.0 mm
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
-        ok_badge_cfg.attachments.badges.push(BadgeSpec {
-            id: "b-disjoint".into(),
-            name: "Bottom Disjoint Badge".into(),
-            side: AttachmentSide::Bottom,
-            width: 10.0,
-            height: 10.0,
-            thickness: 1.5,
-            offset: Vec2 { x: 45.0, y: 0.0 },
-        });
-        ok_badge_cfg.attachments.badges.push(BadgeSpec {
-            id: "b-top".into(),
-            name: "Top Overlapping Badge".into(),
-            side: AttachmentSide::Top,
-            width: 24.0,
-            height: 16.0,
-            thickness: 1.5,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
+        ok_badge_cfg.attachments.badges.extend([
+            // Leaves 1.9 - 0.5 = 1.4 mm >= 1.0 mm.
+            bottom_badge("b-ok", "Bottom Thick-Web Badge", 0.5),
+            BadgeSpec {
+                width: 10.0,
+                height: 10.0,
+                offset: Vec2 { x: 45.0, y: 0.0 },
+                ..bottom_badge("b-disjoint", "Bottom Disjoint Badge", 1.5)
+            },
+            BadgeSpec {
+                side: AttachmentSide::Top,
+                ..bottom_badge("b-top", "Top Overlapping Badge", 1.5)
+            },
+        ]);
         let badge_ok_res =
-            solve_battery_fit(&context(&ok_badge_cfg, &board), Some(&partial_cell), &map);
+            solve_battery_fit(&context(&ok_badge_cfg, &board), Some(&thin_cell), &map);
         assert!(
             badge_ok_res.findings.is_empty(),
             "{:?}",
@@ -2464,24 +2425,11 @@ mod tests {
         );
 
         // 7. Strict CNC cutter expansion validates mounts & boundaries on flat-floor and wedge pockets.
-        let mut cnc_cell = cell.clone();
-        cnc_cell.size = Vec3 {
-            x: 30.0,
-            y: 20.0,
-            z: 6.0,
+        let cnc_cell = MechanicalBattery {
+            recess_in_wedge: true,
+            ..cell
         };
-        cnc_cell.at = Vec2 { x: 60.0, y: 35.0 };
-        cnc_cell.cable_exit = Vec2 { x: 75.0, y: 35.0 };
-        cnc_cell.recess_in_floor = true;
-        cnc_cell.recess_in_wedge = true;
-
-        let mut cnc_cfg = fdm_cfg.clone();
-        cnc_cfg.method = PlateMethod::Cnc;
-        let mut cnc_proc =
-            super::super::profiles::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-        cnc_proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-        cnc_proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-        cnc_cfg.part_processes = Some(vec![cnc_proc]);
+        let cnc_cfg = cnc_config(ManufacturingProcessProfile::JlcCncMetal);
 
         // Unexpanded edge y = 45.3; CNC expanded (r = 1.5 mm -> clearance ~0.7213 mm) y = 45.7213.
         // Mount at y = 47.0 with r = 1.5 mm reaches down to y = 45.5 -> misses keepout, hits CNC pocket.
@@ -2572,21 +2520,7 @@ mod tests {
                 x: arc_center.x + d_mm * dir.x,
                 y: arc_center.y + d_mm * dir.y,
             };
-            let rect = vec![
-                corner,
-                Vec2 {
-                    x: corner.x + 6.0,
-                    y: corner.y,
-                },
-                Vec2 {
-                    x: corner.x + 6.0,
-                    y: corner.y + 6.0,
-                },
-                Vec2 {
-                    x: corner.x,
-                    y: corner.y + 6.0,
-                },
-            ];
+            let rect = rect_points(corner.x, corner.y, corner.x + 6.0, corner.y + 6.0);
             let spec = BadgeSpec {
                 id: id.into(),
                 name: id.into(),
@@ -2607,10 +2541,7 @@ mod tests {
             "control premise: chord polygon misses r = {} mm badge corner",
             arc_r - 0.002
         );
-        let mut sub_chord_cfg = cnc_cfg.clone();
-        sub_chord_cfg.attachments.badges.push(sub_chord_spec);
-        let sub_chord_hit =
-            solve_battery_fit(&context(&sub_chord_cfg, &board), Some(&cnc_cell), &map);
+        let sub_chord_hit = fit_badge(&cnc_cfg, &cnc_cell, sub_chord_spec);
         assert!(
             sub_chord_hit.findings.iter().any(|f| matches!(
                 &f.reason,
@@ -2621,10 +2552,7 @@ mod tests {
         );
 
         let (_, clear_spec) = make_corner_badge("b-clear", arc_r + 0.002);
-        let mut clear_badge_cfg = cnc_cfg.clone();
-        clear_badge_cfg.attachments.badges.push(clear_spec);
-        let clear_res =
-            solve_battery_fit(&context(&clear_badge_cfg, &board), Some(&cnc_cell), &map);
+        let clear_res = fit_badge(&cnc_cfg, &cnc_cell, clear_spec);
         assert!(clear_res.findings.is_empty(), "{:?}", clear_res.findings);
 
         // Sub-chord slanted contour edge perpendicular to `dir`: chords stay inside, exact arc bulges outside.
