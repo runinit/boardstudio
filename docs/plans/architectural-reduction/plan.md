@@ -135,3 +135,11 @@ All 418 selected IDs passed before and after with two manual benchmarks skipped.
 `20248a14d` through `8809911cc` shared project entry, SW9 fixtures, compiler probes and live frames (−255 test and support lines). The compiler keeps its original cable exit Y. Each mounted scenario owns its DOM, signals and cache. Resetting the peer before Apply survived the original test. `cc9caad73` checks pins and the peer through Apply and Undo, panel and ghost dismissal via the controller, and stale search cleanup (+35 coverage lines). Net was −220 tests and support, 0 production, 0 scripts, −220 total.
 
 All 236 Case IDs passed before and after. All 114 original assertions retained their owners and 25 trace records matched byte for byte. Seven mutations failed at the intended checks with exact restoration and passing reruns. Direct geometry review and scoped quick passed. Logs are in `.evidence/reduction-11eae8aed/case-battery-2dac0096a/`.
+
+## Workspace benchmark navigation from `5a674c2cb`
+
+The baseline failed on the missing Layout title after warm tabs. `62a837d08` uses each workspace’s View menu, PCB Nets and the selected Board key. Page timing starts at the mode item for standalone changes and at the tab for combined switches. Boot buffering, resets, paint, post-paint and settle windows remain intact. This correctness fix adds 31 script lines, 0 production and 0 test or support lines, +31 total with no refactor savings.
+
+Release `all` with open and 100 ms settles passed all 24 Split 42 rows and 22 Studio 60 rows. Studio had zero nets and no gasket editor. All 10 Python IDs passed before and after. Both missing View and canvas nudge mutations failed as intended, restored exactly and passed on rerun. Repo, tooling and scoped quick passed. This clears the observer navigation hold without a performance claim.
+
+Pointer clicks on Split 42 exposed a separate product issue. Keycaps 3D → PCB 3D → View → 2D trapped in WASM with `unreachable` and no 2D stage appeared. The standard run enters PCB in 2D. Logs are in `.evidence/reduction-11eae8aed/navigation-5a674c2cb/`, including `pcb-real-pointer.log`.
