@@ -632,20 +632,19 @@ fn corridor_anchors(points: &[Vec2]) -> Option<(Vec2, [Vec2; 3])> {
     Some((out, [first, mid, last]))
 }
 
-/// Extends a 4-point port opening polygon so its outer edge crosses `contours`
-/// within `max_reach`. Returns `false` if the polygon is malformed or the wall
-/// is unreachable within `max_reach`.
-fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f64) -> bool {
-    let Some((out, anchors)) = corridor_anchors(points) else {
-        return false;
-    };
-    let Some(reach) = wall_reach(anchors, out, contours, max_reach) else {
-        return false;
-    };
+/// Pre-cut straddle hit: `(body index, overlap_lo, overlap_hi, wall reach)`,
+/// retained from the single intersection traversal so the recess check and
+/// split stage never recompute wall reach. Post-cut validators recompute fresh
+/// via [`straddled_bodies`] (which drops the reach) and never trust these.
+type StraddledHit = (usize, f64, f64, f64);
+
+/// Fits a 4-point opening polygon to a retained wall `reach`: moves only the
+/// outer edge (`points[1]`, `points[2]`) outward from the jamb midpoints, using
+/// the pre-cut `out`/`anchors` so per-body fitting never recomputes wall reach.
+fn fit_points_to_reach(points: &mut [Vec2], out: Vec2, anchors: [Vec2; 3], reach: f64) {
     let through = scale(out, reach + THROUGH_WALL);
     points[1] = add(anchors[0], through);
     points[2] = add(anchors[2], through);
-    true
 }
 
 /// Walled enclosure bodies straddled by `port`, with their exact Z overlaps.
@@ -658,6 +657,14 @@ fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f6
 /// legacy walled-only set. Returns body indices with their exact
 /// `[overlap_lo, overlap_hi]`.
 pub fn straddled_bodies(bodies: &[CaseIR], port: &AutoPort) -> Vec<(usize, f64, f64)> {
+    straddled_bodies_with_reach(bodies, port)
+        .into_iter()
+        .map(|(index, lo, hi, _)| (index, lo, hi))
+        .collect()
+}
+
+/// Pre-cut straddle set with retained wall reaches (see [`StraddledHit`]).
+fn straddled_bodies_with_reach(bodies: &[CaseIR], port: &AutoPort) -> Vec<StraddledHit> {
     intersected_bands(bodies, port, |body| {
         is_walled_enclosure_body(body)
             || (body.body.role == BodyRole::SidePanel && port.cable.is_some())
@@ -668,7 +675,7 @@ fn intersected_bands(
     bodies: &[CaseIR],
     port: &AutoPort,
     eligible: impl Fn(&CaseIR) -> bool,
-) -> Vec<(usize, f64, f64)> {
+) -> Vec<StraddledHit> {
     let opening = &port.opening;
     if !opening.z.is_finite() || !opening.height.is_finite() || opening.height <= 0.0 {
         return Vec::new();
@@ -690,8 +697,8 @@ fn intersected_bands(
             if overlap_hi <= overlap_lo {
                 return None;
             }
-            wall_reach(anchors, out, &body.contours, port.max_reach)?;
-            Some((index, overlap_lo, overlap_hi))
+            let reach = wall_reach(anchors, out, &body.contours, port.max_reach)?;
+            Some((index, overlap_lo, overlap_hi, reach))
         })
         .collect()
 }
@@ -793,17 +800,24 @@ fn rounded_opening_ring(points: &[Vec2], corner_radius: f64) -> ExactRing {
 /// snaps to its own faces, widens to the insert pocket when present, settles
 /// the plug once, then verifies per-body stock. Single and multi-body share
 /// this path so inserts and verification never diverge.
+///
+/// `straddled` comes from the single pre-cut traversal in `cut_port` so
+/// per-body fitting reuses retained reaches instead of recomputing wall
+/// intersection.
 fn split_port_across_bodies_with_radius(
     bodies: &mut [CaseIR],
     port: &AutoPort,
+    straddled: &[StraddledHit],
     insert: Option<&PortInsertSpec>,
     config: &MechanicalConfiguration,
     diagnostics: &mut Vec<Finding>,
 ) {
-    let straddled = straddled_bodies(bodies, port);
     if straddled.is_empty() {
         return;
     }
+    let Some((out, anchors)) = corridor_anchors(&port.opening.points) else {
+        return;
+    };
     // Interrupt the seal through its full thickness to avoid a loose flap.
     // A soft seal alone cannot establish wall reach or support a port insert.
     if port.cable.is_some() {
@@ -811,17 +825,17 @@ fn split_port_across_bodies_with_radius(
             ir.body.role == BodyRole::GasketElement
                 && (ir.body.id == "gasket:seam" || ir.body.id.starts_with("gasket:seam:"))
         });
-        for (index, _, _) in seals {
+        for (index, _, _, reach) in seals {
             let seal = &mut bodies[index];
             if let Some((lo, hi)) = body_z_span(seal) {
                 let mut points = port.opening.points.clone();
-                fit_port_to_contours(&mut points, &seal.contours, port.max_reach);
+                fit_points_to_reach(&mut points, out, anchors, reach);
                 push_port_cut(&mut seal.body, ExactRing::from_polygon(&points), lo, hi);
             }
         }
     }
     let mut fitted_reference: Option<CaseOpening> = None;
-    for &(index, overlap_lo, overlap_hi) in &straddled {
+    for &(index, overlap_lo, overlap_hi, reach) in straddled {
         // Independent per-body thin-film elimination: each share snaps to its
         // own faces, so a seam split never leaves a film that the single-body
         // path would have removed (Wave 0 baseline, now inverted).
@@ -842,7 +856,7 @@ fn split_port_across_bodies_with_radius(
             z,
             height,
         };
-        fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
+        fit_points_to_reach(&mut opening.points, out, anchors, reach);
         if fitted_reference.is_none() {
             fitted_reference = Some(CaseOpening {
                 points: opening.points.clone(),
@@ -942,7 +956,7 @@ fn unit_or(vector: Vec2, fallback: Vec2) -> Vec2 {
 /// walls the plug stays a solid blank and a blocking diagnostic fires.
 fn emit_port_insert(
     bodies: &mut [CaseIR],
-    straddled: &[(usize, f64, f64)],
+    straddled: &[StraddledHit],
     port: &CaseOpening,
     insert: &PortInsertSpec,
     is_usb: bool,
@@ -951,7 +965,7 @@ fn emit_port_insert(
 ) {
     let targets: Vec<String> = straddled
         .iter()
-        .map(|&(index, _, _)| bodies[index].body.id.clone())
+        .map(|&(index, _, _, _)| bodies[index].body.id.clone())
         .collect();
     if !valid_insert(insert) {
         diagnostics.push(super::types::case_finding(
@@ -1143,7 +1157,9 @@ fn cut_port(
     config: &MechanicalConfiguration,
     findings: &mut Vec<Finding>,
 ) {
-    let straddled = straddled_bodies(bodies, port);
+    // Single pre-cut traversal: retain index, Z overlap, and reach per body so
+    // the recess check and split stage never recompute wall intersection.
+    let straddled = straddled_bodies_with_reach(bodies, port);
     if straddled.is_empty() {
         // USB corridors block (no wall stock to cut is a structural miss);
         // non-USB keeps the legacy skip warning.
@@ -1161,7 +1177,7 @@ fn cut_port(
     // deeper than the pre-placement frame wall. The outermost fitted wall
     // across all straddled bodies must still seat the boot.
     if let Some(cable) = port.cable
-        && let Some(fitted_reach) = fitted_wall_reach(bodies, &straddled, port)
+        && let Some(fitted_reach) = straddled.iter().map(|(_, _, _, reach)| *reach).reduce(f64::max)
         && let Some(blocked) = access::check_recess(&port.part_id, fitted_reach, cable)
     {
         findings.push(blocked);
@@ -1172,25 +1188,7 @@ fn cut_port(
         .find(|spec| spec.port_id == port.part_id);
     // Single and multi-body share one path (per-body snap, pocket widening,
     // plug settle, stock verify) so inserts never diverge.
-    split_port_across_bodies_with_radius(bodies, port, insert, config, findings);
-}
-
-/// Deepest fitted wall reach across `straddled` bodies: the outer-face distance
-/// the boot must cross on the finished shells. `None` when the corridor is
-/// degenerate (the per-body fit then skips, preserving legacy behavior).
-fn fitted_wall_reach(
-    bodies: &[CaseIR],
-    straddled: &[(usize, f64, f64)],
-    port: &AutoPort,
-) -> Option<f64> {
-    let (out, anchors) = corridor_anchors(&port.opening.points)?;
-    let mut deepest: Option<f64> = None;
-    for (index, _, _) in straddled {
-        let body = bodies.get(*index)?;
-        let reach = wall_reach(anchors, out, &body.contours, port.max_reach)?;
-        deepest = Some(deepest.map_or(reach, |best: f64| best.max(reach)));
-    }
-    deepest
+    split_port_across_bodies_with_radius(bodies, port, &straddled, insert, config, findings);
 }
 
 /// Finished-shell corridor for prepared-stock validation: `port.opening`
@@ -1205,14 +1203,14 @@ fn fitted_wall_reach(
 /// (rounded, malformed) fall back unextended.
 pub fn fitted_corridor_opening(bodies: &[CaseIR], port: &AutoPort) -> CaseOpening {
     let mut points = port.opening.points.clone();
-    let straddled = straddled_bodies(bodies, port);
-    if let Some(reach) = fitted_wall_reach(bodies, &straddled, port)
+    // Fresh traversal (never reuses pre-cut reaches): prepared-stock validation
+    // stays independent of the cut stage.
+    let straddled = straddled_bodies_with_reach(bodies, port);
+    if let Some(reach) = straddled.iter().map(|(_, _, _, reach)| *reach).reduce(f64::max)
         && let Some((out, anchors)) = corridor_anchors(&points)
         && points.len() == 4
     {
-        let through = scale(out, reach + THROUGH_WALL);
-        points[1] = add(anchors[0], through);
-        points[2] = add(anchors[2], through);
+        fit_points_to_reach(&mut points, out, anchors, reach);
     }
     CaseOpening {
         points,
