@@ -75,3 +75,9 @@ All 418 selected mechanical tests passed before and after with identical IDs, in
 | `apply_ports_keeps_a_single_body_port_with_a_printable_floor` | Printable floor | 4.5, 4.0 |
 
 Before retirement the table caught missed snaps at each face, over-snapping, a lower cut, a second upper cut and a spurious finding. Restoration was byte-exact and the rerun passed. All 212 mechanical-base tests passed before and 210 after (45 to 43 port IDs). Fixture traces matched across 36 calls to `apply_ports` and 29 to `openings`. Scoped quick passed with 2,729 native passes, eight skips and 51 browser tests observed. The gate measured −430 test and support lines, 0 production, 0 scripts, −430 total. Logs are in `.evidence/reduction-11eae8aed/ports-9f6587aa4/`.
+
+## Case viewport fixtures from `e502b0312`
+
+`6a6ed356d` and `53aa06166` shared board setup, exact scenes and viewer identity across five gestures. Four placement tests reuse mounted entry and dispatch. Each keeps its own DOM, bridge registration and signals. Immediate drag retains its settings host and single-revision commit. The gate measured −344 test and support lines, 0 production, 0 scripts, −344 total.
+
+All 236 Case IDs and 89 viewport assertions matched with their original owners. All 236 passed before and after, and scoped quick passed. A wrong prepared revision, releasing instead of cancelling and dropping the instant commit each failed the intended checks. All three mutations restored byte for byte and the 11 viewport tests passed again. Logs are in `.evidence/reduction-11eae8aed/case-viewport-e502b0312/`.
