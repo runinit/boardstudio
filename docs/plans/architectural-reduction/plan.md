@@ -43,3 +43,11 @@ Read-only review of `11eae8aed..606ccadfc` found no introduced regression. The f
 The post-review `python3 scripts/check.py --with-case-live` passed with 3,329 native passes and 11 skips, including successful browser runs for Case live and placement. See `review-full.log` and `board-mutation/` in the evidence directory.
 
 Profile-related diagnostics still request a Case focus target that was absent before this campaign. Decide how those findings should open the Parts editor before changing navigation. Stop before combining battery sampling with drag and search. Their temporary geometry, obstacle inputs and allocation costs need independent proof. Live magnet admission and saved recovery still need a product decision on tolerance. The Layout rail remains untouched.
+
+## Case settings regression checks from `915746b54`
+
+- `6231366e6` folded `construction_changes_move_the_draft_fingerprint` into `construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes`. The production fingerprint stays equal on unchanged inputs and changes from tray to gasket. Ignoring architecture failed that assertion. Stale Apply after Undo and regeneration remain separate.
+- `150cceeaf` moved `disc_array_rail_slide_keeps_disc_pitch` from settings to `case_gesture_math::tests`. A real slide moves the middle of three discs from x = 60 to 58 mm. Recomputing at 7 mm failed the exact 8 mm spacing check. The 6 mm move and resize scenario and Core seat and BOM test remain independent.
+- `c196c34a6` shared the two settings fixtures' board setup, target and evaluator. Hardware inputs and controller lifetimes stay local. The reduction gate measured −75 test and support lines including helpers, 0 production, 0 scripts, −75 total.
+
+Matching Case nextest discovery went from 237 to 236 with only the two transfers above. All 236 passed, as did the focused Core disc test and `check.py quick --files` for the three Rust files. Both mutations passed baseline, failed at the intended assertion, restored byte for byte and passed again before deletion. Logs are in `.evidence/reduction-11eae8aed/case-settings-915746b54/`, including `mount/`, `pitch/` and `after-diff.log`.
