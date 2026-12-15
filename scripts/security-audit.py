@@ -11,7 +11,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "renderer/vendor/cgmath-next-0.18.1"
 PROVENANCE = ROOT / "renderer/vendor/cgmath-next-security.json"
-PROVENANCE_SHA256 = "4118cd11df30c1011214ddcbd57f714ad72858b38f491a717e15f58d32b10ea7"
+PROVENANCE_SHA256 = "87fa8e431c9b3fc34ca8ade82803a870acf394d0a2f1c20511622d95c5d0b558"
 UPSTREAM_PACKAGE = "cgmath-next"
 UPSTREAM_REPO = "https://github.com/kent-tokyo/cgmath-next"
 UPSTREAM_REVISION = "ca1e234d333d184894d1838cd67451a871f33ba1"
