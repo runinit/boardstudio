@@ -1051,107 +1051,10 @@ fn canvas_status_pills(
 mod stage_chrome_tests {
     use super::*;
     use crate::ported_suite::open_runtime;
-    use crate::workspace::input::use_layout_input;
-    use crate::workspace::runtime_providers::use_layout_runtime_providers;
-    use crate::workspace::scene::{Layout3dViewerInput, ProjectedStagePoint};
-    use crate::workspace::test_support::switch_document;
-    use boardstudio_web_ui_model::state::{Assembly3dMode, ResolvedAppearance};
-    use boardstudio_web_ui_model::store::use_app_store_test_provider;
-
-    #[derive(Clone)]
-    struct InspectorSelection(Option<TreeContext>);
-
-    #[derive(Clone, Copy)]
-    struct FixtureHandleState {
-        store: boardstudio_web_ui_model::store::AppStore,
-        mode: Signal<bool>,
-        layout_input: LayoutInput,
-    }
-
-    #[derive(Clone, Default)]
-    struct FixtureHandles(std::rc::Rc<std::cell::RefCell<Option<FixtureHandleState>>>);
-
-    fn layout_host() -> Element {
-        use boardstudio_web_ui_shared::ui::toast::ToastProvider;
-        rsx! { ToastProvider { ChromeFixture {} } }
-    }
-
-    #[component]
-    fn ChromeFixture() -> Element {
-        let (in_3d, projector_attached) = use_context::<(bool, bool)>();
-        let mode = use_signal(|| in_3d);
-        use_context_provider(|| Assembly3dMode(mode));
-        let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-        let store = use_app_store_test_provider(runtime.clone());
-        let layout_input = use_layout_input();
-        if let Some(handles) = try_use_context::<FixtureHandles>() {
-            *handles.0.borrow_mut() = Some(FixtureHandleState {
-                store,
-                mode,
-                layout_input,
-            });
-        }
-        use_context_provider(|| store.panels);
-        use_context_provider(|| store.layers);
-        use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
-        let camera_revision = use_signal(|| 0_u64);
-        let canvas_css_size = use_callback(|()| Some((500.0, 300.0)));
-        let render_viewer = use_callback(|viewer: Layout3dViewerInput| {
-            rsx! {
-                div { class: "viewport-3d-canvas-wrap",
-                    canvas {}
-                    {viewer.overlay}
-                }
-            }
-        });
-        use_hook(|| {
-            if projector_attached {
-                provide_context(Rc::new(Stage3dBridge {
-                    project_points: Rc::new(|points| {
-                        vec![
-                            ProjectedStagePoint {
-                                x: 120.0,
-                                y: 160.0,
-                                visible: true
-                            };
-                            points.len()
-                        ]
-                    }),
-                    canvas_css_size,
-                    camera_revision: Rc::new(move || *camera_revision.read()),
-                    part_top_z: Rc::new(|_| Some(2.0)),
-                    board_plane_z: 0.0,
-                    point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),
-                    pick_at_client: Rc::new(|_, _| Some("part".into())),
-                    render_viewer,
-                }));
-            }
-        });
-        let appearance = use_memo(|| "light");
-        use_context_provider(|| ResolvedAppearance(appearance));
-        boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
-        boardstudio_web_ui_model::parts_state::use_assembly_action_provider();
-        let test_selection = try_use_context::<InspectorSelection>().unwrap_or_else(|| {
-            InspectorSelection(Some(TreeContext::Component {
-                part_id: Some("part".into()),
-                matrix_id: None,
-                row: None,
-                column: None,
-                assembly_id: None,
-            }))
-        });
-        let context = use_signal(|| {
-            runtime
-                .scope()
-                .zip(test_selection.0)
-                .map(|(scope, context)| objects::ScopedTreeContext { scope, context })
-        });
-        let anchor = use_signal(|| None::<Scope>);
-        use_context_provider(|| SelectionAdapter::new(context, anchor));
-        use_layout_runtime_providers();
-        let on_browse_parts = use_callback(|()| {});
-        rsx! { LayoutWorkspace { on_browse_parts: Some(on_browse_parts) } }
-    }
+    use crate::workspace::test_support::{
+        chrome::{FixtureHandles, InspectorSelection, layout_dom},
+        switch_document,
+    };
 
     #[test]
     fn key_size_controls_mount_once_for_matrix_scopes_and_multi_key_selection() {
@@ -1179,9 +1082,7 @@ mod stage_chrome_tests {
             None,
         ] {
             let runtime = open_cross_matrix_selection();
-            let mut dom = VirtualDom::new(layout_host);
-            dom.provide_root_context(runtime);
-            dom.provide_root_context((false, false));
+            let mut dom = layout_dom(runtime, (false, false));
             dom.provide_root_context(InspectorSelection(selected.clone()));
             let edits = dom.rebuild_to_vec().edits;
             let labels = edits.iter().filter(|edit| matches!(edit,
@@ -1223,9 +1124,7 @@ mod stage_chrome_tests {
             let runtime = open_runtime(switch_document("stage-chrome", "Stage chrome", &["part"]));
             let _ =
                 runtime.select_parts(vec!["part".to_owned()], Vec::new(), SelectionMode::Replace);
-            let mut dom = VirtualDom::new(layout_host);
-            dom.provide_root_context(runtime);
-            dom.provide_root_context((in_3d, projector_attached));
+            let mut dom = layout_dom(runtime, (in_3d, projector_attached));
             let rendered = format!("{:?}", dom.rebuild_to_vec());
             for label in [
                 "Layout tools",
@@ -1281,9 +1180,7 @@ mod stage_chrome_tests {
         let runtime = open_runtime(switch_document("panel-toggle", "Panel toggle", &["part"]));
         let _ = runtime.select_parts(vec!["part".to_owned()], Vec::new(), SelectionMode::Replace);
         let handles = FixtureHandles::default();
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((false, false));
+        let mut dom = layout_dom(runtime, (false, false));
         dom.provide_root_context(handles.clone());
         let initial = dom.rebuild_to_vec();
         assert!(initial.edits.iter().any(|edit| matches!(
@@ -1338,9 +1235,7 @@ mod stage_chrome_tests {
     fn toggling_footprints_in_3d_and_returning_to_2d_renders_footprints() {
         let runtime = open_runtime(switch_document("fp-toggle", "Footprint toggle", &["part"]));
         let handles = FixtureHandles::default();
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((true, false));
+        let mut dom = layout_dom(runtime, (true, false));
         dom.provide_root_context(handles.clone());
         let _ = dom.rebuild_to_vec();
 
@@ -1468,9 +1363,7 @@ mod stage_chrome_tests {
             SelectionMode::Replace,
         );
         let handles = FixtureHandles::default();
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime.clone());
-        dom.provide_root_context((true, true));
+        let mut dom = layout_dom(runtime.clone(), (true, true));
         dom.provide_root_context(InspectorSelection(Some(TreeContext::Component {
             part_id: Some("gasket-tab-1".into()),
             matrix_id: None,
@@ -1546,9 +1439,7 @@ mod stage_chrome_tests {
     #[test]
     fn non_deletable_board_selection_hides_delete_triggers() {
         let runtime = open_runtime(switch_document("board-sel", "Board selection", &["part"]));
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((true, true));
+        let mut dom = layout_dom(runtime, (true, true));
         dom.provide_root_context(InspectorSelection(Some(TreeContext::Board {
             board_id: "board".into(),
         })));
@@ -1593,9 +1484,7 @@ mod stage_chrome_tests {
 
         let runtime = open_runtime(doc);
         let _ = runtime.select_parts(vec!["mcu".to_owned()], Vec::new(), SelectionMode::Replace);
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime.clone());
-        dom.provide_root_context((true, true));
+        let mut dom = layout_dom(runtime.clone(), (true, true));
         dom.provide_root_context(InspectorSelection(Some(TreeContext::Component {
             part_id: Some("mcu".into()),
             matrix_id: None,
@@ -1614,9 +1503,7 @@ mod stage_chrome_tests {
             Vec::new(),
             SelectionMode::Replace,
         );
-        let mut matrix_dom = VirtualDom::new(layout_host);
-        matrix_dom.provide_root_context(runtime);
-        matrix_dom.provide_root_context((true, true));
+        let mut matrix_dom = layout_dom(runtime, (true, true));
         matrix_dom.provide_root_context(InspectorSelection(Some(TreeContext::Matrix {
             matrix_id: "grid".into(),
         })));
@@ -1665,9 +1552,7 @@ mod stage_chrome_tests {
             Vec::new(),
             SelectionMode::Replace,
         );
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((false, false));
+        let mut dom = layout_dom(runtime, (false, false));
         dom.provide_root_context(InspectorSelection(Some(TreeContext::Column {
             matrix_id: "grid".into(),
             column: 1,
@@ -1713,9 +1598,7 @@ mod stage_chrome_tests {
             });
         let runtime = open_runtime(doc);
         let handles = FixtureHandles::default();
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((false, false));
+        let mut dom = layout_dom(runtime, (false, false));
         dom.provide_root_context(InspectorSelection(Some(TreeContext::Outline {
             board_id: "board".into(),
         })));
@@ -1766,9 +1649,7 @@ mod stage_chrome_tests {
         use crate::ported_suite::key_selection_actions_tests::open_cross_matrix_selection;
         use dioxus::core::{AttributeValue, Mutation};
         let runtime = open_cross_matrix_selection();
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((false, false));
+        let mut dom = layout_dom(runtime, (false, false));
         dom.provide_root_context(InspectorSelection(Some(TreeContext::Matrix {
             matrix_id: "matrix".into(),
         })));
@@ -1800,9 +1681,7 @@ mod stage_chrome_tests {
 
         let runtime = open_runtime(switch_document("snap-svg", "Snap SVG", &["part"]));
         let handles = FixtureHandles::default();
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((false, false));
+        let mut dom = layout_dom(runtime, (false, false));
         dom.provide_root_context(handles.clone());
         let initial = format!("{:?}", dom.rebuild_to_vec());
         assert!(!initial.contains("data-snap-guide"));
@@ -1943,9 +1822,7 @@ mod stage_chrome_tests {
             &["part"],
         ));
         let handles = FixtureHandles::default();
-        let mut dom = VirtualDom::new(layout_host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context((false, false));
+        let mut dom = layout_dom(runtime, (false, false));
         dom.provide_root_context(handles.clone());
         let _ = dom.rebuild_to_vec();
 

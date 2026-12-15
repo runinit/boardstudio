@@ -923,11 +923,12 @@ pub mod test_hooks;
 #[cfg(test)]
 mod native_parity_tests {
     use super::*;
+    use crate::test_support::new_native_runtime;
     use boardstudio_model::model::Vec2;
 
     #[test]
     fn dirty_subscriber_can_reenter_the_session_and_no_op_commands_are_quiet() {
-        let runtime = Runtime::new().unwrap();
+        let runtime = new_native_runtime();
         let observed = Rc::new(RefCell::new(Vec::new()));
         runtime.subscribe(Rc::new({
             let runtime = Rc::downgrade(&runtime);
@@ -953,7 +954,7 @@ mod native_parity_tests {
     fn held_save_parks_until_released_and_persists_synchronously() {
         use boardstudio_model::model::ProjectDoc;
 
-        let runtime = Runtime::new().unwrap();
+        let runtime = new_native_runtime();
         let _ = runtime.open_project(ProjectDoc::empty("parity", "Parity"));
         assert_eq!(
             runtime
@@ -991,7 +992,7 @@ mod native_parity_tests {
         use boardstudio_application::Durability;
         use boardstudio_model::model::ProjectDoc;
 
-        let runtime = Runtime::new().unwrap();
+        let runtime = new_native_runtime();
         let _ = runtime.open_project(ProjectDoc::empty("parity-fail", "Parity"));
         runtime.fail_next_save("disk full");
         runtime

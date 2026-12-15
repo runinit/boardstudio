@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::qualification::{self, footprint, layers, near as close, number, scalar};
+use crate::common::qualification::{
+    self, footprint, layers, near as close, net_assignment, number, round_drill, scalar,
+};
 use boardstudio_footprints::bundled;
 use boardstudio_footprints::definition::DefinitionInput;
 use boardstudio_footprints::export::export_forms;
@@ -77,10 +79,6 @@ fn pad<'a>(forms: &'a [Expr], id: &str) -> &'a [Expr] {
 fn pad_at(pad: &[Expr]) -> (f64, f64, f64) {
     let at = sexpr::child(pad, "at").expect("pad at");
     (number(at, 1), number(at, 2), number(at, 3))
-}
-
-fn net(pad: &[Expr]) -> Option<(&str, f64)> {
-    sexpr::child(pad, "net").map(|net| (scalar(net, 2), number(net, 1)))
 }
 
 fn expected_world(x: f64, y: f64, rotation: f64) -> (f64, f64) {
@@ -184,19 +182,10 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
             close(x, source_x, "rendered local x");
             close(y, source_y, "rendered source-view y");
             close(angle, rotation, "rendered electrical pad angle");
-            assert_eq!(net(rendered_pad), Some((net_name, net_index)));
-            let layers = sexpr::child(rendered_pad, "layers").expect("layers");
-            assert_eq!(
-                layers
-                    .iter()
-                    .skip(1)
-                    .map(|layer| layer.value().unwrap())
-                    .collect::<Vec<_>>(),
-                ["*.Cu", "*.Mask"]
-            );
-            let drill = sexpr::child(rendered_pad, "drill").expect("electrical drill");
-            close(number(drill, 1), 1.0, "round Ø1 nominal drill");
-            assert_eq!(drill.len(), 2, "equal dimensions emit a round drill");
+            assert_eq!(net_assignment(rendered_pad), Some((net_name, net_index)));
+            assert_eq!(layers(rendered_pad), ["*.Cu", "*.Mask"]);
+            let drill = round_drill(rendered_pad, "equal dimensions emit a round drill");
+            close(drill, 1.0, "round Ø1 nominal drill");
             let expected_point = expected_world(source_x, -source_y, rotation);
             let actual_world = expected_world(x, -y, number(root_at, 3));
             close(actual_world.0, expected_point.0, "placed terminal world x");
@@ -207,7 +196,11 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
         for (tab, x) in tabs.into_iter().zip([-6.25, 6.25]) {
             assert_eq!(scalar(tab, 2), "np_thru_hole");
             assert_eq!(scalar(tab, 3), "oval");
-            assert_eq!(net(tab), None, "mounting tabs have no electrical net");
+            assert_eq!(
+                net_assignment(tab),
+                None,
+                "mounting tabs have no electrical net"
+            );
             let (actual_x, actual_y, angle) = pad_at(tab);
             close(actual_x, x, "tab local x");
             close(actual_y, 0.0, "tab local y");
@@ -229,15 +222,7 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
                 close(number(drill, 3), 1.5, "tab oval horizontal total extent");
                 close(number(drill, 2), 2.6, "tab oval vertical total extent");
             }
-            assert_eq!(
-                sexpr::child(tab, "layers")
-                    .unwrap()
-                    .iter()
-                    .skip(1)
-                    .map(|layer| layer.value().unwrap())
-                    .collect::<Vec<_>>(),
-                ["*.Cu", "*.Mask"]
-            );
+            assert_eq!(layers(tab), ["*.Cu", "*.Mask"]);
         }
 
         let export = export_forms(forms.clone(), &BTreeMap::new()).expect("export forms");
@@ -270,11 +255,10 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
             let size = sexpr::child(exported_pad, "size").expect("exported electrical size");
             close(number(size, 1), 1.6, "exported electrical land width");
             close(number(size, 2), 1.6, "exported electrical land height");
-            let drill = sexpr::child(exported_pad, "drill").expect("exported electrical drill");
-            assert_eq!(drill.len(), 2, "exported equal axes remain a round drill");
-            close(number(drill, 1), 1.0, "exported round Ø1 drill");
+            let drill = round_drill(exported_pad, "exported equal axes remain a round drill");
+            close(drill, 1.0, "exported round Ø1 drill");
             assert_eq!(layers(exported_pad), ["*.Cu", "*.Mask"]);
-            assert_eq!(net(exported_pad), Some((*net_name, *net_index)));
+            assert_eq!(net_assignment(exported_pad), Some((*net_name, *net_index)));
         }
         for (index, expected_x) in [(5, -6.25), (6, 6.25)] {
             let exported_tab = exported_pads[index];
@@ -293,7 +277,7 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
             close(number(drill, 2), 2.6, "exported tab drill long axis");
             close(number(drill, 3), 1.5, "exported tab drill short axis");
             assert_eq!(layers(exported_tab), ["*.Cu", "*.Mask"]);
-            assert_eq!(net(exported_tab), None);
+            assert_eq!(net_assignment(exported_tab), None);
         }
         assert_eq!(export.objects.len(), 0);
     }

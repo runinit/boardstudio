@@ -360,13 +360,10 @@ fn stl_bytes(positions: &[f32], normals: &[f32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::socket::{contacts, housing};
     use boardstudio_model::model::{
         FEMALE_CONTACT_MM, McuPinPreset, encode_mcu_spec, encode_pcb_spec,
     };
-
-    fn contacts() -> Vec<Vec2> {
-        vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }]
-    }
 
     /// Oriented 30-degree housing quad over a non-zero origin.
     fn oblique_quad() -> Vec<Vec2> {
@@ -389,14 +386,6 @@ mod tests {
             .0
             .iter()
             .any(|v| (v[0] - x).abs() < 1e-4 && (v[1] - y).abs() < 1e-4 && (v[2] - z).abs() < 1e-4)
-    }
-
-    fn housing() -> Vec<([Vec2; 2], f64, f64)> {
-        vec![(
-            [Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 }],
-            0.0,
-            1.8,
-        )]
     }
 
     #[test]

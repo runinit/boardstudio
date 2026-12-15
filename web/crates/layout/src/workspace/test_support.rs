@@ -90,3 +90,126 @@ pub fn scene(matrix_scenes: &[Value]) -> Arc<SceneDelta> {
         .unwrap(),
     )
 }
+
+#[cfg(test)]
+pub(crate) mod chrome {
+    // Shared `VirtualDom` host for Layout workspace chrome tests. Mounts
+    // `LayoutWorkspace` with the toast provider, the store test provider, and the
+    // stage contexts the chrome needs. Tests provide the runtime plus an
+    // `(in_3d, projector_attached)` stage tuple at the root, with an optional
+    // `InspectorSelection` override and `FixtureHandles` capture.
+    use boardstudio_application::Scope;
+    use boardstudio_web_ui_model::selection::SelectionAdapter;
+    use boardstudio_web_ui_model::state::{Assembly3dMode, ResolvedAppearance};
+    use boardstudio_web_ui_model::store::{AppStore, use_app_store_test_provider};
+    use dioxus::prelude::*;
+    use std::rc::Rc;
+
+    use crate::objects::{ScopedTreeContext, TreeContext};
+    use crate::workspace::input::{LayoutInput, use_layout_input};
+    use crate::workspace::runtime_providers::use_layout_runtime_providers;
+    use crate::workspace::scene::{Layout3dViewerInput, ProjectedStagePoint, Stage3dBridge};
+    use crate::workspace::view::LayoutWorkspace;
+
+    #[derive(Clone)]
+    pub struct InspectorSelection(pub Option<TreeContext>);
+
+    #[derive(Clone, Copy)]
+    pub struct FixtureHandleState {
+        pub store: AppStore,
+        pub mode: Signal<bool>,
+        pub layout_input: LayoutInput,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct FixtureHandles(pub Rc<std::cell::RefCell<Option<FixtureHandleState>>>);
+
+    pub fn layout_dom(runtime: Rc<crate::runtime::Runtime>, stage: (bool, bool)) -> VirtualDom {
+        let dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(stage);
+        dom
+    }
+
+    fn layout_host() -> Element {
+        use boardstudio_web_ui_shared::ui::toast::ToastProvider;
+        rsx! { ToastProvider { ChromeFixture {} } }
+    }
+
+    #[component]
+    fn ChromeFixture() -> Element {
+        let (in_3d, projector_attached) = use_context::<(bool, bool)>();
+        let mode = use_signal(|| in_3d);
+        use_context_provider(|| Assembly3dMode(mode));
+        let runtime = use_context::<Rc<crate::runtime::Runtime>>();
+        let store = use_app_store_test_provider(runtime.clone());
+        let layout_input = use_layout_input();
+        if let Some(handles) = try_use_context::<FixtureHandles>() {
+            *handles.0.borrow_mut() = Some(FixtureHandleState {
+                store,
+                mode,
+                layout_input,
+            });
+        }
+        use_context_provider(|| store.panels);
+        use_context_provider(|| store.layers);
+        use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
+        let camera_revision = use_signal(|| 0_u64);
+        let canvas_css_size = use_callback(|()| Some((500.0, 300.0)));
+        let render_viewer = use_callback(|viewer: Layout3dViewerInput| {
+            rsx! {
+                div { class: "viewport-3d-canvas-wrap",
+                    canvas {}
+                    {viewer.overlay}
+                }
+            }
+        });
+        use_hook(|| {
+            if projector_attached {
+                provide_context(Rc::new(Stage3dBridge {
+                    project_points: Rc::new(|points| {
+                        vec![
+                            ProjectedStagePoint {
+                                x: 120.0,
+                                y: 160.0,
+                                visible: true
+                            };
+                            points.len()
+                        ]
+                    }),
+                    canvas_css_size,
+                    camera_revision: Rc::new(move || *camera_revision.read()),
+                    part_top_z: Rc::new(|_| Some(2.0)),
+                    board_plane_z: 0.0,
+                    point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),
+                    pick_at_client: Rc::new(|_, _| Some("part".into())),
+                    render_viewer,
+                }));
+            }
+        });
+        let appearance = use_memo(|| "light");
+        use_context_provider(|| ResolvedAppearance(appearance));
+        boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
+        boardstudio_web_ui_model::parts_state::use_assembly_action_provider();
+        let test_selection = try_use_context::<InspectorSelection>().unwrap_or_else(|| {
+            InspectorSelection(Some(TreeContext::Component {
+                part_id: Some("part".into()),
+                matrix_id: None,
+                row: None,
+                column: None,
+                assembly_id: None,
+            }))
+        });
+        let context = use_signal(|| {
+            runtime
+                .scope()
+                .zip(test_selection.0)
+                .map(|(scope, context)| ScopedTreeContext { scope, context })
+        });
+        let anchor = use_signal(|| None::<Scope>);
+        use_context_provider(|| SelectionAdapter::new(context, anchor));
+        use_layout_runtime_providers();
+        let on_browse_parts = use_callback(|()| {});
+        rsx! { LayoutWorkspace { on_browse_parts: Some(on_browse_parts) } }
+    }
+}

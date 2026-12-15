@@ -610,31 +610,9 @@ mod tests {
             }
         }
 
-        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
-        let disabled_count = edits
-            .iter()
-            .filter(|edit| {
-                matches!(
-                    edit,
-                    Mutation::SetAttribute {
-                        name: "disabled",
-                        value: AttributeValue::Bool(true),
-                        ..
-                    }
-                )
-            })
-            .count();
-        let titled_count = edits
-            .iter()
-            .filter(|edit| {
-                matches!(edit,
-                    Mutation::SetAttribute { name: "title", value: AttributeValue::Text(value), .. }
-                        if value == "Placement is busy"
-                )
-            })
-            .count();
-        assert_eq!(disabled_count, 2);
-        assert_eq!(titled_count, 2);
+        let edits = render_edits(fixture);
+        assert_eq!(bool_attr_count(&edits, "disabled", true), 2);
+        assert_eq!(text_attr_count(&edits, "title", "Placement is busy"), 2);
     }
 
     fn text_attr_count(edits: &[Mutation], attr_name: &str, expected: &str) -> usize {
@@ -651,6 +629,26 @@ mod tests {
                 )
             })
             .count()
+    }
+
+    fn bool_attr_count(edits: &[Mutation], attr_name: &str, expected: bool) -> usize {
+        edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name,
+                        value: AttributeValue::Bool(value),
+                        ..
+                    } if *name == attr_name && *value == expected
+                )
+            })
+            .count()
+    }
+
+    fn render_edits(fixture: fn() -> Element) -> Vec<Mutation> {
+        VirtualDom::new(fixture).rebuild_to_vec().edits
     }
 
     #[test]
@@ -673,7 +671,7 @@ mod tests {
             }
         }
 
-        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        let edits = render_edits(fixture);
         assert_eq!(text_attr_count(&edits, "data-choice-style", "mode"), 1);
         assert_eq!(text_attr_count(&edits, "data-choice-style", "filter"), 1);
     }
@@ -694,21 +692,9 @@ mod tests {
             }
         }
 
-        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
-        let pressed = |want: bool| {
-            edits
-                .iter()
-                .filter(|edit| {
-                    matches!(
-                        edit,
-                        Mutation::SetAttribute { name: "aria-pressed", value: AttributeValue::Bool(v), .. }
-                            if *v == want
-                    )
-                })
-                .count()
-        };
-        assert_eq!(pressed(true), 2);
-        assert_eq!(pressed(false), 1);
+        let edits = render_edits(fixture);
+        assert_eq!(bool_attr_count(&edits, "aria-pressed", true), 2);
+        assert_eq!(bool_attr_count(&edits, "aria-pressed", false), 1);
     }
 
     #[test]
@@ -724,7 +710,7 @@ mod tests {
             }
         }
 
-        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        let edits = render_edits(fixture);
         assert_eq!(text_attr_count(&edits, "aria-current", "true"), 2);
         let serialized = format!("{edits:?}");
         assert!(serialized.contains("od-net-row is-selected"));
@@ -756,21 +742,9 @@ mod tests {
             }
         }
 
-        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
-        let has_attr = |attr_name: &str, expected: &str| {
-            edits.iter().any(|edit| {
-                matches!(
-                    edit,
-                    Mutation::SetAttribute {
-                        name,
-                        value: AttributeValue::Text(value),
-                        ..
-                    } if *name == attr_name && value == expected
-                )
-            })
-        };
-        assert!(has_attr("data-case-finding", "battery"));
-        assert!(has_attr("data-marker", "eager"));
-        assert!(!has_attr("data-marker", "lazy"));
+        let edits = render_edits(fixture);
+        assert!(text_attr_count(&edits, "data-case-finding", "battery") > 0);
+        assert!(text_attr_count(&edits, "data-marker", "eager") > 0);
+        assert_eq!(text_attr_count(&edits, "data-marker", "lazy"), 0);
     }
 }

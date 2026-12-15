@@ -31,22 +31,15 @@ fn render(parameters: Value, placed: Option<&PartRef>) -> Result<Vec<Expr>, Gene
     qualification::render("diode-1", &generator(parameters), placed)
 }
 
-fn number(node: Option<&Expr>) -> f64 {
-    node.and_then(|node| node.value().ok())
-        .expect("numeric atom")
-        .parse()
-        .expect("valid number")
-}
-
 fn point(node: &[Expr]) -> (f64, f64) {
-    (number(node.get(1)), number(node.get(2)))
+    (
+        qualification::number(node, 1),
+        qualification::number(node, 2),
+    )
 }
 
 fn close(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() <= EPSILON,
-        "{actual} differs from {expected}"
-    );
+    qualification::near_eps(actual, expected, EPSILON, "SOD-123 nominal");
 }
 
 fn qualified_parameters(face: &str) -> Value {
@@ -95,19 +88,16 @@ fn assert_qualified_lands(forms: &[Expr], face: &str, rotation: f64) {
         format!("{face}.Mask"),
     ];
     for &pad in &pads {
-        close(number(child(pad, "at").unwrap().get(3)), rotation);
+        close(
+            qualification::number(child(pad, "at").unwrap(), 3),
+            rotation,
+        );
         assert_eq!(pad.get(2).and_then(|value| value.value().ok()), Some("smd"));
         assert_eq!(
             pad.get(3).and_then(|value| value.value().ok()),
             Some("rect")
         );
-        let layers = child(pad, "layers").expect("pad layers");
-        let actual: Vec<&str> = layers
-            .iter()
-            .skip(1)
-            .map(|layer| layer.value().expect("layer name"))
-            .collect();
-        assert_eq!(actual, expected_layers);
+        assert_eq!(qualification::layers(pad), expected_layers);
     }
     assert_eq!(
         cathode.net_id, None,
@@ -115,8 +105,8 @@ fn assert_qualified_lands(forms: &[Expr], face: &str, rotation: f64) {
     );
 
     let root_at = child(root, "at").expect("root pose");
-    close(number(root_at.get(1)), 12.5);
-    close(number(root_at.get(2)), 4.25);
+    close(qualification::number(root_at, 1), 12.5);
+    close(qualification::number(root_at, 2), 4.25);
 
     // Identify the existing cathode bar from its geometry before considering nets.
     let bars: Vec<_> = children(root, "fp_line")
@@ -146,7 +136,7 @@ fn assert_qualified_lands(forms: &[Expr], face: &str, rotation: f64) {
     for line in &bars {
         let stroke = child(line, "stroke").expect("line stroke");
         close(
-            number(child(stroke, "width").and_then(|width| width.get(1))),
+            qualification::number(qualification::field(stroke, "width"), 1),
             0.1,
         );
     }
@@ -185,12 +175,9 @@ fn assert_qualified_lands(forms: &[Expr], face: &str, rotation: f64) {
     for (pad, expected_name, expected_index) in
         [(pads[0], "K_CATHODE", 2.0), (pads[1], "A_ANODE", 1.0)]
     {
-        let net = child(pad, "net").expect("assigned net");
-        assert_eq!(
-            net.get(2).and_then(|value| value.value().ok()),
-            Some(expected_name)
-        );
-        close(number(net.get(1)), expected_index);
+        let (name, index) = qualification::net_assignment(pad).expect("assigned net");
+        assert_eq!(name, expected_name);
+        close(index, expected_index);
     }
 }
 
@@ -222,7 +209,7 @@ fn opt_in_lands_match_vishay_callouts_and_fixed_pose_oracles() {
             close(a.0 - k.0, expected_vector.0);
             close(a.1 - k.1, expected_vector.1);
             close(
-                number(child(footprint(&forms), "at").unwrap().get(3)),
+                qualification::number(child(footprint(&forms), "at").unwrap(), 3),
                 rotation,
             );
         }

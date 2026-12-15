@@ -58,8 +58,8 @@ fn render(side: &str, part_side: Side, at: Vec2, rotation: f64, overrides: Value
 fn pads(footprint: &[Expr]) -> Vec<Pad<'_>> {
     sexpr::children(footprint, "pad")
         .map(|items| {
-            let at = sexpr::child(items, "at").expect("pad has an at field");
-            let size = sexpr::child(items, "size").expect("pad has a size field");
+            let at = form(items, "at");
+            let size = form(items, "size");
             Pad {
                 items,
                 number: scalar(items, 1),
