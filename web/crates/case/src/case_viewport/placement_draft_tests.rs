@@ -12,13 +12,13 @@ use boardstudio_application::Resolution;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use boardstudio_model::model::ProjectDoc;
 use boardstudio_model::model::{
     CaseClosureSpec, ClosureMount, ClosureMountKind, EditOperation, EnclosureArchitecture,
     HardwareConfiguration, MagneticRailAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
     MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance, SharedEnclosureSpec,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_model::model::{MechanicalConfiguration, ProjectDoc};
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1890,58 +1890,115 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
         .unwrap();
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
-    use boardstudio_core_mechanical::mechanical::{effective_inputs, features};
+fn split_mount_pair(
+    local_left: Vec2,
+    linked_right: Vec2,
+) -> (MechanicalConfiguration, MechanicalMirrorPair) {
     use boardstudio_model::model::{
         MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureMember, MechanicalFeatureState,
         MechanicalFeatureValue,
     };
 
-    let mut left_mech = default_mech_config("board");
-    let linked_m1 = Mount {
-        id: "m1-left".into(),
+    let boss = |id: &str, at| Mount {
+        id: id.into(),
         kind: MountKind::Boss,
-        at: Vec2 { x: -25.0, y: 15.0 },
+        at,
         hole_diameter: 2.2,
         boss_diameter: Some(4.5),
         height: Some(3.0),
     };
-    let local_mount = Mount {
-        id: "m-local-left".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: 30.0, y: -15.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
+    let mut left = default_mech_config("board");
+    left.mounts = vec![
+        boss("m-local-left", local_left),
+        boss("m-plain-local", Vec2 { x: 30.0, y: 20.0 }),
+    ];
+    left.closure_mounts = Some(Vec::new());
+    let linked_m1 = boss("m1-left", Vec2 { x: -25.0, y: 15.0 });
+    let right_linked_other = boss("m-local-right", linked_right);
+    let omitted_mount = boss("m-omitted-left", Vec2 { x: -15.0, y: -25.0 });
+    let construction = SharedEnclosureSpec::from_configuration(&left);
+    let pair = MechanicalMirrorPair {
+        id: "pair".into(),
+        members: ["left".into(), "right".into()],
+        construction,
+        mapping: boardstudio_model::model::Pose2 {
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        construction_source: "left".into(),
+        halves: None,
+        features: vec![
+            MechanicalFeature {
+                id: "pair-m1".into(),
+                kind: MechanicalFeatureKind::Mount,
+                author: "left".into(),
+                value: MechanicalFeatureValue::Mount { mount: linked_m1 },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: "m1-left".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: "m1-right".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                ],
+            },
+            MechanicalFeature {
+                id: "pair-local".into(),
+                kind: MechanicalFeatureKind::Mount,
+                author: "right".into(),
+                value: MechanicalFeatureValue::Mount {
+                    mount: right_linked_other,
+                },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: "m-local-left".into(),
+                        state: MechanicalFeatureState::Local,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: "m-local-right".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                ],
+            },
+            MechanicalFeature {
+                id: "pair-omitted".into(),
+                kind: MechanicalFeatureKind::Mount,
+                author: "left".into(),
+                value: MechanicalFeatureValue::Mount {
+                    mount: omitted_mount,
+                },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: "m-omitted-left".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: "m-omitted-right".into(),
+                        state: MechanicalFeatureState::Omitted,
+                    },
+                ],
+            },
+        ],
     };
-    let right_linked_other = Mount {
-        id: "m-local-right".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: 25.0, y: -20.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    let omitted_mount = Mount {
-        id: "m-omitted-left".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: -15.0, y: -25.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    let plain_local_mount = Mount {
-        id: "m-plain-local".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: 30.0, y: 20.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    left_mech.mounts = vec![local_mount, plain_local_mount];
-    left_mech.closure_mounts = Some(Vec::new());
+    (left, pair)
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
+    use boardstudio_core_mechanical::mechanical::{effective_inputs, features};
+
+    let (mut left_mech, pair) =
+        split_mount_pair(Vec2 { x: 30.0, y: -15.0 }, Vec2 { x: 25.0, y: -20.0 });
     left_mech.battery = Some(manual_battery(
         Some(2.0),
         boardstudio_model::model::Vec3 {
@@ -1966,7 +2023,6 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         Vec2 { x: -9.0, y: 10.0 },
     ));
 
-    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
     let mut doc = TestDoc::new("split-instant-partner-battery")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -1974,77 +2030,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
         instances: split_pair_instances("board", Some(left_mech), "board", Some(right_mech)),
-        pairs: vec![MechanicalMirrorPair {
-            id: "pair".into(),
-            members: ["left".into(), "right".into()],
-            construction,
-            mapping: boardstudio_model::model::Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            construction_source: "left".into(),
-            halves: None,
-            features: vec![
-                MechanicalFeature {
-                    id: "pair-m1".into(),
-                    kind: MechanicalFeatureKind::Mount,
-                    author: "left".into(),
-                    value: MechanicalFeatureValue::Mount { mount: linked_m1 },
-                    members: vec![
-                        MechanicalFeatureMember {
-                            instance_id: "left".into(),
-                            feature_id: "m1-left".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                        MechanicalFeatureMember {
-                            instance_id: "right".into(),
-                            feature_id: "m1-right".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                    ],
-                },
-                MechanicalFeature {
-                    id: "pair-local".into(),
-                    kind: MechanicalFeatureKind::Mount,
-                    author: "right".into(),
-                    value: MechanicalFeatureValue::Mount {
-                        mount: right_linked_other,
-                    },
-                    members: vec![
-                        MechanicalFeatureMember {
-                            instance_id: "left".into(),
-                            feature_id: "m-local-left".into(),
-                            state: MechanicalFeatureState::Local,
-                        },
-                        MechanicalFeatureMember {
-                            instance_id: "right".into(),
-                            feature_id: "m-local-right".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                    ],
-                },
-                MechanicalFeature {
-                    id: "pair-omitted".into(),
-                    kind: MechanicalFeatureKind::Mount,
-                    author: "left".into(),
-                    value: MechanicalFeatureValue::Mount {
-                        mount: omitted_mount,
-                    },
-                    members: vec![
-                        MechanicalFeatureMember {
-                            instance_id: "left".into(),
-                            feature_id: "m-omitted-left".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                        MechanicalFeatureMember {
-                            instance_id: "right".into(),
-                            feature_id: "m-omitted-right".into(),
-                            state: MechanicalFeatureState::Omitted,
-                        },
-                    ],
-                },
-            ],
-        }],
+        pairs: vec![pair],
         ..Default::default()
     });
     features::validate(&doc).expect("valid split pair fixture");
@@ -2194,55 +2180,9 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
 #[cfg(not(target_arch = "wasm32"))]
 fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     use boardstudio_core_mechanical::mechanical::features;
-    use boardstudio_model::model::{
-        MechanicalFeature, MechanicalFeatureKind, MechanicalFeatureMember, MechanicalFeatureState,
-        MechanicalFeatureValue,
-    };
 
-    let mut left_mech = default_mech_config("board");
-    let linked_m1 = Mount {
-        id: "m1-left".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: -25.0, y: 15.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    let local_mount = Mount {
-        id: "m-local-left".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: 25.0, y: -15.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    let right_linked_other = Mount {
-        id: "m-local-right".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: -25.0, y: -15.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    let omitted_mount = Mount {
-        id: "m-omitted-left".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: -15.0, y: -25.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    let plain_local_mount = Mount {
-        id: "m-plain-local".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: 30.0, y: 20.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
-    left_mech.mounts = vec![local_mount, plain_local_mount];
-    left_mech.closure_mounts = Some(Vec::new());
-    let construction = SharedEnclosureSpec::from_configuration(&left_mech);
+    let (left_mech, pair) =
+        split_mount_pair(Vec2 { x: 25.0, y: -15.0 }, Vec2 { x: -25.0, y: -15.0 });
     let mut right_mech = left_mech.clone();
     right_mech.board_id = "board-right".into();
     right_mech.mounts = vec![Mount {
@@ -2263,77 +2203,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     doc.mechanical = Some(left_mech.clone());
     doc.hardware = Some(HardwareConfiguration {
         instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
-        pairs: vec![MechanicalMirrorPair {
-            id: "pair".into(),
-            members: ["left".into(), "right".into()],
-            construction,
-            mapping: boardstudio_model::model::Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            construction_source: "left".into(),
-            halves: None,
-            features: vec![
-                MechanicalFeature {
-                    id: "pair-m1".into(),
-                    kind: MechanicalFeatureKind::Mount,
-                    author: "left".into(),
-                    value: MechanicalFeatureValue::Mount { mount: linked_m1 },
-                    members: vec![
-                        MechanicalFeatureMember {
-                            instance_id: "left".into(),
-                            feature_id: "m1-left".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                        MechanicalFeatureMember {
-                            instance_id: "right".into(),
-                            feature_id: "m1-right".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                    ],
-                },
-                MechanicalFeature {
-                    id: "pair-local".into(),
-                    kind: MechanicalFeatureKind::Mount,
-                    author: "right".into(),
-                    value: MechanicalFeatureValue::Mount {
-                        mount: right_linked_other,
-                    },
-                    members: vec![
-                        MechanicalFeatureMember {
-                            instance_id: "left".into(),
-                            feature_id: "m-local-left".into(),
-                            state: MechanicalFeatureState::Local,
-                        },
-                        MechanicalFeatureMember {
-                            instance_id: "right".into(),
-                            feature_id: "m-local-right".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                    ],
-                },
-                MechanicalFeature {
-                    id: "pair-omitted".into(),
-                    kind: MechanicalFeatureKind::Mount,
-                    author: "left".into(),
-                    value: MechanicalFeatureValue::Mount {
-                        mount: omitted_mount,
-                    },
-                    members: vec![
-                        MechanicalFeatureMember {
-                            instance_id: "left".into(),
-                            feature_id: "m-omitted-left".into(),
-                            state: MechanicalFeatureState::Linked,
-                        },
-                        MechanicalFeatureMember {
-                            instance_id: "right".into(),
-                            feature_id: "m-omitted-right".into(),
-                            state: MechanicalFeatureState::Omitted,
-                        },
-                    ],
-                },
-            ],
-        }],
+        pairs: vec![pair],
         ..Default::default()
     });
     features::validate(&doc).expect("valid split pair fixture");
