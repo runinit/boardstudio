@@ -364,8 +364,13 @@ mod tests {
         );
 
         runtime.retire_layout_source(preview.owner.source_generation);
+        assert!(runtime.layout_model_delivery(&preview).is_none());
         let next = publish();
+        let status = runtime.status();
         runtime.settle_layout_models(&preview, Err("obsolete batch failure".into()));
+        assert!(runtime.layout_model_delivery(&next).is_none());
+        assert_eq!(runtime.status(), status);
+        runtime.settle_layout_models(&next, Ok(None));
         assert!(runtime.layout_model_delivery(&next).is_none());
         runtime.settle_layout_models(&next, Err("batch failed before publishing".into()));
         let rows = runtime
@@ -373,5 +378,9 @@ mod tests {
             .expect("a terminal failure permits canonical handoff");
         assert!(rows.delivered.is_empty());
         assert!(runtime.layout_preview_error().is_none());
+        assert!(runtime.status().contains("batch failed before publishing"));
+        runtime.close();
+        assert!(!next.lease.is_active());
+        assert!(runtime.layout_model_delivery(&next).is_none());
     }
 }
