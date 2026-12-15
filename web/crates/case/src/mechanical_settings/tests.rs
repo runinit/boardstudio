@@ -2569,8 +2569,8 @@ mod magnetic_rail_placement_case {
         PlacementObstacleKind, commit_placement_draft,
     };
     use boardstudio_model::model::{
-        CaseClosureSpec, GasketCarrier, GasketPlacement, GasketStyle, MagneticRailProfile, Mount,
-        PlateMode, ResolvedMagneticRail, Vec2,
+        CaseClosureSpec, GasketCarrier, GasketPlacement, GasketStyle, Mount, PlateMode,
+        ResolvedMagneticRail, Vec2,
     };
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
@@ -2628,29 +2628,13 @@ mod magnetic_rail_placement_case {
         PlacementItem::MagneticRail { rail: rail.clone() }
     }
 
-    fn slid(rail: &ResolvedMagneticRail, along_mm: f64) -> PlacementItem {
+    fn slid_bar(rail: &ResolvedMagneticRail, along_mm: f64) -> PlacementItem {
         let mut moved = rail.clone();
-        let shift = Vec2 {
-            x: rail.tangent.x * along_mm,
-            y: rail.tangent.y * along_mm,
-        };
-        moved.at = Vec2 {
-            x: rail.at.x + shift.x,
-            y: rail.at.y + shift.y,
-        };
-        moved.channel_center = Vec2 {
-            x: rail.channel_center.x + shift.x,
-            y: rail.channel_center.y + shift.y,
-        };
-        moved.disc_centers = rail
-            .disc_centers
-            .iter()
-            .map(|at| Vec2 {
-                x: at.x + shift.x,
-                y: at.y + shift.y,
-            })
-            .collect();
-        rail_item(&moved)
+        for point in [&mut moved.at, &mut moved.channel_center] {
+            point.x += rail.tangent.x * along_mm;
+            point.y += rail.tangent.y * along_mm;
+        }
+        PlacementItem::MagneticRail { rail: moved }
     }
 
     #[test]
@@ -2669,7 +2653,7 @@ mod magnetic_rail_placement_case {
         }
         let seed = assembly.magnetic_rails[0].clone();
         let mut draft = base.clone();
-        draft.place(slid(&seed, 2.0));
+        draft.place(slid_bar(&seed, 2.0));
         let placed = draft.get(&seed.id).expect("slid rail");
         assert!(placed.pinned, "sliding pins the rail");
         let PlacementItem::MagneticRail { rail } = &placed.item else {
@@ -2741,11 +2725,11 @@ mod magnetic_rail_placement_case {
         let revision = runtime.model().accepted.unwrap().document.revision;
         let mut base = PlacementDraft::from_accepted(&configuration, &assembly);
         let seed = assembly.magnetic_rails[0].clone();
-        base.place(slid(&seed, 1.0));
+        base.place(slid_bar(&seed, 1.0));
         let pinned = base.get(&seed.id).cloned().expect("pinned rail");
         let other = assembly.magnetic_rails[1].clone();
         let regenerated =
-            base.regenerate_unpinned(&evaluator, [rail_item(&seed), slid(&other, 30.0)]);
+            base.regenerate_unpinned(&evaluator, [rail_item(&seed), slid_bar(&other, 30.0)]);
         assert_eq!(regenerated.get(&seed.id), Some(&pinned));
         assert_eq!(
             runtime.model().accepted.unwrap().document.revision,
@@ -2776,7 +2760,7 @@ mod magnetic_rail_placement_case {
         let base = PlacementDraft::from_accepted(&configuration, &assembly);
         let seed = assembly.magnetic_rails[0].clone();
         let mut draft = base.clone();
-        draft.place(slid(&seed, 2.0));
+        draft.place(slid_bar(&seed, 2.0));
         let edits = draft
             .commit_edits(&base, &board_target(), None)
             .expect("placement edits");
@@ -2839,35 +2823,6 @@ mod magnetic_rail_placement_case {
                 .and_then(|config| config.magnetic_rails.as_ref()),
             "one Undo restores the pre-Apply anchors"
         );
-    }
-
-    #[test]
-    fn disc_array_rail_slide_keeps_disc_pitch() {
-        let (_runtime, configuration, assembly) = rail_case_fixture(
-            "rail-disc",
-            CaseClosureSpec::MagneticRails {
-                strip_width_mm: 5.0,
-                strip_depth_mm: 2.0,
-                recess_clearance_mm: 0.10,
-                min_wall_mm: 1.0,
-                min_segment_length_mm: 15.0,
-                step_height_mm: 3.0,
-                radial_clearance_mm: 0.20,
-                profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
-            },
-        );
-        let base = PlacementDraft::from_accepted(&configuration, &assembly);
-        let seed = assembly.magnetic_rails[0].clone();
-        assert!(!seed.disc_centers.is_empty());
-        let mut draft = base.clone();
-        draft.place(slid(&seed, 2.0));
-        let PlacementItem::MagneticRail { rail } = &draft.get(&seed.id).unwrap().item else {
-            panic!("rail item kind");
-        };
-        for pair in rail.disc_centers.windows(2) {
-            let pitch = (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
-            assert!((pitch - 8.0).abs() < 1e-6, "pitch survives slide");
-        }
     }
 
     #[test]

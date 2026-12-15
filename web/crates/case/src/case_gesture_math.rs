@@ -871,6 +871,22 @@ mod tests {
     }
 
     #[test]
+    fn disc_array_rail_slide_keeps_disc_pitch() {
+        let rail = test_rail(MagneticRailProfile::DiscArray { spacing_mm: 8.0 });
+        let target = Vec2 { x: 58.0, y: 63.6 };
+        let moved =
+            move_magnetic_rail(target, &rail, &rect_tracks(), 1.0).expect("slide on top run");
+
+        assert_eq!(rail.disc_centers[1].x, 60.0);
+        assert_eq!(moved.disc_centers.len(), 3);
+        assert_eq!(moved.disc_centers[1], target);
+        for pair in moved.disc_centers.windows(2) {
+            assert_eq!(pair[0].x - pair[1].x, 8.0);
+            assert_eq!(pair[0].y, pair[1].y);
+        }
+    }
+
+    #[test]
     fn move_resize_and_fill_magnetic_rail_respect_merged_runs_and_recompute_discs() {
         let tracks = rect_tracks();
         let rail = test_rail(MagneticRailProfile::DiscArray { spacing_mm: 6.0 });
