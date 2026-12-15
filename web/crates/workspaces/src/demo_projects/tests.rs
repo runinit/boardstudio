@@ -981,25 +981,30 @@ fn assert_demo_battery_presets_fit_or_explain(name: &str, indices: impl Iterator
     }
 }
 
-const SPLIT42_BATTERY_PRESET_SHARDS: usize = 3;
-
 fn split42_shard(start: usize) -> impl Iterator<Item = usize> {
-    (start..BATTERY_PRESETS.len()).step_by(SPLIT42_BATTERY_PRESET_SHARDS)
+    (start..BATTERY_PRESETS.len()).step_by(3)
 }
 
-#[test]
-fn demo_battery_presets_fit_or_explain_split42_part1() {
-    assert_demo_battery_presets_fit_or_explain("Split 42", split42_shard(0));
+// Keep each shard independently runnable and count the selections bound to those tests.
+macro_rules! split42_battery_tests {
+    ($($test:ident => $indices:expr),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                assert_demo_battery_presets_fit_or_explain("Split 42", $indices);
+            }
+        )+
+
+        fn split42_preset_indices() -> impl Iterator<Item = usize> {
+            [$($indices),+].into_iter().flatten()
+        }
+    };
 }
 
-#[test]
-fn demo_battery_presets_fit_or_explain_split42_part2() {
-    assert_demo_battery_presets_fit_or_explain("Split 42", split42_shard(1));
-}
-
-#[test]
-fn demo_battery_presets_fit_or_explain_split42_part3() {
-    assert_demo_battery_presets_fit_or_explain("Split 42", split42_shard(2));
+split42_battery_tests! {
+    demo_battery_presets_fit_or_explain_split42_part1 => split42_shard(0),
+    demo_battery_presets_fit_or_explain_split42_part2 => split42_shard(1),
+    demo_battery_presets_fit_or_explain_split42_part3 => split42_shard(2),
 }
 
 #[test]
@@ -1020,15 +1025,13 @@ fn demo_battery_presets_fit_or_explain_covers_all_demos() {
         ["Split 42", "Studio 60", "Macro 12"],
         "every DEMO_PROJECTS entry must have a dedicated battery preset test"
     );
-    let covered: Vec<usize> = (0..boardstudio_model::model::BATTERY_PRESETS.len())
-        .filter(|index| {
-            (0..SPLIT42_BATTERY_PRESET_SHARDS)
-                .any(|shard| index % SPLIT42_BATTERY_PRESET_SHARDS == shard)
-        })
-        .collect();
+    let mut visits = [0; BATTERY_PRESETS.len()];
+    for index in split42_preset_indices() {
+        visits[index] += 1;
+    }
     assert_eq!(
-        covered,
-        (0..boardstudio_model::model::BATTERY_PRESETS.len()).collect::<Vec<_>>(),
+        visits,
+        [1; BATTERY_PRESETS.len()],
         "Split 42 battery preset shards must cover every BATTERY_PRESETS entry exactly once"
     );
 }
