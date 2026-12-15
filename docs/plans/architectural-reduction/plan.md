@@ -99,3 +99,9 @@ Registering part2 again for part3 passed the old check and failed the new one wi
 `6bd8a0914` shared rail selection, resizing and length reads (−27 script lines). `06945a380` replaced both Python source lookups with tour failures for a stationary camera before Escape and leaked or unavailable idle picks (+6 including setup). The dispatched prefix and exact-ID lists cover the former constant checks. The gate measured 0 production, 0 Rust test/support, −21 scripts and −21 total. No product change.
 
 All 34 Python IDs passed before and after. Commenting out either guard survived the old tests and failed the replacements before and after cutover. Both restored byte for byte and reruns passed. Repo/tooling and scoped quick passed. On rebuilt fast assets, mounted `case-placement` passed all 39 checkpoints including rail Fill, Apply, Undo and Escape restoration. Logs are in `.evidence/reduction-11eae8aed/tour-5c3e2d7fe/`.
+
+## Workspace benchmark observer from `ca31fd5d1`
+
+Boot and action setup share one buffered observer installer. Boot retains entries and timing data. Action setup clears marks, measures and existing entries in place. Generated executable JavaScript matched, and all 10 Python IDs passed before and after. The gate measured 0 production, 0 tests and support, −39 scripts and −39 total.
+
+On the rebuilt release site, both revisions passed fresh and reused observer checks and produced 14 Split 42 rows through the warm tabs with 100 ms settles. Both full `all` runs then failed to locate `[title="3D view"]` in Layout. Logs are in `.evidence/reduction-11eae8aed/observer-ca31fd5d1/`.

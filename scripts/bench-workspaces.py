@@ -47,10 +47,7 @@ TRACE_CATEGORIES = (
 TRACE_START_MARK = "__bench_trace_start"
 TRACE_END_MARK = "__bench_trace_end"
 
-INSTALL_LOAF_OBSERVER = """
-if (typeof performance.clearMarks === 'function') performance.clearMarks();
-if (typeof performance.clearMeasures === 'function') performance.clearMeasures();
-if (!window.__benchLoaf) {
+CREATE_LOAF_OBSERVER = """
     const state = window.__benchLoaf = {kind: 'none', entries: [], drain: () => {}};
     const supported = PerformanceObserver.supportedEntryTypes || [];
     const kind = supported.includes('long-animation-frame')
@@ -97,6 +94,13 @@ if (!window.__benchLoaf) {
         // has not run yet are only reachable through takeRecords().
         state.drain = () => push(obs.takeRecords());
     }
+"""
+
+INSTALL_LOAF_OBSERVER = """
+if (typeof performance.clearMarks === 'function') performance.clearMarks();
+if (typeof performance.clearMeasures === 'function') performance.clearMeasures();
+if (!window.__benchLoaf) {
+""" + CREATE_LOAF_OBSERVER + """
 } else {
     window.__benchLoaf.entries.length = 0;
 }
@@ -416,50 +420,7 @@ const done = arguments[0];
 const pick = selector => [...document.querySelectorAll(selector)]
     .find(el => el.getClientRects().length && !el.disabled && !el.closest('[inert]'));
 if (!window.__benchLoaf) {
-    const state = window.__benchLoaf = {kind: 'none', entries: [], drain: () => {}};
-    const supported = PerformanceObserver.supportedEntryTypes || [];
-    const kind = supported.includes('long-animation-frame')
-        ? 'long-animation-frame'
-        : (supported.includes('longtask') ? 'longtask' : null);
-    if (kind) {
-        state.kind = kind;
-        const shortUrl = url => {
-            if (!url) return '';
-            const clean = String(url).split('?')[0];
-            const parts = clean.split('/');
-            return parts[parts.length - 1] || clean;
-        };
-        const push = entries => {
-            for (const entry of entries) {
-                const rawScripts = Array.isArray(entry.scripts) ? entry.scripts : [];
-                const scripts = rawScripts
-                    .map(s => ({
-                        invoker: s.invoker || s.name || '',
-                        sourceURL: shortUrl(s.sourceURL),
-                        startTime: s.startTime,
-                        duration: s.duration,
-                        forcedStyleAndLayoutDuration: typeof s.forcedStyleAndLayoutDuration === 'number'
-                            ? s.forcedStyleAndLayoutDuration : 0,
-                    }))
-                    .sort((a, b) => b.duration - a.duration)
-                    .slice(0, 5);
-                state.entries.push({
-                    startTime: entry.startTime,
-                    duration: entry.duration,
-                    blockingDuration: typeof entry.blockingDuration === 'number'
-                        ? entry.blockingDuration
-                        : Math.max(0, entry.duration - 50),
-                    renderStart: typeof entry.renderStart === 'number' ? entry.renderStart : 0,
-                    styleAndLayoutStart: typeof entry.styleAndLayoutStart === 'number'
-                        ? entry.styleAndLayoutStart : 0,
-                    scripts,
-                });
-            }
-        };
-        const obs = new PerformanceObserver(list => push(list.getEntries()));
-        obs.observe({type: kind, buffered: true});
-        state.drain = () => push(obs.takeRecords());
-    }
+""" + CREATE_LOAF_OBSERVER + """
 }
 const bootPollStart = performance.now();
 let toggledTray = false;
