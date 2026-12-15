@@ -20,7 +20,7 @@ import tempfile
 import threading
 import browser_tools
 import cargo_json
-from tailwind_tools import DX_TOOLS, IN_OVERLAP_ENV, check_jobs, overlap_jobserver, tailwind_cli
+from tailwind_tools import CSS_ARGS, tailwind_env, DX_TOOLS, IN_OVERLAP_ENV, check_jobs, overlap_jobserver, tailwind_cli
 import wasm_bindgen_tools
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -947,7 +947,8 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
         return public
 
     if plain_tools and IN_OVERLAP_ENV not in os.environ:
-        run([str(plain_tools[0]), "-i", "tailwind.css", "-o", "assets/tailwind.css"], cwd=WEB)
+        with tailwind_env(os.environ) as env:
+            run([str(plain_tools[0]), *CSS_ARGS], cwd=WEB, env=env)
 
     if prepare_providers:
         if plain_tools and not reuse_page and routes:

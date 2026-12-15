@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import browser_tools
 import check_native_tests
-from tailwind_tools import IN_OVERLAP_ENV, TEST_CSS_READY, check_jobs, overlap_jobserver, test_css_command
+from tailwind_tools import css_environment, IN_OVERLAP_ENV, TEST_CSS_READY, check_jobs, overlap_jobserver, test_css_command
 import wasm_bindgen_tools
 
 
@@ -366,9 +366,10 @@ def run_serial(command, environment, cwd=ROOT, captured=None, outputs=None):
     started = time.monotonic()
     capture = outputs is not None or captured is not None
     try:
-        result = subprocess.run(command, cwd=cwd, **child_options(command, environment),
-                                stdout=subprocess.PIPE if capture else None,
-                                stderr=subprocess.STDOUT if captured is not None else None)
+        with css_environment(command, environment) as env:
+            result = subprocess.run(command, cwd=cwd, **child_options(command, env),
+                                    stdout=subprocess.PIPE if capture else None,
+                                    stderr=subprocess.STDOUT if captured is not None else None)
     except OSError as error:
         print(f"check: {error}", file=sys.stderr)
         return time.monotonic() - started, 127

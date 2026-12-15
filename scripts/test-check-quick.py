@@ -99,6 +99,30 @@ class QuickPlanTests(unittest.TestCase):
     def plan(self, files):
         return dict(check.quick_plan(quick.select(files, PACKAGES), PACKAGES))
 
+    def test_tailwind_probe_and_compile_clean_up_native_modules(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, TMPDIR=directory):
+            root = Path(directory)
+            compiler = root / "custom-compiler"
+            compiler.write_text("""#!/bin/sh
+echo "$TMPDIR" >> "$(dirname "$0")/paths"
+touch "$TMPDIR/.extracted.node"
+echo 'tailwindcss v4.1.5'
+exit "${EXIT_CODE:-0}"
+""")
+            compiler.chmod(0o755)
+            with mock.patch("tailwind_tools.shutil.which", return_value=str(compiler)):
+                os.environ.pop("BOARDSTUDIO_TAILWINDCSS", None)
+                command = check.test_css_command()
+            for code in (0, 7):
+                env = dict(os.environ, EXIT_CODE=str(code))
+                self.assertEqual(check.run_serial(command, env, root)[1], code)
+                self.assertEqual(env["TMPDIR"], directory)
+            paths = (root / "paths").read_text().splitlines()
+            self.assertEqual(len(set(paths)), 3)
+            for path in paths:
+                self.assertEqual(Path(path).parent, root)
+                self.assertFalse(Path(path).exists())
+
     def test_quick_prepares_css_before_wasm_lint_once(self):
         plan = check.quick_plan(quick.select(["web/crates/layout/src/lib.rs"], PACKAGES), PACKAGES)
         names = [name for name, _ in plan]
