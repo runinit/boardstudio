@@ -879,7 +879,7 @@ fn split_port_across_bodies_with_radius(
         let insert_ref = fitted_reference.as_ref().unwrap_or(&port.opening);
         emit_port_insert(
             bodies,
-            &straddled,
+            straddled,
             insert_ref,
             insert,
             port.cable.is_some(),
@@ -1210,7 +1210,11 @@ pub fn fitted_corridor_opening(bodies: &[CaseIR], port: &AutoPort) -> CaseOpenin
         && let Some((out, anchors)) = corridor_anchors(&points)
         && points.len() == 4
     {
-        fit_points_to_reach(&mut points, out, anchors, reach);
+        // Derive the probe endpoint independently. A short cut must leave
+        // detectable stock even when its tag and full Z span are intact.
+        let through = scale(out, reach + THROUGH_WALL);
+        points[1] = add(anchors[0], through);
+        points[2] = add(anchors[2], through);
     }
     CaseOpening {
         points,

@@ -92,6 +92,43 @@ fn overlapping_usb_prepared_passage_verifies_clear_and_omitted_cuts_block() {
     let prepared = prepare(&assembly.case).unwrap();
     verify_prepared_corridor_clear(&prepared, &corridor)
         .expect("valid overlapping USB must verify clear from solids");
+    // The tagged share still covers the full Z interval when its outer edge
+    // stops inside the skirt. Only the finished-stock probe sees that wall.
+    let mut short = assembly.case.clone();
+    let top = short
+        .bodies
+        .iter_mut()
+        .find(|b| b.body.id == "top-case")
+        .unwrap();
+    let mut points = corridor.points.clone();
+    for (outer, inner) in [(1, 0), (2, 3)] {
+        let a = points[inner];
+        let b = points[outer];
+        points[outer] = Vec2 {
+            x: (a.x + b.x) / 2.0,
+            y: (a.y + b.y) / 2.0,
+        };
+    }
+    for op in &mut top.body.ops {
+        if let BodyOp::SubtractPrism {
+            semantic: Some(FeatureSemantic::PortCutout),
+            ring,
+            ..
+        } = op
+        {
+            *ring = ExactRing::from_polygon(&points);
+        }
+    }
+    ports::access::verify_corridor_clear(
+        &short.bodies,
+        &usb[0],
+        document.mechanical.as_ref().unwrap(),
+    )
+    .unwrap();
+    let probe = ports::fitted_corridor_opening(&short.bodies, &usb[0]);
+    let block = verify_prepared_corridor_clear(&prepare(&short).unwrap(), &probe).unwrap_err();
+    assert_eq!(block.body_id, "top-case");
+    assert!(block.area_mm2 > 0.0);
     // Negative controls: strip the top shroud (skirt + bezel) share, then the
     // bottom share; each must re-block with its own body named.
     for victim in ["top-case", "bottom"] {
