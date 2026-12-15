@@ -1,11 +1,6 @@
-use boardstudio_cad::import_step;
+use boardstudio_cad::{import_step, test_support::replace_once};
 
 const BRANCHING: &str = include_str!("fixtures/mapped-over-budget.step");
-
-fn replace_once(source: &str, before: &str, after: &str) -> String {
-    assert_eq!(source.matches(before).count(), 1);
-    source.replacen(before, after, 1)
-}
 
 #[test]
 fn branching_mapped_occurrences_refuse_before_geometry() {

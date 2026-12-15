@@ -1,4 +1,6 @@
-use boardstudio_cad::{StepImportOptions, import_step, import_step_with_options};
+use boardstudio_cad::{
+    StepImportOptions, import_step, import_step_with_options, test_support::replace_once,
+};
 
 const BOX: &[u8] = include_bytes!("fixtures/zero-repair-cuboid-mm.step");
 const OFFSET_BOX: &[u8] = include_bytes!("fixtures/zero-repair-cuboid-offset-mm.step");
@@ -17,11 +19,6 @@ fn original_integer_cuboids_have_complete_zero_repair_without_analysis_certifica
         assert_eq!(model.accuracy().max_repair_displacement_mm, Some(0.0));
         assert_eq!(model.accuracy().analysis_error_bound_mm, None);
     }
-}
-
-fn replace_once(text: &str, old: &str, new: &str) -> String {
-    assert_eq!(text.matches(old).count(), 1);
-    text.replace(old, new)
 }
 
 fn remains_unknown_or_refuses(text: String) {

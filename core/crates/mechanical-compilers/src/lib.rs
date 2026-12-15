@@ -5,11 +5,9 @@ pub use boardstudio_model::model;
 
 pub(crate) use boardstudio_core_kernel::{case, generators, geometry, geometry2d, matrix};
 pub(crate) use boardstudio_core_mechanical_base::mechanical_checks;
-pub(crate) use boardstudio_core_modules::modules;
 #[cfg(test)]
-#[path = "../../mechanical-base/src/test_support.rs"]
-#[allow(dead_code)]
-pub(crate) mod test_support;
+pub(crate) use boardstudio_core_mechanical_base::test_support;
+pub(crate) use boardstudio_core_modules::modules;
 
 pub mod compilers;
 pub mod construction;

@@ -2,6 +2,10 @@ use boardstudio_cad::{
     ExactModel, GeneratedAnalysisMesh, build_case, export_step, export_stl, export_stl_with_report,
     import_step, mesh_profile, mesh_profile_for_analysis, mesh_profile_for_export,
     qualification::prepare_vendor_analysis,
+    test_support::{
+        exact_rect, exact_rounded_rect, extrude_polygon as extrude, rectangle_bounds as rectangle,
+        subtract_cylinder, subtract_prism, union_cylinder,
+    },
 };
 use boardstudio_contracts::{
     BodyOp, BodyRole, ExactRing, ExportMeshOptions, ExportMeshQuality, FeatureSemantic,
@@ -144,97 +148,13 @@ fn tray_ir(ops: Vec<BodyOp>) -> PreparedCaseIR {
     input
 }
 
-fn extrude(id: &str, outer: &[Vec2], holes: &[Vec<Vec2>], z_min: f64, z_max: f64) -> BodyOp {
-    BodyOp::Extrude {
-        id: id.into(),
-        outer: ExactRing::from_polygon(outer),
-        holes: holes
-            .iter()
-            .map(|hole| ExactRing::from_polygon(hole))
-            .collect(),
-        z_min,
-        z_max,
-        semantic: None,
-    }
-}
-
-fn subtract_prism(id: &str, ring: ExactRing, z_min: f64, z_max: f64) -> BodyOp {
-    BodyOp::SubtractPrism {
-        id: id.into(),
-        ring,
-        z_min,
-        z_max,
-        semantic: None,
-    }
-}
-
-fn cylinder(id: &str, at: Vec2, radius: f64, [z_min, z_max]: [f64; 2], union: bool) -> BodyOp {
-    let id = id.into();
-    if union {
-        BodyOp::UnionCylinder {
-            id,
-            at,
-            radius,
-            z_min,
-            z_max,
-            semantic: None,
-        }
-    } else {
-        BodyOp::SubtractCylinder {
-            id,
-            at,
-            radius,
-            z_min,
-            z_max,
-            semantic: None,
-        }
-    }
-}
-
 /// A 1 mm through hole in a 6 mm tray.
 fn hole(id: &str, x: f64, y: f64) -> BodyOp {
-    cylinder(id, Vec2 { x, y }, 0.5, [0., 6.], false)
-}
-
-/// Exact rounded-rectangle ring with corner radius `r`.
-fn rounded_rect_ring(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> ExactRing {
-    let corners = [
-        [x1 - r, y0 + r, x1, y0 + r, x1, y1 - r],
-        [x1 - r, y1 - r, x1 - r, y1, x0 + r, y1],
-        [x0 + r, y1 - r, x0, y1 - r, x0, y0 + r],
-        [x0 + r, y0 + r, x0 + r, y0, x0 + r, y0],
-    ];
-    ExactRing {
-        start: Vec2 { x: x0 + r, y: y0 },
-        segments: std::iter::once(RingSegment::Line {
-            end: Vec2 { x: x1 - r, y: y0 },
-        })
-        .chain(
-            corners
-                .iter()
-                .enumerate()
-                .flat_map(|(i, &[cx, cy, ex, ey, lx, ly])| {
-                    let arc = RingSegment::Arc {
-                        end: Vec2 { x: ex, y: ey },
-                        center: Vec2 { x: cx, y: cy },
-                        ccw: true,
-                    };
-                    let line = (i < 3).then_some(RingSegment::Line {
-                        end: Vec2 { x: lx, y: ly },
-                    });
-                    std::iter::once(arc).chain(line)
-                }),
-        )
-        .collect(),
-    }
+    subtract_cylinder(id, x, y, 0.5, 0., 6.)
 }
 
 fn ring<const N: usize>(points: [[f64; 2]; N]) -> Vec<Vec2> {
     points.map(|[x, y]| Vec2 { x, y }).into()
-}
-
-fn rectangle(left: f64, bottom: f64, right: f64, top: f64) -> Vec<Vec2> {
-    ring([[left, bottom], [right, bottom], [right, top], [left, top]])
 }
 
 fn analysis_triangles(mesh: &GeneratedAnalysisMesh) -> impl Iterator<Item = [[f64; 3]; 3]> + '_ {
@@ -354,10 +274,10 @@ fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
     // This radius is large enough for deflection to require more segments than
     // the angular tolerance alone.
     let center = Vec2 { x: 40., y: 35. };
-    let drill = cylinder("drill", center, 25., [-0., 2.], false);
+    let drill = subtract_cylinder("drill", center.x, center.y, 25., -0., 2.);
     let plate = plate_over(&rectangle(0., 0., 80., 70.), &[], -0., vec![drill]);
     // Gasket groove 5..6 around the island, then a filleted cavity and a floor boss.
-    let rounded = |x0, y0, x1, y1| rounded_rect_ring(x0, y0, x1, y1, 1.5);
+    let rounded = |x0, y0, x1, y1| exact_rounded_rect(x0, y0, x1, y1, 1.5);
     let mut ops = tray(&rectangle(0., 0., 30., 26.), &[], vec![]);
     ops.extend([
         subtract_prism("gasket", rounded(0.125, 0.125, 29.875, 25.875), 5., 6.),
@@ -370,8 +290,8 @@ fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
             semantic: None,
         },
         subtract_prism("cavity", rounded(6., 6., 24., 20.), 2., 6.),
-        cylinder("boss", Vec2 { x: 14., y: 12. }, 2., [2., 4.], true),
-        cylinder("boss-hole", Vec2 { x: 14., y: 12. }, 0.5, [0., 6.], false),
+        union_cylinder("boss", 14., 12., 2., 2., 4.),
+        subtract_cylinder("boss-hole", 14., 12., 0.5, 0., 6.),
     ]);
     let tray = tray_ir(ops);
 
@@ -495,8 +415,8 @@ fn rotated_rectangular_and_concave_trays_keep_their_features() {
                 vec![exact(&cavity)],
             );
             ops.extend([
-                cylinder("closure-boss", boss, 2., [2., 4.], true),
-                cylinder("closure-hole", boss, 0.5, [0., 6.], false),
+                union_cylinder("closure-boss", boss.x, boss.y, 2., 2., 4.),
+                subtract_cylinder("closure-hole", boss.x, boss.y, 0.5, 0., 6.),
                 subtract_prism("opening", exact(&rectangle(-1., 5., 3., 9.)), 3., 5.),
             ]);
             let input = tray_ir(ops);
@@ -583,13 +503,7 @@ fn close_seat_and_body_tops_snap_to_one_level() {
         let z = 4.;
         let seat_top = top + delta;
         assert_ne!(seat_top, top);
-        let seat = cylinder(
-            "flush-seat",
-            Vec2 { x: 10., y: 8. },
-            1.,
-            [z, seat_top],
-            false,
-        );
+        let seat = subtract_cylinder("flush-seat", 10., 8., 1., z, seat_top);
         let input = plate_over(&rectangle(0., 0., 20., 16.), &[], base, vec![seat]);
         let context = format!("seat top offset {delta:e} mm");
         let model = build_case(&input).unwrap_or_else(|error| panic!("{context}: {error}"));
@@ -716,14 +630,10 @@ fn planar_multi_ring_step_round_trips_and_qualifies() {
     }
 }
 
-fn exact_rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> ExactRing {
-    ExactRing::from_polygon(&rectangle(x0, y0, x1, y1))
-}
-
 fn stadium_channel_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: bool) -> ExactRing {
     let radius = width / 2.0;
     if !rounded {
-        return exact_rect_ring(
+        return exact_rect(
             cx - length / 2.0,
             cy - radius,
             cx + length / 2.0,
@@ -847,12 +757,12 @@ fn assert_watertight_stl_and_step(
 
 #[test]
 fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_and_exact_step() {
-    let outer = exact_rect_ring(0., 0., 120., 60.);
-    let rabbet_outer = exact_rect_ring(-0.2, -0.2, 120.2, 60.2);
-    let cavity = exact_rect_ring(2., 2., 118., 58.);
-    let window = exact_rect_ring(12., 12., 108., 48.);
-    let interior_outer = exact_rect_ring(2., 2., 118., 58.);
-    let rail_land = exact_rect_ring(28., 0.05, 92., 9.5);
+    let outer = exact_rect(0., 0., 120., 60.);
+    let rabbet_outer = exact_rect(-0.2, -0.2, 120.2, 60.2);
+    let cavity = exact_rect(2., 2., 118., 58.);
+    let window = exact_rect(12., 12., 108., 48.);
+    let interior_outer = exact_rect(2., 2., 118., 58.);
+    let rail_land = exact_rect(28., 0.05, 92., 9.5);
 
     let bottom_shell = || {
         vec![
@@ -1008,7 +918,7 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
         let land_y1 = if y < 30. { 9.0 } else { 59.95 };
         mag_b_ops.push(BodyOp::UnionPrism {
             id: format!("magnet-land:{i}"),
-            ring: exact_rect_ring(x - 3.5, land_y0, x + 3.5, land_y1),
+            ring: exact_rect(x - 3.5, land_y0, x + 3.5, land_y1),
             z_min: -3.6,
             z_max: 1.7,
             allow_exterior: false,

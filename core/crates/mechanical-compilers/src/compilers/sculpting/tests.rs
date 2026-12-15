@@ -4,8 +4,8 @@ use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::resolve;
 use crate::test_support::{
     BodyDetails, assert_close, assert_prepares, body, body_by_role, configuration,
-    framed_sandwich_layers, rect_points, rectangle, rectangle_gasket_fixture, switch_document,
-    two_piece_spec, two_row_controller,
+    framed_sandwich_layers, rect_points, rectangle, rectangle_gasket_fixture, shell_overlap,
+    switch_document, two_piece_spec, two_row_controller,
 };
 use boardstudio_core_mechanical_base::mechanical::shell_builder::has_arcs;
 
@@ -2763,13 +2763,9 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
 
 fn overlap_two_piece_doc(edge_clearance_mm: f64) -> ProjectDoc {
     let mut spec = two_piece_spec(4.0, None, None);
-    spec.overlap = Some(ShellOverlapSpec {
-        drop_mm: 6.0,
-        skirt_thickness_mm: 2.0,
-        radial_clearance_mm: 0.3,
-        edge_clearance_mm,
-        seam_gasket: None,
-    });
+    let mut overlap = shell_overlap(6.0, 0.3, None);
+    overlap.edge_clearance_mm = edge_clearance_mm;
+    spec.overlap = Some(overlap);
     let mut doc = arch_doc(
         EnclosureArchitecture::TwoPiece { spec },
         ExteriorProfileSpec::default(),
@@ -2918,13 +2914,7 @@ fn tilted_overlap_skirt_clips_to_the_common_offset_underside() {
 }
 
 fn overlap_spec() -> ShellOverlapSpec {
-    ShellOverlapSpec {
-        drop_mm: 8.0,
-        skirt_thickness_mm: 2.0,
-        radial_clearance_mm: 0.3,
-        edge_clearance_mm: 0.5,
-        seam_gasket: None,
-    }
+    shell_overlap(8.0, 0.3, None)
 }
 
 #[test]

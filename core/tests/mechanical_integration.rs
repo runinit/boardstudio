@@ -24,57 +24,17 @@ mod mech_chunk2;
 use boardstudio_core::CommittedScene;
 use boardstudio_core::mechanical::{MechanicalEditDisposition, evaluate_edit};
 use boardstudio_core::model::{
-    Board, BoardContours, CaseClosureSpec, ClosureMount, ClosureMountKind, Contour,
-    EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketPadSpec, GasketStyle,
-    GasketTuningSpec, HardwareConfiguration, HardwareTopology, HardwareTransport,
-    MechanicalBottomStyle, MechanicalConfiguration, MechanicalConstructionOwnership,
-    MechanicalFeatureKind, MechanicalFeatureValue, MechanicalOpening, Mount, MountKind, Operation,
-    OutlineFeature, PhysicalBoardInstance, PlateMode, Pose2, ProjectDoc, TrayProfile, Vec2,
+    BoardContours, CaseClosureSpec, ClosureMount, ClosureMountKind, Contour, EnclosureArchitecture,
+    GasketCarrier, GasketCompressionSpec, GasketPadSpec, GasketStyle, GasketTuningSpec,
+    HardwareConfiguration, HardwareTopology, HardwareTransport, MechanicalConfiguration,
+    MechanicalConstructionOwnership, MechanicalFeatureKind, MechanicalFeatureValue,
+    MechanicalOpening, Mount, MountKind, Operation, OutlineFeature, PhysicalBoardInstance,
+    PlateMode, Pose2, ProjectDoc, TrayProfile, Vec2,
+};
+use boardstudio_core::test_support::{
+    board, hardware, mount, rigid_architecture, snug_plate_tab_gasket,
 };
 use serde_json::json;
-
-fn board(id: &str) -> Board {
-    fixture::board(id, id)
-}
-
-fn hardware(instances: Vec<PhysicalBoardInstance>) -> HardwareConfiguration {
-    HardwareConfiguration {
-        topology: HardwareTopology::Unibody,
-        transport: HardwareTransport::None,
-        instances,
-        boards: vec![],
-        pairs: vec![],
-    }
-}
-
-/// The legacy-implied gasket construction: the pre-ADR-0043 mount default with
-/// 0.2 mm of travel each way, zero lateral clearance, and curated defaults
-/// everywhere else.
-fn gasket_architecture() -> EnclosureArchitecture {
-    EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec {
-            downward_travel_mm: 0.2,
-            upward_travel_mm: 0.2,
-            lateral_clearance_mm: 0.0,
-            ..GasketCompressionSpec::poron_default()
-        },
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    }
-}
-
-fn rigid_architecture() -> EnclosureArchitecture {
-    EnclosureArchitecture::Rigid {
-        integrated_plate_frame: false,
-        bottom_style: MechanicalBottomStyle::Shell,
-        middle_frame: false,
-    }
-}
 
 fn screw_closure_mount(mount: Mount) -> ClosureMount {
     ClosureMount::new(ClosureMountKind::Screw, mount)
@@ -123,17 +83,6 @@ fn plate_thickness(value: f64) -> MechanicalEdit {
 // Linked mirror pairs: the single authored value and its derived counterpart.
 // ---------------------------------------------------------------------------
 
-fn mount(id: &str, x: f64, y: f64) -> Mount {
-    Mount {
-        id: id.into(),
-        at: Vec2 { x, y },
-        kind: MountKind::Hole,
-        hole_diameter: 2.2,
-        boss_diameter: None,
-        height: None,
-    }
-}
-
 fn mirror_instance(id: &str, mounts: Vec<Mount>) -> PhysicalBoardInstance {
     mirror_instance_on(id, "board", mounts)
 }
@@ -154,10 +103,13 @@ fn mirror_instance_on(id: &str, board_id: &str, mounts: Vec<Mount>) -> PhysicalB
 /// Two physical halves on one board with per-half mount geometry.
 fn pair_document_on(left: Vec<Mount>, right: Vec<Mount>) -> ProjectDoc {
     let mut document = document();
-    document.hardware = Some(hardware(vec![
-        mirror_instance("left", left),
-        mirror_instance("right", right),
-    ]));
+    document.hardware = Some(hardware(
+        vec![
+            mirror_instance("left", left),
+            mirror_instance("right", right),
+        ],
+        HardwareTransport::None,
+    ));
     document
 }
 
@@ -274,12 +226,15 @@ fn stored_closure_mounts(document: &ProjectDoc, instance_id: &str) -> Option<Vec
 /// accepted contours of both.
 fn two_unconfigured_halves() -> (ProjectDoc, Vec<BoardContours>) {
     let mut document = ProjectDoc::empty("doc", "Fixture");
-    document.boards.push(board("board-a"));
-    document.boards.push(board("board-b"));
+    document.boards.push(board("board-a", vec![], 1.6));
+    document.boards.push(board("board-b", vec![], 1.6));
     document.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Split,
         transport: HardwareTransport::Wired,
-        ..hardware(vec![unconfigured_half("a"), unconfigured_half("b")])
+        ..hardware(
+            vec![unconfigured_half("a"), unconfigured_half("b")],
+            HardwareTransport::None,
+        )
     });
     let accepted = vec![
         BoardContours {
@@ -478,15 +433,15 @@ fn rect_contour(half_width: f64, half_height: f64) -> Contour {
 /// narrower board.
 fn cross_board_closure_document() -> ProjectDoc {
     let mut document = ProjectDoc::empty("doc", "Fixture");
-    document.boards.push(board("wide"));
-    document.boards.push(board("narrow"));
+    document.boards.push(board("wide", vec![], 1.6));
+    document.boards.push(board("narrow", vec![], 1.6));
     let mut left = mirror_instance_on("left", "wide", vec![]);
     let mut right = mirror_instance_on("right", "narrow", vec![]);
     left.mechanical.as_mut().unwrap().closure_mounts =
         Some(vec![screw_closure_mount(mount("closure-1", 30.0, 0.0))]);
     right.mechanical.as_mut().unwrap().closure_mounts =
         Some(vec![screw_closure_mount(mount("closure-1", 30.0, 0.0))]);
-    document.hardware = Some(hardware(vec![left, right]));
+    document.hardware = Some(hardware(vec![left, right], HardwareTransport::None));
     document
 }
 
@@ -509,13 +464,13 @@ fn gasket_pair(
     right_extent: (f64, f64),
 ) -> (ProjectDoc, Vec<BoardContours>) {
     let mut document = ProjectDoc::empty("doc", "Fixture");
-    document.boards.push(board(left));
+    document.boards.push(board(left, vec![], 1.6));
     let mut accepted = vec![BoardContours {
         board_id: left.into(),
         contours: vec![rect_contour(200.0, 150.0)],
     }];
     if right != left {
-        document.boards.push(board(right));
+        document.boards.push(board(right, vec![], 1.6));
         accepted.push(BoardContours {
             board_id: right.into(),
             contours: vec![rect_contour(right_extent.0, right_extent.1)],
@@ -524,7 +479,7 @@ fn gasket_pair(
     let instances = [("left", left), ("right", right)].map(|(id, board)| {
         let mut configuration = fixture::mechanical("board");
         configuration.board_id = board.into();
-        configuration.architecture = gasket_architecture();
+        configuration.architecture = snug_plate_tab_gasket();
         paired_instance(
             id,
             board,
@@ -533,7 +488,7 @@ fn gasket_pair(
             MechanicalConstructionOwnership::Local,
         )
     });
-    document.hardware = Some(hardware(instances.into()));
+    document.hardware = Some(hardware(instances.into(), HardwareTransport::None));
     (document, accepted)
 }
 
@@ -635,7 +590,9 @@ fn link_gasket_support(
 fn unconfigured_halves_document() -> (ProjectDoc, Vec<BoardContours>) {
     let mut document = ProjectDoc::empty("doc", "Fixture");
     for id in ["left", "right", "third"] {
-        document.boards.push(board(&format!("board-{id}")));
+        document
+            .boards
+            .push(board(&format!("board-{id}"), vec![], 1.6));
     }
     let half = |id| {
         paired_instance(
@@ -646,7 +603,10 @@ fn unconfigured_halves_document() -> (ProjectDoc, Vec<BoardContours>) {
             MechanicalConstructionOwnership::Local,
         )
     };
-    document.hardware = Some(hardware(vec![half("left"), half("right"), half("third")]));
+    document.hardware = Some(hardware(
+        vec![half("left"), half("right"), half("third")],
+        HardwareTransport::None,
+    ));
     let accepted = ["left", "right", "third"]
         .map(|id| BoardContours {
             board_id: format!("board-{id}"),

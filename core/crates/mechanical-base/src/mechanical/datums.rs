@@ -1111,14 +1111,7 @@ fn two_piece_spec(architecture: &EnclosureArchitecture) -> Option<&TwoPieceSpec>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{battery as battery_fixture, rigid_configuration};
-
-    fn close(actual: f64, expected: f64) {
-        assert!(
-            (actual - expected).abs() < 1e-9,
-            "expected {expected}, got {actual}"
-        );
-    }
+    use crate::test_support::{assert_close, battery as battery_fixture, rigid_configuration};
 
     fn battery_config() -> MechanicalConfiguration {
         let mut config = rigid_configuration("board");
@@ -1170,7 +1163,7 @@ mod tests {
             wedge_gain_mm: 1.0,
             battery_sloped: false,
         });
-        close(datums.battery_z, -8.6);
+        assert_close(datums.battery_z, -8.6);
         assert_eq!(datums.floor_z, -8.0);
         assert_eq!(datums.bottom_z, -11.0);
         assert!(datums.battery_recessed);
@@ -1190,9 +1183,9 @@ mod tests {
             wedge_gain_mm: 0.5,
             battery_sloped: false,
         });
-        close(datums.battery_z, -8.6);
-        close(datums.floor_z, -8.1);
-        close(datums.bottom_z, -11.1);
+        assert_close(datums.battery_z, -8.6);
+        assert_close(datums.floor_z, -8.1);
+        assert_close(datums.bottom_z, -11.1);
         assert!(datums.battery_recessed);
         assert!(datums.is_valid());
     }
@@ -1215,10 +1208,10 @@ mod tests {
             wedge_gain_mm: 2.0,
             battery_sloped: false,
         });
-        close(datums.battery_z, -1.6 - clear - 6.0);
-        close(datums.floor_z, -8.0 - clear);
-        close(datums.bottom_z, datums.floor_z - datums.bottom_thickness);
-        close(datums.battery_gasket_clearance, clear);
+        assert_close(datums.battery_z, -1.6 - clear - 6.0);
+        assert_close(datums.floor_z, -8.0 - clear);
+        assert_close(datums.bottom_z, datums.floor_z - datums.bottom_thickness);
+        assert_close(datums.battery_gasket_clearance, clear);
         assert!(!datums.battery_recessed);
         assert!(datums.is_valid());
     }

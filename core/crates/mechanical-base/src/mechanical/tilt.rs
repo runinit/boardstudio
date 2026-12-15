@@ -594,15 +594,8 @@ impl ResolvedUnderside {
 mod tests {
     use super::*;
     use crate::test_support::{
-        framed_sandwich_layers, part_process, rigid_configuration, two_piece_spec,
+        assert_close, framed_sandwich_layers, part_process, rigid_configuration, two_piece_spec,
     };
-
-    fn close(actual: f64, expected: f64) {
-        assert!(
-            (actual - expected).abs() < 1e-9,
-            "expected {expected}, got {actual}"
-        );
-    }
 
     #[test]
     fn from_typing_angle_rejects_nonpositive_and_nonfinite_angles() {
@@ -632,8 +625,8 @@ mod tests {
                 z: -cos
             }
         );
-        close(sloped.tan, theta.tan());
-        close(sloped.cos, cos);
+        assert_close(sloped.tan, theta.tan());
+        assert_close(sloped.cos, cos);
     }
 
     #[test]
@@ -642,14 +635,14 @@ mod tests {
             SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 12.0, y: 3.0 }, 1.5).unwrap();
         let round = SlopedUnderside::from_plane(sloped.origin, sloped.normal).unwrap();
         assert_eq!(round.origin, sloped.origin);
-        close(round.tan, sloped.tan);
-        close(round.cos, sloped.cos);
+        assert_close(round.tan, sloped.tan);
+        assert_close(round.cos, sloped.cos);
         for p in [
             Vec2 { x: 0.0, y: 0.0 },
             Vec2 { x: 20.0, y: 30.0 },
             Vec2 { x: -5.0, y: 12.5 },
         ] {
-            close(round.height_at(p), sloped.height_at(p));
+            assert_close(round.height_at(p), sloped.height_at(p));
         }
     }
 
@@ -714,8 +707,8 @@ mod tests {
     fn height_at_matches_the_analytic_typing_angle_ramp() {
         let sloped =
             SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 25.0, y: 0.0 }, -2.0).unwrap();
-        close(sloped.height_at(Vec2 { x: 25.0, y: 0.0 }), -2.0);
-        close(
+        assert_close(sloped.height_at(Vec2 { x: 25.0, y: 0.0 }), -2.0);
+        assert_close(
             sloped.height_at(Vec2 { x: 25.0, y: 10.0 }),
             -2.0 - 10.0 * sloped.tan,
         );
@@ -733,7 +726,7 @@ mod tests {
             Vec2 { x: 10.0, y: 22.0 },
         ];
         let pocket_z = -1.5;
-        close(
+        assert_close(
             sloped.perpendicular_thickness(&points, pocket_z),
             (pocket_z - sloped.max_height_under_polygon(&points)) * sloped.cos,
         );
@@ -753,7 +746,7 @@ mod tests {
         ];
         let bottom_thickness = 1.5;
         let expected = 10.0 * sloped.tan - bottom_thickness * (1.0 / sloped.cos - 1.0);
-        close(
+        assert_close(
             sloped.wedge_gain_for_polygon(&points, bottom_thickness),
             expected,
         );
@@ -834,11 +827,11 @@ mod tests {
                 z: 0.0
             }
         );
-        close(right.normal.x, -sin);
-        close(right.normal.y, 0.0);
-        close(right.normal.z, -cos);
-        close(right.cos, cos);
-        close(right.tan, sin / cos);
+        assert_close(right.normal.x, -sin);
+        assert_close(right.normal.y, 0.0);
+        assert_close(right.normal.z, -cos);
+        assert_close(right.cos, cos);
+        assert_close(right.tan, sin / cos);
         assert!(
             right.height_at(Vec2 { x: lo.x, y: 0.0 }) > right.height_at(Vec2 { x: hi.x, y: 0.0 })
         );
@@ -853,9 +846,9 @@ mod tests {
                 z: 0.0
             }
         );
-        close(left.normal.x, sin);
-        close(left.normal.y, 0.0);
-        close(left.normal.z, -cos);
+        assert_close(left.normal.x, sin);
+        assert_close(left.normal.y, 0.0);
+        assert_close(left.normal.z, -cos);
         assert!(
             left.height_at(Vec2 { x: hi.x, y: 0.0 }) > left.height_at(Vec2 { x: lo.x, y: 0.0 })
         );
@@ -879,11 +872,11 @@ mod tests {
                 z: 4.0
             }
         );
-        close(sloped.normal.x, -tan_t / s);
-        close(sloped.normal.y, -tan_p / s);
-        close(sloped.normal.z, -1.0 / s);
-        close(sloped.cos, 1.0 / s);
-        close(sloped.tan, tan_t.hypot(tan_p));
+        assert_close(sloped.normal.x, -tan_t / s);
+        assert_close(sloped.normal.y, -tan_p / s);
+        assert_close(sloped.normal.z, -1.0 / s);
+        assert_close(sloped.cos, 1.0 / s);
+        assert_close(sloped.tan, tan_t.hypot(tan_p));
 
         let corners = [
             Vec2 { x: lo.x, y: lo.y },
@@ -896,8 +889,8 @@ mod tests {
             .map(|p| sloped.height_at(p))
             .reduce(f64::min)
             .expect("corners");
-        close(sloped.min_height_over_bounds(lo, hi), expected);
-        close(
+        assert_close(sloped.min_height_over_bounds(lo, hi), expected);
+        assert_close(
             sloped.min_height_over_bounds(lo, hi),
             sloped.height_at(Vec2 { x: hi.x, y: hi.y }),
         );
@@ -1006,34 +999,34 @@ mod tests {
         let (plane_x, plane_y, up) = sloped.sloped_frame();
         let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
         for axis in [plane_x, plane_y, up] {
-            close(dot(axis, axis).sqrt(), 1.0);
+            assert_close(dot(axis, axis).sqrt(), 1.0);
         }
-        close(dot(plane_x, plane_y), 0.0);
-        close(dot(plane_y, up), 0.0);
-        close(dot(up, plane_x), 0.0);
+        assert_close(dot(plane_x, plane_y), 0.0);
+        assert_close(dot(plane_y, up), 0.0);
+        assert_close(dot(up, plane_x), 0.0);
         let cross = Vec3 {
             x: plane_x.y * plane_y.z - plane_x.z * plane_y.y,
             y: plane_x.z * plane_y.x - plane_x.x * plane_y.z,
             z: plane_x.x * plane_y.y - plane_x.y * plane_y.x,
         };
-        close(cross.x, up.x);
-        close(cross.y, up.y);
-        close(cross.z, up.z);
+        assert_close(cross.x, up.x);
+        assert_close(cross.y, up.y);
+        assert_close(cross.z, up.z);
 
         let typing = SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 0.0, y: 0.0 }, 0.0)
             .expect("typing angle");
         let theta = 6f64.to_radians();
         let (sin, cos) = theta.sin_cos();
         let (x, y, z) = typing.sloped_frame();
-        close(x.x, 1.0);
-        close(x.y, 0.0);
-        close(x.z, 0.0);
-        close(y.x, 0.0);
-        close(y.y, cos);
-        close(y.z, -sin);
-        close(z.x, 0.0);
-        close(z.y, sin);
-        close(z.z, cos);
+        assert_close(x.x, 1.0);
+        assert_close(x.y, 0.0);
+        assert_close(x.z, 0.0);
+        assert_close(y.x, 0.0);
+        assert_close(y.y, cos);
+        assert_close(y.z, -sin);
+        assert_close(z.x, 0.0);
+        assert_close(z.y, sin);
+        assert_close(z.z, cos);
     }
 
     #[test]
@@ -1043,7 +1036,7 @@ mod tests {
             .expect("typing angle");
         let pose = sloped.battery_pose_on_floor(&battery, -4.0);
         pose.validate().expect("valid battery pose");
-        close(pose.origin.z, -4.0 + 0.5 * battery.size.z * sloped.cos);
+        assert_close(pose.origin.z, -4.0 + 0.5 * battery.size.z * sloped.cos);
         assert_eq!(pose.z_axis.z, sloped.cos);
     }
 
@@ -1082,7 +1075,7 @@ mod tests {
         let theta = angle.to_radians();
         let expected_delta = 0.5 * battery.size.y * (theta.tan() - theta.sin())
             + battery.size.z * (1.0 - theta.cos());
-        close(gain - flush, expected_delta);
+        assert_close(gain - flush, expected_delta);
     }
 
     #[test]
@@ -1107,7 +1100,7 @@ mod tests {
             - min_floor / sloped.cos;
         let limit_entry =
             (floor_top - 1e-3) - sloped.max_height_under_polygon(&pocket) - min_floor / sloped.cos;
-        close(origin_z, limit_ceiling.min(limit_entry));
+        assert_close(origin_z, limit_ceiling.min(limit_entry));
         assert!(origin_z <= limit_ceiling + 1e-12);
         assert!(origin_z <= limit_entry + 1e-12);
     }
@@ -1150,8 +1143,8 @@ mod tests {
             contour_min > aabb_min + 1.0,
             "removing deepest AABB corner (100, 70) makes actual contour minimum shallower: contour={contour_min}, aabb={aabb_min}"
         );
-        close(resolved.z_deepest, contour_min);
-        close(resolved.stock_z_min, aabb_min - 1.0);
+        assert_close(resolved.z_deepest, contour_min);
+        assert_close(resolved.stock_z_min, aabb_min - 1.0);
     }
 
     fn overlap_fixture() -> ShellOverlapSpec {
@@ -1252,13 +1245,13 @@ mod tests {
         assert_eq!(overlap_skirt_lower_z(0.0, &overlap), -6.0);
         // At the shallow front the surface rides above the drop line, so the
         // edge clips to 1 mm above the surface instead of entering the tilt.
-        close(
+        assert_close(
             clipped_skirt_edge_z_at(Vec2 { x: 50.0, y: 0.0 }, &plane, 0.0, &overlap),
             1.0,
         );
         // Past the tilt the surface plus edge clearance drops below the drop
         // line, so the deep rear edge follows the drop line exactly.
-        close(
+        assert_close(
             clipped_skirt_edge_z_at(Vec2 { x: 50.0, y: 60.0 }, &plane, 0.0, &overlap),
             -6.0,
         );
@@ -1375,13 +1368,13 @@ mod tests {
         let right = resolve_tent(8.0);
         let left = resolve_tent(-8.0);
         // Symmetric shell: equal depth, mirrored low corners and normals.
-        close(right.z_deepest, left.z_deepest);
-        close(right.plane.normal.x, -left.plane.normal.x);
-        close(
+        assert_close(right.z_deepest, left.z_deepest);
+        assert_close(right.plane.normal.x, -left.plane.normal.x);
+        assert_close(
             right.plane.height_at(Vec2 { x: 60.0, y: 40.0 }),
             right.z_deepest,
         );
-        close(
+        assert_close(
             left.plane.height_at(Vec2 { x: 0.0, y: 40.0 }),
             left.z_deepest,
         );
@@ -1389,7 +1382,7 @@ mod tests {
         assert!(left.plane.height_at(Vec2 { x: 60.0, y: 40.0 }) > left.z_deepest + 1.0);
         // The skirt limit rides the low corner on both sides.
         for resolved in [&right, &left] {
-            close(
+            assert_close(
                 resolved.z_deepest + overlap_fixture().edge_clearance_mm,
                 resolved.plane.min_height_over_contours(&shell)
                     + overlap_fixture().edge_clearance_mm,

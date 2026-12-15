@@ -8,6 +8,10 @@ pub(crate) use boardstudio_core_modules::modules;
 
 pub mod mechanical;
 pub mod mechanical_checks;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    feature = "test-support",
+    allow(clippy::unwrap_used, clippy::expect_used)
+)]
 #[allow(dead_code)]
-pub(crate) mod test_support;
+pub mod test_support;

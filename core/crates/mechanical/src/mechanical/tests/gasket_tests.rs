@@ -4,7 +4,7 @@ use crate::model::*;
 use crate::test_support::{
     BodyDetails, assert_close, assert_prepares, body, body_openings, catalogue_definition,
     configuration, definition, part_at, part_full, prepare_body, rect_points, rectangle,
-    rectangle_gasket_fixture, switch_document, two_piece_spec, wedge_and_trim,
+    rectangle_gasket_fixture, shell_overlap, switch_document, two_piece_spec, wedge_and_trim,
 };
 
 #[test]
@@ -2393,13 +2393,7 @@ fn invalid_saved_support_anchor_degrades_to_an_editable_fit_error() {
 // optional non-suspension seam seal, and keeping bottom-up drivers clear.
 
 fn overlap_spec(seam_gasket: Option<SeamGasketSpec>) -> ShellOverlapSpec {
-    ShellOverlapSpec {
-        drop_mm: 6.0,
-        skirt_thickness_mm: 2.0,
-        radial_clearance_mm: 0.2,
-        edge_clearance_mm: 0.5,
-        seam_gasket,
-    }
+    shell_overlap(6.0, 0.2, seam_gasket)
 }
 
 fn seam_gasket_spec() -> SeamGasketSpec {

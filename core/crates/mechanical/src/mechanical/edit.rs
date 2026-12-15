@@ -497,13 +497,7 @@ mod metadata_tests;
 #[cfg(test)]
 mod preview_tests {
     use super::*;
-    use crate::test_support::{board, configuration, definition, part_at, rectangle};
-
-    fn board_target() -> MechanicalTarget {
-        MechanicalTarget::Board {
-            board_id: "board".into(),
-        }
-    }
+    use crate::test_support::{board, board_target, configuration, definition, part_at, rectangle};
 
     #[test]
     fn preview_rejects_stale_revision_without_mutating() {

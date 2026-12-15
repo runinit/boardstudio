@@ -13,6 +13,8 @@ pub use boardstudio_core_kernel::matrix::layout::{
 };
 pub use boardstudio_core_kernel::{document_format, generators, hash, outline_edit};
 pub use boardstudio_core_mechanical::mechanical;
+#[cfg(any(test, feature = "test-support"))]
+pub use boardstudio_core_mechanical::test_support;
 pub use boardstudio_model::case_readiness::case_preparation_ready;
 pub use boardstudio_model::{electrical_jumpers, electrical_profiles, model};
 

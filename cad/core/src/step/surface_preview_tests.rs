@@ -81,8 +81,7 @@ fn census(bytes: &[u8], shell: u64) -> BTreeMap<u64, Vec<(u64, bool)>> {
 
 fn replace_once(source: &[u8], before: &str, after: &str) -> Vec<u8> {
     let text = std::str::from_utf8(source).unwrap();
-    assert_eq!(text.matches(before).count(), 1);
-    text.replacen(before, after, 1).into_bytes()
+    crate::test_support::replace_once(text, before, after).into_bytes()
 }
 
 #[test]

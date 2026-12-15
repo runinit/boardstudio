@@ -44,12 +44,6 @@ fn document_with_outline() -> ProjectDoc {
     document
 }
 
-fn board_target() -> MechanicalTarget {
-    MechanicalTarget::Board {
-        board_id: "board".into(),
-    }
-}
-
 fn instance_target() -> MechanicalTarget {
     MechanicalTarget::Instance {
         instance_id: "left".into(),

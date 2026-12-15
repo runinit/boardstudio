@@ -102,7 +102,7 @@ fn accepted_contours_drive_absent_closure_mount_initialization() {
         rotation: None,
         operation: Operation::Add,
     });
-    document.boards.push(board("board"));
+    document.boards.push(board("board", vec![], 1.6));
     document.boards[0].outline_ids = vec!["outline".into()];
     let mut configuration = fixture::mechanical("board");
     configuration.closure_mounts = None;

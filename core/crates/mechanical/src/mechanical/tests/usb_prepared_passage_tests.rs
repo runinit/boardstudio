@@ -15,23 +15,9 @@ use crate::mechanical::{default_layer_process, plate_case_ir};
 use crate::model::*;
 use crate::test_support::*;
 
-fn catalogue_part(source: &str) -> PartDefinition {
-    crate::generators::catalogue()
-        .unwrap()
-        .into_iter()
-        .find(|definition| definition.id.strip_prefix("generator:") == Some(source))
-        .unwrap()
-}
-
 fn overlap_two_piece(drop_mm: f64) -> TwoPieceSpec {
     let mut spec = two_piece_spec(2.0, None, None);
-    spec.overlap = Some(ShellOverlapSpec {
-        drop_mm,
-        skirt_thickness_mm: 2.0,
-        radial_clearance_mm: 0.2,
-        edge_clearance_mm: 0.5,
-        seam_gasket: None,
-    });
+    spec.overlap = Some(shell_overlap(drop_mm, 0.2, None));
     spec
 }
 
