@@ -54,6 +54,78 @@ def _empty_mounting_eval(script, *args):
     return True
 
 
+def _eval_dispatch(*rules, default=True):
+    """Build an evaluate() side_effect from ordered (predicate, result) rules.
+
+    Each predicate takes (script, *args); the first match wins. Callable
+    results run with (script, *args); plain values return as-is. `default`
+    applies when no rule matches (callable defaults run too).
+    """
+    def dispatch(script, *args):
+        for predicate, result in rules:
+            if predicate(script, *args):
+                return result(script, *args) if callable(result) else result
+        return default(script, *args) if callable(default) else default
+    return dispatch
+
+
+def _has(*needles):
+    """Predicate: every needle appears in the script."""
+    return lambda script, *args: all(needle in script for needle in needles)
+
+
+def _targets(*selectors):
+    """Predicate: the first evaluate arg is one of `selectors`."""
+    return lambda script, *args: bool(args) and args[0] in selectors
+
+
+def _as_mock(stub):
+    if isinstance(stub, Mock):
+        return stub
+    if callable(stub) or isinstance(stub, list):
+        return Mock(side_effect=stub)
+    return Mock(return_value=stub)
+
+
+def _make_smoke(project, evaluate, **stubs):
+    """Fresh Smoke harness with exact geometry ready and stubbed members.
+
+    `project`/`evaluate` and each stub attach as Mocks: Mock instances pass
+    through, callables and side-effect lists become side_effect, and plain
+    values become return_value.
+    """
+    smoke = drag.Smoke(Mock())
+    smoke.exact_geometry_ready = Mock(return_value=True)
+    smoke.project = _as_mock(project)
+    smoke.evaluate = _as_mock(evaluate)
+    for name, stub in stubs.items():
+        setattr(smoke, name, _as_mock(stub))
+    return smoke
+
+
+def _battery_smoke(harness, handle_id="case-battery"):
+    """Smoke harness wired to a BatteryTourHarness's project and live state."""
+    def toggle_battery(expected):
+        harness.battery_enabled = expected
+        harness.revision += 1
+
+    return _make_smoke(
+        lambda: {"revision": harness.revision, "mechanical": {"battery": {
+            "size": [30, 20, 6]} if harness.battery_enabled else None}},
+        harness.eval_dispatch(),
+        _toggle_battery_envelope=toggle_battery,
+        placement_open=lambda target=None: harness.events.append(("open", target)),
+        placement_close_panel=lambda: harness.events.append(("close",)),
+        arm_case_live=lambda: harness.frames.clear(),
+        case_live_state=lambda: {"frames": list(harness.frames),
+                                 "state": {"sectionPlane": "XY", "sectionZMm": -2.0},
+                                 "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0]},
+        case_handle_point={"id": handle_id, "x": 320, "y": 240},
+        case_canvas_rect={"left": 0, "top": 0, "width": 800, "height": 600},
+        drag_legs=lambda *a, **kw: harness.drag_battery(),
+    )
+
+
 class DragBrowserTests(unittest.TestCase):
     def test_undo_and_view_menu_open_only_when_collapsed_and_wait_for_collapse(self):
         for expanded in ("false", "true"):
@@ -433,94 +505,71 @@ class DragBrowserTests(unittest.TestCase):
                 self.push_frame()
                 return [{"frame_count": 2}]
 
-            def eval_js(self, script):
-                if drag.BATTERY_SECTION_TOGGLE in script and ".click()" in script:
-                    self.section_open = not self.section_open
-                    self.events.append(("section_toggle", self.section_open))
-                    self.push_frame()
-                    return None
-                if drag.BATTERY_HEIGHT_MAP_TOGGLE in script and ".click()" in script:
-                    self.height_map_open = not self.height_map_open
-                    if self.height_map_open:
-                        self.height_map_polls = 0
-                    self.events.append(("height_map_toggle", self.height_map_open))
-                    self.push_frame()
-                    return None
-                if drag.BATTERY_FIND in script and ".click()" in script:
-                    self.proposal_open = True
-                    self.events.append(("find_click",))
-                    self.push_frame()
-                    return None
-                if drag.BATTERY_PROPOSAL_ACCEPT in script and ".click()" in script:
-                    self.proposal_open = False
-                    self.battery_blocked = False
-                    self.proposal_accepted = True
-                    self.events.append(("proposal_accept",))
-                    self.push_frame()
-                    return None
-                if drag.PLACEMENT_CANCEL in script and ".click()" in script:
-                    self.section_open = False
-                    self.height_map_open = False
-                    self.proposal_open = False
-                    self.battery_blocked = False
-                    self.proposal_accepted = False
-                    self.events.append(("placement_cancel",))
-                    if not self.skip_cancel_frame:
-                        self.push_frame(cleared=True)
-                    return None
-                if "cells sampled" in script:
-                    self.height_map_polls += 1
-                    done = self.height_map_open and self.height_map_polls >= 2
-                    if done:
-                        self.events.append(("height_map_completed",))
-                    return done
-                if drag.BATTERY_SECTION_SVG in script and drag.BATTERY_SECTION_TEXT in script:
-                    return self.section_open
-                if drag.BATTERY_SECTION_SVG in script:
-                    return self.section_open
-                if drag.BATTERY_HEIGHT_MAP_LEGEND in script and "aria-pressed" in script:
-                    if "'true'" in script:
-                        return self.height_map_open
-                    return not self.height_map_open
-                if "Find a fit" in script:
-                    return self.battery_blocked
-                if drag.BATTERY_PROPOSAL_CARD in script and drag.BATTERY_PROPOSAL_ACCEPT in script:
-                    return self.proposal_open and self.accept_available
-                if drag.BATTERY_PROPOSAL_CARD in script and "Find thinner placement" in script:
-                    return (not self.proposal_open) and (not self.battery_blocked) and self.proposal_accepted
-                if drag.BATTERY_FIND in script or drag.BATTERY_HEIGHT_MAP_TOGGLE in script or drag.BATTERY_SECTION_TOGGLE in script:
-                    return True
-                return True
+            def click_section(self, script, *args):
+                self.section_open = not self.section_open
+                self.events.append(("section_toggle", self.section_open))
+                self.push_frame()
 
-        def make_smoke(harness, handle_id="case-battery"):
-            smoke = drag.Smoke(Mock())
-            smoke.project = Mock(side_effect=lambda: {
-                "revision": harness.revision,
-                "mechanical": {"battery": {"size": [30, 20, 6]} if harness.battery_enabled else None},
-            })
+            def click_height_map(self, script, *args):
+                self.height_map_open = not self.height_map_open
+                if self.height_map_open:
+                    self.height_map_polls = 0
+                self.events.append(("height_map_toggle", self.height_map_open))
+                self.push_frame()
 
-            def toggle_battery(expected):
-                harness.battery_enabled = expected
-                harness.revision += 1
+            def click_find(self, script, *args):
+                self.proposal_open = True
+                self.events.append(("find_click",))
+                self.push_frame()
 
-            smoke._toggle_battery_envelope = Mock(side_effect=toggle_battery)
-            smoke.placement_open = Mock(side_effect=lambda target=None: harness.events.append(("open", target)))
-            smoke.placement_close_panel = Mock(side_effect=lambda: harness.events.append(("close",)))
-            smoke.arm_case_live = Mock(side_effect=lambda: harness.frames.clear())
-            smoke.case_live_state = Mock(side_effect=lambda: {
-                "frames": list(harness.frames),
-                "state": {"sectionPlane": "XY", "sectionZMm": -2.0},
-                "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.0, 180.0, 35.0],
-            })
-            smoke.case_handle_point = Mock(return_value={"id": handle_id, "x": 320, "y": 240})
-            smoke.case_canvas_rect = Mock(return_value={"left": 0, "top": 0, "width": 800, "height": 600})
-            smoke.drag_legs = Mock(side_effect=lambda *a, **kw: harness.drag_battery())
-            smoke.exact_geometry_ready = Mock(return_value=True)
-            smoke.evaluate = Mock(side_effect=harness.eval_js)
-            return smoke
+            def click_accept(self, script, *args):
+                self.proposal_open = False
+                self.battery_blocked = False
+                self.proposal_accepted = True
+                self.events.append(("proposal_accept",))
+                self.push_frame()
+
+            def click_cancel(self, script, *args):
+                self.section_open = False
+                self.height_map_open = False
+                self.proposal_open = False
+                self.battery_blocked = False
+                self.proposal_accepted = False
+                self.events.append(("placement_cancel",))
+                if not self.skip_cancel_frame:
+                    self.push_frame(cleared=True)
+
+            def poll_height_map(self, script, *args):
+                self.height_map_polls += 1
+                done = self.height_map_open and self.height_map_polls >= 2
+                if done:
+                    self.events.append(("height_map_completed",))
+                return done
+
+            def eval_dispatch(self):
+                return _eval_dispatch(
+                    (_has(drag.BATTERY_SECTION_TOGGLE, ".click()"), self.click_section),
+                    (_has(drag.BATTERY_HEIGHT_MAP_TOGGLE, ".click()"), self.click_height_map),
+                    (_has(drag.BATTERY_FIND, ".click()"), self.click_find),
+                    (_has(drag.BATTERY_PROPOSAL_ACCEPT, ".click()"), self.click_accept),
+                    (_has(drag.PLACEMENT_CANCEL, ".click()"), self.click_cancel),
+                    (_has("cells sampled"), self.poll_height_map),
+                    (_has(drag.BATTERY_SECTION_SVG, drag.BATTERY_SECTION_TEXT),
+                     lambda *a: self.section_open),
+                    (_has(drag.BATTERY_SECTION_SVG), lambda *a: self.section_open),
+                    (_has(drag.BATTERY_HEIGHT_MAP_LEGEND, "aria-pressed"),
+                     lambda script, *a: self.height_map_open
+                     if "'true'" in script else not self.height_map_open),
+                    (_has("Find a fit"), lambda *a: self.battery_blocked),
+                    (_has(drag.BATTERY_PROPOSAL_CARD, drag.BATTERY_PROPOSAL_ACCEPT),
+                     lambda *a: self.proposal_open and self.accept_available),
+                    (_has(drag.BATTERY_PROPOSAL_CARD, "Find thinner placement"),
+                     lambda *a: (not self.proposal_open) and (not self.battery_blocked)
+                     and self.proposal_accepted),
+                )
 
         harness = BatteryTourHarness(accept_available=True)
-        smoke = make_smoke(harness)
+        smoke = _battery_smoke(harness)
         with patch.object(drag, "input_actions") as mock_actions, patch("sys.stdout", new=io.StringIO()):
             smoke.case_battery_tour()
 
@@ -546,12 +595,12 @@ class DragBrowserTests(unittest.TestCase):
             return orig_wait_for(fn, desc, min(timeout, 0.05))
 
         # Negative control 1: missing Accept button after Find fails rather than silently bypassing.
-        missing_accept = make_smoke(BatteryTourHarness(accept_available=False))
+        missing_accept = _battery_smoke(BatteryTourHarness(accept_available=False))
         # Negative control 2: selecting rotate handle instead of exact translation handle fails immediately.
-        wrong_handle = make_smoke(BatteryTourHarness(accept_available=True), handle_id="case-battery-rotate")
+        wrong_handle = _battery_smoke(BatteryTourHarness(accept_available=True), handle_id="case-battery-rotate")
         # Negative control 3: primary live-proxy:battery leak or missing cleared frame on Cancel fails.
-        leaked_cancel = make_smoke(BatteryTourHarness(accept_available=True, leak_battery_on_cancel=True))
-        stale_cancel = make_smoke(BatteryTourHarness(accept_available=True, skip_cancel_frame=True))
+        leaked_cancel = _battery_smoke(BatteryTourHarness(accept_available=True, leak_battery_on_cancel=True))
+        stale_cancel = _battery_smoke(BatteryTourHarness(accept_available=True, skip_cancel_frame=True))
 
         with (
             patch.object(drag, "input_actions"),
@@ -734,13 +783,10 @@ class DragBrowserTests(unittest.TestCase):
         toggled.persisted_after = Mock(return_value={"revision": 11})
         clicks = []
 
-        def eval_js(script, *args):
-            if "ctrl.click()" in script:
-                clicks.append(args[0])
-                return None
-            return "true" if clicks else "false"
-
-        toggled.evaluate = Mock(side_effect=eval_js)
+        toggled.evaluate = Mock(side_effect=_eval_dispatch(
+            (_has("ctrl.click()"), lambda script, *args: clicks.append(args[0])),
+            default=lambda script, *args: "true" if clicks else "false",
+        ))
         self.assertEqual(toggled.set_toggle_field("Seam gasket", True), {"revision": 11})
         self.assertEqual(clicks, ["Seam gasket"])
 
@@ -806,48 +852,35 @@ class DragBrowserTests(unittest.TestCase):
         chain = [tour_before, overlapped, committed, gasketed, ungasketed, flushed]
         holder = {"current": tour_before, "phase": "flush"}
 
-        def make_smoke():
-            smoke = drag.Smoke(Mock())
-            smoke.open_construction_settings = Mock()
-            smoke.select_mounting_style = Mock()
-            smoke.exact_geometry_ready = Mock(return_value=True)
-            smoke.project = Mock(side_effect=lambda: holder["current"])
-            smoke.persisted_after = Mock(
-                side_effect=lambda rev: next((p for p in chain if p["revision"] > rev), None))
+        def click_choice(group, option):
+            holder["phase"] = "overlapping" if option == "Overlapping" else "flush"
+            holder["current"] = overlapped if option == "Overlapping" else flushed
 
-            def click_choice(group, option):
-                holder["phase"] = "overlapping" if option == "Overlapping" else "flush"
-                holder["current"] = overlapped if option == "Overlapping" else flushed
+        def toggle(label, enabled):
+            holder["current"] = gasketed if enabled else ungasketed
+            return holder["current"]
 
-            smoke.click_choice = Mock(side_effect=click_choice)
-            smoke.choice_pressed = Mock(side_effect=["Flush", "Overlapping", "Flush"])
-            smoke.slider_preview = Mock(side_effect=[(4.0, 4.5), (4.0, 5.0)])
-            smoke.slider_commit_enter = Mock(
-                side_effect=lambda selector, rev: holder.update(current=committed) or committed)
-            smoke.slider_value_now = Mock(return_value=4.0)
-
-            def toggle(label, enabled):
-                holder["current"] = gasketed if enabled else ungasketed
-                return holder["current"]
-
-            smoke.set_toggle_field = Mock(side_effect=toggle)
-            smoke.restore_project = Mock()
-
-            def eval_js(script, *args):
-                target = args[0] if args else ""
-                if target == drag.OVERLAP_JOINT_GROUP:
-                    return True
-                if target == drag.SEAM_GASKET_THICKNESS_SLIDER:
-                    return holder["current"] is gasketed
-                if target in (drag.OVERLAP_DROP_SLIDER, drag.OVERLAP_THICKNESS_SLIDER,
-                              drag.OVERLAP_RADIAL_SLIDER, drag.OVERLAP_EDGE_SLIDER):
-                    return holder["phase"] == "overlapping"
-                return True
-
-            smoke.evaluate = Mock(side_effect=eval_js)
-            return smoke
-
-        smoke = make_smoke()
+        smoke = _make_smoke(
+            lambda: holder["current"],
+            _eval_dispatch(
+                (_targets(drag.OVERLAP_JOINT_GROUP), True),
+                (_targets(drag.SEAM_GASKET_THICKNESS_SLIDER),
+                 lambda *a: holder["current"] is gasketed),
+                (_targets(drag.OVERLAP_DROP_SLIDER, drag.OVERLAP_THICKNESS_SLIDER,
+                          drag.OVERLAP_RADIAL_SLIDER, drag.OVERLAP_EDGE_SLIDER),
+                 lambda *a: holder["phase"] == "overlapping"),
+            ),
+            open_construction_settings=Mock(),
+            select_mounting_style=Mock(),
+            persisted_after=lambda rev: next((p for p in chain if p["revision"] > rev), None),
+            click_choice=click_choice,
+            choice_pressed=["Flush", "Overlapping", "Flush"],
+            slider_preview=[(4.0, 4.5), (4.0, 5.0)],
+            slider_commit_enter=lambda selector, rev: holder.update(current=committed) or committed,
+            slider_value_now=4.0,
+            set_toggle_field=toggle,
+            restore_project=Mock(),
+        )
         with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()) as stdout:
             smoke.case_overlap_tour()
         out = stdout.getvalue()
@@ -886,29 +919,21 @@ class DragBrowserTests(unittest.TestCase):
 
         def make_smoke(fit_disabled):
             holder = {"current": tour_before}
-            smoke = drag.Smoke(Mock())
-            smoke.open_construction_settings = Mock()
-            smoke.select_mounting_style = Mock(
-                side_effect=lambda style: holder.update(current=sandwich) or sandwich)
-            smoke.exact_geometry_ready = Mock(return_value=True)
-            smoke.project = Mock(side_effect=lambda: holder["current"])
-            smoke.kv_value = Mock(side_effect=lambda label: readouts[label])
-            smoke.slider_preview = Mock(return_value=(3.0, 3.3))
-            smoke.slider_commit_enter = Mock(
-                side_effect=lambda selector, rev: holder.update(current=committed) or committed)
-            smoke.persisted_after = Mock(return_value=fitted)
-            smoke.button = Mock(side_effect=lambda name: holder.update(current=fitted))
-            smoke.restore_project = Mock()
+            smoke = _make_smoke(
+                lambda: holder["current"],
+                _eval_dispatch((_has("Fit to components", "find("), fit_disabled)),
+                open_construction_settings=Mock(),
+                select_mounting_style=lambda style: holder.update(current=sandwich) or sandwich,
+                kv_value=lambda label: readouts[label],
+                slider_preview=(3.0, 3.3),
+                slider_commit_enter=lambda selector, rev: holder.update(current=committed) or committed,
+                persisted_after=fitted,
+                button=lambda name: holder.update(current=fitted),
+                restore_project=Mock(),
+            )
+            return smoke
 
-            def eval_js(script, *args):
-                if "Fit to components" in script and "find(" in script:
-                    return fit_disabled
-                return True
-
-            smoke.evaluate = Mock(side_effect=eval_js)
-            return smoke, holder
-
-        smoke, _ = make_smoke(fit_disabled=True)
+        smoke = make_smoke(fit_disabled=True)
         with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()) as stdout:
             smoke.case_sandwich_tour()
         out = stdout.getvalue()
@@ -920,7 +945,7 @@ class DragBrowserTests(unittest.TestCase):
         smoke.button.assert_not_called()
         smoke.restore_project.assert_called_once_with(tour_before)
 
-        smoke, _ = make_smoke(fit_disabled=False)
+        smoke = make_smoke(fit_disabled=False)
         with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()) as stdout:
             smoke.case_sandwich_tour()
         self.assertIn("PASS Case sandwich Fit to components", stdout.getvalue())
@@ -929,7 +954,7 @@ class DragBrowserTests(unittest.TestCase):
         # Negative control: a commit that drops the bezel delta fails loudly.
         thin = {"revision": 12, "mechanical": {"architecture": {"kind": "sandwich", "layers": [
             {"id": "bezel", "kind": "open-mid-frame", "thickness": 3.0}]}}}
-        bad, _ = make_smoke(fit_disabled=True)
+        bad = make_smoke(fit_disabled=True)
         bad.slider_commit_enter = Mock(return_value=thin)
         with patch.object(drag, "key"), patch("sys.stdout", new=io.StringIO()), \
                 self.assertRaisesRegex(RuntimeError, "previewed height delta"):

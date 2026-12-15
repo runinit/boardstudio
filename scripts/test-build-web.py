@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Focused tests for ordinary Dioxus release assembly."""
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -16,6 +17,66 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location("build_web", Path(__file__).with_name("build-web.py"))
 BUILD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILD)
+
+def bindgen_js(*, minimal=False):
+    declaration = "let wasm;" if minimal else "let wasmModule, wasmInstance, wasm;"
+    exports = "" if minimal else "export { initSync, __wbg_init as default };\n"
+    return (declaration + "\nfunction __wbg_get_imports() {}\nfunction initSync(module) {}\n"
+            "async function __wbg_init(module_or_path) {}\n" + exports)
+
+
+def _fake_tools(root):
+    """Touched (tailwindcss, wasm-bindgen, dx) page-tool paths under `root`."""
+    tools = (root / "tailwindcss", root / "wasm-bindgen", str(root / "dx"))
+    for tool in tools[1:]:
+        Path(tool).touch()
+    return tools
+
+
+def _fake_run(calls=None, *, dx_assets=None, bindgen=None, js_text=bindgen_js(),
+              extra_files=None, on_dx=None, on_cad=None, observe=None):
+    """Emulate asset extraction and bindgen writes, with hooks for command assertions."""
+    def run(command, *, cwd=BUILD.ROOT, env=None, **kwargs):
+        if calls is not None:
+            calls.append(command)
+        if observe is not None:
+            observe(command, cwd, env)
+        if command[1:3] == ["tools", "assets"]:
+            if dx_assets is not None:
+                Path(command[3]).write_bytes(dx_assets)
+            Path(command[4]).mkdir(parents=True, exist_ok=True)
+            (Path(command[4]) / "focus-trap-dxh0.js").write_text("export {}")
+        elif command[0] == "dx":
+            if on_dx is not None:
+                return on_dx(command, cwd, env)
+        elif any("build-cad-wasm.py" in part for part in command):
+            if on_cad is not None:
+                return on_cad(command, cwd, env)
+        elif bindgen is not None and (bindgen[0] is None
+                                      or command[0] == str(bindgen[0])):
+            out = Path(command[command.index("--out-dir") + 1])
+            out.mkdir(parents=True, exist_ok=True)
+            (out / bindgen[1]).write_text(js_text)
+            (out / (Path(bindgen[1]).stem + "_bg.wasm")).write_bytes(b"bound")
+            for name, content in (extra_files or {}).items():
+                path = out / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+        return None
+    return run
+
+
+@contextlib.contextmanager
+def _patched_root(root, offline=None):
+    """Point BUILD at a scratch tree (ROOT/WEB, plus OFFLINE_WORKER: True for
+    the standard providers path, a Path for an explicit one)."""
+    worker = root / "web/target/providers/offline-worker" if offline is True else offline
+    with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"):
+        if worker is None:
+            yield
+        else:
+            with patch.object(BUILD, "OFFLINE_WORKER", worker):
+                yield
 
 
 class BuildWebTests(unittest.TestCase):
@@ -78,35 +139,26 @@ class BuildWebTests(unittest.TestCase):
             validate.assert_called_once_with(fallback, "1")
 
     def test_plain_page_matches_the_dx_runtime_contract(self):
-        bindgen_js = ("let wasmModule, wasmInstance, wasm;\nfunction __wbg_get_imports() {}\n"
-                      "function initSync(module) {}\nasync function __wbg_init(module_or_path) {}\n"
-                      "export { initSync, __wbg_init as default };\n")
         for route, base, meta in (("subpath", "/boardstudio/", '<meta name="DIOXUS_ASSET_ROOT" content="boardstudio">'),
                                   ("root", "/", None)):
             with self.subTest(route=route):
                 root = self.root / route
                 cargo_wasm = self.write(f"{route}/target/boardstudio-web.wasm", b"cargo")
-                tools = (root / "tailwindcss", root / "wasm-bindgen", str(root / "dx"))
-                for tool in tools[1:]:
-                    Path(tool).touch()
+                tools = _fake_tools(root)
                 public = root / "page/public"
                 calls = []
-                def fake_run(command, *, cwd=BUILD.ROOT, env=None, output=None):
-                    calls.append(command)
+
+                def observe(command, cwd, env):
                     if command[1:3] == ["tools", "assets"]:
                         self.assertEqual(cwd, BUILD.WEB)
-                        module = Path(command[3])
-                        self.assertNotEqual(module, cargo_wasm)
-                        module.write_bytes(b"patched")
-                        Path(command[4]).mkdir(parents=True)
-                        (Path(command[4]) / "focus-trap-dxh0.js").write_text("export {}")
+                        self.assertNotEqual(Path(command[3]), cargo_wasm)
                     else:
                         self.assertEqual(env["RAYON_NUM_THREADS"], "1")
                         self.assertEqual(Path(command[-1]).read_bytes(), b"patched")
-                        out = Path(command[command.index("--out-dir") + 1])
-                        out.mkdir(parents=True)
-                        (out / "boardstudio-web.js").write_text(bindgen_js)
-                        (out / "boardstudio-web_bg.wasm").write_bytes(b"bound")
+
+                fake_run = _fake_run(calls, dx_assets=b"patched",
+                                     bindgen=(None, "boardstudio-web.js"),
+                                     observe=observe)
 
                 with patch.object(BUILD, "cargo_page_artifact", return_value=cargo_wasm), \
                      patch.object(BUILD, "run", fake_run):
@@ -120,7 +172,7 @@ class BuildWebTests(unittest.TestCase):
                 self.assertEqual(bindgen[bindgen.index("--out-name") + 1], "boardstudio-web")
                 self.assertTrue((public / "assets/focus-trap-dxh0.js").is_file())
                 script = (public / "wasm/boardstudio-web.js").read_text()
-                self.assertTrue(script.startswith(bindgen_js + "export { wasm as __wasm }\n"))
+                self.assertTrue(script.startswith(bindgen_js() + "export { wasm as __wasm }\n"))
                 self.assertIn(f'__wbg_init({{module_or_path: "{base}wasm/boardstudio-web_bg.wasm"}})', script)
                 for line in ("globalThis.__wasm_split_main_initSync = initSync;",
                              "globalThis.__dx_mainWasm = wasm;", "globalThis.__dx_mainInit = __wbg_init;",
@@ -155,26 +207,14 @@ class BuildWebTests(unittest.TestCase):
                     assert_miss((tools[0], alternate, tools[2]))
 
     def test_release_page_bindgen_runs_multithreaded_before_wasm_opt(self):
-        bindgen_js = ("let wasm;\nfunction __wbg_get_imports() {}\nfunction initSync(module) {}\n"
-                      "async function __wbg_init(module_or_path) {}\n")
         cargo_wasm = self.write("target/boardstudio-web.wasm", b"cargo")
-        tools = (self.root / "tailwindcss", self.root / "wasm-bindgen", str(self.root / "dx"))
+        tools = _fake_tools(self.root)
         wasm_opt = self.write("wasm-opt", b"opt")
-        for tool in tools[1:]:
-            Path(tool).touch()
         public = self.root / "page/public"
         calls = []
-
-        def fake_run(command, *, cwd=BUILD.ROOT, env=None, output=None):
-            calls.append((command, env))
-            if command[1:3] == ["tools", "assets"]:
-                Path(command[4]).mkdir(parents=True)
-                (Path(command[4]) / "focus-trap-dxh0.js").write_text("export {}")
-            elif command[0] == str(tools[1].resolve()):
-                out = Path(command[command.index("--out-dir") + 1])
-                out.mkdir(parents=True)
-                (out / "boardstudio-web.js").write_text(bindgen_js)
-                (out / "boardstudio-web_bg.wasm").write_bytes(b"bound")
+        fake_run = _fake_run(bindgen=(tools[1].resolve(), "boardstudio-web.js"),
+                             js_text=bindgen_js(minimal=True),
+                             observe=lambda command, cwd, env: calls.append((command, env)))
 
         with patch.dict(os.environ, {}, clear=False), patch.object(BUILD, "run", fake_run):
             os.environ.pop("RAYON_NUM_THREADS", None)
@@ -186,8 +226,7 @@ class BuildWebTests(unittest.TestCase):
 
     def test_worker_builds_share_root_cargo_target(self):
         root = self.root
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
-             patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+        with _patched_root(root, offline=True), \
              patch.object(BUILD, "check_jobs", return_value=1), \
              patch.object(BUILD, "run") as run, \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
@@ -226,13 +265,10 @@ class BuildWebTests(unittest.TestCase):
             with lock:
                 post_calls.append(("page:" + route, artifact, wasm_opt))
 
-        def fake_run(command, *, cwd=BUILD.ROOT, env=None):
-            if any("build-cad-wasm.py" in part for part in command):
-                barrier.wait()
+        fake_run = _fake_run(on_cad=lambda command, cwd, env: barrier.wait())
 
         with patch.dict(os.environ, {"MAKEFLAGS": ""}), \
-             patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
-             patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+             _patched_root(root, offline=True), \
              patch.object(BUILD, "check_jobs", return_value=4), \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=bindgen), \
              patch.object(BUILD, "find_wasm_opt", return_value=wasm_opt), \
@@ -278,8 +314,7 @@ class BuildWebTests(unittest.TestCase):
             index = destination / "index.html"
             if not index.exists():
                 index.write_text("page")
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", web), \
-             patch.object(BUILD, "OFFLINE_WORKER", web / "target/providers/offline-worker"), \
+        with _patched_root(root, offline=True), \
              patch.object(BUILD, "PAGE_TARGET", public), patch.object(BUILD, "page_tools", return_value=tools), \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
              patch.object(BUILD, "bake_bundled_step"), patch.object(BUILD, "run"), \
@@ -298,12 +333,7 @@ class BuildWebTests(unittest.TestCase):
         bindgen = self.write("bindgen", b"tool")
         output = root / "out"
         calls = []
-        def run(command, **kwargs):
-            calls.append(command)
-            if command[0] == str(bindgen):
-                output.mkdir(exist_ok=True)
-                (output / "worker.js").write_text("js")
-                (output / "worker_bg.wasm").write_bytes(b"bound")
+        run = _fake_run(calls, bindgen=(bindgen, "worker.js"), js_text="js")
         with patch.object(BUILD, "WEB", root / "web"), patch.object(BUILD, "run", side_effect=run):
             def build():
                 BUILD.bind_and_opt_provider("worker", output, artifact, bindgen)
@@ -346,7 +376,7 @@ class BuildWebTests(unittest.TestCase):
             (output / "m1_cad_worker.js").write_text("js")
             (output / "m1_cad_worker_bg.wasm").write_bytes(b"opt:" + wasm.read_bytes())
 
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", web), \
+        with _patched_root(root), \
              patch.object(BUILD, "cargo_messages", side_effect=cargo), \
              patch.object(BUILD, "run", side_effect=pack), \
              patch.object(BUILD, "wasm_pack_tools", side_effect=lambda: list(tools)):
@@ -389,7 +419,7 @@ class BuildWebTests(unittest.TestCase):
         def pack(command, *, env):
             (root / "renderer/pkg").mkdir(parents=True, exist_ok=True)
             wasm.write_bytes(b"wasm-pack rebuilt it")
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", web), \
+        with _patched_root(root), \
              patch.object(BUILD, "cargo_messages", side_effect=cargo), \
              patch.object(BUILD, "run", side_effect=pack) as run, \
              patch.object(BUILD, "wasm_pack_tools", return_value=[]):
@@ -399,8 +429,7 @@ class BuildWebTests(unittest.TestCase):
 
     def test_release_providers_go_through_the_stamp_and_fast_fallback_does_not(self):
         root = self.root
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
-             patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+        with _patched_root(root, offline=True), \
              patch.object(BUILD, "check_jobs", return_value=1), \
              patch.object(BUILD, "run") as run, patch.object(BUILD, "release_provider") as release, \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
@@ -436,21 +465,25 @@ class BuildWebTests(unittest.TestCase):
                 self.assertNotIn("CARGO_TARGET_DIR", env or {})
                 barrier.wait()
 
-        def fake_run(command, *, cwd=BUILD.ROOT, env=None):
+        def observe(command, cwd, env):
             with lock:
                 events.append(("run", command[0], command[1] if len(command) > 1 else ""))
-            if any("build-cad-wasm.py" in part for part in command):
+
+        def on_cad(command, cwd, env):
+            with lock:
+                makeflags.add((env or {}).get("MAKEFLAGS"))
+            barrier.wait()
+
+        def on_dx(command, cwd, env):
+            base = command[command.index("--base-path") + 1]
+            if base == "/boardstudio/":
                 with lock:
                     makeflags.add((env or {}).get("MAKEFLAGS"))
-                barrier.wait()
-            elif command[0] == "dx":
-                base = command[command.index("--base-path") + 1]
-                if base == "/boardstudio/":
-                    with lock:
-                        makeflags.add((env or {}).get("MAKEFLAGS"))
-                public = root / "target/dx/boardstudio-web/release/web/public"
-                public.mkdir(parents=True, exist_ok=True)
-                (public / "index.html").write_text("route:" + base)
+            public = root / "target/dx/boardstudio-web/release/web/public"
+            public.mkdir(parents=True, exist_ok=True)
+            (public / "index.html").write_text("route:" + base)
+
+        fake_run = _fake_run(on_dx=on_dx, on_cad=on_cad, observe=observe)
 
         def fake_bake():
             with lock:
@@ -462,8 +495,7 @@ class BuildWebTests(unittest.TestCase):
             return output / route
 
         with patch.dict(os.environ, {"MAKEFLAGS": ""}), \
-             patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
-             patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+             _patched_root(root, offline=True), \
              patch.object(BUILD, "check_jobs", return_value=4), \
              patch.object(BUILD, "release_page_tools", return_value=None), \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
@@ -488,7 +520,7 @@ class BuildWebTests(unittest.TestCase):
     def test_reuse_page_restages_without_rebuilding_and_needs_a_matching_page(self):
         root = self.root
         public = root / "target/dx/boardstudio-web/release/web/public"
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+        with _patched_root(root), \
              patch.object(BUILD, "release_page_tools", return_value=None), \
              patch.object(BUILD, "prepare_runtime_providers") as providers, \
              patch.object(BUILD, "run") as run, \
@@ -540,8 +572,7 @@ class BuildWebTests(unittest.TestCase):
         root = self.root
         index = self.write("public/index.html", b"first")
         public = index.parent
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
-             patch.object(BUILD, "OFFLINE_WORKER", root / "worker"), \
+        with _patched_root(root, offline=root / "worker"), \
              patch.object(BUILD, "_stage_provider_entries"), \
              patch.object(BUILD, "embed_offline_worker") as embed:
             for _ in range(2):
@@ -575,7 +606,7 @@ class BuildWebTests(unittest.TestCase):
                      "cad/wasm/pkg/boardstudio_cad_wasm.js", "cad/wasm/pkg/boardstudio_cad_wasm_bg.wasm"):
             self.write(file, b"input")
         (baked / "manifest.json").write_text(json.dumps({"assets": {"source": "sidecar"}}))
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+        with _patched_root(root), \
              patch.object(BUILD, "run") as run:
             BUILD.bake_bundled_step()
             BUILD.bake_bundled_step()
@@ -746,8 +777,7 @@ class BuildWebTests(unittest.TestCase):
                             ("<!DOCTYPE html><html><head><title>BoardStudio</title>"
                              '<link rel="stylesheet" href="assets/app.css">'
                              "</head><body></body></html>").encode()).parent
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
-             patch.object(BUILD, "OFFLINE_WORKER", root / "worker"), \
+        with _patched_root(root, offline=root / "worker"), \
              patch.object(BUILD, "_stage_provider_entries"), \
              patch.object(BUILD, "embed_offline_worker"):
             for _ in range(2):
@@ -802,13 +832,10 @@ class BuildWebTests(unittest.TestCase):
         output = root / "renderer-pkg"
         calls = []
 
-        def fake_run(command, **kwargs):
-            calls.append(command)
-            if command[0] == str(bindgen):
-                (output / "snippets/mod-1").mkdir(parents=True, exist_ok=True)
-                (output / "boardstudio_renderer_wasm.js").write_text("import './snippets/mod-1/inline0.js';")
-                (output / "boardstudio_renderer_wasm_bg.wasm").write_bytes(b"bound")
-                (output / "snippets/mod-1/inline0.js").write_text("export function f() {}")
+        fake_run = _fake_run(
+            calls, bindgen=(bindgen, "boardstudio_renderer_wasm.js"),
+            js_text="import './snippets/mod-1/inline0.js';",
+            extra_files={"snippets/mod-1/inline0.js": "export function f() {}"})
 
         with patch.object(BUILD, "WEB", root / "web"), patch.object(BUILD, "run", side_effect=fake_run):
             BUILD.bind_and_opt_provider("boardstudio_renderer_wasm", output, artifact, bindgen)
@@ -832,12 +859,13 @@ class BuildWebTests(unittest.TestCase):
             public.mkdir(parents=True, exist_ok=True)
             (public / "index.html").write_text("plain-older")
 
-        def fake_dx(command, *, cwd=BUILD.ROOT, env=None):
-            if command[0] == "dx":
-                dx_public.mkdir(parents=True, exist_ok=True)
-                (dx_public / "index.html").write_text("dx-newer")
+        def on_dx(command, cwd, env):
+            dx_public.mkdir(parents=True, exist_ok=True)
+            (dx_public / "index.html").write_text("dx-newer")
 
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+        fake_dx = _fake_run(on_dx=on_dx)
+
+        with _patched_root(root), \
              patch.object(BUILD, "PAGE_TARGET", page_target), \
              patch.object(BUILD, "prepare_runtime_providers", return_value=False), \
              patch.object(BUILD, "cargo_page_artifact", return_value=root / "page.wasm"), \
@@ -870,7 +898,7 @@ class BuildWebTests(unittest.TestCase):
             batch_calls.append((list(packages), profile))
             return {pkg: artifacts[pkg] for pkg in packages}
 
-        with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+        with _patched_root(root), \
              patch.object(BUILD, "check_jobs", return_value=1), \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=bindgen), \
              patch.object(BUILD, "find_wasm_opt", return_value=wasm_opt), \
