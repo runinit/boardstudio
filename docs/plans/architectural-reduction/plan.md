@@ -81,3 +81,9 @@ Before retirement the table caught missed snaps at each face, over-snapping, a l
 `6a6ed356d` and `53aa06166` shared board setup, exact scenes and viewer identity across five gestures. Four placement tests reuse mounted entry and dispatch. Each keeps its own DOM, bridge registration and signals. Immediate drag retains its settings host and single-revision commit. The gate measured −344 test and support lines, 0 production, 0 scripts, −344 total.
 
 All 236 Case IDs and 89 viewport assertions matched with their original owners. All 236 passed before and after, and scoped quick passed. A wrong prepared revision, releasing instead of cancelling and dropping the instant commit each failed the intended checks. All three mutations restored byte for byte and the 11 viewport tests passed again. Logs are in `.evidence/reduction-11eae8aed/case-viewport-e502b0312/`.
+
+## Runtime export lifecycle from `a092ac959`
+
+`4a634fb53` shared recording worker installation and seven scheduled exports. Cancelling 201 evicts the worker, fails 201 and 202 retryably and allows 203 on a fresh worker. Cancelling 302 leaves 301 pending until release on the same worker. Serialization events, epoch and close checks, and the two distinct waiter drops stay local. The gate measured −65 test and support lines including helpers, 0 production, 0 scripts, −65 total.
+
+All 173 Runtime IDs and 138 assertion expressions matched. All 173 passed before and after. Both versions caught ignored active cancellation, eviction on waiter cancellation, missing retry errors for each role and a stalled queue after dropping a granted waiter. Each mutation restored byte for byte and all 15 reliability tests passed again. Scoped quick passed with 1,006 native passes, one skip and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/runtime-export-a092ac959/`.
