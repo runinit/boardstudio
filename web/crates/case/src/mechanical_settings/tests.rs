@@ -5552,19 +5552,35 @@ fn exterior_joint_choices_preserve_dimensions_and_share_gasket_two_piece() {
 }
 
 #[test]
-fn sandwich_upper_view_resolves_standard_and_custom_frames() {
+fn sandwich_canonical_upper_resolves_standard_and_custom_frames() {
     use super::architecture::default_sandwich_layers;
     use super::sandwich_top::*;
+    use boardstudio_core_mechanical_base::mechanical::datums::{
+        DatumSolveInput, EnclosureDatums, sandwich_raise_top_to_fit, sandwich_upper_geometry,
+    };
     use boardstudio_model::model::StackLayerKind;
     // Standard stack: plate at 3.5, bezel 3.0 on top of the 1.5 plate.
     let layers = default_sandwich_layers();
-    let view = sandwich_upper_view(&layers, 3.5, 5.0).expect("standard upper bezel");
-    assert_eq!(view.layer_id, "bezel");
+    let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
+    config.plate_to_pcb = 3.5;
+    config.plate_thickness = 1.5;
+    config.architecture = boardstudio_model::model::EnclosureArchitecture::Sandwich {
+        layers: layers.clone(),
+    };
+    let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+    let upper = sandwich_upper_geometry(&layers, &datums).expect("standard upper bezel");
+    assert_eq!(layers[upper.layer_index].id, "bezel");
     assert_eq!(
-        (view.base_z, view.top_z, view.thickness_mm),
+        (upper.base_z, upper.top_z, upper.thickness_mm),
         (5.0, 8.0, 3.0)
     );
-    assert_eq!(view.height_above_plate_mm, 3.0);
+    assert_eq!(upper.height_above_plate_mm, 3.0);
+    assert!(sandwich_has_adjustable_upper(
+        &layers,
+        datums.plate_bottom,
+        datums.plate_top,
+        Some(&upper)
+    ));
     // Custom multilayer stacks adjust the topmost open frame; closed lids
     // above the plate never match.
     let mut custom = layers.clone();
@@ -5585,87 +5601,70 @@ fn sandwich_upper_view_resolves_standard_and_custom_frames() {
             inset: None,
         },
     );
-    let view = sandwich_upper_view(&custom, 3.5, 5.0).expect("custom upper frame");
-    assert_eq!(view.layer_id, "frame");
-    assert_eq!((view.base_z, view.top_z), (8.0, 10.0));
-    // Anchorless stacks and invalid plates have no height-above-plate.
+    let custom_datums = {
+        let mut custom_config = config.clone();
+        custom_config.architecture = boardstudio_model::model::EnclosureArchitecture::Sandwich {
+            layers: custom.clone(),
+        };
+        EnclosureDatums::solve(DatumSolveInput::new(&custom_config, -8.0))
+    };
+    let upper = sandwich_upper_geometry(&custom, &custom_datums).expect("custom upper frame");
+    assert_eq!(custom[upper.layer_index].id, "frame");
+    assert_eq!((upper.base_z, upper.top_z), (8.0, 10.0));
+    let mut invalid = upper;
+    invalid.top_z = f64::INFINITY;
+    assert!(!sandwich_has_adjustable_upper(
+        &custom,
+        3.5,
+        5.0,
+        Some(&invalid)
+    ));
+    // Anchorless stacks and invalid plates have no height-above-plate, even
+    // when Core still resolves a frame somewhere in the list.
     let mut anchorless = layers.clone();
     anchorless.retain(|layer| layer.kind != StackLayerKind::SwitchPlate);
-    assert_eq!(sandwich_upper_view(&anchorless, 3.5, 5.0), None);
-    assert_eq!(sandwich_upper_view(&layers, f64::NAN, 5.0), None);
+    let anchorless_upper = sandwich_upper_geometry(&anchorless, &datums);
+    assert!(!sandwich_has_adjustable_upper(
+        &anchorless,
+        3.5,
+        5.0,
+        anchorless_upper.as_ref()
+    ));
+    assert!(!sandwich_has_adjustable_upper(
+        &layers,
+        f64::NAN,
+        5.0,
+        Some(&sandwich_upper_geometry(&layers, &datums).expect("upper"))
+    ));
     // Commits edit thickness directly and reject non-positive values.
     let revised = sandwich_upper_commit(&layers, 4.5).expect("raise commit");
     assert_eq!(revised[3].thickness, 4.5);
     assert_eq!(revised[2].thickness, 1.5);
     assert_eq!(sandwich_upper_commit(&layers, 0.0), None);
     assert_eq!(sandwich_upper_commit(&layers, f64::NAN), None);
-    // Raises leave fitting stacks untouched.
-    let view = sandwich_upper_view(&layers, 3.5, 5.0).expect("view");
+    // Raises leave fitting stacks untouched (canonical Core raise).
     assert_eq!(
-        sandwich_raise_view_to_fit(&layers, &view, 8.0),
+        sandwich_raise_top_to_fit(&layers, &datums, 8.0),
         Some(layers.clone())
     );
-    let raised = sandwich_raise_view_to_fit(&layers, &view, 9.5).expect("raise");
+    let raised = sandwich_raise_top_to_fit(&layers, &datums, 9.5).expect("raise");
     assert_eq!(raised[3].thickness, 4.5);
-    assert_eq!(sandwich_raise_view_to_fit(&layers, &view, f64::NAN), None);
+    assert_eq!(sandwich_raise_top_to_fit(&layers, &datums, f64::NAN), None);
 }
 
 #[test]
-fn sandwich_usb_view_agrees_with_core_resolution() {
+fn sandwich_mount_projections_feed_canonical_fit() {
     use super::sandwich_top::*;
-    use boardstudio_core_mechanical_base::mechanical::datums::{
-        DatumSolveInput, EnclosureDatums, SANDWICH_USB_MIN_ROOF_MM, SandwichUsbResolution,
-        sandwich_resolve_usb,
-    };
-    let layers = super::architecture::default_sandwich_layers();
-    let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
-    config.architecture = boardstudio_model::model::EnclosureArchitecture::Sandwich {
-        layers: layers.clone(),
-    };
-    let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
-    let view =
-        sandwich_upper_view(&layers, datums.plate_bottom, datums.plate_top).expect("upper view");
-    // Fits enclosed, raise with a feasible notch, raise without one, and the
-    // invalid corridors all agree with Core.
-    for (bottom, top) in [(0.0, 6.0), (0.0, 7.5), (9.0, 10.0), (7.9, 8.1)] {
-        let core = sandwich_resolve_usb(&layers, &datums, bottom, top, SANDWICH_USB_MIN_ROOF_MM);
-        let ui = sandwich_usb_view(&view, bottom, top);
-        match core {
-            Some(SandwichUsbResolution::FitsEnclosed { headroom_mm, .. }) => {
-                assert_eq!(ui, Some(SandwichUsbView::FitsEnclosed { headroom_mm }));
-            }
-            Some(SandwichUsbResolution::RaiseTopCase {
-                required_top_z,
-                raise_delta_mm,
-                raised_upper_thickness_mm,
-                notch_feasible,
-                current_top_z: _,
-            }) => {
-                assert_eq!(
-                    ui,
-                    Some(SandwichUsbView::RaiseTopCase {
-                        required_top_z,
-                        raise_delta_mm,
-                        raised_upper_thickness_mm,
-                        notch_feasible,
-                    })
-                );
-            }
-            None => assert_eq!(ui, None, "bottom={bottom} top={top}"),
-        }
-    }
-    for (bottom, top) in [(f64::NAN, 6.0), (0.0, f64::NAN), (6.0, 6.0), (7.0, 6.0)] {
-        assert_eq!(sandwich_usb_view(&view, bottom, top), None);
-    }
+    use boardstudio_core_mechanical_base::mechanical::datums::sandwich_min_recommended_top_z;
     // Worst-span and controller-top projections feed the assistance inputs.
     assert_eq!(worst_usb_span(&[]), None);
     assert_eq!(highest_controller_top(&[]), None);
     assert_eq!(
-        sandwich_min_top_z(5.0, 5.0, Some(9.0), Some(7.0), 0.5),
+        sandwich_min_recommended_top_z(5.0, 5.0, Some(9.0), Some(7.0), 0.5),
         Some(10.5)
     );
     assert_eq!(
-        sandwich_min_top_z(0.0, 5.0, Some(9.0), Some(7.0), 0.5),
+        sandwich_min_recommended_top_z(5.0, 0.0, Some(9.0), Some(7.0), 0.5),
         Some(9.5)
     );
 }

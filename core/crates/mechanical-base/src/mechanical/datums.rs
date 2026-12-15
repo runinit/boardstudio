@@ -1063,10 +1063,10 @@ pub fn sandwich_fit_report(
     let usb_resolution = usb.and_then(|(bottom, top)| {
         sandwich_resolve_usb(layers, datums, bottom, top, SANDWICH_USB_MIN_ROOF_MM)
     });
-    let usb_enclosed_top_z = usb_resolution.as_ref().map(|resolution| match resolution {
-        SandwichUsbResolution::FitsEnclosed { top_z, .. } => *top_z,
-        SandwichUsbResolution::RaiseTopCase { required_top_z, .. } => *required_top_z,
-    });
+    // Using the existing frame top for a fitting port adds clearance again on every Fit.
+    let usb_enclosed_top_z = usb
+        .filter(|_| usb_resolution.is_some())
+        .map(|(_, top)| top + SANDWICH_USB_MIN_ROOF_MM);
     let min_recommended_top_z = sandwich_min_recommended_top_z(
         datums.plate_top,
         switch_access_above_plate_mm,
@@ -1535,6 +1535,77 @@ mod tests {
         );
         assert_eq!(sandwich_keycap_clearance_above_plate_mm(true), 6.0);
         assert_eq!(sandwich_keycap_clearance_above_plate_mm(false), 12.0);
+    }
+
+    // P1.2: an already-adequate USB roof must not inflate the recommended
+    // minimum. With an 8.0 mm top, a 6.0 mm USB top, a 1.5 mm roof and 0.5 mm
+    // clearance (other constraints lower), the canonical minimum is 8.0 mm
+    // (7.5 required + 0.5 clearance), matching Case. Repeated Fit is idempotent.
+    #[test]
+    fn sandwich_fit_report_uses_actual_usb_roof_and_repeated_fit_is_idempotent() {
+        use crate::test_support::framed_sandwich_layers;
+        let layers = framed_sandwich_layers();
+        let mut config = rigid_configuration("board");
+        config.architecture = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        // Fitting USB (6.0 + 1.5 = 7.5 under the 8.0 top), low switch access
+        // so USB dominates (unlike the switch-dominated fixture above).
+        let report = sandwich_fit_report(&layers, &datums, Some((4.0, 6.0)), 0.0, None, 0.5, None);
+        assert!(matches!(
+            report.usb,
+            Some(SandwichUsbResolution::FitsEnclosed { .. })
+        ));
+        assert_eq!(report.min_recommended_top_z, Some(8.0));
+        let target = report.min_recommended_top_z.expect("recommended top");
+        let fitted = sandwich_raise_top_to_fit(&layers, &datums, target).expect("raise");
+        assert_eq!(
+            fitted, layers,
+            "already-adequate stack must not rise on Fit"
+        );
+        let again = sandwich_fit_report(&fitted, &datums, Some((4.0, 6.0)), 0.0, None, 0.5, None);
+        assert_eq!(
+            again.min_recommended_top_z,
+            Some(8.0),
+            "repeated Fit must be idempotent"
+        );
+    }
+
+    // P1.2: pin nontrivial fractional Sandwich arithmetic exactly (assert_eq!,
+    // not close) before consolidating Case to Core. Both elevation paths use
+    // fixed operation order; any reassociation must fail here.
+    #[test]
+    fn sandwich_fractional_stack_pins_exact_elevation_arithmetic() {
+        use crate::model::{StackLayerKind, StackLayerSpec};
+        let layer = |id: &str, kind: StackLayerKind, thickness: f64| StackLayerSpec {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            thickness,
+            inset: None,
+        };
+        let layers = vec![
+            layer("base", StackLayerKind::ClosedPlate, 2.2),
+            layer("mid", StackLayerKind::OpenMidFrame, 1.1),
+            layer("plate", StackLayerKind::SwitchPlate, 1.1),
+            layer("bezel", StackLayerKind::OpenMidFrame, 2.2),
+        ];
+        let plate_bottom = 3.3;
+        let bottom_z = -8.8;
+        let elevations = sandwich_stack_elevations(&layers, bottom_z, plate_bottom);
+        assert_eq!(elevations.len(), 5);
+        // Accumulation order from the plate anchor (index 2).
+        assert_eq!(elevations[2], plate_bottom);
+        assert_eq!(elevations[3], plate_bottom + 1.1);
+        assert_eq!(elevations[4], (plate_bottom + 1.1) + 2.2);
+        assert_eq!(elevations[1], plate_bottom - 1.1);
+        assert_eq!(elevations[0], (plate_bottom - 1.1) - 2.2);
+        // The config-only wall top sums thicknesses before adding the origin.
+        // Reassociation would change the saved datum by one ULP here.
+        let anchored = sandwich_anchored_top_z(&layers, plate_bottom).unwrap();
+        assert_eq!(anchored, plate_bottom + (1.1 + 2.2));
+        assert_ne!(anchored, elevations[4]);
     }
 
     // Lane B B1/B2: moving mounts take the gasket envelope once; fixed mounts
