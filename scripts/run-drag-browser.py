@@ -1427,24 +1427,12 @@ class Smoke:
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry after reset Undo", 120)
         print("PASS Case reset single-Undo revert", flush=True)
 
-    def case_magnetic_tour(self):
-        """Magnetic closure tour (Wave CMR-2C): switch to O-ring perimeter
-        so all 4 compact 2x2 runs fit uninterrupted magnetic rails, test
-        Bar strip / Circular disc array / discrete Magnets switching, verify
-        the translucent dual-half 3D preview, resize/drag a rail handle with zero
-        canonical commits, inspect blocker rows when present, Fill run, Apply as
-        a single Undo step (or Cancel if blocked), and restore with Escape.
-        Runs after `case_placement_tour`."""
-        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                .some(el => el.textContent.trim() === 'Assembly settings'
-                    && el.getClientRects().length && !el.disabled)"""):
-            self.button("Assembly settings")
+    def _prepare_magnetic_rails(self):
+        # O-ring perimeter fits uninterrupted rails on all four compact 2x2 runs.
+        self.open_construction_settings()
         if mechanical_mounts(self.project()) != ["gasket"]:
             self.prepare_case_live(mount="gasket")
-            if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                    .some(el => el.textContent.trim() === 'Assembly settings'
-                        && el.getClientRects().length && !el.disabled)"""):
-                self.button("Assembly settings")
+            self.open_construction_settings()
         self.select_gasket_style("o-ring", "O-ring")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry for O-ring gasket", 120)
 
@@ -1466,9 +1454,8 @@ class Smoke:
         self.select_closure("magnetic-rails")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry back on magnetic rails", 120)
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
-        self.assert_idle_handles_hidden("with magnetic rails outside edit mode")
-        placement_before = self.project()
 
+    def _edit_magnetic_rails(self):
         # --- Translucent dual-half preview plus rail resize/drag/highlight.
         self.placement_open(target="Edit mounts")
         both = self.evaluate(f"""(() => {{
@@ -1501,27 +1488,38 @@ class Smoke:
         rail_handle_id = handle["id"]
         revision_before_drag = self.project()["revision"]
 
-        # Select the rail handle and shorten its length first so it has slide slack.
-        input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN, UP)
-        length_state = wait_for(lambda: self.evaluate(f"""(() => {{
-            const root = document.querySelector('{RAIL_LENGTH}');
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            if (!input) return null;
-            const value = parseFloat(input.value);
-            const min = input.min ? parseFloat(input.min) : value;
-            const max = input.max ? parseFloat(input.max) : value;
-            return Number.isFinite(value) ? {{value, min, max}} : null;
-        }})()"""), "placement-rail-length input", 10)
-        cur_len = length_state["value"]
-        min_len = length_state["min"]
-        max_len = length_state["max"]
-        if cur_len - min_len >= 2.0:
-            target_len = round(max(min_len, cur_len - 6.0), 2)
-        elif max_len - cur_len >= 2.0:
-            target_len = round(min(max_len, cur_len + 2.0), 2)
-        else:
-            target_len = round((min_len + max_len) / 2.0, 2)
-        self.set_testid_value(RAIL_LENGTH, target_len)
+        def rail_length():
+            return self.evaluate(f"""(() => {{
+                const root = document.querySelector('{RAIL_LENGTH}');
+                const input = root && (root.matches('input') ? root : root.querySelector('input'));
+                if (!input) return null;
+                const value = parseFloat(input.value);
+                const min = input.min ? parseFloat(input.min) : value;
+                const max = input.max ? parseFloat(input.max) : value;
+                return Number.isFinite(value) ? {{value, min, max}} : null;
+            }})()""")
+
+        def wait_for_length(expected, label):
+            wait_for(lambda: (length := rail_length()) and abs(length["value"] - expected) < 0.25,
+                     label, 10)
+
+        def select_and_resize(handle, label):
+            input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN, UP)
+            length_state = wait_for(rail_length, label, 10)
+            cur_len = length_state["value"]
+            min_len = length_state["min"]
+            max_len = length_state["max"]
+            if cur_len - min_len >= 2.0:
+                target_len = round(max(min_len, cur_len - 6.0), 2)
+            elif max_len - cur_len >= 2.0:
+                target_len = round(min(max_len, cur_len + 2.0), 2)
+            else:
+                target_len = round((min_len + max_len) / 2.0, 2)
+            self.set_testid_value(RAIL_LENGTH, target_len)
+            return cur_len, min_len, target_len
+
+        # Shorten the selected rail first so it has slide slack.
+        select_and_resize(handle, "placement-rail-length input")
         require(self.project()["revision"] == revision_before_drag,
                 "rail length edit committed before Apply")
 
@@ -1576,56 +1574,24 @@ class Smoke:
         fill_handle = self.case_handle_point(("mag-rail-handle:",))
         require(fill_handle is not None, "no magnetic rail handle after reopen")
         selected_rail_id = fill_handle["id"].removeprefix("mag-rail-handle:")
-        input_actions(self.browser, "pointer", move(fill_handle["x"], fill_handle["y"]), DOWN, UP)
-        length_state2 = wait_for(lambda: self.evaluate(f"""(() => {{
-            const root = document.querySelector('{RAIL_LENGTH}');
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            if (!input) return null;
-            const value = parseFloat(input.value);
-            const min = input.min ? parseFloat(input.min) : value;
-            const max = input.max ? parseFloat(input.max) : value;
-            return Number.isFinite(value) ? {{value, min, max}} : null;
-        }})()"""), "reopened placement-rail-length input", 10)
-        cur_len2 = length_state2["value"]
-        min_len2 = length_state2["min"]
-        max_len2 = length_state2["max"]
-        if cur_len2 - min_len2 >= 2.0:
-            target_len2 = round(max(min_len2, cur_len2 - 6.0), 2)
-        elif max_len2 - cur_len2 >= 2.0:
-            target_len2 = round(min(max_len2, cur_len2 + 2.0), 2)
-        else:
-            target_len2 = round((min_len2 + max_len2) / 2.0, 2)
-        self.set_testid_value(RAIL_LENGTH, target_len2)
-        wait_for(lambda: self.evaluate(f"""(() => {{
-            const root = document.querySelector('{RAIL_LENGTH}');
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            const value = input ? parseFloat(input.value) : NaN;
-            return Number.isFinite(value) && Math.abs(value - {target_len2}) < 0.25;
-        }})()"""), "shortened placement-rail-length input", 10)
+        cur_len, min_len, target_len = select_and_resize(fill_handle, "reopened placement-rail-length input")
+        wait_for_length(target_len, "shortened placement-rail-length input")
         wait_for(lambda: self.evaluate(
             f"(() => {{ const btn = document.querySelector('{RAIL_FILL_RUN}'); return !!btn && !btn.disabled; }})()"),
             "Fill run button enabled", 10)
         self.click(RAIL_FILL_RUN)
-        filled_state = wait_for(lambda: self.evaluate(f"""(() => {{
-            const root = document.querySelector('{RAIL_LENGTH}');
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            const value = input ? parseFloat(input.value) : NaN;
-            return Number.isFinite(value) && value > {target_len2 + 0.5} ? value : null;
-        }})()"""), "Fill run restored rail length", 10)
-        require(filled_state >= cur_len2 - 0.5,
-                f"Fill run did not restore length toward {cur_len2}: {filled_state}")
+        filled_state = wait_for(lambda: (length["value"] if (length := rail_length())
+                                         and length["value"] > target_len + 0.5 else None),
+                                "Fill run restored rail length", 10)
+        require(filled_state >= cur_len - 0.5,
+                f"Fill run did not restore length toward {cur_len}: {filled_state}")
         require(self.project()["revision"] == revision_before_drag,
                 "Fill run committed before Apply")
-        clean_delta = round(max(min_len2, cur_len2 - 2.0), 2)
-        if abs(clean_delta - filled_state) < 0.05 and clean_delta > min_len2 + 1.0:
+        clean_delta = round(max(min_len, cur_len - 2.0), 2)
+        if abs(clean_delta - filled_state) < 0.05 and clean_delta > min_len + 1.0:
             clean_delta = round(clean_delta - 1.0, 2)
         self.set_testid_value(RAIL_LENGTH, clean_delta)
-        wait_for(lambda: self.evaluate(f"""(() => {{
-            const root = document.querySelector('{RAIL_LENGTH}');
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            const value = input ? parseFloat(input.value) : NaN;
-            return Number.isFinite(value) && Math.abs(value - {clean_delta}) < 0.25;
-        }})()"""), "clean placement-rail-length delta", 10)
+        wait_for_length(clean_delta, "clean placement-rail-length delta")
         print("PASS Case magnetic rail length edit and Fill run", flush=True)
 
         # Apply lands as one revision and reverts with one Undo.
@@ -1655,6 +1621,13 @@ class Smoke:
         require(magnetic_rail_anchors(undone) == magnetic_rail_anchors(apply_base),
                 f"single Undo did not revert magnetic rail {selected_rail_id}")
         print("PASS Case magnetic single-Undo revert", flush=True)
+
+    def case_magnetic_tour(self):
+        """Check idle picks, rail editing and Escape restoration after gasket placement."""
+        self._prepare_magnetic_rails()
+        self.assert_idle_handles_hidden("with magnetic rails outside edit mode")
+        placement_before = self.project()
+        self._edit_magnetic_rails()
 
         # Escape restores the fixture exactly (camera, visibility, content).
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry before Escape restore", 120)
