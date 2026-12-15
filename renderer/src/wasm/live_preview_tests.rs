@@ -8,16 +8,19 @@ const UNIT_TRI: [f32; 9] = [-1., -1., 0., 1., -1., 0., 0., 1., 0.];
 const UNIT_NORMALS: [f32; 9] = [0., 0., 1., 0., 0., 1., 0., 0., 1.];
 const UNIT_LINE: [f32; 6] = [-1., -1., 0., 1., -1., 0.];
 
-fn new_renderer() -> Renderer {
-    let canvas = web_sys::window()
+fn make_canvas() -> HtmlCanvasElement {
+    web_sys::window()
         .unwrap()
         .document()
         .unwrap()
         .create_element("canvas")
         .unwrap()
         .dyn_into::<HtmlCanvasElement>()
-        .unwrap();
-    Renderer::new(canvas).unwrap()
+        .unwrap()
+}
+
+fn new_renderer() -> Renderer {
+    Renderer::new(make_canvas()).unwrap()
 }
 
 fn js_set(target: &Object, key: &str, value: &JsValue) {
@@ -152,6 +155,117 @@ fn pick_at(renderer: &Renderer, x: f32, y: f32) -> String {
     let point = renderer.project_points(&[x, y, 3.]).to_vec();
     assert_eq!(point[2], 1.);
     renderer.pick(point[0], point[1]).unwrap()
+}
+
+fn pick_world(renderer: &Renderer, x: f32, y: f32, z: f32) -> Option<String> {
+    let p = renderer.project_points(&[x, y, z]).to_vec();
+    assert_eq!(p[2], 1.0);
+    renderer.pick(p[0], p[1])
+}
+
+/// Axis-aligned quad as two triangles with the suite's standard winding.
+fn quad_rect(x0: f32, y0: f32, x1: f32, y1: f32, z: f32) -> [f32; 18] {
+    [
+        x0, y0, z, x1, y0, z, x1, y1, z, x0, y0, z, x1, y1, z, x0, y1, z,
+    ]
+}
+
+fn quad_centered(cx: f32, cy: f32, z: f32, half: f32) -> [f32; 18] {
+    quad_rect(cx - half, cy - half, cx + half, cy + half, z)
+}
+
+fn scene_object<'a>(renderer: &'a Renderer, id: &str) -> &'a RenderObject {
+    renderer.scene.objects.iter().find(|o| o.id == id).unwrap()
+}
+
+fn find_batch(renderer: &Renderer, keycap: bool) -> &MeshBatch {
+    renderer
+        .scene
+        .batches
+        .iter()
+        .find(|b| b.is_keycap == keycap)
+        .unwrap()
+}
+
+fn u32_array(values: &[u32]) -> JsValue {
+    js_sys::Uint32Array::from(values).into()
+}
+
+fn u8_array(values: &[u8]) -> JsValue {
+    js_sys::Uint8Array::from(values).into()
+}
+
+fn f32_array(values: &[f32]) -> JsValue {
+    Float32Array::from(values).into()
+}
+
+/// `packedTemplateBodies`/`packedTemplateModels` packet: `count` plus the
+/// parallel slot/template/id/name/color/explosion-group columns.
+#[allow(clippy::too_many_arguments)]
+fn packed_template_packet(
+    count: u32,
+    slots: JsValue,
+    template_ids: JsValue,
+    ids: &str,
+    names: &str,
+    color_table: JsValue,
+    color_indices: JsValue,
+    group_table: JsValue,
+    group_indices: JsValue,
+) -> Object {
+    js_obj([
+        ("count", count.into()),
+        ("slots", slots),
+        ("templateIds", template_ids),
+        ("ids", ids.into()),
+        ("names", names.into()),
+        ("colorTable", color_table),
+        ("colorIndices", color_indices),
+        ("explosionGroupTable", group_table),
+        ("explosionGroupIndices", group_indices),
+    ])
+}
+
+fn empty_packed_template_packet() -> Object {
+    packed_template_packet(
+        0,
+        js_sys::Uint32Array::new_with_length(0).into(),
+        js_sys::Uint32Array::new_with_length(0).into(),
+        "",
+        "",
+        js_arr([]).into(),
+        js_sys::Uint32Array::new_with_length(0).into(),
+        js_arr([]).into(),
+        js_sys::Uint32Array::new_with_length(0).into(),
+    )
+}
+
+/// Board `packedModels` packet: `count` plus id/reference/path/side/transform columns.
+fn packed_board_models_packet(
+    count: u32,
+    ids: &str,
+    references: &str,
+    path_table: JsValue,
+    path_indices: JsValue,
+    sides: JsValue,
+    transforms: JsValue,
+) -> Object {
+    js_obj([
+        ("count", count.into()),
+        ("ids", ids.into()),
+        ("references", references.into()),
+        ("pathTable", path_table),
+        ("pathIndices", path_indices),
+        ("sides", sides),
+        ("transforms", transforms),
+    ])
+}
+
+/// 20x20 test board carrying a `packedModels` packet.
+fn packed_models_board(packed: JsValue) -> Object {
+    let board = js_rect_board(1.6, -10., -10., 10., 10.);
+    js_set(&board, "packedModels", &packed);
+    board
 }
 
 #[wasm_bindgen_test]
@@ -1446,14 +1560,7 @@ fn shadow_triangles_skip_wall_quads_but_keep_every_horizontal_triangle() {
 #[wasm_bindgen_test]
 fn legend_atlas_preserves_top_down_orientation_across_atlas_rows() {
     let (width, height) = (160_u32, 160_u32);
-    let canvas = web_sys::window()
-        .unwrap()
-        .document()
-        .unwrap()
-        .create_element("canvas")
-        .unwrap()
-        .dyn_into::<HtmlCanvasElement>()
-        .unwrap();
+    let canvas = make_canvas();
     canvas.set_width(width);
     canvas.set_height(height);
     let mut renderer = Renderer::new(canvas).unwrap();
@@ -1704,42 +1811,13 @@ fn cold_mount_coalesces_empty_set_state_and_noop_updates_without_shadow_rebuilds
 #[wasm_bindgen_test]
 fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges_and_legends() {
     let (width, height) = (320_u32, 240_u32);
-    let canvas = web_sys::window()
-        .unwrap()
-        .document()
-        .unwrap()
-        .create_element("canvas")
-        .unwrap()
-        .dyn_into::<HtmlCanvasElement>()
-        .unwrap();
+    let canvas = make_canvas();
     canvas.set_width(width);
     canvas.set_height(height);
     let mut renderer = Renderer::new(canvas).unwrap();
     renderer.resize(width, height);
 
     // 16 keys: 8 light keycaps + 8 dark keycaps + 16 switch housings.
-    let quad = |cx: f32, cy: f32, z: f32, half: f32| -> [f32; 18] {
-        [
-            cx - half,
-            cy - half,
-            z,
-            cx + half,
-            cy - half,
-            z,
-            cx + half,
-            cy + half,
-            z,
-            cx - half,
-            cy - half,
-            z,
-            cx + half,
-            cy + half,
-            z,
-            cx - half,
-            cy + half,
-            z,
-        ]
-    };
     let quad_normals = [0., 0., 1.].repeat(6);
     let key_center = |idx: usize| -> (f32, f32) {
         (
@@ -1753,7 +1831,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
         let cap_color = if idx < 8 { "#f8fafc" } else { "#334155" };
         let cap = js_mesh_entry(
             &format!("keycap-prism:k{idx}"),
-            &quad(cx, cy, 4.0, 3.5),
+            &quad_centered(cx, cy, 4.0, 3.5),
             Some(&quad_normals),
             None,
         );
@@ -1762,7 +1840,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
 
         let sw = js_mesh_entry(
             &format!("k{idx}"),
-            &quad(cx, cy, 2.5, 3.5),
+            &quad_centered(cx, cy, 2.5, 3.5),
             Some(&quad_normals),
             None,
         );
@@ -1847,11 +1925,6 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
     );
     renderer.view("top");
 
-    let pick_world = |renderer: &Renderer, x: f32, y: f32, z: f32| {
-        let p = renderer.project_points(&[x, y, z]).to_vec();
-        assert_eq!(p[2], 1.0);
-        renderer.pick(p[0], p[1])
-    };
     let (k15x, k15y) = key_center(15);
     assert_eq!(
         pick_world(&renderer, k0x, k0y, 4.0).as_deref(),
@@ -1944,12 +2017,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
     renderer
         .set_state(js_obj([("mode", "hybrid".into())]).into())
         .unwrap();
-    let sw_batch = renderer
-        .scene
-        .batches
-        .iter()
-        .find(|b| !b.is_keycap)
-        .unwrap();
+    let sw_batch = find_batch(&renderer, false);
     assert!(sw_batch.render_object.edges.is_some());
     assert!(
         renderer
@@ -1982,7 +2050,7 @@ fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges
             .into(),
         )
         .unwrap();
-    let cap_batch = renderer.scene.batches.iter().find(|b| b.is_keycap).unwrap();
+    let cap_batch = find_batch(&renderer, true);
     assert_eq!(
         cap_batch.render_object.object.geometry.transformation().w.z,
         12.0
@@ -2118,11 +2186,6 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
     let mut renderer = new_renderer();
     renderer.resize(320, 240);
 
-    let quad = |x0: f32, x1: f32, z: f32| -> [f32; 18] {
-        [
-            x0, -2., z, x1, -2., z, x1, 2., z, x0, -2., z, x1, 2., z, x0, 2., z,
-        ]
-    };
     let quad_normals = [0., 0., 1.].repeat(6);
     // 5 batched keycaps; cap0 and cap1 coincide at the exact same quad to test equal-depth pick ties.
     let bodies = js_arr(
@@ -2135,7 +2198,12 @@ fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene(
         ]
         .into_iter()
         .map(|(id, x0, x1)| {
-            let entry = js_mesh_entry(id, &quad(x0, x1, 4.0), Some(&quad_normals), None);
+            let entry = js_mesh_entry(
+                id,
+                &quad_rect(x0, -2., x1, 2., 4.0),
+                Some(&quad_normals),
+                None,
+            );
             js_set(&entry, "color", &"#e2e8f0".into());
             entry.into()
         }),
@@ -2668,10 +2736,7 @@ fn covered_pick_only_board_stays_unexpanded_and_contact_shadow_matches_unfiltere
     js_set(&board, "holes", &js_arr(holes).into());
 
     // Wide solid bottom slab covering [-25..25, -20..20] at z=-3.0 (below pcb's z=-1.6..0.0).
-    let bottom_tris: [f32; 18] = [
-        -25., -20., -3., 25., -20., -3., 25., 20., -3., -25., -20., -3., 25., 20., -3., -25., 20.,
-        -3.,
-    ];
+    let bottom_tris: [f32; 18] = quad_rect(-25., -20., 25., 20., -3.);
     let bottom_norms = [0., 0., 1.].repeat(6);
     let mut bodies = vec![js_mesh_entry("bottom", &bottom_tris, Some(&bottom_norms), None).into()];
     // 6 batched keycaps with horizontal cap at z=2.0, vertical wall, and triangle above z_cap.
@@ -2880,9 +2945,7 @@ fn pick_leaves_aabb_missed_and_occluded_pick_only_objects_unexpanded() {
         ),
     ]);
     js_set(&board, "surfaces", &js_arr([silk.into()]).into());
-    let top_tris: [f32; 18] = [
-        -12., -6., 6., 0., -6., 6., 0., 6., 6., -12., -6., 6., 0., 6., 6., -12., 6., 6.,
-    ];
+    let top_tris: [f32; 18] = quad_rect(-12., -6., 0., 6., 6.);
     let scene = js_obj([
         ("revision", 1.into()),
         ("keepCamera", JsValue::FALSE),
@@ -2971,12 +3034,7 @@ fn material_only_update_on_unbatched_vertex_colored_template_keeps_white_albedo(
             .set_scene(make_scene("#ff0000", "#00ff00").into())
             .unwrap()
     );
-    let part_a_initial = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "part-a")
-        .unwrap();
+    let part_a_initial = scene_object(&renderer, "part-a");
     assert_eq!(part_a_initial.base_color, Srgba::WHITE);
 
     // Material-only update reuses the uploaded GPU mesh without materializing
@@ -2986,12 +3044,7 @@ fn material_only_update_on_unbatched_vertex_colored_template_keeps_white_albedo(
             .set_scene(make_scene("#112233", "#00ff00").into())
             .unwrap()
     );
-    let part_a = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "part-a")
-        .unwrap();
+    let part_a = scene_object(&renderer, "part-a");
     assert_eq!(part_a.base_color, Srgba::WHITE);
     assert_eq!(part_a.object.material.physical.albedo, Srgba::WHITE);
     renderer.dispose();
@@ -3014,9 +3067,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
     let mut renderer = new_renderer();
     renderer.resize(320, 240);
 
-    let plate_tris: [f32; 18] = [
-        -5., -5., 1., 5., -5., 1., 5., 5., 1., -5., -5., 1., 5., 5., 1., -5., 5., 1.,
-    ];
+    let plate_tris: [f32; 18] = quad_rect(-5., -5., 5., 5., 1.);
     let plate_norms = [0., 0., 1.].repeat(6);
     let edge_starts: [f32; 6] = [-5., -5., 1., 5., -5., 1.];
     let edge_ends: [f32; 6] = [5., -5., 1., 5., 5., 1.];
@@ -3108,12 +3159,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         .unwrap();
     assert!(renderer.set_scene(scene.into()).unwrap());
 
-    let plate_obj = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "plate")
-        .unwrap();
+    let plate_obj = scene_object(&renderer, "plate");
     if let RenderTriangles::PickOnly(_, cell) = &plate_obj.triangles {
         assert!(
             cell.get().is_none(),
@@ -3151,12 +3197,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
     assert_eq!(edges.starts[0], [-5.0, -5.0, 1.0 + expected_z_offset]);
     assert_eq!(edges.ends[1], [5.0, 5.0, 1.0 + expected_z_offset]);
 
-    let extended_obj = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "extended")
-        .unwrap();
+    let extended_obj = scene_object(&renderer, "extended");
     let extended_aabb = extended_obj.edges.as_ref().unwrap().geometry.aabb();
     assert!(
         extended_aabb.max().x >= 25.0,
@@ -3164,22 +3205,12 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         extended_aabb.max().x
     );
 
-    let lined_obj = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "top-case")
-        .unwrap();
+    let lined_obj = scene_object(&renderer, "top-case");
     assert!(lined_obj.lines.is_some());
     assert!(lined_obj.edges.is_none());
     assert!(!lined_obj.edges_pending);
 
-    let foam_obj = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "foam")
-        .unwrap();
+    let foam_obj = scene_object(&renderer, "foam");
     assert!(foam_obj.edges.is_none());
     assert!(!foam_obj.edges_pending);
     if let RenderTriangles::PickOnly(_, cell) = &foam_obj.triangles {
@@ -3210,12 +3241,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         ("upsertBodies", js_arr([updated_plate.into()]).into()),
     ]);
     assert!(renderer.patch_bodies(patch_changed.into()).unwrap());
-    let plate_after_patch = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "plate")
-        .unwrap();
+    let plate_after_patch = scene_object(&renderer, "plate");
     assert_eq!(
         plate_after_patch
             .precomputed_edges
@@ -3256,12 +3282,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         ("upsertBodies", js_arr([cleared_plate.into()]).into()),
     ]);
     assert!(renderer.patch_bodies(patch_empty.into()).unwrap());
-    let plate_empty = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "plate")
-        .unwrap();
+    let plate_empty = scene_object(&renderer, "plate");
     assert!(
         plate_empty.edges.is_none(),
         "transitioning precomputed edges to empty must clear stale GPU EdgeInstances"
@@ -3278,12 +3299,7 @@ fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_a
         ("bodies", js_arr([omitted_plate.into()]).into()),
     ]);
     assert!(renderer.set_scene(full_scene_omitted.into()).unwrap());
-    let plate_omitted = renderer
-        .scene
-        .objects
-        .iter()
-        .find(|o| o.id == "plate")
-        .unwrap();
+    let plate_omitted = scene_object(&renderer, "plate");
     assert!(plate_omitted.precomputed_edges.is_none());
     assert!(
         plate_omitted.edges.is_some(),
@@ -3437,41 +3453,12 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
 #[wasm_bindgen_test]
 fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and_selection() {
     let (width, height) = (320_u32, 240_u32);
-    let canvas = web_sys::window()
-        .unwrap()
-        .document()
-        .unwrap()
-        .create_element("canvas")
-        .unwrap()
-        .dyn_into::<HtmlCanvasElement>()
-        .unwrap();
+    let canvas = make_canvas();
     canvas.set_width(width);
     canvas.set_height(height);
     let mut renderer = Renderer::new(canvas).unwrap();
     renderer.resize(width, height);
 
-    let quad = |cx: f32, cy: f32, z: f32, half: f32| -> [f32; 18] {
-        [
-            cx - half,
-            cy - half,
-            z,
-            cx + half,
-            cy - half,
-            z,
-            cx + half,
-            cy + half,
-            z,
-            cx - half,
-            cy - half,
-            z,
-            cx + half,
-            cy + half,
-            z,
-            cx - half,
-            cy + half,
-            z,
-        ]
-    };
     let quad_normals = [0., 0., 1.].repeat(6);
     let center = |idx: usize| -> (f32, f32) {
         (
@@ -3484,7 +3471,7 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
         let (cx, cy) = center(idx);
         let sw = js_mesh_entry(
             &format!("sw{idx}"),
-            &quad(cx, cy, 2.5, 3.5),
+            &quad_centered(cx, cy, 2.5, 3.5),
             Some(&quad_normals),
             None,
         );
@@ -3494,7 +3481,7 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
     // Singleton unique-color body remains unbatched alongside the 9-switch batch.
     let unique = js_mesh_entry(
         "unique-sw",
-        &quad(24., 0., 2.5, 3.0),
+        &quad_centered(24., 0., 2.5, 3.0),
         Some(&quad_normals),
         None,
     );
@@ -3531,11 +3518,6 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
     );
 
     renderer.view("top");
-    let pick_world = |renderer: &Renderer, x: f32, y: f32, z: f32| {
-        let p = renderer.project_points(&[x, y, z]).to_vec();
-        assert_eq!(p[2], 1.0);
-        renderer.pick(p[0], p[1])
-    };
     let (c0x, c0y) = center(0);
     let (c4x, c4y) = center(4);
     assert_eq!(pick_world(&renderer, c0x, c0y, 2.5).as_deref(), Some("sw0"));
@@ -3610,9 +3592,7 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
     renderer.resize(320, 240);
 
     // Simple unit quad mesh template at z=0.
-    let quad_pos: [f32; 18] = [
-        -2., -2., 0., 2., -2., 0., 2., 2., 0., -2., -2., 0., 2., 2., 0., -2., 2., 0.,
-    ];
+    let quad_pos: [f32; 18] = quad_rect(-2., -2., 2., 2., 0.);
     let quad_norm = [0., 0., 1.].repeat(6);
 
     // Combine 1 sparse board.model ("m_sparse") + 2 packedModels ("m_front", "m_back").
@@ -3636,21 +3616,15 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         // m_back at (10, 0) back z=0 - 1.0 = -1.0
         10., 0., 0.,  0., 0., 1.,  0., 0., 0.,  1., 1., 1.,
     ];
-    let packed_board_models = js_obj([
-        ("count", 2.into()),
-        ("ids", "m_front\0m_back".into()),
-        ("references", "SW1\0SW2".into()),
-        ("pathTable", js_arr(["sw.wrl".into()]).into()),
-        (
-            "pathIndices",
-            js_sys::Uint32Array::from(&[0_u32, 0_u32][..]).into(),
-        ),
-        ("sides", js_sys::Uint8Array::from(&[0_u8, 1_u8][..]).into()),
-        (
-            "transforms",
-            Float32Array::from(&packed_transforms[..]).into(),
-        ),
-    ]);
+    let packed_board_models = packed_board_models_packet(
+        2,
+        "m_front\0m_back",
+        "SW1\0SW2",
+        js_arr(["sw.wrl".into()]).into(),
+        u32_array(&[0_u32, 0_u32]),
+        u8_array(&[0_u8, 1_u8]),
+        f32_array(&packed_transforms),
+    );
     let board = js_rect_board(1.6, -20., -20., 20., 20.);
     js_set(
         &board,
@@ -3666,29 +3640,17 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         ("id", "m_sparse".into()),
         ("mesh", js_obj([("templateId", 7.into())]).into()),
     ]);
-    let packed_template_models = js_obj([
-        ("count", 2.into()),
-        (
-            "slots",
-            js_sys::Uint32Array::from(&[0_u32, 2_u32][..]).into(),
-        ),
-        (
-            "templateIds",
-            js_sys::Uint32Array::from(&[7_u32, 7_u32][..]).into(),
-        ),
-        ("ids", "m_front\0m_back".into()),
-        ("names", "\0".into()),
-        ("colorTable", js_arr([]).into()),
-        (
-            "colorIndices",
-            js_sys::Uint32Array::from(&[u32::MAX, u32::MAX][..]).into(),
-        ),
-        ("explosionGroupTable", js_arr([]).into()),
-        (
-            "explosionGroupIndices",
-            js_sys::Uint32Array::from(&[u32::MAX, u32::MAX][..]).into(),
-        ),
-    ]);
+    let packed_template_models = packed_template_packet(
+        2,
+        u32_array(&[0_u32, 2_u32]),
+        u32_array(&[7_u32, 7_u32]),
+        "m_front\0m_back",
+        "\0",
+        js_arr([]).into(),
+        u32_array(&[u32::MAX, u32::MAX]),
+        js_arr([]).into(),
+        u32_array(&[u32::MAX, u32::MAX]),
+    );
 
     // Interleave packedTemplateBodies (slots [0, 2] at z=4) with sparse body ("b_sparse" -> slot 1 at z=4).
     // All 3 coincide at (x=-10, y=0, z=4) via template 7 shifted by... wait: use distinct sparse at slot 1
@@ -3706,40 +3668,28 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
     let mesh_templates = js_arr([
         js_obj([
             ("id", 7.into()),
-            ("positions", Float32Array::from(&quad_pos[..]).into()),
-            ("normals", Float32Array::from(&quad_norm[..]).into()),
+            ("positions", f32_array(&quad_pos)),
+            ("normals", f32_array(&quad_norm)),
         ])
         .into(),
         js_obj([
             ("id", 8.into()),
-            ("positions", Float32Array::from(&packed_body_pos[..]).into()),
-            ("normals", Float32Array::from(&quad_norm[..]).into()),
+            ("positions", f32_array(&packed_body_pos)),
+            ("normals", f32_array(&quad_norm)),
         ])
         .into(),
     ]);
-    let packed_template_bodies = js_obj([
-        ("count", 2.into()),
-        (
-            "slots",
-            js_sys::Uint32Array::from(&[0_u32, 2_u32][..]).into(),
-        ),
-        (
-            "templateIds",
-            js_sys::Uint32Array::from(&[8_u32, 8_u32][..]).into(),
-        ),
-        ("ids", "b_first\0b_last".into()),
-        ("names", "First\0".into()),
-        ("colorTable", js_arr(["#e2e8f0".into()]).into()),
-        (
-            "colorIndices",
-            js_sys::Uint32Array::from(&[0_u32, u32::MAX][..]).into(),
-        ),
-        ("explosionGroupTable", js_arr(["g1".into()]).into()),
-        (
-            "explosionGroupIndices",
-            js_sys::Uint32Array::from(&[u32::MAX, 0_u32][..]).into(),
-        ),
-    ]);
+    let packed_template_bodies = packed_template_packet(
+        2,
+        u32_array(&[0_u32, 2_u32]),
+        u32_array(&[8_u32, 8_u32]),
+        "b_first\0b_last",
+        "First\0",
+        js_arr(["#e2e8f0".into()]).into(),
+        u32_array(&[0_u32, u32::MAX]),
+        js_arr(["g1".into()]).into(),
+        u32_array(&[u32::MAX, 0_u32]),
+    );
 
     let scene = js_obj([
         ("revision", 1.into()),
@@ -3755,11 +3705,6 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
     assert!(renderer.set_scene(scene.into()).unwrap());
     renderer.view("top");
 
-    let pick_world = |renderer: &Renderer, x: f32, y: f32, z: f32| {
-        let p = renderer.project_points(&[x, y, z]).to_vec();
-        assert_eq!(p[2], 1.0);
-        renderer.pick(p[0], p[1])
-    };
     // Model equal-depth tie: slot 0 ("SW1", m_front) beats slot 1 ("D1", m_sparse).
     assert_eq!(pick_world(&renderer, 0., 0., 2.6).as_deref(), Some("SW1"));
     // Body equal-depth tie: slot 0 ("b_first") beats slot 1 ("b_sparse").
@@ -3805,52 +3750,23 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         ("revision", 2.into()),
         (
             "board",
-            {
-                let b = js_rect_board(1.6, -10., -10., 10., 10.);
-                js_set(
-                    &b,
-                    "packedModels",
-                    &js_obj([
-                        ("count", 0.into()),
-                        ("ids", "".into()),
-                        ("references", "".into()),
-                        ("pathTable", js_arr([]).into()),
-                        (
-                            "pathIndices",
-                            js_sys::Uint32Array::new_with_length(0).into(),
-                        ),
-                        ("sides", js_sys::Uint8Array::new_with_length(0).into()),
-                        ("transforms", Float32Array::new_with_length(0).into()),
-                    ])
-                    .into(),
-                );
-                b
-            }
+            packed_models_board(
+                packed_board_models_packet(
+                    0,
+                    "",
+                    "",
+                    js_arr([]).into(),
+                    js_sys::Uint32Array::new_with_length(0).into(),
+                    js_sys::Uint8Array::new_with_length(0).into(),
+                    Float32Array::new_with_length(0).into(),
+                )
+                .into(),
+            )
             .into(),
         ),
         (
             "packedTemplateBodies",
-            js_obj([
-                ("count", 0.into()),
-                ("slots", js_sys::Uint32Array::new_with_length(0).into()),
-                (
-                    "templateIds",
-                    js_sys::Uint32Array::new_with_length(0).into(),
-                ),
-                ("ids", "".into()),
-                ("names", "".into()),
-                ("colorTable", js_arr([]).into()),
-                (
-                    "colorIndices",
-                    js_sys::Uint32Array::new_with_length(0).into(),
-                ),
-                ("explosionGroupTable", js_arr([]).into()),
-                (
-                    "explosionGroupIndices",
-                    js_sys::Uint32Array::new_with_length(0).into(),
-                ),
-            ])
-            .into(),
+            empty_packed_template_packet().into(),
         ),
     ]);
     assert!(renderer.set_scene(empty_packed_scene.into()).unwrap());
@@ -3861,27 +3777,18 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         ("revision", 3.into()),
         (
             "board",
-            {
-                let b = js_rect_board(1.6, -10., -10., 10., 10.);
-                js_set(
-                    &b,
-                    "packedModels",
-                    &js_obj([
-                        ("count", 1.into()),
-                        ("ids", "m0".into()),
-                        ("references", "R0".into()),
-                        ("pathTable", js_arr([]).into()),
-                        (
-                            "pathIndices",
-                            js_sys::Uint32Array::from(&[0_u32][..]).into(),
-                        ),
-                        ("sides", js_sys::Uint8Array::from(&[0_u8][..]).into()),
-                        ("transforms", Float32Array::from(&[0.0_f32; 12][..]).into()),
-                    ])
-                    .into(),
-                );
-                b
-            }
+            packed_models_board(
+                packed_board_models_packet(
+                    1,
+                    "m0",
+                    "R0",
+                    js_arr([]).into(),
+                    u32_array(&[0_u32]),
+                    u8_array(&[0_u8]),
+                    f32_array(&[0.0_f32; 12]),
+                )
+                .into(),
+            )
             .into(),
         ),
     ]);
@@ -3891,66 +3798,45 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         ("revision", 3.into()),
         (
             "board",
-            {
-                let b = js_rect_board(1.6, -10., -10., 10., 10.);
-                js_set(
-                    &b,
-                    "packedModels",
-                    &js_obj([
-                        ("count", 1.into()),
-                        ("ids", "m0".into()),
-                        ("references", "R0".into()),
-                        ("pathTable", js_arr(["p.wrl".into()]).into()),
-                        (
-                            "pathIndices",
-                            js_sys::Uint32Array::from(&[0_u32][..]).into(),
-                        ),
-                        ("sides", js_sys::Uint8Array::from(&[2_u8][..]).into()),
-                        ("transforms", Float32Array::from(&[0.0_f32; 12][..]).into()),
-                    ])
-                    .into(),
-                );
-                b
-            }
+            packed_models_board(
+                packed_board_models_packet(
+                    1,
+                    "m0",
+                    "R0",
+                    js_arr(["p.wrl".into()]).into(),
+                    u32_array(&[0_u32]),
+                    u8_array(&[2_u8]),
+                    f32_array(&[0.0_f32; 12]),
+                )
+                .into(),
+            )
             .into(),
         ),
     ]);
     assert!(renderer.set_scene(bad_side_scene.into()).is_err());
 
     let make_bad_bodies_scene = |slots: &[u32], ids: &str, color_idx: u32| -> JsValue {
+        let names = if slots.is_empty() {
+            String::new()
+        } else {
+            "\0".repeat(slots.len() - 1)
+        };
         js_obj([
             ("revision", 3.into()),
             ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
             (
                 "packedTemplateBodies",
-                js_obj([
-                    ("count", (slots.len() as u32).into()),
-                    ("slots", js_sys::Uint32Array::from(slots).into()),
-                    (
-                        "templateIds",
-                        js_sys::Uint32Array::from(vec![7_u32; slots.len()].as_slice()).into(),
-                    ),
-                    ("ids", ids.into()),
-                    (
-                        "names",
-                        (if slots.is_empty() {
-                            "".to_owned()
-                        } else {
-                            "\0".repeat(slots.len() - 1)
-                        })
-                        .into(),
-                    ),
-                    ("colorTable", js_arr(["#ffffff".into()]).into()),
-                    (
-                        "colorIndices",
-                        js_sys::Uint32Array::from(vec![color_idx; slots.len()].as_slice()).into(),
-                    ),
-                    ("explosionGroupTable", js_arr([]).into()),
-                    (
-                        "explosionGroupIndices",
-                        js_sys::Uint32Array::from(vec![u32::MAX; slots.len()].as_slice()).into(),
-                    ),
-                ])
+                packed_template_packet(
+                    slots.len() as u32,
+                    u32_array(slots),
+                    u32_array(&vec![7_u32; slots.len()]),
+                    ids,
+                    &names,
+                    js_arr(["#ffffff".into()]).into(),
+                    u32_array(&vec![color_idx; slots.len()]),
+                    js_arr([]).into(),
+                    u32_array(&vec![u32::MAX; slots.len()]),
+                )
                 .into(),
             ),
         ])
@@ -3997,26 +3883,17 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
             ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
             (
                 "packedTemplateBodies",
-                js_obj([
-                    ("count", 1.into()),
-                    ("slots", detached_u32.into()),
-                    (
-                        "templateIds",
-                        js_sys::Uint32Array::from(&[7_u32][..]).into(),
-                    ),
-                    ("ids", "a".into()),
-                    ("names", "".into()),
-                    ("colorTable", js_arr([]).into()),
-                    (
-                        "colorIndices",
-                        js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
-                    ),
-                    ("explosionGroupTable", js_arr([]).into()),
-                    (
-                        "explosionGroupIndices",
-                        js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
-                    ),
-                ])
+                packed_template_packet(
+                    1,
+                    detached_u32.into(),
+                    u32_array(&[7_u32]),
+                    "a",
+                    "",
+                    js_arr([]).into(),
+                    u32_array(&[u32::MAX]),
+                    js_arr([]).into(),
+                    u32_array(&[u32::MAX]),
+                )
                 .into(),
             ),
         ]);
@@ -4032,27 +3909,18 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
             ("revision", 4.into()),
             (
                 "board",
-                {
-                    let b = js_rect_board(1.6, -10., -10., 10., 10.);
-                    js_set(
-                        &b,
-                        "packedModels",
-                        &js_obj([
-                            ("count", 1.into()),
-                            ("ids", "m0".into()),
-                            ("references", "R0".into()),
-                            ("pathTable", js_arr(["p.wrl".into()]).into()),
-                            (
-                                "pathIndices",
-                                js_sys::Uint32Array::from(&[0_u32][..]).into(),
-                            ),
-                            ("sides", detached_u8.into()),
-                            ("transforms", Float32Array::from(&[0.0_f32; 12][..]).into()),
-                        ])
-                        .into(),
-                    );
-                    b
-                }
+                packed_models_board(
+                    packed_board_models_packet(
+                        1,
+                        "m0",
+                        "R0",
+                        js_arr(["p.wrl".into()]).into(),
+                        u32_array(&[0_u32]),
+                        detached_u8.into(),
+                        f32_array(&[0.0_f32; 12]),
+                    )
+                    .into(),
+                )
                 .into(),
             ),
         ]);
@@ -4075,26 +3943,17 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
             ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
             (
                 "packedTemplateBodies",
-                js_obj([
-                    ("count", 0.into()),
-                    ("slots", detached_empty.into()),
-                    (
-                        "templateIds",
-                        js_sys::Uint32Array::new_with_length(0).into(),
-                    ),
-                    ("ids", "".into()),
-                    ("names", "".into()),
-                    ("colorTable", js_arr([]).into()),
-                    (
-                        "colorIndices",
-                        js_sys::Uint32Array::new_with_length(0).into(),
-                    ),
-                    ("explosionGroupTable", js_arr([]).into()),
-                    (
-                        "explosionGroupIndices",
-                        js_sys::Uint32Array::new_with_length(0).into(),
-                    ),
-                ])
+                packed_template_packet(
+                    0,
+                    detached_empty.into(),
+                    js_sys::Uint32Array::new_with_length(0).into(),
+                    "",
+                    "",
+                    js_arr([]).into(),
+                    js_sys::Uint32Array::new_with_length(0).into(),
+                    js_arr([]).into(),
+                    js_sys::Uint32Array::new_with_length(0).into(),
+                )
                 .into(),
             ),
         ]);
@@ -4108,27 +3967,7 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
             ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
             (
                 "packedTemplateBodies",
-                js_obj([
-                    ("count", 0.into()),
-                    ("slots", js_sys::Uint32Array::new_with_length(0).into()),
-                    (
-                        "templateIds",
-                        js_sys::Uint32Array::new_with_length(0).into(),
-                    ),
-                    ("ids", "".into()),
-                    ("names", "".into()),
-                    ("colorTable", js_arr([]).into()),
-                    (
-                        "colorIndices",
-                        js_sys::Uint32Array::new_with_length(0).into(),
-                    ),
-                    ("explosionGroupTable", js_arr([]).into()),
-                    (
-                        "explosionGroupIndices",
-                        js_sys::Uint32Array::new_with_length(0).into(),
-                    ),
-                ])
-                .into(),
+                empty_packed_template_packet().into(),
             ),
         ]);
         renderer
@@ -4144,26 +3983,17 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         ("hidden", js_arr(["hidden-bad".into()]).into()),
         (
             "packedTemplateBodies",
-            js_obj([
-                ("count", 1.into()),
-                ("slots", js_sys::Uint32Array::from(&[0_u32][..]).into()),
-                (
-                    "templateIds",
-                    js_sys::Uint32Array::from(&[999_u32][..]).into(),
-                ),
-                ("ids", "hidden-bad".into()),
-                ("names", "".into()),
-                ("colorTable", js_arr([]).into()),
-                (
-                    "colorIndices",
-                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
-                ),
-                ("explosionGroupTable", js_arr([]).into()),
-                (
-                    "explosionGroupIndices",
-                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
-                ),
-            ])
+            packed_template_packet(
+                1,
+                u32_array(&[0_u32]),
+                u32_array(&[999_u32]),
+                "hidden-bad",
+                "",
+                js_arr([]).into(),
+                u32_array(&[u32::MAX]),
+                js_arr([]).into(),
+                u32_array(&[u32::MAX]),
+            )
             .into(),
         ),
     ]);
@@ -4177,26 +4007,17 @@ fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_vali
         ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
         (
             "packedTemplateModels",
-            js_obj([
-                ("count", 1.into()),
-                ("slots", js_sys::Uint32Array::from(&[0_u32][..]).into()),
-                (
-                    "templateIds",
-                    js_sys::Uint32Array::from(&[999_u32][..]).into(),
-                ),
-                ("ids", "no-board-row".into()),
-                ("names", "".into()),
-                ("colorTable", js_arr([]).into()),
-                (
-                    "colorIndices",
-                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
-                ),
-                ("explosionGroupTable", js_arr([]).into()),
-                (
-                    "explosionGroupIndices",
-                    js_sys::Uint32Array::from(&[u32::MAX][..]).into(),
-                ),
-            ])
+            packed_template_packet(
+                1,
+                u32_array(&[0_u32]),
+                u32_array(&[999_u32]),
+                "no-board-row",
+                "",
+                js_arr([]).into(),
+                u32_array(&[u32::MAX]),
+                js_arr([]).into(),
+                u32_array(&[u32::MAX]),
+            )
             .into(),
         ),
     ]);

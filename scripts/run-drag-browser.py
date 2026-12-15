@@ -262,7 +262,7 @@ class Smoke:
         # Choc is covered by the packaged baked STEP inventory.
         self.click('[aria-label="New matrix assembly"] button:nth-of-type(2)')
         self.button("Create matrix")
-        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])", HIT_AREA), "created matrix", 60)
+        self.wait_for_selector(HIT_AREA, "created matrix", 60)
         self.button("Hide guide")
         self.saved()
         require(any((m["rows"], m["columns"]) == (2, 2) for m in self.project()["matrices"]),
@@ -290,25 +290,34 @@ class Smoke:
             "return !f || f.hidden || f.getBoundingClientRect().height < 1; })()"),
             "tool-dock select flyout collapse", 5)
 
-    def undo(self):
-        trigger = 'button[aria-label="Project"][aria-haspopup="menu"]'
-        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) != "true":
+    def menu_expanded(self, trigger):
+        """Whether a menu trigger currently reports expanded."""
+        return self.evaluate(
+            "document.querySelector(arguments[0])?.getAttribute('aria-expanded')",
+            trigger) == "true"
+
+    def menu_action(self, trigger, flyout_selector, item_selector, name, collapse_label):
+        """Click a menu item through its trigger, opening the popover when
+        collapsed, then wait for the flyout to collapse."""
+        if not self.menu_expanded(trigger):
             self.click(trigger)
-        self.click('[role="menu"][aria-label="Project"] [role="menuitem"]', "Undo")
+        self.click(item_selector, name)
         wait_for(lambda: self.evaluate(
-            "(() => { const m = document.querySelector('[role=\"menu\"][aria-label=\"Project\"]'); "
-            "return !m || m.hidden || m.hasAttribute('inert') || m.getBoundingClientRect().height < 1; })()"),
-            "Project menu collapse after Undo", 5)
+            f"(() => {{ const f = document.querySelector('{flyout_selector}'); "
+            "return !f || f.hidden || f.hasAttribute('inert')"
+            " || f.getBoundingClientRect().height < 1; })()"),
+            collapse_label, 5)
+
+    def undo(self):
+        self.menu_action('button[aria-label="Project"][aria-haspopup="menu"]',
+                         '[role="menu"][aria-label="Project"]',
+                         '[role="menu"][aria-label="Project"] [role="menuitem"]',
+                         "Undo", "Project menu collapse after Undo")
 
     def view_menu(self, name):
-        trigger = '[data-dock-menu="view"]'
-        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) != "true":
-            self.click(trigger)
-        self.click('[data-dock-flyout="view"] [role^="menuitem"]', name)
-        wait_for(lambda: self.evaluate(
-            "(() => { const f = document.querySelector('[data-dock-flyout=\"view\"]'); "
-            "return !f || f.hidden || f.hasAttribute('inert') || f.getBoundingClientRect().height < 1; })()"),
-            "tool-dock view flyout collapse", 5)
+        self.menu_action('[data-dock-menu="view"]', '[data-dock-flyout="view"]',
+                         '[data-dock-flyout="view"] [role^="menuitem"]',
+                         name, "tool-dock view flyout collapse")
 
     def gesture(self, name, selector, scene, *, ctrl=False, cancel=False):
         self.browser.execute_sync("""
@@ -535,14 +544,13 @@ class Smoke:
 
     def open_case_build_menu(self):
         trigger = '[data-dock-menu="build"]'
-        expanded = "document.querySelector(arguments[0])?.getAttribute('aria-expanded')"
         # A trigger click while a dropdown is releasing focus or layout is shifting
         # can land before the menu state settles; retry cleanly on timeout.
         for attempt in range(3):
-            if self.evaluate(expanded, trigger) != "true":
+            if not self.menu_expanded(trigger):
                 self.button("Build")
             try:
-                wait_for(lambda: self.evaluate(expanded, trigger) == "true", "Build menu open", 5)
+                wait_for(lambda: self.menu_expanded(trigger), "Build menu open", 5)
                 return
             except RuntimeError:
                 if attempt == 2:
@@ -550,7 +558,7 @@ class Smoke:
 
     def close_case_build_menu(self):
         trigger = '[data-dock-menu="build"]'
-        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) == "true":
+        if self.menu_expanded(trigger):
             self.button("Build")
 
     def set_case_live_preview(self, enabled):
@@ -1763,10 +1771,9 @@ class Smoke:
             return before
         self.select_option("Mounting style", style)
         wait_for(lambda: (self.persisted_after(before["revision"])
-                          or self.evaluate("!!document.querySelector(arguments[0])",
-                                           CONSTRUCTION_PREVIEW)),
+                          or self.selector_present(CONSTRUCTION_PREVIEW)),
                  f"mounting style {style} save or construction preview", 60)
-        if self.evaluate("!!document.querySelector(arguments[0])", CONSTRUCTION_PREVIEW):
+        if self.selector_present(CONSTRUCTION_PREVIEW):
             self.click(f"{CONSTRUCTION_PREVIEW} button", "Apply")
         return wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                                   and mechanical_mounts(project) == [kind] else None),
@@ -1781,6 +1788,24 @@ class Smoke:
 
     def click_choice(self, group_selector, option):
         self.click(f"{group_selector} button", option)
+
+    def selector_present(self, selector):
+        """Whether `selector` currently matches an element (no waiting)."""
+        return self.evaluate("!!document.querySelector(arguments[0])", selector)
+
+    def wait_for_selector(self, selector, label, timeout=15):
+        """Wait until `selector` matches an element."""
+        return wait_for(lambda: self.selector_present(selector), label, timeout)
+
+    def slider_wait_value(self, selector, target, label, *, moved=False):
+        """Wait until a parametric slider reads `target` (or moves away from
+        it when `moved`), returning the settled value."""
+        def matches(value):
+            delta = abs(value - target)
+            return delta > 1e-9 if moved else delta < 1e-9
+        return wait_for(lambda: (value if (value := self.slider_value_now(selector))
+                                  is not None and matches(value) else None),
+                        label, 15)
 
     def slider_value_now(self, selector):
         """One-shot parametric slider value (None while the slider is missing)."""
@@ -1811,9 +1836,8 @@ class Smoke:
         before = self.slider_value(selector)
         self.focus_slider(selector)
         key(self.browser, ARROW_RIGHT, *(("keyDown", "keyUp") * steps))
-        previewed = wait_for(lambda: (value if (value := self.slider_value_now(selector))
-                                      is not None and abs(value - before) > 1e-9 else None),
-                             f"slider {selector} preview", 15)
+        previewed = self.slider_wait_value(selector, before,
+                                           f"slider {selector} preview", moved=True)
         require(self.project()["revision"] == revision,
                 f"slider {selector} preview committed before Enter")
         return before, previewed
@@ -1951,9 +1975,7 @@ class Smoke:
         Returns the single added part id."""
         before = self.project()
         self.open_workspace("Parts")
-        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
-                                       PARTS_CATALOG_SECTION),
-                 "Parts catalog", 15)
+        self.wait_for_selector(PARTS_CATALOG_SECTION, "Parts catalog")
         if self.choice_pressed(PARTS_FILTER_GROUP) != "Controllers":
             self.click_choice(PARTS_FILTER_GROUP, "Controllers")
         self.set_text_value(PARTS_SEARCH, search_text)
@@ -2021,13 +2043,10 @@ class Smoke:
         tour_before = self.project()
         require(overlap_of(tour_before) is None,
                 "overlap tour fixture already carries an overlap")
-        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
-                                       OVERLAP_JOINT_GROUP),
-                 "Exterior joint choice row", 15)
+        self.wait_for_selector(OVERLAP_JOINT_GROUP, "Exterior joint choice row")
         require(self.choice_pressed(OVERLAP_JOINT_GROUP) == "Flush",
                 "Exterior joint did not start on Flush")
-        require(not self.evaluate("!!document.querySelector(arguments[0])",
-                                  OVERLAP_DROP_SLIDER),
+        require(not self.selector_present(OVERLAP_DROP_SLIDER),
                 "Skirt drop slider visible on a Flush joint")
 
         # --- Overlapping adopts the shared defaults and reveals dimension sliders.
@@ -2043,8 +2062,7 @@ class Smoke:
                 f"Overlapping did not adopt the shared defaults: {overlap}")
         for selector in (OVERLAP_DROP_SLIDER, OVERLAP_THICKNESS_SLIDER,
                          OVERLAP_RADIAL_SLIDER, OVERLAP_EDGE_SLIDER):
-            wait_for(lambda s=selector: self.evaluate("!!document.querySelector(arguments[0])", s),
-                     f"overlap slider {selector}", 15)
+            self.wait_for_selector(selector, f"overlap slider {selector}")
         require(self.choice_pressed(OVERLAP_JOINT_GROUP) == "Overlapping",
                 "Exterior joint did not stay on Overlapping after save")
         print("PASS Case overlap joint switch with shared defaults", flush=True)
@@ -2055,9 +2073,8 @@ class Smoke:
         require(abs(previewed - (before_drop + 0.5)) < 1e-6,
                 f"Skirt drop preview step was not +0.5 mm: {before_drop} -> {previewed}")
         key(self.browser, ESCAPE, "keyDown", "keyUp")
-        wait_for(lambda: (value if (value := self.slider_value_now(OVERLAP_DROP_SLIDER))
-                          is not None and abs(value - before_drop) < 1e-9 else None),
-                 "Skirt drop Escape revert", 15)
+        self.slider_wait_value(OVERLAP_DROP_SLIDER, before_drop,
+                               "Skirt drop Escape revert")
         require(self.project()["revision"] == revision,
                 "Skirt drop Escape revert committed a revision")
         _, previewed = self.slider_preview(OVERLAP_DROP_SLIDER, 2)
@@ -2072,13 +2089,11 @@ class Smoke:
         require((seam.get("thicknessMm"), seam.get("widthMm")) == (0.8, 1.0),
                 f"seam gasket did not adopt 0.8 x 1.0 defaults: {seam}")
         for selector in (SEAM_GASKET_THICKNESS_SLIDER, SEAM_GASKET_WIDTH_SLIDER):
-            wait_for(lambda s=selector: self.evaluate("!!document.querySelector(arguments[0])", s),
-                     f"seam gasket slider {selector}", 15)
+            self.wait_for_selector(selector, f"seam gasket slider {selector}")
         ungasketed = self.set_toggle_field("Seam gasket", False)
         require((overlap_of(ungasketed) or {}).get("seamGasket") is None,
                 "disabling Seam gasket kept a persisted seamGasket")
-        require(not self.evaluate("!!document.querySelector(arguments[0])",
-                                  SEAM_GASKET_THICKNESS_SLIDER),
+        require(not self.selector_present(SEAM_GASKET_THICKNESS_SLIDER),
                 "Gasket thickness slider visible with Seam gasket off")
         print("PASS Case overlap seam gasket toggle and defaults", flush=True)
 
@@ -2090,8 +2105,7 @@ class Smoke:
                  "Flush joint save", 60)
         require(self.choice_pressed(OVERLAP_JOINT_GROUP) == "Flush",
                 "Exterior joint did not return to Flush")
-        require(not self.evaluate("!!document.querySelector(arguments[0])",
-                                  OVERLAP_DROP_SLIDER),
+        require(not self.selector_present(OVERLAP_DROP_SLIDER),
                 "Skirt drop slider visible after returning to Flush")
         self.restore_project(tour_before)
         print("PASS Case overlap Flush and exact restore", flush=True)
@@ -2106,9 +2120,7 @@ class Smoke:
         tour_before = self.project()
         self.select_mounting_style("Sandwich")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry for Sandwich", 120)
-        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
-                                       SANDWICH_HEIGHT_SLIDER),
-                 "Top case height slider", 15)
+        self.wait_for_selector(SANDWICH_HEIGHT_SLIDER, "Top case height slider")
         for label in ("Top case elevation", "Top case wall thickness",
                       "Minimum recommended height"):
             require(wait_for(lambda l=label: self.kv_value(l), f"{label} readout", 15),
@@ -2173,9 +2185,7 @@ class Smoke:
         controller. Runs last; prior 2x2 tours keep their fixture."""
         tour_before = self.project()
         self.open_openings_section()
-        wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
-                                       MOUNTING_SECTION),
-                 "MCU mounting section", 15)
+        self.wait_for_selector(MOUNTING_SECTION, "MCU mounting section")
         title = self.evaluate("""(() => {
             const section = document.querySelector(arguments[0]);
             return section?.querySelector('h3')?.textContent.trim() ?? null;
@@ -2197,9 +2207,8 @@ class Smoke:
             self.add_controller_via_catalog()
             self.open_workspace("Case")
             self.open_openings_section()
-            wait_for(lambda: self.evaluate("!!document.querySelector(arguments[0])",
-                                           MOUNTING_SECTION),
-                     "MCU mounting section after controller placement", 15)
+            self.wait_for_selector(MOUNTING_SECTION,
+                                     "MCU mounting section after controller placement")
             cards = wait_for(lambda: ((count,) if (count := self.mounting_card_count())
                                       is not None and count >= 1 else None),
                              "MCU mounting cards after controller placement", 30)[0]
