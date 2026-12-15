@@ -5,6 +5,16 @@ use boardstudio_application::{SessionEpoch, SnapshotToken};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+pub(super) fn flipped_hardware() -> HardwareConfiguration {
+    serde_json::from_value(serde_json::json!({
+        "instances": [{
+            "id":"right", "name":"Right", "boardId":"board",
+            "half":"right", "role":"central", "flipped":true
+        }]
+    }))
+    .unwrap()
+}
+
 #[test]
 fn pcb_source_capture_keeps_original_reference_and_composes_physical_reflection_once() {
     let mut document = ProjectDoc::empty("source-doc", "PCB source");
@@ -34,15 +44,7 @@ fn pcb_source_capture_keeps_original_reference_and_composes_physical_reflection_
         elevation: 3.,
         model_assets: Default::default(),
     });
-    document.hardware = Some(
-        serde_json::from_value(serde_json::json!({
-            "topology":"unibody","transport":"none","boards":[],"instances":[{
-                "id":"right","name":"Right","boardId":"board","half":"right","role":"central",
-                "flipped":true,"controllerPartId":null,"mechanical":null
-            }]
-        }))
-        .unwrap(),
-    );
+    document.hardware = Some(flipped_hardware());
     let opened = CoreEngine::new()
         .open(document)
         .expect("source fixture must open");
@@ -411,12 +413,7 @@ fn closure_proposals_follow_accepted_project_lifetime() {
 #[test]
 fn carried_preparation_follows_physical_scope_and_cache_eviction() {
     let (mut snapshot, board_scope) = cache_fixture();
-    Arc::make_mut(&mut snapshot.document).hardware = Some(
-        serde_json::from_value(serde_json::json!({
-            "instances": [{"id":"right", "name":"Right", "boardId":"board", "half":"right", "role":"central", "flipped":true}]
-        }))
-        .unwrap(),
-    );
+    Arc::make_mut(&mut snapshot.document).hardware = Some(flipped_hardware());
     let instance_scope = Scope {
         instance_id: Some("right".into()),
         scope_epoch: 1,

@@ -74,7 +74,12 @@ fn pcb_source_capture_blocks_unusable_sources_and_missing_targets() {
 
 #[test]
 fn case_inputs_reject_targets_that_are_missing_or_belong_to_another_board() {
-    let (snapshot, _) = snapshot_with_reference(&"0".repeat(64), 1.);
+    let (mut snapshot, _) = snapshot_with_reference(&"0".repeat(64), 1.);
+    let doc = Arc::make_mut(&mut snapshot.document);
+    let mut other = doc.boards[0].clone();
+    other.id = "other-board".into();
+    doc.boards.push(other);
+    doc.hardware = Some(super::tests::flipped_hardware());
     let inputs = captured_case_inputs_cached(&snapshot, &scope("board", None)).unwrap();
     assert_eq!(inputs.0.id, snapshot.document.id);
     assert_eq!(inputs.1.revision, snapshot.document.revision);
@@ -84,6 +89,11 @@ fn case_inputs_reject_targets_that_are_missing_or_belong_to_another_board() {
             Err(CadJobError::Blocked(_))
         ));
     }
+    assert!(captured_case_inputs_cached(&snapshot, &scope("board", Some("right"))).is_ok());
+    assert!(matches!(
+        captured_case_inputs_cached(&snapshot, &scope("other-board", Some("right"))),
+        Err(CadJobError::Stale(_))
+    ));
     let mut stale = scope("board", None);
     stale.document_id = "other".into();
     assert!(matches!(
