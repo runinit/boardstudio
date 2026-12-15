@@ -625,6 +625,29 @@ pub struct PlacementDraft {
     closure_mount_top_z: Option<f64>,
 }
 
+/// The two committed collections for one edit, borrowed only for this comparison.
+struct MountChanges<'a> {
+    current: Vec<&'a Mount>,
+    previous: Vec<&'a Mount>,
+    materialize_all: bool,
+}
+
+impl MountChanges<'_> {
+    fn writes(&self, mount: &Mount) -> bool {
+        self.current.contains(&mount) && (self.materialize_all || !self.previous.contains(&mount))
+    }
+}
+
+// Regeneration can reorder the same sites. Preview compares against the live
+// snapshot without cloning mounts or allocating a second draft.
+fn mounts_differ<'a>(
+    mut current: impl Iterator<Item = &'a Mount> + Clone,
+    previous: impl Iterator<Item = &'a Mount> + Clone,
+) -> bool {
+    current.clone().count() != previous.clone().count()
+        || current.any(|mount| !previous.clone().any(|known| known == mount))
+}
+
 impl PlacementDraft {
     /// Seeds a standalone draft from explicit candidates (preserving defaults
     /// for removed rails and closure pin tracking). A standalone draft has no
@@ -919,34 +942,32 @@ impl PlacementDraft {
         collections
     }
 
-    pub(super) fn mounts(&self, collection: MountCollection) -> Vec<Mount> {
+    fn mount_candidates(
+        &self,
+        collection: MountCollection,
+    ) -> impl Iterator<Item = (&PlacementCandidate, &Mount)> + Clone {
         self.candidates
             .iter()
-            .filter_map(|candidate| match &candidate.item {
+            .filter_map(move |candidate| match &candidate.item {
                 PlacementItem::Mount {
                     mount,
                     collection: owner,
-                } if *owner == collection => Some(mount.clone()),
+                } if *owner == collection => Some((candidate, mount)),
                 _ => None,
             })
+    }
+
+    pub(super) fn mounts(&self, collection: MountCollection) -> Vec<Mount> {
+        self.mount_candidates(collection)
+            .map(|(_, mount)| mount.clone())
             .collect()
     }
 
-    fn committed_mounts(&self, collection: MountCollection) -> Vec<Mount> {
-        if collection == MountCollection::Closure && self.track_closure_pins {
-            self.candidates
-                .iter()
-                .filter_map(|candidate| match &candidate.item {
-                    PlacementItem::Mount {
-                        mount,
-                        collection: MountCollection::Closure,
-                    } if candidate.pinned => Some(mount.clone()),
-                    _ => None,
-                })
-                .collect()
-        } else {
-            self.mounts(collection)
-        }
+    fn committed_mounts(&self, collection: MountCollection) -> Vec<&Mount> {
+        let pins_only = collection == MountCollection::Closure && self.track_closure_pins;
+        self.mount_candidates(collection)
+            .filter_map(|(candidate, mount)| (!pins_only || candidate.pinned).then_some(mount))
+            .collect()
     }
 
     fn supports(&self) -> impl Iterator<Item = &MechanicalGasketSupport> {
@@ -967,44 +988,40 @@ impl PlacementDraft {
             })
     }
 
-    fn mounts_equal_unordered(a: &[Mount], b: &[Mount]) -> bool {
-        a.len() == b.len()
-            && a.iter().all(|mount| b.contains(mount))
-            && b.iter().all(|mount| a.contains(mount))
-    }
-
-    fn mounts_collection_changed(
-        &self,
-        base: &PlacementDraft,
+    fn mount_changes<'a>(
+        &'a self,
+        base: &'a Self,
         collection: MountCollection,
-    ) -> bool {
-        !Self::mounts_equal_unordered(
-            &self.committed_mounts(collection),
-            &base.committed_mounts(collection),
-        )
+    ) -> Option<MountChanges<'a>> {
+        let current = self.committed_mounts(collection);
+        let previous = base.committed_mounts(collection);
+        // Lowering also checks the reverse direction for drafts with repeated entries.
+        if !mounts_differ(current.iter().copied(), previous.iter().copied())
+            && previous.iter().all(|mount| current.contains(mount))
+        {
+            return None;
+        }
+        Some(MountChanges {
+            current,
+            previous,
+            materialize_all: collection == MountCollection::Closure
+                && self.closures_were_unauthored,
+        })
     }
 
     /// True when applying this draft against `base` will emit `SetClosureMounts`
     /// for previously unauthored closure mounts (including order-insensitive
     /// edits such as additions, moves, or removal-only changes).
     pub fn will_materialize_unauthored_closures(&self, base: &PlacementDraft) -> bool {
-        self.closures_were_unauthored
-            && self.mounts_collection_changed(base, MountCollection::Closure)
+        self.mount_changes(base, MountCollection::Closure)
+            .is_some_and(|changes| changes.materialize_all)
     }
 
     /// Unchanged candidate IDs in `self` that lowering against `base` will
     /// persist on Apply (newly materialized unauthored closures, newly pinned
     /// discrete magnets, or newly pinned magnetic rails).
     pub fn materialized_item_ids(&self, base: &PlacementDraft) -> Vec<String> {
-        let closures_changed = self.mounts_collection_changed(base, MountCollection::Closure);
-        let (committed_closures, base_committed_closures) = if closures_changed {
-            (
-                self.committed_mounts(MountCollection::Closure),
-                base.committed_mounts(MountCollection::Closure),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let closures = self.mount_changes(base, MountCollection::Closure);
         let current_pinned_rails = self.pinned_rails();
         let base_pinned_rails = base.pinned_rails();
         let mut ids = Vec::new();
@@ -1017,11 +1034,9 @@ impl PlacementDraft {
                 PlacementItem::Mount {
                     mount,
                     collection: MountCollection::Closure,
-                } if closures_changed => {
-                    committed_closures.contains(mount)
-                        && (self.closures_were_unauthored
-                            || !base_committed_closures.contains(mount))
-                }
+                } => closures
+                    .as_ref()
+                    .is_some_and(|changes| changes.writes(mount)),
                 PlacementItem::MagneticRail { rail } => current_pinned_rails
                     .get(rail.id.as_str())
                     .is_some_and(|anchor| base_pinned_rails.get(rail.id.as_str()) != Some(anchor)),
@@ -1041,39 +1056,17 @@ impl PlacementDraft {
     pub fn pair_affected_items<'a>(&'a self, base: &'a PlacementDraft) -> Vec<&'a PlacementItem> {
         let mut items = Vec::new();
         for collection in [MountCollection::Suspension, MountCollection::Closure] {
-            if !self.mounts_collection_changed(base, collection) {
+            let Some(changes) = self.mount_changes(base, collection) else {
                 continue;
-            }
-            let committed = self.committed_mounts(collection);
-            let base_committed = base.committed_mounts(collection);
-            let materialize_all =
-                collection == MountCollection::Closure && self.closures_were_unauthored;
-            for candidate in &self.candidates {
-                let PlacementItem::Mount {
-                    mount,
-                    collection: owner,
-                } = &candidate.item
-                else {
-                    continue;
-                };
-                if *owner != collection || !committed.contains(mount) {
-                    continue;
-                }
-                if materialize_all || !base_committed.contains(mount) {
+            };
+            for (candidate, mount) in self.mount_candidates(collection) {
+                if changes.writes(mount) {
                     items.push(&candidate.item);
                 }
             }
-            for candidate in &base.candidates {
-                let PlacementItem::Mount {
-                    mount,
-                    collection: owner,
-                } = &candidate.item
-                else {
-                    continue;
-                };
-                if *owner == collection
-                    && base_committed.contains(mount)
-                    && !committed.iter().any(|current| current.id == mount.id)
+            for (candidate, mount) in base.mount_candidates(collection) {
+                if changes.previous.contains(&mount)
+                    && !changes.current.iter().any(|current| current.id == mount.id)
                 {
                     items.push(&candidate.item);
                 }
@@ -1311,12 +1304,11 @@ impl PlacementDraft {
             }
         }
         for collection in collections {
-            if !self.mounts_collection_changed(base, collection) {
+            let Some(changes) = self.mount_changes(base, collection) else {
                 continue;
-            }
-            let mut mounts = self.committed_mounts(collection);
-            if collection == MountCollection::Closure
-                && self.closures_were_unauthored
+            };
+            let mut mounts: Vec<_> = changes.current.into_iter().cloned().collect();
+            if changes.materialize_all
                 && let (Some(floor_z), Some(plate_bottom)) =
                     (candidate_floor_z, self.closure_mount_top_z)
             {
@@ -2302,45 +2294,23 @@ impl PlacementEvaluator {
         {
             return false;
         }
-        let accepted_count = self
+        let mut accepted = self
             .snapshot
             .mounts
             .iter()
-            .filter(|(_, collection)| *collection == MountCollection::Closure)
-            .count();
-        let draft_count = draft
-            .candidates
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c.item,
-                    PlacementItem::Mount {
-                        collection: MountCollection::Closure,
-                        ..
-                    }
-                )
-            })
-            .count();
-        let accepted_contains = |mount: &Mount| {
-            self.snapshot.mounts.iter().any(|(accepted, collection)| {
-                *collection == MountCollection::Closure && accepted == mount
-            })
-        };
-        let draft_differs = draft_count != accepted_count
-            || draft.candidates.iter().any(|c| match &c.item {
-                PlacementItem::Mount {
-                    mount,
-                    collection: MountCollection::Closure,
-                } => !accepted_contains(mount),
-                _ => false,
+            .filter_map(|(mount, collection)| {
+                (*collection == MountCollection::Closure).then_some(mount)
             });
-        draft_differs
+        let current = draft
+            .mount_candidates(MountCollection::Closure)
+            .map(|(_, mount)| mount);
+        mounts_differ(current, accepted.clone())
             || matches!(
                 extra_item,
                 Some(PlacementItem::Mount {
                     mount,
                     collection: MountCollection::Closure,
-                }) if !accepted_contains(mount)
+                }) if !accepted.any(|known| known == mount)
             )
     }
 

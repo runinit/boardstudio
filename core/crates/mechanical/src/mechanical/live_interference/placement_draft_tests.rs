@@ -680,6 +680,20 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
             .is_empty()
     );
 
+    let mut cleared = base.clone();
+    assert!(cleared.remove("c1"));
+    assert_eq!(
+        cleared.pair_affected_items(&base),
+        [&base.get("c1").unwrap().item]
+    );
+    assert!(cleared.materialized_item_ids(&base).is_empty());
+    let edits = cleared.commit_edits(&base, &board_target(), None).unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(
+        edits[0].change,
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![]))
+    );
+
     let mut next = base.clone();
     next.place(closure("c2", v(95.0, 55.0)));
     next.place(PlacementItem::GasketSupport {
@@ -5269,6 +5283,15 @@ fn reordered_unauthored_closures_after_pin_and_regenerate_do_not_materialize() {
     let regenerated = draft.regenerate_unpinned(&ev, suggestions);
     assert_eq!(regenerated.candidates[0].item.id(), second_id);
     assert!(!regenerated.will_materialize_unauthored_closures(&base));
+    assert!(!ev.draft_materializes_unauthored_closures(&regenerated, None));
+    assert!(regenerated.materialized_item_ids(&base).is_empty());
+    assert!(regenerated.pair_affected_items(&base).is_empty());
+    let mut moved = regenerated.candidates[0].item.clone();
+    let PlacementItem::Mount { mount, .. } = &mut moved else {
+        unreachable!()
+    };
+    mount.at.x += 1.0;
+    assert!(ev.draft_materializes_unauthored_closures(&regenerated, Some(&moved)));
     let edits = regenerated
         .commit_edits_with_floor(
             &base,
