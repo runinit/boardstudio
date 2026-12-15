@@ -14,31 +14,15 @@ pub(super) fn build_live_snapshot_impl(
     assembly: &MechanicalAssembly,
 ) -> LiveClearanceSnapshot {
     let config = &inputs.configuration;
-    // Pre-resolve evaluated under-controller mounts once (same `evaluated_part`
-    // contacts as committed resolve) so draft fit filters identically.
-    let mut under_controller_mounts = std::collections::BTreeMap::new();
-    for part in document.parts.iter().filter(|part| {
-        document.definitions.iter().any(|definition| {
-            definition.id == part.definition_id && definition.kind == PartKind::Controller
-        })
-    }) {
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
-            continue;
-        };
-        let resolved =
-            boardstudio_core_mechanical_base::mechanical::battery_under_controller::resolve_under_controller_mount(
-                document,
-                &config.board_id,
-                part,
-                definition,
-                config.pcb_thickness,
-            );
-        under_controller_mounts.insert(part.id.clone(), resolved);
-    }
+    // Pre-resolve evaluated under-controller mounts once (same target/board
+    // checks and `evaluated_part` contacts as committed resolve) so draft fit
+    // blocks cross-board targets and filters same-board hardware identically.
+    let under_controller_mounts =
+        boardstudio_core_mechanical_base::mechanical::battery_under_controller::resolve_board_under_controller_mounts(
+            document,
+            &config.board_id,
+            config.pcb_thickness,
+        );
     let live = assembly.live_placement.as_ref();
     let base_rings = live.map_or_else(
         || inputs.board_contours.clone(),

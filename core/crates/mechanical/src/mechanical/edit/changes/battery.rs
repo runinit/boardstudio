@@ -38,19 +38,13 @@ fn auto_seat_under_controller(
             "Auto-place reached under-controller seating without a controller target.".into(),
         );
     };
-    let resolved_target = under_controller::resolve_under_controller_target(
+    let resolved = under_controller::resolve_under_controller_target_mount(
         document,
         &configuration.board_id,
         part_id,
+        configuration.pcb_thickness,
     )
     .map_err(|error| error.message())?;
-    let resolved = under_controller::resolve_under_controller_mount(
-        document,
-        &configuration.board_id,
-        resolved_target.part,
-        resolved_target.definition,
-        configuration.pcb_thickness,
-    );
     if let Some(diagnostic) = under_controller::mount_diagnostic(
         part_id,
         resolved.mount_error.as_ref(),
@@ -58,8 +52,7 @@ fn auto_seat_under_controller(
     ) {
         return Err(diagnostic.message);
     }
-    let (Some(mount), Some(corridor)) = (resolved.mount.as_ref(), resolved.corridor.as_ref())
-    else {
+    let Some((mount, corridor)) = resolved.ready() else {
         return Err(format!(
             "Controller {part_id:?} has no socket corridor to seat the battery in."
         ));

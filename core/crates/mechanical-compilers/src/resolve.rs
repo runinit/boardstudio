@@ -26,7 +26,9 @@ use boardstudio_core_mechanical_base::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitContext, BatteryFitFinding, supports_flat_floor_pocket,
     violation_display_decimals,
 };
-use boardstudio_core_mechanical_base::mechanical::battery_under_controller::solve_placed_battery_fit;
+use boardstudio_core_mechanical_base::mechanical::battery_under_controller::{
+    UnderControllerMount, solve_battery_fit_with_resolved_mount,
+};
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -261,6 +263,7 @@ struct ResolvedBatteryAndDatums {
     foam_exclusions: Vec<Contour>,
     underside_tilt: Option<SlopedUnderside>,
     fit_findings: Vec<BatteryFitFinding>,
+    under_controller_mount: Option<UnderControllerMount>,
 }
 
 /// Battery and datum phase: resolve the battery space, solve the canonical
@@ -276,7 +279,9 @@ fn resolve_battery_and_datums(
     frame_contours: &[Contour],
     base_board_contours: Option<&[Contour]>,
 ) -> Option<ResolvedBatteryAndDatums> {
-    let foam_exclusions = resolve_battery_space(resolver, contours)?.foam_exclusions;
+    let space = resolve_battery_space(resolver, contours)?;
+    let foam_exclusions = space.foam_exclusions;
+    let under_controller_mount = space.under_controller_mount;
     resolver.result.battery = resolver.config.battery.clone();
     let (occupied_floor_z, occupied_bands) =
         outline_prep::occupied_bands_and_floor(resolver.config, component_volumes);
@@ -289,8 +294,7 @@ fn resolve_battery_and_datums(
         .active_closure_mounts()
         .map(|m| m.mount.clone())
         .collect();
-    let fit = solve_placed_battery_fit(
-        resolver.document,
+    let fit = solve_battery_fit_with_resolved_mount(
         &BatteryFitContext {
             config,
             nominal_floor_z: floor_z,
@@ -311,6 +315,7 @@ fn resolve_battery_and_datums(
         },
         config.battery.as_ref(),
         keepouts,
+        under_controller_mount.as_ref(),
     );
     let datums = fit.datums;
     let live = LiveBatteryFitContext {
@@ -395,6 +400,7 @@ fn resolve_battery_and_datums(
         foam_exclusions,
         underside_tilt: fit.underside_tilt,
         fit_findings: fit.findings,
+        under_controller_mount,
     })
 }
 
@@ -702,6 +708,7 @@ fn populate_live_placement(
     magnetic_shell: Option<LiveMagneticShell>,
     battery_underside_plane: Option<SlopedPlaneSpec>,
     mut battery_fit: Option<LiveBatteryFitContext>,
+    under_controller_mount: Option<&UnderControllerMount>,
 ) {
     let config = resolver.config;
     let gasket_spec = GasketSpec::of(&config.architecture);
@@ -920,8 +927,7 @@ fn populate_live_placement(
                 .active_closure_mounts()
                 .map(|m| m.mount.clone())
                 .collect();
-            let final_fit = solve_placed_battery_fit(
-                resolver.document,
+            let final_fit = solve_battery_fit_with_resolved_mount(
                 &BatteryFitContext {
                     config,
                     nominal_floor_z: live_fit.nominal_floor_z,
@@ -938,6 +944,7 @@ fn populate_live_placement(
                 },
                 Some(battery),
                 keepouts,
+                under_controller_mount,
             );
             keepouts
                 .set_battery_z_range(final_fit.collision_z_band.0, final_fit.collision_z_band.1);
@@ -1088,6 +1095,7 @@ fn resolve_pipeline(
                 None,
                 None,
                 None,
+                None,
             );
         }
         return (resolver.result, None, stage1_only());
@@ -1154,6 +1162,7 @@ fn resolve_pipeline(
         foam_exclusions,
         underside_tilt,
         fit_findings,
+        under_controller_mount,
     }) = resolve_battery_and_datums(
         &mut resolver,
         &mut keepouts,
@@ -1173,6 +1182,7 @@ fn resolve_pipeline(
                 None,
                 Vec::new(),
                 Vec::new(),
+                None,
                 None,
                 None,
                 None,
@@ -1309,6 +1319,7 @@ fn resolve_pipeline(
         compiled_phase.live_magnetic_shell,
         battery_underside_plane,
         Some(live_fit),
+        under_controller_mount.as_ref(),
     );
     let prepared = prepared.filter(|_| !resolver.result.generation_blocked);
     // Plate finalization updates separate contours and findings. The case IR

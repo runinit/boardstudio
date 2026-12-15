@@ -135,18 +135,14 @@ fn under_controller_hardware_blocks_pocket(
     let BatteryPlacement::UnderController { part_id } = &battery.placement else {
         return false;
     };
-    let Ok(target) =
-        under::resolve_under_controller_target(ctx.document, &ctx.config.board_id, part_id)
-    else {
-        return false;
-    };
-    let resolved = under::resolve_under_controller_mount(
+    let Ok(resolved) = under::resolve_under_controller_target_mount(
         ctx.document,
         &ctx.config.board_id,
-        target.part,
-        target.definition,
+        part_id,
         ctx.config.pcb_thickness,
-    );
+    ) else {
+        return false;
+    };
     let Some(mount) = resolved.mount.as_ref() else {
         return false;
     };
