@@ -1,12 +1,15 @@
 use super::*;
 use crate::case_generation_lifecycle::CaseSceneFidelity;
 use crate::runtime::CollisionCheckInput;
+use crate::shared_viewer::{HandleGesturePhase, ViewerHandleTarget};
 use crate::test_support::{PlacementBag, gasket_architecture, mount_placement_bag};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::test_support::{SettingsBag, mount_settings_bag};
 use boardstudio_application::{AcceptedSnapshot, SnapshotToken};
+use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_model::model::{
-    MechanicalConfiguration, Mount, MountKind, PreparedCaseAssemblyIR, Vec2,
+    CaseClosureSpec, GasketCarrier, GasketStyle, MechanicalConfiguration, Mount, MountKind,
+    PlateMode, PreparedCaseAssemblyIR, Vec2,
 };
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
@@ -34,6 +37,17 @@ fn single_boss(at: Vec2) -> MechanicalConfiguration {
         boss_diameter: Some(4.5),
         height: Some(3.0),
     }];
+    mech
+}
+
+fn plated_gasket(closure: CaseClosureSpec) -> MechanicalConfiguration {
+    let mut mech = default_mech_config("board");
+    mech.architecture = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        closure,
+    );
     mech
 }
 
@@ -341,12 +355,80 @@ fn gesture_scene(runtime: &Runtime) -> (Rc<CadScene>, ViewerIdentity) {
     (scene, identity)
 }
 
+fn enter_placement(
+    runtime: &Runtime,
+    scope: &Scope,
+    edit_group: usize,
+) -> (VirtualDom, PlacementBag) {
+    let (dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
+    bag.controller
+        .enter(
+            runtime,
+            scope,
+            edit_group,
+            Some(bag.transient),
+            Some(&bag.bridge),
+            None,
+        )
+        .unwrap();
+    (dom, bag)
+}
+
+fn axis_aligned_handle(
+    id: String,
+    [x, y]: [f32; 2],
+    length: f32,
+    target: ViewerHandleTarget,
+) -> ViewerHandle {
+    ViewerHandle {
+        id,
+        x,
+        y,
+        z: 1.0,
+        tangent_x: 1.0,
+        tangent_y: 0.0,
+        normal_x: 0.0,
+        normal_y: 1.0,
+        length,
+        invalid: false,
+        target,
+    }
+}
+
+fn placement_gesture<'a>(
+    runtime: &'a Rc<Runtime>,
+    scene: &'a CadScene,
+    identity: &'a ViewerIdentity,
+    bag: &'a PlacementBag,
+    handle: ViewerHandle,
+) -> impl Fn(HandleGesturePhase, Option<[f32; 3]>) + 'a {
+    let gesture = RefCell::new(CaseDrag::default());
+    move |phase, point| {
+        handle_case_gesture(
+            CaseGestureContext {
+                scene,
+                identity,
+                settings: None,
+                handles: std::slice::from_ref(&handle),
+                gesture: &gesture,
+                preview: bag.preview,
+                message: bag.message,
+                selection: bag.selection,
+                runtime,
+                live_preview: true,
+                placement: bag.controller,
+                transient: None,
+                bridge: None,
+            },
+            phase,
+            &handle.id,
+            point,
+        );
+    }
+}
+
 #[test]
 fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
-    use crate::case_handles::{ViewerHandle, ViewerHandleTarget};
-    use crate::shared_viewer::HandleGesturePhase;
-    use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
-
     let runtime = open_case(
         "case-placement-drag",
         [80., 60.],
@@ -355,82 +437,24 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
     let (scene, identity) = gesture_scene(&runtime);
     let initial_rev = identity.revision;
 
-    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
+    let (_dom, bag) = enter_placement(&runtime, &scene.scope, 1);
+    let controller = bag.controller;
 
-    let PlacementBag {
-        controller,
-        transient: transient_sig,
-        message: gesture_msg,
-        preview: handle_preview,
-        selection,
-        bridge,
-        reg: _reg,
-        ..
-    } = bag;
-
-    controller
-        .enter(
-            &runtime,
-            &scene.scope,
-            1,
-            Some(transient_sig),
-            Some(&bridge),
-            None,
-        )
-        .unwrap();
-
-    let handles = vec![ViewerHandle {
-        id: "case-mount:suspension/m1".into(),
-        x: 20.0,
-        y: 20.0,
-        z: 1.0,
-        tangent_x: 1.0,
-        tangent_y: 0.0,
-        normal_x: 0.0,
-        normal_y: 1.0,
-        length: 7.5,
-        invalid: false,
-        target: ViewerHandleTarget::Mount {
+    let handle = axis_aligned_handle(
+        "case-mount:suspension/m1".into(),
+        [20.0, 20.0],
+        7.5,
+        ViewerHandleTarget::Mount {
             owner: Collection::Suspension,
             mount_id: "m1".into(),
         },
-    }];
-    let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let make_ctx = || CaseGestureContext {
-        scene: &scene,
-        identity: &identity,
-        settings: None,
-        handles: &handles,
-        gesture: &gesture,
-        preview: handle_preview,
-        message: gesture_msg,
-        selection,
-        runtime: &runtime,
-        live_preview: true,
-        placement: controller,
-        transient: None,
-        bridge: None,
-    };
+    );
+    let send = placement_gesture(&runtime, &scene, &identity, &bag, handle);
 
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Start,
-        "case-mount:suspension/m1",
-        Some([20.0, 20.0, 0.0]),
-    );
+    send(HandleGesturePhase::Start, Some([20.0, 20.0, 0.0]));
     assert_eq!(controller.selected_id().as_deref(), Some("m1"));
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Move,
-        "case-mount:suspension/m1",
-        Some([34.5, 22.0, 0.0]),
-    );
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::End,
-        "case-mount:suspension/m1",
-        Some([35.0, 22.0, 0.0]),
-    );
+    send(HandleGesturePhase::Move, Some([34.5, 22.0, 0.0]));
+    send(HandleGesturePhase::End, Some([35.0, 22.0, 0.0]));
     // Must update draft in-place without committing to Runtime!
     let m1_after_end = controller.candidate("m1").unwrap();
     assert!((m1_after_end.item.at().x - 35.0).abs() < 1e-6);
@@ -442,25 +466,10 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
     );
 
     // Start -> Move -> Cancel restores only the dragged item inside the open session.
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Start,
-        "case-mount:suspension/m1",
-        Some([35.0, 22.0, 0.0]),
-    );
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Move,
-        "case-mount:suspension/m1",
-        Some([42.0, 28.0, 0.0]),
-    );
+    send(HandleGesturePhase::Start, Some([35.0, 22.0, 0.0]));
+    send(HandleGesturePhase::Move, Some([42.0, 28.0, 0.0]));
     assert!((controller.candidate("m1").unwrap().item.at().x - 42.0).abs() < 1e-6);
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Cancel,
-        "case-mount:suspension/m1",
-        None,
-    );
+    send(HandleGesturePhase::Cancel, None);
     assert!(controller.is_active());
     assert!((controller.candidate("m1").unwrap().item.at().x - 35.0).abs() < 1e-6);
     assert!((controller.candidate("m1").unwrap().item.at().y - 22.0).abs() < 1e-6);
@@ -468,45 +477,13 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
 
 #[test]
 fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
-    use crate::case_handles::ViewerHandleTarget;
-    use crate::shared_viewer::HandleGesturePhase;
-    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
-    use boardstudio_model::model::{CaseClosureSpec, GasketCarrier, GasketStyle, PlateMode};
-
-    let mut mech = default_mech_config("board");
-    mech.architecture = gasket_architecture(
-        GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        CaseClosureSpec::default_magnetic_rails(),
-    );
+    let mech = plated_gasket(CaseClosureSpec::default_magnetic_rails());
     let runtime = open_case("case-rail-drag", [120., 80.], mech);
     let (scene, identity) = gesture_scene(&runtime);
     let initial_rev = identity.revision;
 
-    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
-
-    let PlacementBag {
-        controller,
-        transient: transient_sig,
-        message: gesture_msg,
-        preview: handle_preview,
-        selection,
-        bridge,
-        reg: _reg,
-        ..
-    } = bag;
-
-    controller
-        .enter(
-            &runtime,
-            &scene.scope,
-            1,
-            Some(transient_sig),
-            Some(&bridge),
-            None,
-        )
-        .unwrap();
+    let (_dom, bag) = enter_placement(&runtime, &scene.scope, 1);
+    let controller = bag.controller;
 
     let rail = controller
         .candidates()
@@ -525,9 +502,8 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         _ => panic!("expected rail"),
     };
 
-    let handle_id = format!("mag-rail-handle:{rail_id}");
-    let handles = vec![ViewerHandle {
-        id: handle_id.clone(),
+    let handle = ViewerHandle {
+        id: format!("mag-rail-handle:{rail_id}"),
         x: start_rail.channel_center.x as f32,
         y: start_rail.channel_center.y as f32,
         z: 3.8,
@@ -540,33 +516,16 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         target: ViewerHandleTarget::MagneticRail {
             rail_id: rail_id.clone(),
         },
-    }];
-    let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let make_ctx = || CaseGestureContext {
-        scene: &scene,
-        identity: &identity,
-        settings: None,
-        handles: &handles,
-        gesture: &gesture,
-        preview: handle_preview,
-        message: gesture_msg,
-        selection,
-        runtime: &runtime,
-        live_preview: true,
-        placement: controller,
-        transient: None,
-        bridge: None,
     };
+    let send = placement_gesture(&runtime, &scene, &identity, &bag, handle);
 
     let delta = [
         (start_rail.channel_center.x + start_rail.tangent.x * 5.0) as f32,
         (start_rail.channel_center.y + start_rail.tangent.y * 5.0) as f32,
         3.8,
     ];
-    handle_case_gesture(
-        make_ctx(),
+    send(
         HandleGesturePhase::Start,
-        &handle_id,
         Some([
             start_rail.channel_center.x as f32,
             start_rail.channel_center.y as f32,
@@ -574,13 +533,8 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         ]),
     );
     assert_eq!(controller.selected_id().as_deref(), Some(rail_id.as_str()));
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Move,
-        &handle_id,
-        Some(delta),
-    );
-    handle_case_gesture(make_ctx(), HandleGesturePhase::End, &handle_id, Some(delta));
+    send(HandleGesturePhase::Move, Some(delta));
+    send(HandleGesturePhase::End, Some(delta));
 
     let moved = controller.candidate(&rail_id).unwrap().item.at();
     assert!(
@@ -598,14 +552,9 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         (start_rail.channel_center.y - start_rail.tangent.y * 4.0) as f32,
         3.8,
     ];
-    handle_case_gesture(make_ctx(), HandleGesturePhase::Start, &handle_id, None);
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Move,
-        &handle_id,
-        Some(cancel_pt),
-    );
-    handle_case_gesture(make_ctx(), HandleGesturePhase::Cancel, &handle_id, None);
+    send(HandleGesturePhase::Start, None);
+    send(HandleGesturePhase::Move, Some(cancel_pt));
+    send(HandleGesturePhase::Cancel, None);
     let restored = controller.candidate(&rail_id).unwrap().item.at();
     assert!((restored.x - moved.x).abs() < 1e-6);
     assert!((restored.y - moved.y).abs() < 1e-6);
@@ -613,44 +562,14 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
 
 #[test]
 fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() {
-    use crate::case_handles::ViewerHandleTarget;
-    use crate::shared_viewer::HandleGesturePhase;
-    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
-    use boardstudio_model::model::{CaseClosureSpec, GasketCarrier, GasketStyle, PlateMode};
-
-    let mut mech = default_mech_config("board");
-    mech.architecture = gasket_architecture(
-        GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        CaseClosureSpec::default_screws(),
-    );
+    let mech = plated_gasket(CaseClosureSpec::default_screws());
     let runtime = open_case("case-gasket-handle-edit", [140., 80.], mech);
     let (scene, identity) = gesture_scene(&runtime);
     let scope = scene.scope.clone();
 
-    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
-    let PlacementBag {
-        controller,
-        transient: transient_sig,
-        message: gesture_msg,
-        preview: handle_preview,
-        selection,
-        bridge,
-        reg: _reg,
-        ..
-    } = bag;
-
-    controller
-        .enter(
-            &runtime,
-            &scope,
-            0,
-            Some(transient_sig),
-            Some(&bridge),
-            None,
-        )
-        .unwrap();
+    let (_dom, bag) = enter_placement(&runtime, &scope, 0);
+    let controller = bag.controller;
+    let selection = bag.selection;
 
     let support = controller
         .candidates()
@@ -662,7 +581,7 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
         .expect("resolved gasket support");
     let support_id = support.id.clone();
     let handle_id = format!("gasket-handle:{support_id}");
-    let handles = vec![ViewerHandle {
+    let handle = ViewerHandle {
         id: handle_id.clone(),
         x: support.at.x as f32,
         y: support.at.y as f32,
@@ -676,23 +595,8 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
         target: ViewerHandleTarget::Gasket {
             support_id: support_id.clone(),
         },
-    }];
-    let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let make_ctx = || CaseGestureContext {
-        scene: &scene,
-        identity: &identity,
-        settings: None,
-        handles: &handles,
-        gesture: &gesture,
-        preview: handle_preview,
-        message: gesture_msg,
-        selection,
-        runtime: &runtime,
-        live_preview: true,
-        placement: controller,
-        transient: None,
-        bridge: None,
     };
+    let send = placement_gesture(&runtime, &scene, &identity, &bag, handle);
 
     // Pure click (Start -> End at an off-center handle point without Move) selects the
     // gasket handle without jumping its center or pinning it.
@@ -701,18 +605,8 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
         (support.at.y + support.tangent.y * 8.0) as f32,
         9.0,
     ];
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Start,
-        &handle_id,
-        Some(click_pt),
-    );
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::End,
-        &handle_id,
-        Some(click_pt),
-    );
+    send(HandleGesturePhase::Start, Some(click_pt));
+    send(HandleGesturePhase::End, Some(click_pt));
     assert_eq!(
         controller.selected_id().as_deref(),
         Some(support_id.as_str())
@@ -874,27 +768,15 @@ fn failed_placement_enter_resets_edit_mode_and_surfaces_error() {
 
 #[test]
 fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
-    use crate::case_handles::ViewerHandleTarget;
-    use crate::shared_viewer::HandleGesturePhase;
-    use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
-    use boardstudio_model::model::{
-        CaseClosureSpec, ClosureMount, ClosureMountKind, GasketCarrier, GasketStyle, Mount,
-        MountKind, PlateMode,
-    };
+    use boardstudio_model::model::{ClosureMount, ClosureMountKind};
 
-    let mut mech = default_mech_config("board");
-    mech.architecture = gasket_architecture(
-        GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        },
-    );
+    let mut mech = plated_gasket(CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.15,
+        min_per_half: 4,
+    });
     // The mount pins a region id that does not exist, so the drag can
     // never snap onto an eligible closure site.
     let mut missing_region = ClosureMount::new(
@@ -913,73 +795,22 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
     let runtime = open_case("failed-mount-drag", [120., 80.], mech);
     let (scene, identity) = gesture_scene(&runtime);
 
-    let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
-    let PlacementBag {
-        controller,
-        transient: transient_sig,
-        message: gesture_msg,
-        preview: handle_preview,
-        selection,
-        bridge,
-        reg: _reg,
-        ..
-    } = bag;
+    let (_dom, bag) = enter_placement(&runtime, &scene.scope, 1);
+    let gesture_msg = bag.message;
 
-    controller
-        .enter(
-            &runtime,
-            &scene.scope,
-            1,
-            Some(transient_sig),
-            Some(&bridge),
-            None,
-        )
-        .unwrap();
-    let handles = vec![ViewerHandle {
-        id: "case-mount:closure/magnet:missing-region:0".into(),
-        x: 10.0,
-        y: 10.0,
-        z: 1.0,
-        tangent_x: 1.0,
-        tangent_y: 0.0,
-        normal_x: 0.0,
-        normal_y: 1.0,
-        length: 3.2,
-        invalid: false,
-        target: ViewerHandleTarget::Mount {
+    let handle = axis_aligned_handle(
+        "case-mount:closure/magnet:missing-region:0".into(),
+        [10.0, 10.0],
+        3.2,
+        ViewerHandleTarget::Mount {
             owner: Collection::Closure,
             mount_id: "magnet:missing-region:0".into(),
         },
-    }];
-    let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let make_ctx = || CaseGestureContext {
-        scene: &scene,
-        identity: &identity,
-        settings: None,
-        handles: &handles,
-        gesture: &gesture,
-        preview: handle_preview,
-        message: gesture_msg,
-        selection,
-        runtime: &runtime,
-        live_preview: true,
-        placement: controller,
-        transient: None,
-        bridge: None,
-    };
+    );
+    let send = placement_gesture(&runtime, &scene, &identity, &bag, handle);
 
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Start,
-        "case-mount:closure/magnet:missing-region:0",
-        Some([10.0, 10.0, 0.0]),
-    );
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Move,
-        "case-mount:closure/magnet:missing-region:0",
-        Some([30.0, 20.0, 0.0]),
-    );
+    send(HandleGesturePhase::Start, Some([10.0, 10.0, 0.0]));
+    send(HandleGesturePhase::Move, Some([30.0, 20.0, 0.0]));
     let move_msg = gesture_msg().expect("move error message");
     assert!(move_msg.contains("eligible closure site"), "{move_msg}");
     assert!(
@@ -987,12 +818,7 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
         "{move_msg}"
     );
 
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::End,
-        "case-mount:closure/magnet:missing-region:0",
-        Some([30.0, 20.0, 0.0]),
-    );
+    send(HandleGesturePhase::End, Some([30.0, 20.0, 0.0]));
     let end_msg = gesture_msg().expect("end error message");
     assert!(end_msg.contains("eligible closure site"), "{end_msg}");
     assert!(!end_msg.contains("gasket perimeter position"), "{end_msg}");
@@ -1001,8 +827,6 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
-    use crate::case_handles::ViewerHandleTarget;
-    use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
     use boardstudio_model::model::EnclosureArchitecture;
 
     // Seed scope for the failed enter (empty runtime has no accepted snapshot).
@@ -1013,13 +837,13 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
     mech.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     let runtime = open_case("legacy-drag-clears-error", [120., 80.], mech);
     let (scene, identity) = gesture_scene(&runtime);
-    let assembly = scene.mechanical.as_ref().unwrap();
-    let support_id = assembly
+    let support = scene
+        .mechanical
+        .as_ref()
+        .unwrap()
         .gasket_supports
         .first()
-        .expect("gasket support")
-        .id
-        .clone();
+        .expect("gasket support");
 
     let (_dom, bag) = mount_settings_bag(&runtime);
     let SettingsBag {
@@ -1041,52 +865,38 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
         Some(err.clone())
     );
 
-    let handle_id = format!("gasket-handle:{support_id}");
-    let handles = vec![ViewerHandle {
-        id: handle_id.clone(),
-        x: 10.0,
-        y: 10.0,
-        z: 1.0,
-        tangent_x: 1.0,
-        tangent_y: 0.0,
-        normal_x: 0.0,
-        normal_y: 1.0,
-        length: 8.0,
-        invalid: false,
-        target: ViewerHandleTarget::Gasket {
-            support_id: support_id.clone(),
+    let handles = [axis_aligned_handle(
+        format!("gasket-handle:{}", support.id),
+        [10.0, 10.0],
+        8.0,
+        ViewerHandleTarget::Gasket {
+            support_id: support.id.clone(),
         },
-    }];
-    let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let _ = Viewport3dQueries {
-        dispatch: Rc::new(|_| {}),
-        project_points: Rc::new(|_| Vec::new()),
-        canvas_css_size: Rc::new(|| (800.0, 600.0)),
-        pick_at_client: Rc::new(|_, _| None),
-        point_on_plane_at_client: Rc::new(|_, _, _| None),
-        camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
+    )];
+    let gesture = RefCell::new(CaseDrag::default());
+    let send = |phase, point| {
+        handle_case_gesture(
+            CaseGestureContext {
+                scene: &scene,
+                identity: &identity,
+                settings: Some(&settings),
+                handles: &handles,
+                gesture: &gesture,
+                preview: handle_preview,
+                message: gesture_msg,
+                selection,
+                runtime: &runtime,
+                live_preview: false,
+                placement: controller,
+                transient: None,
+                bridge: None,
+            },
+            phase,
+            &handles[0].id,
+            point,
+        )
     };
-    let make_ctx = || CaseGestureContext {
-        scene: &scene,
-        identity: &identity,
-        settings: Some(&settings),
-        handles: &handles,
-        gesture: &gesture,
-        preview: handle_preview,
-        message: gesture_msg,
-        selection,
-        runtime: &runtime,
-        live_preview: false,
-        placement: controller,
-        transient: None,
-        bridge: None,
-    };
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Start,
-        &handle_id,
-        Some([10.0, 10.0, 0.0]),
-    );
+    send(HandleGesturePhase::Start, Some([10.0, 10.0, 0.0]));
     assert!(
         controller.error().is_none(),
         "a new drag must clear stale placement error, got {:?}",
@@ -1097,7 +907,6 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
 
     let revision = || runtime.model().accepted.unwrap().document.revision;
     let start_revision = revision();
-    let support = &assembly.gasket_supports[0];
     let target = [
         (support.at.x + support.tangent.x * 3.0) as f32,
         (support.at.y + support.tangent.y * 3.0) as f32,
@@ -1106,19 +915,14 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
 
     // Move reposes the dragged handle from the ephemeral draft; Cancel
     // drops it with zero revisions.
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Move,
-        &handle_id,
-        Some(target),
-    );
+    send(HandleGesturePhase::Move, Some(target));
     let moved = handle_preview().expect("instant drag reposes handles");
     assert!(
         (moved[0].x - handles[0].x).hypot(moved[0].y - handles[0].y) > 1.0,
         "{:?}",
         moved[0]
     );
-    handle_case_gesture(make_ctx(), HandleGesturePhase::Cancel, &handle_id, None);
+    send(HandleGesturePhase::Cancel, None);
     assert!(handle_preview().is_none());
     assert!(controller.with_instant(|_| ()).is_none());
     assert_eq!(revision(), start_revision);
@@ -1129,27 +933,13 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
         (support.at.y + support.tangent.y * 12.0) as f32,
         1.0,
     ];
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Start,
-        &handle_id,
-        Some([support.at.x as f32, support.at.y as f32, 1.0]),
-    );
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::Move,
-        &handle_id,
-        Some(blocked_target),
-    );
+    let start = [support.at.x as f32, support.at.y as f32, 1.0];
+    send(HandleGesturePhase::Start, Some(start));
+    send(HandleGesturePhase::Move, Some(blocked_target));
     let move_msg = gesture_msg().expect("blocked instant drag move surfaces overlap guidance");
     assert!(move_msg.contains("Overlaps gasket support"), "{move_msg}");
     assert!(!move_msg.contains("Release to place"), "{move_msg}");
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::End,
-        &handle_id,
-        Some(blocked_target),
-    );
+    send(HandleGesturePhase::End, Some(blocked_target));
     assert_eq!(revision(), start_revision);
     assert!(controller.with_instant(|_| ()).is_none());
     let blocked_msg = gesture_msg().expect("blocked instant drag surfaces overlap error");
@@ -1159,19 +949,9 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
     );
 
     // Clear release commits the drag as exactly one revision.
-    for phase in [HandleGesturePhase::Start, HandleGesturePhase::Move] {
-        let point = match phase {
-            HandleGesturePhase::Start => [support.at.x as f32, support.at.y as f32, 1.0],
-            _ => target,
-        };
-        handle_case_gesture(make_ctx(), phase, &handle_id, Some(point));
-    }
-    handle_case_gesture(
-        make_ctx(),
-        HandleGesturePhase::End,
-        &handle_id,
-        Some(target),
-    );
+    send(HandleGesturePhase::Start, Some(start));
+    send(HandleGesturePhase::Move, Some(target));
+    send(HandleGesturePhase::End, Some(target));
     assert_eq!(revision(), start_revision + 1, "{:?}", gesture_msg());
     assert!(controller.with_instant(|_| ()).is_none());
 }
