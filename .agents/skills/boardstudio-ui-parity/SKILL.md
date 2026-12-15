@@ -8,7 +8,14 @@ description: >-
 
 # BoardStudio UI Parity Workflow
 
-## 1. Extract or Reuse Before Editing Workspaces
+## 1. Trace the interaction before changing it
+- Start with the visible control on a populated project. Trace the event through
+  the current state owner to the committed result and its closest regression
+  check. Keep redesigns and new settings separate unless requested.
+- Reuse the existing primitive and styling. Similar appearance alone does not
+  justify a new shared API. Apply the [shared helper criteria](../../../AGENTS.md#scope-ownership-and-review)
+  to the behavior the workspaces actually have in common.
+  Keep workspace-specific selection and lifetime rules with their owners.
 - Check `web/crates/ui-shared/src/stage_toolbar.rs`, `inspector_primitives.rs`,
   `inspector_fields.rs`, `panels.rs`, and `canvas_surface.rs` before writing
   workspace markup.
@@ -23,12 +30,10 @@ description: >-
 - Keep the collapsible `#handleRailShelf` / `.rail-stack` accordion on `#handleRail`
   and expose all applicable transform tools for the active selection (e.g., all 5
   column tools: `Stagger`, `Offset`, `Spread`, `Splay`, `Origin`).
-- Send complex visual redesigns (iconography replacements, major section relocations,
-  stage header reworks) to OpenDesign (`boardstudio-workbench-v2`) in parallel with
-  implementation waves.
-- If a pattern appears in 2+ workspaces (toolbar shelf, choice row, KV summary,
-  badge, finding card, drafting grid), add or extend the typed primitive in
-  `ui-shared` and its styling in `web/assets/docks.css` first.
+- During replacement, verify every live entry point reaches the new handler.
+  Move unique checks there before retiring the old handler and test setup.
+  For example, preserve transaction identity, typed-axis edits and nudge
+  behavior without keeping an obsolete inspector API for its tests.
 - Use the single `CompactPanelState` (`Signal<Option<PanelSide>>`) and
   `WorkspacePanelTabs::for_workspace`—never add parallel open/pin booleans or
   per-workspace tab defaults. Target `.dock-pane` (not `.dock-inspector` only)
@@ -42,9 +47,10 @@ description: >-
   `web/tailwind.css` so `scripts/build-web.py` bundles it.
 
 ## 2. Dioxus Reactivity & Accessibility Checks
-- Use `store.workspace_frame(&snapshot, Workspace::...)` in workspace bodies and
-  avoid redundant root `store.{panels.active,workspace,snapshot_meta,document,scene}.read()`
-  subscriptions; keep `AcceptedSnapshot::eq` pointer-short-circuited via `Arc::ptr_eq`.
+- Render from the subscribed values and the accepted snapshot. Reuse
+  `store.workspace_frame` where needed. Avoid redundant root subscriptions
+  and repeated model reads. Keep freshness checks in event handlers and
+  `AcceptedSnapshot::eq` pointer-short-circuited via `Arc::ptr_eq`.
 - Never run hooks conditionally after early `Option` returns—split guard and
   body into an outer wrapper + inner `*Body` component. Never read a
   `ReactiveSlot::current()` inside the component that owns `use_reactive_slot`.
@@ -82,5 +88,9 @@ When inspecting a rebuilt packaged site (`python3 scripts/serve-web.py web/targe
    panels/modes instead of reusing stale `@ref`s or clicking text selectors before
    render settles; for canvas/SVG vertex drags, read `get box @ref` and drive
    `mouse move -> mouse down -> mouse move -> mouse up`, then inspect screenshots.
-4. Run `python3 scripts/check.py` under the blocking fd-9 build lock before
-   committing.
+4. For a saved edit, verify the commit gesture, persisted result after reload
+   and applicable Undo behavior. Extend the closest scenario. Keep mounted
+   focus, pointer and lifecycle checks distinct from pure model assertions.
+   Follow the [integration gates](../multi-wave-orchestration/SKILL.md#integrate-and-measure)
+   for delegated work. Run the full `python3 scripts/check.py` under the build
+   lock at UI closeout.
