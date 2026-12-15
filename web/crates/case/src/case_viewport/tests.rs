@@ -4,12 +4,38 @@ use crate::runtime::CollisionCheckInput;
 use crate::test_support::{PlacementBag, gasket_architecture, mount_placement_bag};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::test_support::{SettingsBag, mount_settings_bag};
-use boardstudio_application::SnapshotToken;
-use boardstudio_model::model::Vec2;
+use boardstudio_application::{AcceptedSnapshot, SnapshotToken};
+use boardstudio_model::model::{
+    MechanicalConfiguration, Mount, MountKind, PreparedCaseAssemblyIR, Vec2,
+};
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 use dioxus::core::{ScopeId, VirtualDom};
 use std::cell::Cell;
+
+fn open_case(id: &str, [x, y]: [f64; 2], mech: MechanicalConfiguration) -> Rc<Runtime> {
+    let runtime = new_native_runtime();
+    let document = TestDoc::new(id)
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x, y })
+        .with(|doc| doc.mechanical = Some(mech))
+        .build();
+    runtime.open_project(document).unwrap();
+    runtime
+}
+
+fn single_boss(at: Vec2) -> MechanicalConfiguration {
+    let mut mech = default_mech_config("board");
+    mech.mounts = vec![Mount {
+        id: "m1".into(),
+        kind: MountKind::Boss,
+        at,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    }];
+    mech
+}
 
 #[derive(Default)]
 struct Scenes {
@@ -17,6 +43,16 @@ struct Scenes {
     allow_draft_over_stale: Cell<bool>,
     displayed: RefCell<Option<Rc<CadScene>>>,
     exact: RefCell<Option<Rc<CadScene>>>,
+}
+
+fn mount_scenes(runtime: &Rc<Runtime>, live_preview: bool) -> (Rc<Scenes>, VirtualDom) {
+    let scenes = Rc::new(Scenes::default());
+    scenes.live_preview.set(live_preview);
+    let mut dom = VirtualDom::new(scene_host);
+    dom.provide_root_context(runtime.clone());
+    dom.provide_root_context(scenes.clone());
+    dom.rebuild_to_vec();
+    (scenes, dom)
 }
 
 fn scene_host() -> Element {
@@ -46,8 +82,8 @@ fn scene_host() -> Element {
 pub(super) use crate::test_support::run_queued_tasks;
 
 fn overlay_test_scene(token: u64, revision: u64, fidelity: CaseSceneFidelity) -> Rc<CadScene> {
-    use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
-    use boardstudio_model::model::{PreparedCaseAssemblyIR, ProjectDoc};
+    use boardstudio_application::SessionEpoch;
+    use boardstudio_model::model::ProjectDoc;
     use boardstudio_web_runtime::test_support::empty_scene;
     use std::sync::Arc;
     let scope = Scope {
@@ -65,6 +101,16 @@ fn overlay_test_scene(token: u64, revision: u64, fidelity: CaseSceneFidelity) ->
         document: Arc::new(document),
         scene: empty_scene(revision),
     };
+    test_scene(scope, snapshot, revision, fidelity, None)
+}
+
+fn test_scene(
+    scope: Scope,
+    snapshot: AcceptedSnapshot,
+    revision: u64,
+    fidelity: CaseSceneFidelity,
+    mechanical: Option<Rc<MechanicalAssembly>>,
+) -> Rc<CadScene> {
     Rc::new(CadScene {
         scope,
         token: snapshot.token,
@@ -75,7 +121,7 @@ fn overlay_test_scene(token: u64, revision: u64, fidelity: CaseSceneFidelity) ->
             bodies: Vec::new(),
         }),
         physical_fingerprint: None,
-        mechanical: None,
+        mechanical,
         fidelity,
         contours: Rc::from([]),
     })
@@ -83,7 +129,6 @@ fn overlay_test_scene(token: u64, revision: u64, fidelity: CaseSceneFidelity) ->
 
 #[test]
 fn parametric_overlay_supersede_gates_on_scrub_and_token() {
-    use crate::case_generation_lifecycle::CaseSceneFidelity;
     // (a) Active scrub on a warm Exact scene displays the overlay.
     let exact = overlay_test_scene(7, 3, CaseSceneFidelity::Exact);
     let overlay = overlay_test_scene(7, 3, CaseSceneFidelity::FastPreview);
@@ -102,18 +147,12 @@ fn parametric_overlay_supersede_gates_on_scrub_and_token() {
 
 #[test]
 fn draft_scene_is_built_once_per_input_change() {
-    let runtime = new_native_runtime();
-    let document = TestDoc::new("case-draft-single-build")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
-        .with(|doc| doc.mechanical = Some(default_mech_config("board")))
-        .build();
-    runtime.open_project(document).unwrap();
-    let scenes = Rc::new(Scenes::default());
-    let mut dom = VirtualDom::new(scene_host);
-    dom.provide_root_context(runtime.clone());
-    dom.provide_root_context(scenes.clone());
-    dom.rebuild_to_vec();
+    let runtime = open_case(
+        "case-draft-single-build",
+        [80., 60.],
+        default_mech_config("board"),
+    );
+    let (scenes, mut dom) = mount_scenes(&runtime, false);
     assert!(
         scenes.displayed.borrow().is_none(),
         "no draft without live preview"
@@ -168,12 +207,7 @@ fn draft_is_display_only_and_current_exact_scene_replaces_it() {
         })
         .build();
     runtime.open_project(document).unwrap();
-    let scenes = Rc::new(Scenes::default());
-    scenes.live_preview.set(true);
-    let mut dom = VirtualDom::new(scene_host);
-    dom.provide_root_context(runtime.clone());
-    dom.provide_root_context(scenes.clone());
-    dom.rebuild_to_vec();
+    let (scenes, mut dom) = mount_scenes(&runtime, true);
 
     let draft = scenes
         .displayed
@@ -253,13 +287,11 @@ fn companion_half_is_served_from_worker_meshes_without_a_page_resolve() {
         publish_preview_packet, try_resolved_mechanical_cached,
     };
 
-    let runtime = new_native_runtime();
-    let document = TestDoc::new("case-companion-preview")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
-        .with(|doc| doc.mechanical = Some(default_mech_config("board")))
-        .build();
-    runtime.open_project(document).unwrap();
+    let runtime = open_case(
+        "case-companion-preview",
+        [80., 60.],
+        default_mech_config("board"),
+    );
     let accepted = runtime.model().accepted.unwrap();
     let scope = runtime.scope().unwrap();
     assert!(runtime.case_fast_preview(&scope).is_none());
@@ -289,47 +321,39 @@ fn companion_half_is_served_from_worker_meshes_without_a_page_resolve() {
     assert!(runtime.cad_scene().is_none(), "never retained as output");
 }
 
+fn gesture_scene(runtime: &Runtime) -> (Rc<CadScene>, ViewerIdentity) {
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
+    let identity = ViewerIdentity {
+        scope: scope.clone(),
+        snapshot_token: accepted.token,
+        revision: accepted.document.revision,
+        renderer_sequence: 1,
+    };
+    let scene = test_scene(
+        scope,
+        accepted,
+        identity.revision,
+        CaseSceneFidelity::Exact,
+        Some(Rc::new((*assembly).clone())),
+    );
+    (scene, identity)
+}
+
 #[test]
 fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
     use crate::case_handles::{ViewerHandle, ViewerHandleTarget};
     use crate::shared_viewer::HandleGesturePhase;
     use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
-    use boardstudio_model::model::{Mount, MountKind};
 
-    let runtime = new_native_runtime();
-    let mut mech = default_mech_config("board");
-    mech.mounts = vec![Mount {
-        id: "m1".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: 20.0, y: 20.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    }];
-    let document = TestDoc::new("case-placement-drag")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-        .with(|doc| doc.mechanical = Some(mech))
-        .build();
-    runtime.open_project(document).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
-    let initial_rev = accepted.document.revision;
-    let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
-    let scene = Rc::new(CadScene {
-        scope: scope.clone(),
-        token: accepted.token,
-        snapshot: accepted.clone(),
-        result: Default::default(),
-        prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-            revision: accepted.document.revision,
-            bodies: vec![],
-        }),
-        physical_fingerprint: None,
-        mechanical: Some(Rc::new((*assembly).clone())),
-        fidelity: CaseSceneFidelity::Exact,
-        contours: Rc::from([]),
-    });
+    let runtime = open_case(
+        "case-placement-drag",
+        [80., 60.],
+        single_boss(Vec2 { x: 20., y: 20. }),
+    );
+    let (scene, identity) = gesture_scene(&runtime);
+    let initial_rev = identity.revision;
 
     let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
 
@@ -347,7 +371,7 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
     controller
         .enter(
             &runtime,
-            &scope,
+            &scene.scope,
             1,
             Some(transient_sig),
             Some(&bridge),
@@ -372,12 +396,6 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
         },
     }];
     let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let identity = ViewerIdentity {
-        scope: scope.clone(),
-        snapshot_token: accepted.token,
-        revision: accepted.document.revision,
-        renderer_sequence: 1,
-    };
     let make_ctx = || CaseGestureContext {
         scene: &scene,
         identity: &identity,
@@ -455,7 +473,6 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
     use boardstudio_model::model::{CaseClosureSpec, GasketCarrier, GasketStyle, PlateMode};
 
-    let runtime = new_native_runtime();
     let mut mech = default_mech_config("board");
     mech.architecture = gasket_architecture(
         GasketStyle::PoronStrip,
@@ -463,30 +480,9 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         PlateMode::Plated,
         CaseClosureSpec::default_magnetic_rails(),
     );
-    let document = TestDoc::new("case-rail-drag")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
-        .with(|doc| doc.mechanical = Some(mech))
-        .build();
-    runtime.open_project(document).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
-    let initial_rev = accepted.document.revision;
-    let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
-    let scene = Rc::new(CadScene {
-        scope: scope.clone(),
-        token: accepted.token,
-        snapshot: accepted.clone(),
-        result: Default::default(),
-        prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-            revision: accepted.document.revision,
-            bodies: vec![],
-        }),
-        physical_fingerprint: None,
-        mechanical: Some(Rc::new((*assembly).clone())),
-        fidelity: CaseSceneFidelity::Exact,
-        contours: Rc::from([]),
-    });
+    let runtime = open_case("case-rail-drag", [120., 80.], mech);
+    let (scene, identity) = gesture_scene(&runtime);
+    let initial_rev = identity.revision;
 
     let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
 
@@ -504,7 +500,7 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
     controller
         .enter(
             &runtime,
-            &scope,
+            &scene.scope,
             1,
             Some(transient_sig),
             Some(&bridge),
@@ -546,12 +542,6 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         },
     }];
     let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let identity = ViewerIdentity {
-        scope: scope.clone(),
-        snapshot_token: accepted.token,
-        revision: accepted.document.revision,
-        renderer_sequence: 1,
-    };
     let make_ctx = || CaseGestureContext {
         scene: &scene,
         identity: &identity,
@@ -628,7 +618,6 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
     use boardstudio_model::model::{CaseClosureSpec, GasketCarrier, GasketStyle, PlateMode};
 
-    let runtime = new_native_runtime();
     let mut mech = default_mech_config("board");
     mech.architecture = gasket_architecture(
         GasketStyle::PoronStrip,
@@ -636,29 +625,9 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
         PlateMode::Plated,
         CaseClosureSpec::default_screws(),
     );
-    let document = TestDoc::new("case-gasket-handle-edit")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 80.0 })
-        .with(|doc| doc.mechanical = Some(mech))
-        .build();
-    runtime.open_project(document).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
-    let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
-    let scene = Rc::new(CadScene {
-        scope: scope.clone(),
-        token: accepted.token,
-        snapshot: accepted.clone(),
-        result: Default::default(),
-        prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-            revision: accepted.document.revision,
-            bodies: vec![],
-        }),
-        physical_fingerprint: None,
-        mechanical: Some(Rc::new((*assembly).clone())),
-        fidelity: CaseSceneFidelity::Exact,
-        contours: Rc::from([]),
-    });
+    let runtime = open_case("case-gasket-handle-edit", [140., 80.], mech);
+    let (scene, identity) = gesture_scene(&runtime);
+    let scope = scene.scope.clone();
 
     let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
     let PlacementBag {
@@ -709,12 +678,6 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
         },
     }];
     let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let identity = ViewerIdentity {
-        scope: scope.clone(),
-        snapshot_token: accepted.token,
-        revision: accepted.document.revision,
-        renderer_sequence: 1,
-    };
     let make_ctx = || CaseGestureContext {
         scene: &scene,
         identity: &identity,
@@ -807,31 +770,18 @@ fn failed_placement_enter_resets_edit_mode_and_surfaces_error() {
 
     // Build a synthetic displayed scene while keeping the runtime empty (no accepted
     // project) so `MountedCanvas` renders the viewport overlay and `enter()` returns Err.
-    let seed_rt = new_native_runtime();
-    let seed_doc = TestDoc::new("seed-scene")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-        .with(|doc| doc.mechanical = Some(default_mech_config("board")))
-        .build();
-    seed_rt.open_project(seed_doc).unwrap();
+    let seed_rt = open_case("seed-scene", [80., 60.], default_mech_config("board"));
     let seed_scope = seed_rt.scope().unwrap();
     let seed_accepted = seed_rt.model().accepted.unwrap();
     let (seed_asm, _) =
         resolved_mechanical_cached(&seed_accepted, &seed_scope).expect("resolved mechanical");
-    let displayed_scene = Rc::new(CadScene {
-        scope: seed_scope.clone(),
-        token: seed_accepted.token,
-        snapshot: seed_accepted,
-        result: Default::default(),
-        prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-            revision: 1,
-            bodies: vec![],
-        }),
-        physical_fingerprint: None,
-        mechanical: Some(Rc::new((*seed_asm).clone())),
-        fidelity: CaseSceneFidelity::FastPreview,
-        contours: Rc::from([]),
-    });
+    let displayed_scene = test_scene(
+        seed_scope.clone(),
+        seed_accepted,
+        1,
+        CaseSceneFidelity::FastPreview,
+        Some(Rc::new((*seed_asm).clone())),
+    );
 
     type Bag = (
         PlacementDraftController,
@@ -932,7 +882,6 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
         MountKind, PlateMode,
     };
 
-    let runtime = new_native_runtime();
     let mut mech = default_mech_config("board");
     mech.architecture = gasket_architecture(
         GasketStyle::PoronStrip,
@@ -961,29 +910,8 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
     );
     missing_region.region_id = Some("missing-region".into());
     mech.closure_mounts = Some(vec![missing_region]);
-    let document = TestDoc::new("failed-mount-drag")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
-        .with(|doc| doc.mechanical = Some(mech))
-        .build();
-    runtime.open_project(document).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
-    let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
-    let scene = Rc::new(CadScene {
-        scope: scope.clone(),
-        token: accepted.token,
-        snapshot: accepted.clone(),
-        result: Default::default(),
-        prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-            revision: accepted.document.revision,
-            bodies: vec![],
-        }),
-        physical_fingerprint: None,
-        mechanical: Some(Rc::new((*assembly).clone())),
-        fidelity: CaseSceneFidelity::Exact,
-        contours: Rc::from([]),
-    });
+    let runtime = open_case("failed-mount-drag", [120., 80.], mech);
+    let (scene, identity) = gesture_scene(&runtime);
 
     let (_dom, bag) = mount_placement_bag([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0], false);
     let PlacementBag {
@@ -1000,7 +928,7 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
     controller
         .enter(
             &runtime,
-            &scope,
+            &scene.scope,
             1,
             Some(transient_sig),
             Some(&bridge),
@@ -1024,12 +952,6 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
         },
     }];
     let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let identity = ViewerIdentity {
-        scope: scope.clone(),
-        snapshot_token: accepted.token,
-        revision: accepted.document.revision,
-        renderer_sequence: 1,
-    };
     let make_ctx = || CaseGestureContext {
         scene: &scene,
         identity: &identity,
@@ -1084,47 +1006,20 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
     use boardstudio_model::model::EnclosureArchitecture;
 
     // Seed scope for the failed enter (empty runtime has no accepted snapshot).
-    let seed_rt = new_native_runtime();
-    let seed_doc = TestDoc::new("legacy-seed")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
-        .with(|doc| doc.mechanical = Some(default_mech_config("board")))
-        .build();
-    seed_rt.open_project(seed_doc).unwrap();
+    let seed_rt = open_case("legacy-seed", [120., 80.], default_mech_config("board"));
     let seed_scope = seed_rt.scope().unwrap();
 
-    let runtime = new_native_runtime();
     let mut mech = default_mech_config("board");
     mech.architecture = EnclosureArchitecture::plate_tab_gasket_default();
-    let document = TestDoc::new("legacy-drag-clears-error")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
-        .with(|doc| doc.mechanical = Some(mech))
-        .build();
-    runtime.open_project(document).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
-    let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
+    let runtime = open_case("legacy-drag-clears-error", [120., 80.], mech);
+    let (scene, identity) = gesture_scene(&runtime);
+    let assembly = scene.mechanical.as_ref().unwrap();
     let support_id = assembly
         .gasket_supports
         .first()
         .expect("gasket support")
         .id
         .clone();
-    let scene = Rc::new(CadScene {
-        scope: scope.clone(),
-        token: accepted.token,
-        snapshot: accepted.clone(),
-        result: Default::default(),
-        prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-            revision: accepted.document.revision,
-            bodies: vec![],
-        }),
-        physical_fingerprint: None,
-        mechanical: Some(Rc::new((*assembly).clone())),
-        fidelity: CaseSceneFidelity::Exact,
-        contours: Rc::from([]),
-    });
 
     let (_dom, bag) = mount_settings_bag(&runtime);
     let SettingsBag {
@@ -1163,12 +1058,6 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
         },
     }];
     let gesture = Rc::new(RefCell::new(CaseDrag::default()));
-    let identity = ViewerIdentity {
-        scope: scope.clone(),
-        snapshot_token: accepted.token,
-        revision: accepted.document.revision,
-        renderer_sequence: 1,
-    };
     let _ = Viewport3dQueries {
         dispatch: Rc::new(|_| {}),
         project_points: Rc::new(|_| Vec::new()),
@@ -1292,25 +1181,13 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
 fn mechanical_settings_forwards_loaded_mounting_hole_to_placement_controller() {
     use crate::case_viewport::placement_draft::PlacementApplyOutcome;
     use crate::mechanical_settings::use_mechanical_settings;
-    use boardstudio_model::model::{Mount, MountKind};
     use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
 
-    let runtime = new_native_runtime();
-    let mut mech = default_mech_config("board");
-    mech.mounts = vec![Mount {
-        id: "m1".into(),
-        kind: MountKind::Boss,
-        at: Vec2 { x: 40.0, y: 30.0 },
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    }];
-    let document = TestDoc::new("settings-forwards-hole")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
-        .with(|doc| doc.mechanical = Some(mech))
-        .build();
-    runtime.open_project(document).unwrap();
+    let runtime = open_case(
+        "settings-forwards-hole",
+        [120., 80.],
+        single_boss(Vec2 { x: 40., y: 30. }),
+    );
     let scope = runtime.scope().unwrap();
     assert!(
         !runtime
