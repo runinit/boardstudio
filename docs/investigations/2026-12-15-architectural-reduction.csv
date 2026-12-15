@@ -1,0 +1,216 @@
+commit,date,topic,other_rs_delta,test_rs_delta,total_rs_delta,changed_rs_paths,top_area_by_abs_delta,parents,subject_source,subject
+14bb6f183,2026-12-15,Test campaigns and Case simplification,0,-785,-785,10,web/crates/case,2,commit,Merge branch 'test/consolidation-pr-2-case-vdom-harnesses' into dev
+1c5cb8ea1,2026-12-14,Test campaigns and Case simplification,0,615,615,2,web/crates/workspaces,2,commit,Integrate Case browser tours and Split 42 acceptance controls
+8738f8b27,2026-12-14,CAD geometry and manufacturing,48,1074,1122,3,core/crates/body-preview,2,commit,Integrate exact CAD and body preview section controls
+d25399e4e,2026-12-14,"Ports, sockets and electronic mounting",459,326,785,9,core/crates/kernel,2,commit,Integrate prepared USB passage verification and skirt DFM
+65a442d6d,2026-12-14,"Ports, sockets and electronic mounting",419,437,856,4,contracts/rust,2,commit,Preserve oriented socket housings and physical BOM through handoff
+b236a9f19,2026-12-14,Enclosure design and compilation,337,463,800,19,core/crates/mechanical,2,commit,"Integrate structural placement boundaries, controller fit and Sandwich validation"
+c6a89b940,2026-12-14,"Ports, sockets and electronic mounting",2129,637,2766,14,web/crates/case,2,commit,"Integrate Case and Parts mounting, cable and enclosure controls"
+298f1f4b3,2026-12-14,"Ports, sockets and electronic mounting",1488,1140,2628,14,core/crates/artifact,2,commit,Integrate parametric socket assets and electronic mounting BOM
+043ad5418,2026-12-14,Enclosure design and compilation,83,673,756,9,core/crates/mechanical-compilers,2,commit,Clip overlapping rigid and gasket skirts to the shared tilted underside
+f295825c2,2026-12-14,"Battery fit, access and height limits",1182,1538,2720,11,core/crates/mechanical-base,2,commit,Integrate under-controller battery fit and pocket clearance checks
+23233941a,2026-12-14,Gasket and closure systems,361,821,1182,10,core/crates/mechanical-compilers,2,commit,Integrate gasket suspension and closure planning for overlapping shells
+52122c684,2026-12-14,Enclosure design and compilation,514,775,1289,7,core/crates/mechanical-compilers,2,commit,Integrate Sandwich height and rigid overlapping shell geometry
+2fab77e8d,2026-12-14,"Ports, sockets and electronic mounting",44,511,555,10,core/crates/mechanical-base,2,commit,"Merge USB aperture, per-body relief and insert corrections"
+32cefdaf2,2026-12-14,"Ports, sockets and electronic mounting",1020,727,1747,12,core/crates/mechanical-base,2,commit,Merge Wave 1A resolved mounts and universal contact grouping
+9c2d9441e,2026-12-14,"Ports, sockets and electronic mounting",0,615,615,4,core/crates/mechanical-base,1,commit,test(wave1b): invert Wave0 port baselines and prove B1-B3 outputs
+49b06bdf5,2026-12-14,"Ports, sockets and electronic mounting",506,16,522,7,core/crates/mechanical-base,1,commit,"feat(wave1b): swept USB-C overmold corridor, per-body relief, inserts, roof coordination"
+1c00664ea,2026-12-14,"Ports, sockets and electronic mounting",362,439,801,75,contracts/rust,2,commit,Merge Wave 0 persisted contracts and complete port test migrations
+b63b76be2,2026-12-14,Enclosure design and compilation,604,799,1403,14,core/crates/kernel,1,commit,fix(case): use exact arc ring geometry and block mount moves into CNC pockets (Plan 09 Phase 5C)
+07cf4a652,2026-12-14,Enclosure design and compilation,380,526,906,10,core/crates/mechanical-base,1,commit,"fix(case): enforce badge, weight fastener, CNC pocket, and CAD export parity (Plan 09 Phase 5C)"
+0502e5c81,2026-12-14,"Battery fit, access and height limits",433,1018,1451,52,core/crates/mechanical-base,1,commit,feat(case): add opt-in flat-floor battery pocket (Plan 09 Phase 5C Option B)
+876d899cb,2026-12-14,"Battery fit, access and height limits",452,633,1085,15,core/crates/mechanical-base,1,commit,"fix(mechanical,case): address Wave 4 review findings for battery search, overlays, and section"
+241eed257,2026-12-14,"Battery fit, access and height limits",2048,1291,3339,18,web/crates/case,1,commit,"feat(case): add battery placement search preview, height-map overlay, and vertical section"
+c5f8056cc,2026-12-14,"Battery fit, access and height limits",2475,812,3287,13,core/crates/mechanical-base,1,commit,"feat(mechanical): add unified battery ranking, height-map sampler, and vertical section projection"
+223160a57,2026-12-14,"Battery fit, access and height limits",180,580,760,6,web/crates/case,1,commit,"fix(case): seed shared max_height_mm from limiting half, add draft fallback, 6-decimal UI precision, and cap Undo/Redo tests"
+0cf879149,2026-12-14,"Battery fit, access and height limits",142,528,670,10,core/crates/mechanical-compilers,1,commit,"fix(mechanical): enforce all protected obstacle kinds, port corridors, canonical search inputs, and 6-decimal precision"
+7b6416751,2026-12-14,"Battery fit, access and height limits",137,651,788,6,web/crates/case,1,commit,"feat(case): add Exterior profile max_height_mm UI, violation precision, and Phase 2 tests"
+a30bbdb23,2026-12-14,"Battery fit, access and height limits",148,710,858,9,core/crates/mechanical-compilers,1,commit,"fix(mechanical): enforce Phase 2A underside access, compiler parity, and cache keys"
+61bbb57f6,2026-12-14,"Battery fit, access and height limits",713,967,1680,28,core/crates/mechanical-compilers,2,commit,merge: integrate Wave 3.1 (Phase 2A typed obstacle semantics and Phase 2B core max_height_mm)
+7494ccfdd,2026-12-14,Interactive hardware placement,-8,649,641,3,web/crates/case,1,commit,"fix(case): gate pin-only rail/magnet materialization, sync regenerated metadata, and strengthen split fixtures"
+df1e7d11a,2026-12-14,Interactive hardware placement,19,531,550,5,web/crates/case,1,commit,"fix(case): gate can_apply on block_reason and materialization diff, and validate split fixtures"
+f64d41561,2026-12-14,Interactive hardware placement,228,432,660,6,core/crates/mechanical,1,commit,"fix(mechanical): tighten unauthored closure triggers, pair ownership parity, and partner floor checks"
+62200c267,2026-12-14,"Battery fit, access and height limits",177,407,584,6,core/crates/mechanical,1,commit,"fix(mechanical): suppress battery closure init, validate asymmetric split closures, and surface partner snapshot errors"
+3bdec3a2a,2026-12-14,Interactive hardware placement,54,763,817,6,web/crates/case,1,commit,"fix(case): enforce partner validation, eligibility drag prompts, and spacer precision"
+4045f4512,2026-12-14,Interactive hardware placement,222,601,823,8,core/crates/mechanical,1,commit,"fix(mechanical): unify architecture closure spans, combined edit heights, and partner mount checks"
+313ea274e,2026-12-14,Enclosure design and compilation,153,437,590,11,core/crates/mechanical,1,commit,"fix(mechanical): resolve Wave 2 re-check findings for mounts, gasket recess, and sandwich bands"
+2b0f7aa08,2026-12-13,"Battery fit, access and height limits",71,431,502,12,web/crates/case,1,commit,fix(case): gate instant/deferred battery commits and unify callout and spacer formatting
+385aa438f,2026-12-13,"Battery fit, access and height limits",246,696,942,13,core/crates/mechanical,1,commit,"fix(mechanical): resolve Phase 1 review findings in solver, compilers, and live draft"
+6ac9fb43d,2026-12-13,"Battery fit, access and height limits",617,865,1482,5,web/crates/case,2,second parent,feat(case): unify enclosure height metric and shared battery fit UI
+4bc7b7531,2026-12-13,"Battery fit, access and height limits",417,814,1231,7,core/crates/mechanical,1,commit,fix(mechanical): wire live interference and draft evaluation to battery_fit solver
+781cc95c3,2026-12-13,"Battery fit, access and height limits",632,473,1105,13,core/crates/mechanical-base,1,commit,"Share battery placement datums, wedge fit and enclosure height with live evaluation"
+41eda6eaf,2026-12-13,Interactive hardware placement,268,235,503,24,web/crates/case,2,commit,"Merge Placement UX: layer slice, active highlight, and contextual toolbar"
+e0c8d5717,2026-12-13,Test campaigns and Case simplification,-794,193,-601,26,web/crates/case,2,commit,Merge Track 5B: Case UI & viewport simplification
+93de05e0e,2026-12-13,Live preview and worker transport,589,359,948,7,core/crates/body-preview,2,commit,Merge Polish Slice 1: sloped-chamfer Tier 1 live preview
+be5c98f84,2026-12-13,CAD geometry and manufacturing,-792,1,-791,27,core/crates/mechanical-base,1,commit,"refactor(mechanical,cad): fix exposed-weight through-bore and deduplicate DFM/ShellBuilder/ConicFrame (Wave 4D Pass XD)"
+edef8572a,2026-12-13,Enclosure design and compilation,586,408,994,5,core/crates/mechanical-base,1,commit,feat(mechanical): enforce blind receiver/magnet DFM and emit sloped chamfer target_normal
+d120b720b,2026-12-13,Live preview and worker transport,624,219,843,7,core/crates/body-preview,1,commit,chore(track3): rustfmt body-preview/preview and deduplicate gasket fallback & parametric tests
+a651da8a7,2026-12-13,Live preview and worker transport,-2405,-2412,-4817,12,core/crates/body-preview,2,commit,Merge branch 'refactor/body-preview-simplification' into dev
+d84255417,2026-12-13,Live preview and worker transport,452,367,819,15,web/crates/case,2,commit,Merge Track3 Wave 3E-2 ParametricSliderField and parametric preview controller
+c5e3fe9d8,2026-12-13,Live preview and worker transport,659,611,1270,6,web/crates/runtime,1,commit,feat(runtime): cached-doc PreviewParametric worker frame and latest-wins request_parametric_preview (Track3 3E-1)
+d7197a49d,2026-12-12,Live preview and worker transport,452,446,898,7,core/crates/mechanical-compilers,1,commit,feat(mechanical-compilers): add lightweight resolve_preview_bodies for live parametric sliders
+fdaa48568,2026-12-12,Live preview and worker transport,-2069,-1199,-3268,23,cad/core,2,commit,Merge Track3 Wave 3D-2 retire cad/core layered preview
+f9b960ca8,2026-12-12,Live preview and worker transport,-922,-992,-1914,24,web/crates/case,1,commit,feat(case): deliver Tier 1 FastPreview from MechanicalWorker and delete case_draft_preview (Track3 3D-1)
+f5f2d633f,2026-12-12,Live preview and worker transport,1821,2094,3915,3,core/crates/body-preview,2,commit,Merge Track3 Wave 3C-2 mesh-level ClipPlane/CrossBore + parity suite
+a9bc22866,2026-12-12,Live preview and worker transport,1422,842,2264,6,core/crates/body-preview,1,commit,"feat(body-preview): 2.5D band sweep, chamfer, sloped pocket, triangulation and analytic edges (Track3 3C-1)"
+7636f916c,2026-12-12,Interactive hardware placement,-1388,-466,-1854,9,web/crates/case,2,commit,Merge Track3 Wave 3B-2 PlacementDraft drag pipeline + HardwareProxySpec
+ed27b6490,2026-12-12,"Battery fit, access and height limits",670,424,1094,12,web/crates/ui-shared,1,commit,"feat(case): add PlacementItem::Battery, shared battery_mesh builder, and canonical placement_types"
+c90d07d93,2026-12-12,Live preview and worker transport,-502,129,-373,2,core/crates/mechanical,2,commit,Merge Track3 Wave 3A-2 live_interference cutover
+6d6948397,2026-12-12,Enclosure design and compilation,821,275,1096,10,core/crates/mechanical-compilers,2,commit,Merge Track3 Wave 3A-1 compiler emission
+8c849c14a,2026-12-12,CAD geometry and manufacturing,-1146,-286,-1432,25,cad/core,2,commit,merge: Track1 Wave 1D-1 contracts cad atomic
+43b885af3,2026-12-12,Enclosure design and compilation,-659,-240,-899,21,core/crates/mechanical-base,1,commit,"feat(mechanical): delete exact_lowering/FilletOps, BodyOp-only ports/joints/DFM (Track1 1B-XD)"
+409c08029,2026-12-12,Enclosure design and compilation,324,979,1303,17,core/crates/mechanical-base,2,commit,merge: Track1 Wave 1B-3 joints ports sculpting
+a98c54d8f,2026-12-12,Enclosure design and compilation,655,185,840,7,core/crates/mechanical-base,1,commit,"feat(mechanical-base): DatumSolveInput, ResolvedUnderside and ShellBuilder (Track1 1A-1)"
+ad9169956,2026-12-12,"Battery fit, access and height limits",86,511,597,5,core/crates/mechanical,2,commit,Merge branch 'fix/battery-handlers-and-installation' into dev
+62249aeb9,2026-12-11,Enclosure design and compilation,473,656,1129,23,core/crates/mechanical-compilers,1,commit,"fix(mechanical,outline,case): align case fasteners, clamp bezel overhang, protect bodies at corners"
+28579e095,2026-12-11,Enclosure design and compilation,316,546,862,19,core/crates/mechanical-base,1,commit,"fix(mechanical,cad,renderer): address wave 5 review findings for tenting and sloped battery bay"
+f056493d3,2026-12-11,Enclosure design and compilation,142,427,569,4,core/crates/mechanical-compilers,1,commit,feat(mechanical-compilers): compound tilt compilers and sloped battery bays
+0ddd8ee22,2026-12-10,Enclosure design and compilation,239,444,683,5,core/crates/mechanical-base,1,commit,"feat(mechanical): add compound tilt math, sloped datums, and sloped pocket DFM"
+4674198c0,2026-12-10,CAD geometry and manufacturing,859,428,1287,6,cad/core,1,commit,feat(cad): exact 3D sloped pocket subtraction and pure-tenting chamfer fix
+a4116252a,2026-12-10,"Battery fit, access and height limits",141,423,564,8,web/crates/case,2,commit,"Merge Slice 4: Case inspector angle/recess controls, 3D rotate handle & gesture"
+1bf81a947,2026-12-10,"Battery fit, access and height limits",168,345,513,5,core/crates/mechanical-compilers,1,commit,feat(mechanical): sculpt wedged battery pocket before typing-wedge clip (Slice 3B)
+8aca63940,2026-12-10,"Battery fit, access and height limits",119,500,619,11,core/crates/mechanical,1,commit,"feat(mechanical): rotated battery auto-search, edits, and live interference (Slice 3A)"
+546d7f941,2026-12-10,"Battery fit, access and height limits",347,570,917,9,core/crates/mechanical-base,1,commit,feat(mechanical): wedge-aware battery recess and yaw geometry (Slice 2)
+97c23d007,2026-12-10,Gasket and closure systems,798,1365,2163,21,core/crates/mechanical,1,commit,"mechanical/engine/kernel: mirrored PCB gasket tabs, auto-removal, promote-on-edit, and edge anchors (Slice 2)"
+b01d4b582,2026-12-10,Gasket and closure systems,331,315,646,6,core/crates/mechanical-base,1,commit,mechanical-base: unify mirrored PCB gasket-tab synthesis and support ID parsing (Slice 1)
+656e9a242,2026-12-10,Mixed changes,293,508,801,22,core/crates/kernel,1,commit,wip: checkpoint uncommitted dev changes before gasket-tab work
+64d00d9ba,2026-12-10,"Layout, PCB and outline editing",87,425,512,7,web/crates/layout,2,commit,Merge branch 'feat/board-outline-gap-cleanup-ux' into dev (Wave 2 Lane 2B)
+751a2c277,2026-12-10,"Layout, PCB and outline editing",476,435,911,10,web/crates/layout,2,commit,Merge branch 'feat/live-svg-port-flush-guides' into dev (Wave 2 Lane 2A)
+5636636a3,2026-12-10,"Layout, PCB and outline editing",1285,449,1734,2,application/src,2,commit,Merge branch 'feat/multi-axis-collinear-port-flush-snapping' into dev
+a28a643a1,2026-12-10,"Layout, PCB and outline editing",942,1080,2022,8,core/crates/kernel,2,commit,Merge branch 'feat/core-outline-symmetry' into dev
+1a2cde0b7,2026-12-10,Interactive hardware placement,361,962,1323,10,web/crates/case,2,commit,Merge Lane 2: Case placement controller and inspector UI
+29578c5f6,2026-12-10,Gasket and closure systems,549,1943,2492,12,core/crates/mechanical-base,2,commit,Merge Lane 1: Core validation and fit attribution
+42062d53a,2026-12-09,Gasket and closure systems,584,754,1338,23,web/crates/case,1,commit,fix(case): stabilize gasket generation and add cut-length editing
+881286920,2026-12-09,Mixed changes,2559,1917,4476,173,web/crates/layout,1,commit,chore: checkpoint BoardStudio work before UI primitive upgrades
+be01544de,2026-12-07,Gasket and closure systems,213,872,1085,20,core/crates/mechanical,1,commit,"fix(mechanical,case,runtime): resolve Opus 5.5 review findings M1-M3 and L1-L4"
+b3b5e2fd1,2026-12-07,Gasket and closure systems,1020,647,1667,22,core/crates/mechanical-base,1,commit,"fix(cmr-2): resolve Review #2 findings across closures, mirror pairs, fill-run, magnet sites, caching, and tour"
+d9cb6ebff,2026-12-07,Interactive hardware placement,1013,1179,2192,8,web/crates/case,2,second parent,"feat(cmr-2a): 3D live preview, handles, and rail placement controller"
+2755deb53,2026-12-07,Gasket and closure systems,0,791,791,2,web/crates/case,2,second parent,test(cmr-2c): magnetic rail integration tests and browser tour coverage
+2c774225c,2026-12-07,Gasket and closure systems,494,402,896,5,web/crates/case,1,commit,"feat(cmr-2b): case closure settings, rail placement panel, and pair rows"
+e671bcab3,2026-12-07,Gasket and closure systems,917,1357,2274,30,core/crates/mechanical,1,commit,fix(cmr-1): address all Codex Sol Review #1 findings
+b1b68230b,2026-12-07,Gasket and closure systems,365,215,580,18,core/crates/mechanical-base,1,commit,feat(cmr-1b): wire pair-resolved mirror_rail and lock CMR-2 placement interface
+66b3bd4a9,2026-12-07,Interactive hardware placement,1005,440,1445,7,core/crates/mechanical,2,commit,merge(cmr-1b-3): live interference and placement draft for magnetic closures
+e9e367fb4,2026-12-07,Gasket and closure systems,70,647,717,6,core/crates/mechanical,2,commit,"merge(cmr-1b-2): magnetic rail edits, mirror reflection, and engine integration"
+fcb7ffa77,2026-12-07,CAD geometry and manufacturing,103,845,948,6,cad/core,2,commit,"merge(cmr-1b-1): CAD B-Rep validation, preview parity, and STL/STEP tests"
+b47bf77ff,2026-12-07,Gasket and closure systems,1465,611,2076,40,core/crates/mechanical-base,1,commit,"feat(cmr-1a): magnetic rails schema, gasket compiler, lowering, and DFM"
+26e98facf,2026-12-06,Interactive hardware placement,413,467,880,3,web/crates/case,3,second parent,feat(case): Hardware Placement review panel view-model and component (Wave UI-4b Lane D2b)
+68b102de8,2026-12-06,Interactive hardware placement,1965,863,2828,5,web/crates/case,1,commit,case(placement): add scoped placement draft controller and live viewport previews
+225cdd5ea,2026-12-06,Interactive hardware placement,864,632,1496,3,core/crates/mechanical,3,second parent,feat(mechanical): placement draft evaluation APIs for Wave UI-4b (Lane D2a)
+35a13b9e6,2026-12-06,Rendering and viewport,1424,733,2157,19,renderer/src,1,commit,"feat(3d): two-half identity, translucent assembly pass, pick priority, and pose/visibility snapshot-restore"
+ac8f4c019,2026-12-06,"Parts, keymap and keycaps",630,212,842,12,web/crates/workspaces,2,commit,Merge branch 'feat/keymap-keycaps-export-1' into dev
+befea3341,2026-12-06,Live preview and worker transport,719,177,896,12,web/crates/pcb,2,commit,Merge branch 'feat/pcb-case-mount-preview' into dev
+68c743584,2026-12-06,"Layout, PCB and outline editing",191,335,526,19,web/crates/layout,1,commit,"ui(wave-ui3-c1): unify layout outline flow, solid selection, and parts return continuity"
+6b2c4a723,2026-12-06,"Parts, keymap and keycaps",747,265,1012,12,web/crates/parts,3,second parent,"ui(wave-ui2-b2): shared Parts handoffs, single Clearance home, quick options"
+6030e79ab,2026-12-06,Enclosure design and compilation,927,599,1526,10,web/crates/case,1,commit,"feat(case,setup): unify construction editor with preview diff and lazy accordions"
+1565b94a1,2026-12-05,Rendering and viewport,73,431,504,5,renderer/src,1,commit,fix(wave6): address Sol 6.2 High review findings and add WebGL2 tests
+63d95a7bd,2026-12-05,Rendering and viewport,336,643,979,3,web/crates/host,2,second parent,Wave 6 Lane 6B: host packed instance packets + viewport geometry efficiency
+f8b240f79,2026-12-05,Rendering and viewport,826,825,1651,10,renderer/src,2,second parent,"perf(renderer): Wave 6 Lane 6A housing batching, zero-copy board upload, shadow mask, and packed wire"
+a4b6b1151,2026-12-05,Live preview and worker transport,491,908,1399,27,web/crates/case,2,second parent,Wave 5 Lane 5B: precomputed feature edges for exact and draft case bodies
+305f661a2,2026-12-05,Rendering and viewport,468,555,1023,11,renderer/src,1,commit,perf(wave5): stream board-cap contact shadows and zero-copy split edges
+100ebec96,2026-12-05,"Session, caching and export",257,434,691,12,renderer/board-mesh,2,commit,"Merge Wave 4 Lane 4C (Muse): single-pass prepare_open, preview_pcb & board-mesh reuse"
+a95321566,2026-12-05,Rendering and viewport,886,699,1585,7,renderer/src,2,commit,"Merge Wave 4 Lane 4A (Hydrogen): template-aware batches, exact shadows & no-shadow warm-up"
+3131ba84f,2026-12-05,Rendering and viewport,1561,416,1977,8,renderer/src,1,commit,perf(renderer): coalesce cold-mount passes and batch keycap/switch meshes
+086b5b2d4,2026-12-05,"Session, caching and export",336,325,661,21,core/crates/mechanical,1,commit,"perf(mechanical): Wave 1C+1D keepout grid, closure LRU, O(N) part poses"
+fda4b5958,2026-12-04,Mixed changes,1336,77,1413,46,web/crates/case,2,commit,Merge branch 'dev' into perf/cold-case-gpu
+687aca2b1,2026-12-04,"Session, caching and export",297,671,968,4,web/crates/runtime,1,commit,runtime: parallelize keycap print across ExportWorkerSlot helpers
+a4885f59a,2026-12-04,CAD geometry and manufacturing,450,329,779,10,core/crates/kernel,1,commit,Read case cavities and mounts from BodyOps
+1c1230d9a,2026-12-04,CAD geometry and manufacturing,368,206,574,16,core/crates/mechanical,1,commit,Preserve analytic fillets in case BodyOps
+efab0ed28,2026-12-04,"Session, caching and export",474,150,624,7,cad/wasm,1,commit,perf(cad-wasm): cache printable keycap meshes and shell-stem solids
+40f5e1ffd,2026-12-04,Live preview and worker transport,1012,387,1399,21,renderer/board-mesh,1,commit,Build Case board meshes in the PCB preview worker
+113129073,2026-12-03,"Session, caching and export",303,248,551,10,web/crates/runtime,1,commit,"perf(cad,runtime): prewarm slot 0, retain export worker, add export-local cache"
+1009196e5,2026-12-03,"Parts, keymap and keycaps",602,393,995,5,web/crates/workspaces,1,commit,"feat(keycaps): unify ColorSwatchPicker, add custom palettes, remove Pick a key"
+ea305e8eb,2026-12-03,"Layout, PCB and outline editing",373,549,922,17,web/crates/layout,1,commit,"feat(layout): add unified delete action, restore rail transform handles, and unify relations accordion"
+38c7fc3a0,2026-12-03,Workspace and UI migration,823,123,946,33,web/crates/layout,1,commit,"refactor(web): decompose cad_worker, layout_rail, module inspector, assembly viewer, and too_many_arguments hotspots"
+179c20fc9,2026-12-03,Mixed changes,501,109,610,249,cad/core,1,commit,refactor: deduplicate shared helpers and untangle circular module imports
+c6b49b42d,2026-12-02,Test campaigns and Case simplification,0,-900,-900,4,cad/core,2,second parent,"test(cad,renderer): consolidate test builders and table-drive repetitive cases"
+055c08f8b,2026-12-02,"Session, caching and export",-920,-42,-962,10,cad/wasm,2,second parent,"refactor(cad,renderer): simplify CAD cache and remove dead WASM/scene paths"
+924a120da,2026-12-02,Mixed changes,1417,1360,2777,71,core/crates/mechanical,1,commit,"feat(ui,case): split keymap/keycaps, role palettes, pan QOL, and battery presets/3D/placement"
+bb86c079e,2026-12-02,"Session, caching and export",76,471,547,5,web/crates/case,2,second parent,"feat(perf): instant warm 3D reattach and zero-resize Case layout (Wave 1, Lane W1-C)"
+40af028fe,2026-12-02,Rendering and viewport,403,227,630,4,renderer/src,2,second parent,perf(renderer): skip disjoint PCB cuts and reuse supersampling targets
+ab4d16e8b,2026-12-02,Live preview and worker transport,538,317,855,5,web/crates/runtime,1,commit,feat(perf): offload preview_pcb and add idle mechanical/PCB prefetch (Stage C1)
+64036da19,2026-12-01,"Session, caching and export",518,27,545,41,web/crates/ui-shared,1,commit,perf(web): optimize warm and cold workspace tab-switch latency
+f7a7779bc,2026-12-01,"Session, caching and export",616,85,701,20,web/crates/runtime,2,second parent,Use the accepted worker for export readiness
+6016c1a4d,2026-12-01,"Session, caching and export",156,354,510,6,core/crates/engine,2,second parent,Reuse bounded fabrication erosion within an engine session
+6afde271a,2026-12-01,"Session, caching and export",-60,623,563,6,core/crates/engine,2,second parent,Carry finalized CAD into the first accepted full preview
+45281e76a,2026-11-30,"Layout, PCB and outline editing",285,338,623,3,core/crates/kernel,1,commit,perf(kernel): Wave N1-A i32 offset fast path + Jordan-curve containment
+82eb2f3b8,2026-11-30,"Session, caching and export",891,320,1211,5,cad/wasm,2,commit,Merge Wave M1-B CAD preview/cache hygiene (ac98defc7)
+ac9014393,2026-11-30,"Session, caching and export",404,168,572,5,core/crates/mechanical,1,commit,case/mechanical: hold retained preview while saving and accelerate case resolution
+ff4733ab5,2026-11-30,Live preview and worker transport,1523,544,2067,12,cad/core,2,second parent,perf(cad): accelerate layered case previews
+d302adc64,2026-11-30,Live preview and worker transport,654,293,947,10,web/crates/ui-shared,2,second parent,Patch Case preview bodies incrementally
+786d1b012,2026-11-30,"Parts, keymap and keycaps",351,277,628,16,web/crates/layout,2,second parent,Improve Keymap and cold workspace rendering
+06d764af8,2026-11-30,"Session, caching and export",396,108,504,19,web/crates/case,2,second parent,perf(case): retain content-keyed previews and lazy-mount settings
+7bfaf9be3,2026-11-30,Mixed changes,166,666,832,10,web/crates/runtime,2,second parent,Keep workspace previews warm and close Choc Top Mount shells
+085d2bc06,2026-11-30,Rendering and viewport,314,338,652,12,renderer/src,2,second parent,feat(viewport): add 3D pan and exploded Case drag proxies
+df123392a,2026-11-30,"Session, caching and export",256,343,599,8,web/crates/runtime,2,second parent,perf(case): parallelize previews and debounce automatic generation
+221d369e7,2026-11-30,"Session, caching and export",407,399,806,8,web/crates/case,2,second parent,perf(case): accelerate exact profiles and defer cold inspector resolution
+1d40890d8,2026-11-30,Live preview and worker transport,548,448,996,6,web/crates/ui-shared,2,second parent,feat(case): show live draft meshes before exact CAD
+d0b883ee1,2026-11-30,CAD geometry and manufacturing,261,296,557,11,cad/core,2,second parent,perf(cad): fast flat-sheet previews and layered B-rep assembly
+57ae46a64,2026-11-30,"Session, caching and export",165,516,681,6,web/crates/runtime,2,second parent,perf(case): eliminate main-thread reactive stalls and per-render re-hashing
+1bf7972a1,2026-11-29,Live preview and worker transport,407,245,652,10,web/crates/case,1,commit,"feat(wave-h): Case live preview integration, Layout bridge & browser verification (Lane H3)"
+f31c856d0,2026-11-29,Interactive hardware placement,1009,936,1945,3,core/crates/mechanical,2,second parent,feat(wave-h): fast synchronous live interference evaluator (Lane H1)
+75e5480d4,2026-11-29,Live preview and worker transport,818,602,1420,11,web/crates/host,1,commit,"feat(wave-h): live preview highlights, proxies and clearance snapshot transport (Lane H2)"
+6886919ba,2026-11-29,"Ports, sockets and electronic mounting",320,662,982,12,web/crates/case,1,commit,feat(wave-f): Lane F3 part mounting controls and wireless-complete fixture
+8fc25a7d7,2026-11-29,Enclosure design and compilation,457,812,1269,3,core/crates/mechanical,2,second parent,"feat(wave-f): Lane F2 TopInterface window, acrylic recess and access-hole compiler"
+20569b982,2026-11-29,Enclosure design and compilation,503,356,859,12,web/crates/case,1,commit,"feat(case): Wave E1 inspector presets, tray/gasket controls, Split 42 gasket default"
+cbb783d10,2026-11-29,Gasket and closure systems,1873,1039,2912,7,core/crates/mechanical,2,second parent,feat(mechanical): Wave D Lane D1 floating-PCB gasket compiler
+ef0767f79,2026-11-29,Gasket and closure systems,642,194,836,3,core/crates/mechanical,2,second parent,Validate gasket motion against finalized case geometry
+b589c6d5b,2026-11-29,Gasket and closure systems,521,283,804,8,core/crates/kernel,2,second parent,Compose PCB gasket tabs and flex slots into board outlines
+1a5d72eec,2026-11-29,Gasket and closure systems,835,369,1204,43,footprints/src,2,second parent,"feat(case): Wave C1 gasket-tab footprint, mounting-tab interfaces, orthogonal gasket model"
+5b89aad66,2026-11-29,"Layout, PCB and outline editing",427,233,660,5,core/crates/artifact,1,commit,Export native KiCad outline arcs and validate gasket tab imports
+b96b5b9af,2026-11-29,Enclosure design and compilation,390,148,538,2,core/crates/mechanical,1,commit,feat(mechanical): compile precision two-piece mounting sections
+a6b057377,2026-11-29,Enclosure design and compilation,329,620,949,6,core/crates/mechanical,2,second parent,"feat(mechanical,cad): shared exact-shell lowering and bounded blind joints (Wave A1)"
+c868dfa01,2026-11-29,CAD geometry and manufacturing,541,850,1391,7,core/crates/mechanical,1,commit,"fix(cad,kernel,mechanical): resolve Wave 6 review findings (B1-B4, H1-H3, M1-M3) and close out Wave 6"
+c993a2a3b,2026-11-29,CAD geometry and manufacturing,2711,647,3358,12,cad/core,2,commit,"merge(cad): Wave 6 Lane 6A CAD Tier B (ClipPlane, CrossBore, EdgeCurve::Ellipse, arbitrary-axis Round, 3D check_shell)"
+dec3b36be,2026-11-29,Enclosure design and compilation,1109,571,1680,7,core/crates/mechanical,2,commit,"merge(mechanical,case): Wave 6 Lane 6B exterior sculpting compiler, 3D DFM rules & Exterior Profile UI"
+d27f817e8,2026-11-29,Enclosure design and compilation,2315,881,3196,5,core/crates/mechanical,2,commit,"merge(mechanical,case): Wave 5 Lane 5C modular attachments compiler & Case UI architecture/attachments pickers"
+a41586c7d,2026-11-29,Enclosure design and compilation,947,483,1430,3,core/crates/mechanical,2,commit,"merge(mechanical): Wave 5 Lane 5B TwoPiece, Top/Bottom/Integrated Mount, and Sandwich compilers"
+b6172401c,2026-11-29,Gasket and closure systems,351,211,562,3,core/crates/mechanical,2,commit,merge(mechanical): Wave 5 Lane 5A 5 GasketStyle variants & ergonomic perimeters
+062bd29f0,2026-11-29,Enclosure design and compilation,283,314,597,14,core/crates/mechanical,1,commit,"fix(mechanical): resolve Wave 4 Opus review findings (H1-H3, M1-M8) and close out Wave 4"
+4944272f5,2026-11-29,"Ports, sockets and electronic mounting",404,585,989,10,core/crates/mechanical,2,commit,"merge(mechanical,footprints): Wave 4 Lane 4C declarative PortInterface & seam-splitting port solver"
+e3c5540f4,2026-11-29,Enclosure design and compilation,685,339,1024,10,core/crates/mechanical,2,commit,merge(mechanical): Wave 4 Lane 4B JointSpec compiler & pure 5-stage ArchitectureCompiler pipeline
+8cc7943e5,2026-11-29,Enclosure design and compilation,198,441,639,6,web/crates/case,2,commit,"merge(ui): Wave 3 Lane 3A metadata-driven Case inspector, stackup & DfmQuickFix"
+abf8e9e40,2026-11-29,CAD geometry and manufacturing,1016,648,1664,4,cad/core,2,commit,merge(cad): Wave 2 Lane 2A ordered 2.5D+ BodyOp CSG & arc-preserving ExactRing
+6f38e3ece,2026-11-29,Enclosure design and compilation,-1112,-217,-1329,25,web/crates/case,2,second parent,"feat(web): Wave 1.1 Lane 1C — retire manual case_bodies, structural fingerprint, role-driven packaging, PCB sync"
+a4de6ef52,2026-11-29,Enclosure design and compilation,-844,-153,-997,23,core/crates/mechanical,1,commit,"refactor(mechanical,engine,model): Wave 1.1 Lane 1B — typed enclosure IR, retire OuterGasket & case_bodies"
+5aeda0dd1,2026-11-29,Enclosure design and compilation,630,16,646,20,core/crates/model,1,commit,"feat(contracts,model): Wave 1.1 prep — ADR-0042, BodyRole/FeatureSemantic/Pose3/BodyOp, and EnclosureArchitecture IR"
+b562d8470,2026-11-29,"Session, caching and export",148,393,541,10,core/crates/mechanical,1,commit,"fix(mechanical,case,runtime): close Opus re-check findings H1, H2, H5, B1"
+6316f5f21,2026-11-29,"Session, caching and export",252,318,570,11,web/crates/runtime,1,commit,Gate fabrication on adopted holes and scope mechanical ZIPs by process
+a53c5eb8b,2026-11-29,Enclosure design and compilation,381,423,804,25,core/crates/mechanical,1,commit,Fix Core mechanical review findings
+0c3eb4df2,2026-11-28,"Session, caching and export",291,387,678,21,web/crates/case,1,commit,Enable Auto Case and direct JLCPCB exports
+e8e0d0e60,2026-11-28,Enclosure design and compilation,765,490,1255,17,core/crates/mechanical,1,commit,Add JLCPCB case DFM and CNC gasket closures
+5daaefc1f,2026-11-28,Interactive hardware placement,844,241,1085,15,core/crates/mechanical,2,second parent,Resolve case placement from unified mechanical keepouts
+d4d311330,2026-11-28,CAD geometry and manufacturing,383,267,650,14,cad/core,1,commit,Verify CAD manufacturing exports
+35b7b271c,2026-11-28,Enclosure design and compilation,339,314,653,17,core/crates/mechanical,2,second parent,Synthesize buildable mechanical cases on read
+695cd7809,2026-11-28,CAD geometry and manufacturing,17,946,963,19,cad/core,3,second parent,test(cad): exercise adversarial layered case generation
+8b3982fd5,2026-11-28,CAD geometry and manufacturing,1132,737,1869,62,cad/core,3,second parent,Harden layered case geometry and CAD delivery
+27efc2a12,2026-11-28,Enclosure design and compilation,523,618,1141,33,core/crates/mechanical,1,commit,Fix core case generation readiness and geometry
+53314494d,2026-11-28,Rendering and viewport,1839,494,2333,18,web/crates/ui-shared,1,commit,"feat(3d): polish studio rendering, SSAA, shadows, keycap profiles/legends, and demo keymaps"
+1fb6e7de6,2026-11-28,"Layout, PCB and outline editing",-576,83,-493,10,web/crates/layout,1,commit,refactor(web): align layout rail and library panel with boardstudio-ui-parity
+722c8b4bf,2026-11-28,"Layout, PCB and outline editing",442,182,624,9,core/crates/kernel,1,commit,"Improve auto outline cohesion, speed, and style/join controls"
+bbc58357c,2026-11-28,"Session, caching and export",522,401,923,19,cad/core,1,commit,"perf(case): optimize end-to-end case generation across core, contracts, CAD, and worker"
+12c596090,2026-11-27,Workspace and UI migration,-898,44,-854,39,web/crates/layout,1,commit,"fix(review): wave 3 unified panel state, tab memory, render purity, dead dock, view split"
+bf0952216,2026-11-27,Rendering and viewport,943,970,1913,23,web/crates/ui-shared,2,commit,merge(3d): merge feat/3d-live-drag-gpu-transforms into plan/toolbar-v2
+be2e4bc4a,2026-11-27,"Layout, PCB and outline editing",444,981,1425,60,core/crates/engine,2,commit,merge(courtyards): merge plan/footprint-courtyards-cleanup into plan/toolbar-v2
+91bdb02fe,2026-11-27,Workspace and UI migration,2514,368,2882,64,web/crates/layout,1,commit,feat(workbench): rework all six workspaces to v2 semantic panel tabs
+b7b56855b,2026-11-27,Rendering and viewport,994,148,1142,13,web/crates/ui-shared,2,commit,Merge branch 'feat/3d-morph-prototype' into plan/toolbar-v2
+898d49390,2026-11-26,"Layout, PCB and outline editing",1297,537,1834,23,web/crates/layout,4,second parent,"feat(viewport-3d): expose 3D point projection, camera revision, and pick/hover hooks (Lane 4A)"
+ed1d0a03e,2026-11-26,Workspace and UI migration,464,165,629,6,web/crates/ui-shared,1,commit,feat(workbench-v2): lane 3A shared 2D/3D stage contract and viewport_3d control bridge
+83da61d4e,2026-11-26,Test campaigns and Case simplification,-5,1187,1182,147,web/crates/layout-core,2,commit,"Merge Minimalist Test Reset Wave 2 (web crates, page suite, mechanical, kicad-source)"
+851780b4d,2026-11-26,Mixed changes,961,140,1101,55,web/crates/layout,1,commit,"perf(web): UI polish, 3D Case startup speedup, 2D SVG instancing, and split-board fixes"
+4c55abfe6,2026-11-25,Test campaigns and Case simplification,-40,-3086,-3126,99,core/tests,2,commit,"Merge Minimalist Test Reset Wave 1 (core, cad, footprints, renderer, scripts)"
+912bc462f,2026-11-25,Workspace and UI migration,947,-672,275,237,web/crates/layout,2,commit,Merge P7-4: platform boundary (kill cfg(wasm32)) and page WASM budget
+fda14866f,2026-11-25,Workspace and UI migration,-3179,-27,-3206,45,web/crates/layout,1,commit,"refactor(web): deduplicate vertical-slice workspaces, canvas, trees, and setup guide"
+ea3be4228,2026-11-25,Workspace and UI migration,-12405,9,-12396,98,web/src,1,commit,"refactor(web): cut over to thin web/src/shell, delete presentation/, relocate layout page tests"
+76725ab2f,2026-11-25,Workspace and UI migration,5660,63,5723,54,web/crates/layout,2,commit,"Merge P7-3 Lane 4: Layout vertical-slice workspace, retire 10 *Mounts & 3 oversized aggregates"
+fa7991083,2026-11-25,Workspace and UI migration,3165,132,3297,11,web/crates/workspaces,2,commit,"Merge P7-3 Lane 5: Keymap, Keycaps, Export & Setup Guide vertical-slice workspaces"
+893160d32,2026-11-25,Workspace and UI migration,1458,0,1458,9,web/crates/case,2,commit,"Merge P7-3 Lane 3: Case vertical-slice workspace, delete MechanicalSettingsProps, rename MechanicalHardwareMount"
+7b1464ca3,2026-11-25,Workspace and UI migration,1281,101,1382,5,web/crates/pcb,2,commit,Merge P7-3 Lane 2: PCB vertical-slice workspace & retire PhysicalSetupMount
+0ebed5d31,2026-11-25,Workspace and UI migration,340,210,550,3,web/crates/parts,2,commit,Merge P7-3 Lane 1: Parts vertical-slice workspace
+ca111ca63,2026-11-25,Workspace and UI migration,3333,3,3336,37,web/crates/ui-shared,1,commit,"refactor(web): add P7-3 Wave A shared contracts, WorkspaceChrome, and crate layer gate"
+1181f6e39,2026-11-25,Workspace and UI migration,-665,-47,-712,92,web/src,1,commit,refactor(p7-2): remove scope_generation prop-drilling via Scope::scope_epoch
+ca405928d,2026-11-25,Workspace and UI migration,569,266,835,9,web/crates/ui-model,1,commit,feat(p7-2): add fine-grained reactive AppStore with coexistence bridge (Wave 1)
+823b4fbe0,2026-11-25,"Session, caching and export",-640,-258,-898,21,application/src,1,commit,refactor(p7-1): delete Event/submit/EditOutcome shims and finalize DirtySlices subscriber
+cb598e46d,2026-11-25,"Session, caching and export",712,530,1242,8,application/src,2,second parent,feat(application): add typed sync Session command API with DirtySlices (P7-1 Wave 1 Lane B)
+45dcf08bb,2026-11-25,Workspace and UI migration,-715,18,-697,66,web/src,2,commit,"Merge P6 Wave 3: Presentation Shell Collapse, FindingNavigator & Owner Cleanup (refactor/p6-wave3-presentation-shell-collapse)"
+9ebbc4ddb,2026-11-24,Workspace and UI migration,639,369,1008,118,web/crates/layout-objects,2,commit,"Merge P6 Wave 2: UI Shared/Owners, Findings Unification & Layout Stage 1 (refactor/p6-wave2-ui-shared-owners-and-layout-stage1)"
+724b98a1f,2026-11-24,Mixed changes,-2938,141,-2797,61,footprints/src,2,commit,Merge P6 Wave 1A: CAD Contracts Unification & Footprints Compression (refactor/p6-1-p6-2-cad-contracts-and-footprints)
