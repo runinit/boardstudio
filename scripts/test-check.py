@@ -19,9 +19,9 @@ class CheckTests(unittest.TestCase):
                          [check.DRAG_SUITE, check.COLLISION_SUITE, check.CAD_BROWSER, check.OFFLINE_SMOKE,
                           *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
         self.assertEqual(check.browser(include_case_live=True),
-                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE,
+                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE, check.CASE_GASKET_SUITE,
                           check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
-        self.assertEqual(check.STEPS["case-live"], (False, [check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE]))
+        self.assertEqual(check.STEPS["case-live"], (False, [check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE, check.CASE_GASKET_SUITE]))
         self.assertEqual(check.STEPS["bench-build"], (False, [[check.PY, "scripts/build-web.py", "--bench"]]))
         self.assertEqual(check.BROWSER_PREBUILDS, [check.PAGE_TEST_BUILD])
         self.assertNotIn("browser-packaged", check.STEPS)
@@ -254,27 +254,28 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(base6[4][0][0], check.RENDERER_WASM)
 
         full6 = run_lanes(check.browser(include_case_live=True), 6)
-        self.assertEqual(len(full6), 7)
+        self.assertEqual(len(full6), 8)
         self.assertEqual(full6[0][0][0], check.DRAG_SUITE)
         self.assertEqual(full6[1][0][0], check.COLLISION_SUITE)
         self.assertEqual(full6[2][0][0], check.CASE_LIVE_SUITE)
         self.assertEqual(full6[3][0][0], check.CASE_PLACEMENT_SUITE)
-        self.assertEqual(full6[4][0][0], check.CAD_BROWSER)
-        self.assertEqual(full6[5][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
-        self.assertEqual(full6[5][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
-        self.assertEqual(full6[6][0][0], check.RENDERER_WASM)
+        self.assertEqual(full6[4][0][0], check.CASE_GASKET_SUITE)
+        self.assertEqual(full6[5][0][0], check.CAD_BROWSER)
+        self.assertEqual(full6[6][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
+        self.assertEqual(full6[6][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
+        self.assertEqual(full6[7][0][0], check.RENDERER_WASM)
 
         # Narrow machines never drop case-live/case-placement when included.
         full2 = run_lanes(check.browser(include_case_live=True), 2)
-        self.assertEqual(len(full2), 7)
-        self.assertEqual([lane[0][0] for lane in full2[:4]],
-                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
-        self.assertEqual(full2[5][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
+        self.assertEqual(len(full2), 8)
+        self.assertEqual([lane[0][0] for lane in full2[:5]],
+                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE, check.CASE_GASKET_SUITE])
+        self.assertEqual(full2[6][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
 
         # Explicit case-live step runs both suites in parallel.
         case_live_lanes = run_lanes(check.STEPS["case-live"][1], 6)
         self.assertEqual([lane[0][0] for lane in case_live_lanes],
-                         [check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
+                         [check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE, check.CASE_GASKET_SUITE])
 
         # Explicit drag-smoke dispatches through run_commands -> run_browser -> 4 parallel lanes.
         recorded_drag = []
@@ -283,7 +284,7 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(check._run_plan([("drag-smoke", check.STEPS["drag-smoke"][1])]), 0)
         self.assertEqual(len(recorded_drag), 1)
         self.assertEqual([lane[0][0] for lane in recorded_drag[0]],
-                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
+                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE, check.CASE_GASKET_SUITE])
 
         page3 = run_lanes([check.PAGE_SUITE], 3)
         self.assertEqual(len(page3), 1)

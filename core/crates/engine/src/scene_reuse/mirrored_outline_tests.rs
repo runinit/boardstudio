@@ -211,6 +211,16 @@ fn mirrored_wall_with_new_closure_geometry_recomposes() {
     // Space the two switches far enough apart that DFM-sized automatic closure
     // bosses fit between their courtyards on the centered pill outline.
     doc.parts[1].pose.at.x = 28.0;
+    check_mirrored_closure_projection(doc, true);
+}
+
+#[test]
+fn mirrored_wall_with_outboard_closures_projects_no_pcb_holes() {
+    // The tighter original spacing places suggested closures outside the PCB.
+    check_mirrored_closure_projection(fixture(), false);
+}
+
+fn check_mirrored_closure_projection(mut doc: ProjectDoc, projects_holes: bool) {
     let config = doc.mechanical.as_mut().unwrap();
     config.closure_mounts = None;
     config.architecture = EnclosureArchitecture::Rigid {
@@ -225,16 +235,32 @@ fn mirrored_wall_with_new_closure_geometry_recomposes() {
         .unwrap();
     let (mut warm, mut full, opened) = independent_open(&doc);
     let cmd = command(opened.document.revision, wall(2.6, Some(Box::new(hole))));
-    assert!(!guard(&warm, &cmd));
+    assert_eq!(guard(&warm, &cmd), !projects_holes);
     let after = compare_commit(&mut warm, &mut full, cmd);
+    let mechanical = after.document.mechanical.as_ref().unwrap();
+    assert_eq!(mechanical.wall_thickness, 2.6);
     assert!(
+        mechanical
+            .closure_mounts
+            .as_ref()
+            .is_some_and(|mounts| !mounts.is_empty())
+    );
+    assert_eq!(
         after
             .document
             .parts
             .iter()
-            .any(|part| part.id.starts_with("case-closure/"))
+            .any(|part| part.id.starts_with("case-closure/")),
+        projects_holes
     );
-    assert!(after.document.definitions.len() > opened.document.definitions.len());
+    if projects_holes {
+        assert!(after.document.definitions.len() > opened.document.definitions.len());
+    } else {
+        assert_eq!(
+            after.document.definitions.len(),
+            opened.document.definitions.len()
+        );
+    }
 }
 
 #[test]

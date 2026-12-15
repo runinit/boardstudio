@@ -39,6 +39,16 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
 - **Strictly disjoint file ownership:** No file may appear in more than one
   concurrent lane. Keep tightly coupled cutovers (e.g., retiring a topbar while
   moving its controls into a panel) in a **single lane**.
+- **Bound temporary geometry sweeps.** Iterate a finite range or cap attempts
+  before any early exit from an iteration. Skip a blocked first candidate and
+  verify the next candidate runs. Start the probe's timeout after acquiring the
+  lock so queue time does not consume its budget. Exit the lock-owning
+  process on timeout and verify a separate command can reacquire the lock.
+- **Exercise the browser before extending mocks.** For a new interaction, have
+  the coordinator run one live example on a populated fixture. Record the
+  actual control, commit gesture and persisted change after reload. Use that
+  evidence for the mock cases. Keep empty-state coverage separate.
+  See the [validation scenarios](evals/validation/evals.json) for both checks.
 - **Defer cross-lane deletions & shared context wiring to the merge pass (`Pass XD`):**
   When multiple lanes remove callers of a shared symbol or module (e.g., `ui::command`,
   `DisclosureCard`) or consume a shared context/controller (e.g., cross-workspace
