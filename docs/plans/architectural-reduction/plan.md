@@ -51,3 +51,9 @@ Profile-related diagnostics still request a Case focus target that was absent be
 - `c196c34a6` shared the two settings fixtures' board setup, target and evaluator. Hardware inputs and controller lifetimes stay local. The reduction gate measured −75 test and support lines including helpers, 0 production, 0 scripts, −75 total.
 
 Matching Case nextest discovery went from 237 to 236 with only the two transfers above. All 236 passed, as did the focused Core disc test and `check.py quick --files` for the three Rust files. Both mutations passed baseline, failed at the intended assertion, restored byte for byte and passed again before deletion. Logs are in `.evidence/reduction-11eae8aed/case-settings-915746b54/`, including `mount/`, `pitch/` and `after-diff.log`.
+
+## Core placement draft fixtures from `05eeac125`
+
+`9a8f08c41` through `0bdcca027` replaced `split_pair_doc` with the validated rigid fixture. It sets the wall before deriving pair construction. Tests share linked mounts, per-half resolution, magnetic inputs and screw setup. Local IDs, asymmetric cells, opposite-half mapping, compiled spans and edit histories stay in their scenarios. The reduction gate measured −456 test and support lines, 0 production, 0 scripts, −456 total.
+
+All 418 mechanical test IDs and 570 assertion expressions with their enclosing functions matched. All 418 tests and seven engine integration checks passed. Before and after consolidation, forcing a 2 mm wall failed equal-floor clearance and using the left snapshot for the right failed the floor comparison. Both mutations restored exactly and the reruns passed. Scoped quick passed with 2,274 native passes, seven skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/core-draft-05eeac125/`.
