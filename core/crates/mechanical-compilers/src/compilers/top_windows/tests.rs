@@ -871,6 +871,47 @@ fn usb_footprints_mirror_underside_mounts_below_the_pcb() {
     assert!((hi - -config.pcb_thickness).abs() < 1e-9);
 }
 
+// Pinned before Batch 3 item 8 extraction: the display-relief footprint must
+// stay bit-exact at a nonzero origin + 37 degrees when it shares the board
+// aperture datum and oriented rectangle with the port compiler.
+#[test]
+fn usb_footprint_37deg_nonzero_origin_is_bit_exact() {
+    let config = configuration("board");
+    let mut mcu_def = definition(
+        "mcu",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", serde_json::json!({}))),
+    );
+    mcu_def.port_interfaces = vec![PortInterface {
+        id: "usb-c".into(),
+        label: "USB-C".into(),
+        at: Vec2 { x: 1.1, y: -2.25 },
+        out: Vec2 { x: 0.0, y: 1.0 },
+        width: 9.0,
+        z_bottom: 1.5,
+        height: 4.5,
+        corner_radius: 1.2,
+        max_reach: None,
+        cable_access: None,
+    }];
+    let part = part_full("mcu", "mcu", "mcu", 30.25, 47.6, 37.0, Side::Front);
+    let document = switch_document(vec![part], vec![mcu_def]);
+    let footprints = usb_relief::usb_footprints(&document, &config);
+    assert_eq!(footprints.len(), 1);
+    let (_, footprint, lo, hi) = &footprints[0];
+    assert_eq!(footprint.len(), 4);
+    assert_eq!(footprint[0].x.to_bits(), 0x40433528384f7e1f);
+    assert_eq!(footprint[0].y.to_bits(), 0x4048d77e72c6f742);
+    assert_eq!(footprint[1].x.to_bits(), 0x4040f36a28ed71c7);
+    assert_eq!(footprint[1].y.to_bits(), 0x404bd62f1c7e0192);
+    assert_eq!(footprint[2].x.to_bits(), 0x40373d69a3bfe7ce);
+    assert_eq!(footprint[2].y.to_bits(), 0x4047d1cd71c01ece);
+    assert_eq!(footprint[3].x.to_bits(), 0x403bc0e5c284007e);
+    assert_eq!(footprint[3].y.to_bits(), 0x4044d31cc809147e);
+    assert_eq!(lo.to_bits(), 0x0);
+    assert_eq!(hi.to_bits(), 0x401e000000000000);
+}
+
 // A display bridge covering a swept USB footprint blocks with an Error (the
 // boot cannot seat under solid roof); a clear bridge stays quiet.
 #[test]

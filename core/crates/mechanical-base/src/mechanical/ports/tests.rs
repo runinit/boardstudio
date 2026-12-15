@@ -2195,3 +2195,58 @@ fn usb_obstruction_blocks_while_trrs_warns() {
     assert_eq!(findings[0].id, "mechanical:auto-port-skipped:jack");
     assert_eq!(findings[0].severity, Severity::Warning);
 }
+
+// Pinned before Batch 3 item 8 extraction: nonzero origin + 37-degree rotation
+// must stay bit-exact when board aperture preparation and the oriented
+// rectangle move into shared helpers. Poses persist and hash, so even a 1-ULP
+// reassociation drift breaks saved geometry (see `part_to_world_bit_order`).
+#[test]
+fn board_aperture_37deg_nonzero_origin_is_bit_exact() {
+    use crate::test_support::part_full;
+    let mut mcu_def = definition(
+        "mcu-def",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", json!({}))),
+    );
+    // Declared interface wins over the registry; bundled MCU id keeps the USB
+    // default cable so the sweep covers the overmold.
+    mcu_def.port_interfaces = vec![PortInterface {
+        id: "usb-c".into(),
+        label: "USB-C".into(),
+        at: Vec2 { x: 1.1, y: -2.25 },
+        out: Vec2 { x: 0.0, y: 1.0 },
+        width: 9.0,
+        z_bottom: 1.5,
+        height: 4.5,
+        corner_radius: 1.2,
+        max_reach: Some(40.0),
+        cable_access: None,
+    }];
+    let part = part_full("mcu", "mcu-def", "mcu", 30.25, 47.6, 37.0, Side::Front);
+    let doc = switch_document(vec![part], vec![mcu_def]);
+    let config = configuration("board");
+    let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
+    let mut floor = -4.1;
+    let mut map = KeepoutMap::from_configuration(&config);
+    let mut findings = Vec::new();
+    let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+    assert!(findings.is_empty(), "{findings:?}");
+    let [port] = ports.as_slice() else {
+        panic!("expected one 37-degree USB opening, got {}", ports.len());
+    };
+    assert!(port.cable.is_some(), "bundled USB must sweep cable");
+    // Exact bits captured from the pre-extraction implementation; the shared
+    // helpers must reproduce them verbatim.
+    let points = &port.opening.points;
+    assert_eq!(points.len(), 4);
+    assert_eq!(points[0].x.to_bits(), 0x4042ebf9f582384d);
+    assert_eq!(points[0].y.to_bits(), 0x4049389ba6fe93e2);
+    assert_eq!(points[1].x.to_bits(), 0x403e95dcb8b654a8);
+    assert_eq!(points[1].y.to_bits(), 0x404e097e26c0d016);
+    assert_eq!(points[2].x.to_bits(), 0x4033ec720a9b58dc);
+    assert_eq!(points[2].y.to_bits(), 0x404a051c7c02ed4c);
+    assert_eq!(points[3].x.to_bits(), 0x403b2e893ce974ce);
+    assert_eq!(points[3].y.to_bits(), 0x40453439fc40b118);
+    assert_eq!(port.opening.z.to_bits(), 0x0);
+    assert_eq!(port.opening.height.to_bits(), 0x401e000000000000);
+}

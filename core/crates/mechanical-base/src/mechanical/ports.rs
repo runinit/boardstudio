@@ -24,6 +24,136 @@ use std::collections::HashMap;
 const MAX_REACH: f64 = 18.0;
 pub const THROUGH_WALL: f64 = 0.05;
 
+/// Oriented aperture rectangle `[inner-left, outer-left, outer-right, inner-right]`
+/// shared by board ports, display relief, and fixed daughterboard bays.
+///
+/// `at` is the world anchor, `out` the world unit exit direction, `half_width`
+/// the swept half-width, `inner_depth` the distance behind `at` (toward `-out`)
+/// and `outer_depth` the distance ahead (toward `+out`). Board ports use
+/// `THROUGH_WALL` inside and `reach + THROUGH_WALL` outside; display relief
+/// uses 1 mm inside and the overmold seating offset outside; fixed bays use
+/// the same depths as board ports. Floating-point order matches the original
+/// board-port closure (`add`/`sub`/`scale`), pinned by the 37-degree tests.
+pub fn oriented_rectangle(
+    at: Vec2,
+    out: Vec2,
+    half_width: f64,
+    inner_depth: f64,
+    outer_depth: f64,
+) -> Vec<Vec2> {
+    let lateral = Vec2 {
+        x: -out.y,
+        y: out.x,
+    };
+    let offset = scale(lateral, half_width);
+    let start = sub(at, scale(out, inner_depth));
+    let end = add(at, scale(out, outer_depth));
+    vec![
+        sub(start, offset),
+        sub(end, offset),
+        add(end, offset),
+        add(start, offset),
+    ]
+}
+
+/// World datum for one board-mounted port: `(anchor, exit, lateral)`.
+///
+/// `local_at` must already carry live generator flags (see `interface_spec`
+/// via kernel `live_anchor`); `local_out` must already be normalized for the
+/// board-port path (see `validate_interface`). The exit derives as
+/// `world(at+out) - world(at)` so translation cancels exactly as the original
+/// board-port path did; callers over unnormalized custom inputs (display
+/// relief) normalize after. Pinned bit-exact at 37 degrees.
+///
+/// Kernel `datum_world` is deliberately not reused here: it rotates the exit
+/// directly, while this path differences two translated transforms, and the
+/// two orders differ in the last bit on persisted poses.
+pub fn board_port_datum(
+    pose: &Pose2,
+    side: Side,
+    local_at: Vec2,
+    local_out: Vec2,
+) -> (Vec2, Vec2, Vec2) {
+    let at = crate::geometry::part_to_world(local_at, pose, side.clone());
+    let tip = crate::geometry::part_to_world(add(local_at, local_out), pose, side);
+    let out = sub(tip, at);
+    let lateral = Vec2 {
+        x: -out.y,
+        y: out.x,
+    };
+    (at, out, lateral)
+}
+
+/// Swept aperture for one moving board mount: `(width, bottom_world, top_world)`.
+///
+/// Wraps [`access::swept_aperture`] with the board-port inputs (moving gasket
+/// travel, fit pad, mounting-face side, seating-plane base) so board ports,
+/// display relief, and the Case inspector agree. Fixed bays keep zero travel
+/// via [`access::swept_aperture`] directly (see `daughterboard.rs`).
+pub fn swept_aperture_for_mount(
+    receptacle_width: f64,
+    receptacle_bottom: f64,
+    receptacle_height: f64,
+    cable: Option<CableAccessSpec>,
+    mount: &super::part_mount::ResolvedPartMount,
+    config: &MechanicalConfiguration,
+) -> (f64, f64, f64) {
+    // Board parts ride the moving PCB/plate stack, so gasket travel applies
+    // exactly once via the shared sweep; fixed case-mounted daughterboards
+    // bypass this helper (see `daughterboard.rs`, zero travel explicitly).
+    let travel = super::datums::port_vertical_travel(config, false);
+    let pad = access::fit_pad(config.clearance, travel);
+    let is_underside = mount.mounting_face() == Band::PcbBottom;
+    let base_z = mount.seating_plane_z();
+    access::swept_aperture(
+        receptacle_width,
+        receptacle_bottom,
+        receptacle_height,
+        cable,
+        pad,
+        travel,
+        is_underside,
+        base_z,
+    )
+}
+
+/// Swept USB Z span for the Case inspector: `(width, bottom, top)` in world Z,
+/// or `None` when the mount carries no USB interface.
+///
+/// Replaces Case's second interface lookup + sweep setup with the compiler's
+/// exact inputs (merged declared-or-registry interface by the mount's USB id,
+/// effective cable, moving travel). Preserves the mount's `None` when no USB.
+pub fn swept_usb_span_for_mount(
+    config: &MechanicalConfiguration,
+    part: &Part,
+    definition: &PartDefinition,
+    mount: &super::part_mount::ResolvedPartMount,
+) -> Option<(f64, f64, f64)> {
+    let id = mount.usb_interface_id()?;
+    // Merged port interfaces for one placement: authored definition list wins,
+    // else the generator registry fallback (mirrors `part_mount`'s merge).
+    let interface = if !definition.port_interfaces.is_empty() {
+        definition
+            .port_interfaces
+            .iter()
+            .find(|interface| interface.id == id)?
+            .clone()
+    } else {
+        registry_port_interfaces(part, definition)
+            .into_iter()
+            .find(|interface| interface.id == id)?
+    };
+    let cable = access::effective_cable_access(&interface, definition);
+    Some(swept_aperture_for_mount(
+        interface.width,
+        interface.z_bottom,
+        interface.height,
+        cable,
+        mount,
+        config,
+    ))
+}
+
 fn source(definition: &PartDefinition) -> Option<&str> {
     definition
         .generator
@@ -49,30 +179,6 @@ struct PortSpec<'a> {
     corner_radius: f64,
     max_reach: f64,
     cable: Option<CableAccessSpec>,
-}
-
-/// Vertical sweep envelope applied to board-mounted edge ports (e.g. gasket
-/// typing travel or future socket/stack tolerance).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PortVerticalSweep {
-    pub down: f64,
-    pub up: f64,
-    pub tolerance: f64,
-}
-
-impl PortVerticalSweep {
-    pub fn for_config(config: &MechanicalConfiguration) -> Self {
-        let (down, up, tolerance) = super::datums::effective_gasket_travel(config);
-        Self {
-            down,
-            up,
-            tolerance,
-        }
-    }
-
-    pub fn is_active(self) -> bool {
-        self.down > 0.0 || self.up > 0.0 || self.tolerance > 0.0
-    }
 }
 
 fn validate_interface(interface: &PortInterface) -> Result<Vec2, &'static str> {
@@ -344,13 +450,8 @@ pub fn openings(
             continue;
         }
         let part = crate::matrix::layout::evaluated_part(document, part);
-        let world = |point| crate::geometry::part_to_world(point, &part.pose, part.side.clone());
-        let at = world(spec.at);
-        let out = sub(world(add(spec.at, spec.out)), at);
-        let lateral = Vec2 {
-            x: -out.y,
-            y: out.x,
-        };
+        let (at, out, lateral) =
+            board_port_datum(&part.pose, part.side.clone(), spec.at, spec.out);
         // The geometry pass reports invalid stacks and contact layouts.
         let Ok(mount) = super::part_mount::resolve_part_mount(
             document,
@@ -362,24 +463,15 @@ pub fn openings(
         ) else {
             continue;
         };
-        // Board parts ride the moving PCB/plate stack, so gasket travel applies
-        // exactly once via the shared sweep; fixed case-mounted daughterboards
-        // bypass this path (see `daughterboard.rs`, zero travel explicitly).
-        let travel = super::datums::port_vertical_travel(config, false);
-        let pad = access::fit_pad(config.clearance, travel);
-        let is_underside = mount.mounting_face() == Band::PcbBottom;
-        let base_z = mount.seating_plane_z();
         // One shared sweep: receptacle + fit allowance union finished USB
         // overmold (no duplicate pad), travel once, underside mirrored.
-        let (swept_width, swept_bottom, swept_top) = access::swept_aperture(
+        let (swept_width, swept_bottom, swept_top) = swept_aperture_for_mount(
             spec.width,
             spec.bottom,
             spec.height,
             spec.cable,
-            pad,
-            travel,
-            is_underside,
-            base_z,
+            &mount,
+            config,
         );
         let half_width = swept_width / 2.0;
         // Check both jambs as well as the center, so an oblique cut actually
@@ -396,17 +488,6 @@ pub fn openings(
             findings.push(blocked);
             continue;
         }
-        let rectangle = |half_width, reach| {
-            let offset = scale(lateral, half_width);
-            let start = sub(at, scale(out, THROUGH_WALL));
-            let end = add(at, scale(out, reach + THROUGH_WALL));
-            vec![
-                sub(start, offset),
-                sub(end, offset),
-                add(end, offset),
-                add(start, offset),
-            ]
-        };
         // Finished shells are built after placement (precision rims, overlap
         // shrouds, tongues, bezels), so the fitted corridor can run past the
         // frame wall. Reserve the full bounded continuation plus web so
@@ -419,8 +500,14 @@ pub fn openings(
             skip("the access opening is above the perimeter wall.");
             continue;
         }
-        let points = rectangle(half_width, reach);
-        let swept = rectangle(half_width, reserved_reach);
+        let points = oriented_rectangle(at, out, half_width, THROUGH_WALL, reach + THROUGH_WALL);
+        let swept = oriented_rectangle(
+            at,
+            out,
+            half_width,
+            THROUGH_WALL,
+            reserved_reach + THROUGH_WALL,
+        );
         let bounds = points_bounds(&swept);
         if map.entries().iter().any(|obstacle| {
             obstacle.intersects_z_range(bottom, top)
@@ -473,7 +560,13 @@ pub fn openings(
         map.add_with_z(
             &part.id,
             KeepoutKind::PortAccessCorridor,
-            rectangle(half_width + minimum_web(config), reserved_reach),
+            oriented_rectangle(
+                at,
+                out,
+                half_width + minimum_web(config),
+                THROUGH_WALL,
+                reserved_reach + THROUGH_WALL,
+            ),
             (z, top),
         );
     }
