@@ -1213,6 +1213,29 @@ fn wave1a_authored_clearances_ride_the_socket_stack() {
 }
 
 #[test]
+fn socket_layout_merges_placement_overrides_without_changing_library_contacts() {
+    let mut nano = catalogue_part("ceoloide/mcu_nice_nano");
+    nano.generator.as_mut().unwrap().parameters = [
+        ("reversible".into(), Value::Bool(true)),
+        ("only_required_jumpers".into(), Value::Bool(true)),
+        ("include_extra_pins".into(), Value::Bool(false)),
+    ]
+    .into();
+    let mut part = part_at("mcu", &nano.id, 20.0, 30.0);
+    part.generator_parameters = Some([("include_extra_pins".into(), Value::Bool(true))].into());
+    let placed = part_mount::resolve_socket_layout(&part, &nano)
+        .unwrap()
+        .unwrap();
+    // Five extras require both the instance opt-in and the two library flags.
+    let extra = placed.groups.iter().find(|g| g.id == "extra").unwrap();
+    assert_eq!(extra.positions.len(), 5);
+    assert_eq!(extra.requirement, SocketRequirement::Optional);
+    let (library, source) = part_mount::select_socket_layout(&nano, None);
+    assert_eq!(source, part_mount::LayoutSource::Generator);
+    assert!(library.unwrap().groups.iter().all(|g| g.id != "extra"));
+}
+
+#[test]
 fn wave1a_custom_imports_auto_group_through_holes() {
     fn tht(id: &str, x: f64, y: f64, drill: f64, size: f64, plated: Option<bool>) -> Pad {
         Pad {
