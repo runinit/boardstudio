@@ -93,3 +93,9 @@ All 173 Runtime IDs and 138 assertion expressions matched. All 173 passed before
 `bf3f2cdff` reused `build_demo` and removed the filter wrapper and duplicate selection logic (−14 test lines). `f380b74c8` bound the three independently runnable tests and the visit counts to the same selections (+3 correctness lines). Net including helpers was −11 tests and support, 0 production, 0 scripts, −11 total.
 
 Registering part2 again for part3 passed the old check and failed the new one with counts repeating 1, 2, 0. Restoration was byte-exact and the reruns passed. All 64 Workspaces IDs and 36 ordered preset outcomes matched. Workspaces before and after and scoped quick each passed 63 with one ignored benchmark export. Logs are in `.evidence/reduction-11eae8aed/split42-98a9edd7d/`.
+
+## Magnetic browser tour from `5c3e2d7fe`
+
+`6bd8a0914` shared rail selection, resizing and length reads (−27 script lines). `06945a380` replaced both Python source lookups with tour failures for a stationary camera before Escape and leaked or unavailable idle picks (+6 including setup). The dispatched prefix and exact-ID lists cover the former constant checks. The gate measured 0 production, 0 Rust test/support, −21 scripts and −21 total. No product change.
+
+All 34 Python IDs passed before and after. Commenting out either guard survived the old tests and failed the replacements before and after cutover. Both restored byte for byte and reruns passed. Repo/tooling and scoped quick passed. On rebuilt fast assets, mounted `case-placement` passed all 39 checkpoints including rail Fill, Apply, Undo and Escape restoration. Logs are in `.evidence/reduction-11eae8aed/tour-5c3e2d7fe/`.
