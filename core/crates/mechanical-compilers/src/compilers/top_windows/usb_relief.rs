@@ -36,11 +36,7 @@ pub fn usb_footprints(
         let Some(definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };
-        let interfaces = if definition.port_interfaces.is_empty() {
-            crate::mechanical::ports::registry_port_interfaces(part, definition)
-        } else {
-            definition.port_interfaces.clone()
-        };
+        let interfaces = crate::mechanical::ports::merged_port_interfaces(part, definition);
         if interfaces.is_empty() || config.disabled_auto_ports.contains(&part.id) {
             continue;
         }
@@ -55,7 +51,7 @@ pub fn usb_footprints(
         ) else {
             continue;
         };
-        for interface in &interfaces {
+        for interface in interfaces.iter() {
             let Some(cable) = port_access::effective_cable_access(interface, definition) else {
                 continue;
             };
@@ -73,8 +69,12 @@ pub fn usb_footprints(
                 &mount,
                 config,
             );
-            let (at, out_raw, _) =
-                board_port_datum(&evaluated.pose, evaluated.side.clone(), interface.at, interface.out);
+            let (at, out_raw, _) = board_port_datum(
+                &evaluated.pose,
+                evaluated.side.clone(),
+                interface.at,
+                interface.out,
+            );
             // Renormalize after the shared datum so unnormalized custom inputs
             // keep the relief's exact unit exit (board ports pre-normalize).
             let len = out_raw.x.hypot(out_raw.y);

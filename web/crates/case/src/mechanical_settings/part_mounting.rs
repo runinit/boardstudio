@@ -160,11 +160,11 @@ pub(crate) fn summarize_mount(
         })
     });
     let usb_interface_id = mount.usb_interface_id().map(str::to_owned);
-    // Swept USB span via the compiler's shared helper (merged interface by the
-    // mount's USB id, effective cable, moving travel, seating base).
+    // Swept USB span via the compiler's shared helper (mount-selected
+    // interface, effective cable, moving travel, seating base).
     let swept_usb_span_z =
         boardstudio_core_mechanical_base::mechanical::ports::swept_usb_span_for_mount(
-            config, part, definition, &mount,
+            config, &mount,
         )
         .map(|(_, bottom, top)| (bottom, top));
     // Top-mounted controllers rise above the seating plane; bottom-mounted

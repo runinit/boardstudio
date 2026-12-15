@@ -120,35 +120,17 @@ pub fn swept_aperture_for_mount(
 /// Swept USB Z span for the Case inspector: `(width, bottom, top)` in world Z,
 /// or `None` when the mount carries no USB interface.
 ///
-/// Replaces Case's second interface lookup + sweep setup with the compiler's
-/// exact inputs (merged declared-or-registry interface by the mount's USB id,
-/// effective cable, moving travel). Preserves the mount's `None` when no USB.
+/// The mount already selected the preferred interface and its effective cable.
 pub fn swept_usb_span_for_mount(
     config: &MechanicalConfiguration,
-    part: &Part,
-    definition: &PartDefinition,
     mount: &super::part_mount::ResolvedPartMount,
 ) -> Option<(f64, f64, f64)> {
-    let id = mount.usb_interface_id()?;
-    // Merged port interfaces for one placement: authored definition list wins,
-    // else the generator registry fallback (mirrors `part_mount`'s merge).
-    let interface = if !definition.port_interfaces.is_empty() {
-        definition
-            .port_interfaces
-            .iter()
-            .find(|interface| interface.id == id)?
-            .clone()
-    } else {
-        registry_port_interfaces(part, definition)
-            .into_iter()
-            .find(|interface| interface.id == id)?
-    };
-    let cable = access::effective_cable_access(&interface, definition);
+    let interface = mount.usb.as_ref()?;
     Some(swept_aperture_for_mount(
         interface.width,
         interface.z_bottom,
         interface.height,
-        cable,
+        interface.cable_access,
         mount,
         config,
     ))
@@ -274,6 +256,19 @@ fn interface_spec<'a>(
         corner_radius: interface.corner_radius,
         max_reach: interface.max_reach.unwrap_or(MAX_REACH),
         cable: access::effective_cable_access(interface, definition),
+    }
+}
+
+/// Keep raw exits and invalid interfaces for callers with distinct validation
+/// and normalization rules. Declared ports take precedence over the registry.
+pub fn merged_port_interfaces<'a>(
+    part: &Part,
+    definition: &'a PartDefinition,
+) -> Cow<'a, [PortInterface]> {
+    if definition.port_interfaces.is_empty() {
+        Cow::Owned(registry_port_interfaces(part, definition))
+    } else {
+        Cow::Borrowed(&definition.port_interfaces)
     }
 }
 
@@ -450,8 +445,7 @@ pub fn openings(
             continue;
         }
         let part = crate::matrix::layout::evaluated_part(document, part);
-        let (at, out, lateral) =
-            board_port_datum(&part.pose, part.side.clone(), spec.at, spec.out);
+        let (at, out, lateral) = board_port_datum(&part.pose, part.side.clone(), spec.at, spec.out);
         // The geometry pass reports invalid stacks and contact layouts.
         let Ok(mount) = super::part_mount::resolve_part_mount(
             document,
@@ -1177,7 +1171,10 @@ fn cut_port(
     // deeper than the pre-placement frame wall. The outermost fitted wall
     // across all straddled bodies must still seat the boot.
     if let Some(cable) = port.cable
-        && let Some(fitted_reach) = straddled.iter().map(|(_, _, _, reach)| *reach).reduce(f64::max)
+        && let Some(fitted_reach) = straddled
+            .iter()
+            .map(|(_, _, _, reach)| *reach)
+            .reduce(f64::max)
         && let Some(blocked) = access::check_recess(&port.part_id, fitted_reach, cable)
     {
         findings.push(blocked);
@@ -1206,7 +1203,10 @@ pub fn fitted_corridor_opening(bodies: &[CaseIR], port: &AutoPort) -> CaseOpenin
     // Fresh traversal (never reuses pre-cut reaches): prepared-stock validation
     // stays independent of the cut stage.
     let straddled = straddled_bodies_with_reach(bodies, port);
-    if let Some(reach) = straddled.iter().map(|(_, _, _, reach)| *reach).reduce(f64::max)
+    if let Some(reach) = straddled
+        .iter()
+        .map(|(_, _, _, reach)| *reach)
+        .reduce(f64::max)
         && let Some((out, anchors)) = corridor_anchors(&points)
         && points.len() == 4
     {

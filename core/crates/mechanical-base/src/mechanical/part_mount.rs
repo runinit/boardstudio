@@ -100,7 +100,7 @@ pub struct ResolvedPartMount {
     pcb_thickness_mm: f64,
     controller_height_mm: Option<f64>,
     usb_center_z: Option<f64>,
-    usb_interface_id: Option<String>,
+    pub(super) usb: Option<PortInterface>,
     groups: Vec<ResolvedSocketGroup>,
 }
 
@@ -153,7 +153,7 @@ impl ResolvedPartMount {
         self.usb_center_z
     }
     pub fn usb_interface_id(&self) -> Option<&str> {
-        self.usb_interface_id.as_deref()
+        self.usb.as_ref().map(|interface| interface.id.as_str())
     }
     /// Only paired assemblies explicitly request physical mounting hardware.
     pub fn has_hardware(&self) -> bool {
@@ -299,34 +299,31 @@ pub fn resolve_socket_layout(
     Ok(layout)
 }
 
-fn merged_port_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {
-    if !definition.port_interfaces.is_empty() {
-        return definition.port_interfaces.clone();
-    }
-    super::ports::registry_port_interfaces(part, definition)
-}
-
 fn usb_interface(part: &Part, definition: &PartDefinition) -> Option<PortInterface> {
     // Single registry read; USB recognition matches the port compiler:
     // explicit `cable_access` always wins, bundled MCU `usb-c`/`usb`
     // interfaces get the practical default, everything else stays
     // receptacle-only (no substring guesses).
     let mut fallback = None;
-    for interface in merged_port_interfaces(part, definition) {
+    let interfaces = super::ports::merged_port_interfaces(part, definition);
+    for interface in interfaces.iter() {
         if !interface.z_bottom.is_finite()
             || !interface.height.is_finite()
             || interface.height <= 0.0
         {
             continue;
         }
-        if super::ports::access::effective_cable_access(&interface, definition).is_none() {
+        let Some(cable) = super::ports::access::effective_cable_access(interface, definition)
+        else {
             continue;
-        }
-        if interface.id == "usb-c" {
-            return Some(interface);
-        }
-        if fallback.is_none() {
-            fallback = Some(interface);
+        };
+        if fallback.is_none() || interface.id == "usb-c" {
+            let mut selected = interface.clone();
+            selected.cable_access = Some(cable);
+            fallback = Some(selected);
+            if interface.id == "usb-c" {
+                break;
+            }
         }
     }
     fallback
@@ -581,7 +578,7 @@ pub fn resolve_part_mount_typed(
         pcb_thickness_mm: pcb_thickness,
         controller_height_mm,
         usb_center_z,
-        usb_interface_id: usb.map(|interface| interface.id),
+        usb,
         groups,
     })
 }

@@ -41,13 +41,7 @@ pub fn nominal_part_height_mm(part: &Part, definition: &PartDefinition) -> Optio
                 .then_some(4.8)
         })
         .or_else(|| {
-            let ports = if !definition.port_interfaces.is_empty() {
-                std::borrow::Cow::Borrowed(definition.port_interfaces.as_slice())
-            } else {
-                std::borrow::Cow::Owned(crate::mechanical::ports::registry_port_interfaces(
-                    part, definition,
-                ))
-            };
+            let ports = crate::mechanical::ports::merged_port_interfaces(part, definition);
             highest_top(ports.iter().map(|i| (i.z_bottom, i.height)))
         })
         .or_else(|| {
