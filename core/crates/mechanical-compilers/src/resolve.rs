@@ -2273,12 +2273,6 @@ mod exterior_tests {
             .find(|k| k.owner == "U1" && k.kind == LiveKeepoutKind::Component)
             .unwrap();
         assert_eq!(u1_body.purpose, ObstaclePurpose::Stackable);
-        let u1_port = union_lp
-            .keepouts
-            .iter()
-            .find(|k| k.kind == LiveKeepoutKind::PortCorridor)
-            .unwrap();
-        assert_eq!(u1_port.purpose, ObstaclePurpose::Protected);
         assert!(
             !union_ok.generation_blocked,
             "clear under stackable body away from access corridor: {:?}",
@@ -2287,44 +2281,9 @@ mod exterior_tests {
         // Move cable exit onto the protected access corridor -> blocked!
         let mut blocked_cell = cell.clone();
         blocked_cell.cable_exit = Vec2 { x: 68.0, y: 35.0 };
-        let live_fit_blocked = union_ok.live_placement.as_ref().unwrap();
-        let snap_fit = solve_battery_fit(
-            &BatteryFitContext {
-                config: union_doc.mechanical.as_ref().unwrap(),
-                nominal_floor_z: live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .nominal_floor_z,
-                occupied_floor_z: live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .occupied_floor_z,
-                min_pocket_floor_mm: live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .min_pocket_floor_mm,
-                board_contours: &live_fit_blocked.effective_board_contours,
-                frame_bounds: None,
-                base_board_contours: None,
-                outer_contours: &live_fit_blocked.outer_shell_contours,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: false,
-                occupied_bands: &live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .occupied_bands,
-            },
-            Some(&blocked_cell),
-            &KeepoutMap::from_configuration(union_doc.mechanical.as_ref().unwrap()),
-        );
-        // Check against full KeepoutMap reconstructed from live_keepouts:
-        let mut full_map = KeepoutMap::from_configuration(union_doc.mechanical.as_ref().unwrap());
-        for lk in &live_fit_blocked.keepouts {
+        let config = union_doc.mechanical.as_ref().unwrap();
+        let mut full_map = KeepoutMap::from_configuration(config);
+        for lk in &union_lp.keepouts {
             full_map.add_with_purpose(
                 &lk.owner,
                 match lk.kind {
@@ -2341,37 +2300,21 @@ mod exterior_tests {
                 lk.z_range,
             );
         }
-        let _ = snap_fit;
+        let live = union_lp.battery_fit.as_ref().unwrap();
         let corridor_blocked = solve_battery_fit(
             &BatteryFitContext {
-                config: union_doc.mechanical.as_ref().unwrap(),
-                nominal_floor_z: live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .nominal_floor_z,
-                occupied_floor_z: live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .occupied_floor_z,
-                min_pocket_floor_mm: live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .min_pocket_floor_mm,
-                board_contours: &live_fit_blocked.effective_board_contours,
+                config,
+                nominal_floor_z: live.nominal_floor_z,
+                occupied_floor_z: live.occupied_floor_z,
+                min_pocket_floor_mm: live.min_pocket_floor_mm,
+                board_contours: &union_lp.effective_board_contours,
                 frame_bounds: None,
                 base_board_contours: None,
-                outer_contours: &live_fit_blocked.outer_shell_contours,
+                outer_contours: &union_lp.outer_shell_contours,
                 mounts: &[],
                 closure_mounts: &[],
                 gasket_mode: false,
-                occupied_bands: &live_fit_blocked
-                    .battery_fit
-                    .as_ref()
-                    .unwrap()
-                    .occupied_bands,
+                occupied_bands: &live.occupied_bands,
             },
             Some(&blocked_cell),
             &full_map,
@@ -2385,6 +2328,12 @@ mod exterior_tests {
             "port access corridor must still block: {:?}",
             corridor_blocked.findings
         );
+        let u1_port = union_lp
+            .keepouts
+            .iter()
+            .find(|k| k.kind == LiveKeepoutKind::PortCorridor)
+            .expect("live placement must publish the access corridor");
+        assert_eq!(u1_port.purpose, ObstaclePurpose::Protected);
 
         // 4. courtyard_only -> Unknown(MissingGeometry); Custom -> Unknown(AmbiguousPurpose);
         //    qualified vs unqualified ModuleVolume -> Protected vs Unknown(UnverifiedAccess).
