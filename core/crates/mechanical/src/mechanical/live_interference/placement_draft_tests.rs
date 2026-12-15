@@ -1,4 +1,11 @@
-use super::super::types::{BLOCKER_CLOSURE_SITE, SnapshotKeepout};
+use super::super::tests::test_support::{
+    apply_edits, battery_24x12, battery_cell, board_target, cell, closure, draft, empty_document,
+    evaluator, fixture_gasket_layout, gasket_with, keepout, magnets_spec, mount,
+    placement_snapshot as snapshot, plain_hole, rail_spec, split_pair_rigid_fixture,
+    support_with_anchor as support, suspension, switch_mx_doc, switch_under_doc, test_rail, v,
+    valid_pair_hardware,
+};
+use super::super::types::BLOCKER_CLOSURE_SITE;
 use super::*;
 use crate::geometry2d::{add, points_bounds, scale};
 use crate::mechanical::{build_live_snapshot, effective_battery_keepout};
@@ -13,114 +20,6 @@ use boardstudio_model::mechanical::change::{
     PairChange,
 };
 use serde_json::json;
-
-fn v(x: f64, y: f64) -> Vec2 {
-    Vec2 { x, y }
-}
-
-fn keepout(owner: &str, kind: KeepoutKind, points: Vec<Vec2>, z: (f64, f64)) -> SnapshotKeepout {
-    SnapshotKeepout {
-        bounds: points_bounds(&points),
-        owner: owner.into(),
-        kind,
-        purpose: kind.default_purpose(),
-        points,
-        circle: None,
-        z_range: z,
-        courtyard_only: false,
-    }
-}
-
-/// PCB 10..90 x 10..50 inside a 0..100 x 0..60 case.
-fn snapshot() -> LiveClearanceSnapshot {
-    LiveClearanceSnapshot {
-        base_rings: vec![rectangle(10.0, 10.0, 90.0, 50.0)],
-        outer: vec![rectangle(0.0, 0.0, 100.0, 60.0)],
-        clearance: 0.5,
-        minimum_wall: 2.05,
-        settings_tolerance: 0.05,
-        pcb_bottom: -1.6,
-        plate_bottom: 3.5,
-        suspension_top: 3.5,
-        stack_range: (-6.0, 6.5),
-        gasket_upper_z: Some((3.5, 5.0)),
-        ..LiveClearanceSnapshot::default()
-    }
-}
-
-fn mount(id: &str, at: Vec2, hole: f64, boss: f64, height: Option<f64>) -> Mount {
-    Mount {
-        id: id.into(),
-        at,
-        kind: MountKind::Boss,
-        hole_diameter: hole,
-        boss_diameter: Some(boss),
-        height,
-    }
-}
-
-fn closure(id: &str, at: Vec2) -> PlacementItem {
-    PlacementItem::Mount {
-        mount: mount(id, at, 2.2, 4.0, None),
-        collection: MountCollection::Closure,
-    }
-}
-
-fn plain_hole(id: &str, at: Vec2) -> PlacementItem {
-    PlacementItem::Mount {
-        mount: Mount {
-            kind: MountKind::Hole,
-            boss_diameter: None,
-            ..mount(id, at, 2.2, 0.0, None)
-        },
-        collection: MountCollection::Suspension,
-    }
-}
-
-fn suspension(id: &str, at: Vec2) -> PlacementItem {
-    PlacementItem::Mount {
-        mount: mount(id, at, 2.2, 4.0, None),
-        collection: MountCollection::Suspension,
-    }
-}
-
-fn support(id: &str, at: Vec2, anchor: f64) -> MechanicalGasketSupport {
-    MechanicalGasketSupport {
-        fit_error: None,
-        placement: None,
-        id: id.into(),
-        region_id: "r".into(),
-        outline_key: "k".into(),
-        anchor,
-        at,
-        tangent: v(1.0, 0.0),
-        normal: v(0.0, 1.0),
-        length: 10.0,
-        width: 3.0,
-        z: 1.8,
-        thickness: 1.7,
-        pair_id: None,
-        mirror_axis: None,
-        unlinked: false,
-    }
-}
-
-fn evaluator(snapshot: LiveClearanceSnapshot, document: &ProjectDoc) -> PlacementEvaluator {
-    PlacementEvaluator::from_snapshot(snapshot, document, &edit_configuration())
-}
-
-fn empty_document() -> ProjectDoc {
-    switch_document(vec![], vec![])
-}
-
-fn draft(items: impl IntoIterator<Item = (PlacementItem, bool)>) -> PlacementDraft {
-    PlacementDraft::from_candidates(
-        items
-            .into_iter()
-            .map(|(item, pinned)| PlacementCandidate { item, pinned })
-            .collect(),
-    )
-}
 
 // Deliverable 1: full-size geometry descriptors.
 
@@ -691,20 +590,6 @@ fn mirrored_partner_coordinates_follow_the_pair_map_from_either_member() {
 
 // Deliverable 5: atomic single-Undo batch commit.
 
-fn board_target() -> MechanicalTarget {
-    MechanicalTarget::Board {
-        board_id: "board".into(),
-    }
-}
-
-fn gasket_with(closure: CaseClosureSpec) -> EnclosureArchitecture {
-    let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
-    if let EnclosureArchitecture::Gasket { closure: spec, .. } = &mut architecture {
-        *spec = closure;
-    }
-    architecture
-}
-
 #[test]
 fn committed_closures_keep_their_recorded_kind_and_region() {
     let mut base = draft([(closure("generated", v(5.0, 5.0)), false)]);
@@ -972,40 +857,6 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
     ));
 }
 
-fn rail_spec(profile: MagneticRailProfile) -> CaseClosureSpec {
-    CaseClosureSpec::MagneticRails {
-        strip_width_mm: 3.0,
-        strip_depth_mm: 2.1,
-        recess_clearance_mm: 0.1,
-        min_wall_mm: 1.0,
-        min_segment_length_mm: 15.0,
-        step_height_mm: 3.0,
-        radial_clearance_mm: 0.2,
-        profile,
-    }
-}
-
-fn magnets_spec() -> CaseClosureSpec {
-    CaseClosureSpec::Magnets {
-        diameter_mm: 3.0,
-        depth_mm: 2.1,
-        step_height_mm: 3.0,
-        radial_clearance_mm: 0.2,
-        min_per_half: 2,
-    }
-}
-
-/// The fixture's authored gasket tuning and pad settings. Tests that replace
-/// the fixture architecture must carry these over: before the v10 cutover they
-/// lived on `config.internal_gasket` / `config.gasket_layout` and survived an
-/// architecture override, so resetting them changes the support layout.
-fn fixture_gasket_layout(config: &MechanicalConfiguration) -> (GasketTuningSpec, GasketPadSpec) {
-    match &config.architecture {
-        EnclosureArchitecture::Gasket { tuning, pad, .. } => (tuning.clone(), pad.clone()),
-        _ => (GasketTuningSpec::default(), GasketPadSpec::default()),
-    }
-}
-
 fn compiled_magnetic_draft(
     spec: CaseClosureSpec,
 ) -> (PlacementEvaluator, PlacementDraft, MechanicalAssembly) {
@@ -1270,10 +1121,6 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         pad: GasketPadSpec::default(),
         two_piece: None,
     };
-    let board_contours = [BoardContours {
-        board_id: document.boards[0].id.clone(),
-        contours: contours.clone(),
-    }];
     let place_at = |at: Vec2| {
         let mut placed = document.clone();
         let closures = assembly
@@ -1291,15 +1138,14 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
                 ..closure.clone()
             })
             .collect();
-        apply_batch_with_ledger(
+        apply_edits(
             &mut placed,
-            &board_contours,
+            &contours,
             &[MechanicalEdit {
                 target: board_target(),
                 change: MechanicalChange::Mount(MountChange::SetClosureMounts(closures)),
                 mounting_hole: Some(Box::new(mounting_hole_template())),
             }],
-            &MechanicalIdentityLedger::default(),
         )
         .expect("closure placement applies");
         crate::mechanical::resolve(&placed, &contours)
@@ -1394,41 +1240,6 @@ fn magnetic_snapshot(spec: CaseClosureSpec) -> LiveClearanceSnapshot {
         upper_bar_rounded: false,
     });
     snapshot
-}
-
-fn test_rail(id: &str, at: Vec2, profile: MagneticRailProfile) -> PlacementItem {
-    let channel_center = add(at, v(0.0, 3.6));
-    PlacementItem::MagneticRail {
-        rail: ResolvedMagneticRail {
-            id: id.into(),
-            region_id: "r".into(),
-            outline_key: "k".into(),
-            anchor: 0.25,
-            at,
-            channel_center,
-            tangent: v(1.0, 0.0),
-            normal: v(0.0, 1.0),
-            length: 20.0,
-            channel_width: 3.2,
-            pocket_depth: 2.0,
-            land_width: 5.2,
-            lower_z_band: (-1.0, 1.0),
-            upper_z_band: (1.0, 3.0),
-            profile,
-            disc_centers: if matches!(profile, MagneticRailProfile::DiscArray { .. }) {
-                [-5.0, 0.0, 5.0]
-                    .map(|x| add(channel_center, v(x, 0.0)))
-                    .to_vec()
-            } else {
-                vec![]
-            },
-            placement: Some(GasketPlacement::Generated),
-            pair_id: None,
-            mirror_axis: None,
-            unlinked: false,
-            fit_error: None,
-        },
-    }
 }
 
 #[test]
@@ -1698,20 +1509,10 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
     let target = MechanicalTarget::Board {
         board_id: document.boards[0].id.clone(),
     };
-    let board_contours = [BoardContours {
-        board_id: document.boards[0].id.clone(),
-        contours: contours.clone(),
-    }];
     let edits = next
         .commit_edits(&base, &target, None)
         .expect("placement edits");
-    apply_batch_with_ledger(
-        &mut document,
-        &board_contours,
-        &edits,
-        &MechanicalIdentityLedger::default(),
-    )
-    .unwrap();
+    apply_edits(&mut document, &contours, &edits).unwrap();
     let after_apply = crate::mechanical::resolve(&document, &contours);
     assert!(
         !after_apply
@@ -1744,13 +1545,7 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
             ..
         }] if rail_id == &pinned_id
     ));
-    apply_batch_with_ledger(
-        &mut document,
-        &board_contours,
-        &edits,
-        &MechanicalIdentityLedger::default(),
-    )
-    .unwrap();
+    apply_edits(&mut document, &contours, &edits).unwrap();
     let final_assembly = crate::mechanical::resolve(&document, &contours);
     assert!(
         !final_assembly
@@ -1950,10 +1745,6 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
     let target = MechanicalTarget::Board {
         board_id: document.boards[0].id.clone(),
     };
-    let board_contours = [BoardContours {
-        board_id: document.boards[0].id.clone(),
-        contours: contours.clone(),
-    }];
     let edits = next
         .commit_edits(&base, &target, Some(&mounting_hole_template()))
         .expect("placement edits");
@@ -1962,13 +1753,7 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
         MechanicalChange::Mount(MountChange::SetClosurePins(pinned_ids))
             if pinned_ids == &vec![moved_id.clone()]
     )));
-    apply_batch_with_ledger(
-        &mut document,
-        &board_contours,
-        &edits,
-        &MechanicalIdentityLedger::default(),
-    )
-    .unwrap();
+    apply_edits(&mut document, &contours, &edits).unwrap();
     let after = crate::mechanical::resolve(&document, &contours);
     let reopened = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &after);
     assert!(reopened.get(&moved_id).unwrap().pinned);
@@ -2042,13 +1827,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
     let edits = next
         .commit_edits(&base, &target, Some(&mounting_hole_template()))
         .expect("placement edits");
-    apply_batch_with_ledger(
-        &mut document,
-        &board_contours,
-        &edits,
-        &MechanicalIdentityLedger::default(),
-    )
-    .unwrap();
+    apply_edits(&mut document, &contours, &edits).unwrap();
     // Commit should persist only the dragged/pinned magnet, not freeze the unpinned ones.
     let saved_after_apply = document
         .mechanical
@@ -2904,25 +2683,6 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
 
 // Wave 3B-Prep: first-class battery placement item.
 
-fn cell(at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
-    MechanicalBattery {
-        cable_width: None,
-        size: Vec3 {
-            x: 30.0,
-            y: 12.0,
-            z: 3.0,
-        },
-        at,
-        cable_exit,
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::Manual,
-    }
-}
-
 #[test]
 fn battery_pose_moves_the_cell_rigidly_and_lowers_to_one_set_placement() {
     let base = draft([
@@ -3091,16 +2851,7 @@ fn resolved_battery_edits_round_trip_without_disturbing_other_hardware() {
         )
         .expect("placement edits");
     assert_eq!(edits.len(), 1, "{edits:?}");
-    apply_batch_with_ledger(
-        &mut document,
-        &[BoardContours {
-            board_id,
-            contours: contours.clone(),
-        }],
-        &edits,
-        &MechanicalIdentityLedger::default(),
-    )
-    .expect("battery placement applies");
+    apply_edits(&mut document, &contours, &edits).expect("battery placement applies");
     let applied = document.mechanical.as_ref().unwrap();
     assert_eq!(applied.battery.as_ref(), next.battery());
     assert_eq!(applied.mounts, config.mounts);
@@ -3180,28 +2931,6 @@ fn peers_see_the_draft_battery_footprint_not_the_saved_one() {
 
 // Step 1A: Shared battery-fit regression suite.
 
-fn battery_cell(
-    at: Vec2,
-    cable_exit: Vec2,
-    size: Vec3,
-    angle_deg: f64,
-    recess_in_wedge: bool,
-    follow_underside: bool,
-) -> MechanicalBattery {
-    MechanicalBattery {
-        cable_width: Some(2.0),
-        size,
-        at,
-        cable_exit,
-        angle_deg,
-        recess_in_wedge,
-        follow_underside,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::Manual,
-    }
-}
-
 fn inputs_for_doc(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
@@ -3219,39 +2948,11 @@ fn inputs_for_doc(
     }
 }
 
-fn switch_under_doc(config: MechanicalConfiguration) -> ProjectDoc {
-    let mut sw9 = switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
-    sw9.pose.at = v(80.0, 35.0);
-    let mut sw10 = switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
-    sw10.pose.at = v(110.0, 35.0);
-    let mut doc = switch_document(
-        vec![sw9, sw10],
-        vec![generator_definition(
-            "sw-def",
-            "ceoloide/switch_mx",
-            json!({}),
-        )],
-    );
-    doc.mechanical = Some(config);
-    doc
-}
-
 #[test]
 fn battery_flush_to_under_sw9_and_back_clears_sockets_pins_and_restores() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mut cfg = rigid_configuration("board");
-    let flush_cell = battery_cell(
-        v(30.0, 35.0),
-        v(47.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let flush_cell = battery_24x12(v(30.0, 35.0), v(47.0, 35.0));
     cfg.battery = Some(flush_cell.clone());
     cfg.mounts = vec![
         Mount {
@@ -3437,18 +3138,7 @@ fn battery_flush_to_under_sw9_and_back_clears_sockets_pins_and_restores() {
 fn battery_under_switch_preserves_adjacent_mount_component_hole_and_cable_blockers() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mut cfg = rigid_configuration("board");
-    let flush_cell = battery_cell(
-        v(30.0, 35.0),
-        v(44.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let flush_cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     cfg.battery = Some(flush_cell);
     let doc = switch_under_doc(cfg.clone());
     let assembly = crate::mechanical::resolve(&doc, &contours);
@@ -3538,18 +3228,7 @@ fn battery_foam_and_wedge_37deg_nonzero_origin_match_compiler_resolve() {
     let contours_a = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mut cfg_a = rigid_configuration("board");
     cfg_a.bottom_foam_thickness = 8.0; // nominal floor -9.6
-    let flush_a = battery_cell(
-        v(30.0, 35.0),
-        v(44.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let flush_a = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     cfg_a.battery = Some(flush_a);
     let doc_a = switch_under_doc(cfg_a.clone());
     let base_a = crate::mechanical::resolve(&doc_a, &contours_a);
@@ -3606,14 +3285,7 @@ fn battery_foam_and_wedge_37deg_nonzero_origin_match_compiler_resolve() {
         // Place SW9 at (100, 60) inside non-zero board.
         let mut sw9 = switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
         sw9.pose.at = v(100.0, 60.0);
-        let mut doc_b = switch_document(
-            vec![sw9],
-            vec![generator_definition(
-                "sw-def",
-                "ceoloide/switch_mx",
-                json!({}),
-            )],
-        );
+        let mut doc_b = switch_mx_doc(vec![sw9]);
         let mut init_b = flush_b.clone();
         init_b.cable_exit = crate::mechanical::rotated_battery_exit(&init_b, 37.0);
         cfg_b.battery = Some(init_b);
@@ -3772,18 +3444,7 @@ fn battery_gasket_travel_and_closure_reach_match_compiler() {
 #[test]
 fn battery_sandwich_both_anchors_solid_layer_below_bottom_and_suggestion() {
     let contours = vec![rectangle(0.0, 0.0, 100.0, 70.0)];
-    let cell = battery_cell(
-        v(50.0, 35.0),
-        v(65.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let cell = battery_24x12(v(50.0, 35.0), v(65.0, 35.0));
 
     // Variant 1: SwitchPlate-anchored Sandwich (mid = 8.1 mm, battery = 6.0 mm -> hits base & below bottom).
     let mut cfg1 = rigid_configuration("board");
@@ -3884,18 +3545,7 @@ fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
 
     // Left half: 24x12x6 battery under a hotswap switch -> lowered to (-9.9, -3.9).
     let mut left_cfg = rigid_configuration("board");
-    let left_cell = battery_cell(
-        v(80.0, 35.0),
-        v(94.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let left_cell = battery_24x12(v(80.0, 35.0), v(94.0, 35.0));
     left_cfg.battery = Some(left_cell.clone());
     let left_doc = switch_under_doc(left_cfg.clone());
     let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
@@ -3989,18 +3639,7 @@ fn battery_split_mirrored_halves_handle_asymmetric_cells_and_caps() {
 fn missing_compiler_fit_context_stays_none_in_production_snapshot() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mut cfg = rigid_configuration("board");
-    let cell = battery_cell(
-        v(30.0, 35.0),
-        v(44.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     cfg.battery = Some(cell.clone());
     let doc = switch_under_doc(cfg.clone());
     let inputs = inputs_for_doc(&doc, &cfg, &contours);
@@ -4034,18 +3673,7 @@ fn missing_compiler_fit_context_stays_none_in_production_snapshot() {
 fn short_saved_suspension_boss_grows_to_candidate_floor_and_attributes_battery_hit() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mut cfg = rigid_configuration("board");
-    let flush_cell = battery_cell(
-        v(30.0, 35.0),
-        v(44.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let flush_cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     cfg.battery = Some(flush_cell);
     // Saved suspension boss has a short explicit height; compiler/evaluator must span it to floor_z.
     cfg.mounts = vec![Mount {
@@ -4230,18 +3858,7 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
         pad: Default::default(),
         two_piece: None,
     };
-    let flush_mag_cell = battery_cell(
-        v(30.0, 35.0),
-        v(44.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let flush_mag_cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     mag_cfg.battery = Some(flush_mag_cell.clone());
     mag_doc.mechanical = Some(mag_cfg.clone());
     let mag_assembly = crate::mechanical::resolve(&mag_doc, &mag_contours);
@@ -4429,18 +4046,7 @@ fn mirrored_split_mount_uses_partner_floor_and_attributes_partner_battery_overla
 #[test]
 fn closure_boss_preview_matches_compiled_joints_for_authored_mt_proposal_and_unauthored_closures() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
-    let under_sw9 = battery_cell(
-        v(80.0, 35.0),
-        v(94.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let under_sw9 = battery_24x12(v(80.0, 35.0), v(94.0, 35.0));
 
     for (label, authored_closures) in [
         (
@@ -4599,18 +4205,7 @@ fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
     let mut right_cfg = rigid_configuration("board");
     right_cfg.architecture = gasket_arch;
     right_cfg.closure_mounts = None;
-    right_cfg.battery = Some(battery_cell(
-        v(80.0, 35.0),
-        v(94.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    ));
+    right_cfg.battery = Some(battery_24x12(v(80.0, 35.0), v(94.0, 35.0)));
     let mut doc = empty_document();
     doc.hardware = Some(valid_pair_hardware(
         &left_cfg,
@@ -4695,18 +4290,7 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         board_id: "board".into(),
         contours: contours.clone(),
     }];
-    let flush_cell = battery_cell(
-        v(30.0, 35.0),
-        v(44.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let flush_cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     let deeper_pose = (v(80.0, 35.0), 0.0);
 
     // 1. Unauthored Rigid: moving closure + deeper battery together persists deeper boss height.
@@ -4966,18 +4550,7 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
         board_id: "board".into(),
         contours: vec![rectangle(-70.0, -35.0, 70.0, 35.0)],
     }];
-    let left_shallow_cell = battery_cell(
-        v(-40.0, 0.0),
-        v(-26.0, 0.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let left_shallow_cell = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
     let mut left_deeper_cell = left_shallow_cell.clone();
     left_deeper_cell.at = v(15.0, 0.0);
     left_deeper_cell.cable_exit = v(29.0, 0.0);
@@ -5007,14 +4580,7 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
             sw9.pose.at = v(15.0, 0.0);
             let mut sw10 = switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
             sw10.pose.at = v(15.0, 20.0);
-            let mut doc = switch_document(
-                vec![sw9, sw10],
-                vec![generator_definition(
-                    "sw-def",
-                    "ceoloide/switch_mx",
-                    json!({}),
-                )],
-            );
+            let mut doc = switch_mx_doc(vec![sw9, sw10]);
             doc.mechanical = Some(left_cfg.clone());
             doc.outline = vec![OutlineFeature::Rect {
                 anchor_part_id: None,
@@ -5335,30 +4901,8 @@ fn closure_boss_preview_matches_compiled_joints_across_architectures() {
     }
 
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
-    let flush_cell = battery_cell(
-        v(30.0, 35.0),
-        v(44.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
-    let under_sw9 = battery_cell(
-        v(80.0, 35.0),
-        v(94.0, 35.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let flush_cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
+    let under_sw9 = battery_24x12(v(80.0, 35.0), v(94.0, 35.0));
 
     // 1. TwoPiece + TopMount (closure and TopMount suspension joints) after moving battery deeper.
     for (label, arch) in [
@@ -5581,102 +5125,11 @@ fn closure_boss_preview_matches_compiled_joints_across_architectures() {
     assert_close(gk_bore.z_band.1, gk_max);
 }
 
-fn split_pair_rigid_fixture(
-    left_bat: MechanicalBattery,
-    right_bat: MechanicalBattery,
-    extra_left_mounts: Vec<Mount>,
-    features: Vec<MechanicalFeature>,
-) -> (ProjectDoc, Vec<BoardContours>) {
-    use boardstudio_model::model::{
-        HardwareTransport, MechanicalConstructionOwnership, Operation, OutlineFeature,
-        PhysicalBoardInstance, SharedEnclosureSpec,
-    };
-
-    let board_contours = vec![BoardContours {
-        board_id: "board".into(),
-        contours: vec![rectangle(-70.0, -35.0, 70.0, 35.0)],
-    }];
-    let mut left_cfg = rigid_configuration("board");
-    left_cfg.mounts = extra_left_mounts;
-    left_cfg.closure_mounts = None;
-    left_cfg.battery = Some(left_bat);
-    let mut right_cfg = left_cfg.clone();
-    right_cfg.mounts = Vec::new();
-    right_cfg.battery = Some(right_bat);
-
-    let mut sw9 = switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
-    sw9.pose.at = v(15.0, 0.0);
-    let mut sw10 = switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
-    sw10.pose.at = v(15.0, 20.0);
-    let mut doc = switch_document(
-        vec![sw9, sw10],
-        vec![generator_definition(
-            "sw-def",
-            "ceoloide/switch_mx",
-            json!({}),
-        )],
-    );
-    doc.mechanical = Some(left_cfg.clone());
-    doc.outline = vec![OutlineFeature::Rect {
-        anchor_part_id: None,
-        id: "outline-0".into(),
-        center: v(0.0, 0.0),
-        size: v(140.0, 70.0),
-        radius: 0.0,
-        rotation: None,
-        operation: Operation::Add,
-    }];
-    doc.boards[0].outline_ids = vec!["outline-0".into()];
-
-    let left_inst = PhysicalBoardInstance {
-        id: "left".into(),
-        name: "Left".into(),
-        board_id: "board".into(),
-        half: "left".into(),
-        role: String::new(),
-        flipped: false,
-        controller_part_id: None,
-        mechanical: Some(left_cfg.clone()),
-        mechanical_disabled: false,
-        construction_ownership: MechanicalConstructionOwnership::Pair,
-        mechanical_identity_reservation: None,
-    };
-    let mut right_inst = left_inst.clone();
-    right_inst.id = "right".into();
-    right_inst.name = "Right".into();
-    right_inst.half = "right".into();
-    right_inst.flipped = true;
-    right_inst.mechanical = Some(right_cfg);
-
-    let mut hw = hardware(vec![left_inst, right_inst], HardwareTransport::None);
-    hw.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
-        pose(0.0, 0.0, 0.0),
-        SharedEnclosureSpec::from_configuration(&left_cfg),
-        features,
-    ));
-    doc.hardware = Some(hw);
-    features::validate(&doc).expect("valid split rigid fixture");
-    (doc, board_contours)
-}
-
 #[test]
 fn suspension_plus_deeper_battery_edit_does_not_initialize_unauthored_closures() {
     use crate::mechanical::inputs::effective_document;
 
-    let shallow_left = battery_cell(
-        v(-40.0, 0.0),
-        v(-26.0, 0.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let shallow_left = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
     let mut deeper_left = shallow_left.clone();
     deeper_left.at = v(15.0, 0.0);
     deeper_left.cable_exit = v(29.0, 0.0);
@@ -5832,18 +5285,7 @@ fn reordered_unauthored_closures_after_pin_and_regenerate_do_not_materialize() {
 
 #[test]
 fn loaded_partner_snapshot_without_floor_datum_blocks_linked_edits() {
-    let shallow_left = battery_cell(
-        v(-40.0, 0.0),
-        v(-26.0, 0.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let shallow_left = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
     let mut shallow_right = shallow_left.clone();
     shallow_right.at = v(40.0, 0.0);
     shallow_right.cable_exit = v(54.0, 0.0);
@@ -5952,18 +5394,7 @@ fn loaded_partner_snapshot_without_floor_datum_blocks_linked_edits() {
 
 #[test]
 fn existing_member_local_mount_without_pair_record_stays_unmirrored() {
-    let shallow_left = battery_cell(
-        v(-40.0, 0.0),
-        v(-26.0, 0.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        0.0,
-        false,
-        false,
-    );
+    let shallow_left = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
     let mut shallow_right = shallow_left.clone();
     shallow_right.at = v(40.0, 0.0);
     shallow_right.cable_exit = v(54.0, 0.0);
@@ -6020,54 +5451,6 @@ fn existing_member_local_mount_without_pair_record_stays_unmirrored() {
         "ordinary member-local mount must not be blocked by unavailable partner clearance: {:?}",
         eval.obstacles
     );
-}
-
-fn valid_pair_hardware(
-    left_cfg: &MechanicalConfiguration,
-    right_cfg: &MechanicalConfiguration,
-    mapping: boardstudio_model::model::Pose2,
-    features: Vec<MechanicalFeature>,
-) -> HardwareConfiguration {
-    use boardstudio_model::model::{
-        HardwareTransport, MechanicalConstructionOwnership, PhysicalBoardInstance,
-        SharedEnclosureSpec,
-    };
-
-    let left = PhysicalBoardInstance {
-        id: "left".into(),
-        name: "Left".into(),
-        board_id: left_cfg.board_id.clone(),
-        half: "left".into(),
-        role: String::new(),
-        flipped: false,
-        controller_part_id: None,
-        mechanical: Some(left_cfg.clone()),
-        mechanical_disabled: false,
-        construction_ownership: MechanicalConstructionOwnership::Pair,
-        mechanical_identity_reservation: None,
-    };
-    let right = PhysicalBoardInstance {
-        id: "right".into(),
-        name: "Right".into(),
-        board_id: right_cfg.board_id.clone(),
-        half: "right".into(),
-        role: String::new(),
-        flipped: true,
-        controller_part_id: None,
-        mechanical: Some(right_cfg.clone()),
-        mechanical_disabled: false,
-        construction_ownership: MechanicalConstructionOwnership::Pair,
-        mechanical_identity_reservation: None,
-    };
-    let mut hw = hardware(vec![left, right], HardwareTransport::None);
-    hw.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
-        mapping,
-        SharedEnclosureSpec::from_configuration(left_cfg),
-        features,
-    ));
-    hw
 }
 
 #[test]
