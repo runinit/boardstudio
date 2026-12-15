@@ -61,9 +61,10 @@ fn a_saved_gasket_anchor_is_user_placed_with_its_measured_size() {
 fn architecture_kind_switching_preserves_nested_specs() {
     use super::architecture::*;
     use super::gasket::with_gasket_style;
+    use crate::test_support::gasket_architecture;
     use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
-        PlateMode, StackLayerKind,
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
+        StackLayerKind,
     };
     for kind in [
         ArchitectureKind::Tray,
@@ -79,16 +80,12 @@ fn architecture_kind_switching_preserves_nested_specs() {
         assert_eq!(architecture_kind(&architecture), kind);
         architecture.validate().expect("valid default");
     }
-    let custom = EnclosureArchitecture::Gasket {
-        style: GasketStyle::Tadpole,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    let custom = gasket_architecture(
+        GasketStyle::Tadpole,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     assert_eq!(
         switch_architecture_kind(&custom, ArchitectureKind::Gasket),
         custom.clone(),
@@ -257,9 +254,9 @@ fn attachment_port_options_list_part_ports_and_the_daughterboard_corridor() {
 #[test]
 fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
     use super::gasket::*;
+    use crate::test_support::gasket_architecture;
     use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
-        PlateMode,
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
     };
     let pcb_styles: Vec<_> = gasket_options(GasketCarrier::Pcb)
         .into_iter()
@@ -286,16 +283,12 @@ fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
     );
 
     // Switching from Plate+Tadpole to PCB coerces style to PoronStrip.
-    let plate_tadpole = EnclosureArchitecture::Gasket {
-        style: GasketStyle::Tadpole,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    let plate_tadpole = gasket_architecture(
+        GasketStyle::Tadpole,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     let EnclosureArchitecture::Gasket { style, carrier, .. } =
         with_carrier(&plate_tadpole, GasketCarrier::Pcb)
     else {
@@ -307,16 +300,12 @@ fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
     );
 
     // Switching from PCB+Plateless to Plate coerces plate_mode to Plated.
-    let pcb_plateless = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plateless,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    let pcb_plateless = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Pcb,
+        PlateMode::Plateless,
+        CaseClosureSpec::default_screws(),
+    );
     let EnclosureArchitecture::Gasket {
         carrier,
         plate_mode,
@@ -335,20 +324,17 @@ fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
 fn gasket_axis_edits_keep_the_untouched_axes_stable() {
     use super::architecture::default_tray;
     use super::gasket::*;
+    use crate::test_support::gasket_architecture;
     use boardstudio_model::model::{
         CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
         PlateMode,
     };
-    let start = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    let start = gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    );
     // Carrier flips Plate <-> Pcb without touching style, plate mode, or closure.
     let pcb = with_carrier(&start, GasketCarrier::Pcb);
     let EnclosureArchitecture::Gasket {
@@ -541,23 +527,22 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
 mod render_tests {
     use super::*;
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use crate::test_support::{
+        load_mounting_hole, manual_battery, mount_full_settings, mount_section,
+        use_case_settings_shell, use_case_test_actions, use_test_sender,
+    };
     use boardstudio_core_mechanical::mechanical::change::{
         BatteryChange, MountChange, PartMountingChange, ProcessChange,
     };
     use boardstudio_model::model::{BodyRole, HardwareConfiguration, PartDescriptor, Pose3, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
-    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
     use dioxus::core::{AttributeValue, Mutation};
     use std::cell::Cell;
 
     fn settings_host() -> Element {
-        let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-        let ready = use_context::<Rc<Cell<Option<bool>>>>();
-        use_hook(move || store.workspace.set(Workspace::Case));
-        let case_state = crate::workspace::use_case_workspace_state();
-        let on_finding = use_callback(|_: String| {});
-        let state = use_mechanical_settings(case_state, on_finding);
+        let state = use_case_settings_shell();
         assert!(state.status.as_ref().is_some_and(|status| status.editable));
+        let ready = use_context::<Rc<Cell<Option<bool>>>>();
         ready.set(Some(state.generation_ready));
         if let Some(hole_loaded) = try_use_context::<Rc<Cell<bool>>>() {
             hole_loaded.set(
@@ -567,14 +552,8 @@ mod render_tests {
                     .is_some_and(|source| source.hole_loaded),
             );
         }
-        let slot = use_reactive_slot(state);
-        use_context_provider(|| MechanicalSettingsSlot(slot));
+        use_case_test_actions(ready.get().unwrap());
         let basics_only = try_use_context::<bool>().unwrap_or(true);
-        use_context_provider(|| store.instance_selection);
-        boardstudio_web_ui_model::state::use_test_case_generation_state();
-        let actions = crate::cad_presentation::compute_case_actions(ready.get().unwrap());
-        let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
-        use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
         rsx! {
             MechanicalSettings { basics_only }
             if !basics_only {
@@ -820,9 +799,6 @@ mod render_tests {
     fn battery_inspector_shows_the_angle_unit_and_conditional_sloped_underside_toggles() {
         use crate::cad_presentation::test_support::contains_rendered_text;
         use boardstudio_model::model::{MechanicalBattery, Vec2, Vec3};
-        use boardstudio_web_ui_model::{
-            state::use_reactive_slot, store::use_app_store_test_provider,
-        };
 
         fn render(
             typing_angle_deg: f64,
@@ -832,20 +808,18 @@ mod render_tests {
         ) -> VirtualDom {
             let mut mech = default_mech_config("board");
             mech.battery = Some(MechanicalBattery {
-                cable_width: Some(2.0),
-                size: Vec3 {
-                    x: 30.0,
-                    y: 20.0,
-                    z: 6.0,
-                },
-                at: Vec2 { x: 20.0, y: 15.0 },
-                cable_exit: Vec2 { x: 37.0, y: 15.0 },
-                angle_deg: 0.0,
                 recess_in_wedge,
                 follow_underside,
-                recess_in_floor: false,
-                preset: None,
-                placement: boardstudio_model::model::BatteryPlacement::Manual,
+                ..manual_battery(
+                    Some(2.0),
+                    Vec3 {
+                        x: 30.0,
+                        y: 20.0,
+                        z: 6.0,
+                    },
+                    Vec2 { x: 20.0, y: 15.0 },
+                    Vec2 { x: 37.0, y: 15.0 },
+                )
             });
             mech.exterior_profile.typing_angle_deg = typing_angle_deg;
             mech.exterior_profile.tenting_angle_deg = tenting_angle_deg;
@@ -857,26 +831,7 @@ mod render_tests {
             let runtime = Runtime::new().unwrap();
             runtime.open_project(document).unwrap();
 
-            fn host() -> Element {
-                let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-                use_hook(move || store.workspace.set(Workspace::Case));
-                let case_state = crate::workspace::use_case_workspace_state();
-                let on_finding = use_callback(|_: String| {});
-                let state = use_mechanical_settings(case_state, on_finding);
-                let slot = use_reactive_slot(state);
-                use_context_provider(|| MechanicalSettingsSlot(slot));
-                use_context_provider(|| store.instance_selection);
-                boardstudio_web_ui_model::state::use_test_case_generation_state();
-                let actions = crate::cad_presentation::compute_case_actions(true);
-                let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
-                use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
-                rsx! { MechanicalSettings { basics_only: false } }
-            }
-
-            let mut dom = VirtualDom::new(host);
-            dom.provide_root_context(runtime);
-            dom.rebuild_to_vec();
-            dom
+            mount_full_settings(&runtime)
         }
 
         let recess = "Recess into sloped underside";
@@ -925,22 +880,16 @@ mod render_tests {
         {
             let mut thin_mech = default_mech_config("board");
             thin_mech.bottom_thickness = 1.2;
-            thin_mech.battery = Some(MechanicalBattery {
-                cable_width: Some(2.0),
-                size: Vec3 {
+            thin_mech.battery = Some(manual_battery(
+                Some(2.0),
+                Vec3 {
                     x: 30.0,
                     y: 20.0,
                     z: 6.0,
                 },
-                at: Vec2 { x: 20.0, y: 15.0 },
-                cable_exit: Vec2 { x: 37.0, y: 15.0 },
-                angle_deg: 0.0,
-                recess_in_wedge: false,
-                follow_underside: false,
-                recess_in_floor: false,
-                preset: None,
-                placement: boardstudio_model::model::BatteryPlacement::Manual,
-            });
+                Vec2 { x: 20.0, y: 15.0 },
+                Vec2 { x: 37.0, y: 15.0 },
+            ));
             let thin_doc = TestDoc::new("flat-thin")
                 .board("board", &[])
                 .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
@@ -948,24 +897,7 @@ mod render_tests {
                 .build();
             let runtime = Runtime::new().unwrap();
             runtime.open_project(thin_doc).unwrap();
-            fn thin_host() -> Element {
-                let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-                use_hook(move || store.workspace.set(Workspace::Case));
-                let case_state = crate::workspace::use_case_workspace_state();
-                let on_finding = use_callback(|_: String| {});
-                let state = use_mechanical_settings(case_state, on_finding);
-                let slot = use_reactive_slot(state);
-                use_context_provider(|| MechanicalSettingsSlot(slot));
-                use_context_provider(|| store.instance_selection);
-                boardstudio_web_ui_model::state::use_test_case_generation_state();
-                let actions = crate::cad_presentation::compute_case_actions(true);
-                let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
-                use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
-                rsx! { MechanicalSettings { basics_only: false } }
-            }
-            let mut dom = VirtualDom::new(thin_host);
-            dom.provide_root_context(runtime);
-            dom.rebuild_to_vec();
+            let dom = mount_full_settings(&runtime);
             assert!(contains_rendered_text(
                 &dom,
                 "Recess into flat bottom floor"
@@ -983,20 +915,17 @@ mod render_tests {
                         crate::mechanical_settings::architecture::ArchitectureKind::Sandwich,
                     );
                 sw_mech.battery = Some(MechanicalBattery {
-                    cable_width: Some(2.0),
-                    size: Vec3 {
-                        x: 30.0,
-                        y: 20.0,
-                        z: 6.0,
-                    },
-                    at: Vec2 { x: 20.0, y: 15.0 },
-                    cable_exit: Vec2 { x: 37.0, y: 15.0 },
-                    angle_deg: 0.0,
-                    recess_in_wedge: false,
-                    follow_underside: false,
                     recess_in_floor: enabled,
-                    preset: None,
-                    placement: boardstudio_model::model::BatteryPlacement::Manual,
+                    ..manual_battery(
+                        Some(2.0),
+                        Vec3 {
+                            x: 30.0,
+                            y: 20.0,
+                            z: 6.0,
+                        },
+                        Vec2 { x: 20.0, y: 15.0 },
+                        Vec2 { x: 37.0, y: 15.0 },
+                    )
                 });
                 let sw_doc = TestDoc::new("flat-sandwich")
                     .board("board", &[])
@@ -1005,9 +934,7 @@ mod render_tests {
                     .build();
                 let sw_rt = Runtime::new().unwrap();
                 sw_rt.open_project(sw_doc).unwrap();
-                let mut sw_dom = VirtualDom::new(thin_host);
-                sw_dom.provide_root_context(sw_rt);
-                sw_dom.rebuild_to_vec();
+                let sw_dom = mount_full_settings(&sw_rt);
                 assert_eq!(
                     contains_rendered_text(&sw_dom, "Recess into flat bottom floor"),
                     expect_toggle
@@ -1062,10 +989,7 @@ mod render_tests {
         runtime.open_project(document).unwrap();
         let accepted = runtime.model().accepted.unwrap();
         let scope: Scope = runtime.scope().unwrap();
-        let hole = boardstudio_web_runtime::test_support::block_on(
-            crate::parts::load_mounting_hole_definition(),
-        )
-        .unwrap();
+        let hole = load_mounting_hole();
         let submitted_hole = |change: MechanicalSettingsPatch| {
             let request = MechanicalSettingsRequest {
                 identity: ScopedOwner::new(
@@ -1104,10 +1028,17 @@ mod render_tests {
         );
     }
 
-    fn preview_host() -> Element {
-        let configuration = use_context::<Rc<MechanicalConfiguration>>();
-        let assembly = use_context::<Option<Rc<MechanicalAssembly>>>();
-        rsx! { crate::mechanical_layers::StackupPreview { configuration, assembly } }
+    fn mount_preview(
+        configuration: Rc<MechanicalConfiguration>,
+        assembly: Option<Rc<MechanicalAssembly>>,
+    ) -> (VirtualDom, Vec<Mutation>) {
+        mount_section(
+            None,
+            (configuration, assembly),
+            |(configuration, assembly)| {
+                rsx! { crate::mechanical_layers::StackupPreview { configuration, assembly } }
+            },
+        )
     }
 
     fn preview_descriptor(
@@ -1174,10 +1105,7 @@ mod render_tests {
         }))
         .unwrap();
         assembly.part_descriptors = descriptors;
-        let mut dom = VirtualDom::new(preview_host);
-        dom.provide_root_context(configuration);
-        dom.provide_root_context(Some(Rc::new(assembly)));
-        let edits = dom.rebuild_to_vec().edits;
+        let (_dom, edits) = mount_preview(configuration, Some(Rc::new(assembly)));
         assert_eq!(
             attribute_values(&edits, "data-layer"),
             [
@@ -1212,101 +1140,49 @@ mod render_tests {
     #[test]
     fn stackup_preview_falls_back_to_configuration_dimensions() {
         let configuration: Rc<MechanicalConfiguration> = Rc::new(default_mech_config("board"));
-        let mut dom = VirtualDom::new(preview_host);
-        dom.provide_root_context(configuration);
-        dom.provide_root_context(None::<Rc<MechanicalAssembly>>);
-        let edits = dom.rebuild_to_vec().edits;
+        let (_dom, edits) = mount_preview(configuration, None);
         let layers = attribute_values(&edits, "data-layer");
         assert!(layers.contains(&"Plate".to_owned()));
         assert!(layers.contains(&"PCB".to_owned()));
         assert!(attribute_values(&edits, "data-role").is_empty());
     }
 
-    fn findings_host() -> Element {
-        let identity = use_signal(|| {
-            ScopedOwner::new(
-                Scope {
-                    session_epoch: boardstudio_application::SessionEpoch(0),
-                    scope_epoch: 0,
-                    document_id: "doc".into(),
-                    board_id: "board".into(),
-                    instance_id: None,
-                },
-                SnapshotToken(0),
-                1,
-            )
-        });
-        let sequence = use_hook(|| CopyValue::new(0_u64));
-        let on_request = use_callback(|_: MechanicalSettingsRequest| {});
-        let send = Sender {
-            identity: identity.into(),
-            sequence,
-            on_request,
-        };
-        let on_show = use_callback(|_: String| {});
-        let findings = vec![Finding {
-            id: "mechanical:dfm:wall:bottom".into(),
-            severity: Severity::Error,
-            scope: boardstudio_model::model::Scope::Case,
-            message: "Wall is too thin.".into(),
-            target_ids: Vec::new(),
-        }];
-        let quick_fixes: Rc<[DfmQuickFix]> = vec![
-            DfmQuickFix {
-                finding_id: "mechanical:dfm:wall:bottom".into(),
-                part_id: "bottom".into(),
-                field: MechanicalDimension::WallThickness,
-                value: 1.2,
-                label: "Set wall thickness to 1.20 mm".into(),
-            },
-            DfmQuickFix {
-                finding_id: "mechanical:dfm:floor:plate".into(),
-                part_id: "plate".into(),
-                field: MechanicalDimension::PlateThickness,
-                value: 2.0,
-                label: "Set thickness to 2.00 mm".into(),
-            },
-        ]
-        .into();
-        rsx! {
-            ManufacturingFindings { findings, quick_fixes, editable: true, send, on_show_finding: on_show }
-        }
-    }
-
     #[test]
     fn dfm_quick_fixes_render_typed_fix_buttons_only_for_their_finding() {
-        let mut dom = VirtualDom::new(findings_host);
-        dom.rebuild_to_vec();
+        let (dom, _) = mount_section(None, (), |_| {
+            let send = use_test_sender();
+            let on_show = use_callback(|_: String| {});
+            let findings = vec![Finding {
+                id: "mechanical:dfm:wall:bottom".into(),
+                severity: Severity::Error,
+                scope: boardstudio_model::model::Scope::Case,
+                message: "Wall is too thin.".into(),
+                target_ids: Vec::new(),
+            }];
+            let quick_fixes: Rc<[DfmQuickFix]> = vec![
+                DfmQuickFix {
+                    finding_id: "mechanical:dfm:wall:bottom".into(),
+                    part_id: "bottom".into(),
+                    field: MechanicalDimension::WallThickness,
+                    value: 1.2,
+                    label: "Set wall thickness to 1.20 mm".into(),
+                },
+                DfmQuickFix {
+                    finding_id: "mechanical:dfm:floor:plate".into(),
+                    part_id: "plate".into(),
+                    field: MechanicalDimension::PlateThickness,
+                    value: 2.0,
+                    label: "Set thickness to 2.00 mm".into(),
+                },
+            ]
+            .into();
+            rsx! {
+                ManufacturingFindings { findings, quick_fixes, editable: true, send, on_show_finding: on_show }
+            }
+        });
         let rendered = |text| contains_rendered_text(&dom, text);
         assert!(rendered("Set wall thickness to 1.20 mm"));
         assert!(!rendered("Set thickness to 2.00 mm"));
-    }
-
-    fn stub_sender_host() -> Element {
-        let rows = use_context::<Rc<[super::super::part_mounting::PartMountingRow]>>();
-        let identity = use_signal(|| {
-            ScopedOwner::new(
-                Scope {
-                    session_epoch: boardstudio_application::SessionEpoch(0),
-                    scope_epoch: 0,
-                    document_id: "doc".into(),
-                    board_id: "board".into(),
-                    instance_id: None,
-                },
-                SnapshotToken(0),
-                1,
-            )
-        });
-        let sequence = use_hook(|| CopyValue::new(0_u64));
-        let on_request = use_callback(|_: MechanicalSettingsRequest| {});
-        let send = Sender {
-            identity: identity.into(),
-            sequence,
-            on_request,
-        };
-        rsx! {
-            super::super::part_mounting::ui::PartMountingSection { rows, send }
-        }
     }
 
     #[test]
@@ -1320,9 +1196,12 @@ mod render_tests {
         assert_eq!(rows.len(), 3);
 
         // Mount cards resolve and render every readout.
-        let mut mount_dom = VirtualDom::new(stub_sender_host);
-        mount_dom.provide_root_context(rows.clone());
-        mount_dom.rebuild_to_vec();
+        let (mount_dom, _) = mount_section(None, rows.clone(), |rows| {
+            let send = use_test_sender();
+            rsx! {
+                super::super::part_mounting::ui::PartMountingSection { rows, send }
+            }
+        });
         for text in [
             "Seating height",
             "Socket groups",
@@ -1339,7 +1218,7 @@ mod render_tests {
         }
 
         // The shared joint editor renders sliders plus the seam gasket.
-        fn joint_host() -> Element {
+        let (joint_dom, _) = mount_section(None, (), |_| {
             let on_commit =
                 use_callback(|_: Option<boardstudio_model::model::ShellOverlapSpec>| {});
             rsx! {
@@ -1348,9 +1227,7 @@ mod render_tests {
                     on_commit,
                 }
             }
-        }
-        let mut joint_dom = VirtualDom::new(joint_host);
-        joint_dom.rebuild_to_vec();
+        });
         for text in [
             "Skirt drop",
             "Skirt thickness",
@@ -1371,37 +1248,12 @@ mod render_tests {
         config.plate_to_pcb = 3.5;
         config.plate_thickness = 1.5;
         let config: Rc<boardstudio_model::model::MechanicalConfiguration> = Rc::new(config);
-        fn sandwich_host() -> Element {
-            let config = use_context::<Rc<boardstudio_model::model::MechanicalConfiguration>>();
-            let mounts = use_context::<Rc<[super::super::part_mounting::PartMountingRow]>>();
-            let identity = use_signal(|| {
-                ScopedOwner::new(
-                    Scope {
-                        session_epoch: boardstudio_application::SessionEpoch(0),
-                        scope_epoch: 0,
-                        document_id: "doc".into(),
-                        board_id: "board".into(),
-                        instance_id: None,
-                    },
-                    SnapshotToken(0),
-                    1,
-                )
-            });
-            let sequence = use_hook(|| CopyValue::new(0_u64));
-            let on_request = use_callback(|_: MechanicalSettingsRequest| {});
-            let send = Sender {
-                identity: identity.into(),
-                sequence,
-                on_request,
-            };
+        let (sandwich_dom, _) = mount_section(None, (config, rows), |(config, mounts)| {
+            let send = use_test_sender();
             rsx! {
                 SandwichTopSection { config, mounts, send }
             }
-        }
-        let mut sandwich_dom = VirtualDom::new(sandwich_host);
-        sandwich_dom.provide_root_context(config);
-        sandwich_dom.provide_root_context(rows);
-        sandwich_dom.rebuild_to_vec();
+        });
         for text in [
             "Top case height",
             "Top case elevation",
@@ -1723,34 +1575,11 @@ fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
+    use crate::test_support::{use_case_settings_shell, use_case_test_actions};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
-    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
     use dioxus::core::{AttributeValue, Mutation};
-    use std::cell::Cell;
 
     fn mount_with(basics_only: bool) -> (VirtualDom, Vec<Mutation>) {
-        fn host() -> Element {
-            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-            use_hook(move || store.workspace.set(Workspace::Case));
-            let case_state = crate::workspace::use_case_workspace_state();
-            let on_finding = use_callback(|_: String| {});
-            let state = use_mechanical_settings(case_state, on_finding);
-            let slot = use_reactive_slot(state);
-            use_context_provider(|| MechanicalSettingsSlot(slot));
-            let basics_only = use_context::<bool>();
-            use_context_provider(|| store.instance_selection);
-            boardstudio_web_ui_model::state::use_test_case_generation_state();
-            let actions = crate::cad_presentation::compute_case_actions(true);
-            let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
-            use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
-            rsx! {
-                MechanicalSettings { basics_only }
-                if !basics_only {
-                    MechanicalDiagnosticsPopup { on_show_finding: on_finding }
-                }
-            }
-        }
-
         let mut config = default_mech_config("board");
         config.closure_mounts = Some(vec![]);
         let document = TestDoc::new("unified-case")
@@ -1764,12 +1593,17 @@ fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
             .build();
         let runtime = Runtime::new().unwrap();
         runtime.open_project(document).unwrap();
-        let mut dom = VirtualDom::new(host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context(basics_only);
-        dom.provide_root_context(Rc::new(Cell::new(None::<bool>)));
-        let edits = dom.rebuild_to_vec().edits;
-        (dom, edits)
+        crate::test_support::mount_section(Some(runtime), basics_only, |basics_only| {
+            use_case_settings_shell();
+            use_case_test_actions(true);
+            let on_show_finding = use_callback(|_: String| {});
+            rsx! {
+                MechanicalSettings { basics_only }
+                if !basics_only {
+                    MechanicalDiagnosticsPopup { on_show_finding }
+                }
+            }
+        })
     }
 
     for basics_only in [true, false] {
@@ -2753,6 +2587,7 @@ mod placement_draft_case {
 mod magnetic_rail_placement_case {
     use super::sections::hardware_placement::placement_blocker_rows;
     use super::*;
+    use crate::test_support::gasket_architecture;
     use boardstudio_application::{EditResolver, Resolution};
     use boardstudio_core_mechanical::mechanical::change::{
         MagneticRailChange, MechanicalChange, MountChange,
@@ -2764,9 +2599,8 @@ mod magnetic_rail_placement_case {
         PlacementObstacleKind, commit_placement_draft,
     };
     use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
-        GasketPlacement, GasketStyle, MagneticRailProfile, Mount, PlateMode, ResolvedMagneticRail,
-        Vec2,
+        CaseClosureSpec, GasketCarrier, GasketPlacement, GasketStyle, MagneticRailProfile, Mount,
+        PlateMode, ResolvedMagneticRail, Vec2,
     };
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
@@ -2779,16 +2613,12 @@ mod magnetic_rail_placement_case {
         std::rc::Rc<MechanicalAssembly>,
     ) {
         let mut config = default_mech_config("board");
-        config.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Pcb,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
+        config.architecture = gasket_architecture(
+            GasketStyle::PoronStrip,
+            GasketCarrier::Pcb,
+            PlateMode::Plated,
             closure,
-            tuning: Default::default(),
-            pad: Default::default(),
-            two_piece: None,
-        };
+        );
         let document = TestDoc::new(id)
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -3186,12 +3016,10 @@ mod magnetic_rail_placement_case {
     #[test]
     fn rail_controller_bounds_resize_fill_and_remove_bind_to_panel() {
         use super::sections::hardware_placement::{
-            HardwarePlacementPanel, HardwarePlacementView, PlacementRailSelection,
-            PlacementSelection,
+            HardwarePlacementView, PlacementRailSelection, PlacementSelection,
         };
         use crate::cad_presentation::test_support::attribute_values;
-        use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
-        use std::cell::RefCell;
+        use crate::test_support::{mount_controller_dom, mount_placement_panel};
 
         let (runtime, _config, assembly) = rail_case_fixture(
             "rail-xd-controller",
@@ -3200,17 +3028,7 @@ mod magnetic_rail_placement_case {
         assert!(!assembly.magnetic_rails.is_empty());
         let scope = runtime.scope().unwrap();
 
-        fn controller_host() -> Element {
-            let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
-            *slot.borrow_mut() = Some(use_placement_draft_controller());
-            rsx! {}
-        }
-
-        let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
-        let mut dom = VirtualDom::new(controller_host);
-        dom.provide_root_context(slot.clone());
-        dom.rebuild_to_vec();
-        let controller = (*slot.borrow()).unwrap();
+        let (_dom, controller, _) = mount_controller_dom();
 
         controller
             .enter(&runtime, &scope, 1, None, None, None)
@@ -3273,21 +3091,7 @@ mod magnetic_rail_placement_case {
             }),
             ..Default::default()
         };
-        let mut panel_dom = VirtualDom::new_with_props(
-            |view: HardwarePlacementView| {
-                rsx! {
-                    HardwarePlacementPanel {
-                        view,
-                        on_select: |_| {},
-                        on_set_position: |_| {},
-                        on_nudge: |_| {},
-                        on_toggle_pin: |_| {},
-                    }
-                }
-            },
-            view,
-        );
-        let edits = panel_dom.rebuild_to_vec().edits;
+        let (_panel_dom, edits) = mount_placement_panel(view);
         let test_ids = attribute_values(&edits, "data-testid");
         for id in [
             "placement-rail-length",
@@ -3306,12 +3110,10 @@ mod magnetic_rail_placement_case {
     #[test]
     fn gasket_controller_length_edit_unlink_and_validation_bind_to_panel() {
         use super::sections::hardware_placement::{
-            HardwarePlacementPanel, HardwarePlacementView, PlacementGasketSelection,
-            PlacementSelection,
+            HardwarePlacementView, PlacementGasketSelection, PlacementSelection,
         };
         use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
-        use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
-        use std::cell::RefCell;
+        use crate::test_support::{mount_controller_dom, mount_placement_panel};
 
         let (runtime, _config, assembly) = rail_case_fixture(
             "gasket-controller-panel",
@@ -3320,17 +3122,7 @@ mod magnetic_rail_placement_case {
         assert!(!assembly.gasket_supports.is_empty());
         let scope = runtime.scope().unwrap();
 
-        fn controller_host() -> Element {
-            let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
-            *slot.borrow_mut() = Some(use_placement_draft_controller());
-            rsx! {}
-        }
-
-        let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
-        let mut dom = VirtualDom::new(controller_host);
-        dom.provide_root_context(slot.clone());
-        dom.rebuild_to_vec();
-        let controller = (*slot.borrow()).unwrap();
+        let (_dom, controller, _) = mount_controller_dom();
 
         controller
             .enter(&runtime, &scope, 0, None, None, None)
@@ -3389,21 +3181,7 @@ mod magnetic_rail_placement_case {
             }),
             ..Default::default()
         };
-        let mut panel_dom = VirtualDom::new_with_props(
-            |view: HardwarePlacementView| {
-                rsx! {
-                    HardwarePlacementPanel {
-                        view,
-                        on_select: |_| {},
-                        on_set_position: |_| {},
-                        on_nudge: |_| {},
-                        on_toggle_pin: |_| {},
-                    }
-                }
-            },
-            view,
-        );
-        let edits = panel_dom.rebuild_to_vec().edits;
+        let (panel_dom, edits) = mount_placement_panel(view);
         assert!(contains_rendered_text(&panel_dom, "Cut length"));
         let test_ids = attribute_values(&edits, "data-testid");
         assert!(
@@ -3418,28 +3196,26 @@ mod magnetic_rail_placement_case {
 #[test]
 fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use crate::test_support::{
+        gasket_architecture, use_case_settings_shell, use_case_test_actions,
+    };
     use boardstudio_model::model::{
-        CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketCarrier,
-        GasketCompressionSpec, GasketStyle, Mount, MountKind, PlateMode, Vec2,
+        CaseClosureSpec, ClosureMount, ClosureMountKind, GasketCarrier, GasketCompressionSpec,
+        GasketStyle, Mount, MountKind, PlateMode, Vec2,
     };
     use boardstudio_model::model::{MIN_CLOSURE_STEP_HEIGHT_MM, MIN_GASKET_DOWNWARD_TRAVEL_MM};
-    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
 
     fn render_gasket_inspector(
         closure: CaseClosureSpec,
         with_closure_mount: bool,
     ) -> (VirtualDom, Vec<dioxus::core::Mutation>) {
         let mut mech = boardstudio_web_runtime::test_support::default_mech_config("board");
-        mech.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
+        mech.architecture = gasket_architecture(
+            GasketStyle::PoronStrip,
+            GasketCarrier::Plate,
+            PlateMode::Plated,
             closure,
-            tuning: Default::default(),
-            pad: Default::default(),
-            two_piece: None,
-        };
+        );
         if with_closure_mount {
             mech.closure_mounts = Some(vec![ClosureMount::new(
                 ClosureMountKind::Magnet,
@@ -3461,19 +3237,9 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
         let runtime = Runtime::new().unwrap();
         runtime.open_project(document).unwrap();
 
-        fn host() -> Element {
-            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-            use_hook(move || store.workspace.set(Workspace::Case));
-            let case_state = crate::workspace::use_case_workspace_state();
-            let on_finding = use_callback(|_: String| {});
-            let state = use_mechanical_settings(case_state, on_finding);
-            let slot = use_reactive_slot(state.clone());
-            use_context_provider(|| MechanicalSettingsSlot(slot));
-            use_context_provider(|| store.instance_selection);
-            boardstudio_web_ui_model::state::use_test_case_generation_state();
-            let actions = crate::cad_presentation::compute_case_actions(true);
-            let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
-            use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
+        crate::test_support::mount_section(Some(runtime), (), |_| {
+            let state = use_case_settings_shell();
+            use_case_test_actions(true);
             let (Some(status), Some(source), Some(scene)) = (
                 state.status.clone(),
                 state.source.clone(),
@@ -3509,12 +3275,7 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
                     send,
                 }
             }
-        }
-
-        let mut dom = VirtualDom::new(host);
-        dom.provide_root_context(runtime);
-        let edits = dom.rebuild_to_vec().edits;
-        (dom, edits)
+        })
     }
 
     // 1. Magnets: Downward travel min 0.05, Step height min 0.1, screw hardware hidden,
@@ -3610,9 +3371,7 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
 #[test]
 fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_apply() {
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
-    use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
     use boardstudio_model::model::Vec2;
-    use std::cell::RefCell;
 
     let mut mech = boardstudio_web_runtime::test_support::default_mech_config("board");
     mech.mounts = vec![Mount {
@@ -3632,22 +3391,11 @@ fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_ap
     runtime.open_project(doc).unwrap();
     let scope = runtime.scope().unwrap();
 
-    fn dock_host() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
-        let placement = use_placement_draft_controller();
-        use_context_provider(|| placement);
-        use_placement_view_provider(placement);
-        *slot.borrow_mut() = Some(placement);
-        rsx! { HardwarePlacementDockPanel {} }
-    }
-
-    let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(dock_host);
-    dom.provide_root_context(runtime.clone());
-    dom.provide_root_context(slot.clone());
-    dom.rebuild_to_vec();
-
-    let placement = slot.borrow().unwrap();
+    let (mut dom, placement, _) =
+        crate::test_support::mount_controller_with(runtime.clone(), |_, placement, _| {
+            use_placement_view_provider(placement);
+            rsx! { HardwarePlacementDockPanel {} }
+        });
     let accepted = runtime.model().accepted.unwrap();
     placement
         .enter_from_snapshot(&accepted, &scope, 1, None)
@@ -3739,16 +3487,12 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
         let mut patched = (*base_assembly).clone();
         patched.enclosure_height_mm = enclosure_height_mm;
 
-        #[derive(Clone)]
-        struct BaseAssembly(Rc<boardstudio_model::model::MechanicalAssembly>);
-
-        fn host() -> Element {
+        crate::test_support::mount_section(Some(runtime), Rc::new(patched), |assembly| {
             let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
             use_hook(move || store.workspace.set(Workspace::Case));
             let runtime = use_context::<Rc<Runtime>>();
             let scope = runtime.scope().unwrap();
             let accepted = runtime.model().accepted.unwrap();
-            let assembly = use_context::<BaseAssembly>().0;
             let config = Rc::new(default_mech_config("board"));
             let layers: Rc<[MechanicalLayerRow]> = Rc::from([
                 MechanicalLayerRow {
@@ -3826,13 +3570,8 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
             use_context_provider(|| MechanicalSettingsSlot(slot));
             use_context_provider(|| store.instance_selection);
             rsx! { MechanicalSettings { basics_only: false } }
-        }
-
-        let mut dom = VirtualDom::new(host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context(BaseAssembly(Rc::new(patched)));
-        dom.rebuild_to_vec();
-        dom
+        })
+        .0
     }
 
     // Divergent tilted/wedged enclosure height vs stack layer sum (> 0.05 mm difference).
@@ -3888,51 +3627,49 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
         let runtime = Runtime::new().unwrap();
         runtime.open_project(doc).unwrap();
 
-        fn host() -> Element {
-            let cfg_ctx = use_context::<RenderCfg>();
-            let runtime = use_context::<Rc<Runtime>>();
-            let _store = use_app_store_test_provider(runtime.clone());
-            let scope = runtime.scope().unwrap();
-            let accepted = runtime.model().accepted.unwrap();
-            let mut config = default_mech_config("board");
-            config.exterior_profile = ExteriorProfileSpec {
-                max_height_mm: cfg_ctx.max_height_mm,
-                ..ExteriorProfileSpec::default()
-            };
-            let identity = use_memo(move || {
-                ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
-            });
-            let sequence = use_hook(|| CopyValue::new(0u64));
-            let on_request = use_callback(|_| {});
-            let send = Sender {
-                identity: identity.into(),
-                sequence,
-                on_request,
-            };
-            let _ = HardwareTransport::Wired;
-            let _ = use_reactive_slot(());
-            rsx! {
-                CaseBuildSummary {
-                    config: Rc::new(config.clone()),
-                    case_height: cfg_ctx.resolved_height_mm,
+        crate::test_support::mount_section(
+            Some(runtime),
+            RenderCfg {
+                max_height_mm,
+                resolved_height_mm,
+            },
+            |cfg_ctx| {
+                let runtime = use_context::<Rc<Runtime>>();
+                let _store = use_app_store_test_provider(runtime.clone());
+                let scope = runtime.scope().unwrap();
+                let accepted = runtime.model().accepted.unwrap();
+                let mut config = default_mech_config("board");
+                config.exterior_profile = ExteriorProfileSpec {
+                    max_height_mm: cfg_ctx.max_height_mm,
+                    ..ExteriorProfileSpec::default()
+                };
+                let identity = use_memo(move || {
+                    ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
+                });
+                let sequence = use_hook(|| CopyValue::new(0u64));
+                let on_request = use_callback(|_| {});
+                let send = Sender {
+                    identity: identity.into(),
+                    sequence,
+                    on_request,
+                };
+                let _ = HardwareTransport::Wired;
+                let _ = use_reactive_slot(());
+                rsx! {
+                    CaseBuildSummary {
+                        config: Rc::new(config.clone()),
+                        case_height: cfg_ctx.resolved_height_mm,
+                    }
+                    ExteriorProfileSection {
+                        profile: config.exterior_profile,
+                        resolved_height_mm: cfg_ctx.resolved_height_mm,
+                        editable: true,
+                        send,
+                    }
                 }
-                ExteriorProfileSection {
-                    profile: config.exterior_profile,
-                    resolved_height_mm: cfg_ctx.resolved_height_mm,
-                    editable: true,
-                    send,
-                }
-            }
-        }
-
-        let mut dom = VirtualDom::new(host);
-        dom.provide_root_context(runtime);
-        dom.provide_root_context(RenderCfg {
-            max_height_mm,
-            resolved_height_mm,
-        });
-        dom.rebuild_to_vec();
-        dom
+            },
+        )
+        .0
     }
 
     // 1. Automatic (no max_height_mm).
@@ -4028,6 +3765,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     use crate::placement_types::{
         BatteryPlacementSummary, PlacementDiffSummary, PlacementStaleReason,
     };
+    use crate::test_support::manual_battery;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
         BatteryBlockReason, BatteryFitFinding, BatteryFitResult, BatteryObstacleHit,
         LimitingObstacle, SandwichSpacerSuggestion,
@@ -4039,27 +3777,21 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
         PlacementObstacle, PlacementObstacleKind,
     };
-    use boardstudio_model::model::{EnclosureArchitecture, MechanicalBattery, Vec2, Vec3};
+    use boardstudio_model::model::{EnclosureArchitecture, Vec2, Vec3};
     use boardstudio_web_runtime::test_support::default_mech_config;
     use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
     use std::collections::BTreeMap;
 
-    let battery = MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
+    let battery = manual_battery(
+        Some(2.0),
+        Vec3 {
             x: 24.0,
             y: 12.0,
             z: 6.0,
         },
-        at: Vec2 { x: 40.0, y: 30.0 },
-        cable_exit: Vec2 { x: 52.0, y: 30.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    };
+        Vec2 { x: 40.0, y: 30.0 },
+        Vec2 { x: 52.0, y: 30.0 },
+    );
     let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
         item: PlacementItem::Battery { battery },
         pinned: false,
@@ -4443,6 +4175,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
 fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     use super::architecture::{ArchitectureKind, default_architecture};
     use crate::placement_types::BatteryPlacementSummary;
+    use crate::test_support::manual_battery;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
         BatteryBlockReason, BatteryFitFinding, BatteryFitResult, SandwichSpacerSuggestion,
     };
@@ -4450,26 +4183,20 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
     };
-    use boardstudio_model::model::{EnclosureArchitecture, MechanicalBattery, Vec2, Vec3};
+    use boardstudio_model::model::{EnclosureArchitecture, Vec2, Vec3};
     use boardstudio_web_runtime::test_support::default_mech_config;
     use std::collections::BTreeMap;
 
-    let battery = MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
+    let battery = manual_battery(
+        Some(2.0),
+        Vec3 {
             x: 24.0,
             y: 12.0,
             z: 6.0,
         },
-        at: Vec2 { x: 40.0, y: 30.0 },
-        cable_exit: Vec2 { x: 52.0, y: 30.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    };
+        Vec2 { x: 40.0, y: 30.0 },
+        Vec2 { x: 52.0, y: 30.0 },
+    );
     let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
         item: PlacementItem::Battery { battery },
         pinned: false,
@@ -4682,13 +4409,11 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         CasePlacementToolbarControls, CaseTransientView,
         test_support::{attribute_values, contains_rendered_text},
     };
-    use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
-    use crate::shared_viewer::TransientView;
-    use boardstudio_model::model::{MechanicalBattery, PartGenerator, PartKind, Vec2, Vec3};
+    use crate::test_support::manual_battery;
+    use boardstudio_model::model::{PartGenerator, PartKind, Vec2, Vec3};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
     use boardstudio_web_ui_shared::tool_dock::ToolDock;
     use dioxus::core::AttributeValue;
-    use std::cell::RefCell;
 
     let mut mech = default_mech_config("board");
     mech.mounts = vec![Mount {
@@ -4699,22 +4424,16 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         boss_diameter: None,
         height: None,
     }];
-    mech.battery = Some(MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
+    mech.battery = Some(manual_battery(
+        Some(2.0),
+        Vec3 {
             x: 24.0,
             y: 12.0,
             z: 6.0,
         },
-        at: Vec2 { x: 30.0, y: 20.0 },
-        cable_exit: Vec2 { x: 45.0, y: 20.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: 30.0, y: 20.0 },
+        Vec2 { x: 45.0, y: 20.0 },
+    ));
 
     let doc = TestDoc::new("live-battery-ui")
         .board("board", &["sw9"])
@@ -4743,27 +4462,15 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
     runtime.open_project(doc).unwrap();
     let scope = runtime.scope().unwrap();
 
-    fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
-        let placement = use_placement_draft_controller();
-        use_context_provider(|| placement);
-        use_placement_view_provider(placement);
-        let transient = use_signal(TransientView::default);
-        use_context_provider(|| CaseTransientView(transient));
-        *slot.borrow_mut() = Some(placement);
-        rsx! {
-            ToolDock { CasePlacementToolbarControls {} }
-            HardwarePlacementDockPanel {}
-        }
-    }
-
-    let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
-    let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(runtime.clone());
-    dom.provide_root_context(slot.clone());
-    dom.rebuild_to_vec();
-
-    let controller = slot.borrow().unwrap();
+    let (mut dom, controller, _) =
+        crate::test_support::mount_controller_with(runtime.clone(), |_, placement, transient| {
+            use_placement_view_provider(placement);
+            use_context_provider(|| CaseTransientView(transient));
+            rsx! {
+                ToolDock { CasePlacementToolbarControls {} }
+                HardwarePlacementDockPanel {}
+            }
+        });
     controller
         .enter(&runtime, &scope, 2, None, None, None)
         .expect("enter battery placement");
@@ -4896,12 +4603,12 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
+    use crate::test_support::{manual_battery, split_pair_instances};
     use boardstudio_application::{Scope, SnapshotToken};
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{
         ExteriorProfileSpec, HardwareConfiguration, HardwareTopology, HardwareTransport,
-        MechanicalBattery, MechanicalConstructionOwnership, MechanicalMirrorPair,
-        PhysicalBoardInstance, Pose2, ProjectDoc, SharedEnclosureSpec, Vec2, Vec3,
+        MechanicalMirrorPair, Pose2, ProjectDoc, SharedEnclosureSpec, Vec2, Vec3,
     };
     use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
@@ -5068,39 +4775,27 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
     // 2. Asymmetric Pair split seeding + Undo/Redo when shorter half enables cap.
     let shared_template = default_mech_config("left-board");
     let mut left_mech = shared_template.clone();
-    left_mech.battery = Some(MechanicalBattery {
-        cable_width: None,
-        size: Vec3 {
+    left_mech.battery = Some(manual_battery(
+        None,
+        Vec3 {
             x: 20.0,
             y: 20.0,
             z: 8.0,
         },
-        at: Vec2::default(),
-        cable_exit: Vec2 { x: 10.0, y: 0.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2::default(),
+        Vec2 { x: 10.0, y: 0.0 },
+    ));
     let mut right_mech = default_mech_config("right-board");
-    right_mech.battery = Some(MechanicalBattery {
-        cable_width: None,
-        size: Vec3 {
+    right_mech.battery = Some(manual_battery(
+        None,
+        Vec3 {
             x: 20.0,
             y: 20.0,
             z: 3.0,
         },
-        at: Vec2::default(),
-        cable_exit: Vec2 { x: 10.0, y: 0.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    });
+        Vec2::default(),
+        Vec2 { x: 10.0, y: 0.0 },
+    ));
     let mut pair_doc: ProjectDoc = TestDoc::new("max-height-pair-seeding")
         .board("left-board", &[])
         .rect_outline("left-board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -5110,34 +4805,12 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
     pair_doc.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Split,
         transport: HardwareTransport::Wireless,
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "left-board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "right-board".into(),
-                half: "right".into(),
-                role: String::new(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(right_mech),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            },
-        ],
+        instances: split_pair_instances(
+            "left-board",
+            Some(left_mech),
+            "right-board",
+            Some(right_mech),
+        ),
         pairs: vec![MechanicalMirrorPair {
             id: "pair".into(),
             members: ["left".into(), "right".into()],
@@ -5358,9 +5031,6 @@ fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
 
     set_event_converter(Box::new(MouseEventConverter));
 
-    #[derive(Clone)]
-    struct HostRuntime(Rc<Runtime>);
-
     let doc: ProjectDoc = TestDoc::new("max-height-rejected-toggle")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -5382,42 +5052,36 @@ fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
         let requests: Rc<RefCell<Vec<MechanicalSettingsRequest>>> =
             Rc::new(RefCell::new(Vec::new()));
 
-        fn host() -> Element {
-            let runtime = use_context::<HostRuntime>().0;
-            let requests = use_context::<Rc<RefCell<Vec<MechanicalSettingsRequest>>>>();
-            let _store = use_app_store_test_provider(runtime.clone());
-            let scope = runtime.scope().unwrap();
-            let accepted = runtime.model().accepted.unwrap();
-            let identity = use_memo(move || {
-                ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
-            });
-            let sequence = use_hook(|| CopyValue::new(0u64));
-            let on_request = use_callback(move |req: MechanicalSettingsRequest| {
-                requests.borrow_mut().push(req);
-            });
-            let send = Sender {
-                identity: identity.into(),
-                sequence,
-                on_request,
-            };
-            let _ = use_reactive_slot(());
-            rsx! {
-                ExteriorProfileSection {
-                    profile: ExteriorProfileSpec::default(),
-                    resolved_height_mm: None,
-                    editable: true,
-                    send,
+        let (mut dom, edits) = crate::test_support::mount_section(
+            provide_runtime_context.then(|| runtime.clone()),
+            (runtime.clone(), requests.clone()),
+            |(runtime, requests)| {
+                let _store = use_app_store_test_provider(runtime.clone());
+                let scope = runtime.scope().unwrap();
+                let accepted = runtime.model().accepted.unwrap();
+                let identity = use_memo(move || {
+                    ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
+                });
+                let sequence = use_hook(|| CopyValue::new(0u64));
+                let on_request = use_callback(move |req: MechanicalSettingsRequest| {
+                    requests.borrow_mut().push(req);
+                });
+                let send = Sender {
+                    identity: identity.into(),
+                    sequence,
+                    on_request,
+                };
+                let _ = use_reactive_slot(());
+                rsx! {
+                    ExteriorProfileSection {
+                        profile: ExteriorProfileSpec::default(),
+                        resolved_height_mm: None,
+                        editable: true,
+                        send,
+                    }
                 }
-            }
-        }
-
-        let mut dom = VirtualDom::new(host);
-        dom.provide_root_context(HostRuntime(runtime.clone()));
-        if provide_runtime_context {
-            dom.provide_root_context(runtime.clone());
-        }
-        dom.provide_root_context(requests.clone());
-        let edits = dom.rebuild_to_vec().edits;
+            },
+        );
         let toggle_id = edits
             .iter()
             .find_map(|edit| match edit {

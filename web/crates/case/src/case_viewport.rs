@@ -415,7 +415,7 @@ impl PlacementSyncState {
     }
 }
 
-fn use_placement_mode_sync(
+pub(crate) fn use_placement_mode_sync(
     scope: &Scope,
     transient_signal: Signal<TransientView>,
     snapshot_meta: Option<SnapshotMeta>,

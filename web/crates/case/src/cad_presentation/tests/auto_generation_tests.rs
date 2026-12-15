@@ -57,15 +57,14 @@ fn noop_automatic_generation_observe_does_not_dirty_subscribers() {
 
     let busy_cell = PtrRc(Rc::new(Cell::new(None)));
     let observer_renders = PtrRc(Rc::new(Cell::new(0)));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = mount_with_props(
         ObserveGuardHost,
         ObserveGuardHostProps {
             busy_cell: busy_cell.clone(),
             observer_renders: observer_renders.clone(),
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
     assert_eq!(observer_renders.0.get(), 1);
 
     let mut busy = busy_cell.0.get().expect("host initialized busy signal");
@@ -113,28 +112,17 @@ fn automatic_generation_waits_for_the_pending_board_preview() {
         revision: snapshot.document.revision,
     };
     let slices = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = mount_with_props(
         AutomaticGenerationHost,
         AutomaticGenerationHostProps {
             slices: slices.clone(),
             owner,
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
     runtime.unsubscribe();
     let mut slices = slices.0.get().unwrap();
     // Run queued effects and spawned tasks, as the browser's event loop would.
-    let run_tasks = |dom: &mut VirtualDom| {
-        for _ in 0..4 {
-            dom.render_immediate_to_vec();
-            let mut work = std::pin::pin!(dom.wait_for_work());
-            let _ = std::future::Future::poll(
-                work.as_mut(),
-                &mut std::task::Context::from_waker(std::task::Waker::noop()),
-            );
-        }
-    };
 
     // While the board preview is prepared, CAD must not start, or the exact
     // scene lands mid canvas init as a second scene submission.
@@ -142,14 +130,14 @@ fn automatic_generation_waits_for_the_pending_board_preview() {
         pending: true,
         ..Default::default()
     });
-    run_tasks(&mut dom);
+    run_render_tasks(&mut dom, 4);
     assert_eq!(runtime.model().generation, GenerationStatus::Idle);
 
     // A published or failed preview settles the gate and generation starts.
     slices
         .native_case_preview
         .set(NativeCasePreviewSlice::default());
-    run_tasks(&mut dom);
+    run_render_tasks(&mut dom, 4);
     assert_ne!(runtime.model().generation, GenerationStatus::Idle);
 }
 
@@ -218,36 +206,25 @@ fn automatic_generation_with_prior_scene_keeps_the_debounce_branch() {
         contours: vec![].into(),
     })));
     let slices = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = mount_with_props(
         AutomaticGenerationHost,
         AutomaticGenerationHostProps {
             slices: slices.clone(),
             owner,
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
     runtime.unsubscribe();
     let mut slices = slices.0.get().unwrap();
     // The debounce branch sleeps (a native self-waking yield) before the
     // mesh gate, so it needs more scheduler rounds than the skip branch.
-    let run_tasks = |dom: &mut VirtualDom| {
-        for _ in 0..10 {
-            dom.render_immediate_to_vec();
-            let mut work = std::pin::pin!(dom.wait_for_work());
-            let _ = std::future::Future::poll(
-                work.as_mut(),
-                &mut std::task::Context::from_waker(std::task::Waker::noop()),
-            );
-        }
-    };
 
     // While the board preview is prepared, CAD must not start on either branch.
     slices.native_case_preview.set(NativeCasePreviewSlice {
         pending: true,
         ..Default::default()
     });
-    run_tasks(&mut dom);
+    run_render_tasks(&mut dom, 10);
     assert_eq!(runtime.model().generation, GenerationStatus::Idle);
 
     // Once the preview settles, the debounce branch still starts
@@ -256,7 +233,7 @@ fn automatic_generation_with_prior_scene_keeps_the_debounce_branch() {
     slices
         .native_case_preview
         .set(NativeCasePreviewSlice::default());
-    run_tasks(&mut dom);
+    run_render_tasks(&mut dom, 10);
     assert_ne!(runtime.model().generation, GenerationStatus::Idle);
 }
 
@@ -286,15 +263,14 @@ fn generation_progress_rerenders_the_workspace_only_when_busy_flips() {
     runtime.open_project(document).unwrap();
     let renders = PtrRc(Rc::new(Cell::new(0)));
     let generation = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = mount_with_props(
         GenerationNarrowingHost,
         GenerationNarrowingHostProps {
             renders: renders.clone(),
             generation: generation.clone(),
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime);
-    dom.rebuild_to_vec();
     let mut status = generation.0.get().expect("host exposed the store signal");
     let job_id = JobId(1);
 
@@ -352,14 +328,13 @@ fn rapid_edits_dispatch_only_the_final_preview_and_manual_update_runs_immediatel
         runtime.open_project(document).unwrap();
         let scope = runtime.scope().unwrap();
         let actions = PtrRc(Rc::new(Cell::new(None)));
-        let mut dom = VirtualDom::new_with_props(
+        let dom = mount_with_props(
             DebounceActionsHost,
             DebounceActionsHostProps {
                 actions: actions.clone(),
             },
+            &runtime,
         );
-        dom.provide_root_context(runtime.clone());
-        dom.rebuild_to_vec();
         let (automatic, manual_update) = actions.0.get().unwrap();
         let nudge = |value| {
             let accepted = runtime
@@ -563,14 +538,13 @@ fn saving_edit_keeps_holding_retained_scene_while_blocked_edit_allows_draft() {
     );
 
     let captured = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
+    let mut dom = mount_with_props(
         SavingStaleRetentionHost,
         SavingStaleRetentionHostProps {
             settled_blocked: captured.clone(),
         },
+        &runtime,
     );
-    dom.provide_root_context(runtime.clone());
-    dom.rebuild_to_vec();
 
     let scope = runtime.scope().unwrap();
     runtime

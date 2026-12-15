@@ -49,9 +49,9 @@ pub(crate) fn is_gasket_layer<T>(layer: &str, supports: &[T], id: impl Fn(&T) ->
 /// Sends one patch with a fresh request id; `Copy` so every field closure can own it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sender {
-    pub(super) identity: ReadSignal<ScopedOwner>,
-    pub(super) sequence: CopyValue<u64>,
-    pub(super) on_request: EventHandler<MechanicalSettingsRequest>,
+    pub(crate) identity: ReadSignal<ScopedOwner>,
+    pub(crate) sequence: CopyValue<u64>,
+    pub(crate) on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
 impl Sender {
