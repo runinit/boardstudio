@@ -57,3 +57,9 @@ Matching Case nextest discovery went from 237 to 236 with only the two transfers
 `9a8f08c41` through `0bdcca027` replaced `split_pair_doc` with the validated rigid fixture. It sets the wall before deriving pair construction. Tests share linked mounts, per-half resolution, magnetic inputs and screw setup. Local IDs, asymmetric cells, opposite-half mapping, compiled spans and edit histories stay in their scenarios. The reduction gate measured −456 test and support lines, 0 production, 0 scripts, −456 total.
 
 All 418 mechanical test IDs and 570 assertion expressions with their enclosing functions matched. All 418 tests and seven engine integration checks passed. Before and after consolidation, forcing a 2 mm wall failed equal-floor clearance and using the left snapshot for the right failed the floor comparison. Both mutations restored exactly and the reruns passed. Scoped quick passed with 2,274 native passes, seven skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/core-draft-05eeac125/`.
+
+## Gasket fixtures from `508aec498`
+
+`f3c4c69be` shared switch rows, split contours, gasket inputs, pinned supports, rail pairs, openings and seam setup. Plateless O-ring cases still replace the entire mechanical configuration. Overlap cases retain the rectangle stack and change only its architecture before scenario-specific edits. The reduction gate measured −315 test and support lines including helpers, 0 production, 0 scripts, −315 total.
+
+All 418 selected mechanical tests passed before and after with identical IDs, including 46 gasket tests. All 374 gasket assertions stayed in their original functions. Input traces matched byte for byte across 99 resolutions and two instance projections. Independent geometry review found no issues. Scoped quick passed with 2,274 native passes, seven skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/gasket-508aec498/`.
