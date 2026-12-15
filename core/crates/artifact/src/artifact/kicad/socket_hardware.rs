@@ -1608,6 +1608,30 @@ mod tests {
         let combined = BoardSocketHardware::evaluate(&disabled, "board").unwrap();
         assert!(combined.models.is_empty());
         assert!(combined.bom.is_err());
+
+        // Handoff emits models first. A later visible mount error must take
+        // precedence over the first part's deferred physical BOM error.
+        let mut visible = disabled.definitions[0].clone();
+        visible.id = "visible-def".into();
+        visible.models = None;
+        let mut second = placed_part(&visible.id);
+        second.id = "visible".into();
+        second.set_socket_kind(Some(ASSEMBLY));
+        disabled.boards[0].part_ids.push(second.id.clone());
+        disabled.parts.push(second);
+        disabled.definitions.push(visible);
+        let model_error = parametric_socket_models_for_board(&disabled, "board").unwrap_err();
+        assert!(model_error.message.contains("Part visible:"));
+        assert_eq!(
+            BoardSocketHardware::evaluate(&disabled, "board").err(),
+            Some(model_error)
+        );
+        assert!(
+            mounting_bom_for_board(&disabled, "board")
+                .unwrap_err()
+                .message
+                .contains("Part mcu:")
+        );
     }
 
     #[test]

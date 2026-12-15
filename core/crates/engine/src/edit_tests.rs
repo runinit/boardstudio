@@ -768,6 +768,10 @@ mod mechanical_edit_engine_tests {
             ));
         for (change, expected_socket) in [
             (mount(Some(custom)), Some(custom)),
+            (
+                MechanicalChange::SetArchitecture(raised.clone()),
+                Some(custom),
+            ),
             (mount(Some(SocketKind::Direct)), Some(SocketKind::Direct)),
             (mount(None), None),
             (mount(Some(socket)), Some(socket)),

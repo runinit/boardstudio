@@ -1063,5 +1063,41 @@ mod tests {
                 .collect();
             assert_eq!(actual_pts, pts_bits, "{id} points");
         }
+
+        // A stacked pin's world-space subtraction differs from its KiCad span by one ULP.
+        let parent_def = crate::test_support::catalogue_definition("ceoloide/mcu_nice_nano");
+        let parent = part_at("parent", &parent_def.id, 13.75, -9.25);
+        let mut child = document.parts[0].clone();
+        child.set_stacked_on(Some(PartStackSpec {
+            parent_part_id: parent.id.clone(),
+            clearance_z_mm: 4.325,
+        }));
+        let stacked = switch_document(
+            vec![child, parent],
+            vec![document.definitions[0].clone(), parent_def],
+        );
+        let definitions = stacked
+            .definitions
+            .iter()
+            .map(|d| (d.id.as_str(), d))
+            .collect();
+        let mount = resolve_part_mount(
+            &stacked,
+            "board",
+            &stacked.parts[0],
+            &stacked.definitions[0],
+            &definitions,
+            1.6,
+        )
+        .unwrap();
+        assert_eq!(mount.support_face_z(), 9.125);
+        let volumes = occupancy_volumes(&mount);
+        let pin = volumes
+            .iter()
+            .find(|v| v.id == "mcu:pins:diag37:p0")
+            .unwrap();
+        assert_eq!(pin.opening.z, 9.125);
+        assert_eq!(pin.opening.height, 7.600000000000001);
+        assert_eq!(mount.hardware_dimensions().unwrap().pin_top_mm, 7.6);
     }
 }
