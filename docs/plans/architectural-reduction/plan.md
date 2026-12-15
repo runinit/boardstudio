@@ -123,3 +123,9 @@ All 386 IDs passed before and after. Inputs and results matched byte for byte ac
 `9a69b50e0` removed the discarded configuration-only solve. `7e08b6c5d` shared live fit inputs at nine call sites. Obstacle maps, gasket mode, mount and contour overrides and independent compiled geometry checks stay local. Net code was −165 tests and support including the helper, 0 production, 0 scripts, −165 total.
 
 All 176 compiler IDs passed before and after. All 110 assertions kept their owners. Traces matched byte for byte for 34 surviving solves and 76 direct resolutions. Omitting only the corridor at cable exit (68, 35) failed the exact `ObstacleIntersection` check for `PortAccessCorridor` before removal and after each change. Each mutation restored exactly and reruns passed. Direct geometry review found no issues. Scoped quick passed with 2,519 native passes, eight skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/fit-a029e8420/`.
+
+## B3 Core battery edits from `a37521c38`
+
+`5c5b35e96`, `edf49bb30` and `a59b97818` shared flat-floor refits, cap edits, split and controller fixtures, and placement setup. The 1.8 mm gain, full and partial repairs, rejection, tolerance and reopen checks remain in Core. The gate measured −594 test and support lines including helpers, 0 production, 0 scripts, −594 total.
+
+All 418 selected IDs passed before and after with two manual benchmarks skipped. All 137 assertions kept their owners. Traces matched across 103 accepted edits, 33 atomic rejections and 39 resolutions. A thinner slab, lost recess choice, two local halves and a legacy socket failed the intended checks. Changing only Right to local survived both versions, so mixed ownership remains unproven. All mutations restored exactly and reruns passed. Direct geometry review found no issues. Scoped quick passed with 2,274 native passes, seven skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/edit-a37521c38/`.
