@@ -42,7 +42,7 @@ Read-only review of `11eae8aed..606ccadfc` found no introduced regression. The f
 
 The post-review `python3 scripts/check.py --with-case-live` passed with 3,329 native passes and 11 skips, including successful browser runs for Case live and placement. See `review-full.log` and `board-mutation/` in the evidence directory.
 
-Profile-related diagnostics still request a Case focus target that was absent before this campaign. Decide how those findings should open the Parts editor before changing navigation. Stop before combining battery sampling with drag and search. Their temporary geometry, obstacle inputs and allocation costs need independent proof. Live magnet admission and saved recovery still need a product decision on tolerance. The Layout rail remains untouched.
+Profile-related diagnostics still request a Case focus target that was absent before this campaign. Decide how those findings should open the Parts editor before changing navigation. The battery sampling hold required independent proof of temporary geometry, obstacle inputs and allocation costs. See B2 below. Live magnet admission and saved recovery still need a product decision on tolerance. The Layout rail remains untouched.
 
 ## Case settings regression checks from `915746b54`
 
@@ -105,3 +105,9 @@ All 34 Python IDs passed before and after. Commenting out either guard survived 
 Boot and action setup share one buffered observer installer. Boot retains entries and timing data. Action setup clears marks, measures and existing entries in place. Generated executable JavaScript matched, and all 10 Python IDs passed before and after. The gate measured 0 production, 0 tests and support, −39 scripts and −39 total.
 
 On the rebuilt release site, both revisions passed fresh and reused observer checks and produced 14 Split 42 rows through the warm tabs with 100 ms settles. Both full `all` runs then failed to locate `[title="3D view"]` in Layout. Logs are in `.evidence/reduction-11eae8aed/observer-ca31fd5d1/`.
+
+## B2 live battery fit from `eb237dbfe`
+
+`439025c89` shared borrowed fit inputs and mount splitting. Drag keeps controller dispatch. Search and sampling keep retired-hardware filtering. `3d37f3339` shared reversible floor, stack, shell and tower changes. Drag alone swaps the cell and keepout. Sampling saves datums once per batch and restores them and the mounts after each sample. Net code was −101 production, 0 tests and support, 0 scripts, −101 total.
+
+Baseline and both changes matched across six search rounds and 1,202 samples in 94 batches, including 71 tower moves. Each sample retained two solves and identical allocation counts and bytes. The 37° compiler comparison, move back, sloped collision, exact map and blocked finalist checks passed. All 804 selected IDs passed before and after with two manual benchmarks skipped. WASM and scoped quick passed with 2,274 native passes, seven skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/b2-eb237dbfe/`.
