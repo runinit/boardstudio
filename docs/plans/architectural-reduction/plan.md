@@ -129,3 +129,9 @@ All 176 compiler IDs passed before and after. All 110 assertions kept their owne
 `5c5b35e96`, `edf49bb30` and `a59b97818` shared flat-floor refits, cap edits, split and controller fixtures, and placement setup. The 1.8 mm gain, full and partial repairs, rejection, tolerance and reopen checks remain in Core. The gate measured −594 test and support lines including helpers, 0 production, 0 scripts, −594 total.
 
 All 418 selected IDs passed before and after with two manual benchmarks skipped. All 137 assertions kept their owners. Traces matched across 103 accepted edits, 33 atomic rejections and 39 resolutions. A thinner slab, lost recess choice, two local halves and a legacy socket failed the intended checks. Changing only Right to local survived both versions, so mixed ownership remains unproven. All mutations restored exactly and reruns passed. Direct geometry review found no issues. Scoped quick passed with 2,274 native passes, seven skips and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/edit-a37521c38/`.
+
+## B3 Case battery proposals and previews from `2dac0096a`
+
+`20248a14d` through `8809911cc` shared project entry, SW9 fixtures, compiler probes and live frames (−255 test and support lines). The compiler keeps its original cable exit Y. Each mounted scenario owns its DOM, signals and cache. Resetting the peer before Apply survived the original test. `cc9caad73` checks pins and the peer through Apply and Undo, panel and ghost dismissal via the controller, and stale search cleanup (+35 coverage lines). Net was −220 tests and support, 0 production, 0 scripts, −220 total.
+
+All 236 Case IDs passed before and after. All 114 original assertions retained their owners and 25 trace records matched byte for byte. Seven mutations failed at the intended checks with exact restoration and passing reruns. Direct geometry review and scoped quick passed. Logs are in `.evidence/reduction-11eae8aed/case-battery-2dac0096a/`.
