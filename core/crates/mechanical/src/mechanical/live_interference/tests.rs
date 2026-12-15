@@ -1766,3 +1766,91 @@ fn under_controller_draft_fit_matches_committed_owner_filtering_and_corridor() {
         moved_assembly.diagnostics
     );
 }
+
+#[test]
+fn wrong_board_under_controller_target_blocks_live_fit_like_committed() {
+    use boardstudio_core_mechanical_base::mechanical::battery_fit::BatteryBlockReason;
+    use boardstudio_core_mechanical_base::mechanical::battery_under_controller as under_controller;
+
+    let contours = vec![rectangle(0.0, 0.0, 160.0, 100.0)];
+    let mut document = switch_document(Vec::new(), Vec::new());
+    let (def, part) = two_row_controller(
+        80.0,
+        50.0,
+        PcbSocketPreset::MillMax315,
+        McuPinPreset::MachinedRoundPin,
+    );
+    let mut board_b = document.boards[0].clone();
+    board_b.id = "board-b".into();
+    board_b.part_ids = vec![part.id.clone()];
+    document.boards.push(board_b);
+    document.parts.push(part);
+    document.definitions.push(def);
+
+    let mut config = configuration("board");
+    let resolved = under_controller::resolve_under_controller_mount(
+        &document,
+        "board-b",
+        &document.parts[0],
+        &document.definitions[0],
+        config.pcb_thickness,
+    );
+    let template = MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 12.0,
+            y: 20.0,
+            z: 1.0,
+        },
+        at: v(80.0, 50.0),
+        cable_exit: v(80.0, 62.0),
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        recess_in_floor: false,
+        preset: None,
+        placement: BatteryPlacement::UnderController {
+            part_id: "mcu".into(),
+        },
+    };
+    let seated_under_b = under_controller::auto_seat_under_controller(
+        &template,
+        resolved.mount.as_ref().expect("mount"),
+        resolved.corridor.as_ref().expect("corridor"),
+        &config,
+        &contours,
+        &[],
+        &[],
+    )
+    .expect("seat under board-b controller");
+
+    config.battery = Some(seated_under_b.clone());
+    document.mechanical = Some(config);
+
+    let assembly = crate::mechanical::resolve::resolve(&document, &contours);
+    assert!(
+        assembly.diagnostics.iter().any(|d| {
+            d.id == "mechanical:battery-under-controller-wrong-board"
+                && d.severity == Severity::Error
+        }),
+        "committed resolve must reject cross-board controller: {:?}",
+        assembly.diagnostics
+    );
+
+    let snapshot = snapshot_for(&document, &contours, &assembly);
+    let draft = snapshot
+        .solve_battery_fit(&seated_under_b)
+        .expect("draft fit");
+    assert!(
+        draft.findings.iter().any(|f| matches!(
+            &f.reason,
+            BatteryBlockReason::UnknownObstacle { owner_id, .. } if owner_id == "mcu"
+        )),
+        "live draft fit must block cross-board controller with unknown obstacle: {:?}",
+        draft.findings
+    );
+    assert!(
+        !snapshot.under_controller_mounts.contains_key("mcu"),
+        "wrong-board controller must not enter live snapshot mount map"
+    );
+}

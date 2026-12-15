@@ -161,6 +161,22 @@ impl UnderControllerIdentityError {
     }
 }
 
+fn definitions_index(document: &ProjectDoc) -> HashMap<&str, &PartDefinition> {
+    document
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect()
+}
+
+fn part_board_id<'a>(document: &'a ProjectDoc, part_id: &str) -> Option<&'a str> {
+    document
+        .boards
+        .iter()
+        .find(|board| board.part_ids.iter().any(|id| id == part_id))
+        .map(|board| board.id.as_str())
+}
+
 /// Resolves the controller part an under-controller battery names.
 ///
 /// Checks identity (non-empty, placed), definition presence, controller kind,
@@ -194,11 +210,7 @@ pub fn resolve_under_controller_target<'a>(
             part_id: part_id.into(),
         });
     }
-    let board_id = document
-        .boards
-        .iter()
-        .find(|board| board.part_ids.iter().any(|id| id == part_id))
-        .map(|board| board.id.as_str());
+    let board_id = part_board_id(document, part_id);
     if let Some(board_id) = board_id
         && board_id != battery_board_id
     {
@@ -240,9 +252,66 @@ pub struct UnderControllerMount {
 }
 
 impl UnderControllerMount {
+    pub fn ready(&self) -> Option<(&ResolvedPartMount, &UnderMcuCorridor)> {
+        self.mount.as_ref().zip(self.corridor.as_ref())
+    }
+
     pub fn is_ready(&self) -> bool {
         self.corridor.is_some()
     }
+}
+
+/// Batch-resolves every controller owned by `board_id` (or unowned companions)
+/// using one borrowed definition index and one [`EvaluatedPartIndex`] pass.
+/// Controllers owned by other boards are excluded so live fit never accepts a
+/// cross-board corridor.
+pub fn resolve_board_under_controller_mounts(
+    document: &ProjectDoc,
+    board_id: &str,
+    pcb_thickness_mm: f64,
+) -> std::collections::BTreeMap<String, UnderControllerMount> {
+    let definitions = definitions_index(document);
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
+    let mut mounts = std::collections::BTreeMap::new();
+    for part in &document.parts {
+        let Some(&definition) = definitions.get(part.definition_id.as_str()) else {
+            continue;
+        };
+        if definition.kind != PartKind::Controller
+            || part_board_id(document, &part.id).is_some_and(|owner| owner != board_id)
+        {
+            continue;
+        }
+        mounts.entry(part.id.clone()).or_insert_with(|| {
+            resolve_under_controller_mount_with(
+                document,
+                board_id,
+                poses.evaluated_part(part).as_ref(),
+                definition,
+                &definitions,
+                pcb_thickness_mm,
+            )
+        });
+    }
+    mounts
+}
+
+/// Typed target-to-mount resolver combining identity/board validation and
+/// mount/corridor resolution.
+pub fn resolve_under_controller_target_mount(
+    document: &ProjectDoc,
+    board_id: &str,
+    part_id: &str,
+    pcb_thickness_mm: f64,
+) -> Result<UnderControllerMount, UnderControllerIdentityError> {
+    let target = resolve_under_controller_target(document, board_id, part_id)?;
+    Ok(resolve_under_controller_mount(
+        document,
+        board_id,
+        target.part,
+        target.definition,
+        pcb_thickness_mm,
+    ))
 }
 
 /// Resolves the mount and classifies the corridor for one controller part.
@@ -256,19 +325,32 @@ pub fn resolve_under_controller_mount(
     definition: &PartDefinition,
     pcb_thickness_mm: f64,
 ) -> UnderControllerMount {
-    let definitions: HashMap<&str, &PartDefinition> = document
-        .definitions
-        .iter()
-        .map(|definition| (definition.id.as_str(), definition))
-        .collect();
+    let definitions = definitions_index(document);
     let evaluated = crate::matrix::layout::evaluated_part(document, part);
-    let part = evaluated.as_ref();
+    resolve_under_controller_mount_with(
+        document,
+        board_id,
+        evaluated.as_ref(),
+        definition,
+        &definitions,
+        pcb_thickness_mm,
+    )
+}
+
+fn resolve_under_controller_mount_with(
+    document: &ProjectDoc,
+    board_id: &str,
+    part: &Part,
+    definition: &PartDefinition,
+    definitions: &HashMap<&str, &PartDefinition>,
+    pcb_thickness_mm: f64,
+) -> UnderControllerMount {
     let mount = match resolve_part_mount_typed(
         document,
         board_id,
         part,
         definition,
-        &definitions,
+        definitions,
         pcb_thickness_mm,
     ) {
         Ok(mount) => mount,
@@ -424,51 +506,50 @@ pub fn check_under_controller_fit(
     let part_id = mount.part_id();
     let mut diagnostics = Vec::new();
     let mut solver_findings = Vec::new();
-
-    // Above-PCB (top-face) corridors never deepen the bottom case: the cell
-    // needs room above the PCB, which the underside solver cannot create.
-    if mount.mounting_face() == super::keepouts::Band::PcbTop {
+    let mut push_block = |code: &'static str, suffix: &str, message: String| {
         diagnostics.push(UnderControllerDiagnostic::error(
-            "battery-under-controller-above-pcb",
-            format!(
-                "Controller {part_id:?} mounts on the PCB top, so its socket corridor sits above the PCB; mount the controller on the underside or place the battery manually instead of deepening the bottom case."
-            ),
+            code,
+            message,
             vec!["battery".into(), part_id.into()],
         ));
         solver_findings.push(
             BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: format!("{part_id}:above-pcb"),
+                owner_id: format!("{part_id}:{suffix}"),
                 kind: KeepoutKind::ModuleVolume,
                 z_range: corridor.z_range,
             })
             .into(),
+        );
+    };
+
+    // Above-PCB (top-face) corridors never deepen the bottom case: the cell
+    // needs room above the PCB, which the underside solver cannot create.
+    if mount.mounting_face() == super::keepouts::Band::PcbTop {
+        push_block(
+            "battery-under-controller-above-pcb",
+            "above-pcb",
+            format!(
+                "Controller {part_id:?} mounts on the PCB top, so its socket corridor sits above the PCB; mount the controller on the underside or place the battery manually instead of deepening the bottom case."
+            ),
         );
     }
 
     if corridor_web_mm < -1e-6 {
         let drift_mm = under_controller_drift_mm(battery, corridor);
-        diagnostics.push(UnderControllerDiagnostic::error(
+        push_block(
             "battery-under-controller-corridor",
+            "corridor",
             format!(
                 "Battery envelope breaks the socket corridor under controller {part_id:?} by {:.2} mm (center drift {:.2} mm); move the cell into the corridor or Auto-place to re-seat it.",
-                -corridor_web_mm,
-                drift_mm,
+                -corridor_web_mm, drift_mm,
             ),
-            vec!["battery".into(), part_id.into()],
-        ));
-        solver_findings.push(
-            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: format!("{part_id}:corridor"),
-                kind: KeepoutKind::ModuleVolume,
-                z_range: corridor.z_range,
-            })
-            .into(),
         );
     }
 
     if battery.size.z > usable_height_mm + 1e-6 {
-        diagnostics.push(UnderControllerDiagnostic::error(
+        push_block(
             "battery-under-controller-height",
+            "seating",
             format!(
                 "Battery is {:.2} mm thick but the socket corridor under controller {part_id:?} offers {:.2} mm after {:.2} mm clearance and {:.2} mm lead clearance; use a thinner cell or a taller socket.",
                 battery.size.z,
@@ -476,15 +557,6 @@ pub fn check_under_controller_fit(
                 clearance,
                 UNDER_CONTROLLER_LEAD_CLEARANCE_MM,
             ),
-            vec!["battery".into(), part_id.into()],
-        ));
-        solver_findings.push(
-            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: format!("{part_id}:seating"),
-                kind: KeepoutKind::ModuleVolume,
-                z_range: corridor.z_range,
-            })
-            .into(),
         );
     }
 
@@ -517,21 +589,13 @@ pub fn check_under_controller_fit(
             crate::geometry2d::overlaps(&envelope, &square)
         });
     if pin_hit {
-        diagnostics.push(UnderControllerDiagnostic::error(
+        push_block(
             "battery-under-controller-lead-clearance",
+            "pins",
             format!(
                 "Battery envelope reaches a socket pin under controller {part_id:?}; keep {:.2} mm clearance around each pin or narrow the cell.",
-                super::part_mount::PIN_BODY_MM / 2.0 + clearance,
+                pin_half,
             ),
-            vec!["battery".into(), part_id.into()],
-        ));
-        solver_findings.push(
-            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: format!("{part_id}:pins"),
-                kind: KeepoutKind::ModuleVolume,
-                z_range: corridor.z_range,
-            })
-            .into(),
         );
     }
 
@@ -544,20 +608,12 @@ pub fn check_under_controller_fit(
             .any(|housing| crate::geometry2d::overlaps(&access, housing))
     });
     if housing_hit {
-        diagnostics.push(UnderControllerDiagnostic::error(
+        push_block(
             "battery-under-controller-cable",
+            "housing",
             format!(
                 "Battery cable access crosses a socket housing under controller {part_id:?}; route the cable exit through the corridor open ends."
             ),
-            vec!["battery".into(), part_id.into()],
-        ));
-        solver_findings.push(
-            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: format!("{part_id}:housing"),
-                kind: KeepoutKind::ModuleVolume,
-                z_range: corridor.z_range,
-            })
-            .into(),
         );
     }
 
@@ -590,57 +646,53 @@ pub fn mount_diagnostic(
     mount_error: Option<&MountResolveError>,
     no_corridor: Option<&NoCorridorReason>,
 ) -> Option<UnderControllerDiagnostic> {
-    if let Some(error) = mount_error {
+    let (code, message) = if let Some(error) = mount_error {
         let hint = if error.is_socket_layout() {
             "fix the socket layout or pick a paired socket assembly"
         } else {
             "fix the socket or stacking data"
         };
-        return Some(UnderControllerDiagnostic::error(
+        (
             "battery-under-controller-mount",
             format!(
                 "Controller {part_id:?} mount failed to resolve ({}); {hint} or place the battery manually.",
                 error.message(),
             ),
-            vec!["battery".into(), part_id.into()],
-        ));
-    }
-    match no_corridor {
-        Some(NoCorridorReason::LegacySocket { socket }) => Some(UnderControllerDiagnostic::error(
-            "battery-under-controller-legacy-socket",
-            format!(
-                "Controller {part_id:?} uses a legacy {} socket with no per-row hardware, so there is no socket corridor to check; switch to a paired socket assembly or set placement to Manual.",
-                socket_kind_label(*socket),
+        )
+    } else {
+        match no_corridor? {
+            NoCorridorReason::LegacySocket { socket } => (
+                "battery-under-controller-legacy-socket",
+                format!(
+                    "Controller {part_id:?} uses a legacy {} socket with no per-row hardware, so there is no socket corridor to check; switch to a paired socket assembly or set placement to Manual.",
+                    socket_kind_label(*socket),
+                ),
             ),
-            vec!["battery".into(), part_id.into()],
-        )),
-        Some(NoCorridorReason::NoStandoff) => Some(UnderControllerDiagnostic::error(
-            "battery-under-controller-no-corridor",
-            format!(
-                "Controller {part_id:?} socket seats at 0 mm with no room under the MCU; use a positive seating datum or place the battery manually."
+            NoCorridorReason::NoStandoff => (
+                "battery-under-controller-no-corridor",
+                format!(
+                    "Controller {part_id:?} socket seats at 0 mm with no room under the MCU; use a positive seating datum or place the battery manually."
+                ),
             ),
-            vec!["battery".into(), part_id.into()],
-        )),
-        Some(NoCorridorReason::SingleGroup { populated_groups }) => {
-            Some(UnderControllerDiagnostic::error(
+            NoCorridorReason::SingleGroup { populated_groups } => (
                 "battery-under-controller-no-corridor",
                 format!(
                     "Controller {part_id:?} socket layout has {populated_groups} populated contact group(s); UnderController needs two rows with a free corridor between them."
                 ),
-                vec!["battery".into(), part_id.into()],
-            ))
-        }
-        Some(NoCorridorReason::NoRowOverlap { populated_groups }) => {
-            Some(UnderControllerDiagnostic::error(
+            ),
+            NoCorridorReason::NoRowOverlap { populated_groups } => (
                 "battery-under-controller-no-corridor",
                 format!(
                     "Controller {part_id:?} socket rows share no free span at least 2 mm wide ({populated_groups} populated groups); widen the row spacing or place the battery manually."
                 ),
-                vec!["battery".into(), part_id.into()],
-            ))
+            ),
         }
-        None => None,
-    }
+    };
+    Some(UnderControllerDiagnostic::error(
+        code,
+        message,
+        vec!["battery".into(), part_id.into()],
+    ))
 }
 
 /// Solver-mapped finding for identity and corridor-existence failures.
@@ -671,9 +723,9 @@ pub fn solve_under_controller_fit(
     cell: &MechanicalBattery,
     query: &(impl BatteryObstacleQuery + ?Sized),
     part_id: &str,
-    resolved: &UnderControllerMount,
+    resolved: Option<&UnderControllerMount>,
 ) -> BatteryFitResult {
-    if let (Some(mount), Some(corridor)) = (resolved.mount.as_ref(), resolved.corridor.as_ref()) {
+    if let Some((mount, corridor)) = resolved.and_then(UnderControllerMount::ready) {
         let filtered = OwnerExcludingQuery {
             query,
             owner_id: mount.part_id(),
@@ -690,6 +742,24 @@ pub fn solve_under_controller_fit(
     }
 }
 
+/// Solves a placed battery using pre-resolved under-controller mount data when
+/// available, keeping initial and final geometry solves separate without
+/// re-resolving unchanged controller data.
+pub fn solve_battery_fit_with_resolved_mount(
+    ctx: &BatteryFitContext<'_>,
+    battery: Option<&MechanicalBattery>,
+    query: &(impl BatteryObstacleQuery + ?Sized),
+    resolved_mount: Option<&UnderControllerMount>,
+) -> BatteryFitResult {
+    if let Some(cell) = battery
+        && let BatteryPlacement::UnderController { part_id } = &cell.placement
+        && let Some(resolved) = resolved_mount
+    {
+        return solve_under_controller_fit(ctx, cell, query, part_id, Some(resolved));
+    }
+    solve_battery_fit(ctx, battery, query)
+}
+
 /// Use the same owner filtering for initial fit and the final tilted floor.
 /// Identity errors are reported by resolve_battery_space before this pass.
 pub fn solve_placed_battery_fit(
@@ -698,20 +768,17 @@ pub fn solve_placed_battery_fit(
     battery: Option<&MechanicalBattery>,
     query: &(impl BatteryObstacleQuery + ?Sized),
 ) -> BatteryFitResult {
-    if let Some(cell) = battery
-        && let BatteryPlacement::UnderController { part_id } = &cell.placement
-        && let Ok(target) = resolve_under_controller_target(document, &ctx.config.board_id, part_id)
-    {
-        let resolved = resolve_under_controller_mount(
+    let resolved = battery.and_then(|cell| match &cell.placement {
+        BatteryPlacement::UnderController { part_id } => resolve_under_controller_target_mount(
             document,
             &ctx.config.board_id,
-            target.part,
-            target.definition,
+            part_id,
             ctx.config.pcb_thickness,
-        );
-        return solve_under_controller_fit(ctx, cell, query, part_id, &resolved);
-    }
-    solve_battery_fit(ctx, battery, query)
+        )
+        .ok(),
+        BatteryPlacement::Manual => None,
+    });
+    solve_battery_fit_with_resolved_mount(ctx, battery, query, resolved.as_ref())
 }
 
 /// Off-center grid positions within a socket corridor, center first then
@@ -803,22 +870,20 @@ pub fn auto_seat_under_controller(
                 }) {
                     // Above-PCB is reported once below; any other corridor
                     // failure blocks this pose.
-                    if blocked.is_none() {
-                        blocked = Some(first.clone());
-                    }
+                    blocked.get_or_insert_with(|| first.clone());
                     continue;
                 }
                 if !crate::geometry2d::polygon_within_contours(&check.access, board_contours) {
-                    if blocked.is_none() {
-                        blocked = Some(UnderControllerDiagnostic::error(
+                    blocked.get_or_insert_with(|| {
+                        UnderControllerDiagnostic::error(
                             "battery-under-controller-corridor",
                             format!(
                                 "Seated battery cable access under controller {:?} crosses the board outline; move the controller inward or narrow the cell.",
                                 mount.part_id(),
                             ),
                             vec!["battery".into(), mount.part_id().into()],
-                        ));
-                    }
+                        )
+                    });
                     continue;
                 }
                 if mounts
@@ -826,16 +891,16 @@ pub fn auto_seat_under_controller(
                     .chain(closure_mounts.iter())
                     .any(|mount| mount_hits_battery_access(&check.access, mount))
                 {
-                    if blocked.is_none() {
-                        blocked = Some(UnderControllerDiagnostic::error(
+                    blocked.get_or_insert_with(|| {
+                        UnderControllerDiagnostic::error(
                             "battery-under-controller-corridor",
                             format!(
                                 "Seated battery under controller {:?} overlaps a mount; move the mount or the controller.",
                                 mount.part_id(),
                             ),
                             vec!["battery".into(), mount.part_id().into()],
-                        ));
-                    }
+                        )
+                    });
                     continue;
                 }
                 return Ok(candidate);
@@ -1435,7 +1500,7 @@ mod tests {
                 populated_groups: 1,
             }),
         };
-        let blocked = solve_under_controller_fit(&ctx, &cell, &map, "mcu", &unready);
+        let blocked = solve_under_controller_fit(&ctx, &cell, &map, "mcu", Some(&unready));
         assert!(
             blocked.findings.iter().any(|finding| matches!(
                 &finding.reason,
@@ -1502,5 +1567,87 @@ mod tests {
         config.exterior_profile.typing_angle_deg = 0.0;
         let flat = check_under_controller_fit(&cell, &mount, &corridor, &config);
         assert_ne!(tilted.envelope, flat.envelope);
+    }
+
+    #[test]
+    fn nonzero_origin_37_deg_under_controller_pins_exact_bits() {
+        let document = two_row_controller();
+        let (mount, corridor) = ready_mount(&document);
+        let mut config = rigid_configuration("board");
+        config.exterior_profile.typing_angle_deg = 6.0;
+        let board = [rectangle(0.0, 0.0, 60.0, 60.0)];
+        let map = KeepoutMap::from_configuration(&config);
+        let cell = MechanicalBattery {
+            cable_width: Some(2.0),
+            size: Vec3 {
+                x: 4.0,
+                y: 6.0,
+                z: 1.0,
+            },
+            at: Vec2 { x: 20.25, y: 31.5 },
+            cable_exit: Vec2 { x: 20.25, y: 42.0 },
+            angle_deg: 37.0,
+            recess_in_wedge: true,
+            follow_underside: true,
+            recess_in_floor: false,
+            preset: None,
+            placement: BatteryPlacement::UnderController {
+                part_id: "mcu".into(),
+            },
+        };
+        let check = check_under_controller_fit(&cell, &mount, &corridor, &config);
+        assert!(check.is_feasible(), "{:?}", check.diagnostics);
+        let ctx = BatteryFitContext {
+            config: &config,
+            nominal_floor_z: -2.0,
+            occupied_floor_z: -1.6,
+            min_pocket_floor_mm: 1.0,
+            board_contours: &board,
+            base_board_contours: None,
+            frame_bounds: None,
+            outer_contours: &board,
+            mounts: &[],
+            closure_mounts: &[],
+            gasket_mode: false,
+            occupied_bands: &[],
+        };
+        let fit = solve_placed_battery_fit(&document, &ctx, Some(&cell), &map);
+        assert_eq!(check.corridor_web_mm.to_bits(), 0x40032da32fd4da58);
+        assert_eq!(fit.floor_z.to_bits(), 0xc000000000000000);
+        assert_eq!(fit.enclosure_height_mm.to_bits(), 0x40304e66ab743af0);
+        assert_eq!(check.envelope[0].x.to_bits(), 0x40308c1acc6101b1);
+        assert_eq!(check.envelope[0].y.to_bits(), 0x40404aded7698683);
+        assert_eq!(check.access[0].x.to_bits(), 0x40308c1acc6101b1);
+        assert_eq!(check.access[0].y.to_bits(), 0x40404aded7698683);
+        assert!(fit.findings.is_empty(), "{:?}", fit.findings);
+    }
+
+    #[test]
+    fn board_mount_index_includes_same_board_and_unowned_but_excludes_other_boards() {
+        let mut document = two_row_controller();
+        let mut other = part_at("mcu-b", "mcu", 50.0, 30.0);
+        other.side = Side::Back;
+        other.set_socket_kind(Some(MILL_MAX_315));
+        let mut companion = part_at("mcu-companion", "mcu", 80.0, 30.0);
+        companion.side = Side::Back;
+        companion.set_socket_kind(Some(MILL_MAX_315));
+        document.parts.push(other);
+        document.parts.push(companion);
+        document
+            .boards
+            .push(board("board-b", vec!["mcu-b".into()], 1.6));
+
+        let mounts = resolve_board_under_controller_mounts(&document, "board", 1.6);
+        assert!(
+            mounts
+                .get("mcu")
+                .is_some_and(UnderControllerMount::is_ready)
+        );
+        assert!(
+            mounts
+                .get("mcu-companion")
+                .is_some_and(UnderControllerMount::is_ready)
+        );
+        assert!(!mounts.contains_key("mcu-b"));
     }
 }

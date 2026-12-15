@@ -1185,7 +1185,7 @@ pub fn search_best_under_controller_placement(
                         &candidate,
                         query,
                         target.part_id,
-                        &resolved,
+                        Some(&resolved),
                     );
                     if !fit.findings.is_empty() || !fit.enclosure_height_mm.is_finite() {
                         continue;

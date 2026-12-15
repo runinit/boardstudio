@@ -8,6 +8,7 @@ use crate::model::*;
 pub struct BatterySpace {
     pub height: f64,
     pub foam_exclusions: Vec<Contour>,
+    pub under_controller_mount: Option<super::battery_under_controller::UnderControllerMount>,
 }
 
 struct BatteryFrame {
@@ -89,6 +90,7 @@ pub fn resolve_battery_space(
         return None;
     }
     let mut foam_exclusions = Vec::new();
+    let mut under_controller_mount = None;
     if let Some(battery) = &config.battery {
         if [battery.size.x, battery.size.y, battery.size.z]
             .iter()
@@ -178,7 +180,8 @@ pub fn resolve_battery_space(
             );
         }
         if let BatteryPlacement::UnderController { part_id } = &battery.placement {
-            emit_under_controller_diagnostics(resolver, config, battery, part_id);
+            under_controller_mount =
+                emit_under_controller_diagnostics(resolver, config, battery, part_id);
         }
         resolver.issue(
             "battery-fit",
@@ -190,6 +193,7 @@ pub fn resolve_battery_space(
     Some(BatterySpace {
         height: battery_height,
         foam_exclusions,
+        under_controller_mount,
     })
 }
 
@@ -513,59 +517,44 @@ pub fn effective_battery_keepout(
 
 /// Precise under-controller diagnostics: identity, controller kind,
 /// same-board ownership, mount/corridor existence, then corridor fit.
+/// Returns the resolved mount when identity/ownership checks pass so the
+/// caller can reuse it across initial and final solves.
 fn emit_under_controller_diagnostics(
     resolver: &mut MechanicalResolver<'_>,
     config: &MechanicalConfiguration,
     battery: &MechanicalBattery,
     part_id: &str,
-) {
+) -> Option<super::battery_under_controller::UnderControllerMount> {
     use super::battery_under_controller as under;
-    let target = match under::resolve_under_controller_target(
+    let resolved = under::resolve_under_controller_target_mount(
         resolver.document,
         &config.board_id,
         part_id,
-    ) {
-        Ok(target) => target,
-        Err(error) => {
-            let diagnostic = error.diagnostic(part_id);
-            resolver.issue(
-                diagnostic.code,
-                diagnostic.severity,
-                &diagnostic.message,
-                diagnostic.targets,
-            );
-            return;
-        }
-    };
-    let resolved = under::resolve_under_controller_mount(
-        resolver.document,
-        &config.board_id,
-        target.part,
-        target.definition,
         config.pcb_thickness,
     );
-    if let Some(diagnostic) = under::mount_diagnostic(
-        part_id,
-        resolved.mount_error.as_ref(),
-        resolved.no_corridor.as_ref(),
-    ) {
-        resolver.issue(
-            diagnostic.code,
-            diagnostic.severity,
-            &diagnostic.message,
-            diagnostic.targets,
-        );
-        return;
-    }
-    if let (Some(mount), Some(corridor)) = (resolved.mount.as_ref(), resolved.corridor.as_ref()) {
-        let check = under::check_under_controller_fit(battery, mount, corridor, config);
-        for diagnostic in &check.diagnostics {
-            resolver.issue(
-                diagnostic.code,
-                diagnostic.severity.clone(),
-                &diagnostic.message,
-                diagnostic.targets.clone(),
-            );
+    let mut emit = |d: under::UnderControllerDiagnostic| {
+        resolver.issue(d.code, d.severity, &d.message, d.targets);
+    };
+    match resolved {
+        Ok(resolved) => {
+            if let Some(d) = under::mount_diagnostic(
+                part_id,
+                resolved.mount_error.as_ref(),
+                resolved.no_corridor.as_ref(),
+            ) {
+                emit(d);
+            } else if let Some((mount, corridor)) = resolved.ready() {
+                for d in
+                    under::check_under_controller_fit(battery, mount, corridor, config).diagnostics
+                {
+                    emit(d);
+                }
+            }
+            Some(resolved)
+        }
+        Err(error) => {
+            emit(error.diagnostic(part_id));
+            None
         }
     }
 }

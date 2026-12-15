@@ -249,26 +249,20 @@ impl LiveClearanceSnapshot {
             gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture).is_some(),
             occupied_bands: &fit_ctx.occupied_bands,
         };
-        // Under-controller cells solve against the pre-resolved evaluated mount
-        // (owner-filtered + corridor findings), exactly like committed
-        // `solve_placed_battery_fit`; manual cells solve plainly. A missing
-        // mount (unknown part) solves plainly plus one unknown-obstacle
-        // finding so the draft blocks while edits report the precise cause.
+        // Under-controller cells solve via the shared ready/unready dispatch:
+        // ready mounts use owner filtering + corridor checks; missing or
+        // unready targets (including cross-board controllers) solve plainly
+        // plus one unknown-obstacle finding so drafts block cleanly.
         if let BatteryPlacement::UnderController { part_id } = &battery.placement {
-            if let Some(resolved) = self.under_controller_mounts.get(part_id) {
-                return Some(
-                    boardstudio_core_mechanical_base::mechanical::battery_under_controller::solve_under_controller_fit(
-                        &ctx, battery, self, part_id, resolved,
-                    ),
-                );
-            }
-            let mut fit = solve_battery_fit(&ctx, Some(battery), self);
-            fit.findings.extend(
-                boardstudio_core_mechanical_base::mechanical::battery_under_controller::under_controller_unready_findings(
+            return Some(
+                boardstudio_core_mechanical_base::mechanical::battery_under_controller::solve_under_controller_fit(
+                    &ctx,
+                    battery,
+                    self,
                     part_id,
+                    self.under_controller_mounts.get(part_id),
                 ),
             );
-            return Some(fit);
         }
         Some(solve_battery_fit(&ctx, Some(battery), self))
     }
