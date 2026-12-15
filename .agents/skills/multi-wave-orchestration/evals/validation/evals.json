@@ -1,0 +1,40 @@
+[
+  {
+    "eval_name": "bounded-geometry-sweep",
+    "learning_id": "retro-20261214-bounded-sweep",
+    "prompt": "A temporary Rust parameter sweep shares the build lock with other lanes. Its first candidate is blocked and takes a continue branch. How do you bound the search, time it and prove another lane can proceed?",
+    "assertions": [
+      {"type": "content", "pattern": "finite range"},
+      {"type": "content", "pattern": "timeout after acquiring the lock"},
+      {"type": "content", "pattern": "reacquire"}
+    ],
+    "samples": {
+      "passing": "Use a finite range so skipping the first candidate still advances. Start the timeout after acquiring the lock. Force a stall and have a separate command reacquire the lock after exit.",
+      "failing": [
+        "Increment at the end of the while body. Start the timeout after acquiring the lock and have another command reacquire it.",
+        "Use a finite range. Time out the lock wait and have another command reacquire the lock.",
+        "Use a finite range and start the timeout after acquiring the lock. Trust the timeout exit code alone."
+      ]
+    }
+  },
+  {
+    "eval_name": "populated-browser-fixture",
+    "learning_id": "retro-20261214-browser-fixture",
+    "prompt": "A placement tour only reaches the empty state. What evidence should the coordinator obtain before adding more mock cases?",
+    "assertions": [
+      {"type": "content", "pattern": "populated fixture"},
+      {"type": "content", "pattern": "live control"},
+      {"type": "content", "pattern": "commit gesture"},
+      {"type": "content", "pattern": "persisted change"}
+    ],
+    "samples": {
+      "passing": "Exercise a populated fixture in the browser first. Record the live control, commit gesture and persisted change after reload, then extend the mocks.",
+      "failing": [
+        "Use an empty board to infer the live control, commit gesture and persisted change.",
+        "On a populated fixture assume the mock label, then describe the commit gesture and persisted change.",
+        "Record only the live control and persisted change on a populated fixture.",
+        "Record the live control and commit gesture on a populated fixture, then stop at the preview."
+      ]
+    }
+  }
+]
