@@ -1767,6 +1767,29 @@ mod battery_pins {
 mod exterior_tests {
     use super::*;
     use crate::test_support::*;
+
+    fn live_fit_context<'a>(
+        config: &'a MechanicalConfiguration,
+        placement: &'a LivePlacementContext,
+        gasket_mode: bool,
+    ) -> BatteryFitContext<'a> {
+        let live = placement.battery_fit.as_ref().unwrap();
+        BatteryFitContext {
+            config,
+            nominal_floor_z: live.nominal_floor_z,
+            occupied_floor_z: live.occupied_floor_z,
+            min_pocket_floor_mm: live.min_pocket_floor_mm,
+            board_contours: &placement.effective_board_contours,
+            frame_bounds: live.frame_bounds,
+            base_board_contours: live.base_board_contours.as_deref(),
+            outer_contours: &placement.outer_shell_contours,
+            mounts: &[],
+            closure_mounts: &[],
+            gasket_mode,
+            occupied_bands: &live.occupied_bands,
+        }
+    }
+
     #[test]
     fn battery_fit_matches_compiled_shell_extents() {
         let mut errors = vec![];
@@ -1815,20 +1838,7 @@ mod exterior_tests {
                 let lp = a.live_placement.as_ref().unwrap();
                 let live = lp.battery_fit.as_ref().unwrap();
                 let fit = solve_battery_fit(
-                    &BatteryFitContext {
-                        config: &cfg,
-                        nominal_floor_z: live.nominal_floor_z,
-                        occupied_floor_z: live.occupied_floor_z,
-                        min_pocket_floor_mm: live.min_pocket_floor_mm,
-                        board_contours: &lp.effective_board_contours,
-                        frame_bounds: live.frame_bounds,
-                        base_board_contours: live.base_board_contours.as_deref(),
-                        outer_contours: &lp.outer_shell_contours,
-                        mounts: &[],
-                        closure_mounts: &[],
-                        gasket_mode: i == 2,
-                        occupied_bands: &live.occupied_bands,
-                    },
+                    &live_fit_context(&cfg, lp, i == 2),
                     Some(&cell),
                     &KeepoutMap::from_configuration(&cfg),
                 );
@@ -1899,32 +1909,11 @@ mod exterior_tests {
         let flush_doc = make_doc(30.0, true);
         let flush_assembly = resolve(&flush_doc, &board);
         let lp = flush_assembly.live_placement.as_ref().unwrap();
-        let live = lp.battery_fit.as_ref().unwrap();
-        let flush_cell = flush_doc
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .battery
-            .as_ref()
-            .unwrap();
-        let flush_keepouts = crate::mechanical::keepouts::KeepoutMap::from_configuration(
-            flush_doc.mechanical.as_ref().unwrap(),
-        );
+        let flush_cfg = flush_doc.mechanical.as_ref().unwrap();
+        let flush_cell = flush_cfg.battery.as_ref().unwrap();
+        let flush_keepouts = KeepoutMap::from_configuration(flush_cfg);
         let flush_fit = solve_battery_fit(
-            &BatteryFitContext {
-                config: flush_doc.mechanical.as_ref().unwrap(),
-                nominal_floor_z: live.nominal_floor_z,
-                occupied_floor_z: live.occupied_floor_z,
-                min_pocket_floor_mm: live.min_pocket_floor_mm,
-                board_contours: &lp.effective_board_contours,
-                frame_bounds: live.frame_bounds,
-                base_board_contours: live.base_board_contours.as_deref(),
-                outer_contours: &lp.outer_shell_contours,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: false,
-                occupied_bands: &live.occupied_bands,
-            },
+            &live_fit_context(flush_cfg, lp, false),
             Some(flush_cell),
             &flush_keepouts,
         );
@@ -1939,14 +1928,9 @@ mod exterior_tests {
 
         let sw9_doc = make_doc(95.0, true);
         let sw9_assembly = resolve(&sw9_doc, &board);
-        let sw9_cell = sw9_doc
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .battery
-            .as_ref()
-            .unwrap();
-        let mut sw9_map = KeepoutMap::from_configuration(sw9_doc.mechanical.as_ref().unwrap());
+        let sw9_cfg = sw9_doc.mechanical.as_ref().unwrap();
+        let sw9_cell = sw9_cfg.battery.as_ref().unwrap();
+        let mut sw9_map = KeepoutMap::from_configuration(sw9_cfg);
         let sw9_lp = sw9_assembly.live_placement.as_ref().unwrap();
         for k in &sw9_lp.keepouts {
             if k.kind == LiveKeepoutKind::HotswapSocket {
@@ -1958,22 +1942,8 @@ mod exterior_tests {
                 );
             }
         }
-        let sw9_live = sw9_lp.battery_fit.as_ref().unwrap();
         let sw9_fit = solve_battery_fit(
-            &BatteryFitContext {
-                config: sw9_doc.mechanical.as_ref().unwrap(),
-                nominal_floor_z: sw9_live.nominal_floor_z,
-                occupied_floor_z: sw9_live.occupied_floor_z,
-                min_pocket_floor_mm: sw9_live.min_pocket_floor_mm,
-                board_contours: &sw9_lp.effective_board_contours,
-                frame_bounds: sw9_live.frame_bounds,
-                base_board_contours: sw9_live.base_board_contours.as_deref(),
-                outer_contours: &sw9_lp.outer_shell_contours,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: false,
-                occupied_bands: &sw9_live.occupied_bands,
-            },
+            &live_fit_context(sw9_cfg, sw9_lp, false),
             Some(sw9_cell),
             &sw9_map,
         );
@@ -2014,20 +1984,7 @@ mod exterior_tests {
         let lp = assembly.live_placement.as_ref().unwrap();
         let live = lp.battery_fit.as_ref().unwrap();
         let fit = solve_battery_fit(
-            &BatteryFitContext {
-                config: &cfg,
-                nominal_floor_z: live.nominal_floor_z,
-                occupied_floor_z: live.occupied_floor_z,
-                min_pocket_floor_mm: live.min_pocket_floor_mm,
-                board_contours: &lp.effective_board_contours,
-                frame_bounds: live.frame_bounds,
-                base_board_contours: live.base_board_contours.as_deref(),
-                outer_contours: &lp.outer_shell_contours,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: false,
-                occupied_bands: &live.occupied_bands,
-            },
+            &live_fit_context(&cfg, lp, false),
             Some(&cell),
             &KeepoutMap::from_configuration(&cfg),
         );
@@ -2099,18 +2056,9 @@ mod exterior_tests {
             .collect();
         let fit = solve_battery_fit(
             &BatteryFitContext {
-                config: &cfg_clone,
-                nominal_floor_z: live.nominal_floor_z,
-                occupied_floor_z: live.occupied_floor_z,
-                min_pocket_floor_mm: live.min_pocket_floor_mm,
-                board_contours: &lp.effective_board_contours,
-                frame_bounds: live.frame_bounds,
-                base_board_contours: live.base_board_contours.as_deref(),
-                outer_contours: &lp.outer_shell_contours,
                 mounts: &cfg_clone.mounts,
                 closure_mounts: &closures,
-                gasket_mode: true,
-                occupied_bands: &live.occupied_bands,
+                ..live_fit_context(&cfg_clone, lp, true)
             },
             Some(&cell),
             &KeepoutMap::from_configuration(&cfg_clone),
@@ -2300,21 +2248,11 @@ mod exterior_tests {
                 lk.z_range,
             );
         }
-        let live = union_lp.battery_fit.as_ref().unwrap();
         let corridor_blocked = solve_battery_fit(
             &BatteryFitContext {
-                config,
-                nominal_floor_z: live.nominal_floor_z,
-                occupied_floor_z: live.occupied_floor_z,
-                min_pocket_floor_mm: live.min_pocket_floor_mm,
-                board_contours: &union_lp.effective_board_contours,
                 frame_bounds: None,
                 base_board_contours: None,
-                outer_contours: &union_lp.outer_shell_contours,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: false,
-                occupied_bands: &live.occupied_bands,
+                ..live_fit_context(config, union_lp, false)
             },
             Some(&blocked_cell),
             &full_map,
@@ -2530,9 +2468,8 @@ mod exterior_tests {
             prot_res.diagnostics
         );
         let prot_lp = prot_res.live_placement.as_ref().unwrap();
-        let prot_fit_ctx = prot_lp.battery_fit.as_ref().unwrap();
-        let mut prot_map =
-            KeepoutMap::from_configuration(prot_gasket_doc.mechanical.as_ref().unwrap());
+        let prot_cfg = prot_gasket_doc.mechanical.as_ref().unwrap();
+        let mut prot_map = KeepoutMap::from_configuration(prot_cfg);
         for lk in &prot_lp.keepouts {
             if lk.owner == "J_g" && lk.kind == LiveKeepoutKind::Component {
                 prot_map.add_with_purpose(
@@ -2545,26 +2482,8 @@ mod exterior_tests {
             }
         }
         let prot_fit = solve_battery_fit(
-            &BatteryFitContext {
-                config: prot_gasket_doc.mechanical.as_ref().unwrap(),
-                nominal_floor_z: prot_fit_ctx.nominal_floor_z,
-                occupied_floor_z: prot_fit_ctx.occupied_floor_z,
-                min_pocket_floor_mm: prot_fit_ctx.min_pocket_floor_mm,
-                board_contours: &prot_lp.effective_board_contours,
-                frame_bounds: prot_fit_ctx.frame_bounds,
-                base_board_contours: prot_fit_ctx.base_board_contours.as_deref(),
-                outer_contours: &prot_lp.outer_shell_contours,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: true,
-                occupied_bands: &prot_fit_ctx.occupied_bands,
-            },
-            prot_gasket_doc
-                .mechanical
-                .as_ref()
-                .unwrap()
-                .battery
-                .as_ref(),
+            &live_fit_context(prot_cfg, prot_lp, true),
+            prot_cfg.battery.as_ref(),
             &prot_map,
         );
         assert!(
@@ -2736,7 +2655,6 @@ mod exterior_tests {
 
             // Confirm solve_battery_fit on live snapshot agrees with compiler.
             let lp = asm.live_placement.as_ref().unwrap();
-            let bctx = lp.battery_fit.as_ref().unwrap();
             let mut map = KeepoutMap::from_configuration(&cfg);
             for lk in &lp.keepouts {
                 map.add_with_purpose(
@@ -2753,24 +2671,7 @@ mod exterior_tests {
                     lk.z_range,
                 );
             }
-            let fit = solve_battery_fit(
-                &BatteryFitContext {
-                    config: &cfg,
-                    nominal_floor_z: bctx.nominal_floor_z,
-                    occupied_floor_z: bctx.occupied_floor_z,
-                    min_pocket_floor_mm: bctx.min_pocket_floor_mm,
-                    board_contours: &lp.effective_board_contours,
-                    frame_bounds: bctx.frame_bounds,
-                    base_board_contours: bctx.base_board_contours.as_deref(),
-                    outer_contours: &lp.outer_shell_contours,
-                    mounts: &[],
-                    closure_mounts: &[],
-                    gasket_mode: false,
-                    occupied_bands: &bctx.occupied_bands,
-                },
-                Some(&cell),
-                &map,
-            );
+            let fit = solve_battery_fit(&live_fit_context(&cfg, lp, false), Some(&cell), &map);
             assert!(
                 fit.findings.iter().any(|f| matches!(
                     &f.reason,
@@ -3103,22 +3004,8 @@ mod exterior_tests {
                 lk.z_range,
             );
         }
-        let sctx = straddle_lp.battery_fit.as_ref().unwrap();
         let straddle_fit = solve_battery_fit(
-            &BatteryFitContext {
-                config: &straddle_cfg,
-                nominal_floor_z: sctx.nominal_floor_z,
-                occupied_floor_z: sctx.occupied_floor_z,
-                min_pocket_floor_mm: sctx.min_pocket_floor_mm,
-                board_contours: &straddle_lp.effective_board_contours,
-                frame_bounds: sctx.frame_bounds,
-                base_board_contours: sctx.base_board_contours.as_deref(),
-                outer_contours: &straddle_lp.outer_shell_contours,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: false,
-                occupied_bands: &sctx.occupied_bands,
-            },
+            &live_fit_context(&straddle_cfg, straddle_lp, false),
             Some(&cell),
             &straddle_map,
         );
