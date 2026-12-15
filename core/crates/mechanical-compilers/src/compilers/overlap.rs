@@ -30,6 +30,7 @@
 //! it. The telescoping skirt registers the shells, so callers suppress
 //! redundant automatic alignment lips/steps whenever a section resolves.
 
+use super::shared::CompiledEnclosure;
 use crate::geometry::BooleanOverlayRule;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
@@ -159,14 +160,22 @@ pub fn descending_skirt_ops(
 /// groove bites `width − radial_clearance` into the bottom wall face, spans
 /// `z ∈ [parting − thickness, parting]`, and seals flush to the skirt inner
 /// wall at `+radial_clearance`.
-struct SeamGroove {
-    inner_offset: f64,
-    outer_offset: f64,
-    z_min: f64,
-    z_max: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeamGroove {
+    pub depth: f64,
+    pub inner_offset: f64,
+    pub outer_offset: f64,
+    pub z_min: f64,
+    pub z_max: f64,
+    pub thickness_mm: f64,
+    pub width_mm: f64,
 }
 
-fn seam_groove(section: &ShellSection, wall_mm: f64) -> Result<Option<SeamGroove>, String> {
+/// Derives the seam-groove geometry from `section.seam_gasket` and checks that
+/// the seal spans the sliding gap (`width > radial_clearance`). Callers cutting
+/// into a wall also check wall breakthrough (`seam_groove`) or gasket
+/// pocket/wall/tower limits (`GasketOverlapPlan`).
+pub fn resolve_seam_groove(section: &ShellSection) -> Result<Option<SeamGroove>, String> {
     let Some(gasket) = section.seam_gasket else {
         return Ok(None);
     };
@@ -177,17 +186,28 @@ fn seam_groove(section: &ShellSection, wall_mm: f64) -> Result<Option<SeamGroove
             gasket.width_mm, section.radial_clearance_mm
         ));
     }
-    if depth > wall_mm + 1e-9 {
-        return Err(format!(
-            "Seam gasket groove ({depth:.2} mm deep) breaks through the {wall_mm:.2} mm wall into the interior cavity; narrow the gasket, add radial clearance, or thicken the wall."
-        ));
-    }
     Ok(Some(SeamGroove {
+        depth,
         inner_offset: -depth,
         outer_offset: section.radial_clearance_mm,
         z_min: section.structural_parting_z - gasket.thickness_mm,
         z_max: section.structural_parting_z,
+        thickness_mm: gasket.thickness_mm,
+        width_mm: gasket.width_mm,
     }))
+}
+
+fn seam_groove(section: &ShellSection, wall_mm: f64) -> Result<Option<SeamGroove>, String> {
+    let Some(groove) = resolve_seam_groove(section)? else {
+        return Ok(None);
+    };
+    if groove.depth > wall_mm + 1e-9 {
+        return Err(format!(
+            "Seam gasket groove ({:.2} mm deep) breaks through the {wall_mm:.2} mm wall into the interior cavity; narrow the gasket, add radial clearance, or thicken the wall.",
+            groove.depth
+        ));
+    }
+    Ok(Some(groove))
 }
 
 /// Optional seam-gasket seat: an annulus groove cut into the bottom
@@ -247,6 +267,111 @@ pub fn apply_seam_seat(
         .body
         .ops
         .extend(seam_gasket_seat_ops(section, wall_mm, revision)?);
+    Ok(())
+}
+
+/// Emits the optional silicone seam seal as separate soft bodies plus BOM
+/// materials: one annular [`BodyRole::GasketElement`] band per structural outer
+/// region (no suspension explosion group, no support record, never affecting
+/// travel or preload) with matching `seam-gasket:*` material entries. Callers
+/// pass caller-derived `region_ids` (`section.bottom_outer` on the rigid path;
+/// `self.rings` paired with `self.outer` on the gasket path), validated
+/// [`SeamGroove`] dimensions, and structural outer contours.
+pub fn emit_seam_seal(
+    config: &MechanicalConfiguration,
+    revision: u64,
+    out: &mut CompiledEnclosure,
+    structural_outer: &[Contour],
+    region_ids: &[String],
+    groove: SeamGroove,
+) -> Result<(), String> {
+    let multi = structural_outer.len() > 1;
+    for (outer, region) in structural_outer.iter().zip(region_ids.iter()) {
+        let bands = crate::case::offset_polygon(&outer.points, groove.outer_offset, "seam-gasket")?;
+        if bands.is_empty() {
+            return Err(
+                "The seam gasket offset vanished; narrow the gasket or check the case outline."
+                    .into(),
+            );
+        }
+        let mut contours: Vec<Contour> = bands
+            .into_iter()
+            .map(|points| Contour {
+                hole: false,
+                points,
+            })
+            .collect();
+        let inners =
+            crate::case::offset_polygon(&outer.points, groove.inner_offset, "seam-gasket")?;
+        if inners.is_empty() {
+            return Err(format!(
+                "Case region {region} is too small for the {depth:.2} mm seam gasket groove; narrow the gasket or add radial clearance.",
+                depth = groove.depth,
+            ));
+        }
+        for mut inner in inners {
+            inner.reverse();
+            contours.push(Contour {
+                hole: true,
+                points: inner,
+            });
+        }
+        let center = (groove.outer_offset + groove.inner_offset) / 2.0;
+        let centerline = crate::case::offset_polygon(&outer.points, center, "seam-gasket")?;
+        let measured = if centerline.is_empty() {
+            crate::case::offset_polygon(&outer.points, groove.outer_offset, "seam-gasket")?
+        } else {
+            centerline
+        };
+        let perimeter: f64 = measured
+            .iter()
+            .filter(|points| points.len() >= 2)
+            .map(|points| {
+                points
+                    .iter()
+                    .enumerate()
+                    .map(|(index, point)| {
+                        crate::geometry2d::distance(*point, points[(index + 1) % points.len()])
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        let body_id = if multi {
+            format!("gasket:seam:{region}")
+        } else {
+            "gasket:seam".into()
+        };
+        crate::gasket::shared::push_gasket_element_body(
+            config,
+            revision,
+            out,
+            body_id.clone(),
+            groove.z_min,
+            groove.thickness_mm,
+            contours,
+        );
+        // Deliberately no explosion-group tag: the step seal carries no
+        // suspension load and must never read as an upper/lower gasket.
+        out.generated_materials
+            .push(MechanicalMaterialSpecification {
+                adhesive_thickness: 0.0,
+                id: if multi {
+                    format!("seam-gasket:{region}")
+                } else {
+                    "seam-gasket:perimeter".into()
+                },
+                feature_id: body_id,
+                quantity: 1,
+                size: Vec3 {
+                    x: perimeter,
+                    y: groove.width_mm,
+                    z: groove.thickness_mm,
+                },
+                preset_id: None,
+                material: Some("Silicone seam gasket".into()),
+                notes: "Step-seam dust seal; carries no suspension load.".into(),
+            });
+    }
     Ok(())
 }
 

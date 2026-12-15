@@ -1435,96 +1435,23 @@ impl InternalGasket<'_> {
         let (Some(groove), Some(gasket)) = (plan.seam_groove, plan.spec.seam_gasket) else {
             return Ok(());
         };
-        let multi = self.outer.len() > 1;
         let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
-        for (outer, region) in self.outer.iter().zip(region_ids.iter()) {
-            let bands =
-                crate::case::offset_polygon(&outer.points, groove.outer_offset, "seam-gasket")?;
-            if bands.is_empty() {
-                return Err(
-                    "The seam gasket offset vanished; narrow the gasket or check the case outline."
-                        .into(),
-                );
-            }
-            let mut contours: Vec<Contour> = bands
-                .into_iter()
-                .map(|points| Contour {
-                    hole: false,
-                    points,
-                })
-                .collect();
-            let inners =
-                crate::case::offset_polygon(&outer.points, groove.inner_offset, "seam-gasket")?;
-            if inners.is_empty() {
-                return Err(format!(
-                    "Case region {region} is too small for the {depth:.2} mm seam gasket groove; narrow the gasket or add radial clearance.",
-                    depth = groove.groove_depth,
-                ));
-            }
-            for mut inner in inners {
-                inner.reverse();
-                contours.push(Contour {
-                    hole: true,
-                    points: inner,
-                });
-            }
-            let center = (groove.outer_offset + groove.inner_offset) / 2.;
-            let centerline = crate::case::offset_polygon(&outer.points, center, "seam-gasket")?;
-            let measured = if centerline.is_empty() {
-                crate::case::offset_polygon(&outer.points, groove.outer_offset, "seam-gasket")?
-            } else {
-                centerline
-            };
-            let perimeter: f64 = measured
-                .iter()
-                .filter(|points| points.len() >= 2)
-                .map(|points| {
-                    points
-                        .iter()
-                        .enumerate()
-                        .map(|(index, point)| {
-                            crate::geometry2d::distance(*point, points[(index + 1) % points.len()])
-                        })
-                        .sum::<f64>()
-                })
-                .sum();
-            let body_id = if multi {
-                format!("gasket:seam:{region}")
-            } else {
-                "gasket:seam".into()
-            };
-            push_gasket_element_body(
-                self.config,
-                self.document.revision,
-                out,
-                body_id.clone(),
-                groove.z,
-                groove.thickness,
-                contours,
-            );
-            // Deliberately no explosion-group tag: the step seal carries no
-            // suspension load and must never read as an upper/lower gasket.
-            out.generated_materials
-                .push(MechanicalMaterialSpecification {
-                    adhesive_thickness: 0.,
-                    id: if multi {
-                        format!("seam-gasket:{region}")
-                    } else {
-                        "seam-gasket:perimeter".into()
-                    },
-                    feature_id: body_id,
-                    quantity: 1,
-                    size: Vec3 {
-                        x: perimeter,
-                        y: gasket.width_mm,
-                        z: gasket.thickness_mm,
-                    },
-                    preset_id: None,
-                    material: Some("Silicone seam gasket".into()),
-                    notes: "Step-seam dust seal; carries no suspension load.".into(),
-                });
-        }
-        Ok(())
+        crate::compilers::overlap::emit_seam_seal(
+            self.config,
+            self.document.revision,
+            out,
+            self.outer,
+            &region_ids,
+            crate::compilers::overlap::SeamGroove {
+                depth: groove.groove_depth,
+                inner_offset: groove.inner_offset,
+                outer_offset: groove.outer_offset,
+                z_min: groove.z,
+                z_max: groove.z + groove.thickness,
+                thickness_mm: groove.thickness,
+                width_mm: gasket.width_mm,
+            },
+        )
     }
 
     fn finalize_case_stack(

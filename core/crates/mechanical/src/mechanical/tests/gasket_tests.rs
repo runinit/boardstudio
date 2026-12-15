@@ -3360,3 +3360,120 @@ fn overlap_tilted_skirt_clip_preserves_seam_seat_and_seal() {
     assert_eq!(trim_normal, wedge.normal);
     assert_close(trim_origin.z, wedge.origin.z + 0.5);
 }
+
+#[test]
+fn split_seam_gasket_emits_per_region_seal_and_bom_without_moving_seats() {
+    let mut switch = definition("switch", "switch", None);
+    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+    let mut doc = switch_document(
+        vec![
+            part_at("a", "switch", 30.0, 30.0),
+            part_at("b", "switch", 120.0, 30.0),
+        ],
+        vec![switch],
+    );
+    doc.layouts = [("left", "a"), ("right", "b")]
+        .into_iter()
+        .map(|(region, part_id)| Layout {
+            id: region.into(),
+            name: region.into(),
+            board_id: "board".into(),
+            matrix_ids: Vec::new(),
+            part_ids: vec![part_id.into()],
+            mirror_link: None,
+        })
+        .collect();
+    let mut spec = two_piece_spec(2.0, None, None);
+    spec.overlap = Some(overlap_spec(Some(seam_gasket_spec())));
+    let mut config = configuration("board");
+    config.wall_thickness = 4.0;
+    doc.mechanical = Some(config);
+    gasket_architecture_with(&mut doc, CaseClosureSpec::default_screws(), Some(spec));
+    let contours = vec![
+        rectangle(0.0, 0.0, 60.0, 60.0),
+        rectangle(90.0, 0.0, 150.0, 60.0),
+    ];
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        !assembly.generation_blocked,
+        "blocked: {:?}",
+        assembly.diagnostics
+    );
+    assert_prepares(&assembly);
+    assert!(
+        !assembly
+            .case
+            .bodies
+            .iter()
+            .any(|entry| entry.body.id == "gasket:seam"),
+        "split build must qualify seam seal bodies per region"
+    );
+    assert!(
+        !assembly
+            .generated_materials
+            .iter()
+            .any(|entry| entry.id == "seam-gasket:perimeter"),
+        "split build must qualify seam gasket BOM entries per region"
+    );
+    let parting = parting_of(&assembly);
+    for region in ["left", "right"] {
+        let body_id = format!("gasket:seam:{region}");
+        let seal = body(&assembly, &body_id);
+        assert_eq!(seal.body.role, BodyRole::GasketElement);
+        assert_eq!(seal.body.explosion_group, None);
+        assert_close(seal.body.z.unwrap(), parting - 1.0);
+        assert_close(seal.body.thickness, 1.0);
+        let material = assembly
+            .generated_materials
+            .iter()
+            .find(|entry| entry.id == format!("seam-gasket:{region}"))
+            .unwrap_or_else(|| panic!("missing BOM entry for {region}"));
+        assert_eq!(material.feature_id, body_id);
+        assert_eq!(material.quantity, 1);
+        assert_eq!(material.material.as_deref(), Some("Silicone seam gasket"));
+        assert_close(material.size.y, 1.5);
+        assert_close(material.size.z, 1.0);
+        assert!(material.size.x > 0.0);
+    }
+    let bottom = body(&assembly, "bottom");
+    for idx in 0..2 {
+        assert!(
+            bottom
+                .body
+                .ops
+                .iter()
+                .any(|op| op.id().starts_with(&format!("seam-gasket-seat:{idx}:"))),
+            "missing split seat cuts for region {idx}"
+        );
+    }
+    assert!(
+        assembly
+            .gasket_supports
+            .iter()
+            .all(|support| !support.id.contains("seam"))
+    );
+
+    let mut plain_doc = doc;
+    if let EnclosureArchitecture::Gasket {
+        two_piece: Some(spec),
+        ..
+    } = &mut plain_doc.mechanical.as_mut().unwrap().architecture
+    {
+        spec.overlap.as_mut().unwrap().seam_gasket = None;
+    }
+    let seamless = crate::mechanical::resolve(&plain_doc, &contours);
+    assert_eq!(assembly.gasket_supports, seamless.gasket_supports);
+    assert!(
+        !seamless
+            .case
+            .bodies
+            .iter()
+            .any(|entry| entry.body.id.starts_with("gasket:seam"))
+    );
+    assert!(
+        !seamless
+            .generated_materials
+            .iter()
+            .any(|entry| entry.id.starts_with("seam-gasket:"))
+    );
+}
