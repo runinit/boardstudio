@@ -4,7 +4,7 @@ mod auto_generation;
 mod panel;
 mod toolbar;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use actions::CaseBuildReadinessCard;
 pub(crate) use actions::{CaseActions, CaseActionsSlot, CaseBuildOutputCard, compute_case_actions};
 pub use panel::CasePanel;

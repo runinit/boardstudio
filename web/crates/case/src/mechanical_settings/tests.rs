@@ -1936,6 +1936,7 @@ fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
     use super::architecture::*;
@@ -2199,6 +2200,7 @@ fn gasket_tab_preview_summary_formats_mirrored_single_and_multi_region_counts() 
     assert!(has_dependent_side_effects(&removed_only_preview));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal() {
     use super::architecture::{
@@ -2507,6 +2509,7 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
 // The Case placement tool edits a session-only [`PlacementDraft`] seeded from
 // the accepted configuration and applies it as one atomic
 // `EditOperation::ApplyMechanicalEdits` batch: one revision, one Undo step.
+#[cfg(not(target_arch = "wasm32"))]
 mod placement_draft_case {
     use super::super::architecture::{MountStyle, construction_axes, with_mount_style};
     use super::super::state::{MechanicalSettingsEdit, MechanicalSettingsRequest, plan_patch};
@@ -3262,6 +3265,7 @@ mod magnetic_rail_placement_case {
         assert!(rows[0].blocked);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn rail_controller_bounds_resize_fill_and_remove_bind_to_panel() {
         use super::sections::hardware_placement::{
@@ -3381,6 +3385,7 @@ mod magnetic_rail_placement_case {
         assert!(controller.candidate(&rail_id).is_none());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn gasket_controller_length_edit_unlink_and_validation_bind_to_panel() {
         use super::sections::hardware_placement::{

@@ -119,7 +119,7 @@ impl CaseGestureDraft {
             .any(|candidate| candidate.item.id() == item_id)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn set_before(&mut self, items: Vec<PlacementCandidate>) {
         self.before = items;
     }
