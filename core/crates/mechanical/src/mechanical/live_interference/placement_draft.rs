@@ -1586,11 +1586,67 @@ type KeepoutFootprint = (Vec<Vec2>, (Vec2, Vec2), (f64, f64));
 struct SavedBatterySwap {
     battery: Option<MechanicalBattery>,
     keepout: Option<KeepoutFootprint>,
+    datums: SavedBatteryDatums,
+}
+
+/// Capture once per drag swap or map batch. Samples restore only these scalars
+/// and their own adjusted mounts, leaving the accepted battery and keepout alone.
+struct SavedBatteryDatums {
     stack_range: (f64, f64),
     active_floor_z: Option<f64>,
-    shell_floor: Option<f64>,
-    shell_roof: Option<f64>,
+    shell_span: Option<(f64, f64)>,
     tower_floor: Option<f64>,
+}
+
+impl LiveClearanceSnapshot {
+    fn save_battery_datums(&self) -> SavedBatteryDatums {
+        let shell = self.magnetic_shell.as_ref();
+        SavedBatteryDatums {
+            stack_range: self.stack_range,
+            active_floor_z: self.active_floor_z,
+            shell_span: shell.map(|s| (s.floor, s.roof)),
+            tower_floor: shell
+                .and_then(|s| s.gasket_tower.as_ref())
+                .map(|t| t.z_band.0),
+        }
+    }
+
+    fn apply_battery_datums(&mut self, fit: &BatteryFitResult) {
+        if fit.floor_z.is_finite() {
+            self.active_floor_z = Some(fit.floor_z);
+        }
+        if fit.deepest_bottom_z.is_finite()
+            && fit.enclosure_top_z.is_finite()
+            && fit.enclosure_top_z > fit.deepest_bottom_z
+        {
+            self.stack_range = (fit.deepest_bottom_z, fit.enclosure_top_z);
+        }
+        if let Some(shell) = self.magnetic_shell.as_mut() {
+            if fit.floor_z.is_finite() && fit.floor_z < shell.seam {
+                shell.floor = fit.floor_z;
+            }
+            if fit.enclosure_top_z.is_finite() && fit.enclosure_top_z > shell.seam {
+                shell.roof = fit.enclosure_top_z;
+            }
+            if let Some(tower) = shell.gasket_tower.as_mut()
+                && fit.floor_z.is_finite()
+                && fit.floor_z < tower.z_band.1
+            {
+                tower.z_band.0 = fit.floor_z;
+            }
+        }
+    }
+
+    fn restore_battery_datums(&mut self, saved: &SavedBatteryDatums) {
+        self.stack_range = saved.stack_range;
+        self.active_floor_z = saved.active_floor_z;
+        if let (Some(shell), Some(span)) = (self.magnetic_shell.as_mut(), saved.shell_span) {
+            (shell.floor, shell.roof) = span;
+            if let (Some(floor), Some(tower)) = (saved.tower_floor, shell.gasket_tower.as_mut()) {
+                tower.z_band.0 = floor;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2182,48 +2238,15 @@ impl PlacementEvaluator {
                 self.set_battery_keepout((points, bounds, z_range))
             })
             .flatten();
-        let stack_range = self.snapshot.stack_range;
-        let active_floor_z = self.snapshot.active_floor_z;
-        let mut shell_floor = None;
-        let mut shell_roof = None;
-        let mut tower_floor = None;
+        let datums = self.snapshot.save_battery_datums();
         if let Some(fit) = &fit {
-            if fit.floor_z.is_finite() {
-                self.snapshot.active_floor_z = Some(fit.floor_z);
-            }
-            if fit.deepest_bottom_z.is_finite()
-                && fit.enclosure_top_z.is_finite()
-                && fit.enclosure_top_z > fit.deepest_bottom_z
-            {
-                self.snapshot.stack_range = (fit.deepest_bottom_z, fit.enclosure_top_z);
-            }
-            if let Some(shell) = self.snapshot.magnetic_shell.as_mut() {
-                if fit.floor_z.is_finite() && fit.floor_z < shell.seam {
-                    shell_floor = Some(shell.floor);
-                    shell.floor = fit.floor_z;
-                }
-                if fit.enclosure_top_z.is_finite() && fit.enclosure_top_z > shell.seam {
-                    shell_roof = Some(shell.roof);
-                    shell.roof = fit.enclosure_top_z;
-                }
-                if let Some(tower) = shell.gasket_tower.as_mut()
-                    && fit.floor_z.is_finite()
-                    && fit.floor_z < tower.z_band.1
-                {
-                    tower_floor = Some(tower.z_band.0);
-                    tower.z_band.0 = fit.floor_z;
-                }
-            }
+            self.snapshot.apply_battery_datums(fit);
         }
         (
             SavedBatterySwap {
                 battery: self.snapshot.battery.replace(battery),
                 keepout,
-                stack_range,
-                active_floor_z,
-                shell_floor,
-                shell_roof,
-                tower_floor,
+                datums,
             },
             fit,
         )
@@ -2231,19 +2254,7 @@ impl PlacementEvaluator {
 
     fn restore_battery(&mut self, saved: SavedBatterySwap) {
         self.snapshot.battery = saved.battery;
-        self.snapshot.stack_range = saved.stack_range;
-        self.snapshot.active_floor_z = saved.active_floor_z;
-        if let Some(shell) = self.snapshot.magnetic_shell.as_mut() {
-            if let Some(floor) = saved.shell_floor {
-                shell.floor = floor;
-            }
-            if let Some(roof) = saved.shell_roof {
-                shell.roof = roof;
-            }
-            if let (Some(floor), Some(tower)) = (saved.tower_floor, shell.gasket_tower.as_mut()) {
-                tower.z_band.0 = floor;
-            }
-        }
+        self.snapshot.restore_battery_datums(&saved.datums);
         if let Some(keepout) = saved.keepout {
             self.set_battery_keepout(keepout);
         }
@@ -2484,15 +2495,7 @@ impl PlacementEvaluator {
         let accepted_height_mm = job.accepted_height_mm();
         let peer_swap = self.swap_draft_peers(draft);
         let base_swapped_mounts = self.snapshot.mounts.clone();
-        let orig_stack_range = self.snapshot.stack_range;
-        let orig_active_floor_z = self.snapshot.active_floor_z;
-        let orig_shell_floor = self.snapshot.magnetic_shell.as_ref().map(|s| s.floor);
-        let orig_shell_roof = self.snapshot.magnetic_shell.as_ref().map(|s| s.roof);
-        let orig_tower_floor = self
-            .snapshot
-            .magnetic_shell
-            .as_ref()
-            .and_then(|s| s.gasket_tower.as_ref().map(|t| t.z_band.0));
+        let datums = self.snapshot.save_battery_datums();
         let retired = &peer_swap.retired_mounts;
         let more = if let Some((mounts, closure_mounts)) = self.snapshot.battery_mounts() {
             job.step_batch(max_samples, |cand| {
@@ -2507,39 +2510,18 @@ impl PlacementEvaluator {
                     solve_battery_fit(&ctx, Some(cand), &query)
                 };
                 let has_extra_blocker = {
-                    if let Some(config) = self.snapshot.config.as_ref() {
-                        let pcb_bottom = self.snapshot.pcb_bottom;
-                        if fit.floor_z.is_finite() {
-                            self.snapshot.active_floor_z = Some(fit.floor_z);
-                            for (mount, collection) in &mut self.snapshot.mounts {
-                                adjust_mount_for_floor(
-                                    mount,
-                                    *collection,
-                                    config,
-                                    pcb_bottom,
-                                    fit.floor_z,
-                                );
-                            }
-                        }
-                        if fit.deepest_bottom_z.is_finite()
-                            && fit.enclosure_top_z.is_finite()
-                            && fit.enclosure_top_z > fit.deepest_bottom_z
-                        {
-                            self.snapshot.stack_range = (fit.deepest_bottom_z, fit.enclosure_top_z);
-                        }
-                        if let Some(shell) = self.snapshot.magnetic_shell.as_mut() {
-                            if fit.floor_z.is_finite() && fit.floor_z < shell.seam {
-                                shell.floor = fit.floor_z;
-                            }
-                            if fit.enclosure_top_z.is_finite() && fit.enclosure_top_z > shell.seam {
-                                shell.roof = fit.enclosure_top_z;
-                            }
-                            if let Some(tower) = shell.gasket_tower.as_mut()
-                                && fit.floor_z.is_finite()
-                                && fit.floor_z < tower.z_band.1
-                            {
-                                tower.z_band.0 = fit.floor_z;
-                            }
+                    self.snapshot.apply_battery_datums(&fit);
+                    if let Some(config) = self.snapshot.config.as_ref()
+                        && fit.floor_z.is_finite()
+                    {
+                        for (mount, collection) in &mut self.snapshot.mounts {
+                            adjust_mount_for_floor(
+                                mount,
+                                *collection,
+                                config,
+                                self.snapshot.pcb_bottom,
+                                fit.floor_z,
+                            );
                         }
                     }
                     let hits = evaluate(
@@ -2550,21 +2532,7 @@ impl PlacementEvaluator {
                         &[],
                     );
                     self.snapshot.mounts.clone_from(&base_swapped_mounts);
-                    self.snapshot.stack_range = orig_stack_range;
-                    self.snapshot.active_floor_z = orig_active_floor_z;
-                    if let Some(shell) = self.snapshot.magnetic_shell.as_mut() {
-                        if let Some(floor) = orig_shell_floor {
-                            shell.floor = floor;
-                        }
-                        if let Some(roof) = orig_shell_roof {
-                            shell.roof = roof;
-                        }
-                        if let (Some(floor), Some(tower)) =
-                            (orig_tower_floor, shell.gasket_tower.as_mut())
-                        {
-                            tower.z_band.0 = floor;
-                        }
-                    }
+                    self.snapshot.restore_battery_datums(&datums);
                     hits.iter().any(|hit| {
                         !hit.near
                             && !(hit.kind == LiveBlockerKind::Component
