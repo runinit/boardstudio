@@ -1,17 +1,52 @@
 //! Layout viewer source preparation and model delivery.
 use super::*;
 
+/// Only the slot owns delivery. Retained geometry may outlive its lease without
+/// pinning meshes that the viewer never adopted.
+pub(super) struct PublishedLayout {
+    preview: Rc<LayoutPreviewSnapshot>,
+    rows: RefCell<Option<ModelDeliveryRows>>,
+}
+
+impl From<LayoutPreviewSnapshot> for PublishedLayout {
+    fn from(preview: LayoutPreviewSnapshot) -> Self {
+        Self {
+            preview: Rc::new(preview),
+            rows: Default::default(),
+        }
+    }
+}
+
+impl PreviewSnapshot<LayoutSourceIdentity> for PublishedLayout {
+    fn source(&self) -> (&LayoutSourceIdentity, &Rc<LayoutSourceLease>) {
+        (&self.preview.owner, &self.preview.lease)
+    }
+}
+
 impl Runtime {
+    fn published_layout(
+        &self,
+        expected: Option<&LayoutPreviewSnapshot>,
+    ) -> Option<Rc<PublishedLayout>> {
+        self.previews.layout_preview.published_if(|source| {
+            let (owner, lease) = source.source();
+            lease.matches(owner)
+                && expected.is_none_or(|preview| {
+                    Rc::ptr_eq(lease, &preview.lease) && owner == &preview.owner
+                })
+                && self.snapshot_current(owner.snapshot_token, &owner.scope)
+        })
+    }
+
     pub fn layout_preview(&self) -> Option<Rc<LayoutPreviewSnapshot>> {
-        self.previews
-            .layout_preview
-            .published_if(|preview| self.layout_source_owner_is_current(&preview.owner))
+        self.published_layout(None)
+            .map(|source| source.preview.clone())
     }
 
     pub fn layout_preview_pending(&self) -> bool {
         self.previews
             .layout_preview
-            .pending_if(|owner| self.layout_source_owner_is_current(owner))
+            .pending_if(|owner| self.snapshot_current(owner.snapshot_token, &owner.scope))
     }
 
     pub fn layout_preview_error(&self) -> Option<String> {
@@ -32,59 +67,39 @@ impl Runtime {
         &self,
         preview: &LayoutPreviewSnapshot,
     ) -> Option<ModelDeliveryRows> {
-        self.previews
-            .layout_model_rows
-            .borrow()
-            .as_ref()
-            .filter(|(owner, _)| {
-                owner == &preview.owner
-                    && preview.lease.matches(owner)
-                    && self.layout_source_owner_is_current(owner)
-            })
-            .map(|(_, rows)| rows.clone())
+        self.published_layout(Some(preview))?.rows.borrow().clone()
     }
 
-    pub fn retire_layout_source(&self, source_generation: u64) {
-        if self
-            .previews
-            .layout_preview
-            .retire_generation(source_generation)
-        {
-            self.previews.layout_model_rows.borrow_mut().take();
+    pub fn retire_layout_source(&self, generation: u64) {
+        if self.previews.layout_preview.retire_generation(generation) {
             self.notify_dirty(DirtySlices::PREVIEWS);
         }
     }
 
     pub fn reconcile_layout_source_request(&self, expected: Option<(&Scope, SnapshotToken)>) {
-        let stale_generation = self
-            .previews
-            .layout_preview
-            .with_owner(|owner| {
-                (!expected.is_some_and(|(scope, token)| {
-                    owner.scope == *scope && owner.snapshot_token == token
-                }))
+        let stale = self.previews.layout_preview.with_owner(|owner| {
+            (expected != Some((&owner.scope, owner.snapshot_token)))
                 .then_some(owner.source_generation)
-            })
-            .flatten();
-        if let Some(generation) = stale_generation {
+        });
+        if let Some(generation) = stale.flatten() {
             self.retire_layout_source(generation);
         }
     }
 
-    pub(super) fn layout_source_owner_is_current(&self, owner: &LayoutSourceIdentity) -> bool {
-        self.snapshot_current(owner.snapshot_token, &owner.scope)
-            && self.previews.layout_preview.owns(owner)
+    fn layout_guard(self: &Rc<Self>, lease: Rc<LayoutSourceLease>) -> Rc<dyn Fn() -> bool> {
+        self.weak_guard(move |runtime| {
+            let owner = lease.identity();
+            lease.is_active()
+                && runtime.previews.layout_preview.owns(owner)
+                && runtime.snapshot_current(owner.snapshot_token, &owner.scope)
+        })
     }
 
     async fn deliver_layout_models(
         self: &Rc<Self>,
-        preview: Rc<LayoutPreviewSnapshot>,
+        preview: &LayoutPreviewSnapshot,
     ) -> Result<Option<ModelDeliveryRows>, String> {
-        let guarded = preview.clone();
-        let source_is_current = self.weak_guard(move |runtime| {
-            runtime.layout_source_owner_is_current(&guarded.owner)
-                && guarded.lease.matches(&guarded.owner)
-        });
+        let source_is_current = self.layout_guard(preview.lease.clone());
         let batch = self.preview_model_batch(
             &preview.owner.scope,
             preview.owner.snapshot_token,
@@ -131,18 +146,15 @@ impl Runtime {
         expected: &LayoutPreviewSnapshot,
         result: Result<Option<ModelDeliveryRows>, String>,
     ) {
-        if !self
-            .layout_preview()
-            .is_some_and(|current| current.same_live_source(expected))
-        {
+        let Some(source) = self.published_layout(Some(expected)) else {
             return;
-        }
+        };
         let (rows, error) = match result {
             Ok(Some(rows)) => (rows, None),
             Ok(None) => return,
             Err(error) => (ModelDeliveryRows::default(), Some(error)),
         };
-        *self.previews.layout_model_rows.borrow_mut() = Some((expected.owner.clone(), rows));
+        source.rows.replace(Some(rows));
         if let Some(error) = error {
             self.report(format!("Layout model preview failed: {error}"));
         }
@@ -181,13 +193,8 @@ impl Runtime {
             },
         )?;
         self.previews.layout_preview.begin(capture.lease.clone());
-        self.previews.layout_model_rows.borrow_mut().take();
         self.notify_dirty(DirtySlices::PREVIEWS);
 
-        let (owner, lease) = (capture.owner.clone(), capture.lease.clone());
-        let is_current = self.weak_guard(move |runtime| {
-            runtime.layout_source_owner_is_current(&owner) && lease.matches(&owner)
-        });
         let target = super::scene_preview::BoardPreviewTarget {
             request: &capture.request,
             scope: &capture.owner.scope,
@@ -199,26 +206,21 @@ impl Runtime {
             share_pcb_preview: true,
             caller: crate::types::PreviewPcbCaller::Layout,
         };
-        let cap = capture.clone();
-        if let Err((_, error)) = self
+        let published = self
             .execute_and_settle_preview(
                 &self.previews.layout_preview,
                 &capture.lease,
                 target,
-                is_current,
-                move |preview, _| cap.accept_preview(preview),
+                self.layout_guard(capture.lease.clone()),
+                |preview, _| capture.accept_preview(preview).map(Into::into),
             )
             .await
-        {
-            self.notify_dirty(DirtySlices::PREVIEWS);
-            return Err(error);
-        }
-        let published = self.layout_preview();
+            .map(|()| self.layout_preview());
         self.notify_dirty(DirtySlices::PREVIEWS);
-        if let Some(published) = published {
+        if let Some(published) = published.map_err(|(_, error)| error)? {
             let runtime = self.clone();
             self.scheduler.spawn(async move {
-                let result = runtime.deliver_layout_models(published.clone()).await;
+                let result = runtime.deliver_layout_models(&published).await;
                 runtime.settle_layout_models(&published, result);
             });
         }
@@ -339,7 +341,7 @@ mod tests {
                 .unwrap(),
             );
             slot.begin(capture.lease);
-            slot.publish(preview, generation, "retired").unwrap();
+            slot.publish(preview.into(), generation, "retired").unwrap();
             runtime.layout_preview().unwrap()
         };
 

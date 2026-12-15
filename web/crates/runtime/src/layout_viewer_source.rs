@@ -5,8 +5,7 @@
 //! captured identity after each asynchronous boundary.
 
 use crate::model_delivery::{
-    PreviewLease, PreviewSlot, accepted_matches_scope, capture_board_contours,
-    capture_board_preview_request, impl_preview_snapshot,
+    PreviewLease, accepted_matches_scope, capture_board_contours, capture_board_preview_request,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 #[cfg(test)]
@@ -74,10 +73,6 @@ pub struct LayoutKeycapPickSource<'a> {
     pub specs: &'a [KeycapSpec],
     pub body_ids: &'a [String],
 }
-
-impl_preview_snapshot!(LayoutPreviewSnapshot, LayoutSourceIdentity);
-
-pub type LayoutPreviewState = PreviewSlot<LayoutSourceIdentity, LayoutPreviewSnapshot>;
 
 impl LayoutSourceIdentity {
     pub fn from_accepted(
@@ -229,12 +224,6 @@ pub fn mounted_module_for_pick(
 }
 
 impl LayoutPreviewSnapshot {
-    pub fn same_live_source(&self, expected: &Self) -> bool {
-        self.owner == expected.owner
-            && Rc::ptr_eq(&self.lease, &expected.lease)
-            && self.lease.matches(&self.owner)
-    }
-
     fn is_current_for_pick(
         &self,
         snapshot: &AcceptedSnapshot,

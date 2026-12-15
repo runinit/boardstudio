@@ -122,8 +122,7 @@ pub(super) struct PreviewState {
     pub(super) native_case_preview: NativePreviewState,
     pub(super) case_model_delivery: ModelDeliveryAdapter,
     pub(super) native_model_delivery: RefCell<NativeModelDeliveryState>,
-    pub(super) layout_preview: LayoutPreviewState,
-    pub(super) layout_model_rows: RefCell<Option<(LayoutSourceIdentity, ModelDeliveryRows)>>,
+    pub(super) layout_preview: PreviewSlot<LayoutSourceIdentity, layout_preview::PublishedLayout>,
     pub(super) native_model_jobs: RefCell<BTreeSet<String>>,
     #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
     pub(super) parametric_preview_seq: Cell<u64>,
@@ -254,7 +253,6 @@ impl PreviewState {
                         .snapshot_is_current(owner.snapshot_token, &owner.scope)
             }) {
                 self.layout_preview.retire();
-                self.layout_model_rows.borrow_mut().take();
                 previews_changed = true;
             }
         }

@@ -3,7 +3,7 @@ use crate::case_preview::{
     CasePreviewOwnerIdentity, CasePreviewOwnerLease, NativePreviewSnapshot, NativePreviewState,
 };
 use crate::layout_viewer_source::{
-    LayoutPreviewSnapshot, LayoutPreviewState, LayoutSourceCapture, LayoutSourceIdentity,
+    LayoutPreviewSnapshot, LayoutSourceCapture, LayoutSourceIdentity, LayoutSourceLease,
 };
 pub use crate::mechanical_package::{
     MechanicalPackageBlocker, MechanicalPackageScope, SAVE_PCB_HOLES_MESSAGE,
