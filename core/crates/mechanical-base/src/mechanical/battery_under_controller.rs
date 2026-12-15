@@ -257,12 +257,12 @@ impl UnderControllerMount {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.corridor.is_some()
+        self.ready().is_some()
     }
 }
 
 /// Batch-resolves every controller owned by `board_id` (or unowned companions)
-/// using one borrowed definition index and one [`EvaluatedPartIndex`] pass.
+/// using one borrowed definition index and one [`crate::matrix::layout::EvaluatedPartIndex`] pass.
 /// Controllers owned by other boards are excluded so live fit never accepts a
 /// cross-board corridor.
 pub fn resolve_board_under_controller_mounts(
@@ -277,7 +277,8 @@ pub fn resolve_board_under_controller_mounts(
         let Some(&definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };
-        if definition.kind != PartKind::Controller
+        if part.id.trim().is_empty()
+            || definition.kind != PartKind::Controller
             || part_board_id(document, &part.id).is_some_and(|owner| owner != board_id)
         {
             continue;
@@ -742,10 +743,11 @@ pub fn solve_under_controller_fit(
     }
 }
 
+/// Identity errors are reported by resolve_battery_space before this pass.
 /// Solves a placed battery using pre-resolved under-controller mount data when
 /// available, keeping initial and final geometry solves separate without
 /// re-resolving unchanged controller data.
-pub fn solve_battery_fit_with_resolved_mount(
+pub fn solve_placed_battery_fit(
     ctx: &BatteryFitContext<'_>,
     battery: Option<&MechanicalBattery>,
     query: &(impl BatteryObstacleQuery + ?Sized),
@@ -758,27 +760,6 @@ pub fn solve_battery_fit_with_resolved_mount(
         return solve_under_controller_fit(ctx, cell, query, part_id, Some(resolved));
     }
     solve_battery_fit(ctx, battery, query)
-}
-
-/// Use the same owner filtering for initial fit and the final tilted floor.
-/// Identity errors are reported by resolve_battery_space before this pass.
-pub fn solve_placed_battery_fit(
-    document: &ProjectDoc,
-    ctx: &BatteryFitContext<'_>,
-    battery: Option<&MechanicalBattery>,
-    query: &(impl BatteryObstacleQuery + ?Sized),
-) -> BatteryFitResult {
-    let resolved = battery.and_then(|cell| match &cell.placement {
-        BatteryPlacement::UnderController { part_id } => resolve_under_controller_target_mount(
-            document,
-            &ctx.config.board_id,
-            part_id,
-            ctx.config.pcb_thickness,
-        )
-        .ok(),
-        BatteryPlacement::Manual => None,
-    });
-    solve_battery_fit_with_resolved_mount(ctx, battery, query, resolved.as_ref())
 }
 
 /// Off-center grid positions within a socket corridor, center first then
@@ -1473,7 +1454,10 @@ mod tests {
             "plain solve self-blocks: {:?}",
             plain.findings
         );
-        let fit = solve_placed_battery_fit(&document, &ctx, Some(&cell), &map);
+        let resolved =
+            resolve_under_controller_target_mount(&document, "board", "mcu", config.pcb_thickness)
+                .unwrap();
+        let fit = solve_placed_battery_fit(&ctx, Some(&cell), &map, Some(&resolved));
         assert!(
             !fit.findings.iter().any(|finding| matches!(
                 &finding.reason,
@@ -1611,7 +1595,10 @@ mod tests {
             gasket_mode: false,
             occupied_bands: &[],
         };
-        let fit = solve_placed_battery_fit(&document, &ctx, Some(&cell), &map);
+        let resolved =
+            resolve_under_controller_target_mount(&document, "board", "mcu", config.pcb_thickness)
+                .unwrap();
+        let fit = solve_placed_battery_fit(&ctx, Some(&cell), &map, Some(&resolved));
         assert_eq!(check.corridor_web_mm.to_bits(), 0x40032da32fd4da58);
         assert_eq!(fit.floor_z.to_bits(), 0xc000000000000000);
         assert_eq!(fit.enclosure_height_mm.to_bits(), 0x40304e66ab743af0);
@@ -1633,6 +1620,7 @@ mod tests {
         companion.set_socket_kind(Some(MILL_MAX_315));
         document.parts.push(other);
         document.parts.push(companion);
+        document.parts.push(part_at("  ", "mcu", 20.0, 30.0));
         document
             .boards
             .push(board("board-b", vec!["mcu-b".into()], 1.6));
@@ -1649,5 +1637,6 @@ mod tests {
                 .is_some_and(UnderControllerMount::is_ready)
         );
         assert!(!mounts.contains_key("mcu-b"));
+        assert!(!mounts.contains_key("  "));
     }
 }

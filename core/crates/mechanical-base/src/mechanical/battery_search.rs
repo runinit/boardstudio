@@ -2022,8 +2022,7 @@ mod tests {
         let board = [rectangle(0.0, 0.0, 60.0, 60.0)];
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
-        // Only the swapped (4 x 18 -> 18 x 4? no, 18 x 4 swaps to 4 x 18) cell
-        // fits the ~12.7 mm wide corridor.
+        // Only the 4 × 18 mm orientation fits the 12.7 mm corridor.
         let swap_only = BatterySearchOptions {
             size: Vec3 {
                 x: 18.0,

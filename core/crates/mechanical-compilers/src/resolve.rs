@@ -27,7 +27,7 @@ use boardstudio_core_mechanical_base::mechanical::battery_fit::{
     violation_display_decimals,
 };
 use boardstudio_core_mechanical_base::mechanical::battery_under_controller::{
-    UnderControllerMount, solve_battery_fit_with_resolved_mount,
+    UnderControllerMount, solve_placed_battery_fit,
 };
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
@@ -294,7 +294,7 @@ fn resolve_battery_and_datums(
         .active_closure_mounts()
         .map(|m| m.mount.clone())
         .collect();
-    let fit = solve_battery_fit_with_resolved_mount(
+    let fit = solve_placed_battery_fit(
         &BatteryFitContext {
             config,
             nominal_floor_z: floor_z,
@@ -927,7 +927,7 @@ fn populate_live_placement(
                 .active_closure_mounts()
                 .map(|m| m.mount.clone())
                 .collect();
-            let final_fit = solve_battery_fit_with_resolved_mount(
+            let final_fit = solve_placed_battery_fit(
                 &BatteryFitContext {
                     config,
                     nominal_floor_z: live_fit.nominal_floor_z,
