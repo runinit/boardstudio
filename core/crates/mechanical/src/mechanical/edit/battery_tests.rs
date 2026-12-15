@@ -54,6 +54,12 @@ fn outlined(islands: &[(f64, f64)], mechanical: Option<MechanicalConfiguration>)
     document
 }
 
+fn large_island(mechanical: Option<MechanicalConfiguration>) -> ProjectDoc {
+    let mut document = outlined(&[(120.0, 90.0)], mechanical);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    document
+}
+
 fn enable_battery(document: &mut ProjectDoc, target: MechanicalTarget) -> MechanicalBattery {
     apply(
         document,
@@ -2094,66 +2100,40 @@ fn flat_floor_recess_toggle_requires_envelope_and_persists_across_refits() {
     .expect_err("setting recess_in_floor without a battery must fail");
     assert!(err.contains("battery"), "{err}");
 
-    let mut document = outlined(&[(120.0, 90.0)], None);
-    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let mut document = large_island(None);
     let before = enable_battery(&mut document, target.clone());
     assert!(!before.recess_in_floor);
 
-    let recessed = edit(
-        &mut document,
-        &target,
-        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
-    )
-    .unwrap();
+    let mut change =
+        |change| edit(&mut document, &target, MechanicalChange::Battery(change)).unwrap();
+    let recessed = change(BatteryChange::SetRecessInFloor(true));
     assert!(recessed.recess_in_floor);
 
-    let preset = edit(
-        &mut document,
-        &target,
-        MechanicalChange::Battery(BatteryChange::SetPreset(Some("302025".into()))),
-    )
-    .unwrap();
+    let preset = change(BatteryChange::SetPreset(Some("302025".into())));
     assert!(
         preset.recess_in_floor,
         "SetPreset must preserve recess_in_floor"
     );
 
-    let followed = edit(
-        &mut document,
-        &target,
-        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
-    )
-    .unwrap();
+    let followed = change(BatteryChange::SetFollowUnderside(true));
     assert!(
         followed.recess_in_floor,
         "SetFollowUnderside must preserve recess_in_floor"
     );
 
-    let auto_placed = edit(
-        &mut document,
-        &target,
-        MechanicalChange::Battery(BatteryChange::AutoPlace),
-    )
-    .unwrap();
+    let auto_placed = change(BatteryChange::AutoPlace);
     assert!(
         auto_placed.recess_in_floor,
         "AutoPlace must preserve recess_in_floor"
     );
 
-    let cleared = edit(
-        &mut document,
-        &target,
-        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(false)),
-    )
-    .unwrap();
+    let cleared = change(BatteryChange::SetRecessInFloor(false));
     assert!(!cleared.recess_in_floor);
 }
 
 #[test]
 fn enabling_flat_floor_recess_rescues_tight_max_height_cap_and_supports_partial_repair() {
     let target = board_target();
-    let mut doc = outlined(&[(120.0, 90.0)], None);
-    doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
     let mut cfg = edit_configuration();
     cfg.architecture = EnclosureArchitecture::Tray {
         profile: TrayProfile::Recessed,
@@ -2161,19 +2141,21 @@ fn enabling_flat_floor_recess_rescues_tight_max_height_cap_and_supports_partial_
     };
     cfg.exterior_profile = ExteriorProfileSpec::default();
     cfg.bottom_thickness = 3.0;
-    doc.mechanical = Some(cfg);
+    let mut doc = large_island(Some(cfg));
+    let set_recess = |doc: &mut ProjectDoc, enabled| {
+        edit(
+            doc,
+            &target,
+            MechanicalChange::Battery(BatteryChange::SetRecessInFloor(enabled)),
+        )
+    };
 
     enable_battery(&mut doc, target.clone());
     let flat_h = resolved(&doc, &target).0.enclosure_height_mm.unwrap();
 
     // Verify exact 1.8 mm height savings (3.0 mm bottom slab -> 1.2 mm FDM target pocket floor).
     let mut probe_recess = doc.clone();
-    edit(
-        &mut probe_recess,
-        &target,
-        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
-    )
-    .unwrap();
+    set_recess(&mut probe_recess, true).unwrap();
     let recessed_h = resolved(&probe_recess, &target)
         .0
         .enclosure_height_mm
@@ -2190,55 +2172,24 @@ fn enabling_flat_floor_recess_rescues_tight_max_height_cap_and_supports_partial_
         .unwrap()
         .exterior_profile
         .max_height_mm = Some(tight_cap);
-    edit(
-        &mut doc,
-        &target,
-        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
-    )
-    .expect("enabling flat-floor recess satisfies tight max_height_mm cap");
+    set_recess(&mut doc, true)
+        .expect("enabling flat-floor recess satisfies tight max_height_mm cap");
     assert!(resolved(&doc, &target).0.enclosure_height_mm.unwrap() <= tight_cap + 1e-6);
     assert!(
-        edit(
-            &mut doc,
-            &target,
-            MechanicalChange::Battery(BatteryChange::SetRecessInFloor(false)),
-        )
-        .is_err(),
+        set_recess(&mut doc, false).is_err(),
         "turning flat-floor recess off would breach the cap again and must reject"
     );
 
     // Partial-repair policy: an even tighter already-violated cap permits enabling
     // recess_in_floor because height strictly decreases, while disabling it later rejects.
-    let mut strict_doc = outlined(&[(120.0, 90.0)], None);
-    strict_doc.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
-    strict_doc.mechanical = doc.mechanical.clone();
-    strict_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .recess_in_floor = false;
-    strict_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .exterior_profile
-        .max_height_mm = Some(recessed_h - 0.5);
-    edit(
-        &mut strict_doc,
-        &target,
-        MechanicalChange::Battery(BatteryChange::SetRecessInFloor(true)),
-    )
-    .expect("partial height reduction via SetRecessInFloor(true) must be permitted");
+    let mut strict_doc = large_island(doc.mechanical.clone());
+    let strict = strict_doc.mechanical.as_mut().unwrap();
+    strict.battery.as_mut().unwrap().recess_in_floor = false;
+    strict.exterior_profile.max_height_mm = Some(recessed_h - 0.5);
+    set_recess(&mut strict_doc, true)
+        .expect("partial height reduction via SetRecessInFloor(true) must be permitted");
     assert!(
-        edit(
-            &mut strict_doc,
-            &target,
-            MechanicalChange::Battery(BatteryChange::SetRecessInFloor(false)),
-        )
-        .is_err(),
+        set_recess(&mut strict_doc, false).is_err(),
         "reverting partial repair must reject"
     );
 }
