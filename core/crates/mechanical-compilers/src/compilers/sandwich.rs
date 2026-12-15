@@ -253,6 +253,11 @@ fn emit_usb_headroom_assistance(
         return;
     };
     for port in ctx.auto_openings {
+        // USB-specific guidance only for cable-enabled ports; TRRS, switches
+        // and custom non-USB openings keep legacy receptacle-only geometry.
+        if port.cable.is_none() {
+            continue;
+        }
         let usb_bottom = port.opening.z;
         let usb_top = port.opening.z + port.opening.height;
         if !usb_bottom.is_finite() || !usb_top.is_finite() || usb_top <= usb_bottom {
@@ -713,6 +718,7 @@ mod tests {
         use crate::mechanical::keepouts::KeepoutMap;
         use crate::mechanical::ports::AutoPort;
         use crate::mechanical::types::expanded_outline;
+        use crate::model::CableAccessSpec;
 
         let layers = vec![
             layer("base", StackLayerKind::ClosedPlate, 3.0, None),
@@ -738,13 +744,27 @@ mod tests {
         });
         let keepouts = KeepoutMap::from_configuration(config);
         let run = |opening: CaseOpening| {
-            let auto = vec![AutoPort {
-                part_id: "usb".into(),
-                max_reach: 18.0,
-                corner_radius: 0.0,
-                opening,
-                cable: None,
-            }];
+            // The taller non-cable port must never draw USB guidance.
+            let auto = [
+                AutoPort {
+                    part_id: "decoy".into(),
+                    max_reach: 18.0,
+                    corner_radius: 0.0,
+                    opening: CaseOpening {
+                        z: 5.0,
+                        height: 4.0,
+                        ..opening.clone()
+                    },
+                    cable: None,
+                },
+                AutoPort {
+                    part_id: "usb".into(),
+                    max_reach: 18.0,
+                    corner_radius: 0.0,
+                    opening,
+                    cable: Some(CableAccessSpec::usb_c_default()),
+                },
+            ];
             SandwichCompiler {
                 layers: layers.clone(),
             }
@@ -786,11 +806,14 @@ mod tests {
         // to 4.5 mm, or keep the profile with a top-edge notch.
         let tall = run(corridor(4.0, 4.0));
         assert!(!tall.generation_blocked, "{:?}", tall.diagnostics);
-        let warning = tall
+        let mut warnings = tall
             .diagnostics
             .iter()
-            .find(|finding| finding.id == "mechanical:sandwich-usb-headroom")
-            .unwrap();
+            .filter(|finding| finding.id == "mechanical:sandwich-usb-headroom");
+        let warning = warnings.next().unwrap();
+        assert!(warnings.next().is_none());
+        assert!(warning.target_ids.iter().any(|id| id == "usb"));
+        assert!(!warning.target_ids.iter().any(|id| id == "decoy"));
         assert_eq!(warning.severity, Severity::Warning);
         assert!(
             warning
