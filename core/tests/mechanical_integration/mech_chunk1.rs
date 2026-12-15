@@ -4,12 +4,15 @@ use crate::support::fixture;
 #[test]
 fn an_explicit_pair_supports_distinct_left_and_right_pcb_designs() {
     let mut document = ProjectDoc::empty("doc", "Fixture");
-    document.boards.push(board("left-board"));
-    document.boards.push(board("right-board"));
-    document.hardware = Some(hardware(vec![
-        mirror_instance_on("left", "left-board", vec![mount("mount-1", 2.0, 3.0)]),
-        mirror_instance_on("right", "right-board", vec![mount("mount-1", 7.0, 3.0)]),
-    ]));
+    document.boards.push(board("left-board", vec![], 1.6));
+    document.boards.push(board("right-board", vec![], 1.6));
+    document.hardware = Some(hardware(
+        vec![
+            mirror_instance_on("left", "left-board", vec![mount("mount-1", 2.0, 3.0)]),
+            mirror_instance_on("right", "right-board", vec![mount("mount-1", 7.0, 3.0)]),
+        ],
+        HardwareTransport::None,
+    ));
 
     // The pair map is explicit; it is never guessed from names, coordinates or
     // flip flags. Distinct boards are a supported explicit pair.

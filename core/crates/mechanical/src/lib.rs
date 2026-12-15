@@ -8,10 +8,8 @@ pub(crate) use boardstudio_core_kernel::geometry;
 pub use boardstudio_core_kernel::geometry2d;
 pub(crate) use boardstudio_core_kernel::{case, generators, matrix};
 
-#[cfg(test)]
-#[path = "../../mechanical-base/src/test_support.rs"]
-#[allow(dead_code)]
-pub(crate) mod test_support;
 pub use boardstudio_core_mechanical_base::mechanical_checks;
+#[cfg(any(test, feature = "test-support"))]
+pub use boardstudio_core_mechanical_base::test_support;
 
 pub mod mechanical;

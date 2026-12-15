@@ -1184,126 +1184,9 @@ fn rail_on_straight_run(runs: &[Run], at: Vec2, tangent: Vec2, length: f64, min_
 
 #[cfg(test)]
 mod tests {
-    use super::super::envelope::InternalEnvelope;
-    use super::super::placement;
-    use super::super::state::InternalGasket;
-    use super::super::tabs::PcbTab;
+    use super::super::planning::tests::FitHarness;
     use super::*;
-    use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-    use crate::test_support::{self, configuration, rect_points};
-
-    /// Synthetic single-region gasket over a 100×60 ring in an 8 mm outer
-    /// case; the bottom-edge rail candidate at anchor 0.15 fits by default.
-    struct RailHarness {
-        document: ProjectDoc,
-        config: MechanicalConfiguration,
-        settings: GasketSettings,
-        foam: GasketFoam,
-        compression: GasketCompressionSpec,
-        nominal: Vec<Contour>,
-        rings: Vec<Contour>,
-        base_rings: Vec<Contour>,
-        outer: Vec<Contour>,
-        top_opening: Vec<Contour>,
-        keepouts: KeepoutMap,
-        tabs: Vec<PcbTab>,
-        shell_openings: Vec<CaseOpening>,
-        env: InternalEnvelope,
-        closure: CaseClosureSpec,
-    }
-
-    impl RailHarness {
-        fn new() -> Self {
-            let config = configuration("board");
-            let keepouts = KeepoutMap::from_configuration(&config);
-            let architecture = EnclosureArchitecture::plate_tab_gasket_default();
-            let spec = GasketSpec::of(&architecture).expect("gasket architecture");
-            Self {
-                document: ProjectDoc::empty("doc", "Fixture"),
-                config,
-                settings: GasketSettings::resolve(spec),
-                foam: GasketFoam::resolve(spec, &[]),
-                compression: spec.compression.clone(),
-                nominal: Vec::new(),
-                rings: vec![test_support::rectangle(0.0, 0.0, 100.0, 60.0)],
-                base_rings: Vec::new(),
-                outer: vec![test_support::rectangle(-8.0, -8.0, 108.0, 68.0)],
-                top_opening: Vec::new(),
-                keepouts,
-                tabs: Vec::new(),
-                shell_openings: Vec::new(),
-                env: InternalEnvelope {
-                    compressed: 1.7,
-                    front: 4.0,
-                    o_ring_channel_offset: 0.0,
-                    rail_inner: 1.0,
-                    groove_inner_offset: 1.0,
-                    seam: 0.0,
-                    pad_inner: 2.0,
-                    contact: 1.8,
-                    floor_z: 0.0,
-                    bottom_z: 0.0,
-                    length: 0.0,
-                    boss_depth: 0.0,
-                    top_height: 0.0,
-                    boss_radius: 0.0,
-                    closure_radius: 3.0,
-                    cavity_offset: 0.0,
-                    outer_offset: 8.0,
-                    clearance: 0.3,
-                    carrier_bottom: 0.0,
-                    carrier_top: 0.0,
-                    parting: 0.0,
-                    wall: 0.0,
-                    travel_down: 0.0,
-                },
-                closure: CaseClosureSpec::default_screws(),
-            }
-        }
-
-        fn gasket(&self) -> InternalGasket<'_> {
-            InternalGasket {
-                document: &self.document,
-                config: &self.config,
-                settings: &self.settings,
-                style: GasketStyle::PoronStrip,
-                carrier: GasketCarrier::Plate,
-                plate_mode: PlateMode::Plated,
-                closure: &self.closure,
-                compression: &self.compression,
-                foam: &self.foam,
-                nominal: &self.nominal,
-                rings: &self.rings,
-                base_rings: &self.base_rings,
-                outer: &self.outer,
-                top_opening: &self.top_opening,
-                keepouts: &self.keepouts,
-                closures: Vec::new(),
-                user_rail_exclusions: Vec::new(),
-                suppressed_rail_ids: Vec::new(),
-                suppressed_rail_zones: Vec::new(),
-                pcb_tabs: &self.tabs,
-                shell_openings: &self.shell_openings,
-                accepted_contours: &self.base_rings,
-                two_piece: None,
-                env: &self.env,
-            }
-        }
-
-        fn candidate(&self) -> Candidate {
-            let region = Region {
-                id: "board".into(),
-                key: outline_key(&self.rings[0]),
-                tracks: placement::tracks(&self.rings[0], "board"),
-            };
-            on_track(&region, 0.15).expect("bottom-edge candidate")
-        }
-
-        fn add_keepout(&mut self, points: Vec<Vec2>) {
-            self.keepouts
-                .add_with_z("part", KeepoutKind::ComponentBody, points, (-2.0, 2.0));
-        }
-    }
+    use crate::test_support::{self, rect_points};
 
     fn rail_spec() -> RailSpec {
         RailSpec {
@@ -1319,7 +1202,7 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     fn reason_of(
-        harness: &RailHarness,
+        harness: &FitHarness,
         candidate: &Candidate,
         length: f64,
         occupied: &[Vec<Vec2>],
@@ -1338,14 +1221,14 @@ mod tests {
 
     #[test]
     fn rail_fit_base_candidate_fits() {
-        let harness = RailHarness::new();
+        let harness = FitHarness::new();
         let candidate = harness.candidate();
         assert_eq!(reason_of(&harness, &candidate, 20.0, &[], &[]), None);
     }
 
     #[test]
     fn rail_fit_attributes_each_failure() {
-        let base = RailHarness::new();
+        let base = FitHarness::new();
         let candidate = base.candidate();
         let empty: &[Contour] = &[];
 
@@ -1364,7 +1247,7 @@ mod tests {
             "non-finite length reports TooShort"
         );
 
-        let mut outer = RailHarness::new();
+        let mut outer = FitHarness::new();
         outer.outer = vec![test_support::rectangle(-8.0, -5.0, 108.0, 68.0)];
         assert_eq!(
             reason_of(&outer, &candidate, 20.0, &[], empty),
@@ -1382,7 +1265,7 @@ mod tests {
             Some(RailFitFailure::RingOverlap)
         );
 
-        let mut pcb = RailHarness::new();
+        let mut pcb = FitHarness::new();
         pcb.base_rings = vec![test_support::rectangle(40.0, -6.0, 56.0, -2.0)];
         assert_eq!(
             reason_of(&pcb, &candidate, 20.0, &[], empty),
@@ -1397,7 +1280,7 @@ mod tests {
 
         // The outer wall 1.5 mm from the channel side clears containment but
         // misses the 2.0 mm rail minimum wall.
-        let mut wall = RailHarness::new();
+        let mut wall = FitHarness::new();
         wall.outer = vec![test_support::rectangle(-8.0, -8.0, 59.5, 68.0)];
         match reason_of(&wall, &candidate, 20.0, &[], empty) {
             Some(RailFitFailure::RemainingWall {
@@ -1410,14 +1293,14 @@ mod tests {
             other => panic!("expected RemainingWall, got {other:?}"),
         }
 
-        let mut keepout = RailHarness::new();
+        let mut keepout = FitHarness::new();
         keepout.add_keepout(rect_points(40.0, -6.0, 56.0, -2.0));
         assert_eq!(
             reason_of(&keepout, &candidate, 20.0, &[], empty),
             Some(RailFitFailure::Keepout)
         );
 
-        let mut opening = RailHarness::new();
+        let mut opening = FitHarness::new();
         opening.shell_openings = vec![CaseOpening {
             points: rect_points(40.0, -6.0, 56.0, -2.0),
             z: 0.0,

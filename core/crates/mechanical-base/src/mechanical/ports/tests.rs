@@ -1,37 +1,29 @@
 use super::*;
 use crate::geometry2d::inside_outline;
 use crate::test_support::{
-    assert_close, configuration, definition, part_at, rectangle, switch_document,
+    assert_close, configuration, definition, part_at, prism_cuts, rectangle, switch_document,
 };
 use serde_json::json;
 
 /// Port cuts on a body as `(ring, z_min, z_max)` triples in op order.
 fn cuts(body: &CaseIR) -> Vec<(&ExactRing, f64, f64)> {
-    body.body
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            BodyOp::SubtractPrism {
-                ring,
-                z_min,
-                z_max,
-                semantic: Some(FeatureSemantic::PortCutout),
-                ..
-            } => Some((ring, *z_min, *z_max)),
-            _ => None,
+    prism_cuts(body)
+        .into_iter()
+        .filter_map(|(ring, z_min, z_max, semantic)| {
+            (semantic == Some(FeatureSemantic::PortCutout)).then_some((ring, z_min, z_max))
         })
         .collect()
 }
 
 /// Sampled vertices of a line-only cut ring (drops the closing vertex).
 fn ring_points(ring: &ExactRing) -> Vec<Vec2> {
-    let mut points = vec![ring.start];
-    for segment in &ring.segments {
-        match segment {
-            RingSegment::Line { end } => points.push(*end),
-            RingSegment::Arc { .. } => panic!("expected line-only ring in {ring:?}"),
-        }
-    }
+    assert!(
+        ring.segments
+            .iter()
+            .all(|s| matches!(s, RingSegment::Line { .. })),
+        "expected line-only ring in {ring:?}"
+    );
+    let mut points = crate::test_support::ring_points(ring);
     points.pop();
     points
 }

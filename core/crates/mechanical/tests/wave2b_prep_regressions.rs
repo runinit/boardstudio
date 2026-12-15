@@ -10,17 +10,12 @@ use boardstudio_core_mechanical::model::{
     MechanicalConfiguration, MechanicalGasketAnchor, Operation, OutlineFeature, Part,
     PartDefinition, PlateMethod, Pose2, ProjectDoc, Side, Vec2, Vec3,
 };
+use boardstudio_core_mechanical_base::test_support::board_target;
 use boardstudio_model::mechanical::change::{
     BatteryChange, GasketSupportChange, MechanicalChange, MechanicalDimension, MechanicalEdit,
-    MechanicalTarget, MountChange,
+    MountChange,
 };
 use serde_json::json;
-
-fn board_target() -> MechanicalTarget {
-    MechanicalTarget::Board {
-        board_id: "board".into(),
-    }
-}
 
 fn test_board() -> Board {
     Board {

@@ -8,14 +8,6 @@ use crate::model::{
 use crate::test_support::*;
 use serde_json::Value;
 
-fn catalogue_part(source: &str) -> PartDefinition {
-    crate::generators::catalogue()
-        .unwrap()
-        .into_iter()
-        .find(|definition| definition.id.strip_prefix("generator:") == Some(source))
-        .unwrap()
-}
-
 #[test]
 fn mirrored_nice_view_stacks_on_the_mill_max_nice_nano_on_its_half() {
     use super::super::{MechanicalResolver, empty_assembly, keepouts::KeepoutKind};

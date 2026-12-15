@@ -3,8 +3,8 @@ use crate::geometry2d::{inside_outline, same_ring_points};
 use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
 pub(in crate::compilers) use crate::test_support::body;
 use crate::test_support::{
-    catalogue_definition, configuration, definition, part_at, rectangle, switch_document,
-    two_piece_spec, wedge_and_trim,
+    catalogue_definition, configuration, definition, part_at, rectangle, shell_overlap,
+    switch_document, two_piece_spec, wedge_and_trim,
 };
 
 #[test]
@@ -748,13 +748,7 @@ fn wave0_two_piece_is_flush_only_with_upward_skirt_and_no_overlap() {
 fn overlap_spec(drop_mm: f64) -> TwoPieceSpec {
     TwoPieceSpec {
         parting_seam_z: Some(3.0),
-        overlap: Some(ShellOverlapSpec {
-            drop_mm,
-            skirt_thickness_mm: 2.0,
-            radial_clearance_mm: 0.3,
-            edge_clearance_mm: 0.5,
-            seam_gasket: None,
-        }),
+        overlap: Some(shell_overlap(drop_mm, 0.3, None)),
         ..spec()
     }
 }

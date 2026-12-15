@@ -41,14 +41,10 @@ pub fn build_profile(input: ProfileInput) -> Result<ExactModel, String> {
         .iter()
         .enumerate()
         .map(|(index, region)| {
-            extrude_holed(
+            extrude_polygon(
                 &format!("region-{index}"),
-                ExactRing::from_polygon(&region.outer),
-                region
-                    .holes
-                    .iter()
-                    .map(|hole| ExactRing::from_polygon(hole))
-                    .collect(),
+                &region.outer,
+                &region.holes,
                 input.base_z,
                 z_max,
             )
@@ -77,9 +73,21 @@ pub fn bounds_of(points: impl IntoIterator<Item = [f64; 3]>) -> [[f64; 3]; 2] {
 
 /// Axis-aligned rectangle ring at `(x, y)` with size `w x h`.
 pub fn rectangle(x: f64, y: f64, w: f64, h: f64) -> Vec<Vec2> {
-    [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+    rectangle_bounds(x, y, x + w, y + h)
+}
+
+/// Use authored corners directly to avoid rounding a width back into an endpoint.
+pub fn rectangle_bounds(x: f64, y: f64, right: f64, top: f64) -> Vec<Vec2> {
+    [(x, y), (right, y), (right, top), (x, top)]
         .map(|(x, y)| Vec2 { x, y })
         .into()
+}
+
+pub fn rectangle_region(x: f64, y: f64, width: f64, height: f64) -> ProfileRegion {
+    ProfileRegion {
+        outer: rectangle(x, y, width, height),
+        holes: vec![],
+    }
 }
 
 /// A 20x16x4 plate with one central through-hole, the layered-case fixture.
@@ -95,6 +103,28 @@ pub fn plate() -> PreparedCaseIR {
     case.body.name = "Plate".into();
     case.body.thickness = 4.;
     case
+}
+
+/// Replaces the single occurrence of `before` with `after`, asserting uniqueness.
+#[track_caller]
+pub fn replace_once(source: &str, before: &str, after: &str) -> String {
+    assert_eq!(source.matches(before).count(), 1);
+    source.replacen(before, after, 1)
+}
+
+/// A plate-profile [`ExactModel`] over `regions` at `base_z..base_z + thickness`.
+pub fn plate_model(
+    base_z: f64,
+    thickness: f64,
+    regions: Vec<ProfileRegion>,
+) -> Result<ExactModel, String> {
+    build_profile(ProfileInput {
+        kind: ProfileKind::Plate,
+        base_z,
+        thickness,
+        wall_height: 0.0,
+        regions,
+    })
 }
 
 /// Asserts a builder rejects its input with an error containing every fragment.
@@ -129,7 +159,7 @@ pub fn exact_ring(points: &[(f64, f64)]) -> ExactRing {
 
 /// Exact axis-aligned rectangular ring from `(x0, y0)` to `(x1, y1)`.
 pub fn exact_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> ExactRing {
-    exact_ring(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    ExactRing::from_polygon(&rectangle_bounds(x0, y0, x1, y1))
 }
 
 /// Exact rounded-rectangle ring with corner radius `r`.
@@ -200,6 +230,25 @@ pub fn ops_case(ops: Vec<BodyOp>, allow_multi_shell: bool) -> PreparedCaseIR {
         },
         regions: Vec::new(),
     }
+}
+
+pub fn extrude_polygon(
+    id: &str,
+    outer: &[Vec2],
+    holes: &[Vec<Vec2>],
+    z_min: f64,
+    z_max: f64,
+) -> BodyOp {
+    extrude_holed(
+        id,
+        ExactRing::from_polygon(outer),
+        holes
+            .iter()
+            .map(|hole| ExactRing::from_polygon(hole))
+            .collect(),
+        z_min,
+        z_max,
+    )
 }
 
 pub fn extrude(id: &str, outer: ExactRing, z_min: f64, z_max: f64) -> BodyOp {

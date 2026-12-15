@@ -2,6 +2,7 @@ use crate::{
     profile::mesh_profile,
     test_support::{
         ProfileInput, ProfileKind, ProfileRegion, assert_rejected, bounds_of, build_profile,
+        plate_model,
     },
 };
 use boardstudio_contracts::Vec2;
@@ -394,20 +395,6 @@ fn render_conversion_rejects_nonzero_triangles_with_reversed_winding() {
     assert!(error.contains("render precision"), "{error}");
 }
 
-fn plate(
-    thickness: f64,
-    outer: Vec<Vec2>,
-    holes: Vec<Vec<Vec2>>,
-) -> Result<crate::profile::ExactModel, String> {
-    build_profile(ProfileInput {
-        kind: ProfileKind::Plate,
-        base_z: 0.,
-        thickness,
-        wall_height: 0.,
-        regions: vec![region(outer, holes)],
-    })
-}
-
 #[test]
 fn rejects_holes_that_touch_or_cross_the_exterior() {
     let exterior = vec![
@@ -430,7 +417,7 @@ fn rejects_holes_that_touch_or_cross_the_exterior() {
     ];
 
     for hole in [touching, crossing] {
-        let result = plate(1.0, exterior.clone(), vec![hole]);
+        let result = plate_model(0., 1., vec![region(exterior.clone(), vec![hole])]);
         assert!(result.is_err(), "boundary contact must be rejected");
     }
 }

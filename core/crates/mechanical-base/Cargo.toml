@@ -6,6 +6,11 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "BoardStudio Core mechanical foundation: profiles, rules, inputs, DFM, gaskets, keepouts, clearance, joints, and exact lowering."
 
+[features]
+# Test-only fixtures shared with downstream crates' tests. Enabled only through
+# dev-dependencies, never in production builds (see the test-support WASM guard).
+test-support = []
+
 [dependencies]
 boardstudio-model = { path = "../model" }
 boardstudio-core-kernel = { path = "../kernel" }

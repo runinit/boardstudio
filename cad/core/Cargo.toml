@@ -10,6 +10,9 @@ crate-type = ["rlib"]
 
 [features]
 bench-timing = []
+# Test-only fixtures shared with the integration suites. Enabled only through
+# dev-dependencies, never in production builds.
+test-support = []
 
 [dependencies]
 cadmpeg-codec-step = "=0.6.12"
@@ -26,6 +29,7 @@ step-p21 = "=0.1.1"
 serde = { version = "=1.0.229", features = ["derive"] }
 
 [dev-dependencies]
+boardstudio-cad = { path = ".", features = ["test-support"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

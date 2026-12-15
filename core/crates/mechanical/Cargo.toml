@@ -6,6 +6,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "BoardStudio Core mechanical editing, live interference evaluation, and full mechanical facade."
 
+[features]
+# Re-exports the mechanical-base test fixtures. Enabled only through dev-dependencies.
+test-support = ["boardstudio-core-mechanical-base/test-support"]
+
 [dependencies]
 boardstudio-model = { path = "../model" }
 boardstudio-core-kernel = { path = "../kernel" }
@@ -15,6 +19,9 @@ boardstudio-core-mirrored-half = { path = "../mirrored-half" }
 boardstudio-contracts = { path = "../../../contracts/rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+boardstudio-core-mechanical-base = { path = "../mechanical-base", features = ["test-support"] }
 
 [lints]
 workspace = true

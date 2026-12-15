@@ -2,8 +2,8 @@ use crate::export::export_step;
 use crate::test_support::{ProfileInput, ProfileKind, ProfileRegion, build_profile};
 use crate::test_support::{
     bounds_of, clip_plane, cross_bore, exact_rect, exact_ring, exact_rounded_rect, extrude,
-    extrude_holed, ops_case, perimeter_chamfer, perimeter_chamfer_with_normal,
-    rectangle as rect_poly, step_rabbet, subtract_cone, subtract_cylinder, subtract_prism,
+    extrude_holed, ops_case, perimeter_chamfer, perimeter_chamfer_with_normal, plate_model,
+    rectangle_region as rectangle, step_rabbet, subtract_cone, subtract_cylinder, subtract_prism,
     union_cylinder,
 };
 use boardstudio_contracts::{
@@ -43,26 +43,12 @@ fn step_holed_caps_label_only_the_exterior_as_outer() {
     assert_step_round_trip(&text, [[0., 0., 0.], [20., 16., 4.]], 7);
 }
 
-fn rectangle(x: f64, y: f64, width: f64, height: f64) -> ProfileRegion {
-    ProfileRegion {
-        outer: rect_poly(x, y, width, height),
-        holes: vec![],
-    }
-}
-
 fn plate_profile(
     base_z: f64,
     thickness: f64,
     regions: Vec<ProfileRegion>,
 ) -> crate::profile::ExactModel {
-    build_profile(ProfileInput {
-        kind: ProfileKind::Plate,
-        base_z,
-        thickness,
-        wall_height: 0.0,
-        regions,
-    })
-    .unwrap()
+    plate_model(base_z, thickness, regions).unwrap()
 }
 
 fn quarter_turn_pose() -> Pose3 {

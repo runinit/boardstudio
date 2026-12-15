@@ -25,6 +25,7 @@ zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate
 
 [dev-dependencies]
 boardstudio-core-engine = { path = ".", features = ["wire-json"] }
+boardstudio-core-mechanical = { path = "../mechanical", features = ["test-support"] }
 
 [[test]]
 name = "engine_integration"

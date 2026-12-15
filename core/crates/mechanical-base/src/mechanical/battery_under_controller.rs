@@ -936,15 +936,9 @@ mod tests {
     use super::*;
     use crate::mechanical::keepouts::KeepoutMap;
     use crate::test_support::{
-        board, definition, part_at, profile, rectangle, rigid_configuration, switch_document,
+        assert_close, board, definition, part_at, profile, rectangle, rigid_configuration,
+        switch_document,
     };
-
-    fn close(actual: f64, expected: f64) {
-        assert!(
-            (actual - expected).abs() < 1e-9,
-            "expected {expected}, got {actual}"
-        );
-    }
 
     const MILL_MAX_315: SocketKind = SocketKind::Assembly {
         pcb: PcbSocketPreset::MillMax315,
@@ -979,16 +973,12 @@ mod tests {
     }
 
     fn two_row_controller() -> ProjectDoc {
-        let definition = controller_definition(
-            "mcu",
-            vec![
-                row_group("left", -7.62, -12.7, 12),
-                row_group("right", 7.62, -12.7, 12),
-            ],
+        let (definition, part) = crate::test_support::two_row_controller(
+            20.0,
+            30.0,
+            PcbSocketPreset::MillMax315,
+            McuPinPreset::MachinedRoundPin,
         );
-        let mut part = part_at("mcu", "mcu", 20.0, 30.0);
-        part.side = Side::Back;
-        part.set_socket_kind(Some(MILL_MAX_315));
         switch_document(vec![part], vec![definition])
     }
 
@@ -1089,22 +1079,22 @@ mod tests {
     fn bottom_mount_resolves_a_below_pcb_corridor_with_exact_bands() {
         let document = two_row_controller();
         let (mount, corridor) = ready_mount(&document);
-        close(mount.standoff_mm(), 2.41);
-        close(mount.seating_plane_z(), -1.6 - 2.41);
-        close(corridor.z_range.0, -1.6 - 2.41);
-        close(corridor.z_range.1, -1.6);
-        close(corridor.height_mm, 2.41);
+        assert_close(mount.standoff_mm(), 2.41);
+        assert_close(mount.seating_plane_z(), -1.6 - 2.41);
+        assert_close(corridor.z_range.0, -1.6 - 2.41);
+        assert_close(corridor.z_range.1, -1.6);
+        assert_close(corridor.height_mm, 2.41);
         // Back-side X mirror keeps the symmetric corridor centered on 20.0.
         let (lo, hi) = crate::geometry2d::points_bounds(&corridor.polygon_board);
-        close(lo.x, 20.0 - 6.35);
-        close(hi.x, 20.0 + 6.35);
-        close(lo.y, 30.0 - 12.7);
-        close(hi.y, 30.0 + 15.24);
+        assert_close(lo.x, 20.0 - 6.35);
+        assert_close(hi.x, 20.0 + 6.35);
+        assert_close(lo.y, 30.0 - 12.7);
+        assert_close(hi.y, 30.0 + 15.24);
         // The cell band anchors at the supporting PCB face toward seating.
         let band = under_controller_expected_band(&mount, &corridor_cell());
-        close(band.0, -2.6);
-        close(band.1, -1.6);
-        close(
+        assert_close(band.0, -2.6);
+        assert_close(band.1, -1.6);
+        assert_close(
             under_controller_usable_height_mm(&corridor, 0.3),
             2.41 - 0.3 - UNDER_CONTROLLER_LEAD_CLEARANCE_MM,
         );
@@ -1213,8 +1203,8 @@ mod tests {
         assert!(check.is_feasible(), "{:?}", check.diagnostics);
         assert!(check.solver_findings.is_empty());
         assert!(check.corridor_web_mm > 0.0, "web {}", check.corridor_web_mm);
-        close(check.expected_band.0, -2.6);
-        close(check.expected_band.1, -1.6);
+        assert_close(check.expected_band.0, -2.6);
+        assert_close(check.expected_band.1, -1.6);
     }
 
     #[test]
@@ -1278,8 +1268,8 @@ mod tests {
             resolved.mount.expect("mount"),
             resolved.corridor.expect("corridor"),
         );
-        close(corridor.z_range.0, 0.0);
-        close(corridor.z_range.1, 2.41);
+        assert_close(corridor.z_range.0, 0.0);
+        assert_close(corridor.z_range.1, 2.41);
         let config = rigid_configuration("board");
         let check = check_under_controller_fit(&corridor_cell(), &mount, &corridor, &config);
         assert!(codes(&check.diagnostics).contains(&"battery-under-controller-above-pcb"));
@@ -1288,8 +1278,8 @@ mod tests {
             BatteryBlockReason::ObstacleIntersection(hit) if hit.owner_id == "mcu:above-pcb"
         )));
         let band = under_controller_expected_band(&mount, &corridor_cell());
-        close(band.0, 0.0);
-        close(band.1, 1.0);
+        assert_close(band.0, 0.0);
+        assert_close(band.1, 1.0);
     }
 
     #[test]
@@ -1302,8 +1292,8 @@ mod tests {
         assert!(under_controller_drift_mm(&cell, &corridor) > 10.0);
         let seated = recenter_battery_in_corridor(&cell, &corridor);
         assert_eq!(under_controller_drift_mm(&seated, &corridor), 0.0);
-        close(seated.cable_exit.x - seated.at.x, 2.0);
-        close(seated.cable_exit.y - seated.at.y, 1.0);
+        assert_close(seated.cable_exit.x - seated.at.x, 2.0);
+        assert_close(seated.cable_exit.y - seated.at.y, 1.0);
         let (lo, hi) = crate::geometry2d::points_bounds(&corridor.polygon_board);
         assert_eq!(
             seated.at,

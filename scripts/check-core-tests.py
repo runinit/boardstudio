@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Fail when a Core or Footprints test file is not compiled by any test target.
+"""Fail when an `autotests = false` package test file is not compiled by any test target.
 
-Both packages set `autotests = false`, so a file dropped into their tests directory runs only when
-a `[[test]]` target names it or one of the `[[test]]` roots declares it as a module, with
-`#[path = "..."]` or a plain `mod name;`. An unregistered file passes every check and never runs.
+Every package in PACKAGES sets `autotests = false`, so a file dropped into its tests directory
+runs only when a `[[test]]` target names it or one of the `[[test]]` roots declares it as a
+module, with `#[path = "..."]` or a plain `mod name;`. An unregistered file passes every check
+and never runs.
 
 Usage: check-core-tests.py [ROOT]
 """
@@ -15,7 +16,14 @@ import re
 import sys
 import tomllib
 
-PACKAGES = ("core", "footprints")
+PACKAGES = (
+    "application",
+    "cad/core",
+    "core",
+    "core/crates/engine",
+    "core/crates/model",
+    "footprints",
+)
 # An optional `#[path = "..."]` directly before a `mod name;` declaration.
 MODULE = re.compile(r'(?:#\[path\s*=\s*"([^"]+)"\s*\]\s*)?(?:pub\s+)?mod\s+(\w+)\s*;')
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
@@ -37,19 +45,21 @@ def registered(package: Path) -> set[Path]:
     return {package / path for path in paths}
 
 
-def unregistered_in_package(package: Path) -> list[str]:
-    tests = f"{package.name}/tests"
-    known = registered(package)
+def unregistered_in_package(root: Path, package: str) -> list[str]:
+    directory = root / package
+    slug = package.replace("/", "-")
+    tests = f"{package}/tests"
+    known = registered(directory)
     return [
-        f"unregistered-{package.name}-test: {tests}/{file.name} — never compiled; add "
+        f"unregistered-{slug}-test: {tests}/{file.name} — never compiled; add "
         f'`#[path = "{file.name}"] mod {file.stem};` to {tests}/integration.rs or a [[test]] target'
-        for file in test_files(package)
+        for file in test_files(directory)
         if file not in known
     ]
 
 
 def unregistered_tests(root: Path) -> list[str]:
-    return [message for package in PACKAGES for message in unregistered_in_package(root / package)]
+    return [message for package in PACKAGES for message in unregistered_in_package(root, package)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     if messages:
         return 1
     for package in PACKAGES:
-        print(f"{package.capitalize()} test registration check passed: {len(test_files(root / package))} files.")
+        print(f"{package} test registration check passed: {len(test_files(root / package))} files.")
     return 0
 
 

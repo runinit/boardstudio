@@ -1,12 +1,5 @@
 use super::*;
-use crate::test_support::battery as battery_fixture;
-
-fn close(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() < 1e-9,
-        "expected {expected}, got {actual}"
-    );
-}
+use crate::test_support::{assert_close, battery as battery_fixture};
 
 fn cell(angle_deg: f64) -> MechanicalBattery {
     MechanicalBattery {
@@ -34,16 +27,16 @@ fn local_frame_is_exact_identity_at_zero_and_orthonormal_when_rotated() {
         (Vec2 { x: 1.0, y: 0.0 }, Vec2 { x: 0.0, y: 1.0 },)
     );
     let (x_axis, y_axis) = battery_local_frame(90.0);
-    close(x_axis.x, 0.0);
-    close(x_axis.y, 1.0);
-    close(y_axis.x, -1.0);
-    close(y_axis.y, 0.0);
+    assert_close(x_axis.x, 0.0);
+    assert_close(x_axis.y, 1.0);
+    assert_close(y_axis.x, -1.0);
+    assert_close(y_axis.y, 0.0);
     let (x_axis, y_axis) = battery_local_frame(30.0);
     let theta = 30.0f64.to_radians();
-    close(x_axis.x, theta.cos());
-    close(x_axis.y, theta.sin());
-    close(y_axis.x, -theta.sin());
-    close(y_axis.y, theta.cos());
+    assert_close(x_axis.x, theta.cos());
+    assert_close(x_axis.y, theta.sin());
+    assert_close(y_axis.x, -theta.sin());
+    assert_close(y_axis.y, theta.cos());
 }
 
 #[test]
@@ -61,14 +54,14 @@ fn edge_exits_keep_placement_order_and_rotate_with_the_cell() {
         ]
     );
     let rotated = battery_edge_exits(at, size, 90.0, 2.0);
-    close(rotated[0].x, 1.0);
-    close(rotated[0].y, 14.0);
-    close(rotated[1].x, 1.0);
-    close(rotated[1].y, -10.0);
-    close(rotated[2].x, -6.0);
-    close(rotated[2].y, 2.0);
-    close(rotated[3].x, 8.0);
-    close(rotated[3].y, 2.0);
+    assert_close(rotated[0].x, 1.0);
+    assert_close(rotated[0].y, 14.0);
+    assert_close(rotated[1].x, 1.0);
+    assert_close(rotated[1].y, -10.0);
+    assert_close(rotated[2].x, -6.0);
+    assert_close(rotated[2].y, 2.0);
+    assert_close(rotated[3].x, 8.0);
+    assert_close(rotated[3].y, 2.0);
 }
 
 #[test]
@@ -87,8 +80,8 @@ fn rotated_envelope_matches_the_rotated_cell_corners() {
         Vec2 { x: -4.0, y: 12.0 },
         Vec2 { x: -4.0, y: -8.0 },
     ]) {
-        close(actual.x, expected.x);
-        close(actual.y, expected.y);
+        assert_close(actual.x, expected.x);
+        assert_close(actual.y, expected.y);
     }
 }
 
@@ -102,11 +95,11 @@ fn rotated_battery_exit_rotates_the_exit_about_the_cell() {
         Vec2 { x: 12.0, y: 0.0 }
     );
     let rotated = rotated_battery_exit(&battery, 90.0);
-    close(rotated.x, 0.0);
-    close(rotated.y, 12.0);
+    assert_close(rotated.x, 0.0);
+    assert_close(rotated.y, 12.0);
     battery.angle_deg = 90.0;
-    close(rotated_battery_exit(&battery, 90.0).x, 12.0);
-    close(rotated_battery_exit(&battery, 90.0).y, 0.0);
+    assert_close(rotated_battery_exit(&battery, 90.0).x, 12.0);
+    assert_close(rotated_battery_exit(&battery, 90.0).y, 0.0);
 }
 
 #[test]
@@ -138,13 +131,13 @@ fn resized_battery_exit_keeps_the_same_cell_edge_after_rotation() {
         z: 6.0,
     };
     let axis_aligned = resized_battery_exit(&battery, resized);
-    close(axis_aligned.x, 17.0);
-    close(axis_aligned.y, 0.0);
+    assert_close(axis_aligned.x, 17.0);
+    assert_close(axis_aligned.y, 0.0);
     battery.angle_deg = 90.0;
     battery.cable_exit = Vec2 { x: 0.0, y: 12.0 };
     let rotated = resized_battery_exit(&battery, resized);
-    close(rotated.x, 0.0);
-    close(rotated.y, 17.0);
+    assert_close(rotated.x, 0.0);
+    assert_close(rotated.y, 17.0);
     battery.cable_exit = Vec2 { x: 1.0, y: 2.0 };
     assert_eq!(
         resized_battery_exit(&battery, resized),

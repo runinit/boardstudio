@@ -18,8 +18,12 @@ pub use profile::{
     mesh_profile_for_analysis, mesh_profile_for_export, mesh_profile_with_retries,
 };
 
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    feature = "test-support",
+    allow(clippy::unwrap_used, clippy::expect_used)
+)]
+pub mod test_support;
 
 mod step;
 mod vec3;

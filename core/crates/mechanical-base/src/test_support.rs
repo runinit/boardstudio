@@ -7,6 +7,7 @@
 //! or aliasing.
 
 pub use crate::case::readers::BodyDetails;
+use crate::mechanical::MechanicalTarget;
 use crate::model::*;
 use serde_json::json;
 
@@ -183,6 +184,15 @@ pub fn mounting_hole_template() -> PartDefinition {
     catalogue_definition("ceoloide/mounting_hole_npth")
 }
 
+/// The bundled catalogue entry whose id is `generator:{source}`.
+pub fn catalogue_part(source: &str) -> PartDefinition {
+    crate::generators::catalogue()
+        .unwrap()
+        .into_iter()
+        .find(|definition| definition.id.strip_prefix("generator:") == Some(source))
+        .unwrap()
+}
+
 /// A part definition; `generator` is an optional `(source, parameters)` pair.
 pub fn definition(
     id: &str,
@@ -296,6 +306,13 @@ pub fn hardware(
         instances,
         boards: vec![],
         pairs: vec![],
+    }
+}
+
+/// The `board` [`MechanicalTarget`] every edit-suite test addresses.
+pub fn board_target() -> MechanicalTarget {
+    MechanicalTarget::Board {
+        board_id: "board".into(),
     }
 }
 
@@ -509,6 +526,22 @@ pub fn wedge_and_trim(
     (wedge, trim_origin, trim_normal)
 }
 
+/// Shell overlap with the shared 2.0 mm skirt and 0.5 mm edge seat.
+/// Suites pin the drop, the radial clearance, and the optional seam seal.
+pub fn shell_overlap(
+    drop_mm: f64,
+    radial_clearance_mm: f64,
+    seam_gasket: Option<SeamGasketSpec>,
+) -> ShellOverlapSpec {
+    ShellOverlapSpec {
+        drop_mm,
+        skirt_thickness_mm: 2.0,
+        radial_clearance_mm,
+        edge_clearance_mm: 0.5,
+        seam_gasket,
+    }
+}
+
 pub fn two_piece_spec(
     bezel_margin: f64,
     lip: Option<AlignmentLipSpec>,
@@ -571,6 +604,37 @@ pub fn assert_close(actual: f64, expected: f64) {
 pub fn assert_point(actual: Vec2, expected: Vec2) {
     assert_close(actual.x, expected.x);
     assert_close(actual.y, expected.y);
+}
+
+/// Start and all segment endpoints, including the closing vertex.
+pub fn ring_points(ring: &ExactRing) -> Vec<Vec2> {
+    let mut points = vec![ring.start];
+    for segment in &ring.segments {
+        points.push(match *segment {
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => end,
+        });
+    }
+    points
+}
+
+/// Every [`BodyOp::SubtractPrism`] on a body as `(ring, z_min, z_max, semantic)`
+/// in op order. Callers filter by tag: port suites keep
+/// [`FeatureSemantic::PortCutout`], display suites any tagged cut.
+pub fn prism_cuts(body: &CaseIR) -> Vec<(&ExactRing, f64, f64, Option<FeatureSemantic>)> {
+    body.body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => Some((ring, *z_min, *z_max, *semantic)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Two-region split switch document (`left`/`right`) with 60x`height` contours

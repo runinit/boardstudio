@@ -124,12 +124,6 @@ fn assert_battery_regenerates_case(mut document: ProjectDoc, target: MechanicalT
     );
 }
 
-fn board_target() -> MechanicalTarget {
-    MechanicalTarget::Board {
-        board_id: "board".into(),
-    }
-}
-
 #[test]
 fn a_battery_on_a_board_away_from_the_origin_lands_inside_its_outline() {
     let mut configuration = edit_configuration();

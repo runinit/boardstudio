@@ -16,6 +16,7 @@ use boardstudio_core_engine::model::{
     PhysicalBoardInstance, Pose2, ProjectDoc, Side, Vec2,
 };
 use boardstudio_core_engine::{CommittedScene, CoreEngine};
+use boardstudio_core_mechanical::test_support::board_target;
 use serde_json::json;
 
 /// The generated closure-clearance part prefix of `mechanical::clearance`.
@@ -224,12 +225,6 @@ fn mirror_document() -> ProjectDoc {
         pairs: vec![],
     });
     doc
-}
-
-fn board_target() -> MechanicalTarget {
-    MechanicalTarget::Board {
-        board_id: "board".into(),
-    }
 }
 
 fn correspondence() -> MechanicalFeatureCorrespondence {

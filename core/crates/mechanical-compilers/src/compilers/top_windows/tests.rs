@@ -3,8 +3,8 @@ use crate::geometry2d::points_bounds;
 use crate::mechanical::resolve;
 use crate::test_support::{
     assert_prepares, body, body_by_role, body_in, catalogue_definition, configuration, definition,
-    framed_sandwich_layers, part_at, part_full, rect_points, rectangle, rectangle_gasket_fixture,
-    switch_document, two_piece_spec,
+    framed_sandwich_layers, part_at, part_full, prism_cuts, rect_points, rectangle,
+    rectangle_gasket_fixture, ring_points, switch_document, two_piece_spec,
 };
 
 const DISPLAY_X: f64 = 50.0;
@@ -30,39 +30,22 @@ struct Cut {
     height: f64,
 }
 
-fn ring_points(ring: &ExactRing) -> Vec<Vec2> {
-    let mut points = vec![ring.start];
-    for segment in &ring.segments {
-        points.push(match *segment {
-            RingSegment::Line { end } | RingSegment::Arc { end, .. } => end,
-        });
-    }
-    points
-}
-
 /// Tagged cuts on a body from its lowered [`BodyOp::SubtractPrism`] ops.
 fn cuts(body: &CaseIR) -> Vec<Cut> {
-    let mut out = Vec::new();
-    for op in &body.body.ops {
-        if let BodyOp::SubtractPrism {
-            ring,
-            z_min,
-            z_max,
-            semantic: Some(semantic),
-            ..
-        } = op
-        {
+    prism_cuts(body)
+        .into_iter()
+        .filter_map(|(ring, z_min, z_max, semantic)| {
+            let semantic = semantic?;
             let (min, max) = points_bounds(&ring_points(ring));
-            out.push(Cut {
-                semantic: *semantic,
+            Some(Cut {
+                semantic,
                 min,
                 max,
-                z: *z_min,
+                z: z_min,
                 height: z_max - z_min,
-            });
-        }
-    }
-    out
+            })
+        })
+        .collect()
 }
 
 fn close(actual: f64, expected: f64) -> bool {

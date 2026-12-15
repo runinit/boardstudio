@@ -41,6 +41,16 @@ class CoreTestRegistrationTests(unittest.TestCase):
         self.write("footprints/tests/golden_forms.rs", "")
         self.write("footprints/tests/common.rs", "")
         self.write("footprints/tests/performance.rs", "")
+        for package, suite in [
+            ("application", "session_edits"),
+            ("cad/core", "layered_case"),
+            ("core/crates/engine", "mechanical_through_engine"),
+            ("core/crates/model", "mechanical_pair"),
+        ]:
+            self.write(f"{package}/Cargo.toml", CARGO)
+            self.write(f"{package}/tests/integration.rs", f'mod {suite};\n')
+            self.write(f"{package}/tests/{suite}.rs", "")
+            self.write(f"{package}/tests/performance.rs", "")
 
     def write(self, name: str, text: str):
         path = self.root / name
@@ -116,6 +126,28 @@ class CoreTestRegistrationTests(unittest.TestCase):
     def test_a_dot_slash_target_path_is_normalised(self):
         self.write("core/Cargo.toml", CARGO.replace("tests/performance.rs", "./tests/performance.rs"))
         self.assertEqual(check.unregistered_tests(self.root), [])
+
+    def test_reports_orphans_in_every_extended_package_with_slashed_paths(self):
+        for package in ["application", "cad/core", "core/crates/engine", "core/crates/model"]:
+            self.write(f"{package}/tests/orphan.rs", "")
+        self.assertEqual(check.unregistered_tests(self.root), [
+            'unregistered-application-test: application/tests/orphan.rs — never compiled; add '
+            '`#[path = "orphan.rs"] mod orphan;` to application/tests/integration.rs or a [[test]] target',
+            'unregistered-cad-core-test: cad/core/tests/orphan.rs — never compiled; add '
+            '`#[path = "orphan.rs"] mod orphan;` to cad/core/tests/integration.rs or a [[test]] target',
+            'unregistered-core-crates-engine-test: core/crates/engine/tests/orphan.rs — never compiled; add '
+            '`#[path = "orphan.rs"] mod orphan;` to core/crates/engine/tests/integration.rs or a [[test]] target',
+            'unregistered-core-crates-model-test: core/crates/model/tests/orphan.rs — never compiled; add '
+            '`#[path = "orphan.rs"] mod orphan;` to core/crates/model/tests/integration.rs or a [[test]] target',
+        ])
+
+    def test_nested_package_names_never_collide_with_top_level_core(self):
+        self.write("cad/core/tests/orphan.rs", "")
+        self.write("core/tests/orphan.rs", "")
+        issues = check.unregistered_tests(self.root)
+        self.assertEqual(len(issues), 2)
+        self.assertTrue(issues[0].startswith("unregistered-cad-core-test: cad/core/tests/orphan.rs"))
+        self.assertTrue(issues[1].startswith("unregistered-core-test: core/tests/orphan.rs"))
 
     def test_main_exits_one_with_each_issue_and_zero_when_clean(self):
         errors = io.StringIO()
