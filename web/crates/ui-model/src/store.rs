@@ -174,14 +174,6 @@ mod reactive {
     ///
     /// All fields are `Copy` handles (`Signal`, `Memo`, `CopyValue`), so closures and
     /// `use_callback` capture `AppStore` by value without `.clone()` ceremony.
-    /// Snapshot-derived workspace frame shared by Layout, PCB, Keymap, and Keycaps views.
-    pub struct WorkspaceFrame {
-        pub model: Rc<boardstudio_application::ReadModel>,
-        pub document: Arc<ProjectDoc>,
-        pub scene: Arc<SceneDelta>,
-        pub owner: crate::state::LayoutOwnerIdentity,
-    }
-
     #[derive(Clone, Copy)]
     pub struct AppStore {
         runtime: CopyValue<Rc<Runtime>>,
@@ -486,37 +478,19 @@ mod reactive {
                 .unwrap_or_else(|| snapshot.document.clone())
         }
 
-        /// Snapshot-derived frame (`model`, `document`, `scene`, `owner`) for a
-        /// workspace with a fixed `Workspace` identity (does not subscribe to `store.workspace`).
-        pub fn workspace_frame(
-            self,
-            snapshot: &AcceptedSnapshot,
-            workspace: Workspace,
-        ) -> WorkspaceFrame {
-            let runtime = self.runtime();
-            let model = Rc::new(runtime.model());
-            let document = self.resolved_document_or(snapshot);
-            let scene = model
-                .display_preview
-                .clone()
-                .unwrap_or_else(|| snapshot.scene.clone());
-            let owner = crate::selection::layout_owner_for_workspace(&runtime, workspace);
-            WorkspaceFrame {
-                model,
-                document,
-                scene,
-                owner,
-            }
+        /// Subscribe to preview changes, falling back to this render's accepted scene.
+        pub fn displayed_scene(self, snapshot: &AcceptedSnapshot) -> Arc<SceneDelta> {
+            self.display_preview
+                .read()
+                .as_ref()
+                .map_or_else(|| snapshot.scene.clone(), |p| p.0.clone())
         }
 
         /// Switch the active workspace. Transition side effects (`return_workspace`,
         /// panel defaults, PCB `cancel_scoped`, `CanvasEvent::WorkspaceChanged`) belong
         /// solely to the `WorkbenchApp` shell effect in `web/src/shell.rs`, so
         /// this only flips the `workspace` signal when it actually changes.
-        ///
-        /// `_explicit_panel_reveal` is retained so existing callers compile unchanged;
-        /// it no longer affects panel behavior.
-        pub fn set_workspace(self, next: Workspace, _explicit_panel_reveal: bool) {
+        pub fn set_workspace(self, next: Workspace) {
             set_if_changed(self.workspace, next);
         }
 
@@ -534,7 +508,7 @@ mod reactive {
             } else {
                 Workspace::Export
             };
-            self.set_workspace(next, false);
+            self.set_workspace(next);
         }
 
         /// Push targeted slice updates from `Runtime` into `AppStore` signals.
@@ -957,17 +931,23 @@ mod reactive {
 
             // Presence memos flip false -> true once and stay quiet across repeated drag frames.
             let mut store = counts.store.get().unwrap();
-            let scene = rt.model().accepted.as_ref().unwrap().scene.clone();
+            let snapshot = store.accepted_snapshot().unwrap();
+            let scene = snapshot.scene.clone();
             let rescene = Arc::new((*scene).clone());
             assert!(!Arc::ptr_eq(&scene, &rescene));
             store.display_preview.set(Some(PtrArc(scene)));
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            store.display_preview.set(Some(PtrArc(rescene)));
+            store.display_preview.set(Some(PtrArc(rescene.clone())));
+            assert!(Arc::ptr_eq(&store.displayed_scene(&snapshot), &rescene));
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(counts.preview.get(), 2);
             store.display_preview.set(None);
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(counts.preview.get(), 3);
+            assert!(Arc::ptr_eq(
+                &store.displayed_scene(&snapshot),
+                &snapshot.scene
+            ));
 
             let g = GestureView {
                 pointer_id: 1,
@@ -991,11 +971,19 @@ mod reactive {
             assert_eq!(counts.gesture.get(), 3);
 
             // Navigate bumps scope_epoch; close transitions lifecycle.
+            let owner =
+                crate::selection::workspace_owner(rt.scope(), Some(&snapshot), Workspace::Layout);
+            let current =
+                || crate::selection::layout_owner_is_current(&rt, store.workspace, &owner);
+            assert!(current());
             let before_epoch = rt.scope_epoch();
             rt.navigate("board-2".into(), None).unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert!(rt.scope_epoch() > before_epoch);
             assert_eq!(counts.scope.get(), 2);
+            rt.navigate("board-1".into(), None).unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert!(!current(), "a return to the same board starts a new visit");
 
             rt.close();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);

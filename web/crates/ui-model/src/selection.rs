@@ -2,7 +2,7 @@ use crate::Workspace;
 use crate::runtime::Runtime;
 pub use crate::scope_transition::ScopeTransition;
 use crate::tree::{self as objects, ScopedTreeContext, TreeContext};
-use boardstudio_application::{Scope, SelectionMode};
+use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -477,14 +477,18 @@ pub fn layout_owner_for_workspace(
     runtime: &Runtime,
     workspace: Workspace,
 ) -> crate::state::LayoutOwnerIdentity {
-    let model = runtime.model();
+    runtime.with_model(|model| workspace_owner(runtime.scope(), model.accepted.as_ref(), workspace))
+}
+
+pub fn workspace_owner(
+    scope: Option<Scope>,
+    snapshot: Option<&AcceptedSnapshot>,
+    workspace: Workspace,
+) -> crate::state::LayoutOwnerIdentity {
     crate::state::LayoutOwnerIdentity {
-        scope: runtime.scope(),
-        token: model.accepted.as_ref().map(|snapshot| snapshot.token),
-        revision: model
-            .accepted
-            .as_ref()
-            .map(|snapshot| snapshot.document.revision),
+        scope,
+        token: snapshot.map(|s| s.token),
+        revision: snapshot.map(|s| s.document.revision),
         workspace,
     }
 }

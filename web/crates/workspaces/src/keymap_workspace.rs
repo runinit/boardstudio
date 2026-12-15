@@ -17,7 +17,7 @@ use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     finding_navigation::KeycapsFitState,
-    selection::{SelectionAdapter, active_board_scope_matches},
+    selection::{self, SelectionAdapter, active_board_scope_matches},
     state::{Assembly3dMode, LayoutOwnerIdentity},
     tree::accepted_board_contours,
     use_app_store,
@@ -96,8 +96,9 @@ fn KeymapWorkspaceBody(
         move || instance_selection.is_current(&runtime.model())
     });
     let model = runtime.model();
-    let layout_owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
-        &runtime,
+    let layout_owner = selection::workspace_owner(
+        Some(render_scope.clone()),
+        Some(&snapshot),
         Workspace::Keymap,
     );
     let current_scope = Some(render_scope.clone());
@@ -461,12 +462,9 @@ fn KeymapStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let boardstudio_web_ui_model::store::WorkspaceFrame {
-        model,
-        document,
-        scene,
-        ..
-    } = store.workspace_frame(&snapshot, Workspace::Keymap);
+    let model = store.runtime().model();
+    let document = store.resolved_document_or(&snapshot);
+    let scene = store.displayed_scene(&snapshot);
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
     let target_z = use_memo(use_reactive(
         (&document_key, &render_scope.board_id),

@@ -92,7 +92,6 @@ fn LayoutWorkspaceBody(
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:layout_mount");
     let store = use_app_store();
     let _ = store.selection.read();
-    let _ = store.display_preview.read();
     let session_snap_guide = store.snap_guide.read().clone();
 
     let bundle = use_context::<LayoutRuntimeHandle>().current();
@@ -130,12 +129,14 @@ fn LayoutWorkspaceBody(
         }
     });
 
-    let boardstudio_web_ui_model::store::WorkspaceFrame {
-        model,
-        document,
-        scene,
-        owner,
-    } = store.workspace_frame(&snapshot, Workspace::Layout);
+    let model = Rc::new(runtime.model());
+    let document = store.resolved_document_or(&snapshot);
+    let scene = store.displayed_scene(&snapshot);
+    let owner = selection::workspace_owner(
+        Some(render_scope.clone()),
+        Some(&snapshot),
+        Workspace::Layout,
+    );
 
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,

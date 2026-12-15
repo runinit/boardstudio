@@ -65,7 +65,6 @@ fn PcbWorkspaceBody(
     let store = use_app_store();
     let runtime = store.runtime();
     let _ = store.selection.read();
-    let _ = store.display_preview.read();
     let _ = store.snap_guide.read();
     let _ = store.instance_selection.0.read();
 
@@ -80,12 +79,11 @@ fn PcbWorkspaceBody(
     let selection_kind =
         try_use_context::<ActiveSelectionKind>().map_or(fallback_selection_kind, |slot| slot.0);
 
-    let boardstudio_web_ui_model::store::WorkspaceFrame {
-        model,
-        document,
-        scene,
-        owner: layout_owner,
-    } = store.workspace_frame(&snapshot, Workspace::Pcb);
+    let model = runtime.model();
+    let document = store.resolved_document_or(&snapshot);
+    let scene = store.displayed_scene(&snapshot);
+    let layout_owner =
+        selection::workspace_owner(Some(render_scope.clone()), Some(&snapshot), Workspace::Pcb);
     let on_view_mode = design_consumer_view_mode_handler(
         runtime.clone(),
         store.workspace,

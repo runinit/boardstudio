@@ -226,7 +226,7 @@ pub(super) fn use_placement_and_bridge(
                 return;
             }
             on_place.call(source);
-            store.set_workspace(Workspace::Layout, false);
+            store.set_workspace(Workspace::Layout);
             layout_assembly_3d.set(false);
             selected_context.set(None);
             anchor_scope.set(None);

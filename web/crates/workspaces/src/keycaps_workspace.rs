@@ -22,7 +22,7 @@ use boardstudio_web_ui_model::{
     finding_navigation::{
         FindingNavigationRequest, FindingNavigationTarget, KeycapsFitSource, KeycapsFitState,
     },
-    selection::{SelectionAdapter, active_board_scope_matches},
+    selection::{self, SelectionAdapter, active_board_scope_matches},
     state::{Assembly3dMode, LayoutOwnerIdentity},
     tree::{TreeSelectRequest, accepted_board_contours, component_context_for_finding_part},
     use_app_store,
@@ -146,8 +146,9 @@ fn KeycapsWorkspaceBody(
     let instance_selection = store.instance_selection;
     let model = runtime.model();
     let document = store.resolved_document_or(&snapshot);
-    let layout_owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
-        &runtime,
+    let layout_owner = selection::workspace_owner(
+        Some(render_scope.clone()),
+        Some(&snapshot),
         Workspace::Keycaps,
     );
     let fit = use_clearance_assessment(&model, Some(&render_scope));
@@ -378,12 +379,9 @@ fn KeycapsStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let boardstudio_web_ui_model::store::WorkspaceFrame {
-        model,
-        document,
-        scene,
-        ..
-    } = store.workspace_frame(&snapshot, Workspace::Keycaps);
+    let model = store.runtime().model();
+    let document = store.resolved_document_or(&snapshot);
+    let scene = store.displayed_scene(&snapshot);
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
     let selected_ids: BTreeSet<_> = store.selection.read().part_ids.iter().cloned().collect();
     // Memoized world-space bounds and midplane: `use_workspace_canvas` and
