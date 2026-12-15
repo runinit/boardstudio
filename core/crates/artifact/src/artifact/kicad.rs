@@ -7,8 +7,9 @@ pub use generation::{export, preview};
 pub use output::{finish_export, finish_preview};
 pub use planning::{prepare_export, prepare_preview};
 pub use socket_hardware::{
-    SocketModelEmission, append_socket_models, mounting_bom_for_board, mounting_bom_items,
-    parametric_socket_models_for_board, socket_hardware_pieces, socket_model_emissions,
+    BoardSocketHardware, SocketModelEmission, append_socket_models, mounting_bom_for_board,
+    mounting_bom_items, parametric_socket_models_for_board, socket_hardware_pieces,
+    socket_model_emissions,
 };
 
 use super::{ArtifactError, ArtifactErrorCode, deterministic_uuid, sexpr};

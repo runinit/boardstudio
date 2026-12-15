@@ -73,6 +73,21 @@ pub struct ResolvedSocketGroup {
     pub housing_board: Vec<Vec<Vec2>>,
 }
 
+/// Resolved face-relative hardware dimensions (mm) for one socketed mount.
+///
+/// Captures the clamped support-side housing, seating-side retained carrier,
+/// pin protrusion beyond the daughterboard, and full pin span above the
+/// support face so mechanical occupancy, KiCad pieces/BOM, and parametric 3D
+/// models share one calculation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SocketHardwareDimensions {
+    pub housing_height_mm: f64,
+    pub carrier_height_mm: f64,
+    pub pin_protrusion_mm: f64,
+    pub pin_top_mm: f64,
+    pub has_pins: bool,
+}
+
 /// Unified socketed-MCU assembly for one placed part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedPartMount {
@@ -143,6 +158,31 @@ impl ResolvedPartMount {
     /// Only paired assemblies explicitly request physical mounting hardware.
     pub fn has_hardware(&self) -> bool {
         matches!(self.socket, SocketKind::Assembly { .. }) && self.standoff_mm > 1e-9
+    }
+    /// Resolved hardware dimensions for an active assembly mount, or `None`
+    /// when the socket produces no physical hardware.
+    pub fn hardware_dimensions(&self) -> Option<SocketHardwareDimensions> {
+        if !self.has_hardware() {
+            return None;
+        }
+        let carrier_height_mm = if has_carrier(self.socket) {
+            CARRIER_HEIGHT_MM.min(self.standoff_mm)
+        } else {
+            0.0
+        };
+        let housing_height_mm = housing_height_mm(self.socket)
+            .min(self.standoff_mm)
+            .min((self.standoff_mm - carrier_height_mm).max(0.0));
+        let pin_protrusion_mm = pin_protrusion_mm(self.socket);
+        let has_pins = has_pins(self.socket);
+        let pin_top_mm = self.standoff_mm + MCU_BOARD_THICKNESS_MM + pin_protrusion_mm;
+        Some(SocketHardwareDimensions {
+            housing_height_mm,
+            carrier_height_mm,
+            pin_protrusion_mm,
+            pin_top_mm,
+            has_pins,
+        })
     }
 }
 
@@ -616,63 +656,48 @@ fn pin_square(at: Vec2) -> Option<Vec<Vec2>> {
 /// the supporting board, whose thickness is the nominal primary PCB
 /// thickness (parent boards are not modeled separately in Wave 1A).
 pub fn occupancy_volumes(mount: &ResolvedPartMount) -> Vec<MountOccupancy> {
-    if !mount.has_hardware() {
+    let Some(dims) = mount.hardware_dimensions() else {
         return Vec::new();
-    }
+    };
     let support = mount.support_face_z();
     let seating = mount.seating_plane_z;
     let top = mount.mounting_face == Band::PcbTop;
-    let carrier_h = if has_carrier(mount.socket) {
-        CARRIER_HEIGHT_MM.min(mount.standoff_mm)
-    } else {
-        0.0
-    };
-    let housing_h = housing_height_mm(mount.socket)
-        .min(mount.standoff_mm)
-        .min((mount.standoff_mm - carrier_h).max(0.0));
-    let protrusion = pin_protrusion_mm(mount.socket);
-    let pins = has_pins(mount.socket);
     let mut volumes = Vec::new();
+    let mut push = |kind: &str, tag: &str, points: Vec<Vec2>, z: f64, height: f64| {
+        if z.is_finite() && height.is_finite() && height > 1e-9 {
+            volumes.push(MountOccupancy {
+                id: format!("{}:{kind}:{tag}", mount.part_id),
+                opening: CaseOpening { points, z, height },
+                purpose: ObstaclePurpose::Protected,
+            });
+        }
+    };
     for group in &mount.groups {
         for (seg, polygon) in group.housing_board.iter().enumerate() {
             if polygon.len() < 3 || !crate::geometry2d::is_finite_polygon(polygon) {
                 continue;
             }
             let tag = format!("{}:{seg}", group.id);
-            if housing_h > 1e-9 {
-                let (z, height) = if top {
-                    (support, housing_h)
-                } else {
-                    (support - housing_h, housing_h)
-                };
-                volumes.push(MountOccupancy {
-                    id: format!("{}:housing:{tag}", mount.part_id),
-                    opening: CaseOpening {
-                        points: polygon.clone(),
-                        z,
-                        height,
-                    },
-                    purpose: ObstaclePurpose::Protected,
-                });
-            }
-            if pins && carrier_h > 1e-9 {
-                let (z, height) = if top {
-                    (seating - carrier_h, carrier_h)
-                } else {
-                    (seating, carrier_h)
-                };
-                volumes.push(MountOccupancy {
-                    id: format!("{}:carrier:{tag}", mount.part_id),
-                    opening: CaseOpening {
-                        points: polygon.clone(),
-                        z,
-                        height,
-                    },
-                    purpose: ObstaclePurpose::Protected,
-                });
+            let h = dims.housing_height_mm;
+            push(
+                "housing",
+                &tag,
+                polygon.clone(),
+                if top { support } else { support - h },
+                h,
+            );
+            if dims.has_pins {
+                let c = dims.carrier_height_mm;
+                push(
+                    "carrier",
+                    &tag,
+                    polygon.clone(),
+                    if top { seating - c } else { seating },
+                    c,
+                );
             }
         }
-        if pins {
+        if dims.has_pins {
             for (index, at) in group.positions_board.iter().enumerate() {
                 let Some(square) = pin_square(*at) else {
                     continue;
@@ -681,51 +706,23 @@ pub fn occupancy_volumes(mount: &ResolvedPartMount) -> Vec<MountOccupancy> {
                 let (z, height) = if top {
                     (
                         support,
-                        seating + MCU_BOARD_THICKNESS_MM + protrusion - support,
+                        seating + MCU_BOARD_THICKNESS_MM + dims.pin_protrusion_mm - support,
                     )
                 } else {
-                    let bottom = seating - MCU_BOARD_THICKNESS_MM - protrusion;
+                    let bottom = seating - MCU_BOARD_THICKNESS_MM - dims.pin_protrusion_mm;
                     (bottom, support - bottom)
                 };
-                if height > 1e-9 {
-                    volumes.push(MountOccupancy {
-                        id: format!("{}:pins:{tag}", mount.part_id),
-                        opening: CaseOpening {
-                            points: square.clone(),
-                            z,
-                            height,
-                        },
-                        purpose: ObstaclePurpose::Protected,
-                    });
-                }
-                let (z, height) = if top {
-                    (
-                        support - mount.pcb_thickness_mm - TAIL_PROTRUSION_MM,
-                        TAIL_PROTRUSION_MM,
-                    )
+                push("pins", &tag, square.clone(), z, height);
+                let tail_z = if top {
+                    support - mount.pcb_thickness_mm - TAIL_PROTRUSION_MM
                 } else {
-                    (support + mount.pcb_thickness_mm, TAIL_PROTRUSION_MM)
+                    support + mount.pcb_thickness_mm
                 };
-                volumes.push(MountOccupancy {
-                    id: format!("{}:tails:{tag}", mount.part_id),
-                    opening: CaseOpening {
-                        points: square,
-                        z,
-                        height,
-                    },
-                    purpose: ObstaclePurpose::Protected,
-                });
+                push("tails", &tag, square, tail_z, TAIL_PROTRUSION_MM);
             }
         }
     }
     volumes
-        .into_iter()
-        .filter(|volume| {
-            volume.opening.z.is_finite()
-                && volume.opening.height.is_finite()
-                && volume.opening.height > 1e-9
-        })
-        .collect()
 }
 
 /// Free XY corridor between the two outermost row strips plus its Z band.
@@ -874,4 +871,197 @@ pub fn under_mcu_corridor(mount: &ResolvedPartMount, part: &Part) -> Option<Unde
         z_range,
         height_mm,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{definition, part_at, profile, switch_document};
+
+    #[test]
+    fn occupancy_37_deg_nonzero_origin_pins_exact_bits() {
+        let (sin37, cos37) = 37.0_f64.to_radians().sin_cos();
+        let positions: Vec<Vec2> = (0..4)
+            .map(|i| {
+                let along = i as f64 * 2.54;
+                Vec2 {
+                    x: -4.25 + cos37 * along,
+                    y: 6.5 + sin37 * along,
+                }
+            })
+            .collect();
+        let layout = SocketLayout {
+            groups: vec![SocketContactGroup {
+                id: "diag37".into(),
+                pad_ids: vec![],
+                positions,
+                pitch_mm: 2.54,
+                orientation_deg: 37.0,
+                spacing_mm: None,
+                populated_count: 4,
+                construction: SocketConstruction::Strip,
+                requirement: SocketRequirement::Required,
+            }],
+        };
+        layout.validate().unwrap();
+        let mut definition = definition("mcu-37", "controller", None);
+        definition.mechanical_profile = Some(MechanicalPartProfile {
+            socket_layout: Some(layout),
+            ..profile("mcu-37")
+        });
+        let mut part = part_at("mcu", "mcu-37", 13.75, -9.25);
+        part.pose.rotation = 37.0;
+        part.set_socket_kind(Some(SocketKind::Assembly {
+            pcb: PcbSocketPreset::LowProfile45,
+            mcu_pin: McuPinPreset::SquareHeaderPin,
+        }));
+        let document = switch_document(vec![part], vec![definition]);
+        let definitions: HashMap<&str, &PartDefinition> = document
+            .definitions
+            .iter()
+            .map(|d| (d.id.as_str(), d))
+            .collect();
+        let mount = resolve_part_mount(
+            &document,
+            "board",
+            &document.parts[0],
+            &document.definitions[0],
+            &definitions,
+            1.6,
+        )
+        .unwrap();
+        let dims = mount.hardware_dimensions().expect("hardware dimensions");
+        assert_eq!(dims.housing_height_mm.to_bits(), 0x3fff_5c28_f5c2_8f5c);
+        assert_eq!(dims.carrier_height_mm.to_bits(), 0x4004_51eb_851e_b852);
+        assert_eq!(dims.pin_protrusion_mm.to_bits(), 1.5_f64.to_bits());
+        assert_eq!(dims.pin_top_mm.to_bits(), 0x401e_6666_6666_6666);
+        assert!(dims.has_pins);
+
+        let volumes = occupancy_volumes(&mount);
+        let expected = [
+            (
+                "mcu:housing:diag37:0",
+                0x0000_0000_0000_0000,
+                0x3fff_5c28_f5c2_8f5c,
+                [
+                    (0x401d_424c_575c_485c, 0xc020_5ff8_c4c3_27de),
+                    (0x4024_3afe_1997_2714, 0x3ff9_437a_3e37_5d60),
+                    (0x401e_b1c8_2ce9_4461, 0x4002_3b95_0d04_b194),
+                    (0x4013_7e18_5117_3e94, 0xc01d_f305_9291_ce4a),
+                ],
+            ),
+            (
+                "mcu:carrier:diag37:0",
+                0x3fff_5c28_f5c2_8f5c,
+                0x4004_51eb_851e_b852,
+                [
+                    (0x401d_424c_575c_485c, 0xc020_5ff8_c4c3_27de),
+                    (0x4024_3afe_1997_2714, 0x3ff9_437a_3e37_5d60),
+                    (0x401e_b1c8_2ce9_4461, 0x4002_3b95_0d04_b194),
+                    (0x4013_7e18_5117_3e94, 0xc01d_f305_9291_ce4a),
+                ],
+            ),
+            (
+                "mcu:pins:diag37:p0",
+                0x0000_0000_0000_0000,
+                0x401e_6666_6666_6666,
+                [
+                    (0x4017_c6a8_4fb4_0432, 0xc01c_7761_8ae9_8a20),
+                    (0x401b_c6a8_4fb4_0432, 0xc01c_7761_8ae9_8a20),
+                    (0x401b_c6a8_4fb4_0432, 0xc018_7761_8ae9_8a20),
+                    (0x4017_c6a8_4fb4_0432, 0xc018_7761_8ae9_8a20),
+                ],
+            ),
+            (
+                "mcu:tails:diag37:p0",
+                0xc004_cccc_cccc_cccd,
+                0x3ff0_0000_0000_0000,
+                [
+                    (0x4017_c6a8_4fb4_0432, 0xc01c_7761_8ae9_8a20),
+                    (0x401b_c6a8_4fb4_0432, 0xc01c_7761_8ae9_8a20),
+                    (0x401b_c6a8_4fb4_0432, 0xc018_7761_8ae9_8a20),
+                    (0x4017_c6a8_4fb4_0432, 0xc018_7761_8ae9_8a20),
+                ],
+            ),
+            (
+                "mcu:pins:diag37:p1",
+                0x0000_0000_0000_0000,
+                0x401e_6666_6666_6666,
+                [
+                    (0x401a_9394_46a8_85a5, 0xc012_b32d_84a4_805b),
+                    (0x401e_9394_46a8_85a5, 0xc012_b32d_84a4_805b),
+                    (0x401e_9394_46a8_85a5, 0xc00d_665b_0949_00b6),
+                    (0x401a_9394_46a8_85a5, 0xc00d_665b_0949_00b6),
+                ],
+            ),
+            (
+                "mcu:tails:diag37:p1",
+                0xc004_cccc_cccc_cccd,
+                0x3ff0_0000_0000_0000,
+                [
+                    (0x401a_9394_46a8_85a5, 0xc012_b32d_84a4_805b),
+                    (0x401e_9394_46a8_85a5, 0xc012_b32d_84a4_805b),
+                    (0x401e_9394_46a8_85a5, 0xc00d_665b_0949_00b6),
+                    (0x401a_9394_46a8_85a5, 0xc00d_665b_0949_00b6),
+                ],
+            ),
+            (
+                "mcu:pins:diag37:p2",
+                0x0000_0000_0000_0000,
+                0x401e_6666_6666_6666,
+                [
+                    (0x401d_6080_3d9d_0716, 0xc001_ddf2_fcbe_ed2e),
+                    (0x4020_b040_1ece_838b, 0xc001_ddf2_fcbe_ed2e),
+                    (0x4020_b040_1ece_838b, 0xbff3_bbe5_f97d_da5c),
+                    (0x401d_6080_3d9d_0716, 0xbff3_bbe5_f97d_da5c),
+                ],
+            ),
+            (
+                "mcu:tails:diag37:p2",
+                0xc004_cccc_cccc_cccd,
+                0x3ff0_0000_0000_0000,
+                [
+                    (0x401d_6080_3d9d_0716, 0xc001_ddf2_fcbe_ed2e),
+                    (0x4020_b040_1ece_838b, 0xc001_ddf2_fcbe_ed2e),
+                    (0x4020_b040_1ece_838b, 0xbff3_bbe5_f97d_da5c),
+                    (0x401d_6080_3d9d_0716, 0xbff3_bbe5_f97d_da5c),
+                ],
+            ),
+            (
+                "mcu:pins:diag37:p3",
+                0x0000_0000_0000_0000,
+                0x401e_6666_6666_6666,
+                [
+                    (0x4020_16b6_1a48_c444, 0x3fca_a750_fcb2_6600),
+                    (0x4022_16b6_1a48_c444, 0x3fca_a750_fcb2_6600),
+                    (0x4022_16b6_1a48_c444, 0x3ff3_54ea_1f96_4cc0),
+                    (0x4020_16b6_1a48_c444, 0x3ff3_54ea_1f96_4cc0),
+                ],
+            ),
+            (
+                "mcu:tails:diag37:p3",
+                0xc004_cccc_cccc_cccd,
+                0x3ff0_0000_0000_0000,
+                [
+                    (0x4020_16b6_1a48_c444, 0x3fca_a750_fcb2_6600),
+                    (0x4022_16b6_1a48_c444, 0x3fca_a750_fcb2_6600),
+                    (0x4022_16b6_1a48_c444, 0x3ff3_54ea_1f96_4cc0),
+                    (0x4020_16b6_1a48_c444, 0x3ff3_54ea_1f96_4cc0),
+                ],
+            ),
+        ];
+        assert_eq!(volumes.len(), expected.len());
+        for (actual, (id, z_bits, h_bits, pts_bits)) in volumes.iter().zip(expected.iter()) {
+            assert_eq!(actual.id, *id);
+            assert_eq!(actual.opening.z.to_bits(), *z_bits, "{id} z");
+            assert_eq!(actual.opening.height.to_bits(), *h_bits, "{id} height");
+            let actual_pts: Vec<(u64, u64)> = actual
+                .opening
+                .points
+                .iter()
+                .map(|p| (p.x.to_bits(), p.y.to_bits()))
+                .collect();
+            assert_eq!(actual_pts, pts_bits, "{id} points");
+        }
+    }
 }

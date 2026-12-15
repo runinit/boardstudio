@@ -63,19 +63,15 @@ pub async fn build_handoff(
     let model_ids = model_ids?;
     let (mut model_paths, mut model_files) =
         load_model_files(document, store, &model_ids, &is_current).await?;
-    // Parametric socket STLs generate from their specs (no stored bytes).
-    let socket_models =
-        boardstudio_core_artifact::artifact::kicad::parametric_socket_models_for_board(
+    // Parametric socket STLs generate from their specs (no stored bytes), and
+    // the physical mounting BOM shares the same per-export board evaluation.
+    let socket_hardware =
+        boardstudio_core_artifact::artifact::kicad::BoardSocketHardware::evaluate(
             document,
             &scope.board_id,
         )
-        .map_err(|error| {
-            format!(
-                "Core rejected socket hardware export: {}",
-                error.format_with_diagnostics()
-            )
-        })?;
-    for emission in &socket_models {
+        .map_err(socket_export_error)?;
+    for emission in &socket_hardware.models {
         is_current()?;
         let bytes = crate::parametric_sockets::stl_bytes_for_path(&emission.path)
             .ok_or_else(|| {
@@ -146,16 +142,7 @@ pub async fn build_handoff(
     .map_err(|error| format!("Could not encode the wiring report: {error}"))?;
     push_file(&mut handoff, "wiring-report.json".into(), report)?;
     // Typed electronic mounting BOM, separate from fabricated case bodies.
-    let socket_bom = boardstudio_core_artifact::artifact::kicad::mounting_bom_for_board(
-        document,
-        &scope.board_id,
-    )
-    .map_err(|error| {
-        format!(
-            "Core rejected socket hardware export: {}",
-            error.format_with_diagnostics()
-        )
-    })?;
+    let socket_bom = socket_hardware.bom.map_err(socket_export_error)?;
     is_current()?;
     if !socket_bom.is_empty() {
         let bom = serde_json::to_vec_pretty(&socket_bom)
@@ -250,6 +237,13 @@ async fn load_model_files(
         push_file(&mut files, path, bytes)?;
     }
     Ok((paths, files))
+}
+
+fn socket_export_error(error: boardstudio_core_artifact::artifact::ArtifactError) -> String {
+    format!(
+        "Core rejected socket hardware export: {}",
+        error.format_with_diagnostics()
+    )
 }
 
 fn push_file(
