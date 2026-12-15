@@ -3,8 +3,9 @@ use crate::mechanical::gasket::*;
 use crate::model::*;
 use crate::test_support::{
     BodyDetails, assert_close, assert_prepares, body, body_openings, catalogue_definition,
-    configuration, definition, part_at, part_full, prepare_body, rect_points, rectangle,
-    rectangle_gasket_fixture, shell_overlap, switch_document, two_piece_spec, wedge_and_trim,
+    configuration, definition, instance, mirror_pair, part_at, part_full, pose, prepare_body,
+    rect_points, rectangle, rectangle_gasket_fixture, shell_overlap, switch_document,
+    two_piece_spec, wedge_and_trim,
 };
 
 #[test]
@@ -47,16 +48,8 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
         GasketStyle::LeafSpring,
     ] {
         let mut document = base_doc.clone();
-        document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
-            style,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::default_screws(),
-            tuning: GasketTuningSpec::default(),
-            pad: GasketPadSpec::default(),
-            two_piece: None,
-        };
+        document.mechanical.as_mut().unwrap().architecture =
+            plate_gasket(style, CaseClosureSpec::default_screws(), None);
         let assembly = crate::mechanical::resolve(&document, &contours);
         assert!(
             !assembly.generation_blocked,
@@ -205,19 +198,14 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
 #[test]
 fn poron_strip_honours_two_piece_bezel_top_height() {
     let (mut document, contours) = rectangle_gasket_fixture();
-    document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: Some(TwoPieceSpec {
+    document.mechanical.as_mut().unwrap().architecture = plate_gasket(
+        GasketStyle::PoronStrip,
+        CaseClosureSpec::default_screws(),
+        Some(TwoPieceSpec {
             bezel_top_height: 15.0,
             ..two_piece_spec(3.0, None, None)
         }),
-    };
+    );
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let top = body(&assembly, "top-case");
@@ -227,8 +215,7 @@ fn poron_strip_honours_two_piece_bezel_top_height() {
 
 #[test]
 fn triangular_and_concave_l_shaped_outlines_generate_gaskets_without_four_side_error() {
-    let (base_doc, _) = rectangle_gasket_fixture();
-    let mut doc = base_doc;
+    let (mut doc, _) = rectangle_gasket_fixture();
     doc.parts.clear();
     doc.layouts.clear();
     let cases = [
@@ -275,6 +262,19 @@ fn triangular_and_concave_l_shaped_outlines_generate_gaskets_without_four_side_e
     }
 }
 
+fn pinned_support(support: &MechanicalGasketSupport) -> MechanicalGasketAnchor {
+    MechanicalGasketAnchor {
+        id: support.id.clone(),
+        region_id: support.region_id.clone(),
+        outline_key: support.outline_key.clone(),
+        anchor: support.anchor,
+        length: Some(support.length),
+        width: Some(support.width),
+        unlinked: support.unlinked,
+        placement: Some(GasketPlacement::User),
+    }
+}
+
 #[test]
 fn stepped_outline_fits_balanced_gaskets_between_automatic_closures() {
     let (mut doc, _) = rectangle_gasket_fixture();
@@ -305,16 +305,7 @@ fn stepped_outline_fits_balanced_gaskets_between_automatic_closures() {
     // Pin each generated pad at the location the editor showed. The compiler
     // must keep the recovered screw layout and reproduce each accepted pad.
     for support in &assembly.gasket_supports {
-        doc.mechanical.as_mut().unwrap().gasket_supports = vec![MechanicalGasketAnchor {
-            id: support.id.clone(),
-            region_id: support.region_id.clone(),
-            outline_key: support.outline_key.clone(),
-            anchor: support.anchor,
-            length: Some(support.length),
-            width: Some(support.width),
-            unlinked: support.unlinked,
-            placement: Some(GasketPlacement::User),
-        }];
+        doc.mechanical.as_mut().unwrap().gasket_supports = vec![pinned_support(support)];
         let pinned = crate::mechanical::resolve(&doc, std::slice::from_ref(&contour));
         assert_prepares(&pinned);
         assert_eq!(pinned.suggested_mounts, assembly.suggested_mounts);
@@ -341,38 +332,34 @@ fn cherish_compression() -> GasketCompressionSpec {
     }
 }
 
-fn cherish_magnets() -> CaseClosureSpec {
+fn magnets(depth_mm: f64, min_per_half: u32) -> CaseClosureSpec {
     CaseClosureSpec::Magnets {
         diameter_mm: 3.0,
-        depth_mm: 2.1,
+        depth_mm,
         step_height_mm: 3.0,
         radial_clearance_mm: 0.15,
-        min_per_half: 4,
+        min_per_half,
     }
 }
 
 /// Cherish-75-style floating-PCB board: double-wing tabs on opposing long
 /// edges plus five internal flex slots.
-fn cherish_document(plate_mode: PlateMode) -> (ProjectDoc, Vec<Contour>) {
-    let mut switch = definition("switch", "switch", None);
-    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+fn cherish_document(plate_mode: PlateMode, closure: CaseClosureSpec) -> (ProjectDoc, Vec<Contour>) {
+    let (mut doc, contours) = switched_board(pcb_gasket(plate_mode, closure));
     let mut tab = catalogue_definition("boardstudio/gasket_tab");
     tab.generator
         .as_mut()
         .unwrap()
         .parameters
         .insert("profile".into(), serde_json::json!("double-wing"));
-    let tab_id = tab.id.clone();
-    let mut doc = switch_document(
-        vec![
-            part_at("a", "switch", 30.0, 30.0),
-            part_at("b", "switch", 60.0, 30.0),
-            part_at("c", "switch", 90.0, 30.0),
-            part_full("tab-bottom", &tab_id, "GT1", 60.0, 0.0, 180.0, Side::Front),
-            part_full("tab-top", &tab_id, "GT2", 60.0, 60.0, 0.0, Side::Front),
-        ],
-        vec![switch, tab],
-    );
+    for part in [
+        part_full("tab-bottom", &tab.id, "GT1", 60.0, 0.0, 180.0, Side::Front),
+        part_full("tab-top", &tab.id, "GT2", 60.0, 60.0, 0.0, Side::Front),
+    ] {
+        doc.boards[0].part_ids.push(part.id.clone());
+        doc.parts.push(part);
+    }
+    doc.definitions.push(tab);
     doc.flex_slots.insert(
         "board".into(),
         (0..5)
@@ -401,19 +388,7 @@ fn cherish_document(plate_mode: PlateMode) -> (ProjectDoc, Vec<Contour>) {
         operation: Operation::Add,
     });
     doc.boards[0].outline_ids.push("board-outline".into());
-    let mut config = configuration("board");
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode,
-        compression: cherish_compression(),
-        closure: cherish_magnets(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
-    doc.mechanical = Some(config);
-    (doc, vec![rectangle(0.0, 0.0, 120.0, 60.0)])
+    (doc, contours)
 }
 
 fn step_rabbet(shell: &CaseIR) -> (f64, f64, f64) {
@@ -439,7 +414,7 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
         (PlateMode::Plated, 8.5, true),
         (PlateMode::Plateless, 8.0, false),
     ] {
-        let (doc, contours) = cherish_document(plate_mode);
+        let (doc, contours) = cherish_document(plate_mode, magnets(2.1, 4));
         let assembly = crate::mechanical::resolve(&doc, &contours);
         assert!(
             !assembly.generation_blocked,
@@ -586,7 +561,7 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
 #[test]
 fn cherish_floating_pcb_gasket_resolves_with_default_acoustic_foam() {
     for plate_mode in [PlateMode::Plated, PlateMode::Plateless] {
-        let (mut doc, contours) = cherish_document(plate_mode);
+        let (mut doc, contours) = cherish_document(plate_mode, magnets(2.1, 4));
         let config = doc.mechanical.as_mut().unwrap();
         config.plate_foam_thickness =
             crate::mechanical::default_plate_foam_thickness(config.plate_to_pcb);
@@ -619,16 +594,11 @@ fn cherish_floating_pcb_gasket_resolves_with_default_acoustic_foam() {
 
 #[test]
 fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
-    let (mut doc, contours) = switched_board();
-    gasket_configured(
-        &mut doc,
+    let (doc, contours) = switched_board(plate_gasket(
         GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        GasketCompressionSpec::poron_default(),
         CaseClosureSpec::default_screws(),
         None,
-    );
+    ));
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -687,31 +657,42 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
     assert_prepares(&assembly);
 }
 
-fn switched_board() -> (ProjectDoc, Vec<Contour>) {
+fn switch_row(positions: &[(&str, f64)], architecture: EnclosureArchitecture) -> ProjectDoc {
     let mut switch = definition("switch", "switch", None);
     switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
-    let doc = switch_document(
-        vec![
-            part_at("a", "switch", 30.0, 30.0),
-            part_at("b", "switch", 60.0, 30.0),
-            part_at("c", "switch", 90.0, 30.0),
-        ],
-        vec![switch],
-    );
+    let parts = positions
+        .iter()
+        .map(|&(id, x)| part_at(id, "switch", x, 30.0))
+        .collect();
+    let mut doc = switch_document(parts, vec![switch]);
+    doc.mechanical = Some(MechanicalConfiguration {
+        architecture,
+        ..configuration("board")
+    });
+    doc
+}
+
+fn switched_board(architecture: EnclosureArchitecture) -> (ProjectDoc, Vec<Contour>) {
+    let doc = switch_row(&[("a", 30.0), ("b", 60.0), ("c", 90.0)], architecture);
     (doc, vec![rectangle(0.0, 0.0, 120.0, 60.0)])
 }
 
-fn gasket_configured(
-    doc: &mut ProjectDoc,
+fn split_contours() -> Vec<Contour> {
+    vec![
+        rectangle(0.0, 0.0, 60.0, 60.0),
+        rectangle(90.0, 0.0, 150.0, 60.0),
+    ]
+}
+
+fn gasket_architecture(
     style: GasketStyle,
     carrier: GasketCarrier,
     plate_mode: PlateMode,
     compression: GasketCompressionSpec,
     closure: CaseClosureSpec,
     two_piece: Option<TwoPieceSpec>,
-) {
-    let mut config = configuration("board");
-    config.architecture = EnclosureArchitecture::Gasket {
+) -> EnclosureArchitecture {
+    EnclosureArchitecture::Gasket {
         style,
         carrier,
         plate_mode,
@@ -720,31 +701,56 @@ fn gasket_configured(
         tuning: GasketTuningSpec::default(),
         pad: GasketPadSpec::default(),
         two_piece,
-    };
-    doc.mechanical = Some(config);
+    }
+}
+
+fn plate_gasket(
+    style: GasketStyle,
+    closure: CaseClosureSpec,
+    two_piece: Option<TwoPieceSpec>,
+) -> EnclosureArchitecture {
+    gasket_architecture(
+        style,
+        GasketCarrier::Plate,
+        PlateMode::Plated,
+        GasketCompressionSpec::poron_default(),
+        closure,
+        two_piece,
+    )
+}
+
+fn pcb_gasket(plate_mode: PlateMode, closure: CaseClosureSpec) -> EnclosureArchitecture {
+    gasket_architecture(
+        GasketStyle::PoronStrip,
+        GasketCarrier::Pcb,
+        plate_mode,
+        cherish_compression(),
+        closure,
+        None,
+    )
+}
+
+fn bezel_board(spec: TwoPieceSpec) -> (ProjectDoc, Vec<Contour>) {
+    switched_board(plate_gasket(
+        GasketStyle::PoronStrip,
+        CaseClosureSpec::default_screws(),
+        Some(TwoPieceSpec {
+            bezel_top_height: 8.5,
+            ..spec
+        }),
+    ))
 }
 
 #[test]
 fn gasket_parting_seam_splits_shells_without_moving_seats() {
-    let (mut doc, contours) = switched_board();
-    gasket_configured(
-        &mut doc,
-        GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        GasketCompressionSpec::poron_default(),
-        CaseClosureSpec::default_screws(),
-        Some(TwoPieceSpec {
-            bezel_top_height: 8.5,
-            bezel_margin: 2.0,
-            bezel_overhang: 0.0,
-            parting_seam_z: Some(5.0),
-            lip: None,
-            blocker: None,
-            overlap: None,
-        }),
-    );
-    let assembly = crate::mechanical::resolve(&doc, &contours);
+    let resolve_seam = |seam| {
+        let (doc, contours) = bezel_board(TwoPieceSpec {
+            parting_seam_z: Some(seam),
+            ..two_piece_spec(2.0, None, None)
+        });
+        crate::mechanical::resolve(&doc, &contours)
+    };
+    let assembly = resolve_seam(5.0);
     assert!(
         !assembly.generation_blocked,
         "blocked: {:?}",
@@ -779,25 +785,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
 
     // A seam outside the pad sandwich would unload the preload: reject it.
     for seam in [0.0, 7.0] {
-        let (mut doc, contours) = switched_board();
-        gasket_configured(
-            &mut doc,
-            GasketStyle::PoronStrip,
-            GasketCarrier::Plate,
-            PlateMode::Plated,
-            GasketCompressionSpec::poron_default(),
-            CaseClosureSpec::default_screws(),
-            Some(TwoPieceSpec {
-                bezel_top_height: 8.5,
-                bezel_margin: 2.0,
-                bezel_overhang: 0.0,
-                parting_seam_z: Some(seam),
-                lip: None,
-                blocker: None,
-                overlap: None,
-            }),
-        );
-        let assembly = crate::mechanical::resolve(&doc, &contours);
+        let assembly = resolve_seam(seam);
         assert!(
             assembly.generation_blocked,
             "seam {seam} must block: {:?}",
@@ -816,29 +804,16 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
 
 #[test]
 fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
-    let (mut doc, contours) = switched_board();
+    let (mut doc, contours) = bezel_board(two_piece_spec(
+        4.0,
+        None,
+        Some(BlockerSpec {
+            gap_mm: 1.0,
+            blocked_regions: vec![rect_points(51.0, 21.0, 75.0, 39.0)],
+        }),
+    ));
     doc.parts.retain(|part| part.id != "b");
     doc.boards[0].part_ids.retain(|id| id != "b");
-    gasket_configured(
-        &mut doc,
-        GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        GasketCompressionSpec::poron_default(),
-        CaseClosureSpec::default_screws(),
-        Some(TwoPieceSpec {
-            bezel_top_height: 8.5,
-            bezel_margin: 4.0,
-            bezel_overhang: 0.0,
-            parting_seam_z: None,
-            lip: None,
-            blocker: Some(BlockerSpec {
-                gap_mm: 1.0,
-                blocked_regions: vec![rect_points(51.0, 21.0, 75.0, 39.0)],
-            }),
-            overlap: None,
-        }),
-    );
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -880,29 +855,16 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
 
 #[test]
 fn gasket_alignment_lip_lowers_to_stepped_exact_shells() {
-    let (mut doc, contours) = switched_board();
-    gasket_configured(
-        &mut doc,
-        GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        GasketCompressionSpec::poron_default(),
-        CaseClosureSpec::default_screws(),
-        Some(TwoPieceSpec {
-            bezel_top_height: 8.5,
-            bezel_margin: 2.0,
-            bezel_overhang: 0.0,
-            parting_seam_z: None,
-            lip: Some(AlignmentLipSpec {
-                width: 1.0,
-                height: 0.8,
-                radial_clearance: 0.2,
-                vertical_clearance: 0.15,
-            }),
-            blocker: None,
-            overlap: None,
+    let (doc, contours) = bezel_board(two_piece_spec(
+        2.0,
+        Some(AlignmentLipSpec {
+            width: 1.0,
+            height: 0.8,
+            radial_clearance: 0.2,
+            vertical_clearance: 0.15,
         }),
-    );
+        None,
+    ));
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -924,13 +886,16 @@ fn gasket_alignment_lip_lowers_to_stepped_exact_shells() {
 
 #[test]
 fn plateless_validates_switch_and_stabilizer_retention() {
-    let (mut doc, contours) = switched_board();
+    let (mut doc, contours) = switched_board(pcb_gasket(
+        PlateMode::Plateless,
+        CaseClosureSpec::default_screws(),
+    ));
     doc.parts[0].properties = Some(
         [("pins".to_string(), serde_json::json!(3))]
             .into_iter()
             .collect(),
     );
-    let mut config = configuration("board");
+    let config = doc.mechanical.as_mut().unwrap();
     let mut stab_profile = crate::test_support::profile("switch");
     stab_profile.cutouts = vec![rect_points(-3.0, -1.5, 3.0, 1.5)];
     config.stabilizers = Some(vec![MechanicalStabilizerOverride {
@@ -940,17 +905,6 @@ fn plateless_validates_switch_and_stabilizer_retention() {
         units: 2.0,
         rotation: None,
     }]);
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plateless,
-        compression: cherish_compression(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
-    doc.mechanical = Some(config);
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -979,30 +933,11 @@ fn plateless_validates_switch_and_stabilizer_retention() {
 
 #[test]
 fn oring_builds_one_interfering_ring_per_physical_half() {
-    let mut switch = definition("switch", "switch", None);
-    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
-    let mut doc = switch_document(
-        vec![
-            part_at("a", "switch", 20.0, 30.0),
-            part_at("b", "switch", 40.0, 30.0),
-            part_at("c", "switch", 110.0, 30.0),
-            part_at("d", "switch", 130.0, 30.0),
-        ],
-        vec![switch],
+    let doc = switch_row(
+        &[("a", 20.0), ("b", 40.0), ("c", 110.0), ("d", 130.0)],
+        plate_gasket(GasketStyle::ORing, CaseClosureSpec::default_screws(), None),
     );
-    let contours = vec![
-        rectangle(0.0, 0.0, 60.0, 60.0),
-        rectangle(90.0, 0.0, 150.0, 60.0),
-    ];
-    gasket_configured(
-        &mut doc,
-        GasketStyle::ORing,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        GasketCompressionSpec::poron_default(),
-        CaseClosureSpec::default_screws(),
-        None,
-    );
+    let contours = split_contours();
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -1045,22 +980,8 @@ fn oring_builds_one_interfering_ring_per_physical_half() {
 
 #[test]
 fn magnet_closure_honors_per_half_minimum_and_blind_roofs() {
-    let (mut doc, contours) = switched_board();
-    gasket_configured(
-        &mut doc,
-        GasketStyle::PoronStrip,
-        GasketCarrier::Plate,
-        PlateMode::Plated,
-        GasketCompressionSpec::poron_default(),
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 6,
-        },
-        None,
-    );
+    let (doc, contours) =
+        switched_board(plate_gasket(GasketStyle::PoronStrip, magnets(2.1, 6), None));
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -1088,16 +1009,10 @@ fn magnet_closure_honors_per_half_minimum_and_blind_roofs() {
 
 #[test]
 fn screw_lands_clear_the_swept_tab_envelope() {
-    let (mut doc, contours) = switched_board();
-    gasket_configured(
-        &mut doc,
-        GasketStyle::PoronStrip,
-        GasketCarrier::Pcb,
+    let (doc, contours) = switched_board(pcb_gasket(
         PlateMode::Plated,
-        cherish_compression(),
         CaseClosureSpec::default_screws(),
-        None,
-    );
+    ));
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -1133,28 +1048,11 @@ fn screw_lands_clear_the_swept_tab_envelope() {
 
 #[test]
 fn split_floating_pcb_gasket_synthesizes_tabs_and_magnets_per_half() {
-    let mut switch = definition("switch", "switch", None);
-    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
-    let mut doc = switch_document(
-        vec![
-            part_at("a", "switch", 30.0, 30.0),
-            part_at("b", "switch", 120.0, 30.0),
-        ],
-        vec![switch],
+    let doc = switch_row(
+        &[("a", 30.0), ("b", 120.0)],
+        pcb_gasket(PlateMode::Plated, magnets(2.1, 4)),
     );
-    gasket_configured(
-        &mut doc,
-        GasketStyle::PoronStrip,
-        GasketCarrier::Pcb,
-        PlateMode::Plated,
-        cherish_compression(),
-        cherish_magnets(),
-        None,
-    );
-    let contours = vec![
-        rectangle(0.0, 0.0, 60.0, 60.0),
-        rectangle(90.0, 0.0, 150.0, 60.0),
-    ];
+    let contours = split_contours();
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -1196,7 +1094,10 @@ fn split_floating_pcb_gasket_synthesizes_tabs_and_magnets_per_half() {
 
 #[test]
 fn switching_gasket_carrier_pcb_to_plate_and_back_preserves_saved_pcb_tab_supports() {
-    let (mut doc, contours) = switched_board();
+    let (mut doc, contours) = switched_board(pcb_gasket(
+        PlateMode::Plated,
+        CaseClosureSpec::default_screws(),
+    ));
     doc.outline.push(OutlineFeature::Polygon {
         id: "base-perimeter".into(),
         anchor_part_id: None,
@@ -1221,15 +1122,6 @@ fn switching_gasket_carrier_pcb_to_plate_and_back_preserves_saved_pcb_tab_suppor
         doc.boards[0].part_ids.push(id.into());
     }
     doc.definitions.push(tab);
-    gasket_configured(
-        &mut doc,
-        GasketStyle::PoronStrip,
-        GasketCarrier::Pcb,
-        PlateMode::Plated,
-        cherish_compression(),
-        CaseClosureSpec::default_screws(),
-        None,
-    );
     let set_carrier = |doc: &mut ProjectDoc, new_carrier| {
         let EnclosureArchitecture::Gasket { carrier, .. } =
             &mut doc.mechanical.as_mut().unwrap().architecture
@@ -1252,16 +1144,7 @@ fn switching_gasket_carrier_pcb_to_plate_and_back_preserves_saved_pcb_tab_suppor
         .gasket_supports
         .iter()
         .filter(|support| support.id.contains(":gasket-tab/"))
-        .map(|support| MechanicalGasketAnchor {
-            id: support.id.clone(),
-            region_id: support.region_id.clone(),
-            outline_key: support.outline_key.clone(),
-            anchor: support.anchor,
-            length: Some(support.length),
-            width: Some(support.width),
-            placement: Some(GasketPlacement::User),
-            unlinked: support.unlinked,
-        })
+        .map(pinned_support)
         .collect();
     assert_eq!(saved.len(), 2);
     doc.mechanical.as_mut().unwrap().gasket_supports = saved.clone();
@@ -1320,9 +1203,7 @@ fn invalid_carrier_style_combinations_error_actionably() {
             PlateMode::Plated,
         ),
     ] {
-        let (mut doc, contours) = switched_board();
-        gasket_configured(
-            &mut doc,
+        let (doc, contours) = switched_board(gasket_architecture(
             style,
             carrier,
             plate_mode,
@@ -1333,7 +1214,7 @@ fn invalid_carrier_style_combinations_error_actionably() {
             },
             CaseClosureSpec::default_screws(),
             None,
-        );
+        ));
         let assembly = crate::mechanical::resolve(&doc, &contours);
         assert!(
             assembly.generation_blocked,
@@ -1350,16 +1231,14 @@ fn invalid_carrier_style_combinations_error_actionably() {
         );
     }
     // A plateless O-ring suspends the PCB directly instead of erroring.
-    let (mut doc, contours) = switched_board();
-    gasket_configured(
-        &mut doc,
+    let (doc, contours) = switched_board(gasket_architecture(
         GasketStyle::ORing,
         GasketCarrier::Plate,
         PlateMode::Plateless,
         cherish_compression(),
         CaseClosureSpec::default_screws(),
         None,
-    );
+    ));
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -1383,16 +1262,7 @@ fn unmodeled_closures_warn_and_fall_back_to_screws() {
             undercut_mm: 0.4,
         },
     ] {
-        let (mut doc, contours) = switched_board();
-        gasket_configured(
-            &mut doc,
-            GasketStyle::PoronStrip,
-            GasketCarrier::Plate,
-            PlateMode::Plated,
-            GasketCompressionSpec::poron_default(),
-            closure,
-            None,
-        );
+        let (doc, contours) = switched_board(plate_gasket(GasketStyle::PoronStrip, closure, None));
         let assembly = crate::mechanical::resolve(&doc, &contours);
         assert!(
             !assembly.generation_blocked,
@@ -1414,7 +1284,8 @@ fn unmodeled_closures_warn_and_fall_back_to_screws() {
 #[test]
 fn magnetic_rails_bar_closure_builds_opposed_prism_pockets_for_cnc_and_printed() {
     for (method, expect_arcs) in [(PlateMethod::Printed, false), (PlateMethod::Cnc, true)] {
-        let (mut doc, contours) = cherish_document(PlateMode::Plated);
+        let (mut doc, contours) =
+            cherish_document(PlateMode::Plated, CaseClosureSpec::default_magnetic_rails());
         let config = doc.mechanical.as_mut().unwrap();
         config.method = method.clone();
         config.closure_mounts = Some(vec![ClosureMount::new(
@@ -1428,9 +1299,6 @@ fn magnetic_rails_bar_closure_builds_opposed_prism_pockets_for_cnc_and_printed()
                 height: None,
             },
         )]);
-        if let EnclosureArchitecture::Gasket { closure, .. } = &mut config.architecture {
-            *closure = CaseClosureSpec::default_magnetic_rails();
-        }
         let assembly = crate::mechanical::resolve(&doc, &contours);
         assert!(
             !assembly.generation_blocked,
@@ -1541,10 +1409,9 @@ fn magnetic_rails_bar_closure_builds_opposed_prism_pockets_for_cnc_and_printed()
 
 #[test]
 fn magnetic_rails_disc_array_closure_builds_opposed_round_seats_and_bom() {
-    let (mut doc, contours) = cherish_document(PlateMode::Plated);
-    let config = doc.mechanical.as_mut().unwrap();
-    if let EnclosureArchitecture::Gasket { closure, .. } = &mut config.architecture {
-        *closure = CaseClosureSpec::MagneticRails {
+    let (doc, contours) = cherish_document(
+        PlateMode::Plated,
+        CaseClosureSpec::MagneticRails {
             strip_width_mm: 5.0,
             strip_depth_mm: 2.0,
             recess_clearance_mm: 0.10,
@@ -1553,8 +1420,8 @@ fn magnetic_rails_disc_array_closure_builds_opposed_round_seats_and_bom() {
             step_height_mm: 3.0,
             radial_clearance_mm: 0.20,
             profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
-        };
-    }
+        },
+    );
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -1624,18 +1491,7 @@ fn magnetic_rails_disc_array_closure_builds_opposed_round_seats_and_bom() {
 
 #[test]
 fn discrete_magnets_enforce_floor_septum_and_tag_magnet_pocket_semantic() {
-    let (mut doc, contours) = cherish_document(PlateMode::Plated);
-    if let EnclosureArchitecture::Gasket { closure, .. } =
-        &mut doc.mechanical.as_mut().unwrap().architecture
-    {
-        *closure = CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 4.5,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        };
-    }
+    let (doc, contours) = cherish_document(PlateMode::Plated, magnets(4.5, 4));
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -1675,19 +1531,26 @@ fn discrete_magnets_enforce_floor_septum_and_tag_magnet_pocket_semantic() {
     assert_prepares(&assembly);
 }
 
+fn resolve_plateless_oring(closure: CaseClosureSpec) -> MechanicalAssembly {
+    let (mut doc, contours) = rectangle_gasket_fixture();
+    // Use the rectangle geometry with the switched board's stack and wall.
+    doc.mechanical = Some(MechanicalConfiguration {
+        architecture: gasket_architecture(
+            GasketStyle::ORing,
+            GasketCarrier::Pcb,
+            PlateMode::Plateless,
+            GasketCompressionSpec::poron_default(),
+            closure,
+            None,
+        ),
+        ..configuration("board")
+    });
+    crate::mechanical::resolve(&doc, &contours)
+}
+
 #[test]
 fn magnetic_rails_coexist_with_o_ring_gasket() {
-    let (mut doc, contours) = rectangle_gasket_fixture();
-    gasket_configured(
-        &mut doc,
-        GasketStyle::ORing,
-        GasketCarrier::Pcb,
-        PlateMode::Plateless,
-        GasketCompressionSpec::poron_default(),
-        CaseClosureSpec::default_magnetic_rails(),
-        None,
-    );
-    let assembly = crate::mechanical::resolve(&doc, &contours);
+    let assembly = resolve_plateless_oring(CaseClosureSpec::default_magnetic_rails());
     assert!(
         !assembly.generation_blocked,
         "oring + magnetic rails blocked: {:?}",
@@ -1704,14 +1567,46 @@ fn magnetic_rails_coexist_with_o_ring_gasket() {
     assert_prepares(&assembly);
 }
 
+fn pinned_rail(rail: &ResolvedMagneticRail) -> MagneticRailAnchor {
+    MagneticRailAnchor {
+        id: rail.id.clone(),
+        region_id: rail.region_id.clone(),
+        outline_key: rail.outline_key.clone(),
+        anchor: rail.anchor,
+        length: Some(rail.length),
+        placement: Some(GasketPlacement::User),
+        unlinked: false,
+        suppressed: false,
+    }
+}
+
+fn rectangular_opening(
+    id: &str,
+    prefix: char,
+    [x0, y0, x1, y1]: [f64; 4],
+    z: f64,
+    height: f64,
+) -> MechanicalOpening {
+    MechanicalOpening {
+        id: id.into(),
+        vertices: rect_points(x0, y0, x1, y1)
+            .into_iter()
+            .enumerate()
+            .map(|(index, point)| MechanicalOpeningVertex {
+                id: format!("{prefix}{index}"),
+                point,
+            })
+            .collect(),
+        z,
+        height,
+        next_vertex_identity: 4,
+    }
+}
+
 #[test]
 fn magnetic_rails_planning_order_user_rails_and_openings() {
-    let (mut doc, contours) = cherish_document(PlateMode::Plated);
-    if let EnclosureArchitecture::Gasket { closure, .. } =
-        &mut doc.mechanical.as_mut().unwrap().architecture
-    {
-        *closure = CaseClosureSpec::default_magnetic_rails();
-    }
+    let (mut doc, contours) =
+        cherish_document(PlateMode::Plated, CaseClosureSpec::default_magnetic_rails());
     let baseline = crate::mechanical::resolve(&doc, &contours);
     assert!(
         !baseline.generation_blocked,
@@ -1722,36 +1617,23 @@ fn magnetic_rails_planning_order_user_rails_and_openings() {
         .magnetic_rails
         .iter()
         .find(|rail| rail.normal.y < -0.5)
-        .expect("bottom auto rail")
-        .clone();
+        .expect("bottom auto rail");
 
     let config = doc.mechanical.as_mut().unwrap();
     // Pin a user rail centered on the bottom edge; gasket supports must yield to its exclusion zone.
     config.magnetic_rails = Some(vec![MagneticRailAnchor {
         id: "user-rail:bottom".into(),
-        region_id: seed.region_id.clone(),
-        outline_key: seed.outline_key.clone(),
-        anchor: seed.anchor,
-        length: Some(seed.length),
-        placement: Some(GasketPlacement::User),
         unlinked: true,
-        suppressed: false,
+        ..pinned_rail(seed)
     }]);
     // Add an opening splitting the right edge into short stubs (< 15 mm) that must be dropped.
-    config.openings = Some(vec![MechanicalOpening {
-        id: "side-port".into(),
-        vertices: crate::test_support::rect_points(118.0, 14.0, 132.0, 46.0)
-            .into_iter()
-            .enumerate()
-            .map(|(idx, point)| MechanicalOpeningVertex {
-                id: format!("v{idx}"),
-                point,
-            })
-            .collect(),
-        z: -5.0,
-        height: 15.0,
-        next_vertex_identity: 4,
-    }]);
+    config.openings = Some(vec![rectangular_opening(
+        "side-port",
+        'v',
+        [118.0, 14.0, 132.0, 46.0],
+        -5.0,
+        15.0,
+    )]);
 
     let updated = crate::mechanical::resolve(&doc, &contours);
     assert!(
@@ -1791,55 +1673,14 @@ fn magnetic_rails_planning_order_user_rails_and_openings() {
 
 #[test]
 fn magnetic_rail_coverage_error_when_sides_missing() {
-    let (mut doc, contours) = cherish_document(PlateMode::Plated);
+    let (mut doc, contours) =
+        cherish_document(PlateMode::Plated, CaseClosureSpec::default_magnetic_rails());
     let config = doc.mechanical.as_mut().unwrap();
-    if let EnclosureArchitecture::Gasket { closure, .. } = &mut config.architecture {
-        *closure = CaseClosureSpec::default_magnetic_rails();
-    }
     // Block Top, Left, and Right perimeters with openings so only Bottom can hold a rail.
     config.openings = Some(vec![
-        MechanicalOpening {
-            id: "block-top".into(),
-            vertices: crate::test_support::rect_points(10.0, 58.0, 110.0, 72.0)
-                .into_iter()
-                .enumerate()
-                .map(|(idx, point)| MechanicalOpeningVertex {
-                    id: format!("t{idx}"),
-                    point,
-                })
-                .collect(),
-            z: -5.0,
-            height: 15.0,
-            next_vertex_identity: 4,
-        },
-        MechanicalOpening {
-            id: "block-left".into(),
-            vertices: crate::test_support::rect_points(-12.0, 10.0, 2.0, 50.0)
-                .into_iter()
-                .enumerate()
-                .map(|(idx, point)| MechanicalOpeningVertex {
-                    id: format!("l{idx}"),
-                    point,
-                })
-                .collect(),
-            z: -5.0,
-            height: 15.0,
-            next_vertex_identity: 4,
-        },
-        MechanicalOpening {
-            id: "block-right".into(),
-            vertices: crate::test_support::rect_points(118.0, 10.0, 132.0, 50.0)
-                .into_iter()
-                .enumerate()
-                .map(|(idx, point)| MechanicalOpeningVertex {
-                    id: format!("r{idx}"),
-                    point,
-                })
-                .collect(),
-            z: -5.0,
-            height: 15.0,
-            next_vertex_identity: 4,
-        },
+        rectangular_opening("block-top", 't', [10.0, 58.0, 110.0, 72.0], -5.0, 15.0),
+        rectangular_opening("block-left", 'l', [-12.0, 10.0, 2.0, 50.0], -5.0, 15.0),
+        rectangular_opening("block-right", 'r', [118.0, 10.0, 132.0, 50.0], -5.0, 15.0),
     ]);
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(
@@ -1859,14 +1700,12 @@ fn magnetic_rail_coverage_error_when_sides_missing() {
 #[test]
 fn magnetic_rail_bar_stadium_arcs_and_bom_corners_fit_clearance() {
     for method in [PlateMethod::Cnc, PlateMethod::Printed] {
-        let (mut doc, contours) = cherish_document(PlateMode::Plated);
-        let config = doc.mechanical.as_mut().unwrap();
-        config.method = method.clone();
         let recess = 0.15;
         let strip_w = 3.0;
         let channel_w = strip_w + 2.0 * recess;
-        if let EnclosureArchitecture::Gasket { closure, .. } = &mut config.architecture {
-            *closure = CaseClosureSpec::MagneticRails {
+        let (mut doc, contours) = cherish_document(
+            PlateMode::Plated,
+            CaseClosureSpec::MagneticRails {
                 strip_width_mm: strip_w,
                 strip_depth_mm: 2.0,
                 recess_clearance_mm: recess,
@@ -1877,8 +1716,9 @@ fn magnetic_rail_bar_stadium_arcs_and_bom_corners_fit_clearance() {
                 profile: MagneticRailProfile::Bar {
                     end_cap: MagneticRailEndCap::Auto,
                 },
-            };
-        }
+            },
+        );
+        doc.mechanical.as_mut().unwrap().method = method.clone();
         let assembly = crate::mechanical::resolve(&doc, &contours);
         assert!(
             !assembly.generation_blocked,
@@ -1965,23 +1805,13 @@ fn magnetic_rail_bar_stadium_arcs_and_bom_corners_fit_clearance() {
 
 #[test]
 fn discrete_magnets_with_o_ring_and_custom_radial_clearance_respect_both() {
-    let (mut doc, contours) = rectangle_gasket_fixture();
-    gasket_configured(
-        &mut doc,
-        GasketStyle::ORing,
-        GasketCarrier::Pcb,
-        PlateMode::Plateless,
-        GasketCompressionSpec::poron_default(),
-        CaseClosureSpec::Magnets {
-            diameter_mm: 4.0,
-            depth_mm: 2.0,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.35,
-            min_per_half: 2,
-        },
-        None,
-    );
-    let assembly = crate::mechanical::resolve(&doc, &contours);
+    let assembly = resolve_plateless_oring(CaseClosureSpec::Magnets {
+        diameter_mm: 4.0,
+        depth_mm: 2.0,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.35,
+        min_per_half: 2,
+    });
     assert!(
         !assembly.generation_blocked,
         "oring + discrete magnets blocked: {:?}",
@@ -2036,32 +1866,79 @@ fn discrete_magnets_with_o_ring_and_custom_radial_clearance_respect_both() {
     assert_prepares(&assembly);
 }
 
+fn rail_pair(
+    config: MechanicalConfiguration,
+    rail: &ResolvedMagneticRail,
+    right_board: &str,
+    flipped: bool,
+    right_state: MechanicalFeatureState,
+) -> HardwareConfiguration {
+    let construction = SharedEnclosureSpec::from_configuration(&config);
+    let left = instance(
+        "left",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(config.clone()),
+    );
+    let right = PhysicalBoardInstance {
+        half: "right".into(),
+        role: "peripheral".into(),
+        flipped,
+        ..instance(
+            "right",
+            right_board,
+            MechanicalConstructionOwnership::Pair,
+            Some(config),
+        )
+    };
+    let feature = MechanicalFeature {
+        id: rail.id.clone(),
+        kind: MechanicalFeatureKind::MagneticRail,
+        author: "left".into(),
+        value: MechanicalFeatureValue::MagneticRail {
+            rail: pinned_rail(rail),
+        },
+        members: [
+            ("left", MechanicalFeatureState::Linked),
+            ("right", right_state),
+        ]
+        .map(|(id, state)| MechanicalFeatureMember {
+            instance_id: id.into(),
+            feature_id: rail.id.clone(),
+            state,
+        })
+        .into(),
+    };
+    HardwareConfiguration {
+        topology: HardwareTopology::Split,
+        transport: HardwareTransport::None,
+        instances: vec![left, right],
+        boards: Vec::new(),
+        pairs: vec![mirror_pair(
+            "pair",
+            ["left", "right"],
+            pose(0.0, 0.0, 0.0),
+            construction,
+            vec![feature],
+        )],
+    }
+}
+
 #[test]
 fn magnetic_rail_suppressed_anchor_and_omitted_pair_id_skip_auto_fill() {
-    let (mut doc, contours) = cherish_document(PlateMode::Plated);
-    if let EnclosureArchitecture::Gasket { closure, .. } =
-        &mut doc.mechanical.as_mut().unwrap().architecture
-    {
-        *closure = CaseClosureSpec::default_magnetic_rails();
-    }
+    let (mut doc, contours) =
+        cherish_document(PlateMode::Plated, CaseClosureSpec::default_magnetic_rails());
     let baseline = crate::mechanical::resolve(&doc, &contours);
     let bottom_rail = baseline
         .magnetic_rails
         .iter()
         .find(|rail| rail.normal.y < -0.5)
-        .expect("baseline bottom rail")
-        .clone();
+        .expect("baseline bottom rail");
 
     // Suppressing one rail prevents auto-fill on that run while other sides stay active.
     doc.mechanical.as_mut().unwrap().magnetic_rails = Some(vec![MagneticRailAnchor {
-        id: bottom_rail.id.clone(),
-        region_id: bottom_rail.region_id.clone(),
-        outline_key: bottom_rail.outline_key.clone(),
-        anchor: bottom_rail.anchor,
-        length: Some(bottom_rail.length),
-        placement: Some(GasketPlacement::User),
-        unlinked: false,
         suppressed: true,
+        ..pinned_rail(bottom_rail)
     }]);
     let suppressed_assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(!suppressed_assembly.generation_blocked);
@@ -2077,83 +1954,16 @@ fn magnetic_rail_suppressed_anchor_and_omitted_pair_id_skip_auto_fill() {
     assert!(suppressed_assembly.magnetic_rails.len() >= 2);
 
     // An omitted pair rail member must not be reused or auto-filled under that id.
-    let mut pair_doc = doc.clone();
-    let base_config = pair_doc.mechanical.take().unwrap();
-    let mut clean_config = base_config.clone();
+    let mut pair_doc = doc;
+    let mut clean_config = pair_doc.mechanical.take().unwrap();
     clean_config.magnetic_rails = None;
-    pair_doc.hardware = Some(HardwareConfiguration {
-        topology: HardwareTopology::Split,
-        transport: HardwareTransport::None,
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: "controller".into(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(clean_config.clone()),
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_disabled: false,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "right".into(),
-                board_id: "board".into(),
-                half: "right".into(),
-                role: "peripheral".into(),
-                flipped: true,
-                controller_part_id: None,
-                mechanical: Some(clean_config.clone()),
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_disabled: false,
-                mechanical_identity_reservation: None,
-            },
-        ],
-        boards: Vec::new(),
-        pairs: vec![MechanicalMirrorPair {
-            id: "pair".into(),
-            members: ["left".into(), "right".into()],
-            mapping: Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            construction: SharedEnclosureSpec::from_configuration(&clean_config),
-            construction_source: "left".into(),
-            halves: None,
-            features: vec![MechanicalFeature {
-                id: bottom_rail.id.clone(),
-                kind: MechanicalFeatureKind::MagneticRail,
-                author: "left".into(),
-                value: MechanicalFeatureValue::MagneticRail {
-                    rail: MagneticRailAnchor {
-                        id: bottom_rail.id.clone(),
-                        region_id: bottom_rail.region_id.clone(),
-                        outline_key: bottom_rail.outline_key.clone(),
-                        anchor: bottom_rail.anchor,
-                        length: Some(bottom_rail.length),
-                        placement: Some(GasketPlacement::User),
-                        unlinked: false,
-                        suppressed: false,
-                    },
-                },
-                members: vec![
-                    MechanicalFeatureMember {
-                        instance_id: "left".into(),
-                        feature_id: bottom_rail.id.clone(),
-                        state: MechanicalFeatureState::Linked,
-                    },
-                    MechanicalFeatureMember {
-                        instance_id: "right".into(),
-                        feature_id: bottom_rail.id.clone(),
-                        state: MechanicalFeatureState::Omitted,
-                    },
-                ],
-            }],
-        }],
-    });
+    pair_doc.hardware = Some(rail_pair(
+        clean_config,
+        bottom_rail,
+        "board",
+        true,
+        MechanicalFeatureState::Omitted,
+    ));
     pair_doc.physical_instance_id = Some("right".into());
     let right_target = crate::mechanical::change::MechanicalTarget::Instance {
         instance_id: "right".into(),
@@ -2163,7 +1973,7 @@ fn magnetic_rail_suppressed_anchor_and_omitted_pair_id_skip_auto_fill() {
         &right_target,
         &[BoardContours {
             board_id: "board".into(),
-            contours: contours.clone(),
+            contours,
         }],
     )
     .unwrap();
@@ -2180,19 +1990,14 @@ fn magnetic_rail_suppressed_anchor_and_omitted_pair_id_skip_auto_fill() {
 
 #[test]
 fn pair_projected_magnetic_rail_corner_bridge_sets_fit_error() {
-    let (mut doc, left_contours) = cherish_document(PlateMode::Plated);
-    if let EnclosureArchitecture::Gasket { closure, .. } =
-        &mut doc.mechanical.as_mut().unwrap().architecture
-    {
-        *closure = CaseClosureSpec::default_magnetic_rails();
-    }
+    let (mut doc, left_contours) =
+        cherish_document(PlateMode::Plated, CaseClosureSpec::default_magnetic_rails());
     let left_baseline = crate::mechanical::resolve(&doc, &left_contours);
     let left_bottom = left_baseline
         .magnetic_rails
         .iter()
         .find(|rail| rail.normal.y < -0.5)
-        .expect("left bottom rail")
-        .clone();
+        .expect("left bottom rail");
 
     // Right board mirrors left, except an interior notch at x = -60..-45 splits the straight bottom run.
     let mut right_board = doc.boards[0].clone();
@@ -2214,79 +2019,13 @@ fn pair_projected_magnetic_rail_corner_bridge_sets_fit_error() {
         hole: false,
     };
     let clean_config = doc.mechanical.take().unwrap();
-    doc.hardware = Some(HardwareConfiguration {
-        topology: HardwareTopology::Split,
-        transport: HardwareTransport::None,
-        instances: vec![
-            PhysicalBoardInstance {
-                id: "left".into(),
-                name: "left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: "controller".into(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(clean_config.clone()),
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_disabled: false,
-                mechanical_identity_reservation: None,
-            },
-            PhysicalBoardInstance {
-                id: "right".into(),
-                name: "right".into(),
-                board_id: "board-right".into(),
-                half: "right".into(),
-                role: "peripheral".into(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(clean_config.clone()),
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_disabled: false,
-                mechanical_identity_reservation: None,
-            },
-        ],
-        boards: Vec::new(),
-        pairs: vec![MechanicalMirrorPair {
-            id: "pair".into(),
-            members: ["left".into(), "right".into()],
-            mapping: Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            construction: SharedEnclosureSpec::from_configuration(&clean_config),
-            construction_source: "left".into(),
-            halves: None,
-            features: vec![MechanicalFeature {
-                id: left_bottom.id.clone(),
-                kind: MechanicalFeatureKind::MagneticRail,
-                author: "left".into(),
-                value: MechanicalFeatureValue::MagneticRail {
-                    rail: MagneticRailAnchor {
-                        id: left_bottom.id.clone(),
-                        region_id: left_bottom.region_id.clone(),
-                        outline_key: left_bottom.outline_key.clone(),
-                        anchor: left_bottom.anchor,
-                        length: Some(left_bottom.length),
-                        placement: Some(GasketPlacement::User),
-                        unlinked: false,
-                        suppressed: false,
-                    },
-                },
-                members: vec![
-                    MechanicalFeatureMember {
-                        instance_id: "left".into(),
-                        feature_id: left_bottom.id.clone(),
-                        state: MechanicalFeatureState::Linked,
-                    },
-                    MechanicalFeatureMember {
-                        instance_id: "right".into(),
-                        feature_id: left_bottom.id.clone(),
-                        state: MechanicalFeatureState::Linked,
-                    },
-                ],
-            }],
-        }],
-    });
+    doc.hardware = Some(rail_pair(
+        clean_config,
+        left_bottom,
+        "board-right",
+        false,
+        MechanicalFeatureState::Linked,
+    ));
     let board_contours = vec![
         BoardContours {
             board_id: "board".into(),
@@ -2321,16 +2060,11 @@ fn pair_projected_magnetic_rail_corner_bridge_sets_fit_error() {
 #[test]
 fn invalid_saved_support_anchor_degrades_to_an_editable_fit_error() {
     let (mut document, contours) = rectangle_gasket_fixture();
-    document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_screws(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    document.mechanical.as_mut().unwrap().architecture = plate_gasket(
+        GasketStyle::PoronStrip,
+        CaseClosureSpec::default_screws(),
+        None,
+    );
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(
         !assembly.generation_blocked,
@@ -2403,43 +2137,24 @@ fn seam_gasket_spec() -> SeamGasketSpec {
     }
 }
 
-fn gasket_architecture_with(
-    document: &mut ProjectDoc,
+fn overlap_board(
+    style: GasketStyle,
     closure: CaseClosureSpec,
-    two_piece: Option<TwoPieceSpec>,
-) {
-    document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure,
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece,
-    };
+    overlap: Option<ShellOverlapSpec>,
+) -> (ProjectDoc, Vec<Contour>) {
+    let (mut document, contours) = rectangle_gasket_fixture();
+    let mut spec = two_piece_spec(2.0, None, None);
+    spec.overlap = overlap;
+    document.mechanical.as_mut().unwrap().architecture = plate_gasket(style, closure, Some(spec));
+    (document, contours)
 }
 
 fn resolve_with_closure(
     closure: CaseClosureSpec,
     overlap: Option<ShellOverlapSpec>,
-) -> (ProjectDoc, Vec<Contour>, MechanicalAssembly) {
-    let (mut document, contours) = rectangle_gasket_fixture();
-    let mut spec = two_piece_spec(2.0, None, None);
-    spec.overlap = overlap;
-    gasket_architecture_with(&mut document, closure, Some(spec));
-    let assembly = crate::mechanical::resolve(&document, &contours);
-    (document, contours, assembly)
-}
-
-fn magnet_closure() -> CaseClosureSpec {
-    CaseClosureSpec::Magnets {
-        diameter_mm: 3.0,
-        depth_mm: 2.1,
-        step_height_mm: 3.0,
-        radial_clearance_mm: 0.15,
-        min_per_half: 4,
-    }
+) -> MechanicalAssembly {
+    let (document, contours) = overlap_board(GasketStyle::PoronStrip, closure, overlap);
+    crate::mechanical::resolve(&document, &contours)
 }
 
 fn has_alignment_step(assembly: &MechanicalAssembly) -> bool {
@@ -2500,12 +2215,12 @@ fn skirt_band_of(assembly: &MechanicalAssembly) -> (f64, f64) {
 fn overlap_preserves_suspension_closures_rails_preload_and_structure() {
     for (name, closure) in [
         ("screws", CaseClosureSpec::default_screws()),
-        ("magnets", magnet_closure()),
+        ("magnets", magnets(2.1, 4)),
         ("rails", CaseClosureSpec::default_magnetic_rails()),
     ] {
-        let (_, _, flush) = resolve_with_closure(closure.clone(), None);
+        let flush = resolve_with_closure(closure.clone(), None);
         assert!(!flush.generation_blocked, "{name}: {:?}", flush.diagnostics);
-        let (_, _, overlapped) = resolve_with_closure(closure, Some(overlap_spec(None)));
+        let overlapped = resolve_with_closure(closure, Some(overlap_spec(None)));
         assert!(
             !overlapped.generation_blocked,
             "{name}: {:?}",
@@ -2566,8 +2281,8 @@ fn overlap_preserves_suspension_closures_rails_preload_and_structure() {
 // plate, suspension, and closure hardware — stays bit-identical to flush.
 #[test]
 fn overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
-    let (_, _, flush) = resolve_with_closure(CaseClosureSpec::default_screws(), None);
-    let (_, _, overlapped) =
+    let flush = resolve_with_closure(CaseClosureSpec::default_screws(), None);
+    let overlapped =
         resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     assert_prepares(&overlapped);
     let parting = parting_of(&flush);
@@ -2662,11 +2377,11 @@ fn overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
 #[test]
 fn overlap_suppresses_automatic_magnetic_step_but_keeps_authored_lip() {
     // Flush magnetic closure builds the interlocking step (control).
-    let (_, _, flush) = resolve_with_closure(magnet_closure(), None);
+    let flush = resolve_with_closure(magnets(2.1, 4), None);
     assert!(!flush.generation_blocked, "{:?}", flush.diagnostics);
     assert!(has_alignment_step(&flush));
     // Overlap suppresses the automatic step and says so.
-    let (_, _, overlapped) = resolve_with_closure(magnet_closure(), Some(overlap_spec(None)));
+    let overlapped = resolve_with_closure(magnets(2.1, 4), Some(overlap_spec(None)));
     assert!(
         !overlapped.generation_blocked,
         "{:?}",
@@ -2694,7 +2409,8 @@ fn overlap_suppresses_automatic_magnetic_step_but_keeps_authored_lip() {
         None,
     );
     spec.overlap = Some(overlap_spec(None));
-    gasket_architecture_with(&mut document, magnet_closure(), Some(spec));
+    document.mechanical.as_mut().unwrap().architecture =
+        plate_gasket(GasketStyle::PoronStrip, magnets(2.1, 4), Some(spec));
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert!(has_alignment_step(&assembly));
@@ -2711,15 +2427,11 @@ fn overlap_suppresses_automatic_magnetic_step_but_keeps_authored_lip() {
 #[test]
 fn seam_gasket_emits_non_suspension_seal_and_bom_without_moving_seats() {
     for style in [GasketStyle::PoronStrip, GasketStyle::ORing] {
-        let (mut document, contours) = rectangle_gasket_fixture();
-        let mut spec = two_piece_spec(2.0, None, None);
-        spec.overlap = Some(overlap_spec(Some(seam_gasket_spec())));
-        gasket_architecture_with(&mut document, CaseClosureSpec::default_screws(), Some(spec));
-        if let EnclosureArchitecture::Gasket { style: slot, .. } =
-            &mut document.mechanical.as_mut().unwrap().architecture
-        {
-            *slot = style;
-        }
+        let (mut document, contours) = overlap_board(
+            style,
+            CaseClosureSpec::default_screws(),
+            Some(overlap_spec(Some(seam_gasket_spec()))),
+        );
         let assembly = crate::mechanical::resolve(&document, &contours);
         assert!(
             !assembly.generation_blocked,
@@ -2778,15 +2490,8 @@ fn seam_gasket_emits_non_suspension_seal_and_bom_without_moving_seats() {
         }
         assert!(pieces > 0, "{style:?}: missing bottom seam groove");
         // Suspension seats and parting match the matching seamless run.
-        let mut plain_doc = document.clone();
-        if let EnclosureArchitecture::Gasket {
-            two_piece: Some(spec),
-            ..
-        } = &mut plain_doc.mechanical.as_mut().unwrap().architecture
-        {
-            spec.overlap.as_mut().unwrap().seam_gasket = None;
-        }
-        let seamless = crate::mechanical::resolve(&plain_doc, &contours);
+        crate::test_support::clear_seam_gasket(&mut document);
+        let seamless = crate::mechanical::resolve(&document, &contours);
         assert_eq!(assembly.gasket_supports, seamless.gasket_supports);
         assert_eq!(
             body(&assembly, "top-case").body.z,
@@ -2813,7 +2518,7 @@ fn seam_groove_violations_block_with_actionable_messages() {
             "breaks the 2.00 mm minimum wall",
         ),
     ] {
-        let (_, _, assembly) = resolve_with_closure(
+        let assembly = resolve_with_closure(
             CaseClosureSpec::default_screws(),
             Some(overlap_spec(Some(seam))),
         );
@@ -2828,11 +2533,10 @@ fn seam_groove_violations_block_with_actionable_messages() {
         );
     }
     // Tower-top rule derives from the resolved parting/contact datums.
-    let (_, _, plain) =
-        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let plain = resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     let parting = parting_of(&plain);
     let contact = plain.gasket_supports[0].z;
-    let (_, _, assembly) = resolve_with_closure(
+    let assembly = resolve_with_closure(
         CaseClosureSpec::default_screws(),
         Some(overlap_spec(Some(SeamGasketSpec {
             thickness_mm: parting - contact,
@@ -2895,7 +2599,7 @@ fn invalid_overlap_specs_block_with_actionable_messages() {
         ),
     ];
     for (name, spec, fragment) in cases.drain(..) {
-        let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(spec));
+        let assembly = resolve_with_closure(CaseClosureSpec::default_screws(), Some(spec));
         assert!(assembly.generation_blocked, "{name}");
         assert!(
             assembly
@@ -2910,8 +2614,7 @@ fn invalid_overlap_specs_block_with_actionable_messages() {
 
 #[test]
 fn deep_overlap_keeps_bottom_up_screw_installation() {
-    let (_, _, plain) =
-        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let plain = resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     let parting = parting_of(&plain);
     let bottom_z = bottom_exterior_of(&plain);
     // Near-full coverage: stop 0.1 mm above the edge-clearance limit so the
@@ -2921,7 +2624,7 @@ fn deep_overlap_keeps_bottom_up_screw_installation() {
     let max_drop = parting - (bottom_z + 0.5);
     let mut deep = overlap_spec(None);
     deep.drop_mm = max_drop - 0.1;
-    let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(deep));
+    let assembly = resolve_with_closure(CaseClosureSpec::default_screws(), Some(deep));
     assert!(
         !assembly.generation_blocked,
         "M2 driver fits the shroud: {:?}",
@@ -2955,15 +2658,12 @@ fn deep_overlap_keeps_bottom_up_screw_installation() {
 
 #[test]
 fn blocked_closure_keeps_live_overlap_perimeters() {
-    let mut closure = magnet_closure();
-    if let CaseClosureSpec::Magnets { min_per_half, .. } = &mut closure {
-        *min_per_half = 100;
-    }
-    let (_, _, blocked) = resolve_with_closure(closure, Some(overlap_spec(None)));
+    let closure = magnets(2.1, 100);
+    let blocked = resolve_with_closure(closure, Some(overlap_spec(None)));
     assert!(blocked.generation_blocked);
     let live = blocked.live_placement.as_ref().unwrap();
     assert!(live.gasket.is_some());
-    let (_, _, valid) = resolve_with_closure(magnet_closure(), Some(overlap_spec(None)));
+    let valid = resolve_with_closure(magnets(2.1, 4), Some(overlap_spec(None)));
     let expected = valid.live_placement.as_ref().unwrap();
     // The generic fallback can supply a gasket but lacks the planned key window.
     let windows = &expected.magnetic_shell.as_ref().unwrap().top_cutouts;
@@ -2982,13 +2682,12 @@ fn blocked_closure_keeps_live_overlap_perimeters() {
 
 #[test]
 fn over_limit_drop_blocks_with_maximum_drop() {
-    let (_, _, plain) =
-        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let plain = resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     let parting = parting_of(&plain);
     let bottom_z = bottom_exterior_of(&plain);
     let mut over = overlap_spec(None);
     over.drop_mm = parting - (bottom_z + 0.5) + 1.0;
-    let (_, _, assembly) = resolve_with_closure(CaseClosureSpec::default_screws(), Some(over));
+    let assembly = resolve_with_closure(CaseClosureSpec::default_screws(), Some(over));
     assert!(assembly.generation_blocked);
     let live = assembly.live_placement.as_ref().unwrap();
     assert!(live.gasket.is_some());
@@ -3016,28 +2715,22 @@ fn over_limit_drop_blocks_with_maximum_drop() {
 // share and the assembly still prepares.
 #[test]
 fn overlap_cuts_manual_openings_through_the_skirt() {
-    let (_, _, control) = resolve_with_closure(CaseClosureSpec::default_screws(), None);
+    let control = resolve_with_closure(CaseClosureSpec::default_screws(), None);
     let parting = parting_of(&control);
-    let (mut document, contours) = rectangle_gasket_fixture();
-    let mut spec = two_piece_spec(2.0, None, None);
-    spec.overlap = Some(overlap_spec(None));
-    gasket_architecture_with(&mut document, CaseClosureSpec::default_screws(), Some(spec));
+    let (mut document, contours) = overlap_board(
+        GasketStyle::PoronStrip,
+        CaseClosureSpec::default_screws(),
+        Some(overlap_spec(None)),
+    );
     // Slot across the right wall spanning 3 mm below to 3 mm above the parting.
     let (slot_z, slot_height) = (parting - 3.0, 6.0);
-    document.mechanical.as_mut().unwrap().openings = Some(vec![MechanicalOpening {
-        id: "skirt-slot".into(),
-        vertices: rect_points(105.0, 30.0, 115.0, 40.0)
-            .into_iter()
-            .enumerate()
-            .map(|(index, point)| MechanicalOpeningVertex {
-                id: format!("v{index}"),
-                point,
-            })
-            .collect(),
-        z: slot_z,
-        height: slot_height,
-        next_vertex_identity: 4,
-    }]);
+    document.mechanical.as_mut().unwrap().openings = Some(vec![rectangular_opening(
+        "skirt-slot",
+        'v',
+        [105.0, 30.0, 115.0, 40.0],
+        slot_z,
+        slot_height,
+    )]);
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert_prepares(&assembly);
@@ -3079,18 +2772,18 @@ fn resolve_tilted_overlap(
     tenting_deg: f64,
     drop_mm: f64,
     seam_gasket: Option<SeamGasketSpec>,
-) -> (ProjectDoc, Vec<Contour>, MechanicalAssembly) {
-    let (mut document, contours) = rectangle_gasket_fixture();
+) -> MechanicalAssembly {
+    let mut overlap = overlap_spec(seam_gasket);
+    overlap.drop_mm = drop_mm;
+    let (mut document, contours) = overlap_board(
+        GasketStyle::PoronStrip,
+        CaseClosureSpec::default_screws(),
+        Some(overlap),
+    );
     let config = document.mechanical.as_mut().unwrap();
     config.exterior_profile.typing_angle_deg = typing_deg;
     config.exterior_profile.tenting_angle_deg = tenting_deg;
-    let mut spec = two_piece_spec(2.0, None, None);
-    let mut overlap = overlap_spec(seam_gasket);
-    overlap.drop_mm = drop_mm;
-    spec.overlap = Some(overlap);
-    gasket_architecture_with(&mut document, CaseClosureSpec::default_screws(), Some(spec));
-    let assembly = crate::mechanical::resolve(&document, &contours);
-    (document, contours, assembly)
+    crate::mechanical::resolve(&document, &contours)
 }
 
 // Wave 2 (lanes D/C): a seam-spanning port corridor straddles the bottom tub
@@ -3098,8 +2791,8 @@ fn resolve_tilted_overlap(
 // the spans post-shell USB cuts inherit.
 #[test]
 fn overlap_port_corridor_straddles_bottom_and_shroud_with_full_depth_top_share() {
-    let (_, _, flush) = resolve_with_closure(CaseClosureSpec::default_screws(), None);
-    let (_, _, overlapped) =
+    let flush = resolve_with_closure(CaseClosureSpec::default_screws(), None);
+    let overlapped =
         resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     let parting = parting_of(&flush);
     // Corridor from the cavity (x 100) through the shroud exterior (x 120),
@@ -3154,8 +2847,7 @@ fn overlap_port_corridor_straddles_bottom_and_shroud_with_full_depth_top_share()
 // structural bottom datum stay intact.
 #[test]
 fn overlap_skirt_clips_xy_varying_on_tilted_partial_and_deep_drops() {
-    let (_, _, flat) =
-        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let flat = resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     assert!(!flat.generation_blocked, "{:?}", flat.diagnostics);
     let parting = parting_of(&flat);
     let flat_max_drop = parting - (bottom_exterior_of(&flat) + 0.5);
@@ -3164,7 +2856,7 @@ fn overlap_skirt_clips_xy_varying_on_tilted_partial_and_deep_drops() {
             drop > flat_max_drop + 1.0,
             "drop {drop} must exceed the flat maximum {flat_max_drop}"
         );
-        let (_, _, tilted) = resolve_tilted_overlap(5.0, 0.0, drop, None);
+        let tilted = resolve_tilted_overlap(5.0, 0.0, drop, None);
         assert!(
             !tilted.generation_blocked,
             "drop {drop}: {:?}",
@@ -3250,8 +2942,7 @@ fn overlap_skirt_clips_xy_varying_on_tilted_partial_and_deep_drops() {
 // is exact and no ClipPlane exists anywhere in the assembly.
 #[test]
 fn overlap_flat_skirt_carries_no_clip_plane() {
-    let (_, _, flat) =
-        resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
+    let flat = resolve_with_closure(CaseClosureSpec::default_screws(), Some(overlap_spec(None)));
     assert_prepares(&flat);
     let parting = parting_of(&flat);
     assert_eq!(skirt_band_of(&flat), (parting - 6.0, parting));
@@ -3274,7 +2965,7 @@ fn overlap_flat_skirt_carries_no_clip_plane() {
 fn overlap_skirt_tracks_opposite_tenting_corners() {
     let mut trims = Vec::new();
     for tenting in [5.0, -5.0] {
-        let (_, _, tilted) = resolve_tilted_overlap(0.0, tenting, 14.0, None);
+        let tilted = resolve_tilted_overlap(0.0, tenting, 14.0, None);
         assert!(
             !tilted.generation_blocked,
             "tenting {tenting}: {:?}",
@@ -3322,12 +3013,12 @@ fn overlap_skirt_tracks_opposite_tenting_corners() {
 // untouched, and the seat band stays exact.
 #[test]
 fn overlap_tilted_skirt_clip_preserves_seam_seat_and_seal() {
-    let (_, _, flat) = resolve_with_closure(
+    let flat = resolve_with_closure(
         CaseClosureSpec::default_screws(),
         Some(overlap_spec(Some(seam_gasket_spec()))),
     );
     assert!(!flat.generation_blocked, "{:?}", flat.diagnostics);
-    let (_, _, tilted) = resolve_tilted_overlap(5.0, 0.0, 14.0, Some(seam_gasket_spec()));
+    let tilted = resolve_tilted_overlap(5.0, 0.0, 14.0, Some(seam_gasket_spec()));
     assert!(!tilted.generation_blocked, "{:?}", tilted.diagnostics);
     assert_prepares(&tilted);
     assert_eq!(tilted.gasket_supports, flat.gasket_supports);
@@ -3372,7 +3063,11 @@ fn split_seam_gasket_emits_per_region_seal_and_bom_without_moving_seats() {
     let mut spec = two_piece_spec(2.0, None, None);
     spec.overlap = Some(overlap_spec(Some(seam)));
     doc.mechanical.as_mut().unwrap().wall_thickness = 4.0;
-    gasket_architecture_with(&mut doc, CaseClosureSpec::default_screws(), Some(spec));
+    doc.mechanical.as_mut().unwrap().architecture = plate_gasket(
+        GasketStyle::PoronStrip,
+        CaseClosureSpec::default_screws(),
+        Some(spec),
+    );
     let assembly = crate::mechanical::resolve(&doc, &contours);
     crate::test_support::assert_split_seam_seal(&assembly, parting_of(&assembly) - 1.0, 1.5, 1.0);
     assert!(
