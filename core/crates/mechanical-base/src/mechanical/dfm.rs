@@ -942,7 +942,7 @@ pub fn check_with_fixes(
         // wall thickness above. A thin skirt prints/mills as poorly as a thin
         // wall, so screen it against the same minimum.
         if body.role == BodyRole::TopCase
-            && let Some(overlap) = overlap_spec(config)
+            && let Some(overlap) = super::tilt::overlap_spec_for_architecture(&config.architecture)
             && let Some(min_wall) = check.rules.min_wall
         {
             check.minimum(
@@ -1077,20 +1077,6 @@ pub fn minimum_wall(config: &MechanicalConfiguration) -> f64 {
 
 pub fn minimum_web(config: &MechanicalConfiguration) -> f64 {
     bottom_rules(config).map_or(0.8, |rules| rules.min_web.0)
-}
-
-/// Overlapping skirt spec on this configuration, if any (Wave 2 C2, Wave 4 DFM).
-fn overlap_spec(config: &MechanicalConfiguration) -> Option<ShellOverlapSpec> {
-    match &config.architecture {
-        EnclosureArchitecture::TwoPiece { spec }
-        | EnclosureArchitecture::TopMount { two_piece: spec }
-        | EnclosureArchitecture::BottomMount { two_piece: spec }
-        | EnclosureArchitecture::IntegratedPlate { two_piece: spec } => spec.overlap,
-        EnclosureArchitecture::Gasket { two_piece, .. } => {
-            two_piece.as_ref().and_then(|spec| spec.overlap)
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]

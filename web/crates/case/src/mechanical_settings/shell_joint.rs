@@ -90,20 +90,7 @@ pub(crate) fn set_gasket_overlap(
 }
 
 /// The effective overlap of a two-piece or gasket architecture, if any.
-pub(crate) fn architecture_overlap(
-    architecture: &EnclosureArchitecture,
-) -> Option<ShellOverlapSpec> {
-    match architecture {
-        EnclosureArchitecture::TopMount { two_piece }
-        | EnclosureArchitecture::BottomMount { two_piece }
-        | EnclosureArchitecture::IntegratedPlate { two_piece } => two_piece.overlap,
-        EnclosureArchitecture::TwoPiece { spec } => spec.overlap,
-        EnclosureArchitecture::Gasket { two_piece, .. } => {
-            two_piece.as_ref().and_then(|spec| spec.overlap)
-        }
-        _ => None,
-    }
-}
+pub(crate) use boardstudio_core_mechanical::mechanical::tilt::overlap_spec_for_architecture as architecture_overlap;
 
 /// Vertical section diagram for the joint, with the seam-gasket variant.
 pub(crate) fn joint_diagram(joint: ExteriorJoint, seam_gasket: bool) -> CaseSectionDiagram {

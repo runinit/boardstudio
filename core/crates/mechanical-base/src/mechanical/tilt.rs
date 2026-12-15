@@ -28,8 +28,8 @@ pub fn supports_solid_battery_pocket(config: &MechanicalConfiguration) -> bool {
 }
 
 /// Overlap spec for an architecture carrying a two-piece exterior skirt
-/// (`None` = existing flush seam). Read-only here; Lane C owns the shell
-/// section built from it.
+/// (`None` = existing flush seam). Shared read-only selector across sculpting,
+/// DFM, and Case UI.
 pub fn overlap_spec_for_architecture(
     architecture: &EnclosureArchitecture,
 ) -> Option<ShellOverlapSpec> {
