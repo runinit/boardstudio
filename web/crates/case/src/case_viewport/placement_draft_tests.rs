@@ -12,13 +12,13 @@ use boardstudio_application::Resolution;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_model::model::MechanicalConfiguration;
 use boardstudio_model::model::{
     CaseClosureSpec, ClosureMount, ClosureMountKind, EditOperation, EnclosureArchitecture,
     HardwareConfiguration, MagneticRailAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
-    MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance, SharedEnclosureSpec,
+    MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance, ProjectDoc, SharedEnclosureSpec,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use boardstudio_model::model::{MechanicalConfiguration, ProjectDoc};
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 #[cfg(not(target_arch = "wasm32"))]
@@ -4183,6 +4183,22 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     );
 }
 
+fn battery_mut(doc: &mut ProjectDoc) -> &mut MechanicalBattery {
+    doc.mechanical.as_mut().unwrap().battery.as_mut().unwrap()
+}
+
+fn battery_at(accepted: &AcceptedSnapshot) -> Vec2 {
+    accepted
+        .document
+        .mechanical
+        .as_ref()
+        .unwrap()
+        .battery
+        .as_ref()
+        .unwrap()
+        .at
+}
+
 #[test]
 fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safety() {
     use crate::placement_types::BatteryProposalState;
@@ -4242,14 +4258,18 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         .build();
 
     let runtime = new_native_runtime();
-    runtime.open_project(doc.clone()).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
     let (mut dom, controller, view) = mount_controller_dom();
-    controller.set_mounting_hole(Some(hole.clone()));
-    controller
-        .enter_from_snapshot(&accepted, &scope, 2, None)
-        .unwrap();
+    controller.set_mounting_hole(Some(hole));
+    let open = |doc| {
+        runtime.open_project(doc).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        controller
+            .enter_from_snapshot(&accepted, &scope, 2, None)
+            .unwrap();
+        scope
+    };
+    let scope = open(doc.clone());
 
     // Pending peer mount move before running battery search.
     let moved_mount = Vec2 { x: 24.0, y: 55.0 };
@@ -4316,63 +4336,20 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
     ));
     let committed = runtime.model().accepted.unwrap();
     assert_eq!(committed.document.revision, base_rev + 1);
-    assert_eq!(
-        committed
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .battery
-            .as_ref()
-            .unwrap()
-            .at,
-        accepted_bat_at
-    );
-    let _ = runtime.undo().unwrap();
-    assert_eq!(
-        runtime
-            .model()
-            .accepted
-            .unwrap()
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .battery
-            .as_ref()
-            .unwrap()
-            .at,
-        Vec2 { x: 95.0, y: 35.0 }
-    );
+    assert_eq!(battery_at(&committed), accepted_bat_at);
+    runtime.undo().unwrap();
+    let undone = runtime.model().accepted.unwrap();
+    assert_eq!(battery_at(&undone), Vec2 { x: 95.0, y: 35.0 });
 
-    // Already at optimal pose -> NoImprovement; manual edit/freshness stale clears proposal.
+    // Already at optimal pose -> NoImprovement. A manual move clears the result.
     let mut flush_doc = doc.clone();
-    flush_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .at = accepted_bat_at;
-    flush_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .cable_exit = Vec2 {
+    let flush = battery_mut(&mut flush_doc);
+    flush.at = accepted_bat_at;
+    flush.cable_exit = Vec2 {
         x: accepted_bat_at.x + 14.0,
         y: accepted_bat_at.y,
     };
-    // Run against a thin flush doc where battery already sits away from sw9.
-    runtime.open_project(flush_doc).unwrap();
-    let flush_scope = runtime.scope().unwrap();
-    let flush_acc = runtime.model().accepted.unwrap();
-    controller
-        .enter_from_snapshot(&flush_acc, &flush_scope, 2, None)
-        .unwrap();
+    open(flush_doc);
     controller.find_thinner_battery_placement().unwrap();
     controller
         .with_session(|s| {
@@ -4393,30 +4370,12 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         .with_session(|s| assert_eq!(s.battery_proposal, BatteryProposalState::Idle))
         .unwrap();
 
-    // Blocked battery start (`wall` collision / protected encoder under battery) recovers via Find a fit.
+    // A wall collision can be recovered via Find a fit.
     let mut blocked_doc = doc;
-    blocked_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .at = Vec2 { x: 1.0, y: 35.0 };
-    blocked_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .cable_exit = Vec2 { x: 15.0, y: 35.0 };
-    runtime.open_project(blocked_doc.clone()).unwrap();
-    let b_scope = runtime.scope().unwrap();
-    let b_acc = runtime.model().accepted.unwrap();
-    controller
-        .enter_from_snapshot(&b_acc, &b_scope, 2, None)
-        .unwrap();
+    let blocked = battery_mut(&mut blocked_doc);
+    blocked.at = Vec2 { x: 1.0, y: 35.0 };
+    blocked.cable_exit = Vec2 { x: 15.0, y: 35.0 };
+    open(blocked_doc.clone());
     controller
         .with_session(|s| assert!(s.is_battery_blocked()))
         .unwrap();
@@ -4435,22 +4394,10 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         .unwrap();
 
     // Impossible oversized battery produces NoFeasibleFit.
-    let mut impossible_doc = blocked_doc;
-    let bat_mut = impossible_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap();
-    bat_mut.size.x = 220.0;
-    bat_mut.size.y = 180.0;
-    runtime.open_project(impossible_doc).unwrap();
-    let imp_scope = runtime.scope().unwrap();
-    let imp_acc = runtime.model().accepted.unwrap();
-    controller
-        .enter_from_snapshot(&imp_acc, &imp_scope, 2, None)
-        .unwrap();
+    let size = &mut battery_mut(&mut blocked_doc).size;
+    size.x = 220.0;
+    size.y = 180.0;
+    open(blocked_doc);
     controller.find_thinner_battery_placement().unwrap();
     controller
         .with_session(|s| {
