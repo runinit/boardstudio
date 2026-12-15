@@ -4,14 +4,16 @@ use super::*;
 use crate::geometry2d::{overlaps, points_bounds, regular_polygon};
 use crate::mechanical::keepouts::KeepoutKind;
 use crate::test_support::{
-    assert_close, assert_point, body, configuration, generator_definition, opening, part_at,
-    rect_points as rect, rectangle, rigid_configuration, switch_document, two_row_controller,
+    assert_close, assert_point, body, configuration, opening, part_at, rect_points as rect,
+    rectangle, rigid_configuration, switch_document, two_row_controller,
 };
-use serde_json::json;
 
-fn v(x: f64, y: f64) -> Vec2 {
-    Vec2 { x, y }
-}
+#[cfg(test)]
+#[path = "test_support.rs"]
+pub(super) mod test_support;
+use test_support::{
+    base_snapshot, battery_24x12, boss, keepout, support, switch_mx_doc, switch_under_doc, v,
+};
 
 fn drag_mount(id: &str, at: Vec2, boss_diameter: f64, collection: MountCollection) -> DragTarget {
     DragTarget::Mount {
@@ -22,66 +24,6 @@ fn drag_mount(id: &str, at: Vec2, boss_diameter: f64, collection: MountCollectio
 
 fn drag_rect(id: &str, x0: f64, y0: f64, x1: f64, y1: f64, z: (f64, f64)) -> DragTarget {
     component(id, rect(x0, y0, x1, y1), z)
-}
-
-fn keepout(owner: &str, kind: KeepoutKind, points: Vec<Vec2>, z: (f64, f64)) -> SnapshotKeepout {
-    SnapshotKeepout {
-        bounds: points_bounds(&points),
-        owner: owner.into(),
-        kind,
-        purpose: kind.default_purpose(),
-        points,
-        circle: None,
-        z_range: z,
-        courtyard_only: false,
-    }
-}
-
-fn base_snapshot() -> LiveClearanceSnapshot {
-    LiveClearanceSnapshot {
-        base_rings: vec![rectangle(0.0, 0.0, 100.0, 60.0)],
-        outer: vec![rectangle(0.0, 0.0, 100.0, 60.0)],
-        clearance: 0.5,
-        minimum_wall: 2.05,
-        settings_tolerance: 0.05,
-        pcb_bottom: -1.6,
-        plate_bottom: 3.5,
-        suspension_top: 3.5,
-        stack_range: (-6.0, 6.5),
-        ..LiveClearanceSnapshot::default()
-    }
-}
-
-fn support(id: &str, at: Vec2) -> MechanicalGasketSupport {
-    MechanicalGasketSupport {
-        fit_error: None,
-        placement: None,
-        id: id.into(),
-        region_id: "r".into(),
-        outline_key: "k".into(),
-        anchor: 0.0,
-        at,
-        tangent: v(1.0, 0.0),
-        normal: v(0.0, 1.0),
-        length: 10.0,
-        width: 3.0,
-        z: 1.8,
-        thickness: 1.7,
-        pair_id: None,
-        mirror_axis: None,
-        unlinked: false,
-    }
-}
-
-fn boss(id: &str, at: Vec2, boss_diameter: f64) -> Mount {
-    Mount {
-        id: id.into(),
-        at,
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(boss_diameter),
-        height: None,
-    }
 }
 
 fn component(part_id: &str, footprint: Vec<Vec2>, z: (f64, f64)) -> DragTarget {
@@ -718,14 +660,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
         placement: BatteryPlacement::Manual,
     });
     config.openings = Some(vec![opening("port1")]);
-    let mut document = switch_document(
-        vec![part_at("sw1", "sw-def", 20.0, 20.0)],
-        vec![generator_definition(
-            "sw-def",
-            "ceoloide/switch_mx",
-            json!({}),
-        )],
-    );
+    let mut document = switch_mx_doc(vec![part_at("sw1", "sw-def", 20.0, 20.0)]);
     document.mechanical = Some(config);
     let assembly = crate::mechanical::resolve(&document, &contours);
     let snapshot = snapshot_for(&document, &contours, &assembly);
@@ -779,14 +714,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
 fn flipped_half_snapshot_evaluates_in_the_mirrored_frame() {
     let contours = vec![rectangle(0.0, 0.0, 100.0, 60.0)];
     let config = configuration("board");
-    let mut document = switch_document(
-        vec![part_at("sw1", "sw-def", 20.0, 20.0)],
-        vec![generator_definition(
-            "sw-def",
-            "ceoloide/switch_mx",
-            json!({}),
-        )],
-    );
+    let mut document = switch_mx_doc(vec![part_at("sw1", "sw-def", 20.0, 20.0)]);
     document.mechanical = Some(config);
     let mut flipped = document.clone();
     crate::mechanical::inputs::mirror_parts(&mut flipped.parts, &document, "board");
@@ -861,14 +789,7 @@ fn parity_gasket_red_hits_are_compiler_flagged() {
         unlinked: false,
     };
     let pinned_document = |anchor: f64| {
-        let mut document = switch_document(
-            vec![part_at("sw1", "sw-def", baseline.at.x, 32.0)],
-            vec![generator_definition(
-                "sw-def",
-                "ceoloide/switch_mx",
-                json!({}),
-            )],
-        );
+        let mut document = switch_mx_doc(vec![part_at("sw1", "sw-def", baseline.at.x, 32.0)]);
         document.mechanical = Some(gasket_config(vec![pin(anchor)]));
         document
     };
@@ -1094,14 +1015,7 @@ fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
         let parts = (0..6)
             .map(|i| part_at(&format!("sw{i}"), "sw-def", 15.0 + 10.0 * i as f64, 20.0))
             .collect();
-        let mut document = switch_document(
-            parts,
-            vec![generator_definition(
-                "sw-def",
-                "ceoloide/switch_mx",
-                json!({}),
-            )],
-        );
+        let mut document = switch_mx_doc(parts);
         document.mechanical = Some(config);
         document
     };
@@ -1558,38 +1472,9 @@ fn hand_built_live_placement_snapshot_without_compiler() {
 fn battery_drag_under_switch_clears_pin_and_socket_while_catching_gasket_swept_component() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mut config = rigid_configuration("board");
-    let cell = MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        at: v(30.0, 35.0),
-        cable_exit: v(44.0, 35.0),
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::Manual,
-    };
+    let cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     config.battery = Some(cell.clone());
-    let mut sw9 =
-        crate::test_support::switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
-    sw9.pose.at = v(80.0, 35.0);
-    let mut sw10 =
-        crate::test_support::switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
-    sw10.pose.at = v(110.0, 35.0);
-    let mut document = switch_document(
-        vec![sw9, sw10],
-        vec![generator_definition(
-            "sw-def",
-            "ceoloide/switch_mx",
-            json!({}),
-        )],
-    );
-    document.mechanical = Some(config);
+    let document = switch_under_doc(config);
     let assembly = crate::mechanical::resolve(&document, &contours);
     let mut snapshot = snapshot_for(&document, &contours, &assembly);
 
