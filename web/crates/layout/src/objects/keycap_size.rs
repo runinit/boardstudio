@@ -1,7 +1,7 @@
 //! Layout Inspector controls and synchronous commit path for accepted keycap size.
 use super::ScopedTreeContext;
 use crate::runtime::Runtime;
-use boardstudio_application::{Durability, Lifecycle};
+use boardstudio_application::{Durability, Lifecycle, ReadModel};
 use boardstudio_model::model::Vec2;
 use boardstudio_web_layout_core::keycap_resize::ResizeAxis;
 use boardstudio_web_layout_core::keycap_size_logic::{
@@ -46,24 +46,19 @@ pub struct KeySizeState {
 
 pub fn use_key_size(
     runtime: Rc<Runtime>,
+    model: &ReadModel,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
 ) -> KeySizeState {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
-        let _ = store.scope.read();
-        let _ = store.snapshot_meta.read();
-        let _ = store.document.read();
         let _ = store.lifecycle.read();
         let _ = store.durability.read();
         let _ = (store.has_gesture)();
-        let _ = (store.is_previewing)();
-        let _ = store.scene.read();
-        let _ = store.selection.read();
     }
     let mut error = use_signal(|| None::<(u64, String)>);
     let selected = selected_context.read().clone();
     let current_workspace = workspace();
-    let (projection, editable) = project(&runtime, selected.as_ref(), current_workspace)
+    let (projection, editable) = project(&runtime, model, selected.as_ref(), current_workspace)
         .map_or((None, false), |(p, e)| (Some(p), e));
     let error_scope = (
         current_workspace,
@@ -82,7 +77,9 @@ pub fn use_key_size(
                 return;
             }
             let selected = selected_context.peek().clone();
-            let Some((current, editable)) = project(&runtime, selected.as_ref(), Workspace::Layout)
+            let model = runtime.model();
+            let Some((current, editable)) =
+                project(&runtime, &model, selected.as_ref(), Workspace::Layout)
             else {
                 return;
             };
@@ -97,7 +94,6 @@ pub fn use_key_size(
                 )));
                 return;
             }
-            let model = runtime.model();
             let Some(accepted) = model.accepted.as_ref() else {
                 return;
             };
@@ -145,13 +141,13 @@ fn should_send(projection: &KeySizeProjection, units: Vec2, axis: Option<ResizeA
 
 fn project(
     runtime: &Runtime,
+    model: &ReadModel,
     selected: Option<&ScopedTreeContext>,
     workspace: Workspace,
 ) -> Option<(KeySizeProjection, bool)> {
     if workspace != Workspace::Layout {
         return None;
     }
-    let model = runtime.model();
     let scope = runtime.scope()?;
     let snapshot = model.accepted.as_ref()?;
     if snapshot.session_epoch != scope.session_epoch
@@ -163,7 +159,7 @@ fn project(
     }
     if selected.is_some_and(|selected| {
         scope != selected.scope
-            || !crate::selection::context_is_current(&model, &scope, &selected.context)
+            || !crate::selection::context_is_current(model, &scope, &selected.context)
     }) {
         return None;
     }

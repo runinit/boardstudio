@@ -11,13 +11,11 @@ use crate::pcb_wiring::{
     PcbNetsPanel, PcbWiringInspector, PcbWiringSource, current_plan_for, resolve_selected_net,
 };
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, ReadModel, Resolution, Scope, SnapshotToken,
-};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
 use boardstudio_core_electronics::electrical::ElectricalMode;
 use boardstudio_model::model::{EditOperation, PartKind};
 use boardstudio_web_ui_model::{
-    AppStore, PtrArc, Workspace,
+    PtrArc, Workspace,
     handoffs::LayoutPlacementBridge,
     selection::{self, SelectionAdapter, active_board_scope_matches},
     state::{ActiveSelectionKind, Assembly3dMode, InstanceSelection, TreeCellAnchorSlot},
@@ -64,9 +62,6 @@ fn PcbWorkspaceBody(
 ) -> Element {
     let store = use_app_store();
     let runtime = store.runtime();
-    let _ = store.selection.read();
-    let _ = store.snap_guide.read();
-    let _ = store.instance_selection.0.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();
@@ -79,9 +74,7 @@ fn PcbWorkspaceBody(
     let selection_kind =
         try_use_context::<ActiveSelectionKind>().map_or(fallback_selection_kind, |slot| slot.0);
 
-    let model = runtime.model();
     let document = store.resolved_document_or(&snapshot);
-    let scene = store.displayed_scene(&snapshot);
     let layout_owner =
         selection::workspace_owner(Some(render_scope.clone()), Some(&snapshot), Workspace::Pcb);
     let on_view_mode = design_consumer_view_mode_handler(
@@ -94,19 +87,26 @@ fn PcbWorkspaceBody(
     let resolved_doc = PtrArc(document.clone());
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,
-        model: &model,
         snapshot: &snapshot,
         document,
-        scene,
         render_scope: &render_scope,
         layout_owner: &layout_owner,
-        active_workspace: Workspace::Pcb,
         assembly_3d,
         gesture_host: Some(&gesture_host),
         workspace_bounds: pcb_bounds(&snapshot, &render_scope),
         selection_bounds: None,
     });
-    let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), &snapshot);
+    let (pcb_wiring_source, selected_tree_context) = runtime.with_model(|model| {
+        (
+            PcbWiringSource::for_current_board(
+                model,
+                Some(&render_scope),
+                &snapshot,
+                store.instance_selection,
+            ),
+            selection::current_tree_context(&adapter, model, &render_scope),
+        )
+    });
     let resolution = wiring.current_resolution(&runtime, true);
 
     // ToolDock flyout state: selection scope, wiring mode/resolve, layer
@@ -227,7 +227,6 @@ fn PcbWorkspaceBody(
         store.instance_selection,
     );
 
-    let selected_tree_context = selection::current_tree_context(&adapter, &model, &render_scope);
     let selected_module = selected_tree_context.as_ref().and_then(|selected| {
         if selected.scope != render_scope {
             return None;
@@ -373,7 +372,7 @@ fn PcbWorkspaceBody(
                             snapshot: snapshot.clone(),
                             document: resolved_doc.clone(),
                             scope: render_scope.clone(),
-                            selected_ids: model.selected_part_ids.clone(),
+                            selected_ids: (*store.selection.read().part_ids).clone(),
                             selected_net: selected_net.clone(),
                             generation: render_scope.scope_epoch,
                             on_part_hit,
@@ -413,7 +412,6 @@ fn PcbWorkspaceBody(
         }
     });
 
-    let _ = &canvas_out.dock_state;
     use boardstudio_web_ui_shared::tool_dock::{
         DockDivider, DockIcon, DockMenu, DockMenuItem, ToolDock,
     };
@@ -520,29 +518,6 @@ fn PcbWorkspaceBody(
             guide,
         }
     }
-}
-
-pub fn pcb_source(
-    store: AppStore,
-    model: &ReadModel,
-    current_scope: Option<Scope>,
-    snapshot: &AcceptedSnapshot,
-) -> Option<PcbWiringSource> {
-    let instance_selection = store.instance_selection;
-    current_scope
-        .as_ref()
-        .filter(|scope| {
-            active_board_scope_matches(model, scope) && instance_selection.is_current(model)
-        })
-        .and_then(|scope| {
-            let board_scope = scope.with_board_only();
-            PcbWiringSource::new(
-                snapshot,
-                &board_scope,
-                scope,
-                model.selected_part_ids.first().map(String::as_str),
-            )
-        })
 }
 
 fn on_pcb_wiring_edit_board_handler(

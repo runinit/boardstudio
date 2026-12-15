@@ -14,9 +14,8 @@ use crate::{
         KeycapsEditSource, PROFILES, profile_label, use_colorway_palette_controller,
         use_keycaps_settings_actions,
     },
-    runtime::Runtime,
 };
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
 use boardstudio_web_ui_model::{
     AppStore, ScopedOwner, Workspace,
     finding_navigation::{
@@ -81,8 +80,8 @@ pub fn keycaps_bounds(view: &KeycapsView, contours: &[Contour]) -> Option<(f64, 
 }
 
 pub(crate) fn use_clearance_assessment(
-    model: &ReadModel,
-    current_scope: Option<&Scope>,
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
 ) -> keycaps_fit::KeycapsFitActions {
     let store = use_app_store();
     let runtime = store.runtime();
@@ -90,23 +89,18 @@ pub(crate) fn use_clearance_assessment(
     let fallback_fit = use_signal(|| None::<KeycapsFitState>);
     let fit_signal = navigation.as_ref().map_or(fallback_fit, |nav| nav.fit);
     let cad_scene = store.previews.cad_scene.read().clone();
-    let keycaps_fit_source = current_scope
-        .filter(|scope| active_board_scope_matches(model, scope))
-        .and_then(|scope| {
-            model.accepted.as_ref().map(|snapshot| {
-                let case_preview_current = cad_scene.as_ref().is_some_and(|scene| {
-                    scene.is_exact()
-                        && scene.scope == *scope
-                        && scene.token == snapshot.token
-                        && scene.prepared.revision == snapshot.document.revision
-                });
-                KeycapsFitSource {
-                    scope: scope.clone(),
-                    token: snapshot.token,
-                    revision: snapshot.document.revision,
-                    case_preview_current,
-                }
-            })
+    let keycaps_fit_source = runtime
+        .with_model(|model| active_board_scope_matches(model, scope))
+        .then(|| KeycapsFitSource {
+            scope: scope.clone(),
+            token: snapshot.token,
+            revision: snapshot.document.revision,
+            case_preview_current: cad_scene.as_ref().is_some_and(|scene| {
+                scene.is_exact()
+                    && scene.scope == *scope
+                    && scene.token == snapshot.token
+                    && scene.prepared.revision == snapshot.document.revision
+            }),
         });
     keycaps_fit::use_keycaps_fit_with_state(runtime, keycaps_fit_source, fit_signal)
 }
@@ -134,8 +128,6 @@ fn KeycapsWorkspaceBody(
 ) -> Element {
     let store = use_app_store();
     let runtime = store.runtime();
-    let _ = store.selection.read();
-    let _ = store.instance_selection.0.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let fallback_assembly_3d = use_signal(|| false);
@@ -144,31 +136,36 @@ fn KeycapsWorkspaceBody(
     let colorway_palettes = use_colorway_palette_controller();
 
     let instance_selection = store.instance_selection;
-    let model = runtime.model();
     let document = store.resolved_document_or(&snapshot);
     let layout_owner = selection::workspace_owner(
         Some(render_scope.clone()),
         Some(&snapshot),
         Workspace::Keycaps,
     );
-    let fit = use_clearance_assessment(&model, Some(&render_scope));
+    let fit = use_clearance_assessment(&snapshot, &render_scope);
     let on_finding = use_finding_navigation(store, navigation, render_scope.clone());
 
-    let keycaps_edit_source = (active_board_scope_matches(&model, &render_scope)
-        && instance_selection.is_current(&model))
-    .then(|| KeycapsEditSource {
-        scope: render_scope.clone(),
-        token: snapshot.token,
-        revision: snapshot.document.revision,
-    });
+    let keycaps_edit_source = runtime
+        .with_model(|model| {
+            active_board_scope_matches(model, &render_scope) && instance_selection.is_current(model)
+        })
+        .then(|| KeycapsEditSource {
+            scope: render_scope.clone(),
+            token: snapshot.token,
+            revision: snapshot.document.revision,
+        });
     let actions =
         use_keycaps_settings_actions(runtime.clone(), keycaps_edit_source, store.workspace);
-    let projection = use_projection(
-        runtime.clone(),
-        Some(snapshot.token),
-        Some(render_scope.clone()),
-        model.active_board_id.clone(),
-    );
+    let projection = use_memo(use_reactive(
+        (&snapshot.token, &render_scope),
+        move |(token, scope)| {
+            store.runtime().with_model(|model| {
+                let snapshot = model.accepted.as_ref().filter(|s| s.token == token)?;
+                let view = project(snapshot, &scope, &model.active_board_id)?;
+                Some((view, accepted_board_contours(snapshot, &scope.board_id)))
+            })
+        },
+    ))();
     let (keycaps_view, contours) = projection.map_or_else(
         || (None, Rc::from([])),
         |(view, contours)| (Some(view), contours),
@@ -182,7 +179,7 @@ fn KeycapsWorkspaceBody(
         move |model, scope| {
             active_board_scope_matches(model, scope) && instance_selection.is_current(model)
         },
-        crate::keycaps_scene::use_board_key_selection(&snapshot, &model.active_board_id),
+        crate::keycaps_scene::use_board_key_selection(&snapshot, &render_scope.board_id),
     );
     let selected_key_id = store.selection.read().part_ids.first().cloned();
     let on_view_mode = design_consumer_view_mode_handler(
@@ -379,9 +376,7 @@ fn KeycapsStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let model = store.runtime().model();
     let document = store.resolved_document_or(&snapshot);
-    let scene = store.displayed_scene(&snapshot);
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
     let selected_ids: BTreeSet<_> = store.selection.read().part_ids.iter().cloned().collect();
     // Memoized world-space bounds and midplane: `use_workspace_canvas` and
@@ -397,13 +392,10 @@ fn KeycapsStage2d(
     ));
     let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
         store,
-        model: &model,
         snapshot: &snapshot,
         document: document.clone(),
-        scene,
         render_scope: &render_scope,
         layout_owner: &layout_owner,
-        active_workspace: Workspace::Keycaps,
         assembly_3d,
         gesture_host: Some(&gesture_host),
         workspace_bounds: workspace_bounds(),
@@ -463,8 +455,6 @@ fn KeycapsStage2d(
             }
         },
     );
-
-    let _ = &canvas_setup.dock_state;
 
     rsx! {
         WorkspaceChrome {
@@ -603,28 +593,6 @@ fn navigate_keycaps_finding(
             navigator.focus_inspector_for_owner(navigation_owner.clone());
         }
     });
-}
-
-fn use_projection(
-    runtime: Rc<Runtime>,
-    accepted_token: Option<SnapshotToken>,
-    current_scope: Option<Scope>,
-    active_board_id: String,
-) -> Option<(Rc<KeycapsView>, Rc<[Contour]>)> {
-    use_memo(use_reactive(
-        (&accepted_token, &current_scope, &active_board_id),
-        move |(token, scope, board_id)| {
-            let model = runtime.model();
-            let snap = model.accepted.as_ref()?;
-            if token.as_ref() != Some(&snap.token) {
-                return None;
-            }
-            let view = project(snap, scope.as_ref()?, &board_id)?;
-            Some((view, accepted_board_contours(snap, &board_id)))
-        },
-    ))
-    .read()
-    .clone()
 }
 
 #[cfg(test)]

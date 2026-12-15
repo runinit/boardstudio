@@ -4,7 +4,7 @@ use crate::canvas_navigation::{CanvasNavigationState, ZoomTarget};
 use crate::layout_camera;
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, ReadModel, Scope,
+    AcceptedSnapshot, Scope,
     interactions::{SnapGuide, snap_guide_label},
 };
 use boardstudio_model::model::{Position, ProjectDoc, SceneDelta, Vec2};
@@ -358,7 +358,7 @@ pub struct CameraActions {
 #[derive(Clone)]
 enum FitCameraTarget {
     Board(Option<(f64, f64, f64, f64)>),
-    Selection(Vec<String>, Option<(f64, f64, f64, f64)>),
+    Selection(Rc<Vec<String>>, Option<(f64, f64, f64, f64)>),
 }
 
 fn fit_2d_camera_handler(
@@ -375,7 +375,7 @@ fn fit_2d_camera_handler(
         }
         let current = runtime.model();
         if let FitCameraTarget::Selection(selection_ids, _) = &target
-            && current.selected_part_ids != *selection_ids
+            && &current.selected_part_ids != selection_ids.as_ref()
         {
             return;
         }
@@ -486,13 +486,10 @@ fn zoom_2d_handler(
 
 pub struct WorkspaceCanvasInput<'a> {
     pub store: AppStore,
-    pub model: &'a ReadModel,
     pub snapshot: &'a AcceptedSnapshot,
     pub document: Arc<ProjectDoc>,
-    pub scene: Arc<SceneDelta>,
     pub render_scope: &'a Scope,
     pub layout_owner: &'a LayoutOwnerIdentity,
-    pub active_workspace: Workspace,
     pub assembly_3d: Signal<bool>,
     pub gesture_host: Option<&'a CanvasGestureHost>,
     pub workspace_bounds: Option<(f64, f64, f64, f64)>,
@@ -574,21 +571,21 @@ pub struct WorkspaceCanvasOutput {
 pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasOutput {
     let WorkspaceCanvasInput {
         store,
-        model,
         snapshot,
         document,
-        scene,
         render_scope,
         layout_owner,
-        active_workspace,
         assembly_3d,
         gesture_host,
         workspace_bounds,
         selection_bounds,
     } = input;
     let runtime = store.runtime();
+    let active_workspace = layout_owner.workspace;
+    let scene = store.displayed_scene(snapshot);
+    let selected_ids = store.selection.read().part_ids.clone();
     let visible =
-        boardstudio_web_ui_model::tree::board_visible_parts(&document, &model.active_board_id);
+        boardstudio_web_ui_model::tree::board_visible_parts(&document, &render_scope.board_id);
     let visible_positions = boardstudio_web_ui_model::tree::visible_positions(&visible);
     let (svg_surface, mount) = use_svg_surface(runtime.clone(), false);
 
@@ -663,11 +660,10 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
     } else {
         1.0
     };
-    let zoom_percent = model.camera.zoom * keymap_scale_ratio * 100.0;
-    let width = (max_x - min_x).max(50.0) / model.camera.zoom;
-    let height = (max_y - min_y).max(50.0) / model.camera.zoom;
-    let view_x = (min_x + max_x - width) * 0.5 + model.camera.center.x;
-    let view_y = -(min_y + max_y + height) * 0.5 - model.camera.center.y;
+    // Only the viewport and active overlays subscribe to camera motion.
+    let camera = *store.camera.peek();
+    let zoom_percent = camera.zoom * keymap_scale_ratio * 100.0;
+    let (view_x, view_y, width, height) = camera_view_rect(bounds, &camera);
     let scene_bounds = SceneBounds {
         accepted_canvas_source,
         canvas_source,
@@ -704,7 +700,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             &document,
             &scene,
             &render_scope.board_id,
-            &model.selected_part_ids,
+            &selected_ids,
         )
     };
     let workspace = store.workspace;
@@ -732,7 +728,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             workspace,
             svg_surface.svg.clone(),
             footer_camera_bounds,
-            FitCameraTarget::Selection(model.selected_part_ids.clone(), footer_selection_bounds),
+            FitCameraTarget::Selection(selected_ids, footer_selection_bounds),
         ),
         zoom_out: {
             let mut zoom = zoom_fn.clone();
@@ -758,8 +754,9 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
     };
     let findings = finding_navigation::layout_findings_for_display(
         &snapshot.scene.findings,
-        model
+        store
             .display_preview
+            .peek()
             .as_ref()
             .map(|preview| preview.findings.as_slice()),
     );
@@ -770,15 +767,18 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         assembly_3d: assembly_3d(),
         selection_available: footer_selection_bounds.is_some(),
         zoom_percent: if assembly_3d() {
-            model.camera.zoom * 100.0
+            camera.zoom * 100.0
         } else {
             scene_bounds.zoom_percent
         },
         zoom_scale_ratio: scene_bounds.keymap_scale_ratio,
-        snap_guide: model
-            .snap_guide
-            .as_ref()
-            .and_then(format_snap_guide_readout),
+        snap_guide: if active_workspace == Workspace::Pcb {
+            store.snap_guide.read()
+        } else {
+            store.snap_guide.peek()
+        }
+        .as_ref()
+        .and_then(format_snap_guide_readout),
         actions: cam_actions,
     };
     let status = dock_state.render(None, None, None);

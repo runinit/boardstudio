@@ -11,7 +11,6 @@ use crate::{
         LayerSource, MacroEditor, use_binding_operations, use_encoder_inputs, use_layer_operations,
         use_macro_operations,
     },
-    runtime::Runtime,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
@@ -79,7 +78,6 @@ fn KeymapWorkspaceBody(
 ) -> Element {
     let store = use_app_store();
     let runtime = store.runtime();
-    let _ = store.instance_selection.0.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let wiring = use_context::<SharedPcbWiring>();
@@ -93,16 +91,14 @@ fn KeymapWorkspaceBody(
     let instance_selection = store.instance_selection;
     let current_instance = Rc::new({
         let runtime = runtime.clone();
-        move || instance_selection.is_current(&runtime.model())
+        move || runtime.with_model(|model| instance_selection.is_current(model))
     });
-    let model = runtime.model();
     let layout_owner = selection::workspace_owner(
         Some(render_scope.clone()),
         Some(&snapshot),
         Workspace::Keymap,
     );
-    let current_scope = Some(render_scope.clone());
-    let fit = use_clearance_assessment(&model, current_scope.as_ref());
+    let fit = use_clearance_assessment(&snapshot, &render_scope);
     let layer_source = Some(LayerSource {
         scope: render_scope.clone(),
         token: snapshot.token,
@@ -115,13 +111,17 @@ fn KeymapWorkspaceBody(
         workspace,
         current_instance.clone(),
     );
-    let projection = use_projection(
-        runtime.clone(),
-        Some(snapshot.token),
-        current_scope,
-        model.active_board_id.clone(),
-        layer_id(),
-    );
+    let projection = use_memo(use_reactive(
+        (&snapshot.token, &render_scope, &layer_id()),
+        move |(token, scope, layer)| {
+            store.runtime().with_model(|model| {
+                let snapshot = model.accepted.as_ref().filter(|s| s.token == token)?;
+                let view =
+                    crate::keymap::project(snapshot, Some(&scope), &model.active_board_id, &layer)?;
+                Some((view, accepted_board_contours(snapshot, &scope.board_id)))
+            })
+        },
+    ))();
     let (view, contours) = projection.map_or_else(
         || (None, Rc::from([])),
         |(view, contours)| (Some(view), contours),
@@ -133,6 +133,7 @@ fn KeymapWorkspaceBody(
     );
     let binding_actions = use_binding_operations(
         runtime.clone(),
+        &snapshot,
         BindingProjectionSources {
             source: layer_source.clone(),
             view: view.clone(),
@@ -143,8 +144,13 @@ fn KeymapWorkspaceBody(
         workspace,
         current_instance.clone(),
     );
-    let macro_actions =
-        use_macro_operations(runtime.clone(), layer_source, workspace, current_instance);
+    let macro_actions = use_macro_operations(
+        runtime.clone(),
+        &snapshot,
+        layer_source,
+        workspace,
+        current_instance,
+    );
     let on_select_key = design_key_select_handler(
         store,
         adapter,
@@ -152,7 +158,7 @@ fn KeymapWorkspaceBody(
         Workspace::Keymap,
         true,
         active_board_scope_matches,
-        crate::keycaps_scene::use_board_key_selection(&snapshot, &model.active_board_id),
+        crate::keycaps_scene::use_board_key_selection(&snapshot, &render_scope.board_id),
     );
     let on_layer = use_keymap_layer_handler(store, render_scope.clone(), layer_id);
     let on_export = use_keymap_export_handler(
@@ -462,9 +468,7 @@ fn KeymapStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let model = store.runtime().model();
     let document = store.resolved_document_or(&snapshot);
-    let scene = store.displayed_scene(&snapshot);
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
     let target_z = use_memo(use_reactive(
         (&document_key, &render_scope.board_id),
@@ -477,13 +481,10 @@ fn KeymapStage2d(
     }));
     let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
         store,
-        model: &model,
         snapshot: &snapshot,
         document,
-        scene,
         render_scope: &render_scope,
         layout_owner: &layout_owner,
-        active_workspace: Workspace::Keymap,
         assembly_3d,
         gesture_host: Some(&gesture_host),
         workspace_bounds: workspace_bounds(),
@@ -530,8 +531,6 @@ fn KeymapStage2d(
         },
     );
 
-    let _ = &canvas_setup.dock_state;
-
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Keymap,
@@ -543,30 +542,6 @@ fn KeymapStage2d(
             guide,
         }
     }
-}
-
-fn use_projection(
-    runtime: Rc<Runtime>,
-    accepted_token: Option<SnapshotToken>,
-    current_scope: Option<Scope>,
-    active_board_id: String,
-    layer_id: String,
-) -> Option<(Rc<KeymapView>, Rc<[Contour]>)> {
-    use_memo(use_reactive(
-        (&accepted_token, &current_scope, &active_board_id, &layer_id),
-        move |(token, scope, board_id, layer_id)| {
-            let model = runtime.model();
-            let snapshot = model.accepted.as_ref()?;
-            if token.as_ref() != Some(&snapshot.token) {
-                return None;
-            }
-            let view =
-                crate::keymap::project(snapshot, scope.as_ref(), &board_id, layer_id.as_ref())?;
-            Some((view, accepted_board_contours(snapshot, &board_id)))
-        },
-    ))
-    .read()
-    .clone()
 }
 
 fn use_keymap_layer_handler(

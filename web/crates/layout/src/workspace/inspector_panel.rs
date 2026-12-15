@@ -381,11 +381,6 @@ pub fn LayoutInspector(
 
     let findings_nav = try_use_context::<FindingNavigator>();
     let runtime = store.runtime();
-    let model = runtime.model();
-    let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
-        &runtime,
-        Workspace::Layout,
-    );
     let selected_tree_context = &ctx.selection.selected_tree_context;
     let relation_scope = selected_tree_context
         .as_ref()
@@ -403,18 +398,30 @@ pub fn LayoutInspector(
     let anchor_pick_pending = bundle.layout_state.pending_anchor_pick()().is_some();
     let findings_return_available = findings_nav.as_ref().is_some_and(|nav| {
         (nav.return_target)().as_ref().is_some_and(|target| {
-            layout_finding_return_is_current(&model, &owner, selected_tree_context.as_ref(), target)
+            runtime.with_model(|model| {
+                let owner = boardstudio_web_ui_model::selection::workspace_owner(
+                    runtime.scope(),
+                    model.accepted.as_ref(),
+                    Workspace::Layout,
+                );
+                layout_finding_return_is_current(
+                    model,
+                    &owner,
+                    selected_tree_context.as_ref(),
+                    target,
+                )
+            })
         })
     });
 
-    let (crumbs, crumb_targets): (Vec<ScopeCrumb>, Vec<(String, TreeContext)>) =
-        inspector_crumbs(&model, selected_tree_context.as_ref())
-            .into_iter()
-            .map(|(crumb, target)| {
-                let id = crumb.id.clone();
-                (crumb, (id, target))
-            })
-            .unzip();
+    let (crumbs, crumb_targets): (Vec<ScopeCrumb>, Vec<(String, TreeContext)>) = runtime
+        .with_model(|model| inspector_crumbs(model, selected_tree_context.as_ref()))
+        .into_iter()
+        .map(|(crumb, target)| {
+            let id = crumb.id.clone();
+            (crumb, (id, target))
+        })
+        .unzip();
     let on_select_crumb = {
         let relation_scope = relation_scope.clone();
         use_callback(move |crumb_id: String| {
@@ -436,7 +443,10 @@ pub fn LayoutInspector(
         rsx! { objects::KeySizeControls { state: ctx.key_size.clone() } }
     });
     let matrix_relations = show_matrix_transform
-        .then(|| matrix_context_relations(&model, selected_tree_context.as_ref()))
+        .then(|| {
+            runtime
+                .with_model(|model| matrix_context_relations(model, selected_tree_context.as_ref()))
+        })
         .flatten();
     // Read here, not in the memoized section: `departure_control` reads the
     // runtime model non-reactively, so it must follow this panel's renders.
@@ -453,8 +463,7 @@ pub fn LayoutInspector(
         else {
             return None;
         };
-        let snapshot = model.accepted.as_ref()?;
-        let document = store.resolved_document_or(snapshot);
+        let document = store.resolved_document_or(&store.accepted_snapshot()?);
         LayoutGroupSummaryView::new(&document, board_id, layout_ids)
             .map(|summary| (summary, sel.scope.clone()))
     });

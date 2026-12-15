@@ -5,9 +5,7 @@
 //! `Runtime::commit` without identity or settlement plumbing.
 use super::{PcbWiringResolution, PcbWiringSource, WiringPlanIdentity};
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
-};
+use boardstudio_application::{AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution};
 use boardstudio_core_electronics::electrical::{self, ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
 use std::cell::RefCell;
@@ -222,37 +220,36 @@ pub(super) fn apply_resolver(
 /// free of gestures and display previews — the shared liveness floor for every
 /// scoped PCB action owner.
 pub fn ready_snapshot(runtime: &Runtime) -> Option<AcceptedSnapshot> {
-    let model = runtime.model();
-    if model.lifecycle != Lifecycle::Ready
-        || model.gesture.is_some()
-        || model.display_preview.is_some()
-        || !matches!(
-            model.durability,
-            Durability::Saved { .. } | Durability::Saving { .. }
-        )
-    {
-        return None;
-    }
-    model.accepted
+    runtime.with_model(|model| {
+        if model.lifecycle != Lifecycle::Ready
+            || model.gesture.is_some()
+            || model.display_preview.is_some()
+            || !matches!(
+                model.durability,
+                Durability::Saved { .. } | Durability::Saving { .. }
+            )
+        {
+            return None;
+        }
+        model.accepted.clone()
+    })
 }
 
 pub(super) fn pcb_source(runtime: &Runtime) -> Option<(AcceptedSnapshot, PcbWiringSource)> {
     let snapshot = ready_snapshot(runtime)?;
-    let model = runtime.model();
     let scope = runtime.scope()?;
-    if model.active_board_id != scope.board_id || model.active_instance_id != scope.instance_id {
-        return None;
-    }
-    let board_scope = Scope {
-        instance_id: None,
-        ..scope.clone()
-    };
-    let source = PcbWiringSource::new(
-        &snapshot,
-        &board_scope,
-        &scope,
-        model.selected_part_ids.first().map(String::as_str),
-    )?;
+    let source = runtime.with_model(|model| {
+        if model.active_board_id != scope.board_id || model.active_instance_id != scope.instance_id
+        {
+            return None;
+        }
+        PcbWiringSource::new(
+            &snapshot,
+            &scope.with_board_only(),
+            &scope,
+            model.selected_part_ids.first().map(String::as_str),
+        )
+    })?;
     Some((snapshot, source))
 }
 

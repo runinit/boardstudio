@@ -124,21 +124,22 @@ fn resolve_current_plan(runtime: &Runtime) -> PcbWiringResolution {
 }
 
 fn current_input(runtime: &Runtime) -> Option<(WiringPlanIdentity, AcceptedSnapshot, Scope)> {
-    let model = runtime.model();
-    if matches!(
-        model.lifecycle,
-        Lifecycle::Empty | Lifecycle::Closing | Lifecycle::Closed
-    ) {
-        return None;
-    }
-    let accepted = model.accepted?;
     // The electrical preview is a board plan with React's instanceId=null. Normalize away a
     // physical-instance selection so Case/Layout instance changes don't churn the board query.
     // `with_board_only` keeps `scope_epoch` intact for `snapshot_current` validation.
     let scope = runtime.scope()?.with_board_only();
+    let accepted = runtime.with_model(|model| {
+        if matches!(
+            model.lifecycle,
+            Lifecycle::Empty | Lifecycle::Closing | Lifecycle::Closed
+        ) || model.active_board_id != scope.board_id
+        {
+            return None;
+        }
+        model.accepted.clone()
+    })?;
     if scope.session_epoch != accepted.session_epoch
         || scope.document_id != accepted.document.id
-        || model.active_board_id != scope.board_id
         || accepted.scene.revision != accepted.document.revision
         || !accepted
             .document

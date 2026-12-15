@@ -688,29 +688,19 @@ pub(crate) fn use_canvas_selection_state(
 ) -> CanvasSelectionState {
     let adapter = use_context::<SelectionAdapter>();
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let runtime = store.runtime();
-
     let mut last_spacing_seen = use_signal(|| None::<spacing_ghost::SeenAccepted>);
     let mut spacing_ghost_state = use_signal(|| None::<spacing_ghost::SpacingGhostState>);
-    let ghost_effect_runtime = runtime.clone();
-    let ghost_effect_selection = adapter.selected_context;
     use_effect(move || {
-        let _ = store.snapshot_meta.read();
-        let _ = store.document.read();
-        let _ = store.scene.read();
-        let _ = store.selection.read();
-        let tree_context = (ghost_effect_selection)();
-        let model = ghost_effect_runtime.model();
-        let Some(snapshot) = model.accepted.clone() else {
+        let Some(snapshot) = store.accepted_snapshot() else {
             return;
         };
         let current = spacing_ghost::AcceptedView {
             revision: snapshot.document.revision,
             transaction: snapshot.scene.transaction_id.clone(),
-            document: snapshot.document.clone(),
-            scene: snapshot.scene.clone(),
-            selected_ids: model.selected_part_ids.clone(),
-            selected_context: tree_context,
+            document: snapshot.document,
+            scene: snapshot.scene,
+            selected_ids: (*store.selection.read().part_ids).clone(),
+            selected_context: (adapter.selected_context)(),
         };
         let seen_before = last_spacing_seen.peek().clone();
         let ghost_before = spacing_ghost_state.peek().clone();

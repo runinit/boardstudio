@@ -91,7 +91,6 @@ fn LayoutWorkspaceBody(
 ) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:layout_mount");
     let store = use_app_store();
-    let _ = store.selection.read();
     let session_snap_guide = store.snap_guide.read().clone();
 
     let bundle = use_context::<LayoutRuntimeHandle>().current();
@@ -129,9 +128,8 @@ fn LayoutWorkspaceBody(
         }
     });
 
-    let model = Rc::new(runtime.model());
+    let model = runtime.model();
     let document = store.resolved_document_or(&snapshot);
-    let scene = store.displayed_scene(&snapshot);
     let owner = selection::workspace_owner(
         Some(render_scope.clone()),
         Some(&snapshot),
@@ -140,13 +138,10 @@ fn LayoutWorkspaceBody(
 
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,
-        model: &model,
         snapshot: &snapshot,
         document: document.clone(),
-        scene: scene.clone(),
         render_scope: &render_scope,
         layout_owner: &owner,
-        active_workspace: Workspace::Layout,
         assembly_3d: layout_state.assembly_3d(),
         gesture_host: None,
         workspace_bounds: None,
@@ -164,7 +159,7 @@ fn LayoutWorkspaceBody(
         scene_bounds: &canvas_out.scene_bounds,
     });
 
-    let visible = board_visible_parts(&document, &model.active_board_id);
+    let visible = board_visible_parts(&document, &render_scope.board_id);
     let visible_ids: Vec<String> = visible.iter().map(|part| part.id.clone()).collect();
     let interaction_version = use_signal(|| 0_u64);
     let pointer = build_canvas_pointer(CanvasPointerInput {
@@ -248,7 +243,7 @@ fn LayoutWorkspaceBody(
         viewport_3d_bridge,
         runtime.clone(),
         document.clone(),
-        scene.clone(),
+        canvas_out.scene_bounds.canvas_source.scene.clone(),
         &render_scope.board_id,
     );
     let stage_3d = try_use_context::<Rc<Stage3dBridge>>();
@@ -546,7 +541,7 @@ struct LayoutViewInputs<'a> {
     bundle: &'a LayoutRuntimeBundle,
     adapter: &'a SelectionAdapter,
     snapshot: &'a AcceptedSnapshot,
-    model: &'a Rc<ReadModel>,
+    model: &'a ReadModel,
     scope: &'a Scope,
     owner: &'a LayoutOwnerIdentity,
     scene_bounds: &'a SceneBounds,
@@ -567,9 +562,13 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
     let runtime = store.runtime();
     let workspace = store.workspace;
 
-    let board_inspector =
-        board_inspector::use_board_inspector(runtime.clone(), adapter.selected_context, workspace);
-    let key_size = use_key_size(runtime.clone(), adapter.selected_context, workspace);
+    let board_inspector = board_inspector::use_board_inspector(
+        runtime.clone(),
+        model,
+        adapter.selected_context,
+        workspace,
+    );
+    let key_size = use_key_size(runtime.clone(), model, adapter.selected_context, workspace);
     let lifetime = use_hook(|| Rc::new(LayoutComponentInspectorLifetime::default()));
     let selection_state = use_canvas_selection_state(
         store,
@@ -588,45 +587,25 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
         selected_tree_context.as_ref(),
     );
     let component_inspector_generation = lifetime.update(component_inspector_key);
-    let component_inspector_identity = (
-        owner.token,
-        owner.scope.clone(),
-        model.active_board_id.clone(),
-        model.active_instance_id.clone(),
-        model.selected_part_ids.clone(),
-        selected_tree_context.clone(),
-        component_inspector_generation,
-        Workspace::Layout,
-    );
-    let component_inspector = use_memo(use_reactive((&component_inspector_identity,), {
-        let runtime = runtime.clone();
-        move |(identity,)| {
-            let (
-                token,
-                _scope,
-                active_board_id,
-                active_instance_id,
-                selected_part_ids,
-                selected,
-                context_generation,
-                ws,
-            ) = identity;
-            if ws != Workspace::Layout {
-                return None;
-            }
-            let model = runtime.model();
-            if model.accepted.as_ref().map(|s| s.token) != token
-                || model.active_board_id != active_board_id
-                || model.active_instance_id != active_instance_id
-                || model.selected_part_ids != selected_part_ids
-            {
-                return None;
-            }
-            layout_component_inspector_projection(&model, selected.as_ref(), context_generation)
-        }
-    }))
-    .read()
-    .clone();
+    let component_inspector = use_memo(use_reactive(
+        (
+            owner,
+            &store.selection.read().part_ids,
+            selected_tree_context,
+            &component_inspector_generation,
+        ),
+        move |(owner, selected_ids, selected, generation)| {
+            store.runtime().with_model(|model| {
+                if model.accepted.as_ref().map(|s| s.token) != owner.token
+                    || !selection::active_board_scope_matches(model, owner.scope.as_ref()?)
+                    || model.selected_part_ids != *selected_ids
+                {
+                    return None;
+                }
+                layout_component_inspector_projection(model, selected.as_ref(), generation)
+            })
+        },
+    ))();
     let companion_placement =
         companion_placement_projection(model, selected_tree_context.as_ref(), scope.scope_epoch);
     let board_inspector_projection = board_inspector.projection.clone().filter(|_| {

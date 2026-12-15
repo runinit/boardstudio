@@ -1,7 +1,7 @@
 //! The Layout board-level Inspector and its accepted-session rename action.
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
+    AcceptedSnapshot, EditResolver, Lifecycle, ReadModel, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_model::model::{Contour, CornerStyle, EditOperation, Operation, OutlineFeature};
 use boardstudio_web_ui_model::Workspace;
@@ -73,6 +73,7 @@ pub struct BoardInspectorState {
 /// current accepted Runtime snapshot, and edits use the existing ReplaceDocument history path.
 pub fn use_board_inspector(
     runtime: Rc<Runtime>,
+    model: &ReadModel,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
 ) -> BoardInspectorState {
@@ -90,15 +91,7 @@ pub fn use_board_inspector(
         }
         tracker.value
     };
-    let projection = project_current(&runtime, selected.as_ref(), context.clone(), generation);
-    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
-        let _ = store.scope.read();
-        let _ = store.snapshot_meta.read();
-        let _ = store.document.read();
-        let _ = store.scene.read();
-        let _ = store.selection.read();
-        let _ = store.lifecycle.read();
-    }
+    let projection = project_current(&runtime, model, selected.as_ref(), context, generation);
     let on_rename = use_callback({
         let runtime = runtime.clone();
         let context_generation = context_generation.clone();
@@ -185,6 +178,7 @@ fn context_identity(
 
 fn project_current(
     runtime: &Runtime,
+    model: &ReadModel,
     selected: Option<&ScopedTreeContext>,
     context: ContextIdentity,
     generation: u64,
@@ -192,10 +186,9 @@ fn project_current(
     if context.workspace != Workspace::Layout {
         return None;
     }
-    let model = runtime.model();
     let snapshot = model.accepted.as_ref()?;
     let scope = context.scope.clone()?;
-    if !board_context_is_current(runtime, &model, &scope, selected)
+    if !board_context_is_current(runtime, model, &scope, selected)
         || scope.board_id != model.active_board_id
         || scope.document_id != snapshot.document.id
         || scope.session_epoch != snapshot.session_epoch
@@ -340,7 +333,7 @@ fn project_current(
 
 fn board_context_is_current(
     runtime: &Runtime,
-    model: &boardstudio_application::ReadModel,
+    model: &ReadModel,
     scope: &Scope,
     selected: Option<&ScopedTreeContext>,
 ) -> bool {

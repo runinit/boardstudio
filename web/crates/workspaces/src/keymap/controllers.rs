@@ -111,7 +111,7 @@ pub fn use_encoder_inputs(
     let current = use_hook(move || {
         Rc::new(move || {
             let scope = runtime.scope()?;
-            let snap = runtime.model().accepted?;
+            let snap = runtime.with_model(|model| model.accepted.clone())?;
             let res_guard = resolution.read();
             let (plan, settled) = match &*res_guard {
                 PcbWiringResolution::Current { identity, plan }
@@ -170,20 +170,16 @@ pub struct BindingActions {
 
 pub fn use_binding_operations(
     runtime: Rc<Runtime>,
+    snap: &AcceptedSnapshot,
     sources: BindingProjectionSources,
     active_layer: Signal<String>,
     workspace: Signal<Workspace>,
     admission_current: Rc<dyn Fn() -> bool>,
 ) -> BindingActions {
     let mut error = use_signal(|| None::<String>);
-    let model = runtime.model();
     let enabled =
         *workspace.peek() == Workspace::Keymap && admission_current() && sources.source.is_some();
-    let encoder_projection = if let (Some(src), Some(snap), Some(_view)) = (
-        sources.source.as_ref(),
-        model.accepted.as_ref(),
-        sources.view.as_ref(),
-    ) {
+    let encoder_projection = if sources.source.is_some() && sources.view.is_some() {
         let map = snap
             .document
             .keymap
@@ -233,7 +229,7 @@ pub fn use_binding_operations(
                     KeyBinding::None
                 })
         };
-        let enc_proj = sources.encoder_projection.read().as_ref().map(|ep| {
+        sources.encoder_projection.read().as_ref().map(|ep| {
             let rows: Vec<_> = ep
                 .encoders
                 .iter()
@@ -265,9 +261,7 @@ pub fn use_binding_operations(
                 layers,
                 macros,
             })
-        });
-        let _ = src;
-        enc_proj
+        })
     } else {
         None
     };
@@ -328,17 +322,17 @@ pub struct MacroActions {
 
 pub fn use_macro_operations(
     runtime: Rc<Runtime>,
+    snapshot: &AcceptedSnapshot,
     source: Option<LayerSource>,
     workspace: Signal<Workspace>,
     admission_current: Rc<dyn Fn() -> bool>,
 ) -> MacroActions {
     let mut error = use_signal(|| None::<String>);
     let enabled = *workspace.peek() == Workspace::Keymap && admission_current() && source.is_some();
-    let macros: Rc<[KeymapMacro]> = runtime
-        .model()
-        .accepted
+    let macros: Rc<[KeymapMacro]> = snapshot
+        .document
+        .keymap
         .as_ref()
-        .and_then(|s| s.document.keymap.as_ref())
         .map_or_else(|| Rc::from([]), |m| Rc::from(m.macros.clone()));
     let latest_scope = use_hook(|| Rc::new(RefCell::new(None::<Scope>)));
     *latest_scope.borrow_mut() = source.as_ref().map(|s| s.scope.clone());
