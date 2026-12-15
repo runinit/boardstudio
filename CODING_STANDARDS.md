@@ -136,6 +136,10 @@ file holds the judgement calls that no check can make.
   DOM/pointer/WebGL/worker/IndexedDB boundaries.
 
 - **Minimalist test bar — one contract, one owner, real assertions.**
+  - **Check relative motion in both directions.** Alongside nominal and symmetric
+    cases, use unequal travel limits so reversing the sign changes the result.
+    For example, move a plate from −0.1 to +0.4 mm with a 0.2 mm gap at rest.
+    A fixed obstacle above must block and one the same distance below must clear.
   - **No vacuous or meta-tests:** Never test derived traits (`Serialize`/`PartialEq`/`Default`),
     constant tables, trivial getters/enum-to-string matches, `is_ok()`-only smoke checks, or
     test-only helper code (`step_accuracy`, lint helpers, assertion shims).
