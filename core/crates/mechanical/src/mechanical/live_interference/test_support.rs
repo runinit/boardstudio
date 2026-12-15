@@ -370,6 +370,7 @@ pub fn valid_pair_hardware(
 pub fn split_pair_rigid_fixture(
     left_bat: MechanicalBattery,
     right_bat: MechanicalBattery,
+    wall_thickness: f64,
     extra_left_mounts: Vec<Mount>,
     features: Vec<MechanicalFeature>,
 ) -> (ProjectDoc, Vec<BoardContours>) {
@@ -378,6 +379,7 @@ pub fn split_pair_rigid_fixture(
         contours: vec![rectangle(-70.0, -35.0, 70.0, 35.0)],
     }];
     let mut left_cfg = rigid_configuration("board");
+    left_cfg.wall_thickness = wall_thickness;
     left_cfg.mounts = extra_left_mounts;
     left_cfg.closure_mounts = None;
     left_cfg.battery = Some(left_bat);
@@ -402,35 +404,12 @@ pub fn split_pair_rigid_fixture(
     }];
     doc.boards[0].outline_ids = vec!["outline-0".into()];
 
-    let left_inst = PhysicalBoardInstance {
-        id: "left".into(),
-        name: "Left".into(),
-        board_id: "board".into(),
-        half: "left".into(),
-        role: String::new(),
-        flipped: false,
-        controller_part_id: None,
-        mechanical: Some(left_cfg.clone()),
-        mechanical_disabled: false,
-        construction_ownership: MechanicalConstructionOwnership::Pair,
-        mechanical_identity_reservation: None,
-    };
-    let mut right_inst = left_inst.clone();
-    right_inst.id = "right".into();
-    right_inst.name = "Right".into();
-    right_inst.half = "right".into();
-    right_inst.flipped = true;
-    right_inst.mechanical = Some(right_cfg);
-
-    let mut hw = hardware(vec![left_inst, right_inst], HardwareTransport::None);
-    hw.pairs.push(mirror_pair(
-        "pair",
-        ["left", "right"],
+    doc.hardware = Some(valid_pair_hardware(
+        &left_cfg,
+        &right_cfg,
         pose(0.0, 0.0, 0.0),
-        SharedEnclosureSpec::from_configuration(&left_cfg),
         features,
     ));
-    doc.hardware = Some(hw);
     features::validate(&doc).expect("valid split rigid fixture");
     (doc, board_contours)
 }

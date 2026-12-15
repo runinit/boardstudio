@@ -11,9 +11,9 @@ use crate::geometry2d::{add, points_bounds, scale};
 use crate::mechanical::{build_live_snapshot, effective_battery_keepout};
 use crate::test_support::{
     assert_close, assert_point, configuration, edit_configuration, framed_sandwich_layers,
-    generator_definition, hardware, mirror_pair, mounting_hole_template, pair_construction_fixture,
-    part_at, pose, rect_points as rect, rectangle, rectangle_gasket_fixture, rigid_configuration,
-    switch_document, switch_part,
+    generator_definition, mounting_hole_template, pair_construction_fixture, part_at, pose,
+    rect_points as rect, rectangle, rectangle_gasket_fixture, rigid_configuration, switch_document,
+    switch_part,
 };
 use boardstudio_model::mechanical::change::{
     BatteryChange, GasketSupportChange, MagneticRailChange, MechanicalTarget, MountChange,
@@ -4555,15 +4555,7 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
 #[test]
 fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withholds_mismatch() {
     use crate::mechanical::inputs::effective_document;
-    use boardstudio_model::model::{
-        HardwareTransport, MechanicalConstructionOwnership, Operation, OutlineFeature,
-        PhysicalBoardInstance, SharedEnclosureSpec,
-    };
 
-    let board_contours = [BoardContours {
-        board_id: "board".into(),
-        contours: vec![rectangle(-70.0, -35.0, 70.0, 35.0)],
-    }];
     let left_shallow_cell = battery_24x12(v(-40.0, 0.0), v(-26.0, 0.0));
     let mut left_deeper_cell = left_shallow_cell.clone();
     left_deeper_cell.at = v(15.0, 0.0);
@@ -4580,64 +4572,6 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     let right_target = MechanicalTarget::Instance {
         instance_id: "right".into(),
     };
-
-    let split_pair_doc =
-        |left_bat: MechanicalBattery, right_bat: MechanicalBattery, wall_thickness: f64| {
-            let mut left_cfg = rigid_configuration("board");
-            left_cfg.wall_thickness = wall_thickness;
-            left_cfg.closure_mounts = None;
-            left_cfg.battery = Some(left_bat);
-            let mut right_cfg = left_cfg.clone();
-            right_cfg.battery = Some(right_bat);
-
-            let mut sw9 = switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
-            sw9.pose.at = v(15.0, 0.0);
-            let mut sw10 = switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
-            sw10.pose.at = v(15.0, 20.0);
-            let mut doc = switch_mx_doc(vec![sw9, sw10]);
-            doc.mechanical = Some(left_cfg.clone());
-            doc.outline = vec![OutlineFeature::Rect {
-                anchor_part_id: None,
-                id: "outline-0".into(),
-                center: v(0.0, 0.0),
-                size: v(140.0, 70.0),
-                radius: 0.0,
-                rotation: None,
-                operation: Operation::Add,
-            }];
-            doc.boards[0].outline_ids = vec!["outline-0".into()];
-
-            let left_inst = PhysicalBoardInstance {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                half: "left".into(),
-                role: String::new(),
-                flipped: false,
-                controller_part_id: None,
-                mechanical: Some(left_cfg.clone()),
-                mechanical_disabled: false,
-                construction_ownership: MechanicalConstructionOwnership::Pair,
-                mechanical_identity_reservation: None,
-            };
-            let mut right_inst = left_inst.clone();
-            right_inst.id = "right".into();
-            right_inst.name = "Right".into();
-            right_inst.half = "right".into();
-            right_inst.flipped = true;
-            right_inst.mechanical = Some(right_cfg);
-
-            let mut hw = hardware(vec![left_inst, right_inst], HardwareTransport::None);
-            hw.pairs.push(mirror_pair(
-                "pair",
-                ["left", "right"],
-                pose(0.0, 0.0, 0.0),
-                SharedEnclosureSpec::from_configuration(&left_cfg),
-                vec![],
-            ));
-            doc.hardware = Some(hw);
-            doc
-        };
 
     let build_half_state = |doc: &ProjectDoc, target: &MechanicalTarget| {
         let (eff_doc, eff_contours) = effective_document(doc, target).expect("effective doc");
@@ -4658,7 +4592,13 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
 
     // Sub-case A: Both halves start shallow; left moves battery deeper and moves an unauthored
     // closure while right stays shallow (active shared boss overshoots partner's plate).
-    let doc_a = split_pair_doc(left_shallow_cell.clone(), right_shallow_cell.clone(), 2.0);
+    let (doc_a, board_contours) = split_pair_rigid_fixture(
+        left_shallow_cell.clone(),
+        right_shallow_cell,
+        2.0,
+        vec![],
+        vec![],
+    );
     let (eff_left_a, cfg_left_a, asm_left_a, snap_left_a) = build_half_state(&doc_a, &left_target);
     let (_, _, _, snap_right_a) = build_half_state(&doc_a, &right_target);
     let floor_right_a = snap_right_a.accepted_floor_z().expect("right floor");
@@ -4793,7 +4733,13 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
 
     // Sub-case B: Reverse asymmetry — right starts deeper than left; moving closure on left
     // projects a shorter boss onto right (falls short of partner's plate) and blocks commit.
-    let doc_b = split_pair_doc(left_shallow_cell.clone(), right_deeper_cell.clone(), 2.0);
+    let (doc_b, _) = split_pair_rigid_fixture(
+        left_shallow_cell.clone(),
+        right_deeper_cell.clone(),
+        2.0,
+        vec![],
+        vec![],
+    );
     let (eff_left_b, cfg_left_b, asm_left_b, snap_left_b) = build_half_state(&doc_b, &left_target);
     let (_, _, _, snap_right_b) = build_half_state(&doc_b, &right_target);
     let floor_left_b = snap_left_b.accepted_floor_z().expect("left shallow floor");
@@ -4834,7 +4780,8 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     // post-Apply compiled closure bosses match preview spans identically.
     let mut left_equal_deeper = left_shallow_cell;
     left_equal_deeper.size.z = 10.0;
-    let mut doc_c = split_pair_doc(left_equal_deeper, right_deeper_cell, 10.0);
+    let (mut doc_c, board_contours) =
+        split_pair_rigid_fixture(left_equal_deeper, right_deeper_cell, 10.0, vec![], vec![]);
     let (eff_left_c, cfg_left_c, asm_left_c, snap_left_c) = build_half_state(&doc_c, &left_target);
     let (_, _, _, snap_right_c) = build_half_state(&doc_c, &right_target);
     let left_mirror_c = MirrorPartner::for_instance(&doc_c, "left").expect("left mirror C");
@@ -5187,7 +5134,7 @@ fn suspension_plus_deeper_battery_edit_does_not_initialize_unauthored_closures()
     };
 
     let (mut doc, board_contours) =
-        split_pair_rigid_fixture(shallow_left, shallow_right, vec![], vec![feature]);
+        split_pair_rigid_fixture(shallow_left, shallow_right, 2.0, vec![], vec![feature]);
     let (eff_left, eff_contours) = effective_document(&doc, &left_target).expect("left effective");
     let cfg_left = eff_left.mechanical.clone().unwrap();
     let asm_left = crate::mechanical::resolve(&eff_left, &eff_contours);
@@ -5340,7 +5287,8 @@ fn loaded_partner_snapshot_without_floor_datum_blocks_linked_edits() {
             },
         ],
     };
-    let (doc, _) = split_pair_rigid_fixture(shallow_left, shallow_right, vec![], vec![feature]);
+    let (doc, _) =
+        split_pair_rigid_fixture(shallow_left, shallow_right, 2.0, vec![], vec![feature]);
     let (eff_left, contours) = crate::mechanical::inputs::effective_document(
         &doc,
         &MechanicalTarget::Instance {
@@ -5432,6 +5380,7 @@ fn existing_member_local_mount_without_pair_record_stays_unmirrored() {
     let (doc, _) = split_pair_rigid_fixture(
         shallow_left,
         shallow_right,
+        2.0,
         vec![local_mount.clone()],
         vec![],
     );
