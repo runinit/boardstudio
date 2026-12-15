@@ -87,3 +87,9 @@ All 236 Case IDs and 89 viewport assertions matched with their original owners. 
 `4a634fb53` shared recording worker installation and seven scheduled exports. Cancelling 201 evicts the worker, fails 201 and 202 retryably and allows 203 on a fresh worker. Cancelling 302 leaves 301 pending until release on the same worker. Serialization events, epoch and close checks, and the two distinct waiter drops stay local. The gate measured −65 test and support lines including helpers, 0 production, 0 scripts, −65 total.
 
 All 173 Runtime IDs and 138 assertion expressions matched. All 173 passed before and after. Both versions caught ignored active cancellation, eviction on waiter cancellation, missing retry errors for each role and a stalled queue after dropping a granted waiter. Each mutation restored byte for byte and all 15 reliability tests passed again. Scoped quick passed with 1,006 native passes, one skip and 51 browser tests observed. Logs are in `.evidence/reduction-11eae8aed/runtime-export-a092ac959/`.
+
+## Split 42 battery presets from `98a9edd7d`
+
+`bf3f2cdff` reused `build_demo` and removed the filter wrapper and duplicate selection logic (−14 test lines). `f380b74c8` bound the three independently runnable tests and the visit counts to the same selections (+3 correctness lines). Net including helpers was −11 tests and support, 0 production, 0 scripts, −11 total.
+
+Registering part2 again for part3 passed the old check and failed the new one with counts repeating 1, 2, 0. Restoration was byte-exact and the reruns passed. All 64 Workspaces IDs and 36 ordered preset outcomes matched. Workspaces before and after and scoped quick each passed 63 with one ignored benchmark export. Logs are in `.evidence/reduction-11eae8aed/split42-98a9edd7d/`.
