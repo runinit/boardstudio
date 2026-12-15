@@ -54,7 +54,8 @@ pub fn use_docked_layers(content: Element) -> Element {
 
 #[must_use]
 pub fn has_docked_layers() -> bool {
-    try_use_context::<LayerDock>().is_some_and(|dock| *dock.present.read())
+    // WorkspaceChrome skips this lookup when the settled 2D stage supplies its own layers.
+    try_consume_context::<LayerDock>().is_some_and(|dock| *dock.present.read())
 }
 
 #[component]

@@ -581,3 +581,38 @@ fn on_pcb_wiring_edit_board_handler(
         selection::clear_selection(&runtime, &adapter);
     })
 }
+
+#[test]
+fn pcb_layers_mount_when_the_same_chrome_returns_from_3d() {
+    use boardstudio_web_ui_model::store::use_app_store_test_provider;
+    use boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider;
+    use dioxus::core::Mutation;
+    use std::cell::Cell;
+
+    fn host(handle: Rc<Cell<Option<Signal<bool>>>>) -> Element {
+        let store = use_app_store_test_provider(use_hook(|| Runtime::new().unwrap()));
+        use_hook(|| {
+            boardstudio_web_ui_shared::panels::select_panel(
+                store.panels,
+                Some(crate::PanelSide::Objects),
+            )
+        });
+        use_context_provider(|| store.panels);
+        use_layer_dock_provider();
+        let settled_2d = use_signal(|| false);
+        handle.set(Some(settled_2d));
+        let layers = settled_2d().then(|| rsx! { {"PCB layers"} });
+        rsx! { WorkspaceChrome { workspace: Workspace::Pcb, layers, canvas: rsx! {} } }
+    }
+
+    let handle = Rc::new(Cell::new(None));
+    let mut dom = VirtualDom::new_with_props(host, handle.clone());
+    let mounted = |edits: Vec<Mutation>| {
+        edits.iter().any(
+            |edit| matches!(edit, Mutation::CreateTextNode { value, .. } if value == "PCB layers"),
+        )
+    };
+    assert!(!mounted(dom.rebuild_to_vec().edits));
+    handle.get().unwrap().set(true);
+    assert!(mounted(dom.render_immediate_to_vec().edits));
+}
