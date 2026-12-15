@@ -147,7 +147,6 @@ pub struct MechanicalSettingsState {
     pub generation_ready: bool,
     pub(crate) status: Option<MechanicalEditStatus>,
     pub(crate) source: Option<Source>,
-    pub(crate) extract_profile: Option<MechanicalProfileExtractionPort>,
     pub(crate) scene: Option<MechanicalSceneData>,
     pub(crate) feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
     pub(crate) hole_error: Option<String>,
@@ -340,13 +339,6 @@ pub fn use_mechanical_settings(
             && quiet_model
     });
 
-    // Stable across renders so `MechanicalProfileExtractionPort`'s `Rc::ptr_eq`
-    // stays equal across unchanged `CaseWorkspace` renders.
-    let extract_profile_port = use_hook({
-        let runtime = runtime.clone();
-        move || extract_port(&runtime)
-    });
-
     // Stable across renders; the scope is read live so layer selection never
     // targets a stale projection.
     let on_select_layer = use_callback(move |id: String| {
@@ -355,7 +347,7 @@ pub fn use_mechanical_settings(
         }
     });
 
-    let active = current
+    let (status, source, scene) = current
         .filter(|_| in_case)
         .zip(source)
         .map(|((accepted, scope), source)| {
@@ -366,23 +358,19 @@ pub fn use_mechanical_settings(
                 request_sequence,
                 on_request,
             );
-            let scene_data = assemblies.scene_data(internal_gasket);
-            (status, source, extract_profile_port.clone(), scene_data)
-        });
-
-    let (status, source_data, extract_profile, scene_data) = match active {
-        Some((status, source, extract, scene)) => {
-            (Some(status), Some(source), Some(extract), Some(scene))
-        }
-        None => (None, None, None, None),
-    };
+            (
+                Some(status),
+                Some(source),
+                Some(assemblies.scene_data(internal_gasket)),
+            )
+        })
+        .unwrap_or_default();
 
     MechanicalSettingsState {
         generation_ready,
         status,
-        source: source_data,
-        extract_profile,
-        scene: scene_data,
+        source,
+        scene,
         feedback,
         hole_error: (hole.error)(),
         retry_hole: hole.retry,
@@ -489,27 +477,4 @@ impl EditGate {
             on_request,
         }
     }
-}
-
-/// Reads one KiCad part's geometry layers for the custom-profile editor.
-fn extract_port(runtime: &Rc<Runtime>) -> MechanicalProfileExtractionPort {
-    let runtime = runtime.clone();
-    MechanicalProfileExtractionPort(Rc::new(move |definition_id, mappings| {
-        let runtime = runtime.clone();
-        Box::pin(async move {
-            let accepted = runtime
-                .model()
-                .accepted
-                .ok_or("The accepted Case profile scope is no longer available.")?;
-            let source = accepted
-                .document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == definition_id)
-                .and_then(|definition| definition.kicad_source.as_ref())
-                .map(|source| source.source.clone())
-                .ok_or("The selected part has no KiCad source geometry.")?;
-            runtime.extract_mechanical_profile(source, mappings, 0.005)
-        })
-    }))
 }

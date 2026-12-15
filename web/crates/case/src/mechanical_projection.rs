@@ -4,33 +4,10 @@ use crate::mechanical_rules::dimension_range;
 use boardstudio_core_mechanical::mechanical::change::MechanicalDimension;
 use boardstudio_model::model::{
     BodyOp, BodyRole, DfmQuickFix, EnclosureArchitecture, ManufacturingProcessProfile,
-    MechanicalAssembly, MechanicalConfiguration, MechanicalPartProcess, MechanicalPartProfile,
-    MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount, MountKind, Part, PartDescriptor,
-    PartFieldDescriptor, ProjectDoc, Vec2,
+    MechanicalAssembly, MechanicalConfiguration, MechanicalPartProcess,
+    MechanicalStabilizerOverride, Mount, MountKind, PartDescriptor, PartFieldDescriptor,
+    ProjectDoc,
 };
-use std::collections::HashSet;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MechanicalProfileChoice {
-    pub definition_id: String,
-    pub name: String,
-    pub source: String,
-    pub family: Option<MechanicalSwitchFamily>,
-    pub plate_to_pcb: f64,
-    pub supported_thickness: Option<Vec2>,
-    /// True only for a placed switch definition, whose fit family the user may choose.
-    pub switch_family_selectable: bool,
-    pub profile: MechanicalPartProfile,
-    pub has_kicad_source: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MechanicalProfileTargetChoice {
-    pub definition_id: String,
-    pub name: String,
-    pub switch_profile: bool,
-    pub imported_geometry: bool,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MechanicalProcessTarget {
@@ -394,98 +371,6 @@ pub fn dfm_quick_fixes_for_finding<'a>(
         .filter(move |fix| fix.finding_id == finding_id)
 }
 
-fn is_switch(document: &ProjectDoc, definition_id: &str) -> bool {
-    document
-        .definitions
-        .iter()
-        .find(|definition| definition.id == definition_id)
-        .is_some_and(|definition| {
-            boardstudio_core_mechanical::mechanical::rules::is_switch_definition(definition, None)
-        })
-}
-
-pub fn profile_choices(
-    document: &ProjectDoc,
-    configuration: &MechanicalConfiguration,
-) -> Vec<MechanicalProfileChoice> {
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == configuration.board_id)
-    else {
-        return Vec::new();
-    };
-    configuration
-        .profiles
-        .iter()
-        .map(|profile| {
-            let definition = document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == profile.definition_id);
-            MechanicalProfileChoice {
-                definition_id: profile.definition_id.clone(),
-                name: definition.map_or_else(
-                    || profile.definition_id.clone(),
-                    |definition| definition.name.clone(),
-                ),
-                source: profile.source.clone(),
-                family: profile.switch_family,
-                plate_to_pcb: profile.plate_to_pcb,
-                supported_thickness: profile.supported_thickness,
-                switch_family_selectable: document.parts.iter().any(|part: &Part| {
-                    board.part_ids.contains(&part.id)
-                        && part.definition_id == profile.definition_id
-                        && is_switch(document, &part.definition_id)
-                }),
-                profile: profile.clone(),
-                has_kicad_source: definition
-                    .is_some_and(|definition| definition.kicad_source.is_some()),
-            }
-        })
-        .collect()
-}
-
-/// Placed definitions on the board that have no profile yet.
-pub fn profile_targets(
-    document: &ProjectDoc,
-    board_id: &str,
-    configuration: Option<&MechanicalConfiguration>,
-) -> Vec<MechanicalProfileTargetChoice> {
-    let (Some(board), Some(configuration)) = (
-        document.boards.iter().find(|board| board.id == board_id),
-        configuration,
-    ) else {
-        return Vec::new();
-    };
-    let assigned: HashSet<&str> = configuration
-        .profiles
-        .iter()
-        .map(|profile| profile.definition_id.as_str())
-        .collect();
-    let mut seen = HashSet::new();
-    document
-        .parts
-        .iter()
-        .filter(|part| {
-            board.part_ids.contains(&part.id) && seen.insert(part.definition_id.as_str())
-        })
-        .filter(|part| !assigned.contains(part.definition_id.as_str()))
-        .filter_map(|part| {
-            let definition = document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == part.definition_id)?;
-            Some(MechanicalProfileTargetChoice {
-                definition_id: definition.id.clone(),
-                name: definition.name.clone(),
-                switch_profile: is_switch(document, &definition.id),
-                imported_geometry: definition.kicad_source.is_some(),
-            })
-        })
-        .collect()
-}
-
 /// Per-part manufacturing targets: resolved Core-emitted descriptors win whenever the
 /// assembly is available, so arbitrary new enclosure parts (mid layers, weights, side
 /// panels, sandwich layers) appear with zero UI changes; otherwise a minimal
@@ -833,7 +718,7 @@ mod tests {
 
     #[test]
     fn hardware_mount_choices_excludes_foreign_closure_mounts() {
-        use boardstudio_model::model::{ClosureMount, ClosureMountKind};
+        use boardstudio_model::model::{ClosureMount, ClosureMountKind, Vec2};
 
         let mut c = configuration();
         c.mounts.clear();
@@ -929,7 +814,6 @@ mod tests {
             "electrical PCB parts must not leak into Case process targets"
         );
         assert!(targets.iter().all(|t| t.process.is_none()));
-        assert!(profile_targets(&doc, "board", Some(&c)).is_empty());
         assert!(stabilizer_fits(&doc, &c).is_empty());
 
         c.architecture = boardstudio_model::model::EnclosureArchitecture::Gasket {

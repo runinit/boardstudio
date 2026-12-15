@@ -10,7 +10,6 @@ use crate::mechanical_layers::{
     resolved_stack_rows,
 };
 use crate::mechanical_profiles::ManufacturingSection;
-pub use crate::mechanical_profiles::MechanicalProfileExtractionPort;
 pub use crate::mechanical_projection::*;
 pub use crate::mechanical_rules::MechanicalSettingsPatchExt;
 use crate::mechanical_rules::{FieldRange, dimension_range};

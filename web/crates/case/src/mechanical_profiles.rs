@@ -1,4 +1,4 @@
-//! Manufacturing overrides and profile extraction port.
+//! Manufacturing process overrides and stabilizer fits.
 use crate::mechanical_projection::{
     MechanicalProcessTarget, MechanicalStabilizerFit, process_material_options,
 };
@@ -7,31 +7,14 @@ use boardstudio_core_mechanical::mechanical::change::ProcessChange;
 use boardstudio_core_mechanical::mechanical::rules::{
     JLC_DFM_VERSION as JLC_CONSTRAINT_VERSION, LEGACY_DFM_VERSION as CONSTRAINT_VERSION,
 };
-use boardstudio_model::model::{
-    ManufacturingProcessProfile, MechanicalExtraction, MechanicalPurposeMapping,
-    MechanicalStabilizerKind,
-};
+use boardstudio_model::model::{ManufacturingProcessProfile, MechanicalStabilizerKind};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
 };
 use dioxus::prelude::*;
-use std::{future::Future, pin::Pin, rc::Rc};
-
-pub type ExtractionFuture = Pin<Box<dyn Future<Output = Result<MechanicalExtraction, String>>>>;
-
-/// Reads a KiCad part's geometry for the given purpose mappings; the first argument is the definition id.
-#[derive(Clone)]
-pub struct MechanicalProfileExtractionPort(
-    pub Rc<dyn Fn(String, Vec<MechanicalPurposeMapping>) -> ExtractionFuture>,
-);
-
-impl PartialEq for MechanicalProfileExtractionPort {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
+use std::rc::Rc;
 
 fn constraint_version(version: &str) -> &str {
     if version.is_empty() {

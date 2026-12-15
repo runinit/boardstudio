@@ -3556,7 +3556,6 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
                 generation_ready: true,
                 status: Some(status),
                 source: Some(source),
-                extract_profile: None,
                 scene: Some(scene),
                 feedback: use_signal(|| Rc::from([])),
                 hole_error: None,

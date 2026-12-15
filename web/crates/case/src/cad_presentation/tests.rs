@@ -941,7 +941,6 @@ fn panel_groups_mechanical_blockers_in_one_persistent_popover() {
             generation_ready: false,
             status: None,
             source: None,
-            extract_profile: None,
             scene: Some(crate::mechanical_settings::MechanicalSceneData {
                 layers: Rc::from([]),
                 gasket_supports: Rc::from([]),
@@ -1028,7 +1027,6 @@ fn diagnostics_banner_texts(generation_ready: bool, errors: usize, warnings: usi
             generation_ready,
             status: None,
             source: None,
-            extract_profile: None,
             scene: Some(crate::mechanical_settings::MechanicalSceneData {
                 layers: Rc::from([]),
                 gasket_supports: Rc::from([]),
