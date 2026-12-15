@@ -4174,6 +4174,8 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         .with_session(|s| {
             assert_eq!(s.battery_proposal, BatteryProposalState::Idle);
             assert_eq!(s.draft.get("m1").unwrap().item.at(), moved_mount);
+            assert!(s.draft.get("m1").unwrap().pinned);
+            assert!(s.draft.get("battery").unwrap().pinned);
             let at = s.draft.battery().unwrap().at;
             assert_ne!(at, Vec2 { x: 95.0, y: 35.0 });
             assert!(s.battery_section.is_some());
@@ -4192,6 +4194,11 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
         })
         .unwrap();
 
+    // Regeneration can add other mounts. Follow the edited peer by ID.
+    let peer_at = |snapshot: &AcceptedSnapshot| {
+        let mech = snapshot.document.mechanical.as_ref().unwrap();
+        mech.mounts.iter().find(|m| m.id == "m1").unwrap().at
+    };
     // Apply creates 1 Undo step covering both battery and peer mount.
     assert!(matches!(
         controller.apply(&runtime, Some(view), None, None),
@@ -4200,9 +4207,11 @@ fn phase3b_find_thinner_placement_preview_accept_dismiss_blocked_and_pinned_safe
     let committed = runtime.model().accepted.unwrap();
     assert_eq!(committed.document.revision, base_rev + 1);
     assert_eq!(battery_at(&committed), accepted_bat_at);
+    assert_eq!(peer_at(&committed), moved_mount);
     runtime.undo().unwrap();
     let undone = runtime.model().accepted.unwrap();
     assert_eq!(battery_at(&undone), Vec2 { x: 95.0, y: 35.0 });
+    assert_eq!(peer_at(&undone), Vec2 { x: 20.0, y: 55.0 });
 
     // Already at optimal pose -> NoImprovement. A manual move clears the result.
     let mut flush_doc = doc.clone();
@@ -4473,7 +4482,9 @@ fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_cle
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismissed() {
-    use crate::cad_presentation::test_support::contains_rendered_text;
+    use crate::cad_presentation::test_support::{contains_rendered_text, has_rendered_attr};
+    use crate::mechanical_settings::PlacementView;
+    use crate::test_support::mount_placement_panel;
     use crate::workspace::CaseWorkspaceState;
 
     let runtime = new_native_runtime();
@@ -4497,6 +4508,28 @@ fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismisse
         .unwrap();
     settle_dom(&mut dom);
     assert!(contains_rendered_text(&dom, "Find a fit"));
+
+    // Render the panel from the toolbar's live memo and reuse the same preview cache.
+    let view: PlacementView = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let cache = RefCell::new(crate::case_live_preview::PlacementLiveCache::default());
+    let proposal_visibility = || {
+        let (panel, _) = mount_placement_panel(view.read().clone().unwrap());
+        let frame = controller
+            .with_session(|s| battery_frame(&cache, s, None))
+            .unwrap();
+        let card = has_rendered_attr(&panel, "data-testid", "battery-proposal-card");
+        let ghost = frame
+            .proxies
+            .iter()
+            .any(|p| p.id == "live-proxy:battery-proposal");
+        (card, ghost)
+    };
+    controller.find_thinner_battery_placement().unwrap();
+    settle_dom(&mut dom);
+    assert_eq!(proposal_visibility(), (true, true));
+    controller.dismiss_battery_proposal();
+    settle_dom(&mut dom);
+    assert_eq!(proposal_visibility(), (false, false));
 }
 
 #[test]
@@ -4657,7 +4690,12 @@ fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
             .any(|p| p.id == "live-proxy:battery-section-cut")
     );
 
-    // External Undo reverts revision -> draft becomes stale, clearing section & cut ribbon.
+    controller.find_thinner_battery_placement().unwrap();
+    controller
+        .with_session(|s| assert_ne!(s.battery_proposal, BatteryProposalState::Idle))
+        .unwrap();
+
+    // External Undo invalidates the search result, section and cut ribbon together.
     let after_undo = runtime.undo().unwrap();
     let reason = controller.check_freshness(&after_undo, &scope);
     assert!(reason.is_some());
@@ -4667,6 +4705,7 @@ fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
     let stale_frame = controller
         .with_session(|s| {
             assert!(s.stale.is_some());
+            assert_eq!(s.battery_proposal, BatteryProposalState::Idle);
             assert!(s.battery_section.is_none());
             assert!(!s.battery_section_open);
             battery_frame(&cache, s, Some(&stale_hm))
