@@ -29,9 +29,9 @@ use super::types::{
 };
 use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds, scale};
 use crate::mechanical::battery_fit::{
-    BatteryBlockReason, BatteryFitContext, BatteryFitResult, BatteryObstacleQuery,
-    ObstaclePurposeVisitor, ObstacleVisitor, format_mm_for_violation,
-    obstacle_horizontal_clearance_mm, recessed_cnc_pocket_for_fit, solve_battery_fit,
+    BatteryBlockReason, BatteryFitResult, BatteryObstacleQuery, ObstaclePurposeVisitor,
+    ObstacleVisitor, format_mm_for_violation, obstacle_horizontal_clearance_mm,
+    recessed_cnc_pocket_for_fit, solve_battery_fit,
 };
 use crate::mechanical::battery_height_map::{
     BatteryHeightMapJob, HeightMapResolution, HeightMapSampleKind, classify_fit,
@@ -1697,18 +1697,6 @@ impl BatteryObstacleQuery for SnapshotQueryIgnoringRetired<'_> {
     }
 }
 
-fn split_mounts_by_collection(mounts: &[(Mount, MountCollection)]) -> (Vec<Mount>, Vec<Mount>) {
-    let mut suspension = Vec::new();
-    let mut closure = Vec::new();
-    for (mount, collection) in mounts {
-        match collection {
-            MountCollection::Suspension => suspension.push(mount.clone()),
-            MountCollection::Closure => closure.push(mount.clone()),
-        }
-    }
-    (suspension, closure)
-}
-
 /// Real-time evaluator for one accepted `(scope, revision)`.
 #[derive(Clone, Debug)]
 pub struct PlacementEvaluator {
@@ -2407,58 +2395,26 @@ impl PlacementEvaluator {
 
         for _ in 0..MAX_FULL_DRAFT_ROUNDS {
             let peer_swap = self.swap_draft_peers(draft);
-            let outcome = match (
-                self.snapshot.config.as_ref(),
-                self.snapshot.battery_fit_context.as_ref(),
-            ) {
-                (Some(config), Some(fit_ctx)) => {
-                    let outer_contours = if !self.snapshot.structural.is_empty() {
-                        &self.snapshot.structural
-                    } else if !self.snapshot.outer.is_empty() {
-                        &self.snapshot.outer
-                    } else {
-                        &self.snapshot.base_rings
-                    };
-                    let (mounts, closure_mounts) =
-                        split_mounts_by_collection(&self.snapshot.mounts);
-                    let controllers = self.controller_centroids();
-                    let ctx = BatteryFitContext {
-                        config,
-                        nominal_floor_z: fit_ctx.nominal_floor_z,
-                        occupied_floor_z: fit_ctx.occupied_floor_z,
-                        min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
-                        board_contours: &self.snapshot.base_rings,
-                        base_board_contours: fit_ctx.base_board_contours.as_deref(),
-                        frame_bounds: fit_ctx.frame_bounds,
-                        outer_contours,
-                        mounts: &mounts,
-                        closure_mounts: &closure_mounts,
-                        gasket_mode: crate::mechanical::gasket::GasketSpec::of(
-                            &config.architecture,
-                        )
-                        .is_some(),
-                        occupied_bands: &fit_ctx.occupied_bands,
-                    };
+            let outcome = self
+                .snapshot
+                .battery_mounts()
+                .and_then(|(mounts, closure_mounts)| {
+                    let ctx = self.snapshot.battery_fit_inputs(&mounts, &closure_mounts)?;
                     let query = SnapshotQueryIgnoringRetired {
                         snapshot: &self.snapshot,
                         retired: &peer_swap.retired_mounts,
                     };
-                    search_best_battery_placement_excluding(
+                    Some(search_best_battery_placement_excluding(
                         &ctx,
                         &query,
                         options,
-                        &controllers,
+                        &self.controller_centroids(),
                         known_cable_route,
                         &excluded,
-                    )
-                }
-                _ => BatterySearchOutcome {
-                    best: None,
-                    finalists: Vec::new(),
-                    stats: Default::default(),
-                },
-            };
+                    ))
+                });
             self.restore_draft_peers(peer_swap);
+            let Some(outcome) = outcome else { break };
 
             total_stats.coarse_positions_tested += outcome.stats.coarse_positions_tested;
             total_stats.refined_positions_tested += outcome.stats.refined_positions_tested;
@@ -2537,39 +2493,11 @@ impl PlacementEvaluator {
             .magnetic_shell
             .as_ref()
             .and_then(|s| s.gasket_tower.as_ref().map(|t| t.z_band.0));
-        let (mounts, closure_mounts) = split_mounts_by_collection(&base_swapped_mounts);
         let retired = &peer_swap.retired_mounts;
-        let more = if self.snapshot.config.is_some() && self.snapshot.battery_fit_context.is_some()
-        {
+        let more = if let Some((mounts, closure_mounts)) = self.snapshot.battery_mounts() {
             job.step_batch(max_samples, |cand| {
-                let (config, fit_ctx) = match (
-                    self.snapshot.config.as_ref(),
-                    self.snapshot.battery_fit_context.as_ref(),
-                ) {
-                    (Some(c), Some(f)) => (c, f),
-                    _ => return HeightMapSampleKind::Blocked,
-                };
-                let outer_contours = if !self.snapshot.structural.is_empty() {
-                    &self.snapshot.structural
-                } else if !self.snapshot.outer.is_empty() {
-                    &self.snapshot.outer
-                } else {
-                    &self.snapshot.base_rings
-                };
-                let ctx = BatteryFitContext {
-                    config,
-                    nominal_floor_z: fit_ctx.nominal_floor_z,
-                    occupied_floor_z: fit_ctx.occupied_floor_z,
-                    min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
-                    board_contours: &self.snapshot.base_rings,
-                    base_board_contours: fit_ctx.base_board_contours.as_deref(),
-                    frame_bounds: fit_ctx.frame_bounds,
-                    outer_contours,
-                    mounts: &mounts,
-                    closure_mounts: &closure_mounts,
-                    gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture)
-                        .is_some(),
-                    occupied_bands: &fit_ctx.occupied_bands,
+                let Some(ctx) = self.snapshot.battery_fit_inputs(&mounts, &closure_mounts) else {
+                    return HeightMapSampleKind::Blocked;
                 };
                 let fit = {
                     let query = SnapshotQueryIgnoringRetired {
@@ -3660,15 +3588,8 @@ impl PlacementEvaluator {
                 fit_owned = snapshot.solve_battery_fit(battery)?;
                 &fit_owned
             };
-            let outer_contours = if !snapshot.structural.is_empty() {
-                &snapshot.structural
-            } else if !snapshot.outer.is_empty() {
-                &snapshot.outer
-            } else {
-                &snapshot.base_rings
-            };
             if let Some((pocket_ring, _, pocket_z)) =
-                recessed_cnc_pocket_for_fit(config, outer_contours, battery, fit)
+                recessed_cnc_pocket_for_fit(config, snapshot.battery_outer_contours(), battery, fit)
                 && mount_hits_exact_ring(&pocket_ring, mount)
             {
                 let radius = mount_radius(mount).unwrap_or(0.0);

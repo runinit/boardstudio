@@ -208,6 +208,14 @@ impl LiveClearanceSnapshot {
     /// Solves the shared battery fit for `battery` against this snapshot's
     /// current keepouts, mounts, and construction configuration.
     pub fn solve_battery_fit(&self, battery: &MechanicalBattery) -> Option<BatteryFitResult> {
+        let (mounts, closure_mounts) = self.battery_mounts()?;
+        self.solve_battery_fit_with_mounts(battery, &mounts, &closure_mounts)
+    }
+
+    /// Split once per solve, search round or map batch. Bare snapshots have no fit to run.
+    pub(super) fn battery_mounts(&self) -> Option<(Vec<Mount>, Vec<Mount>)> {
+        self.config.as_ref()?;
+        self.battery_fit_context.as_ref()?;
         let mut mounts = Vec::new();
         let mut closure_mounts = Vec::new();
         for (mount, collection) in &self.mounts {
@@ -216,7 +224,41 @@ impl LiveClearanceSnapshot {
                 MountCollection::Closure => closure_mounts.push(mount.clone()),
             }
         }
-        self.solve_battery_fit_with_mounts(battery, &mounts, &closure_mounts)
+        Some((mounts, closure_mounts))
+    }
+
+    pub(super) fn battery_outer_contours(&self) -> &[Contour] {
+        // Battery pocket/tilt lives in the structural tub, never the shroud.
+        if !self.structural.is_empty() {
+            &self.structural
+        } else if !self.outer.is_empty() {
+            &self.outer
+        } else {
+            &self.base_rings
+        }
+    }
+
+    pub(super) fn battery_fit_inputs<'a>(
+        &'a self,
+        mounts: &'a [Mount],
+        closure_mounts: &'a [Mount],
+    ) -> Option<BatteryFitContext<'a>> {
+        let config = self.config.as_ref()?;
+        let fit_ctx = self.battery_fit_context.as_ref()?;
+        Some(BatteryFitContext {
+            config,
+            nominal_floor_z: fit_ctx.nominal_floor_z,
+            occupied_floor_z: fit_ctx.occupied_floor_z,
+            min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
+            board_contours: &self.base_rings,
+            base_board_contours: fit_ctx.base_board_contours.as_deref(),
+            frame_bounds: fit_ctx.frame_bounds,
+            outer_contours: self.battery_outer_contours(),
+            mounts,
+            closure_mounts,
+            gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture).is_some(),
+            occupied_bands: &fit_ctx.occupied_bands,
+        })
     }
 
     pub(super) fn solve_battery_fit_with_mounts(
@@ -225,30 +267,7 @@ impl LiveClearanceSnapshot {
         mounts: &[Mount],
         closure_mounts: &[Mount],
     ) -> Option<BatteryFitResult> {
-        let config = self.config.as_ref()?;
-        let fit_ctx = self.battery_fit_context.as_ref()?;
-        // Battery pocket/tilt lives in the structural tub, never the shroud.
-        let outer_contours = if !self.structural.is_empty() {
-            &self.structural
-        } else if !self.outer.is_empty() {
-            &self.outer
-        } else {
-            &self.base_rings
-        };
-        let ctx = BatteryFitContext {
-            config,
-            nominal_floor_z: fit_ctx.nominal_floor_z,
-            occupied_floor_z: fit_ctx.occupied_floor_z,
-            min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
-            board_contours: &self.base_rings,
-            base_board_contours: fit_ctx.base_board_contours.as_deref(),
-            frame_bounds: fit_ctx.frame_bounds,
-            outer_contours,
-            mounts,
-            closure_mounts,
-            gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture).is_some(),
-            occupied_bands: &fit_ctx.occupied_bands,
-        };
+        let ctx = self.battery_fit_inputs(mounts, closure_mounts)?;
         // Under-controller cells solve via the shared ready/unready dispatch:
         // ready mounts use owner filtering + corridor checks; missing or
         // unready targets (including cross-board controllers) solve plainly
