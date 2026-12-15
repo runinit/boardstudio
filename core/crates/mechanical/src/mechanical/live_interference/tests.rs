@@ -5,7 +5,7 @@ use crate::geometry2d::{overlaps, points_bounds, regular_polygon};
 use crate::mechanical::keepouts::KeepoutKind;
 use crate::test_support::{
     assert_close, assert_point, body, configuration, generator_definition, opening, part_at,
-    rect_points as rect, rectangle, rigid_configuration, switch_document,
+    rect_points as rect, rectangle, rigid_configuration, switch_document, two_row_controller,
 };
 use serde_json::json;
 
@@ -1669,40 +1669,6 @@ fn dragging_component_named_battery_still_hits_stationary_battery() {
     }
 }
 
-fn dual_row_controller(at: Vec2) -> (PartDefinition, Part) {
-    use crate::test_support::{definition, profile};
-    let groups = ["left", "right"]
-        .iter()
-        .map(|id| SocketContactGroup {
-            id: id.to_string(),
-            pad_ids: Vec::new(),
-            positions: (0..12)
-                .map(|row| Vec2 {
-                    x: if *id == "left" { -7.62 } else { 7.62 },
-                    y: -12.7 + f64::from(row) * 2.54,
-                })
-                .collect(),
-            pitch_mm: 2.54,
-            orientation_deg: 90.0,
-            spacing_mm: None,
-            populated_count: 12,
-            construction: SocketConstruction::Strip,
-            requirement: SocketRequirement::Required,
-        })
-        .collect();
-    let mut def = definition("mcu", "controller", None);
-    let mut layout_profile = profile("mcu");
-    layout_profile.socket_layout = Some(SocketLayout { groups });
-    def.mechanical_profile = Some(layout_profile);
-    let mut part = part_at("mcu", "mcu", at.x, at.y);
-    part.side = Side::Back;
-    part.set_socket_kind(Some(SocketKind::Assembly {
-        pcb: PcbSocketPreset::MillMax315,
-        mcu_pin: McuPinPreset::MachinedRoundPin,
-    }));
-    (def, part)
-}
-
 // Wave 3G: the draft battery fit solves under-controller cells against the
 // same pre-resolved evaluated mount (owner-filtered, corridor findings) as
 // committed `solve_placed_battery_fit`, so move feedback matches resolve.
@@ -1712,7 +1678,12 @@ fn under_controller_draft_fit_matches_committed_owner_filtering_and_corridor() {
     use boardstudio_core_mechanical_base::mechanical::battery_under_controller as under_controller;
     let contours = vec![rectangle(0.0, 0.0, 160.0, 100.0)];
     let mut document = switch_document(Vec::new(), Vec::new());
-    let (def, part) = dual_row_controller(v(80.0, 50.0));
+    let (def, part) = two_row_controller(
+        80.0,
+        50.0,
+        PcbSocketPreset::MillMax315,
+        McuPinPreset::MachinedRoundPin,
+    );
     document.boards[0].part_ids.push(part.id.clone());
     document.parts.push(part);
     document.definitions.push(def);

@@ -3,9 +3,9 @@ use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::resolve;
 use crate::test_support::{
-    BodyDetails, assert_close, assert_prepares, body, body_by_role, configuration, definition,
-    framed_sandwich_layers, part_at, profile, rectangle, rectangle_gasket_fixture, switch_document,
-    two_piece_spec,
+    BodyDetails, assert_close, assert_prepares, body, body_by_role, configuration,
+    framed_sandwich_layers, rect_points, rectangle, rectangle_gasket_fixture, switch_document,
+    two_piece_spec, two_row_controller,
 };
 use boardstudio_core_mechanical_base::mechanical::shell_builder::has_arcs;
 
@@ -2959,42 +2959,6 @@ fn tilted_overlap_pocket_cuts_cleanly_when_the_seat_web_holds() {
     assert_prepares(&assembly);
 }
 
-fn socketed_controller_definition() -> PartDefinition {
-    let groups = ["left", "right"]
-        .iter()
-        .map(|id| SocketContactGroup {
-            id: id.to_string(),
-            pad_ids: Vec::new(),
-            positions: (0..12)
-                .map(|row| Vec2 {
-                    x: if *id == "left" { -7.62 } else { 7.62 },
-                    y: -12.7 + f64::from(row) * 2.54,
-                })
-                .collect(),
-            pitch_mm: 2.54,
-            orientation_deg: 90.0,
-            spacing_mm: None,
-            populated_count: 12,
-            construction: SocketConstruction::Strip,
-            requirement: SocketRequirement::Required,
-        })
-        .collect();
-    let mut definition = definition("mcu", "controller", None);
-    let mut layout_profile = profile("mcu");
-    layout_profile.socket_layout = Some(SocketLayout { groups });
-    // Profile validation needs access geometry: a socket keepout strip just
-    // outside the right housing row (footprint frame), clear of the corridor
-    // the cell tucks into.
-    layout_profile.clearances = Some(vec![vec![
-        Vec2 { x: 9.0, y: -14.0 },
-        Vec2 { x: 12.0, y: -14.0 },
-        Vec2 { x: 12.0, y: 14.0 },
-        Vec2 { x: 9.0, y: 14.0 },
-    ]]);
-    definition.mechanical_profile = Some(layout_profile);
-    definition
-}
-
 #[test]
 fn under_controller_seated_cell_resolves_without_false_pocket_blocks() {
     // A narrow 1 mm cell seated in a 2.41 mm socket corridor: the MCU-driven
@@ -3002,13 +2966,21 @@ fn under_controller_seated_cell_resolves_without_false_pocket_blocks() {
     // corridor diagnostics nor the socket-hardware pocket gate may fire.
     // (The hardware gate's block branch is unit-tested in wedge.rs.)
     let mut doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
-    let mut mcu = part_at("mcu", "mcu", 30.0, 20.0);
-    mcu.side = Side::Back;
-    mcu.set_socket_kind(Some(SocketKind::Assembly {
-        pcb: PcbSocketPreset::MillMax315,
-        mcu_pin: McuPinPreset::MachinedRoundPin,
-    }));
-    doc.definitions.push(socketed_controller_definition());
+    let (mut mcu_definition, mcu) = two_row_controller(
+        30.0,
+        20.0,
+        PcbSocketPreset::MillMax315,
+        McuPinPreset::MachinedRoundPin,
+    );
+    // Profile validation needs access geometry: a socket keepout strip just
+    // outside the right housing row (footprint frame), clear of the corridor
+    // the cell tucks into.
+    mcu_definition
+        .mechanical_profile
+        .as_mut()
+        .unwrap()
+        .clearances = Some(vec![rect_points(9.0, -14.0, 12.0, 14.0)]);
+    doc.definitions.push(mcu_definition);
     doc.boards[0].part_ids.push("mcu".into());
     doc.parts.push(mcu);
     let config = doc.mechanical.as_mut().unwrap();

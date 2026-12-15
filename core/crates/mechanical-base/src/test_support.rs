@@ -229,6 +229,42 @@ pub fn switch_document(parts: Vec<Part>, definitions: Vec<PartDefinition>) -> Pr
     doc
 }
 
+/// A 2x12 dual-row controller definition plus its back-side part at `(at_x, at_y)`.
+pub fn two_row_controller(
+    at_x: f64,
+    at_y: f64,
+    pcb: PcbSocketPreset,
+    mcu_pin: McuPinPreset,
+) -> (PartDefinition, Part) {
+    let groups = ["left", "right"]
+        .iter()
+        .map(|id| SocketContactGroup {
+            id: (*id).into(),
+            pad_ids: Vec::new(),
+            positions: (0..12)
+                .map(|row| Vec2 {
+                    x: if *id == "left" { -7.62 } else { 7.62 },
+                    y: -12.7 + f64::from(row) * 2.54,
+                })
+                .collect(),
+            pitch_mm: 2.54,
+            orientation_deg: 90.0,
+            spacing_mm: None,
+            populated_count: 12,
+            construction: SocketConstruction::Strip,
+            requirement: SocketRequirement::Required,
+        })
+        .collect();
+    let mut def = definition("mcu", "controller", None);
+    let mut layout_profile = profile("mcu");
+    layout_profile.socket_layout = Some(SocketLayout { groups });
+    def.mechanical_profile = Some(layout_profile);
+    let mut part = part_at("mcu", "mcu", at_x, at_y);
+    part.side = Side::Back;
+    part.set_socket_kind(Some(SocketKind::Assembly { pcb, mcu_pin }));
+    (def, part)
+}
+
 pub fn instance(
     id: &str,
     board_id: &str,
@@ -444,6 +480,35 @@ pub fn body_openings(body: &CaseIR) -> Vec<CaseOpening> {
         .collect()
 }
 
+/// Read back the bottom `typing-wedge` plane and top `overlap-skirt-clip` plane
+/// from a tilted overlap assembly.
+#[track_caller]
+pub fn wedge_and_trim(
+    assembly: &MechanicalAssembly,
+) -> (crate::mechanical::tilt::SlopedUnderside, Vec3, Vec3) {
+    let clip = |id: &str, body_id: &str| {
+        body(assembly, body_id)
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::ClipPlane {
+                    id: op_id,
+                    origin,
+                    normal,
+                    ..
+                } if op_id == id => Some((*origin, *normal)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{body_id} must carry {id}"))
+    };
+    let (wedge_origin, wedge_normal) = clip("typing-wedge", "bottom");
+    let wedge = crate::mechanical::tilt::SlopedUnderside::from_plane(wedge_origin, wedge_normal)
+        .expect("wedge plane");
+    let (trim_origin, trim_normal) = clip("overlap-skirt-clip", "top-case");
+    (wedge, trim_origin, trim_normal)
+}
+
 pub fn two_piece_spec(
     bezel_margin: f64,
     lip: Option<AlignmentLipSpec>,
@@ -506,4 +571,115 @@ pub fn assert_close(actual: f64, expected: f64) {
 pub fn assert_point(actual: Vec2, expected: Vec2) {
     assert_close(actual.x, expected.x);
     assert_close(actual.y, expected.y);
+}
+
+/// Two-region split switch document (`left`/`right`) with 60x`height` contours
+/// spaced at x=[0..60] and x=[90..150].
+pub fn split_switch_document(
+    left_id: &str,
+    right_id: &str,
+    height: f64,
+) -> (ProjectDoc, Vec<Contour>) {
+    let mut switch = definition("switch", "switch", None);
+    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+    let mut doc = switch_document(
+        vec![
+            part_at(left_id, "switch", 30.0, height / 2.0),
+            part_at(right_id, "switch", 120.0, height / 2.0),
+        ],
+        vec![switch],
+    );
+    doc.layouts = [("left", left_id), ("right", right_id)]
+        .map(|(region, part_id)| Layout {
+            id: region.into(),
+            name: region.into(),
+            board_id: "board".into(),
+            matrix_ids: Vec::new(),
+            part_ids: vec![part_id.into()],
+            mirror_link: None,
+        })
+        .into();
+    doc.mechanical = Some(configuration("board"));
+    (
+        doc,
+        vec![
+            rectangle(0.0, 0.0, 60.0, height),
+            rectangle(90.0, 0.0, 150.0, height),
+        ],
+    )
+}
+
+pub fn clear_seam_gasket(doc: &mut ProjectDoc) {
+    let spec = match &mut doc.mechanical.as_mut().unwrap().architecture {
+        EnclosureArchitecture::TwoPiece { spec }
+        | EnclosureArchitecture::Gasket {
+            two_piece: Some(spec),
+            ..
+        } => spec,
+        other => panic!("expected two-piece overlap architecture, got {other:?}"),
+    };
+    spec.overlap.as_mut().unwrap().seam_gasket = None;
+}
+
+#[track_caller]
+pub fn assert_split_seam_seal(assembly: &MechanicalAssembly, z: f64, width: f64, thickness: f64) {
+    assert_prepares(assembly);
+    let (bodies, materials) = (&assembly.case.bodies, &assembly.generated_materials);
+    assert!(
+        !bodies.iter().any(|e| e.body.id == "gasket:seam"),
+        "split build must qualify seam seal bodies per region"
+    );
+    assert!(
+        !materials.iter().any(|e| e.id == "seam-gasket:perimeter"),
+        "split build must qualify seam gasket BOM entries per region"
+    );
+    for region in ["left", "right"] {
+        let body_id = format!("gasket:seam:{region}");
+        let seal = body(assembly, &body_id);
+        assert_eq!(seal.body.role, BodyRole::GasketElement);
+        assert_eq!(seal.body.explosion_group, None);
+        assert_close(seal.body.z.unwrap(), z);
+        assert_close(seal.body.thickness, thickness);
+        let material = materials
+            .iter()
+            .find(|e| e.id == format!("seam-gasket:{region}"))
+            .unwrap_or_else(|| panic!("missing BOM entry for {region}"));
+        assert_eq!(material.feature_id, body_id);
+        assert_eq!(material.quantity, 1);
+        assert_eq!(material.material.as_deref(), Some("Silicone seam gasket"));
+        assert_close(material.size.y, width);
+        assert_close(material.size.z, thickness);
+        assert!(material.size.x > 0.0);
+    }
+    let ops = &body(assembly, "bottom").body.ops;
+    for idx in 0..2 {
+        let prefix = format!("seam-gasket-seat:{idx}:");
+        assert!(
+            ops.iter().any(|op| op.id().starts_with(&prefix)),
+            "missing split seat cuts for region {idx}"
+        );
+    }
+}
+
+#[track_caller]
+pub fn assert_no_seam_gasket(assembly: &MechanicalAssembly) {
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        !assembly
+            .case
+            .bodies
+            .iter()
+            .any(|e| e.body.id.starts_with("gasket:seam"))
+    );
+    assert!(
+        !assembly
+            .generated_materials
+            .iter()
+            .any(|e| e.id.starts_with("seam-gasket:"))
+    );
+    let ops = &body(assembly, "bottom").body.ops;
+    assert!(
+        !ops.iter()
+            .any(|op| op.id().starts_with("seam-gasket-seat:"))
+    );
 }

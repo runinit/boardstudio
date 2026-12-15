@@ -7,8 +7,7 @@ use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::{effective_inputs, resolve};
 use crate::model::{
     HardwareTransport, McuPinPreset, MechanicalConstructionOwnership, PcbSocketPreset, Severity,
-    Side, SocketConstruction, SocketContactGroup, SocketKind, SocketLayout, SocketRequirement,
-    Vec2,
+    SocketKind, Vec2,
 };
 use crate::test_support::*;
 use serde_json::json;
@@ -349,43 +348,15 @@ fn wedge_recess_toggle_requires_an_envelope_and_updates_the_cell() {
     );
 }
 
-/// A 2×12 Mill-Max 315 controller definition plus its back-side part at
+/// Attach a 2×12 Mill-Max 315 controller definition and back-side part at
 /// `(at_x, at_y)`: the socket corridor every under-controller test seats in.
-fn under_controller_fixture(at_x: f64, at_y: f64) -> (PartDefinition, Part) {
-    let groups = ["left", "right"]
-        .iter()
-        .map(|id| SocketContactGroup {
-            id: id.to_string(),
-            pad_ids: Vec::new(),
-            positions: (0..12)
-                .map(|row| Vec2 {
-                    x: if *id == "left" { -7.62 } else { 7.62 },
-                    y: -12.7 + f64::from(row) * 2.54,
-                })
-                .collect(),
-            pitch_mm: 2.54,
-            orientation_deg: 90.0,
-            spacing_mm: None,
-            populated_count: 12,
-            construction: SocketConstruction::Strip,
-            requirement: SocketRequirement::Required,
-        })
-        .collect();
-    let mut definition = definition("mcu", "controller", None);
-    let mut layout_profile = profile("mcu");
-    layout_profile.socket_layout = Some(SocketLayout { groups });
-    definition.mechanical_profile = Some(layout_profile);
-    let mut part = part_at("mcu", "mcu", at_x, at_y);
-    part.side = Side::Back;
-    part.set_socket_kind(Some(SocketKind::Assembly {
-        pcb: PcbSocketPreset::MillMax315,
-        mcu_pin: McuPinPreset::MachinedRoundPin,
-    }));
-    (definition, part)
-}
-
 fn with_controller(document: &mut ProjectDoc, at_x: f64, at_y: f64) {
-    let (definition, part) = under_controller_fixture(at_x, at_y);
+    let (definition, part) = two_row_controller(
+        at_x,
+        at_y,
+        PcbSocketPreset::MillMax315,
+        McuPinPreset::MachinedRoundPin,
+    );
     document.definitions.push(definition);
     document.boards[0].part_ids.push(part.id.clone());
     document.parts.push(part);

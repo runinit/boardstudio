@@ -1878,36 +1878,13 @@ mod tests {
         crate::mechanical::part_mount::UnderMcuCorridor,
     ) {
         use crate::mechanical::battery_under_controller::resolve_under_controller_mount;
-        use crate::test_support::{definition, part_at, profile, switch_document};
-        let groups = ["left", "right"]
-            .iter()
-            .map(|id| SocketContactGroup {
-                id: id.to_string(),
-                pad_ids: Vec::new(),
-                positions: (0..12)
-                    .map(|row| Vec2 {
-                        x: if *id == "left" { -7.62 } else { 7.62 },
-                        y: -12.7 + f64::from(row) * 2.54,
-                    })
-                    .collect(),
-                pitch_mm: 2.54,
-                orientation_deg: 90.0,
-                spacing_mm: None,
-                populated_count: 12,
-                construction: SocketConstruction::Strip,
-                requirement: SocketRequirement::Required,
-            })
-            .collect();
-        let mut mcu = definition("mcu", "controller", None);
-        let mut layout_profile = profile("mcu");
-        layout_profile.socket_layout = Some(SocketLayout { groups });
-        mcu.mechanical_profile = Some(layout_profile);
-        let mut part = part_at("mcu", "mcu", 20.0, 30.0);
-        part.side = Side::Back;
-        part.set_socket_kind(Some(SocketKind::Assembly {
-            pcb: PcbSocketPreset::FemaleHeader254,
-            mcu_pin: McuPinPreset::SquareHeaderPin,
-        }));
+        use crate::test_support::{switch_document, two_row_controller};
+        let (mcu, part) = two_row_controller(
+            20.0,
+            30.0,
+            PcbSocketPreset::FemaleHeader254,
+            McuPinPreset::SquareHeaderPin,
+        );
         let document = switch_document(vec![part], vec![mcu]);
         let resolved = resolve_under_controller_mount(
             &document,

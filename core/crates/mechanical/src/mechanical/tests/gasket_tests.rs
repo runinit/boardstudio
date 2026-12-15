@@ -4,7 +4,7 @@ use crate::model::*;
 use crate::test_support::{
     BodyDetails, assert_close, assert_prepares, body, body_openings, catalogue_definition,
     configuration, definition, part_at, part_full, prepare_body, rect_points, rectangle,
-    rectangle_gasket_fixture, switch_document, two_piece_spec,
+    rectangle_gasket_fixture, switch_document, two_piece_spec, wedge_and_trim,
 };
 
 #[test]
@@ -3061,34 +3061,6 @@ fn resolve_tilted_overlap(
     (document, contours, assembly)
 }
 
-// Wave 2 (skirt clipping): shared read-back of the bottom wedge plane and the
-// top skirt trim for the tilted gasket overlap tests below.
-fn gasket_wedge_and_trim(
-    assembly: &MechanicalAssembly,
-) -> (crate::mechanical::SlopedUnderside, Vec3, Vec3) {
-    let clip = |id: &str, body_id: &str| {
-        body(assembly, body_id)
-            .body
-            .ops
-            .iter()
-            .find_map(|op| match op {
-                BodyOp::ClipPlane {
-                    id: op_id,
-                    origin,
-                    normal,
-                    ..
-                } if op_id == id => Some((*origin, *normal)),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{body_id} must carry {id}"))
-    };
-    let (wedge_origin, wedge_normal) = clip("typing-wedge", "bottom");
-    let wedge = crate::mechanical::SlopedUnderside::from_plane(wedge_origin, wedge_normal)
-        .expect("wedge plane");
-    let (trim_origin, trim_normal) = clip("overlap-skirt-clip", "top-case");
-    (wedge, trim_origin, trim_normal)
-}
-
 // Wave 2 (lanes D/C): a seam-spanning port corridor straddles the bottom tub
 // and the shroud, and the top share reaches through the real skirt stock —
 // the spans post-shell USB cuts inherit.
@@ -3181,7 +3153,7 @@ fn overlap_skirt_clips_xy_varying_on_tilted_partial_and_deep_drops() {
         assert_close(body(&tilted, "top-case").body.z.unwrap(), skirt_lo);
         // One trim on the common offset plane, one band, nothing duplicated.
         let (bottom, top) = (body(&tilted, "bottom"), body(&tilted, "top-case"));
-        let (wedge, trim_origin, trim_normal) = gasket_wedge_and_trim(&tilted);
+        let (wedge, trim_origin, trim_normal) = wedge_and_trim(&tilted);
         assert_eq!(trim_normal, wedge.normal);
         assert_close(trim_origin.x, wedge.origin.x);
         assert_close(trim_origin.y, wedge.origin.y);
@@ -3280,7 +3252,7 @@ fn overlap_skirt_tracks_opposite_tenting_corners() {
         let parting = parting_of(&tilted);
         let skirt_lo = parting - 14.0;
         assert_eq!(skirt_band_of(&tilted), (skirt_lo, parting));
-        let (wedge, trim_origin, trim_normal) = gasket_wedge_and_trim(&tilted);
+        let (wedge, trim_origin, trim_normal) = wedge_and_trim(&tilted);
         assert_eq!(trim_normal, wedge.normal);
         assert_close(trim_origin.z, wedge.origin.z + 0.5);
         // The high side clips above the drop line while the low side reaches
@@ -3356,124 +3328,30 @@ fn overlap_tilted_skirt_clip_preserves_seam_seat_and_seal() {
     assert_eq!(seal.body.role, BodyRole::GasketElement);
     assert_close(seal.body.z.unwrap(), parting - 1.0);
     assert_close(seal.body.thickness, 1.0);
-    let (wedge, trim_origin, trim_normal) = gasket_wedge_and_trim(&tilted);
+    let (wedge, trim_origin, trim_normal) = wedge_and_trim(&tilted);
     assert_eq!(trim_normal, wedge.normal);
     assert_close(trim_origin.z, wedge.origin.z + 0.5);
 }
 
 #[test]
 fn split_seam_gasket_emits_per_region_seal_and_bom_without_moving_seats() {
-    let mut switch = definition("switch", "switch", None);
-    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
-    let mut doc = switch_document(
-        vec![
-            part_at("a", "switch", 30.0, 30.0),
-            part_at("b", "switch", 120.0, 30.0),
-        ],
-        vec![switch],
-    );
-    doc.layouts = [("left", "a"), ("right", "b")]
-        .into_iter()
-        .map(|(region, part_id)| Layout {
-            id: region.into(),
-            name: region.into(),
-            board_id: "board".into(),
-            matrix_ids: Vec::new(),
-            part_ids: vec![part_id.into()],
-            mirror_link: None,
-        })
-        .collect();
+    let (mut doc, contours) = crate::test_support::split_switch_document("a", "b", 60.0);
+    let seam = seam_gasket_spec();
     let mut spec = two_piece_spec(2.0, None, None);
-    spec.overlap = Some(overlap_spec(Some(seam_gasket_spec())));
-    let mut config = configuration("board");
-    config.wall_thickness = 4.0;
-    doc.mechanical = Some(config);
+    spec.overlap = Some(overlap_spec(Some(seam)));
+    doc.mechanical.as_mut().unwrap().wall_thickness = 4.0;
     gasket_architecture_with(&mut doc, CaseClosureSpec::default_screws(), Some(spec));
-    let contours = vec![
-        rectangle(0.0, 0.0, 60.0, 60.0),
-        rectangle(90.0, 0.0, 150.0, 60.0),
-    ];
     let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
-    assert_prepares(&assembly);
-    assert!(
-        !assembly
-            .case
-            .bodies
-            .iter()
-            .any(|entry| entry.body.id == "gasket:seam"),
-        "split build must qualify seam seal bodies per region"
-    );
-    assert!(
-        !assembly
-            .generated_materials
-            .iter()
-            .any(|entry| entry.id == "seam-gasket:perimeter"),
-        "split build must qualify seam gasket BOM entries per region"
-    );
-    let parting = parting_of(&assembly);
-    for region in ["left", "right"] {
-        let body_id = format!("gasket:seam:{region}");
-        let seal = body(&assembly, &body_id);
-        assert_eq!(seal.body.role, BodyRole::GasketElement);
-        assert_eq!(seal.body.explosion_group, None);
-        assert_close(seal.body.z.unwrap(), parting - 1.0);
-        assert_close(seal.body.thickness, 1.0);
-        let material = assembly
-            .generated_materials
-            .iter()
-            .find(|entry| entry.id == format!("seam-gasket:{region}"))
-            .unwrap_or_else(|| panic!("missing BOM entry for {region}"));
-        assert_eq!(material.feature_id, body_id);
-        assert_eq!(material.quantity, 1);
-        assert_eq!(material.material.as_deref(), Some("Silicone seam gasket"));
-        assert_close(material.size.y, 1.5);
-        assert_close(material.size.z, 1.0);
-        assert!(material.size.x > 0.0);
-    }
-    let bottom = body(&assembly, "bottom");
-    for idx in 0..2 {
-        assert!(
-            bottom
-                .body
-                .ops
-                .iter()
-                .any(|op| op.id().starts_with(&format!("seam-gasket-seat:{idx}:"))),
-            "missing split seat cuts for region {idx}"
-        );
-    }
+    crate::test_support::assert_split_seam_seal(&assembly, parting_of(&assembly) - 1.0, 1.5, 1.0);
     assert!(
         assembly
             .gasket_supports
             .iter()
-            .all(|support| !support.id.contains("seam"))
+            .all(|s| !s.id.contains("seam"))
     );
 
-    let mut plain_doc = doc;
-    if let EnclosureArchitecture::Gasket {
-        two_piece: Some(spec),
-        ..
-    } = &mut plain_doc.mechanical.as_mut().unwrap().architecture
-    {
-        spec.overlap.as_mut().unwrap().seam_gasket = None;
-    }
-    let seamless = crate::mechanical::resolve(&plain_doc, &contours);
+    crate::test_support::clear_seam_gasket(&mut doc);
+    let seamless = crate::mechanical::resolve(&doc, &contours);
     assert_eq!(assembly.gasket_supports, seamless.gasket_supports);
-    assert!(
-        !seamless
-            .case
-            .bodies
-            .iter()
-            .any(|entry| entry.body.id.starts_with("gasket:seam"))
-    );
-    assert!(
-        !seamless
-            .generated_materials
-            .iter()
-            .any(|entry| entry.id.starts_with("seam-gasket:"))
-    );
+    crate::test_support::assert_no_seam_gasket(&seamless);
 }
