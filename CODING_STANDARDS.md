@@ -118,7 +118,7 @@ file holds the judgement calls that no check can make.
   change; never let unkeyed `Parts` or draft views clobber keyed Case/Layout 3D canvases, and
   never drop retained same-scope 3D/Case scenes on transient `!saved` (`Durability::Saving`).
 - **Keep Case/DFM evaluation pure and geometry exact.** Never call uncached
-  `resolved_mechanical_cached` (`mechanical_export_options`) in pre-paint UI hooks (use
+  `resolved_mechanical_cached` in pre-paint UI hooks (use
   `mechanical_export_options_if_cached`); preserve `frame-outline` diagnostic order before
   `validate_base_inputs` when `gasket_board_outline` does not replace contours; and never batch
   overlapping shapes into a single `FillRule::EvenOdd` `geometry::overlay` slice.

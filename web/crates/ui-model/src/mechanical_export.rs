@@ -2,9 +2,7 @@
 
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::case_readiness::case_outline_available;
-use boardstudio_web_runtime::captured_case::{
-    resolved_mechanical_cached, try_resolved_mechanical_cached,
-};
+use boardstudio_web_runtime::captured_case::try_resolved_mechanical_cached;
 use boardstudio_web_runtime::runtime::{MechanicalPackageBlocker, MechanicalPackageScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,17 +69,6 @@ fn export_options_from_assembly(
         printed: readiness(MechanicalPackageScope::Jlc3dpStl),
         cnc: readiness(MechanicalPackageScope::JlcCncStep),
     }
-}
-
-pub fn mechanical_export_options(
-    snapshot: &AcceptedSnapshot,
-    scope: &Scope,
-) -> Option<MechanicalExportOptions> {
-    if !case_outline_available(&snapshot.document, &snapshot.scene, &scope.board_id) {
-        return None;
-    }
-    let (assembly, configuration) = resolved_mechanical_cached(snapshot, scope).ok()?;
-    Some(export_options_from_assembly(&assembly, &configuration))
 }
 
 /// Read mechanical package export readiness only if mechanical resolution is
