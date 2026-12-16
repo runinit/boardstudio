@@ -492,28 +492,22 @@ fn pairs(doc: &ProjectDoc) -> &[MechanicalMirrorPair] {
     &doc.hardware.as_ref().unwrap().pairs
 }
 
-fn stored_instance<'a>(doc: &'a ProjectDoc, id: &str) -> &'a MechanicalConfiguration {
+fn physical_instance<'a>(doc: &'a ProjectDoc, id: &str) -> &'a PhysicalBoardInstance {
     doc.hardware
         .as_ref()
         .unwrap()
         .instances
         .iter()
         .find(|instance| instance.id == id)
-        .unwrap()
-        .mechanical
-        .as_ref()
         .unwrap()
 }
 
+fn stored_instance<'a>(doc: &'a ProjectDoc, id: &str) -> &'a MechanicalConfiguration {
+    physical_instance(doc, id).mechanical.as_ref().unwrap()
+}
+
 fn ownership(doc: &ProjectDoc, id: &str) -> MechanicalConstructionOwnership {
-    doc.hardware
-        .as_ref()
-        .unwrap()
-        .instances
-        .iter()
-        .find(|instance| instance.id == id)
-        .unwrap()
-        .construction_ownership
+    physical_instance(doc, id).construction_ownership
 }
 
 fn mount_at(configuration: &MechanicalConfiguration, id: &str) -> Vec2 {
@@ -743,15 +737,7 @@ fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
     )
     .unwrap();
     // The localized half has drifted to its own authored position.
-    doc.hardware
-        .as_mut()
-        .unwrap()
-        .instances
-        .iter_mut()
-        .find(|instance| instance.id == "right")
-        .unwrap()
-        .mechanical
-        .as_mut()
+    types::instance_configuration_mut(&mut doc, "right")
         .unwrap()
         .mounts[0]
         .at = Vec2 { x: 100.0, y: 100.0 };
@@ -1766,15 +1752,7 @@ fn linked_rail_make_local_omit_and_rejoin_follow_the_feature_lifecycle() {
     features::validate(&doc).unwrap();
 
     // The local half drifts, then rejoins from the left half's value.
-    doc.hardware
-        .as_mut()
-        .unwrap()
-        .instances
-        .iter_mut()
-        .find(|instance| instance.id == "right")
-        .unwrap()
-        .mechanical
-        .as_mut()
+    types::instance_configuration_mut(&mut doc, "right")
         .unwrap()
         .magnetic_rails
         .as_mut()

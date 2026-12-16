@@ -12,8 +12,8 @@ use crate::test_support::{
 #[path = "test_support.rs"]
 pub(super) mod test_support;
 use test_support::{
-    base_snapshot, battery_24x12, boss, keepout, snapshot_for, support, switch_mx_doc,
-    switch_under_doc, v,
+    base_snapshot, battery_24x12, battery_cell, boss, keepout, snapshot_for, support,
+    switch_mx_doc, switch_under_doc, v,
 };
 
 fn drag_mount(id: &str, at: Vec2, boss_diameter: f64, collection: MountCollection) -> DragTarget {
@@ -435,22 +435,18 @@ fn travel_widening_tray_driver_and_battery_port_targets() {
     let hits = evaluate_drag(
         &snapshot,
         &DragTarget::Battery {
-            battery: MechanicalBattery {
-                cable_width: Some(2.0),
-                size: Vec3 {
+            battery: battery_cell(
+                v(50.0, 30.0),
+                v(62.0, 30.0),
+                Vec3 {
                     x: 20.0,
                     y: 10.0,
                     z: 5.0,
                 },
-                at: v(50.0, 30.0),
-                cable_exit: v(62.0, 30.0),
-                angle_deg: 0.0,
-                recess_in_wedge: true,
-                follow_underside: false,
-                recess_in_floor: false,
-                preset: None,
-                placement: BatteryPlacement::Manual,
-            },
+                0.0,
+                true,
+                false,
+            ),
         },
     );
     assert_eq!(hits.len(), 1);
@@ -618,22 +614,18 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
 fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() {
     let contours = vec![rectangle(0.0, 0.0, 100.0, 60.0)];
     let mut config = configuration("board");
-    config.battery = Some(MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
+    config.battery = Some(battery_cell(
+        v(70.0, 45.0),
+        v(84.0, 45.0),
+        Vec3 {
             x: 20.0,
             y: 12.0,
             z: 5.0,
         },
-        at: v(70.0, 45.0),
-        cable_exit: v(84.0, 45.0),
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::Manual,
-    });
+        0.0,
+        true,
+        false,
+    ));
     config.openings = Some(vec![opening("port1")]);
     let mut document = switch_mx_doc(vec![part_at("sw1", "sw-def", 20.0, 20.0)]);
     document.mechanical = Some(config);
@@ -882,22 +874,18 @@ fn parity_mount_red_hits_are_compiler_flagged() {
         |at| {
             let mut config = rigid_configuration("board");
             config.mounts = vec![boss("m1", at, 5.0), boss("m2", v(40.0, 20.0), 5.0)];
-            config.battery = Some(MechanicalBattery {
-                cable_width: Some(2.0),
-                size: Vec3 {
+            config.battery = Some(battery_cell(
+                v(60.0, 20.0),
+                v(74.0, 20.0),
+                Vec3 {
                     x: 24.0,
                     y: 16.0,
                     z: 5.0,
                 },
-                at: v(60.0, 20.0),
-                cable_exit: v(74.0, 20.0),
-                angle_deg: 0.0,
-                recess_in_wedge: true,
-                follow_underside: false,
-                recess_in_floor: false,
-                preset: None,
-                placement: BatteryPlacement::Manual,
-            });
+                0.0,
+                true,
+                false,
+            ));
             let mut document = switch_document(Vec::new(), Vec::new());
             document.mechanical = Some(config);
             document
@@ -1170,22 +1158,18 @@ fn rotated_battery_detects_oriented_interference() {
         (-4.0, -2.0),
     )];
     let battery_at = |angle_deg: f64, cable_exit| DragTarget::Battery {
-        battery: MechanicalBattery {
-            cable_width: Some(2.0),
-            size: Vec3 {
+        battery: battery_cell(
+            v(50.0, 30.0),
+            cable_exit,
+            Vec3 {
                 x: 30.0,
                 y: 10.0,
                 z: 5.0,
             },
-            at: v(50.0, 30.0),
-            cable_exit,
             angle_deg,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: BatteryPlacement::Manual,
-        },
+            true,
+            false,
+        ),
     };
     assert!(evaluate_drag(&snapshot, &battery_at(0.0, v(67.0, 30.0))).is_empty());
     let rotated_hits = evaluate_drag(&snapshot, &battery_at(90.0, v(50.0, 47.0)));
@@ -1216,22 +1200,18 @@ fn sloped_battery_keepout_and_live_drag_respect_uphill_overhang() {
     let mut config = configuration("board");
     config.clearance = 0.0;
     config.exterior_profile.tenting_angle_deg = 20.0;
-    let battery = MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
+    let battery = battery_cell(
+        v(50.0, 30.0),
+        v(50.0, 24.0),
+        Vec3 {
             x: 20.0,
             y: 10.0,
             z: 10.0,
         },
-        at: v(50.0, 30.0),
-        cable_exit: v(50.0, 24.0),
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: true,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::Manual,
-    };
+        0.0,
+        true,
+        true,
+    );
     config.battery = Some(battery.clone());
 
     let map = crate::mechanical::keepouts::KeepoutMap::from_configuration(&config);
@@ -1501,22 +1481,18 @@ fn dragging_component_named_battery_still_hits_stationary_battery() {
 
     // Case B: Sibling fallback path when no BatteryAndCable keepout exists in snapshot.
     let mut fallback_snapshot = base_snapshot();
-    fallback_snapshot.battery = Some(MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
+    fallback_snapshot.battery = Some(battery_cell(
+        v(50.0, 30.0),
+        v(60.0, 30.0),
+        Vec3 {
             x: 20.0,
             y: 20.0,
             z: 4.0,
         },
-        at: v(50.0, 30.0),
-        cable_exit: v(60.0, 30.0),
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::Manual,
-    });
+        0.0,
+        false,
+        false,
+    ));
     for hits in [
         evaluate_drag(&fallback_snapshot, &target),
         fallback_snapshot.evaluate_drag_ignoring(&target, &["battery".into()]),
@@ -1526,6 +1502,26 @@ fn dragging_component_named_battery_still_hits_stationary_battery() {
                 .any(|h| !h.near && h.kind == LiveBlockerKind::Battery),
             "component literally named battery must still collide with sibling fallback battery: {hits:?}"
         );
+    }
+}
+
+fn under_controller_template() -> MechanicalBattery {
+    MechanicalBattery {
+        placement: BatteryPlacement::UnderController {
+            part_id: "mcu".into(),
+        },
+        ..battery_cell(
+            v(80.0, 50.0),
+            v(80.0, 62.0),
+            Vec3 {
+                x: 12.0,
+                y: 20.0,
+                z: 1.0,
+            },
+            0.0,
+            false,
+            false,
+        )
     }
 }
 
@@ -1548,24 +1544,7 @@ fn under_controller_draft_fit_matches_committed_owner_filtering_and_corridor() {
     document.parts.push(part);
     document.definitions.push(def);
     let mut config = configuration("board");
-    let template = MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
-            x: 12.0,
-            y: 20.0,
-            z: 1.0,
-        },
-        at: v(80.0, 50.0),
-        cable_exit: v(80.0, 62.0),
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::UnderController {
-            part_id: "mcu".into(),
-        },
-    };
+    let template = under_controller_template();
     let resolved = under_controller::resolve_under_controller_mount(
         &document,
         "board",
@@ -1655,24 +1634,7 @@ fn wrong_board_under_controller_target_blocks_live_fit_like_committed() {
         &document.definitions[0],
         config.pcb_thickness,
     );
-    let template = MechanicalBattery {
-        cable_width: Some(2.0),
-        size: Vec3 {
-            x: 12.0,
-            y: 20.0,
-            z: 1.0,
-        },
-        at: v(80.0, 50.0),
-        cable_exit: v(80.0, 62.0),
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::UnderController {
-            part_id: "mcu".into(),
-        },
-    };
+    let template = under_controller_template();
     let seated_under_b = under_controller::auto_seat_under_controller(
         &template,
         resolved.mount.as_ref().expect("mount"),

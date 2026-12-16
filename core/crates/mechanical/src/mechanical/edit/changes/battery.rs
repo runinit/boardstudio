@@ -165,18 +165,63 @@ fn grid_fallback_under_controller(
         .map(|ranked| ranked.battery)
 }
 
-/// Applies one change in this domain, or `None` when another domain owns it.
-pub(super) fn try_apply(
-    configuration: &mut MechanicalConfiguration,
-    change: &MechanicalChange,
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    target: &MechanicalTarget,
-) -> Result<Option<()>, String> {
-    try_apply_battery(configuration, change, document, board_contours, target)
+fn fit_at_current_pose(battery: &MechanicalBattery) -> BatteryFit {
+    BatteryFit {
+        size: battery.size,
+        cable_width: battery.cable_width,
+        near: Some(battery.at),
+        preferred_angle_deg: Some(battery.angle_deg),
+        recess_in_wedge: battery.recess_in_wedge,
+        follow_underside: battery.follow_underside,
+        recess_in_floor: battery.recess_in_floor,
+    }
 }
 
-fn try_apply_battery(
+fn preserve_settings(fitted: MechanicalBattery, source: &MechanicalBattery) -> MechanicalBattery {
+    MechanicalBattery {
+        preset: source.preset.clone(),
+        recess_in_wedge: source.recess_in_wedge,
+        follow_underside: source.follow_underside,
+        recess_in_floor: source.recess_in_floor,
+        placement: source.placement.clone(),
+        ..fitted
+    }
+}
+
+fn field_battery(
+    configuration: &mut MechanicalConfiguration,
+) -> Result<&mut MechanicalBattery, String> {
+    configuration
+        .battery
+        .as_mut()
+        .ok_or_else(|| "The battery envelope was removed before this field update.".into())
+}
+
+fn validate_dimension(value: f64) -> Result<(), String> {
+    if !value.is_finite() || value < 0.1 {
+        return Err("Battery dimensions and cable width must be at least 0.1 mm.".into());
+    }
+    Ok(())
+}
+
+fn validate_point(point: Vec2) -> Result<(), String> {
+    if !coordinate_is_valid(point.x) || !coordinate_is_valid(point.y) {
+        return Err(
+            "Battery positions and cable exits must be finite and within ±1,000,000 mm.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_angle(angle: f64) -> Result<(), String> {
+    if !(-360.0..=360.0).contains(&angle) {
+        return Err("Battery angle must be finite and between -360 and 360 degrees.".into());
+    }
+    Ok(())
+}
+
+/// Applies one change in this domain, or `None` when another domain owns it.
+pub(super) fn try_apply(
     configuration: &mut MechanicalConfiguration,
     change: &MechanicalChange,
     document: &ProjectDoc,
@@ -222,26 +267,12 @@ fn try_apply_battery(
                     battery_preset(id).ok_or_else(|| format!("Unknown battery size {id:?}."))?;
                 let fit = BatteryFit {
                     size: preset.size,
-                    cable_width: battery.cable_width,
-                    near: Some(battery.at),
-                    preferred_angle_deg: Some(battery.angle_deg),
-                    recess_in_wedge: battery.recess_in_wedge,
-                    follow_underside: battery.follow_underside,
-                    recess_in_floor: battery.recess_in_floor,
+                    ..fit_at_current_pose(&battery)
                 };
-                let recess_in_wedge = battery.recess_in_wedge;
-                let follow_underside = battery.follow_underside;
-                let recess_in_floor = battery.recess_in_floor;
                 // A size that fits nowhere stays where it was, resized in place, so
                 // the user can still drag it; resolution reports the conflict.
                 battery = fit_battery(document, board_contours, target, configuration, &fit)?
-                    .map(|fitted| MechanicalBattery {
-                        recess_in_wedge,
-                        follow_underside,
-                        recess_in_floor,
-                        placement: battery.placement.clone(),
-                        ..fitted
-                    })
+                    .map(|fitted| preserve_settings(fitted, &battery))
                     .unwrap_or_else(|| MechanicalBattery {
                         cable_exit: resized_battery_exit(&battery, preset.size),
                         size: preset.size,
@@ -261,12 +292,8 @@ fn try_apply_battery(
                     return Err("Battery positions must be finite and within ±1,000,000 mm.".into());
                 }
             }
-            if let Some(angle) = angle_deg
-                && !(-360.0..=360.0).contains(angle)
-            {
-                return Err(
-                    "Battery angle must be finite and between -360 and 360 degrees.".into(),
-                );
+            if let Some(angle) = angle_deg {
+                validate_angle(*angle)?;
             }
             let battery = configuration
                 .battery
@@ -318,26 +345,11 @@ fn try_apply_battery(
                 let fits_here = crate::geometry2d::polygon_within_contours(&envelope, &contours)
                     && crate::geometry2d::inside_outline(battery.cable_exit, &contours);
                 if !fits_here {
-                    let fit = BatteryFit {
-                        size: battery.size,
-                        cable_width: battery.cable_width,
-                        near: Some(battery.at),
-                        preferred_angle_deg: Some(battery.angle_deg),
-                        recess_in_wedge: battery.recess_in_wedge,
-                        follow_underside: true,
-                        recess_in_floor: battery.recess_in_floor,
-                    };
+                    let fit = fit_at_current_pose(&battery);
                     if let Some(nudged) =
                         fit_battery(document, board_contours, target, configuration, &fit)?
                     {
-                        battery = MechanicalBattery {
-                            preset: battery.preset,
-                            recess_in_wedge: battery.recess_in_wedge,
-                            follow_underside: true,
-                            recess_in_floor: battery.recess_in_floor,
-                            placement: battery.placement.clone(),
-                            ..nudged
-                        };
+                        battery = preserve_settings(nudged, &battery);
                     }
                 }
             }
@@ -345,74 +357,35 @@ fn try_apply_battery(
         }
         MechanicalChange::Battery(BatteryChange::SetSize(size)) => {
             for value in [size.x, size.y, size.z] {
-                if !value.is_finite() || value < 0.1 {
-                    return Err(
-                        "Battery dimensions and cable width must be at least 0.1 mm.".into(),
-                    );
-                }
+                validate_dimension(value)?;
             }
-            let battery = configuration
-                .battery
-                .as_mut()
-                .ok_or("The battery envelope was removed before this field update.")?;
+            let battery = field_battery(configuration)?;
             // A resized cell becomes a custom size and keeps its exit on the same edge.
             battery.cable_exit = resized_battery_exit(battery, *size);
             battery.size = *size;
             battery.preset = None;
         }
         MechanicalChange::Battery(BatteryChange::SetCableWidth(width)) => {
-            if !width.is_finite() || *width < 0.1 {
-                return Err("Battery dimensions and cable width must be at least 0.1 mm.".into());
-            }
-            let battery = configuration
-                .battery
-                .as_mut()
-                .ok_or("The battery envelope was removed before this field update.")?;
+            validate_dimension(*width)?;
+            let battery = field_battery(configuration)?;
             battery.cable_width = Some(*width);
         }
         MechanicalChange::Battery(BatteryChange::SetPosition(at)) => {
-            for value in [at.x, at.y] {
-                if !coordinate_is_valid(value) {
-                    return Err(
-                        "Battery positions and cable exits must be finite and within ±1,000,000 mm."
-                            .into(),
-                    );
-                }
-            }
-            let battery = configuration
-                .battery
-                .as_mut()
-                .ok_or("The battery envelope was removed before this field update.")?;
+            validate_point(*at)?;
+            let battery = field_battery(configuration)?;
             // Moving the cell carries its cable exit along.
             battery.cable_exit.x += at.x - battery.at.x;
             battery.cable_exit.y += at.y - battery.at.y;
             battery.at = *at;
         }
         MechanicalChange::Battery(BatteryChange::SetCableExit(cable_exit)) => {
-            for value in [cable_exit.x, cable_exit.y] {
-                if !coordinate_is_valid(value) {
-                    return Err(
-                        "Battery positions and cable exits must be finite and within ±1,000,000 mm."
-                            .into(),
-                    );
-                }
-            }
-            let battery = configuration
-                .battery
-                .as_mut()
-                .ok_or("The battery envelope was removed before this field update.")?;
+            validate_point(*cable_exit)?;
+            let battery = field_battery(configuration)?;
             battery.cable_exit = *cable_exit;
         }
         MechanicalChange::Battery(BatteryChange::SetAngle(angle)) => {
-            if !angle.is_finite() || !(-360.0..=360.0).contains(angle) {
-                return Err(
-                    "Battery angle must be finite and between -360 and 360 degrees.".into(),
-                );
-            }
-            let battery = configuration
-                .battery
-                .as_mut()
-                .ok_or("The battery envelope was removed before this field update.")?;
+            validate_angle(*angle)?;
+            let battery = field_battery(configuration)?;
             // Rotating the cell carries its cable exit around the cell's own origin.
             let next = boardstudio_model::model::normalize_battery_angle_deg(*angle);
             battery.cable_exit = rotated_battery_exit(battery, next);
@@ -443,13 +416,9 @@ fn try_apply_battery(
                 configuration.battery = Some(seated);
             } else {
                 let fit = BatteryFit {
-                    size: battery.size,
-                    cable_width: battery.cable_width,
                     near: None,
                     preferred_angle_deg: None,
-                    recess_in_wedge: battery.recess_in_wedge,
-                    follow_underside: battery.follow_underside,
-                    recess_in_floor: battery.recess_in_floor,
+                    ..fit_at_current_pose(&battery)
                 };
                 let placed = fit_battery(document, board_contours, target, configuration, &fit)?
                     .ok_or_else(|| {
@@ -458,14 +427,7 @@ fn try_apply_battery(
                             battery.size.x, battery.size.y
                         )
                     })?;
-                configuration.battery = Some(MechanicalBattery {
-                    preset: battery.preset,
-                    recess_in_wedge: battery.recess_in_wedge,
-                    follow_underside: battery.follow_underside,
-                    recess_in_floor: battery.recess_in_floor,
-                    placement: battery.placement.clone(),
-                    ..placed
-                });
+                configuration.battery = Some(preserve_settings(placed, &battery));
             }
         }
         _ => return Ok(None),

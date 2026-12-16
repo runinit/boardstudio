@@ -124,8 +124,12 @@ pub fn boss(id: &str, at: Vec2, boss_diameter: f64) -> Mount {
 }
 
 pub fn closure(id: &str, at: Vec2) -> PlacementItem {
+    closure_mount(mount(id, at, 2.2, 4.0, None))
+}
+
+pub fn closure_mount(mount: Mount) -> PlacementItem {
     PlacementItem::Mount {
-        mount: mount(id, at, 2.2, 4.0, None),
+        mount,
         collection: MountCollection::Closure,
     }
 }

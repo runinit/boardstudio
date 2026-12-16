@@ -1616,6 +1616,14 @@ struct SavedBatteryDatums {
 }
 
 impl LiveClearanceSnapshot {
+    fn adjust_mounts_for_floor(&mut self, floor_z: f64) {
+        if let Some(config) = &self.config {
+            for (mount, collection) in &mut self.mounts {
+                adjust_mount_for_floor(mount, *collection, config, self.pcb_bottom, floor_z);
+            }
+        }
+    }
+
     fn save_battery_datums(&self) -> SavedBatteryDatums {
         let shell = self.magnetic_shell.as_ref();
         SavedBatteryDatums {
@@ -1630,11 +1638,8 @@ impl LiveClearanceSnapshot {
         if fit.floor_z.is_finite() {
             self.active_floor_z = Some(fit.floor_z);
         }
-        if fit.deepest_bottom_z.is_finite()
-            && fit.enclosure_top_z.is_finite()
-            && fit.enclosure_top_z > fit.deepest_bottom_z
-        {
-            self.stack_range = (fit.deepest_bottom_z, fit.enclosure_top_z);
+        if let Some(range) = valid_band((fit.deepest_bottom_z, fit.enclosure_top_z)) {
+            self.stack_range = range;
         }
         if let Some(shell) = self.magnetic_shell.as_mut() {
             if fit.floor_z.is_finite() && fit.floor_z < shell.seam {
@@ -2207,14 +2212,12 @@ impl PlacementEvaluator {
         let (points, z_range, fit) = battery_keepout_and_band(&self.snapshot, &battery);
         let keepout = (points.len() >= 3
             && points.iter().all(|point| point.is_finite())
-            && z_range.0.is_finite()
-            && z_range.1.is_finite()
-            && z_range.1 > z_range.0)
-            .then(|| {
-                let bounds = points_bounds(&points);
-                self.set_battery_keepout((points, bounds, z_range))
-            })
-            .flatten();
+            && valid_band(z_range).is_some())
+        .then(|| {
+            let bounds = points_bounds(&points);
+            self.set_battery_keepout((points, bounds, z_range))
+        })
+        .flatten();
         let datums = self.snapshot.save_battery_datums();
         if let Some(fit) = &fit {
             self.snapshot.apply_battery_datums(fit);
@@ -2464,18 +2467,8 @@ impl PlacementEvaluator {
                 };
                 let has_extra_blocker = {
                     self.snapshot.apply_battery_datums(&fit);
-                    if let Some(config) = self.snapshot.config.as_ref()
-                        && fit.floor_z.is_finite()
-                    {
-                        for (mount, collection) in &mut self.snapshot.mounts {
-                            adjust_mount_for_floor(
-                                mount,
-                                *collection,
-                                config,
-                                self.snapshot.pcb_bottom,
-                                fit.floor_z,
-                            );
-                        }
+                    if fit.floor_z.is_finite() {
+                        self.snapshot.adjust_mounts_for_floor(fit.floor_z);
                     }
                     let hits = evaluate(
                         &self.snapshot,
@@ -2598,11 +2591,8 @@ impl PlacementEvaluator {
             .as_ref()
             .map(|fit| fit.floor_z)
             .or_else(|| self.snapshot.accepted_floor_z());
-        if let (Some(config), Some(floor_z)) = (self.snapshot.config.as_ref(), candidate_floor_z) {
-            let pcb_bottom = self.snapshot.pcb_bottom;
-            for (mount, collection) in &mut self.snapshot.mounts {
-                adjust_mount_for_floor(mount, *collection, config, pcb_bottom, floor_z);
-            }
+        if let Some(floor_z) = candidate_floor_z {
+            self.snapshot.adjust_mounts_for_floor(floor_z);
         }
         let mut adjusted_item;
         let eval_item =

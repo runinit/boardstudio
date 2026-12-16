@@ -12,7 +12,7 @@ use super::projection::{
 };
 use super::types::{
     instance_configuration_mut, pair_at, pair_index, persist, physical_hardware,
-    physical_hardware_mut,
+    physical_hardware_mut, selected_instance_mut,
 };
 use crate::mechanical::profiles::default_configuration;
 use crate::model::*;
@@ -70,13 +70,7 @@ pub(super) fn enable(
         &mut changed,
     )?);
     persist(doc, target, configuration)?;
-    project_changed(
-        doc,
-        board_contours,
-        edit.mounting_hole.as_deref(),
-        &mut changed,
-    )?;
-    Ok(changed)
+    project_changed(doc, board_contours, edit, changed)
 }
 
 /// Disables Auto or clears the target's authored configuration.
@@ -112,11 +106,7 @@ pub(super) fn disable(
     // Disabling a paired half is the explicit "unlink and disable this half": both
     // halves keep the model they showed, the pair goes, and only the selected half
     // loses its mechanical stack. The user label and confirmation belong to the UI.
-    let member_pair = match target {
-        MechanicalTarget::Instance { instance_id } => pair_index(doc, instance_id),
-        MechanicalTarget::Board { .. } => None,
-    };
-    if let Some(pair_index) = member_pair {
+    if let Some(pair_index) = paired_index(doc, target) {
         let (pair_id, members) = dissolve_pair_ownership(doc, board_contours, pair_index)?;
         changed.push(pair_id);
         changed.extend(members);
@@ -127,12 +117,7 @@ pub(super) fn disable(
             doc.mechanical_disabled = true;
         }
         MechanicalTarget::Instance { instance_id } => {
-            let hardware = physical_hardware_mut(doc)?;
-            let instance = hardware
-                .instances
-                .iter_mut()
-                .find(|instance| instance.id == *instance_id)
-                .ok_or("The selected physical instance is unavailable")?;
+            let instance = selected_instance_mut(doc, instance_id)?;
             // The reservations outlive the removed stack, so re-enabling this half can
             // never hand a removed opening or vertex identity to a later addition.
             reserve_stored_identities(instance);
@@ -141,13 +126,7 @@ pub(super) fn disable(
         }
     }
     changed.push(owner_id(target, board_id));
-    project_changed(
-        doc,
-        board_contours,
-        edit.mounting_hole.as_deref(),
-        &mut changed,
-    )?;
-    Ok(changed)
+    project_changed(doc, board_contours, edit, changed)
 }
 
 /// Returns the target's authored case settings to automatic defaults in one edit.
@@ -183,11 +162,7 @@ pub(super) fn reset_to_defaults(
         MechanicalTarget::Instance { instance_id } => {
             let defaults = default_configuration(doc, board_id)?;
             let paired = pair_index(doc, instance_id).is_some();
-            let instance = physical_hardware_mut(doc)?
-                .instances
-                .iter_mut()
-                .find(|instance| instance.id == *instance_id)
-                .ok_or("The selected physical instance is unavailable")?;
+            let instance = selected_instance_mut(doc, instance_id)?;
             let stored = instance.mechanical.as_ref();
             if stored.is_none() || paired && stored == Some(&defaults) {
                 return Ok(Vec::new());
@@ -204,14 +179,8 @@ pub(super) fn reset_to_defaults(
             }
         }
     }
-    let mut changed = vec![owner_id(target, board_id)];
-    project_changed(
-        doc,
-        board_contours,
-        edit.mounting_hole.as_deref(),
-        &mut changed,
-    )?;
-    Ok(changed)
+    let changed = vec![owner_id(target, board_id)];
+    project_changed(doc, board_contours, edit, changed)
 }
 
 /// Merges the stored stack's identities into the instance's reservations before the
@@ -297,13 +266,7 @@ pub(super) fn initialize_closures(
         });
     }
     persist(doc, target, configuration)?;
-    project_changed(
-        doc,
-        board_contours,
-        edit.mounting_hole.as_deref(),
-        &mut changed,
-    )?;
-    Ok(changed)
+    project_changed(doc, board_contours, edit, changed)
 }
 
 /// Establishes an explicit mechanical mirror pair between two physical halves.
@@ -479,9 +442,8 @@ pub(super) fn link_mirror_pair(
     // The document's own rules decide whether the reviewed link is consistent.
     features::validate(doc)?;
 
-    let mut changed = vec![pair_id.clone(), members[0].clone(), members[1].clone()];
-    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
-    Ok(changed)
+    let changed = vec![pair_id.clone(), members[0].clone(), members[1].clone()];
+    project_changed(doc, &[], edit, changed)
 }
 
 /// Removes one physical half from its pair, preserving the survivor's visible model.
@@ -517,14 +479,8 @@ pub(super) fn remove_physical_instance(
     if doc.physical_instance_id.as_deref() == Some(instance_id.as_str()) {
         doc.physical_instance_id = None;
     }
-    let mut changed = vec![pair_id, survivor_id, instance_id.clone()];
-    project_changed(
-        doc,
-        board_contours,
-        edit.mounting_hole.as_deref(),
-        &mut changed,
-    )?;
-    Ok(changed)
+    let changed = vec![pair_id, survivor_id, instance_id.clone()];
+    project_changed(doc, board_contours, edit, changed)
 }
 
 /// The pair that owns `instance_id`, as its index and the other member's id.
@@ -585,11 +541,7 @@ pub fn reconcile_physical_topology(
     let mut changed = Vec::new();
     for index in dangling.into_iter().rev() {
         let pair = pair_at(doc, index)?.clone();
-        doc.hardware
-            .as_mut()
-            .ok_or("Physical instances are unavailable")?
-            .pairs
-            .remove(index);
+        physical_hardware_mut(doc)?.pairs.remove(index);
         changed.push(pair.id.clone());
         let survivor = pair
             .members
@@ -734,13 +686,7 @@ pub(super) fn unlink_mirror_pair(
     let (pair_id, members) = dissolve_pair_ownership(doc, board_contours, pair_index)?;
     let mut changed = vec![pair_id];
     changed.extend(members);
-    project_changed(
-        doc,
-        board_contours,
-        edit.mounting_hole.as_deref(),
-        &mut changed,
-    )?;
-    Ok(changed)
+    project_changed(doc, board_contours, edit, changed)
 }
 
 /// Materializes both halves' visible models locally and clears their pair.

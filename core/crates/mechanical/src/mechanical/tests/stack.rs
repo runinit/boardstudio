@@ -715,12 +715,7 @@ fn pure_middle_frame_produces_exact_outer_and_inner_ring_contours_for_printed_an
     let outline = [rectangle(0.0, 0.0, 60.0, 40.0)];
     let printed = resolve(&doc, &outline);
     assert!(!printed.generation_blocked, "{:?}", printed.diagnostics);
-    let mid = printed
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "middle-frame")
-        .unwrap();
+    let mid = body(&printed, "middle-frame");
     assert_eq!(mid.body.role, BodyRole::MidLayer);
     assert_eq!(mid.body.wall_height_from_ops(), 0.0);
     let outers: Vec<_> = mid.contours.iter().filter(|c| !c.hole).collect();
@@ -747,12 +742,7 @@ fn pure_middle_frame_produces_exact_outer_and_inner_ring_contours_for_printed_an
     }]);
     let cnc = resolve(&cnc_doc, &outline);
     assert!(!cnc.generation_blocked, "{:?}", cnc.diagnostics);
-    let cnc_mid = cnc
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "middle-frame")
-        .unwrap();
+    let cnc_mid = body(&cnc, "middle-frame");
     let cnc_hole = cnc_mid.contours.iter().find(|c| c.hole).unwrap();
     assert!(cnc_hole.points.len() > 4);
     assert!(!cnc.diagnostics.iter().any(|f| {
@@ -866,12 +856,7 @@ fn middle_frame_supports_multi_region_cnc_fillets_and_split_dumbbell_cavities() 
     ];
     let multi = resolve(&doc, &two_regions);
     assert!(!multi.generation_blocked, "{:?}", multi.diagnostics);
-    let mid = multi
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "middle-frame")
-        .unwrap();
+    let mid = body(&multi, "middle-frame");
     let holes: Vec<_> = mid.contours.iter().filter(|c| c.hole).collect();
     assert_eq!(holes.len(), 2);
     assert!(holes.iter().all(|hole| hole.points.len() > 4));

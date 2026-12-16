@@ -124,22 +124,12 @@ fn overlapping_usb_prepared_passage_verifies_clear_and_omitted_cuts_block() {
     // Negative controls: strip the top shroud (skirt + bezel) share, then the
     // bottom share; each must re-block with its own body named.
     for victim in ["top-case", "bottom"] {
-        let mut mutated = assembly.case.clone();
-        if let Some(body) = mutated
-            .bodies
-            .iter_mut()
-            .find(|body| body.body.id == victim)
-        {
-            strip_port_cuts(body);
-        }
-        let prepared = prepare(&mutated).unwrap();
-        // Refit against the mutated shells (same walls, so same corridor).
-        let corridor = ports::fitted_corridor_opening(&mutated.bodies, &usb[0]);
-        let block = verify_prepared_corridor_clear(&prepared, &corridor).expect_err(&format!(
-            "omitted {victim} USB cut must block prepared passage"
-        ));
-        assert_eq!(block.body_id, victim, "wrong blocking body: {block}");
-        assert!(block.area_mm2 > 0.0, "block must carry area: {block}");
+        assert_omitted_cut_blocks(
+            &assembly,
+            &usb[0],
+            victim,
+            &format!("omitted {victim} USB cut must block prepared passage"),
+        );
     }
 }
 
@@ -538,6 +528,43 @@ fn fixed_shell_near_miss_does_not_enlarge_aperture() {
         .expect("fixed shells must verify exact, not swept");
 }
 
+#[track_caller]
+fn verified_usb(
+    document: &ProjectDoc,
+    assembly: &MechanicalAssembly,
+    message: &str,
+) -> ports::AutoPort {
+    let mut usb = auto_usb_ports(document);
+    assert_eq!(usb.len(), 1, "one swept USB corridor expected");
+    let port = usb.pop().unwrap();
+    let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &port);
+    let prepared = prepare(&assembly.case).unwrap();
+    verify_prepared_corridor_clear(&prepared, &corridor).expect(message);
+    port
+}
+
+#[track_caller]
+fn assert_omitted_cut_blocks(
+    assembly: &MechanicalAssembly,
+    port: &ports::AutoPort,
+    victim: &str,
+    message: &str,
+) {
+    let mut mutated = assembly.case.clone();
+    let body = mutated
+        .bodies
+        .iter_mut()
+        .find(|body| body.body.id == victim)
+        .unwrap();
+    strip_port_cuts(body);
+    let prepared = prepare(&mutated).unwrap();
+    // Refit against the mutated shells (same walls, so same corridor).
+    let corridor = ports::fitted_corridor_opening(&mutated.bodies, port);
+    let block = verify_prepared_corridor_clear(&prepared, &corridor).expect_err(message);
+    assert_eq!(block.body_id, victim, "wrong blocking body: {block}");
+    assert!(block.area_mm2 > 0.0, "block must carry area: {block}");
+}
+
 fn overlap_with_seam_gasket(drop_mm: f64) -> TwoPieceSpec {
     let mut spec = overlap_two_piece(drop_mm);
     spec.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
@@ -553,12 +580,11 @@ fn overlap_with_seam_gasket(drop_mm: f64) -> TwoPieceSpec {
 fn seam_seal_omitted_cut_blocks_prepared_passage() {
     let document = mcu_document(overlap_with_seam_gasket(4.0));
     let assembly = resolve_clear_usb(&document, "valid seam-seal USB must clear prepared stock");
-    let usb = auto_usb_ports(&document);
-    assert_eq!(usb.len(), 1, "one swept USB corridor expected");
-    let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);
-    let prepared = prepare(&assembly.case).unwrap();
-    verify_prepared_corridor_clear(&prepared, &corridor)
-        .expect("valid seam-seal USB must verify clear from solids");
+    let usb = verified_usb(
+        &document,
+        &assembly,
+        "valid seam-seal USB must verify clear from solids",
+    );
     let victim = assembly
         .case
         .bodies
@@ -568,19 +594,12 @@ fn seam_seal_omitted_cut_blocks_prepared_passage() {
         })
         .map(|body| body.body.id.clone())
         .expect("overlap with seam gasket must emit a seam seal body");
-    let mut mutated = assembly.case.clone();
-    if let Some(body) = mutated
-        .bodies
-        .iter_mut()
-        .find(|body| body.body.id == victim)
-    {
-        strip_port_cuts(body);
-    }
-    let prepared = prepare(&mutated).unwrap();
-    let corridor = ports::fitted_corridor_opening(&mutated.bodies, &usb[0]);
-    let block = verify_prepared_corridor_clear(&prepared, &corridor)
-        .expect_err("omitted seam-seal USB cut must block prepared passage");
-    assert_eq!(block.body_id, victim, "wrong blocking body: {block}");
+    assert_omitted_cut_blocks(
+        &assembly,
+        &usb,
+        &victim,
+        "omitted seam-seal USB cut must block prepared passage",
+    );
 }
 
 // The Sandwich upper bezel carries its own USB share; omitting it re-blocks
@@ -596,12 +615,11 @@ fn sandwich_bezel_omitted_cut_blocks_prepared_passage() {
     };
     document.mechanical = Some(config);
     let assembly = resolve_clear_usb(&document, "valid Sandwich USB must clear prepared stock");
-    let usb = auto_usb_ports(&document);
-    assert_eq!(usb.len(), 1, "one swept USB corridor expected");
-    let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);
-    let prepared = prepare(&assembly.case).unwrap();
-    verify_prepared_corridor_clear(&prepared, &corridor)
-        .expect("valid Sandwich USB must verify clear from solids");
+    let usb = verified_usb(
+        &document,
+        &assembly,
+        "valid Sandwich USB must verify clear from solids",
+    );
     let victim = "layer:bezel";
     assert!(
         assembly
@@ -611,19 +629,12 @@ fn sandwich_bezel_omitted_cut_blocks_prepared_passage() {
             .any(|body| body.body.id == victim),
         "Sandwich must emit a {victim} body"
     );
-    let mut mutated = assembly.case.clone();
-    if let Some(body) = mutated
-        .bodies
-        .iter_mut()
-        .find(|body| body.body.id == victim)
-    {
-        strip_port_cuts(body);
-    }
-    let prepared = prepare(&mutated).unwrap();
-    let corridor = ports::fitted_corridor_opening(&mutated.bodies, &usb[0]);
-    let block = verify_prepared_corridor_clear(&prepared, &corridor)
-        .expect_err("omitted Sandwich bezel USB cut must block prepared passage");
-    assert_eq!(block.body_id, victim, "wrong blocking body: {block}");
+    assert_omitted_cut_blocks(
+        &assembly,
+        &usb,
+        victim,
+        "omitted Sandwich bezel USB cut must block prepared passage",
+    );
 }
 
 // A solid insert blank (through-aperture omitted) blocks prepared passage from
@@ -645,12 +656,11 @@ fn flush_insert_blank_blocks_prepared_passage() {
             depth: 3.0,
         });
     let assembly = resolve_clear_usb(&document, "tall insert must verify");
-    let usb = auto_usb_ports(&document);
-    assert_eq!(usb.len(), 1, "one swept USB corridor expected");
-    let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);
-    let prepared = prepare(&assembly.case).unwrap();
-    verify_prepared_corridor_clear(&prepared, &corridor)
-        .expect("tall insert with aperture must verify clear from solids");
+    let usb = verified_usb(
+        &document,
+        &assembly,
+        "tall insert with aperture must verify clear from solids",
+    );
     // Omit the through-aperture, leaving the solid blank: it must block.
     let victim = "usb-insert";
     assert!(
@@ -661,19 +671,12 @@ fn flush_insert_blank_blocks_prepared_passage() {
             .any(|body| body.body.id == victim),
         "tall insert must settle a {victim} body"
     );
-    let mut mutated = assembly.case.clone();
-    if let Some(body) = mutated
-        .bodies
-        .iter_mut()
-        .find(|body| body.body.id == victim)
-    {
-        strip_port_cuts(body);
-    }
-    let prepared = prepare(&mutated).unwrap();
-    let corridor = ports::fitted_corridor_opening(&mutated.bodies, &usb[0]);
-    let block = verify_prepared_corridor_clear(&prepared, &corridor)
-        .expect_err("solid insert blank must block prepared passage");
-    assert_eq!(block.body_id, victim, "wrong blocking body: {block}");
+    assert_omitted_cut_blocks(
+        &assembly,
+        &usb,
+        victim,
+        "solid insert blank must block prepared passage",
+    );
 }
 
 fn strip_lip_clearance(body: &mut CaseIR) {
@@ -697,12 +700,11 @@ fn tongue_omitted_relief_blocks_prepared_passage() {
     spec.parting_seam_z = Some(3.0);
     let document = mcu_document(spec);
     let assembly = resolve_clear_usb(&document, "valid lipped USB must clear prepared stock");
-    let usb = auto_usb_ports(&document);
-    assert_eq!(usb.len(), 1, "one swept USB corridor expected");
-    let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);
-    let prepared = prepare(&assembly.case).unwrap();
-    verify_prepared_corridor_clear(&prepared, &corridor)
-        .expect("valid lipped USB must verify clear from solids");
+    let usb = verified_usb(
+        &document,
+        &assembly,
+        "valid lipped USB must verify clear from solids",
+    );
     // Omit only the tongue share: truncate the bottom port to the seam and drop
     // lip relief, leaving 3.0..3.8 mm uncut.
     let mut mutated = assembly.case.clone();
@@ -725,7 +727,7 @@ fn tongue_omitted_relief_blocks_prepared_passage() {
         strip_lip_clearance(body);
     }
     let prepared = prepare(&mutated).unwrap();
-    let corridor = ports::fitted_corridor_opening(&mutated.bodies, &usb[0]);
+    let corridor = ports::fitted_corridor_opening(&mutated.bodies, &usb);
     let block = verify_prepared_corridor_clear(&prepared, &corridor)
         .expect_err("omitted tongue USB relief must block prepared passage");
     assert_eq!(block.body_id, "bottom", "wrong blocking body: {block}");

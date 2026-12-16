@@ -1408,42 +1408,22 @@ fn magnetic_rails_disc_array_closure_builds_opposed_round_seats_and_bom() {
         })
         .sum();
 
-    let bottom = body(&assembly, "bottom");
-    let top = body(&assembly, "top-case");
-    let lower_discs: Vec<_> = bottom
-        .body
-        .ops
-        .iter()
-        .filter(|op| {
-            matches!(
-                op,
-                BodyOp::SubtractCylinder {
-                    id,
-                    radius,
-                    semantic: Some(FeatureSemantic::MagnetRail),
-                    ..
-                } if id.starts_with("magnet-rail-disc-lower:") && (*radius * 2.0 - 5.2).abs() < 1e-6
-            )
-        })
-        .collect();
-    let upper_discs: Vec<_> = top
-        .body
-        .ops
-        .iter()
-        .filter(|op| {
-            matches!(
-                op,
-                BodyOp::SubtractCylinder {
-                    id,
-                    radius,
-                    semantic: Some(FeatureSemantic::MagnetRail),
-                    ..
-                } if id.starts_with("magnet-rail-disc-upper:") && (*radius * 2.0 - 5.2).abs() < 1e-6
-            )
-        })
-        .collect();
-    assert_eq!(lower_discs.len(), total_discs);
-    assert_eq!(upper_discs.len(), total_discs);
+    for (body_id, prefix) in [
+        ("bottom", "magnet-rail-disc-lower:"),
+        ("top-case", "magnet-rail-disc-upper:"),
+    ] {
+        let discs = body(&assembly, body_id)
+            .body
+            .ops
+            .iter()
+            .filter(|op| {
+                matches!(op, BodyOp::SubtractCylinder {
+                id, radius, semantic: Some(FeatureSemantic::MagnetRail), ..
+            } if id.starts_with(prefix) && (*radius * 2.0 - 5.2).abs() < 1e-6)
+            })
+            .count();
+        assert_eq!(discs, total_discs, "{body_id}");
+    }
 
     let bom_total: u32 = assembly
         .generated_materials

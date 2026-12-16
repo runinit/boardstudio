@@ -9,7 +9,7 @@ use super::types::{
 };
 use crate::mechanical::types::resolve_target;
 use crate::model::*;
-use boardstudio_model::mechanical::change::MechanicalTarget;
+use boardstudio_model::mechanical::change::{MechanicalEdit, MechanicalTarget};
 
 pub(super) fn auto_suspension_mounts(
     doc: &ProjectDoc,
@@ -72,9 +72,10 @@ pub(super) fn validate_supplied_template(
 pub(super) fn project_changed(
     doc: &mut ProjectDoc,
     board_contours: &[BoardContours],
-    mounting_hole: Option<&PartDefinition>,
-    changed: &mut Vec<String>,
-) -> Result<(), String> {
+    edit: &MechanicalEdit,
+    mut changed: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mounting_hole = edit.mounting_hole.as_deref();
     validate_supplied_template(mounting_hole)?;
     let projected = crate::mechanical::clearance::project_with_contours(
         doc.clone(),
@@ -83,8 +84,8 @@ pub(super) fn project_changed(
     )?;
     changed.extend(generated_change_ids(doc, &projected));
     *doc = projected;
-    dedup_changed(changed);
-    Ok(())
+    dedup_changed(&mut changed);
+    Ok(changed)
 }
 /// Resolves the assembly from the proposed document and materializes its
 /// suggested closure mounts onto the proposed configuration.
