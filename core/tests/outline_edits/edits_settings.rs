@@ -9,11 +9,11 @@ fn named_settings_connection_and_gap_edits_report_precise_owners() {
     let changed = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "set-margin": { "margin": 2.5 } },
-            "seed": 7
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "set-margin": { "margin": 2.5 } }),
+            7,
+        ),
     );
     assert_eq!(changed.changed_ids, vec!["board", "gen"]);
     assert_eq!(document(&mut engine).outline[0].part_envelope_margin(), 2.5);
@@ -22,18 +22,11 @@ fn named_settings_connection_and_gap_edits_report_precise_owners() {
     let changed = edit(
         &mut engine,
         changed.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "add-connection": { "connection": {
-                "id": "outline-connection-9",
-                "width": 3.0,
-                "points": [
-                    { "at": { "x": 0.0, "y": 0.0 } },
-                    { "at": { "x": 14.0, "y": 0.0 } }
-                ]
-            } } },
-            "seed": 9
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "add-connection": { "connection": connection("outline-connection-9", 3.0) } }),
+            9,
+        ),
     );
     assert_eq!(
         changed.changed_ids,
@@ -50,15 +43,15 @@ fn named_settings_connection_and_gap_edits_report_precise_owners() {
     let changed = edit(
         &mut engine,
         changed.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "set-protected-gap": { "gap_id": "gap-1", "points": [
+        board_op(
+            "board",
+            serde_json::json!({ "set-protected-gap": { "gap_id": "gap-1", "points": [
                 { "at": { "x": -6.0, "y": -6.0 } },
                 { "at": { "x": 6.0, "y": -6.0 } },
                 { "at": { "x": 6.0, "y": 6.0 } }
-            ] } },
-            "seed": 11
-        }),
+            ] } }),
+            11,
+        ),
     );
     assert_eq!(changed.changed_ids, vec!["board", "gap-1", "gen"]);
     let accepted = document(&mut engine);
@@ -71,11 +64,11 @@ fn named_settings_connection_and_gap_edits_report_precise_owners() {
     let removed = edit(
         &mut engine,
         changed.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "remove-protected-gap": { "gap_id": "gap-1" } },
-            "seed": 12
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "remove-protected-gap": { "gap_id": "gap-1" } }),
+            12,
+        ),
     );
     assert_eq!(removed.changed_ids, vec!["board", "gap-1", "gen"]);
     assert!(document(&mut engine).outline[0].keep_gap_ids().is_empty());
@@ -88,11 +81,11 @@ fn equal_values_settle_unchanged_and_preserve_redo() {
     let committed = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "set-margin": { "margin": 2.5 } },
-            "seed": 7
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "set-margin": { "margin": 2.5 } }),
+            7,
+        ),
     );
     let undone = undo(&mut engine);
     assert_ne!(committed.revision, undone.revision);
@@ -100,11 +93,7 @@ fn equal_values_settle_unchanged_and_preserve_redo() {
     let unchanged = edit(
         &mut engine,
         undone.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": "activate",
-            "seed": 7
-        }),
+        board_op("board", serde_json::json!("activate"), 7),
     );
     assert!(unchanged.changed_ids.is_empty());
     assert_eq!(unchanged.revision, undone.revision, "no revision step");
@@ -114,13 +103,13 @@ fn equal_values_settle_unchanged_and_preserve_redo() {
 
     // An equal settings value is also Unchanged, through the shared evaluation rule.
     let accepted = document(&mut engine);
-    let disposition = boardstudio_core::outline_edit::evaluate(
+    let disposition = evaluate(
         &accepted,
         &OutlineEdit {
-            target: boardstudio_core::outline_edit::OutlineEditTarget::Board {
+            target: OutlineEditTarget::Board {
                 board_id: "board".into(),
             },
-            change: boardstudio_core::outline_edit::OutlineChange::SetMargin { margin: 2.5 },
+            change: OutlineChange::SetMargin { margin: 2.5 },
             seed: 7,
             reviewed: None,
         },
@@ -133,28 +122,28 @@ fn equal_values_settle_unchanged_and_preserve_redo() {
 #[test]
 fn malformed_polygon_fails_without_mutation() {
     let (mut engine, opened) = open((14.0, 0.0));
-    let before = serde_json::to_value(document(&mut engine)).unwrap();
+    let before = snapshot_value(&mut engine);
     let failed = reply(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "add-feature": { "feature": {
+        board_op(
+            "board",
+            serde_json::json!({ "add-feature": { "feature": {
                 "kind": "polygon", "id": "drawn",
                 "points": [
                     { "x": 0.0, "y": 0.0 }, { "x": 10.0, "y": 0.0 }
                 ],
                 "operation": "add"
-            } } },
-            "seed": 5
-        }),
+            } } }),
+            5,
+        ),
     );
     let Err(message) = failed else {
         panic!("malformed geometry must fail");
     };
     assert!(message.contains("three finite points"), "{message}");
     assert_eq!(document(&mut engine).revision, opened.revision);
-    let after = serde_json::to_value(document(&mut engine)).unwrap();
+    let after = snapshot_value(&mut engine);
     assert_eq!(before, after, "a malformed edit changes nothing");
 }
 
@@ -163,50 +152,30 @@ fn malformed_polygon_fails_without_mutation() {
 #[test]
 fn new_ids_avoid_collisions_and_removed_ids_never_redirect() {
     let (mut engine, opened) = open((14.0, 0.0));
-    let created = edit(
-        &mut engine,
-        opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "create-linked-refinement": {
-                "version_id": "refined", "name": "Refined"
-            } },
-            "seed": 4
-        }),
-    );
+    let created = create_refined(&mut engine, opened.revision);
     // The requested id already names the version's own envelope feature: Core allocates.
     let added = edit(
         &mut engine,
         created.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "add-feature": { "feature": {
+        version_op(
+            "refined",
+            serde_json::json!({ "add-feature": { "feature": {
                 "kind": "polygon", "id": ENVELOPE,
                 "points": [
                     { "x": 40.0, "y": 40.0 }, { "x": 50.0, "y": 40.0 },
                     { "x": 50.0, "y": 50.0 }, { "x": 40.0, "y": 50.0 }
                 ],
                 "operation": "add"
-            } } },
-            "seed": 11
-        }),
+            } } }),
+            11,
+        ),
     );
     assert_eq!(
         added.changed_ids,
         vec!["board", "outline-feature-11", "refined"]
     );
     let accepted = document(&mut engine);
-    let version = accepted
-        .board_outlines
-        .iter()
-        .find(|state| state.board_id == "board")
-        .and_then(|state| {
-            state
-                .versions
-                .iter()
-                .find(|version| version.id == "refined")
-        })
-        .unwrap();
+    let version = version_of(&accepted, "refined").unwrap();
     assert!(
         version
             .geometry
@@ -220,65 +189,35 @@ fn new_ids_avoid_collisions_and_removed_ids_never_redirect() {
     edit(
         &mut engine,
         added.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "copy": { "version_id": "copy", "name": "Copy" } },
-            "seed": 20
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "copy": { "version_id": "copy", "name": "Copy" } }),
+            20,
+        ),
     );
     let accepted = document(&mut engine);
     let pending = OutlineEdit {
-        target: boardstudio_core::outline_edit::OutlineEditTarget::Version {
+        target: OutlineEditTarget::Version {
             board_id: "board".into(),
             version_id: "copy".into(),
         },
-        change: boardstudio_core::outline_edit::OutlineChange::SetBridgeWidth { bridge_width: 4.0 },
+        change: OutlineChange::SetBridgeWidth { bridge_width: 4.0 },
         seed: 21,
         reviewed: None,
     };
     let before = serde_json::to_value(&accepted).unwrap();
     assert_eq!(
-        boardstudio_core::outline_edit::evaluate(&accepted, &pending).unwrap(),
+        evaluate(&accepted, &pending).unwrap(),
         OutlineEditDisposition::Changed
     );
     let deleted = edit(
         &mut engine,
         accepted.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "copy" },
-            "change": "delete",
-            "seed": 22
-        }),
+        version_op("copy", serde_json::json!("delete"), 22),
     );
     let after = document(&mut engine);
-    let refined_before = serde_json::to_value(
-        accepted
-            .board_outlines
-            .iter()
-            .find(|state| state.board_id == "board")
-            .and_then(|state| {
-                state
-                    .versions
-                    .iter()
-                    .find(|version| version.id == "refined")
-            })
-            .unwrap(),
-    )
-    .unwrap();
-    let refined_after = serde_json::to_value(
-        after
-            .board_outlines
-            .iter()
-            .find(|state| state.board_id == "board")
-            .and_then(|state| {
-                state
-                    .versions
-                    .iter()
-                    .find(|version| version.id == "refined")
-            })
-            .unwrap(),
-    )
-    .unwrap();
+    let refined_before = serde_json::to_value(version_of(&accepted, "refined").unwrap()).unwrap();
+    let refined_after = serde_json::to_value(version_of(&after, "refined").unwrap()).unwrap();
     assert_eq!(
         refined_before, refined_after,
         "removing another version changes no other version"
@@ -293,18 +232,18 @@ fn new_ids_avoid_collisions_and_removed_ids_never_redirect() {
             .contains(&"copy".to_owned())
     );
     assert_eq!(
-        boardstudio_core::outline_edit::evaluate(&after, &pending).unwrap(),
+        evaluate(&after, &pending).unwrap(),
         OutlineEditDisposition::Retire
     );
     // Recreating the removed identity is refused, so nothing can redirect the intent.
     let refused = reply(
         &mut engine,
         deleted.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "copy": { "version_id": "copy", "name": "Copy again" } },
-            "seed": 23
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "copy": { "version_id": "copy", "name": "Copy again" } }),
+            23,
+        ),
     );
     let Err(message) = refused else {
         panic!("a retired identity must stay reserved");
@@ -319,18 +258,12 @@ fn new_ids_avoid_collisions_and_removed_ids_never_redirect() {
 fn a_relevant_generated_shape_change_retires_a_reviewed_edit() {
     let (mut engine, opened) = open((14.0, 0.0));
     let scene = scene(engine.snapshot());
-    let reviewed = scene
-        .board_outline_scenes
-        .iter()
-        .find(|scene| scene.board_id == "board")
-        .unwrap()
-        .source_contours
-        .clone();
+    let reviewed = source_contours_of(&scene);
     let pending = OutlineEdit {
-        target: boardstudio_core::outline_edit::OutlineEditTarget::Board {
+        target: OutlineEditTarget::Board {
             board_id: "board".into(),
         },
-        change: boardstudio_core::outline_edit::OutlineChange::EditGeneratedPerimeter {
+        change: OutlineChange::EditGeneratedPerimeter {
             contour: 0,
             points: vec![
                 Vec2 { x: 0.0, y: 0.0 },
@@ -343,7 +276,7 @@ fn a_relevant_generated_shape_change_retires_a_reviewed_edit() {
     };
     let accepted = document(&mut engine);
     assert_eq!(
-        boardstudio_core::outline_edit::evaluate(&accepted, &pending).unwrap(),
+        evaluate(&accepted, &pending).unwrap(),
         OutlineEditDisposition::Changed
     );
 
@@ -351,15 +284,15 @@ fn a_relevant_generated_shape_change_retires_a_reviewed_edit() {
     let unrelated = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "spare" },
-            "change": { "set-margin": { "margin": 4.0 } },
-            "seed": 31
-        }),
+        board_op(
+            "spare",
+            serde_json::json!({ "set-margin": { "margin": 4.0 } }),
+            31,
+        ),
     );
     let accepted = document(&mut engine);
     assert_eq!(
-        boardstudio_core::outline_edit::evaluate(&accepted, &pending).unwrap(),
+        evaluate(&accepted, &pending).unwrap(),
         OutlineEditDisposition::Changed
     );
 
@@ -374,7 +307,7 @@ fn a_relevant_generated_shape_change_retires_a_reviewed_edit() {
     );
     let accepted = document(&mut engine);
     assert_eq!(
-        boardstudio_core::outline_edit::evaluate(&accepted, &pending).unwrap(),
+        evaluate(&accepted, &pending).unwrap(),
         OutlineEditDisposition::Retire
     );
 }
@@ -387,14 +320,14 @@ fn copy_edit_and_activate_is_one_operation_one_undo() {
     let committed = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "edit-generated-perimeter": { "contour": 0, "points": [
+        board_op(
+            "board",
+            serde_json::json!({ "edit-generated-perimeter": { "contour": 0, "points": [
                 { "x": -10.0, "y": -10.0 }, { "x": 30.0, "y": -10.0 },
                 { "x": 30.0, "y": 10.0 }, { "x": -10.0, "y": 10.0 }
-            ] } },
-            "seed": 5
-        }),
+            ] } }),
+            5,
+        ),
     );
     assert_eq!(committed.revision, opened.revision + 1);
     assert_eq!(committed.changed_ids, vec!["board", "outline-version-5"]);
@@ -404,11 +337,7 @@ fn copy_edit_and_activate_is_one_operation_one_undo() {
         state.active_version_id.as_deref(),
         Some("outline-version-5")
     );
-    let version = state
-        .versions
-        .iter()
-        .find(|v| v.id == "outline-version-5")
-        .unwrap();
+    let version = version_of(&accepted, "outline-version-5").unwrap();
     assert!(version.ownership.is_fixed());
     assert_eq!(
         bounds(&[Contour::from_feature(&version.geometry.features[0])]).0,
@@ -439,22 +368,12 @@ fn copy_edit_and_activate_is_one_operation_one_undo() {
 #[test]
 fn linked_refinement_creation_and_freeze_are_atomic() {
     let (mut engine, opened) = open((14.0, 0.0));
-    let created = edit(
-        &mut engine,
-        opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "create-linked-refinement": {
-                "version_id": "refined", "name": "Refined"
-            } },
-            "seed": 4
-        }),
-    );
+    let created = create_refined(&mut engine, opened.revision);
     assert_eq!(created.changed_ids, vec!["board", "refined"]);
     let accepted = document(&mut engine);
     let state = &accepted.board_outlines[0];
     assert_eq!(state.active_version_id.as_deref(), Some("refined"));
-    let linked = state.versions.iter().find(|v| v.id == "refined").unwrap();
+    let linked = version_of(&accepted, "refined").unwrap();
     assert!(!linked.ownership.is_fixed(), "the refinement stays linked");
     let linked_before = board_bounds(&created, "board");
 
@@ -477,11 +396,11 @@ fn linked_refinement_creation_and_freeze_are_atomic() {
     let frozen = edit(
         &mut engine,
         moved.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "freeze": { "name": "Frozen" } },
-            "seed": 6
-        }),
+        version_op(
+            "refined",
+            serde_json::json!({ "freeze": { "name": "Frozen" } }),
+            6,
+        ),
     );
     assert_eq!(frozen.changed_ids, vec!["board", "outline-version-6"]);
     let accepted = document(&mut engine);
@@ -490,16 +409,12 @@ fn linked_refinement_creation_and_freeze_are_atomic() {
         state.active_version_id.as_deref(),
         Some("outline-version-6")
     );
-    let linked = state.versions.iter().find(|v| v.id == "refined").unwrap();
+    let linked = version_of(&accepted, "refined").unwrap();
     assert!(
         !linked.ownership.is_fixed(),
         "freeze retains the linked refinement"
     );
-    let fixed = state
-        .versions
-        .iter()
-        .find(|v| v.id == "outline-version-6")
-        .unwrap();
+    let fixed = version_of(&accepted, "outline-version-6").unwrap();
     assert!(fixed.ownership.is_fixed());
     let fixed_before = serde_json::to_value(&fixed.geometry).unwrap();
 
@@ -513,11 +428,7 @@ fn linked_refinement_creation_and_freeze_are_atomic() {
         }),
     );
     let accepted = document(&mut engine);
-    let fixed = accepted.board_outlines[0]
-        .versions
-        .iter()
-        .find(|v| v.id == "outline-version-6")
-        .unwrap();
+    let fixed = version_of(&accepted, "outline-version-6").unwrap();
     assert_eq!(
         serde_json::to_value(&fixed.geometry).unwrap(),
         fixed_before,
@@ -532,35 +443,25 @@ fn linked_refinement_creation_and_freeze_are_atomic() {
 #[test]
 fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
     let (mut engine, opened) = open((14.0, 0.0));
-    let created = edit(
-        &mut engine,
-        opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "create-linked-refinement": {
-                "version_id": "refined", "name": "Refined"
-            } },
-            "seed": 4
-        }),
-    );
-    let before_document = serde_json::to_value(document(&mut engine)).unwrap();
+    let created = create_refined(&mut engine, opened.revision);
+    let before_document = snapshot_value(&mut engine);
     let before_contours = board_bounds(&created, "board");
 
     let renamed = edit(
         &mut engine,
         created.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "rename": { "name": "Renamed" } },
-            "seed": 4
-        }),
+        version_op(
+            "refined",
+            serde_json::json!({ "rename": { "name": "Renamed" } }),
+            4,
+        ),
     );
     assert_eq!(renamed.changed_ids, vec!["board", "refined"]);
     assert_eq!(
         renamed.contours, created.contours,
         "naming preserves the geometry cache"
     );
-    let renamed_document = serde_json::to_value(document(&mut engine)).unwrap();
+    let renamed_document = snapshot_value(&mut engine);
     assert_eq!(
         renamed_document["boardOutlines"][0]["versions"][0]["geometry"],
         before_document["boardOutlines"][0]["versions"][0]["geometry"],
@@ -570,11 +471,11 @@ fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
     let grown = edit(
         &mut engine,
         renamed.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "set-margin": { "margin": 5.0 } },
-            "seed": 4
-        }),
+        version_op(
+            "refined",
+            serde_json::json!({ "set-margin": { "margin": 5.0 } }),
+            4,
+        ),
     );
     assert_ne!(
         grown.contours, created.contours,
@@ -584,23 +485,23 @@ fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
         board_bounds(&grown, "board").0 < before_contours.0,
         "the larger margin grows the resolved boundary"
     );
-    let grown_document = serde_json::to_value(document(&mut engine)).unwrap();
+    let grown_document = snapshot_value(&mut engine);
 
     undo(&mut engine);
-    let after_first_undo = serde_json::to_value(document(&mut engine)).unwrap();
+    let after_first_undo = snapshot_value(&mut engine);
     assert_eq!(
         after_first_undo["boardOutlines"], renamed_document["boardOutlines"],
         "one Undo returns the accepted geometry"
     );
     undo(&mut engine);
-    let after_second_undo = serde_json::to_value(document(&mut engine)).unwrap();
+    let after_second_undo = snapshot_value(&mut engine);
     assert_eq!(
         after_second_undo["boardOutlines"], before_document["boardOutlines"],
         "Undo returns ownership and geometry exactly"
     );
     let redone = redo(&mut engine);
     assert_eq!(redone.contours, created.contours);
-    let redone_document = serde_json::to_value(document(&mut engine)).unwrap();
+    let redone_document = snapshot_value(&mut engine);
     assert_eq!(
         redone_document["boardOutlines"][0]["versions"][0]["geometry"],
         renamed_document["boardOutlines"][0]["versions"][0]["geometry"],
@@ -609,7 +510,7 @@ fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
     let redone_again = redo(&mut engine);
     assert_eq!(redone_again.contours, grown.contours);
     assert_eq!(
-        serde_json::to_value(document(&mut engine)).unwrap()["boardOutlines"][0]["versions"][0]["geometry"],
+        snapshot_value(&mut engine)["boardOutlines"][0]["versions"][0]["geometry"],
         grown_document["boardOutlines"][0]["versions"][0]["geometry"],
         "Redo returns the edited geometry"
     );

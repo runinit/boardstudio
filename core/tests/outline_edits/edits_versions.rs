@@ -7,13 +7,7 @@ fn reviewed_linked_version_edit_retires_only_when_its_source_changes_or_loses_pa
         let created = create_refined(&mut engine, opened.revision);
         let mut base_revision = created.revision;
         let pending = if remove_part {
-            let reviewed = created
-                .board_outline_scenes
-                .iter()
-                .find(|scene| scene.board_id == "board")
-                .unwrap()
-                .source_contours
-                .clone();
+            let reviewed = source_contours_of(&created);
             OutlineEdit {
                 target: OutlineEditTarget::Version {
                     board_id: "board".into(),
@@ -40,26 +34,20 @@ fn reviewed_linked_version_edit_retires_only_when_its_source_changes_or_loses_pa
             let authored = edit(
                 &mut engine,
                 created.revision,
-                serde_json::json!({
-                    "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-                    "change": { "add-feature": { "feature": {
+                version_op(
+                    "refined",
+                    serde_json::json!({ "add-feature": { "feature": {
                         "kind": "polygon", "id": "cutout-1",
                         "points": [
                             { "x": -3.0, "y": -3.0 }, { "x": 3.0, "y": -3.0 },
                             { "x": 3.0, "y": 3.0 }, { "x": -3.0, "y": 3.0 }
                         ],
                         "operation": "subtract"
-                    } } },
-                    "seed": 43
-                }),
+                    } } }),
+                    43,
+                ),
             );
-            let reviewed = authored
-                .board_outline_scenes
-                .iter()
-                .find(|scene| scene.board_id == "board")
-                .unwrap()
-                .source_contours
-                .clone();
+            let reviewed = source_contours_of(&authored);
             assert!(
                 reviewed.iter().any(|contour| contour.hole),
                 "the reviewed projection carries the authored cutout"
@@ -68,11 +56,11 @@ fn reviewed_linked_version_edit_retires_only_when_its_source_changes_or_loses_pa
             let unrelated = edit(
                 &mut engine,
                 authored.revision,
-                serde_json::json!({
-                    "target": { "kind": "board", "boardId": "spare" },
-                    "change": { "set-margin": { "margin": 4.0 } },
-                    "seed": 41
-                }),
+                board_op(
+                    "spare",
+                    serde_json::json!({ "set-margin": { "margin": 4.0 } }),
+                    41,
+                ),
             );
             base_revision = unrelated.revision;
             OutlineEdit {
@@ -130,12 +118,9 @@ fn two_ordinary_field_edits_settle_in_submission_order() {
         reviewed: None,
     };
     let second = OutlineEdit {
-        target: OutlineEditTarget::Board {
-            board_id: "board".into(),
-        },
         change: OutlineChange::SetMargin { margin: 4.0 },
         seed: 51,
-        reviewed: None,
+        ..first.clone()
     };
     let accepted = document(&mut engine);
     assert_eq!(
@@ -151,11 +136,11 @@ fn two_ordinary_field_edits_settle_in_submission_order() {
     let after_first = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "set-margin": { "margin": 3.0 } },
-            "seed": 50
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "set-margin": { "margin": 3.0 } }),
+            50,
+        ),
     );
     assert_eq!(after_first.changed_ids, vec!["board", "gen"]);
     assert_eq!(document(&mut engine).outline[0].part_envelope_margin(), 3.0);
@@ -168,11 +153,11 @@ fn two_ordinary_field_edits_settle_in_submission_order() {
     let after_second = edit(
         &mut engine,
         after_first.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "set-margin": { "margin": 4.0 } },
-            "seed": 51
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "set-margin": { "margin": 4.0 } }),
+            51,
+        ),
     );
     assert_eq!(after_second.changed_ids, vec!["board", "gen"]);
     assert_eq!(document(&mut engine).outline[0].part_envelope_margin(), 4.0);
@@ -188,11 +173,11 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
     let copied = edit(
         &mut engine,
         created.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "copy": { "version_id": "fixed", "name": "Fixed" } },
-            "seed": 60
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "copy": { "version_id": "fixed", "name": "Fixed" } }),
+            60,
+        ),
     );
     assert_eq!(copied.changed_ids, vec!["board", "fixed"]);
     let accepted = document(&mut engine);
@@ -212,13 +197,13 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
     let edited = edit(
         &mut engine,
         copied.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "fixed" },
-            "change": { "edit-feature-perimeter": {
+        version_op(
+            "fixed",
+            serde_json::json!({ "edit-feature-perimeter": {
                 "feature_id": fixed_feature, "points": ring
-            } },
-            "seed": 61
-        }),
+            } }),
+            61,
+        ),
     );
     assert_eq!(
         edited.changed_ids,
@@ -266,11 +251,7 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
     let activated = edit(
         &mut engine,
         edited.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": "activate",
-            "seed": 62
-        }),
+        version_op("refined", serde_json::json!("activate"), 62),
     );
     let linked_ring = serde_json::json!([
         { "x": -12.0, "y": -12.0 }, { "x": 32.0, "y": -12.0 },
@@ -279,13 +260,13 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
     let frozen = edit(
         &mut engine,
         activated.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "edit-feature-perimeter": {
+        version_op(
+            "refined",
+            serde_json::json!({ "edit-feature-perimeter": {
                 "feature_id": ENVELOPE, "points": linked_ring
-            } },
-            "seed": 63
-        }),
+            } }),
+            63,
+        ),
     );
     assert_eq!(frozen.changed_ids.len(), 2);
     let new_id = frozen
@@ -316,11 +297,7 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
     let reactivated = edit(
         &mut engine,
         frozen.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": "activate",
-            "seed": 72
-        }),
+        version_op("refined", serde_json::json!("activate"), 72),
     );
     let gap_points = serde_json::json!([
         { "at": { "x": -6.0, "y": -6.0 } },
@@ -360,11 +337,11 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
     let added = edit(
         &mut engine,
         reactivated.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "set-protected-gap": { "gap_id": "gap-v1", "points": gap_points } },
-            "seed": 70
-        }),
+        version_op(
+            "refined",
+            serde_json::json!({ "set-protected-gap": { "gap_id": "gap-v1", "points": gap_points } }),
+            70,
+        ),
     );
     assert_eq!(
         added.changed_ids,
@@ -397,11 +374,11 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
     let removed = edit(
         &mut engine,
         added.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "remove-protected-gap": { "gap_id": "gap-v1" } },
-            "seed": 71
-        }),
+        version_op(
+            "refined",
+            serde_json::json!({ "remove-protected-gap": { "gap_id": "gap-v1" } }),
+            71,
+        ),
     );
     assert_eq!(
         removed.changed_ids,
@@ -425,22 +402,16 @@ fn version_feature_perimeter_and_protected_gaps_are_covered_directly() {
 #[test]
 fn a_non_positive_connection_width_is_malformed_input() {
     let (mut engine, opened) = open((14.0, 0.0));
-    let before = serde_json::to_value(document(&mut engine)).unwrap();
+    let before = snapshot_value(&mut engine);
     for width in [0.0, -2.5] {
         let failed = reply(
             &mut engine,
             opened.revision,
-            serde_json::json!({
-                "target": { "kind": "board", "boardId": "board" },
-                "change": { "add-connection": { "connection": {
-                    "id": "c1", "width": width,
-                    "points": [
-                        { "at": { "x": 0.0, "y": 0.0 } },
-                        { "at": { "x": 14.0, "y": 0.0 } }
-                    ]
-                } } },
-                "seed": 80
-            }),
+            board_op(
+                "board",
+                serde_json::json!({ "add-connection": { "connection": connection("c1", width) } }),
+                80,
+            ),
         );
         let Err(message) = failed else {
             panic!("a non-positive connection width must fail ({width})");
@@ -449,7 +420,7 @@ fn a_non_positive_connection_width_is_malformed_input() {
         assert_eq!(document(&mut engine).revision, opened.revision);
     }
     assert_eq!(
-        serde_json::to_value(document(&mut engine)).unwrap(),
+        snapshot_value(&mut engine),
         before,
         "a malformed connection changes nothing"
     );
@@ -457,17 +428,11 @@ fn a_non_positive_connection_width_is_malformed_input() {
     let committed = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "add-connection": { "connection": {
-                "id": "c1", "width": 3.0,
-                "points": [
-                    { "at": { "x": 0.0, "y": 0.0 } },
-                    { "at": { "x": 14.0, "y": 0.0 } }
-                ]
-            } } },
-            "seed": 80
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "add-connection": { "connection": connection("c1", 3.0) } }),
+            80,
+        ),
     );
     assert_eq!(
         committed.changed_ids,
@@ -488,14 +453,14 @@ fn core_default_version_names_never_duplicate() {
     let first = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "add-feature": { "feature": {
+        board_op(
+            "board",
+            serde_json::json!({ "add-feature": { "feature": {
                 "kind": "polygon", "id": "drawn-1", "points": drawing,
                 "operation": "add"
-            } } },
-            "seed": 11
-        }),
+            } } }),
+            11,
+        ),
     );
     assert_eq!(
         first.changed_ids,
@@ -505,44 +470,36 @@ fn core_default_version_names_never_duplicate() {
     let generated = edit(
         &mut engine,
         first.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": "activate",
-            "seed": 12
-        }),
+        board_op("board", serde_json::json!("activate"), 12),
     );
     let second = edit(
         &mut engine,
         generated.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "add-feature": { "feature": {
+        board_op(
+            "board",
+            serde_json::json!({ "add-feature": { "feature": {
                 "kind": "polygon", "id": "drawn-2", "points": drawing,
                 "operation": "add"
-            } } },
-            "seed": 11
-        }),
+            } } }),
+            11,
+        ),
     );
     let generated = edit(
         &mut engine,
         second.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": "activate",
-            "seed": 13
-        }),
+        board_op("board", serde_json::json!("activate"), 13),
     );
     let third = edit(
         &mut engine,
         generated.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "edit-generated-perimeter": { "contour": 0, "points": [
+        board_op(
+            "board",
+            serde_json::json!({ "edit-generated-perimeter": { "contour": 0, "points": [
                 { "x": -10.0, "y": -10.0 }, { "x": 30.0, "y": -10.0 },
                 { "x": 30.0, "y": 10.0 }, { "x": -10.0, "y": 10.0 }
-            ] } },
-            "seed": 30
-        }),
+            ] } }),
+            30,
+        ),
     );
     assert_eq!(third.changed_ids, vec!["board", "outline-version-30"]);
 
@@ -565,39 +522,20 @@ fn same_board_split_outline_perimeter_edits_mirror_onto_the_right_half() {
     let switch_def = doc.definitions[0].clone();
     doc.definitions = vec![switch_def.clone()];
     doc.parts = vec![Part {
-        id: "left-sw".into(),
-        definition_id: switch_def.id.clone(),
-        reference: "SW1".into(),
         pose: Pose2 {
             at: Vec2 { x: -30.0, y: 0.0 },
             rotation: 0.0,
         },
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        anchor: None,
-        locked: None,
-        properties: None,
-        generator_parameters: None,
+        ..fixture::part("left-sw", switch_def.id.clone(), "SW1")
     }];
     doc.matrices = vec![Matrix {
-        id: "left-matrix".into(),
         name: Some("Left".into()),
-        rows: 1,
-        columns: 1,
         pitch: Vec2 { x: 19.05, y: 19.05 },
         origin: Vec2 { x: -30.0, y: 0.0 },
         definition_id: switch_def.id,
         part_ids: vec!["left-sw".into()],
         board_id: Some("board".into()),
-        mirror: None,
-        rotation: None,
-        edge_gap: None,
-        diode_direction: None,
-        column_layout: vec![],
-        row_layout: vec![],
-        anchor: None,
-        cells: vec![],
+        ..fixture::matrix("left-matrix", 1, 1)
     }];
     doc.outline = vec![OutlineFeature::PartEnvelope {
         connections: vec![],
@@ -608,32 +546,13 @@ fn same_board_split_outline_perimeter_edits_mirror_onto_the_right_half() {
         operation: Operation::Add,
     }];
     doc.boards = vec![Board {
-        id: "board".into(),
-        name: "Board".into(),
         outline_ids: vec![ENVELOPE.into()],
         part_ids: vec!["left-sw".into()],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
+        ..fixture::board("board", "Board")
     }];
     doc.layouts = vec![
-        Layout {
-            id: "left".into(),
-            name: "Left".into(),
-            board_id: "board".into(),
-            matrix_ids: vec!["left-matrix".into()],
-            part_ids: vec![],
-            mirror_link: None,
-        },
-        Layout {
-            id: "right".into(),
-            name: "Right".into(),
-            board_id: "board".into(),
-            matrix_ids: vec![],
-            part_ids: vec![],
-            mirror_link: None,
-        },
+        fixture::layout("left", "Left", "board", vec!["left-matrix".into()], vec![]),
+        fixture::layout("right", "Right", "board", vec![], vec![]),
     ];
     doc.mirrored_pairs = serde_json::from_value(serde_json::json!([{
         "id": "split",
@@ -658,11 +577,11 @@ fn same_board_split_outline_perimeter_edits_mirror_onto_the_right_half() {
     let first = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "edit-generated-perimeter": { "contour": 0, "points": edited_left } },
-            "seed": 10
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "edit-generated-perimeter": { "contour": 0, "points": edited_left } }),
+            10,
+        ),
     );
     assert_eq!(first.board_contours[0].contours.len(), 2);
     let right = &first.board_contours[0].contours[1];
@@ -693,11 +612,11 @@ fn same_board_split_outline_perimeter_edits_mirror_onto_the_right_half() {
     let second = edit(
         &mut engine,
         first.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": vid },
-            "change": { "edit-feature-perimeter": { "feature_id": fid, "points": tweaked_left } },
-            "seed": 11
-        }),
+        version_op(
+            &vid,
+            serde_json::json!({ "edit-feature-perimeter": { "feature_id": fid, "points": tweaked_left } }),
+            11,
+        ),
     );
     assert_eq!(second.board_contours[0].contours.len(), 2);
     let right_after = &second.board_contours[0].contours[1];
@@ -737,20 +656,20 @@ fn progressive_fillet_uses_tier_radii_and_customizes_without_false_warnings() {
     let copied = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "copy": { "version_id": "prog", "name": "Progressive test" } },
-            "seed": 1
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "copy": { "version_id": "prog", "name": "Progressive test" } }),
+            1,
+        ),
     );
     let set_corners = edit(
         &mut engine,
         copied.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "prog" },
-            "change": { "set-corners": { "corners": "progressive" } },
-            "seed": 2
-        }),
+        version_op(
+            "prog",
+            serde_json::json!({ "set-corners": { "corners": "progressive" } }),
+            2,
+        ),
     );
     assert!(
         !set_corners
@@ -779,11 +698,11 @@ fn progressive_fillet_uses_tier_radii_and_customizes_without_false_warnings() {
     let customized = edit(
         &mut engine,
         set_corners.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "prog" },
-            "change": { "set-progressive-radii": { "radii": [8.0, 1.0] } },
-            "seed": 3
-        }),
+        version_op(
+            "prog",
+            serde_json::json!({ "set-progressive-radii": { "radii": [8.0, 1.0] } }),
+            3,
+        ),
     );
     let custom_pts = &customized.board_contours[0].contours[0].points;
     assert!(

@@ -315,14 +315,7 @@ impl Mesh {
                 || min[0] > max[0]
                 || min[1] > max[1]
                 || min[2] > max[2]
-                || positions.iter().any(|p| {
-                    !(p[0] >= min[0]
-                        && p[0] <= max[0]
-                        && p[1] >= min[1]
-                        && p[1] <= max[1]
-                        && p[2] >= min[2]
-                        && p[2] <= max[2])
-                }))
+                || positions.iter().any(|&p| !point_in_aabb(p, min, max)))
         {
             return Err("Invalid board mesh bounds".into());
         }
@@ -363,6 +356,15 @@ impl Mesh {
             aabb: self.aabb,
         })
     }
+}
+
+fn point_in_aabb(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
+    p[0] >= min[0]
+        && p[0] <= max[0]
+        && p[1] >= min[1]
+        && p[1] <= max[1]
+        && p[2] >= min[2]
+        && p[2] <= max[2]
 }
 
 /// Fast sequential (zero-random-access) proof for `board_mesh`'s standard layout:
@@ -673,7 +675,7 @@ pub fn decode_board_local_geometry(
 mod tests {
     use super::*;
     use crate::{
-        BoardContourInput, BoardGeometryInput, BoardSurfaceInput, build_board_local_geometry,
+        BoardContourInput, BoardGeometryInput, board::filled_surface, build_board_local_geometry,
     };
 
     fn sample_board_geometry() -> BoardLocalGeometry {
@@ -684,15 +686,7 @@ mod tests {
             points: &outline,
             hole: false,
         }];
-        let surfaces = [BoardSurfaceInput {
-            layer: "F.Cu",
-            points: &pad,
-            width: 0.0,
-            filled: true,
-            text: "",
-            rotation: 0.0,
-            text_size: 0.0,
-        }];
+        let surfaces = [filled_surface("F.Cu", &pad)];
         let holes = [hole.to_vec()];
         build_board_local_geometry(
             &BoardGeometryInput {

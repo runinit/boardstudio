@@ -229,14 +229,7 @@ fn rich_fixture() -> (CoreEngine, ProjectDoc) {
             ..fixture::board(board, board)
         });
     }
-    let mut main = main_matrix();
-    main.part_ids = vec![
-        member("main", 0, 0),
-        member("main", 0, 1),
-        member("main", 0, 2),
-    ];
-    main.board_id = Some("board".into());
-    doc.matrices.push(main);
+    doc.matrices.push(main_matrix());
     doc.matrices.push(single_matrix("aux", "board"));
     doc.matrices.push(single_matrix("far", "board2"));
     for (id, board, matrices) in [
@@ -270,19 +263,43 @@ fn set_follow(
     y: bool,
     rotation: bool,
 ) -> ProjectDoc {
-    commit_edit(
-        engine,
-        doc,
-        EditOperation::SetMatrixAnchor {
-            matrix_id: "thumb".into(),
-            anchor: MatrixAnchor {
-                matrix_id: "main".into(),
-                row: 0,
-                column: 2,
-                follow: Follow { x, y, rotation },
-                aggregate: None,
-            },
+    let mut anchor = key_anchor("main", 0, 2);
+    anchor.follow = Follow { x, y, rotation };
+    commit_edit(engine, doc, reanchor("thumb", anchor)).1
+}
+
+/// Refuse an operation, asserting the message and that accepted state is
+/// untouched — the shape of every anchor-gate refusal test.
+fn assert_refused(
+    engine: &mut CoreEngine,
+    doc: &ProjectDoc,
+    operation: EditOperation,
+    reason: &str,
+) {
+    let message = error(engine, doc, operation);
+    assert!(message.contains(reason), "unexpected message: {message:?}");
+    assert_eq!(snapshot(engine), *doc);
+}
+
+fn offset_constraint(id: &str, source: String, target: String, offset: Vec2) -> EditOperation {
+    EditOperation::SetConstraint {
+        constraint: Constraint::Offset {
+            id: id.into(),
+            source_part_id: source,
+            target_part_id: target,
+            offset,
+            rotation: 0.0,
         },
-    )
-    .1
+    }
+}
+
+/// The (38, -19) anchor key under a 30-degree frame rotation.
+fn assert_rotated_30(point: Vec2) {
+    let cos30 = 30f64.to_radians().cos();
+    let sin30 = 30f64.to_radians().sin();
+    near(
+        point,
+        38.0 * cos30 + 19.0 * sin30,
+        38.0 * sin30 - 19.0 * cos30,
+    );
 }

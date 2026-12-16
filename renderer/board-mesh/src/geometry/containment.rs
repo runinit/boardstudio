@@ -60,15 +60,9 @@ impl EdgeIndex {
         let Some((first, rest)) = edges.split_first() else {
             return 0;
         };
-        let bounds = rest.iter().fold(first.bounds, |a, edge| {
-            let b = edge.bounds;
-            [
-                a[0].min(b[0]),
-                a[1].min(b[1]),
-                a[2].max(b[2]),
-                a[3].max(b[3]),
-            ]
-        });
+        let bounds = rest
+            .iter()
+            .fold(first.bounds, |a, edge| super::union_bounds(a, edge.bounds));
         let index = nodes.len();
         nodes.push(Node {
             bounds,

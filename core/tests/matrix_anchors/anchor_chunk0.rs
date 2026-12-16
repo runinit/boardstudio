@@ -43,26 +43,19 @@ fn anchoring_to_a_constraint_driven_key_is_refused() {
     let (_, doc) = commit_edit(
         &mut engine,
         &doc,
-        EditOperation::SetConstraint {
-            constraint: Constraint::Offset {
-                id: "drive".into(),
-                source_part_id: member("main", 0, 1),
-                target_part_id: member("main", 0, 0),
-                offset: Vec2 { x: -19.0, y: 0.0 },
-                rotation: 0.0,
-            },
-        },
+        offset_constraint(
+            "drive",
+            member("main", 0, 1),
+            member("main", 0, 0),
+            Vec2 { x: -19.0, y: 0.0 },
+        ),
     );
-    let message = error(
+    assert_refused(
         &mut engine,
         &doc,
         add_anchored("thumb", key_anchor("main", 0, 0)),
+        "constraint-driven",
     );
-    assert!(
-        message.contains("constraint-driven"),
-        "unexpected message: {message:?}"
-    );
-    assert_eq!(snapshot(&mut engine), doc);
 }
 
 #[test]
@@ -75,13 +68,7 @@ fn anchor_follow_rotation_filters_the_completed_heading() {
     );
     let followed = pose_of(&doc, &member("thumb", 0, 0));
     assert_eq!(followed.rotation, 30.0);
-    let cos30 = 30f64.to_radians().cos();
-    let sin30 = 30f64.to_radians().sin();
-    near(
-        followed.at,
-        38.0 * cos30 + 19.0 * sin30,
-        38.0 * sin30 - 19.0 * cos30,
-    );
+    assert_rotated_30(followed.at);
     // Without Follow rotation the heading zeroes but the rotated candidate
     // position stands.
     let doc = set_follow(&mut engine, &doc, true, true, false);
@@ -95,7 +82,7 @@ fn anchored_matrix_translation_respects_follow_and_refuses_impossible_drags() {
     let (mut engine, doc) = anchored_fixture();
     let doc = set_follow(&mut engine, &doc, false, true, true);
     // A drag along the unfollowed X cannot be represented: refuse atomically.
-    let message = error(
+    assert_refused(
         &mut engine,
         &doc,
         EditOperation::SetMatrixPlacement {
@@ -104,12 +91,8 @@ fn anchored_matrix_translation_respects_follow_and_refuses_impossible_drags() {
                 delta: Vec2 { x: 5.0, y: 0.0 },
             },
         },
+        "Follow",
     );
-    assert!(
-        message.contains("Follow"),
-        "unexpected message: {message:?}"
-    );
-    assert_eq!(snapshot(&mut engine), doc);
     // A drag along the followed Y succeeds and moves every member.
     let (_, moved) = commit_edit(
         &mut engine,
@@ -129,16 +112,12 @@ fn anchored_matrix_translation_respects_follow_and_refuses_impossible_drags() {
 fn anchored_frame_edits_refuse_unfollowed_components() {
     let (mut engine, doc) = anchored_fixture();
     let doc = set_follow(&mut engine, &doc, true, true, false);
-    let message = error(
+    assert_refused(
         &mut engine,
         &doc,
         change_matrix(&doc, "thumb", |matrix| matrix.rotation = Some(15.0)),
+        "not followed",
     );
-    assert!(
-        message.contains("not followed"),
-        "unexpected message: {message:?}"
-    );
-    assert_eq!(snapshot(&mut engine), doc);
 }
 
 #[test]
@@ -147,15 +126,12 @@ fn constraints_consume_final_anchored_poses() {
     let (_, doc) = commit_edit(
         &mut engine,
         &doc,
-        EditOperation::SetConstraint {
-            constraint: Constraint::Offset {
-                id: "ride".into(),
-                source_part_id: member("main", 0, 0),
-                target_part_id: member("thumb", 0, 1),
-                offset: Vec2 { x: 5.0, y: 5.0 },
-                rotation: 0.0,
-            },
-        },
+        offset_constraint(
+            "ride",
+            member("main", 0, 0),
+            member("thumb", 0, 1),
+            Vec2 { x: 5.0, y: 5.0 },
+        ),
     );
     // The anchored member solves from its laid-out pose, not from a stale one.
     assert_at(&doc, &member("thumb", 0, 1), 5.0, 5.0);

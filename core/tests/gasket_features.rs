@@ -1,6 +1,6 @@
 //! Public prepared-CAD contract for the internal gasket construction.
 use crate::support::query::{arr, ids};
-use crate::support::session::{resolve_mechanical, resolve_request};
+use crate::support::session::{paired_instance, resolve_mechanical, resolve_request};
 use boardstudio_core::{CoreEngine, model::*};
 use boardstudio_core_kernel::case::readers::{BodyDetails, OpFeatureKind};
 use serde_json::{Value, json};
@@ -198,6 +198,16 @@ fn resolve_internal(doc: Value) -> Value {
     resolve_mechanical(doc, 100., 70.)
 }
 
+fn assert_unblocked(resolved: Value) -> Value {
+    assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+    resolved
+}
+
+fn assert_blocked(resolved: Value) -> Value {
+    assert_eq!(resolved["generationBlocked"], true, "{resolved}");
+    resolved
+}
+
 fn resolve_internal_sized(doc: Value, width: f64, height: f64) -> Value {
     resolve_mechanical(doc, width, height)
 }
@@ -333,8 +343,7 @@ fn adoption_reachability_countersunk_hardware_still_emits_contained_surface_seat
         }
     }
     let attempt = &case["blockedWallAxisAttempt"];
-    let blocked: Value = resolve_request(attempt["request"].clone());
-    assert_eq!(blocked["generationBlocked"], true);
+    let blocked: Value = assert_blocked(resolve_request(attempt["request"].clone()));
     assert!(arr(&blocked["diagnostics"]).iter().any(|finding| {
         finding["severity"] == "error"
             && finding["message"]
@@ -438,8 +447,7 @@ fn authored_opening_geometry_survives_tray_preparation() {
 
 #[test]
 fn internal_case_has_nominal_plate_stable_exterior_and_independent_insert_closures() {
-    let original = resolve_internal(internal_document());
-    assert_eq!(original["generationBlocked"], false, "{original}");
+    let original = assert_unblocked(resolve_internal(internal_document()));
     let plate = &original["nominalPlateContours"][0]["points"];
     assert!(
         plate
@@ -465,16 +473,9 @@ fn internal_case_has_nominal_plate_stable_exterior_and_independent_insert_closur
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
         "anchor":support["anchor"].as_f64().unwrap()+0.002,"unlinked":true
     }]);
-    let moved = resolve_internal(doc);
-    assert_eq!(moved["generationBlocked"], false, "{moved}");
+    let moved = assert_unblocked(resolve_internal(doc));
     let changed = arr(&moved["case"]["bodies"]);
-    assert_eq!(
-        top,
-        changed
-            .iter()
-            .find(|b| b["body"]["id"] == "top-case")
-            .unwrap()
-    );
+    assert_eq!(top, &case_body_json(&moved, "top-case"));
     assert_eq!(original["generatedHardware"], moved["generatedHardware"]);
     assert_eq!(original["pcbReference"], moved["pcbReference"]);
     let bottom =
@@ -486,8 +487,7 @@ fn internal_case_has_nominal_plate_stable_exterior_and_independent_insert_closur
 fn internal_stack_rejects_lost_preload_and_respects_wall_budget() {
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["compression"]["downwardTravelMm"] = json!(0.3);
-    let invalid = resolve_internal(doc);
-    assert_eq!(invalid["generationBlocked"], true);
+    let invalid = assert_blocked(resolve_internal(doc));
     assert!(
         arr(&invalid["diagnostics"])
             .iter()
@@ -495,7 +495,7 @@ fn internal_stack_rejects_lost_preload_and_respects_wall_budget() {
     );
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["tuning"]["minimumWallMm"] = json!(4.1);
-    assert_eq!(resolve_internal(doc)["generationBlocked"], true);
+    assert_blocked(resolve_internal(doc));
 }
 
 #[test]
@@ -503,18 +503,13 @@ fn deeper_insert_grows_top_without_moving_seam_or_pads() {
     let base = resolve_internal(internal_document());
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["closure"]["hardware"]["seatDepth"] = json!(6.5);
-    let grown = resolve_internal(doc);
-    assert_eq!(grown["generationBlocked"], false, "{grown}");
-    let top = |assembly: &Value| {
-        arr(&assembly["case"]["bodies"])
-            .iter()
-            .find(|b| b["body"]["id"] == "top-case")
-            .unwrap()["body"]
-            .clone()
-    };
-    assert_eq!(top(&base)["z"], top(&grown)["z"]);
+    let grown = assert_unblocked(resolve_internal(doc));
+    let base_top = case_body_json(&base, "top-case");
+    let grown_top = case_body_json(&grown, "top-case");
+    assert_eq!(base_top["body"]["z"], grown_top["body"]["z"]);
     assert_eq!(
-        top(&grown)["thickness"].as_f64().unwrap() - top(&base)["thickness"].as_f64().unwrap(),
+        grown_top["body"]["thickness"].as_f64().unwrap()
+            - base_top["body"]["thickness"].as_f64().unwrap(),
         2.
     );
     assert_eq!(base["gasketSupports"], grown["gasketSupports"]);
@@ -527,8 +522,7 @@ fn adopted_closures_survive_support_count_changes() {
     assert_eq!(arr(&original["suggestedMounts"]).len(), 4);
     doc["mechanical"]["closureMounts"] = original["suggestedMounts"].clone();
     doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(6);
-    let changed = resolve_internal(doc);
-    assert_eq!(changed["generationBlocked"], false, "{changed}");
+    let changed = assert_unblocked(resolve_internal(doc));
     assert!(
         !arr(&changed["diagnostics"])
             .iter()
@@ -548,13 +542,11 @@ fn split_case_preserves_one_regions_closures_and_generates_the_other() {
         point["x"] = json!(point["x"].as_f64().unwrap() + 200.);
     }
     input["contours"].as_array_mut().unwrap().push(second);
-    let original = resolve_request(input.clone());
-    assert_eq!(original["generationBlocked"], false, "{original}");
+    let original = assert_unblocked(resolve_request(input.clone()));
     assert_eq!(arr(&original["suggestedMounts"]).len(), 8);
     input["document"]["mechanical"]["closureMounts"] =
         json!(arr(&original["suggestedMounts"])[..4].to_vec());
-    let adopted = resolve_request(input.clone());
-    assert_eq!(adopted["generationBlocked"], false, "{adopted}");
+    let adopted = assert_unblocked(resolve_request(input.clone()));
     assert_eq!(adopted["suggestedMounts"], original["suggestedMounts"]);
 }
 
@@ -565,13 +557,9 @@ fn overhanging_keycap_grows_capture_space_without_changing_pcb() {
     doc["boards"][0]["partIds"] = json!(["key"]);
     doc["definitions"] = json!([{"id":"cap","name":"Cap envelope","kind":"custom","keycap":{"x":20,"y":20},"courtyard":[],"pads":[]}]);
     doc["parts"] = json!([{"id":"key","definitionId":"cap","reference":"K1","pose":{"at":{"x":2,"y":35},"rotation":0},"side":"front"}]);
-    let with_cap = resolve_internal(doc);
-    assert_eq!(with_cap["generationBlocked"], false, "{with_cap}");
+    let with_cap = assert_unblocked(resolve_internal(doc));
     let min_x = |a: &Value| {
-        arr(&a["case"]["bodies"])
-            .iter()
-            .find(|b| b["body"]["id"] == "bottom")
-            .unwrap()["contours"][0]["points"]
+        case_body_json(a, "bottom")["contours"][0]["points"]
             .as_array()
             .unwrap()
             .iter()
@@ -591,13 +579,9 @@ fn downward_component_envelope_lowers_floor_without_moving_foam_contacts() {
     doc["parts"] = json!([{"id":"component","definitionId":"component","reference":"U1","pose":{"at":{"x":50,"y":35},"rotation":0},"side":"front"}]);
     doc["mechanical"]["profiles"] = json!([{"definitionId":"component","source":"fixture","plateToPcb":5,"cutouts":[],"clearanceVolumes":[{"points":[{"x":-2,"y":-2},{"x":2,"y":-2},{"x":2,"y":2},{"x":-2,"y":2}],"z":-4,"height":2}]}]);
     doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([15, 17.5]);
-    let resolved = resolve_internal(doc);
-    assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+    let resolved = assert_unblocked(resolve_internal(doc));
     assert_eq!(base["gasketSupports"], resolved["gasketSupports"]);
-    let bottom = &arr(&resolved["case"]["bodies"])
-        .iter()
-        .find(|b| b["body"]["id"] == "bottom")
-        .unwrap()["body"];
+    let bottom = case_body_json(&resolved, "bottom")["body"].clone();
     assert!(bottom["z"].as_f64().unwrap() + bottom["thickness"].as_f64().unwrap() <= -4.15 + 1e-9);
 }
 
@@ -606,7 +590,7 @@ fn zero_pcb_gap_cannot_bypass_rigid_contact_validation() {
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["tuning"]["supportClearanceMm"] = json!(0);
     doc["mechanical"]["architecture"]["compression"]["toleranceMm"] = json!(0);
-    assert_eq!(resolve_internal(doc)["generationBlocked"], true);
+    assert_blocked(resolve_internal(doc));
 }
 
 #[test]
@@ -645,12 +629,8 @@ fn explicit_overall_length_and_countersink_are_resolved_together() {
     hardware["lengthDatum"] = json!("overall");
     hardware["headProfile"] = json!("countersunk");
     hardware["screwLengths"] = json!([16]);
-    let resolved = resolve_internal(doc);
-    assert_eq!(resolved["generationBlocked"], false, "{resolved}");
-    let bottom = &arr(&resolved["case"]["bodies"])
-        .iter()
-        .find(|b| b["body"]["id"] == "bottom")
-        .unwrap()["body"];
+    let resolved = assert_unblocked(resolve_internal(doc));
+    let bottom = case_body_json(&resolved, "bottom")["body"].clone();
     assert_eq!(
         arr(&bottom["ops"])
             .iter()
@@ -668,9 +648,9 @@ fn generated_anchors_repair_but_user_positions_stay_protected() {
     doc["mechanical"]["gasketSupports"] = json!([{
         "id":support["id"],"regionId":support["regionId"],"outlineKey":"previous outline",
         "anchor":support["anchor"],"unlinked":false,"placement":"generated"}]);
-    assert_eq!(resolve_internal(doc.clone())["generationBlocked"], false);
+    assert_unblocked(resolve_internal(doc.clone()));
     doc["mechanical"]["gasketSupports"][0]["placement"] = json!("user");
-    assert_eq!(resolve_internal(doc)["generationBlocked"], true);
+    assert_blocked(resolve_internal(doc));
 }
 
 #[test]
@@ -702,27 +682,20 @@ fn resolve_requests_reject_legacy_layout_mirror_links() {
 fn longer_screw_precedes_a_supported_downward_boss_fallback() {
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([12, 15]);
-    let no_boss = resolve_internal(doc.clone());
-    assert_eq!(no_boss["generationBlocked"], false, "{no_boss}");
-    let top = |a: &Value| {
-        arr(&a["case"]["bodies"])
-            .iter()
-            .find(|b| b["body"]["id"] == "top-case")
-            .unwrap()["body"]
-            .clone()
-    };
+    let no_boss = assert_unblocked(resolve_internal(doc.clone()));
+    let boss_top = case_body_json(&no_boss, "top-case");
     assert!(
-        !top(&no_boss)["ops"]
+        !boss_top["body"]["ops"]
             .as_array()
             .unwrap()
             .iter()
             .any(|op| op["op"] == "union-prism")
     );
     doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([12]);
-    let fallback = resolve_internal(doc);
-    assert_eq!(fallback["generationBlocked"], false, "{fallback}");
+    let fallback = assert_unblocked(resolve_internal(doc));
+    let fallback_top = case_body_json(&fallback, "top-case");
     assert_eq!(
-        top(&fallback)["ops"]
+        fallback_top["body"]["ops"]
             .as_array()
             .unwrap()
             .iter()
@@ -730,7 +703,7 @@ fn longer_screw_precedes_a_supported_downward_boss_fallback() {
             .count(),
         4
     );
-    assert_eq!(top(&fallback)["z"], top(&no_boss)["z"]);
+    assert_eq!(fallback_top["body"]["z"], boss_top["body"]["z"]);
 }
 
 #[test]
@@ -741,8 +714,7 @@ fn custom_insert_length_process_and_fixed_screw_are_not_inferred() {
     hardware["installation"] = json!("heat-set");
     hardware["screwLengths"] = json!([12, 15]);
     hardware["fixedLength"] = json!(12);
-    let result = resolve_internal(doc.clone());
-    assert_eq!(result["generationBlocked"], false, "{result}");
+    let result = assert_unblocked(resolve_internal(doc.clone()));
     for item in arr(&result["generatedHardware"]) {
         if item["id"].as_str().unwrap().starts_with("insert:") {
             assert_eq!(item["length"].as_f64().unwrap(), 4.);
@@ -752,7 +724,7 @@ fn custom_insert_length_process_and_fixed_screw_are_not_inferred() {
         }
     }
     doc["mechanical"]["method"] = json!("cnc");
-    assert_eq!(resolve_internal(doc)["generationBlocked"], true);
+    assert_blocked(resolve_internal(doc));
 }
 
 #[test]
@@ -799,8 +771,7 @@ fn separately_specified_adhesive_is_not_compressed_as_foam() {
     let base = resolve_internal(internal_document());
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["pad"]["adhesiveThicknessMm"] = json!(0.1);
-    let adhesive = resolve_internal(doc);
-    assert_eq!(adhesive["generationBlocked"], false, "{adhesive}");
+    let adhesive = assert_unblocked(resolve_internal(doc));
     let seam = |a: &Value| {
         arr(&a["stack"])
             .iter()
@@ -835,10 +806,9 @@ fn reducing_count_discards_generated_supports_but_preserves_user_supports() {
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
         "anchor":support["anchor"],"unlinked":false,"placement":"generated"}]);
     doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(4);
-    let changed = resolve_internal(doc.clone());
-    assert_eq!(changed["generationBlocked"], false, "{changed}");
+    assert_unblocked(resolve_internal(doc.clone()));
     doc["mechanical"]["gasketSupports"][0]["placement"] = json!("user");
-    assert_eq!(resolve_internal(doc)["generationBlocked"], true);
+    assert_blocked(resolve_internal(doc));
 }
 
 fn support_side(support: &Value) -> usize {
@@ -891,8 +861,7 @@ fn oversized_saved_gasket_remains_editable_and_resizing_repairs_it() {
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
         "anchor":support["anchor"],"placement":"user","length":200,"width":3
     }]);
-    let invalid = resolve_internal(doc.clone());
-    assert_eq!(invalid["generationBlocked"], true);
+    let invalid = assert_blocked(resolve_internal(doc.clone()));
     let retained = arr(&invalid["gasketSupports"])
         .iter()
         .find(|s| s["id"] == support["id"])
@@ -1076,8 +1045,7 @@ fn automatic_closures_scale_with_case_perimeter() {
         (380., 170., 10),
         (500., 180., 12),
     ] {
-        let resolved = resolve_internal_sized(internal_document(), width, height);
-        assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+        let resolved = assert_unblocked(resolve_internal_sized(internal_document(), width, height));
         assert_eq!(
             arr(&resolved["suggestedMounts"]).len(),
             expected,
@@ -1099,8 +1067,7 @@ fn automatic_closures_scale_with_case_perimeter() {
 
 #[test]
 fn oversized_automatic_closure_layout_is_rejected() {
-    let resolved = resolve_internal_sized(internal_document(), 3900., 100.);
-    assert_eq!(resolved["generationBlocked"], true);
+    let resolved = assert_blocked(resolve_internal_sized(internal_document(), 3900., 100.));
     assert!(arr(&resolved["diagnostics"]).iter().any(|finding| {
         finding["message"]
             .as_str()
@@ -1141,10 +1108,7 @@ fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
         "{}",
         assembly["diagnostics"]
     );
-    let retainer = arr(&assembly["case"]["bodies"])
-        .iter()
-        .find(|b| b["body"]["id"] == "top-case")
-        .unwrap();
+    let retainer = case_body_json(&assembly, "top-case");
     let cut = arr(&retainer["body"]["ops"])
         .iter()
         .find(|op| {
@@ -1192,9 +1156,49 @@ fn magnetic_document(
 }
 
 fn resolve_typed(doc: Value) -> MechanicalAssembly {
-    let resolved = resolve_internal(doc);
-    assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+    let resolved = assert_unblocked(resolve_internal(doc));
     serde_json::from_value(resolved).unwrap()
+}
+
+fn disc_array_rails() -> CaseClosureSpec {
+    CaseClosureSpec::MagneticRails {
+        strip_width_mm: 5.0,
+        strip_depth_mm: 2.0,
+        recess_clearance_mm: 0.10,
+        min_wall_mm: 1.0,
+        min_segment_length_mm: 15.0,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.20,
+        profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
+    }
+}
+
+fn discrete_magnets() -> CaseClosureSpec {
+    CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.15,
+        min_per_half: 4,
+    }
+}
+
+fn poron_magnetic_document(closure: CaseClosureSpec) -> Value {
+    magnetic_document(
+        closure,
+        PlateMethod::Printed,
+        GasketStyle::PoronStrip,
+        PlateMode::Plated,
+    )
+}
+
+fn bom_quantity(assembly: &MechanicalAssembly, prefix: &str) -> u32 {
+    assembly
+        .generated_materials
+        .iter()
+        .filter(|item| item.id.starts_with(prefix))
+        .map(|item| item.quantity)
+        .sum()
 }
 
 fn case_body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
@@ -1206,10 +1210,20 @@ fn case_body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
         .unwrap_or_else(|| panic!("case body {id}"))
 }
 
+fn case_body_json(assembly: &Value, id: &str) -> Value {
+    arr(&assembly["case"]["bodies"])
+        .iter()
+        .find(|body| body["body"]["id"] == id)
+        .unwrap()
+        .clone()
+}
+
+fn body_ops<'a>(assembly: &'a MechanicalAssembly, body_id: &str) -> &'a [BodyOp] {
+    &case_body(assembly, body_id).body.ops
+}
+
 fn rail_ops(assembly: &MechanicalAssembly, body_id: &str, prefix: &str) -> Vec<String> {
-    case_body(assembly, body_id)
-        .body
-        .ops
+    body_ops(assembly, body_id)
         .iter()
         .filter_map(|op| match op {
             BodyOp::SubtractPrism {
@@ -1228,9 +1242,7 @@ fn rail_ops(assembly: &MechanicalAssembly, body_id: &str, prefix: &str) -> Vec<S
 }
 
 fn magnet_pocket_ops(assembly: &MechanicalAssembly, body_id: &str, prefix: &str) -> Vec<String> {
-    case_body(assembly, body_id)
-        .body
-        .ops
+    body_ops(assembly, body_id)
         .iter()
         .filter_map(|op| match op {
             BodyOp::SubtractCylinder {
@@ -1244,9 +1256,7 @@ fn magnet_pocket_ops(assembly: &MechanicalAssembly, body_id: &str, prefix: &str)
 }
 
 fn has_step_rabbet(assembly: &MechanicalAssembly, body_id: &str) -> bool {
-    case_body(assembly, body_id)
-        .body
-        .ops
+    body_ops(assembly, body_id)
         .iter()
         .any(|op| matches!(op, BodyOp::StepRabbet { .. }))
 }
@@ -1305,12 +1315,7 @@ fn magnetic_rails_bar_builds_opposed_channels_bom_and_prepares() {
             assembly.pcb_mount_requirements.is_empty(),
             "magnetic closure must not project PCB drills"
         );
-        let bom: u32 = assembly
-            .generated_materials
-            .iter()
-            .filter(|item| item.id.starts_with("magnet-rail:"))
-            .map(|item| item.quantity)
-            .sum();
+        let bom = bom_quantity(&assembly, "magnet-rail:");
         assert_eq!(bom, (assembly.magnetic_rails.len() * 2) as u32);
         prepare(assembly.case.clone()).unwrap();
     }
@@ -1318,21 +1323,7 @@ fn magnetic_rails_bar_builds_opposed_channels_bom_and_prepares() {
 
 #[test]
 fn magnetic_rails_disc_array_builds_opposed_discs_bom_and_prepares() {
-    let assembly = resolve_typed(magnetic_document(
-        CaseClosureSpec::MagneticRails {
-            strip_width_mm: 5.0,
-            strip_depth_mm: 2.0,
-            recess_clearance_mm: 0.10,
-            min_wall_mm: 1.0,
-            min_segment_length_mm: 15.0,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.20,
-            profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
-        },
-        PlateMethod::Printed,
-        GasketStyle::PoronStrip,
-        PlateMode::Plated,
-    ));
+    let assembly = resolve_typed(poron_magnetic_document(disc_array_rails()));
     assert!(!assembly.magnetic_rails.is_empty());
     let mut total_discs = 0usize;
     for rail in &assembly.magnetic_rails {
@@ -1359,30 +1350,14 @@ fn magnetic_rails_disc_array_builds_opposed_discs_bom_and_prepares() {
         rail_ops(&assembly, "top-case", "magnet-rail-disc-upper:").len(),
         total_discs
     );
-    let bom: u32 = assembly
-        .generated_materials
-        .iter()
-        .filter(|item| item.id.starts_with("magnet-rail:"))
-        .map(|item| item.quantity)
-        .sum();
+    let bom = bom_quantity(&assembly, "magnet-rail:");
     assert_eq!(bom, (total_discs * 2) as u32);
     prepare(assembly.case.clone()).unwrap();
 }
 
 #[test]
 fn discrete_magnets_build_opposed_pockets_bom_and_prepare() {
-    let assembly = resolve_typed(magnetic_document(
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        },
-        PlateMethod::Printed,
-        GasketStyle::PoronStrip,
-        PlateMode::Plated,
-    ));
+    let assembly = resolve_typed(poron_magnetic_document(discrete_magnets()));
     assert!(assembly.magnetic_rails.is_empty());
     let lower = magnet_pocket_ops(&assembly, "bottom", "magnet-pocket-lower:");
     let upper = magnet_pocket_ops(&assembly, "top-case", "magnet-pocket-upper:");
@@ -1394,12 +1369,7 @@ fn discrete_magnets_build_opposed_pockets_bom_and_prepare() {
     assert!(has_step_rabbet(&assembly, "bottom"));
     assert!(has_step_rabbet(&assembly, "top-case"));
     assert!(assembly.pcb_mount_requirements.is_empty());
-    let bom: u32 = assembly
-        .generated_materials
-        .iter()
-        .filter(|item| item.id.starts_with("magnet:"))
-        .map(|item| item.quantity)
-        .sum();
+    let bom = bom_quantity(&assembly, "magnet:");
     assert_eq!(bom, (lower.len() * 2) as u32);
     prepare(assembly.case.clone()).unwrap();
 }
@@ -1429,38 +1399,17 @@ fn magnetic_closures_coexist_with_o_ring_and_step_lip() {
 fn magnetic_closures_fill_both_regions_of_a_split_case() {
     for closure in [
         CaseClosureSpec::default_magnetic_rails(),
-        CaseClosureSpec::MagneticRails {
-            strip_width_mm: 5.0,
-            strip_depth_mm: 2.0,
-            recess_clearance_mm: 0.10,
-            min_wall_mm: 1.0,
-            min_segment_length_mm: 15.0,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.20,
-            profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
-        },
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        },
+        disc_array_rails(),
+        discrete_magnets(),
     ] {
         let mut input = internal_input();
-        input["document"] = magnetic_document(
-            closure.clone(),
-            PlateMethod::Printed,
-            GasketStyle::PoronStrip,
-            PlateMode::Plated,
-        );
+        input["document"] = poron_magnetic_document(closure.clone());
         let mut second = input["contours"][0].clone();
         for point in second["points"].as_array_mut().unwrap() {
             point["x"] = json!(point["x"].as_f64().unwrap() + 200.);
         }
         input["contours"].as_array_mut().unwrap().push(second);
-        let resolved = resolve_request(input);
-        assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+        let resolved = assert_unblocked(resolve_request(input));
         let assembly: MechanicalAssembly = serde_json::from_value(resolved).unwrap();
         match &closure {
             CaseClosureSpec::MagneticRails { .. } => {
@@ -1512,16 +1461,7 @@ fn magnetic_rail_format9_minimal_json_uses_curated_defaults() {
 
 #[test]
 fn magnetic_rails_fit_compact_2x2_board_for_both_o_ring_and_poron_strip() {
-    let disc_closure = CaseClosureSpec::MagneticRails {
-        strip_width_mm: 5.0,
-        strip_depth_mm: 2.0,
-        recess_clearance_mm: 0.10,
-        min_wall_mm: 1.0,
-        min_segment_length_mm: 15.0,
-        step_height_mm: 3.0,
-        radial_clearance_mm: 0.20,
-        profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
-    };
+    let disc_closure = disc_array_rails();
     for (style, closure, min_expected_len) in [
         (
             GasketStyle::ORing,
@@ -1593,8 +1533,7 @@ fn magnetic_rail_coverage_rejects_adjacent_only_sides() {
         panic!("magnetic doc must stay a gasket architecture");
     }
     base_doc = serde_json::to_value(typed_base).unwrap();
-    let resolved = resolve_internal_sized(base_doc.clone(), 47.0, 47.0);
-    assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+    let resolved = assert_unblocked(resolve_internal_sized(base_doc.clone(), 47.0, 47.0));
     let baseline: MechanicalAssembly = serde_json::from_value(resolved).unwrap();
     assert_eq!(baseline.magnetic_rails.len(), 4);
 
@@ -1621,8 +1560,9 @@ fn magnetic_rail_coverage_rejects_adjacent_only_sides() {
     };
 
     // Adjacent-only sides (+X and +Y) must fail coverage.
-    let adjacent = suppress_where(&|rail| rail.normal.x > 0.5 || rail.normal.y > 0.5);
-    assert_eq!(adjacent["generationBlocked"], true, "{adjacent}");
+    let adjacent = assert_blocked(suppress_where(&|rail| {
+        rail.normal.x > 0.5 || rail.normal.y > 0.5
+    }));
     assert!(
         arr(&adjacent["diagnostics"])
             .iter()
@@ -1634,12 +1574,10 @@ fn magnetic_rail_coverage_rejects_adjacent_only_sides() {
     );
 
     // Opposing sides (+X and -X) must satisfy balanced_pair coverage.
-    let opposing = suppress_where(&|rail| rail.normal.x.abs() > 0.5);
-    assert_eq!(opposing["generationBlocked"], false, "{opposing}");
+    assert_unblocked(suppress_where(&|rail| rail.normal.x.abs() > 0.5));
 
     // Pinning all four O-ring user rails must still keep retainers and prepare cleanly.
-    let all_pinned = suppress_where(&|_| true);
-    assert_eq!(all_pinned["generationBlocked"], false, "{all_pinned}");
+    let all_pinned = assert_unblocked(suppress_where(&|_| true));
     let all_assembly: MechanicalAssembly = serde_json::from_value(all_pinned).unwrap();
     assert_eq!(all_assembly.magnetic_rails.len(), 4);
     assert!(!all_assembly.gasket_supports.is_empty());
@@ -1648,19 +1586,8 @@ fn magnetic_rail_coverage_rejects_adjacent_only_sides() {
 
 #[test]
 fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
-    let magnets = CaseClosureSpec::Magnets {
-        diameter_mm: 3.0,
-        depth_mm: 2.1,
-        step_height_mm: 3.0,
-        radial_clearance_mm: 0.15,
-        min_per_half: 4,
-    };
-    let mag_doc = magnetic_document(
-        magnets.clone(),
-        PlateMethod::Printed,
-        GasketStyle::PoronStrip,
-        PlateMode::Plated,
-    );
+    let magnets = discrete_magnets();
+    let mag_doc = poron_magnetic_document(magnets.clone());
     let mag_assembly = resolve_typed(mag_doc.clone());
     assert!(
         mag_assembly
@@ -1694,12 +1621,7 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
     prepare(screws_assembly.case.clone()).unwrap();
 
     // Compare against clean baselines (`closure_mounts = None`) so stale mounts leave zero keepouts.
-    let screws_clean_doc = magnetic_document(
-        CaseClosureSpec::default_screws(),
-        PlateMethod::Printed,
-        GasketStyle::PoronStrip,
-        PlateMode::Plated,
-    );
+    let screws_clean_doc = poron_magnetic_document(CaseClosureSpec::default_screws());
     let clean_screws = resolve_typed(screws_clean_doc);
     assert_eq!(
         screws_assembly.suggested_mounts, clean_screws.suggested_mounts,
@@ -1805,20 +1727,15 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
         next_vertex_identity: 0,
     }]);
 
-    let make_inst =
-        |id: &str, board_id: &str, cfg: MechanicalConfiguration| PhysicalBoardInstance {
-            id: id.into(),
-            name: id.into(),
-            board_id: board_id.into(),
-            half: id.into(),
-            role: "controller".into(),
-            flipped: false,
-            controller_part_id: None,
-            mechanical: Some(cfg),
-            construction_ownership: MechanicalConstructionOwnership::Pair,
-            mechanical_disabled: false,
-            mechanical_identity_reservation: None,
-        };
+    let make_inst = |id: &str, board_id: &str, cfg: MechanicalConfiguration| {
+        paired_instance(
+            id,
+            board_id,
+            "controller",
+            Some(cfg),
+            MechanicalConstructionOwnership::Pair,
+        )
+    };
     let pair_construction = boardstudio_core::mechanical::features::pair_construction(&left_cfg);
     doc.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Split,
@@ -1935,19 +1852,8 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
     );
 
     // 1. Gasket Magnets ignores stale `auto-closure/` mounts and emits zero PCB holes.
-    let mut mag_doc: ProjectDoc = serde_json::from_value(magnetic_document(
-        CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        },
-        PlateMethod::Printed,
-        GasketStyle::PoronStrip,
-        PlateMode::Plated,
-    ))
-    .unwrap();
+    let mut mag_doc: ProjectDoc =
+        serde_json::from_value(poron_magnetic_document(discrete_magnets())).unwrap();
     mag_doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![stale_auto_closure]);
     let mag_assembly = resolve_typed(serde_json::to_value(&mag_doc).unwrap());
     assert!(
@@ -2140,21 +2046,19 @@ fn switch_obstructed_under_controller_seat_is_provisional_until_final_resolve() 
         let mut mechanical = fixture::mechanical("board");
         mechanical.battery = Some(MechanicalBattery {
             cable_width: Some(2.0),
-            size: Vec3 {
-                x: 10.0,
-                y: 16.0,
-                z: 1.0,
-            },
-            at: Vec2 { x: 60.0, y: 30.0 },
-            cable_exit: Vec2 { x: 60.0, y: 40.0 },
-            angle_deg: 0.0,
             recess_in_wedge: false,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
             placement: BatteryPlacement::UnderController {
                 part_id: "mcu".into(),
             },
+            ..fixture::battery(
+                Vec3 {
+                    x: 10.0,
+                    y: 16.0,
+                    z: 1.0,
+                },
+                Vec2 { x: 60.0, y: 30.0 },
+                Vec2 { x: 60.0, y: 40.0 },
+            )
         });
         document.mechanical = Some(mechanical);
         document

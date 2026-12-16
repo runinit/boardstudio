@@ -88,24 +88,14 @@ fn a_linked_closure_mount_projects_generated_holes_on_both_halves() {
         instance.mechanical.as_mut().unwrap().closure_mounts =
             Some(vec![screw_closure_mount(mount("closure-1", 3.0, 4.0))]);
     }
-    apply_with_template(
+    link_with_correspondences(
         &mut document,
-        board_target(),
-        MechanicalChange::Pair(PairChange::Link {
-            pair_id: "pair-left-right".into(),
-            members: ["left".into(), "right".into()],
-            mapping: Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            construction_source: "left".into(),
-            correspondences: vec![MechanicalFeatureCorrespondence {
-                kind: MechanicalFeatureKind::ClosureMount,
-                first_feature_id: "closure-1".into(),
-                second_feature_id: "closure-1".into(),
-                source_instance_id: None,
-            }],
-        }),
+        vec![correspondence(
+            MechanicalFeatureKind::ClosureMount,
+            "closure-1",
+            "closure-1",
+            None,
+        )],
     )
     .unwrap();
 
@@ -142,8 +132,6 @@ fn a_linked_closure_mount_projects_generated_holes_on_both_halves() {
 
 #[test]
 fn removing_the_last_generated_hole_needs_no_mounting_hole_template() {
-    use boardstudio_core::mechanical::edit::apply;
-
     let mut document = document();
     let mut configuration = fixture::mechanical("board");
     configuration.closure_mounts = Some(vec![screw_closure_mount(mount("closure-1", 4.0, 0.0))]);
@@ -165,10 +153,7 @@ fn removing_the_last_generated_hole_needs_no_mounting_hole_template() {
     apply_with_template(
         &mut document,
         board_target(),
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::Clearance,
-            value: 0.4,
-        },
+        dimension_change(MechanicalDimension::Clearance, 0.4),
     )
     .unwrap();
     assert!(
@@ -181,14 +166,11 @@ fn removing_the_last_generated_hole_needs_no_mounting_hole_template() {
 
     // Removing the final generated hole creates or updates nothing, so it needs no
     // template even though it is a projection change.
-    apply(
+    apply_edit(
         &mut document,
-        &[],
-        &crate::support::session::mechanical_edit(
-            board_target(),
-            MechanicalChange::Mount(MountChange::SetClosureMounts(vec![])),
-            false,
-        ),
+        board_target(),
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![])),
+        false,
     )
     .unwrap();
     assert!(
@@ -223,16 +205,12 @@ fn a_local_delete_affects_only_that_half() {
         features::member_state(pair, "right", "mount-1"),
         Some(MechanicalFeatureState::Local)
     );
-    let left =
-        boardstudio_core::mechanical::effective_inputs(&document, &[], &instance_target("left"))
-            .unwrap();
+    let left = instance_inputs(&document, "left");
     assert_eq!(
         mount_at(&left.configuration, "mount-1"),
         Vec2 { x: 2.0, y: 3.0 }
     );
-    let right =
-        boardstudio_core::mechanical::effective_inputs(&document, &[], &instance_target("right"))
-            .unwrap();
+    let right = instance_inputs(&document, "right");
     assert!(
         right
             .configuration
@@ -250,20 +228,18 @@ fn a_local_delete_affects_only_that_half() {
 #[test]
 fn enabling_an_unconfigured_second_half_initializes_its_closure_mounts() {
     use boardstudio_core::mechanical::edit::apply;
-    use boardstudio_core::mechanical::effective_inputs;
 
     let (mut document, accepted) = two_unconfigured_halves();
     apply(&mut document, &accepted, &enable_edit("a")).unwrap();
     // Both halves resolve under the same rigid stack so their identical
     // outlines propose the same mounts.
     for id in ["a", "b"] {
-        apply(
+        apply_on(
             &mut document,
             &accepted,
-            &with_template(
-                instance_target(id),
-                MechanicalChange::SetArchitecture(rigid_architecture()),
-            ),
+            instance_target(id),
+            MechanicalChange::SetArchitecture(rigid_architecture()),
+            true,
         )
         .unwrap();
     }
@@ -275,18 +251,19 @@ fn enabling_an_unconfigured_second_half_initializes_its_closure_mounts() {
     {
         inst.closure_mounts = None;
     }
-    apply(
+    apply_on(
         &mut document,
         &accepted,
-        &with_template(instance_target("a"), MechanicalChange::InitializeClosures),
+        instance_target("a"),
+        MechanicalChange::InitializeClosures,
+        true,
     )
     .unwrap();
     let first = stored_closure_mounts(&document, "a").expect("the first half proposes mounts");
     assert!(!first.is_empty());
 
     apply(&mut document, &accepted, &enable_edit("b")).unwrap();
-    let second = effective_inputs(&document, &accepted, &instance_target("b"))
-        .unwrap()
+    let second = instance_inputs_on(&document, &accepted, "b")
         .configuration
         .closure_mounts;
     assert_eq!(
@@ -305,16 +282,10 @@ fn the_evaluator_retires_an_edit_that_targets_a_removed_member() {
     let mut document = linked_pair_document();
     remove_member(&mut document, "right").unwrap();
 
-    let disposition = evaluate_edit(
+    let disposition = evaluate(
         &document,
-        &[],
-        &with_template(
-            instance_target("right"),
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 4.0,
-            },
-        ),
+        instance_target("right"),
+        dimension_change(MechanicalDimension::WallThickness, 4.0),
     )
     .unwrap();
     assert_eq!(disposition, MechanicalEditDisposition::Retire);
@@ -327,16 +298,9 @@ fn the_evaluator_retires_an_edit_that_targets_a_removed_member() {
 
 #[test]
 fn a_malformed_mirrored_half_record_is_refused_on_open_and_replace() {
-    use serde_json::Value;
     let mut engine = boardstudio_core::CoreEngine::new();
     let mut document = serde_json::to_value(pair_document()).unwrap();
-    let request = |engine: &mut boardstudio_core::CoreEngine, value: Value| {
-        serde_json::from_str::<Value>(&engine.request(&value.to_string())).unwrap()
-    };
-    let accepted = request(
-        &mut engine,
-        json!({"kind":"open","id":"valid","document":document}),
-    );
+    let accepted = fixture::wire_open(&mut engine, "valid", &document);
     assert_eq!(accepted["kind"], "scene");
     document["mirroredPairs"] = json!([{
         "id":"invalid-pair","source":{"kind":"secondBoard","id":"board"},
@@ -350,7 +314,7 @@ fn a_malformed_mirrored_half_record_is_refused_on_open_and_replace() {
             "targetIds":[],"operation":{"kind":"replace-document","document":document}
         }}),
     ] {
-        let refusal = request(&mut engine, candidate);
+        let refusal = fixture::request(&mut engine, candidate);
         assert_eq!(refusal["kind"], "error");
         assert!(
             refusal["message"]
@@ -358,7 +322,7 @@ fn a_malformed_mirrored_half_record_is_refused_on_open_and_replace() {
                 .unwrap()
                 .contains("invalid-pair")
         );
-        let snapshot = request(&mut engine, json!({"kind":"snapshot","id":"snapshot"}));
+        let snapshot = fixture::request(&mut engine, json!({"kind":"snapshot","id":"snapshot"}));
         assert_eq!(snapshot["document"], accepted["document"]);
     }
 }
@@ -370,16 +334,13 @@ fn disabling_an_unpaired_target_retires_intents_for_its_removed_openings() {
     apply_with_template(&mut document, board_target(), MechanicalChange::Disable).unwrap();
     // While the configuration is gone the intent retires, so nothing redirects.
     assert_eq!(
-        evaluate_edit(
+        evaluate(
             &document,
-            &[],
-            &with_template(
-                board_target(),
-                MechanicalChange::Opening(OpeningChange::SetHeight {
-                    opening_id: opening.clone(),
-                    height: 5.0,
-                })
-            ),
+            board_target(),
+            MechanicalChange::Opening(OpeningChange::SetHeight {
+                opening_id: opening.clone(),
+                height: 5.0,
+            }),
         )
         .unwrap(),
         MechanicalEditDisposition::Retire
@@ -387,16 +348,13 @@ fn disabling_an_unpaired_target_retires_intents_for_its_removed_openings() {
     // Re-enabled defaults carry no authored openings, so it still retires.
     apply_with_template(&mut document, board_target(), MechanicalChange::Enable).unwrap();
     assert_eq!(
-        evaluate_edit(
+        evaluate(
             &document,
-            &[],
-            &with_template(
-                board_target(),
-                MechanicalChange::Opening(OpeningChange::SetHeight {
-                    opening_id: opening,
-                    height: 5.0,
-                })
-            ),
+            board_target(),
+            MechanicalChange::Opening(OpeningChange::SetHeight {
+                opening_id: opening,
+                height: 5.0,
+            }),
         )
         .unwrap(),
         MechanicalEditDisposition::Retire
@@ -484,10 +442,7 @@ fn a_pending_edit_to_a_disabled_half_retires_and_enable_still_works() {
     // The half still exists, but it is ineligible: the pending edit retires.
     let pending = with_template(
         instance_target("right"),
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: 4.0,
-        },
+        dimension_change(MechanicalDimension::WallThickness, 4.0),
     );
     assert_eq!(
         evaluate_edit(&document, &[], &pending).unwrap(),
@@ -584,17 +539,12 @@ fn a_generic_addition_on_a_paired_half_joins_the_pair() {
 #[test]
 fn an_unconfigured_half_edit_materializes_locally() {
     let (mut document, accepted) = unconfigured_halves_document();
-    let changed = boardstudio_core::mechanical::edit::apply(
+    let changed = apply_on(
         &mut document,
         &accepted,
-        &crate::support::session::mechanical_edit(
-            instance_target("left"),
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 4.0,
-            },
-            false,
-        ),
+        instance_target("left"),
+        dimension_change(MechanicalDimension::WallThickness, 4.0),
+        false,
     )
     .unwrap();
     assert!(!changed.is_empty(), "the edit is a change: {changed:?}");
@@ -684,58 +634,46 @@ fn every_construction_family_edit_lands_on_the_edited_half() {
     let cases: Vec<(&str, Vec<MechanicalChange>, Check)> = vec![
         (
             "wall thickness",
-            vec![MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 4.0,
-            }],
+            vec![dimension_change(MechanicalDimension::WallThickness, 4.0)],
             |configuration| configuration.wall_thickness == 4.0,
         ),
         (
             "plate thickness",
-            vec![MechanicalChange::SetDimension {
-                field: MechanicalDimension::PlateThickness,
-                value: 2.0,
-            }],
+            vec![dimension_change(MechanicalDimension::PlateThickness, 2.0)],
             |configuration| configuration.plate_thickness == 2.0,
         ),
         (
             "plate foam",
-            vec![MechanicalChange::SetDimension {
-                field: MechanicalDimension::PlateFoamThickness,
-                value: 0.8,
-            }],
+            vec![dimension_change(
+                MechanicalDimension::PlateFoamThickness,
+                0.8,
+            )],
             |configuration| configuration.plate_foam_thickness == 0.8,
         ),
         (
             "bottom foam",
-            vec![MechanicalChange::SetDimension {
-                field: MechanicalDimension::BottomFoamThickness,
-                value: 0.9,
-            }],
+            vec![dimension_change(
+                MechanicalDimension::BottomFoamThickness,
+                0.9,
+            )],
             |configuration| configuration.bottom_foam_thickness == 0.9,
         ),
         (
             "bottom thickness",
-            vec![MechanicalChange::SetDimension {
-                field: MechanicalDimension::BottomThickness,
-                value: 4.5,
-            }],
+            vec![dimension_change(MechanicalDimension::BottomThickness, 4.5)],
             |configuration| configuration.bottom_thickness == 4.5,
         ),
         (
             "clearance",
-            vec![MechanicalChange::SetDimension {
-                field: MechanicalDimension::Clearance,
-                value: 0.45,
-            }],
+            vec![dimension_change(MechanicalDimension::Clearance, 0.45)],
             |configuration| configuration.clearance == 0.45,
         ),
         (
             "opening allowance",
-            vec![MechanicalChange::SetDimension {
-                field: MechanicalDimension::OpeningAllowance,
-                value: 0.35,
-            }],
+            vec![dimension_change(
+                MechanicalDimension::OpeningAllowance,
+                0.35,
+            )],
             |configuration| configuration.opening_allowance == Some(0.35),
         ),
         (
@@ -792,14 +730,12 @@ fn every_construction_family_edit_lands_on_the_edited_half() {
     for (label, changes, check) in cases {
         let (mut document, accepted) = unconfigured_halves_document();
         for change in &changes {
-            let changed = boardstudio_core::mechanical::edit::apply(
+            let changed = apply_on(
                 &mut document,
                 &accepted,
-                &crate::support::session::mechanical_edit(
-                    instance_target("left"),
-                    change.clone(),
-                    false,
-                ),
+                instance_target("left"),
+                change.clone(),
+                false,
             )
             .unwrap_or_else(|error| panic!("{label}: {error}"));
             assert!(!changed.is_empty(), "{label} is a change: {changed:?}");

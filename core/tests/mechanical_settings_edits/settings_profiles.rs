@@ -5,26 +5,27 @@ use super::*;
 fn the_first_switch_profile_assignment_counts_as_a_family_change() {
     let mut doc = document();
     doc.boards[0].part_ids = vec!["sw".into(), "sw2".into()];
-    doc.definitions.push(part_definition(
+    add_defined_part(
+        &mut doc,
+        "sw",
         "switch-mx",
         PartKind::Switch,
         Some(mx_generator()),
-    ));
-    doc.definitions.push(part_definition(
+        None,
+    );
+    add_defined_part(
+        &mut doc,
+        "sw2",
         "switch-mx-2",
         PartKind::Switch,
         Some(mx_generator()),
-    ));
-    doc.parts.push(part("sw", "switch-mx", None));
-    doc.parts.push(part("sw2", "switch-mx-2", None));
+        None,
+    );
 
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::Profile(ProfileChange::AssignSwitch {
-                definition_id: "switch-mx".into(),
-                family: MechanicalSwitchFamily::ChocV1,
-            }),
+            assign_switch("switch-mx", MechanicalSwitchFamily::ChocV1),
         )
         .plate_thickness,
         1.3,
@@ -34,10 +35,7 @@ fn the_first_switch_profile_assignment_counts_as_a_family_change() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::Profile(ProfileChange::AssignSwitch {
-                definition_id: "switch-mx-2".into(),
-                family: MechanicalSwitchFamily::ChocV1,
-            }),
+            assign_switch("switch-mx-2", MechanicalSwitchFamily::ChocV1),
         )
         .plate_thickness,
         1.3,
@@ -49,16 +47,15 @@ fn the_first_switch_profile_assignment_counts_as_a_family_change() {
 fn stabilizer_profile_and_kind_apply() {
     let mut doc = document();
     doc.boards[0].part_ids = vec!["wide".into(), "stab".into()];
-    doc.definitions.push(part_definition(
+    add_defined_part(
+        &mut doc,
+        "wide",
         "switch-mx",
         PartKind::Switch,
         Some(mx_generator()),
-    ));
-    doc.definitions
-        .push(part_definition("stab-mx-2u", PartKind::Custom, None));
-    doc.parts
-        .push(part("wide", "switch-mx", Some(Vec2 { x: 40.0, y: 20.0 })));
-    doc.parts.push(part("stab", "stab-mx-2u", None));
+        Some(Vec2 { x: 40.0, y: 20.0 }),
+    );
+    add_defined_part(&mut doc, "stab", "stab-mx-2u", PartKind::Custom, None, None);
 
     assert_eq!(
         apply_change(
@@ -96,9 +93,14 @@ fn a_placed_custom_stabilizer_definition_accepts_a_profile() {
     let mut doc = ProjectDoc::empty("doc", "Fixture");
     doc.boards
         .push(board("board", vec!["stabilizer-part".into()]));
-    doc.parts.push(part("stabilizer-part", "stab-mx-2u", None));
-    doc.definitions
-        .push(part_definition("stab-mx-2u", PartKind::Custom, None));
+    add_defined_part(
+        &mut doc,
+        "stabilizer-part",
+        "stab-mx-2u",
+        PartKind::Custom,
+        None,
+        None,
+    );
     doc.mechanical = Some(fixture::mechanical("board"));
 
     assert_eq!(
@@ -129,22 +131,7 @@ fn profile_update_and_removal_follow_the_current_definition() {
     doc.definitions.push(definition);
     doc.parts.push(part("part", "imported", None));
 
-    let unrelated = MechanicalPartProfile {
-        source_geometry: None,
-        pcb_holes: None,
-        clearance_volumes: None,
-        openings: None,
-        clearances: None,
-        supported_thickness: None,
-        switch_family: Some(MechanicalSwitchFamily::Mx),
-        socket: None,
-        socket_layout: None,
-        underside_purpose: None,
-        definition_id: "library-switch".into(),
-        source: "Library MX fit".into(),
-        cutouts: vec![],
-        plate_to_pcb: 3.5,
-    };
+    let unrelated = part_profile("library-switch", "Library MX fit");
     doc.mechanical
         .as_mut()
         .unwrap()
@@ -224,20 +211,19 @@ fn profile_assignment_rejects_a_part_on_another_board_and_a_duplicate_target() {
     // profile target for this board.
     let mut other = document();
     other.boards.push(board("other", vec!["sw".into()]));
-    other.definitions.push(part_definition(
+    add_defined_part(
+        &mut other,
+        "sw",
         "switch-mx",
         PartKind::Switch,
         Some(mx_generator()),
-    ));
-    other.parts.push(part("sw", "switch-mx", None));
+        None,
+    );
     let before = stored(&other).clone();
     assert!(
         apply_change(
             &mut other,
-            MechanicalChange::Profile(ProfileChange::AssignSwitch {
-                definition_id: "switch-mx".into(),
-                family: MechanicalSwitchFamily::Mx,
-            }),
+            assign_switch("switch-mx", MechanicalSwitchFamily::Mx),
         )
         .unwrap_err()
         .contains("not available")
@@ -247,40 +233,24 @@ fn profile_assignment_rejects_a_part_on_another_board_and_a_duplicate_target() {
     // The same definition cannot be assigned twice.
     let mut duplicate = document();
     duplicate.boards[0].part_ids = vec!["sw".into()];
-    duplicate.definitions.push(part_definition(
+    add_defined_part(
+        &mut duplicate,
+        "sw",
         "switch-mx",
         PartKind::Switch,
         Some(mx_generator()),
-    ));
-    duplicate.parts.push(part("sw", "switch-mx", None));
+        None,
+    );
     duplicate
         .mechanical
         .as_mut()
         .unwrap()
         .profiles
-        .push(MechanicalPartProfile {
-            source_geometry: None,
-            pcb_holes: None,
-            clearance_volumes: None,
-            openings: None,
-            clearances: None,
-            supported_thickness: None,
-            switch_family: Some(MechanicalSwitchFamily::Mx),
-            socket: None,
-            socket_layout: None,
-            underside_purpose: None,
-            definition_id: "switch-mx".into(),
-            source: "fixture".into(),
-            cutouts: vec![],
-            plate_to_pcb: 3.5,
-        });
+        .push(part_profile("switch-mx", "fixture"));
     assert!(
         apply_change(
             &mut duplicate,
-            MechanicalChange::Profile(ProfileChange::AssignSwitch {
-                definition_id: "switch-mx".into(),
-                family: MechanicalSwitchFamily::Mx,
-            }),
+            assign_switch("switch-mx", MechanicalSwitchFamily::Mx),
         )
         .unwrap_err()
         .contains("already assigned")
@@ -290,34 +260,20 @@ fn profile_assignment_rejects_a_part_on_another_board_and_a_duplicate_target() {
 #[test]
 fn an_instance_target_persists_to_that_instance() {
     let mut doc = document();
-    let mut instance = PhysicalBoardInstance {
-        mechanical_disabled: false,
-        mechanical_identity_reservation: None,
-        id: "left".into(),
-        name: "Left".into(),
-        board_id: "board".into(),
-        half: "left".into(),
-        role: "controller".into(),
-        flipped: false,
-        controller_part_id: None,
-        mechanical: Some(fixture::mechanical("board")),
-        construction_ownership: MechanicalConstructionOwnership::Local,
-    };
+    let mut instance = session::paired_instance(
+        "left",
+        "board",
+        "controller",
+        Some(fixture::mechanical("board")),
+        MechanicalConstructionOwnership::Local,
+    );
+    instance.name = "Left".into();
     instance.mechanical.as_mut().unwrap().wall_thickness = 2.0;
-    doc.hardware = Some(HardwareConfiguration {
-        topology: HardwareTopology::Unibody,
-        transport: HardwareTransport::None,
-        instances: vec![instance],
-        boards: vec![],
-        pairs: vec![],
-    });
+    doc.hardware = Some(hardware(vec![instance], HardwareTransport::None));
 
     let changed = apply_instance(
         &mut doc,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: 3.0,
-        },
+        session::dimension_change(MechanicalDimension::WallThickness, 3.0),
     )
     .unwrap();
     assert_eq!(changed, vec!["left"]);
@@ -345,10 +301,7 @@ fn vanished_or_ineligible_targets_error() {
     // no longer needs its own `initial_settings` builder.
     let changed = apply_change(
         &mut doc,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: 3.0,
-        },
+        session::dimension_change(MechanicalDimension::WallThickness, 3.0),
     )
     .unwrap();
     assert_eq!(changed, vec!["board"]);
@@ -357,13 +310,13 @@ fn vanished_or_ineligible_targets_error() {
     let missing = apply(
         &mut doc,
         &[],
-        &MechanicalEdit {
-            target: MechanicalTarget::Board {
+        &session::mechanical_edit(
+            MechanicalTarget::Board {
                 board_id: "ghost".into(),
             },
-            change: MechanicalChange::Enable,
-            mounting_hole: None,
-        },
+            MechanicalChange::Enable,
+            false,
+        ),
     );
     assert!(missing.is_err(), "{missing:?}");
     assert!(
@@ -377,28 +330,16 @@ fn outline_classification_covers_the_projection_changes() {
     for (change, expected) in [
         (MechanicalChange::SetMethod(PlateMethod::Cnc), false),
         (
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 3.0,
-            },
+            session::dimension_change(MechanicalDimension::WallThickness, 3.0),
             false,
         ),
         (MechanicalChange::Enable, true),
         (MechanicalChange::Opening(OpeningChange::Add), true),
         (
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::Clearance,
-                value: 0.4,
-            },
+            session::dimension_change(MechanicalDimension::Clearance, 0.4),
             true,
         ),
-        (
-            MechanicalChange::Profile(ProfileChange::AssignSwitch {
-                definition_id: "switch-mx".into(),
-                family: MechanicalSwitchFamily::Mx,
-            }),
-            true,
-        ),
+        (assign_switch("switch-mx", MechanicalSwitchFamily::Mx), true),
     ] {
         assert_eq!(affects_outline(&change), expected, "{change:?}");
         assert_eq!(requires_projection(&change), expected, "{change:?}");
@@ -407,10 +348,6 @@ fn outline_classification_covers_the_projection_changes() {
 
 #[test]
 fn floating_pcb_gasket_switch_recomputes_the_outline_without_hole_projection() {
-    use boardstudio_core::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
-        GasketPadSpec, GasketStyle, GasketTuningSpec, PlateMode,
-    };
     // Switching to a floating-PCB gasket auto-places BoardStudio:GasketTab parts,
     // which union into the PCB outline, but needs no closure-hole template.
     let pcb_gasket = MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {

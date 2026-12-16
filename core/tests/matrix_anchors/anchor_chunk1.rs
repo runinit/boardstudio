@@ -116,15 +116,12 @@ fn anchor_graph_refusals_leave_state_unchanged() {
         ),
         (
             "constrain-anchor-key",
-            EditOperation::SetConstraint {
-                constraint: Constraint::Offset {
-                    id: "drive".into(),
-                    source_part_id: member("main", 0, 0),
-                    target_part_id: member("main", 0, 2),
-                    offset: Vec2 { x: 19.0, y: 0.0 },
-                    rotation: 0.0,
-                },
-            },
+            offset_constraint(
+                "drive",
+                member("main", 0, 0),
+                member("main", 0, 2),
+                Vec2 { x: 19.0, y: 0.0 },
+            ),
             "anchors to it",
         ),
     ] {

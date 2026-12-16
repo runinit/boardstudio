@@ -3,43 +3,21 @@ use crate::support::fixture;
 
 #[test]
 fn pcb_readiness_checks_pads_outlines_and_thickness() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.outline
         .push(fixture::rect("edge", 0.0, 0.0, 20.0, 20.0, Operation::Add));
     doc.definitions.push(PartDefinition {
-        pads: vec![Pad {
-            id: "pad1".into(),
-            number: "1".into(),
-            at: Vec2 { x: 0.0, y: 0.0 },
-            size: Vec2 { x: 1.0, y: 1.0 },
-            shape: PadShape::Circle,
-            drill: None,
-            plated: None,
-            side: None,
-            rotation: None,
-            net_id: None,
-        }],
+        pads: vec![pad("pad1", "1", PadShape::Circle)],
         ..fixture::part_definition("switch", "Switch", PartKind::Switch)
     });
     doc.parts.push(fixture::part("k1", "switch", "SW1"));
-    doc.nets.push(Net {
-        id: "row".into(),
-        name: "ROW".into(),
-        pins: vec![Pin {
-            part_id: "k1".into(),
-            pad_id: "missing".into(),
-        }],
-    });
+    doc.nets.push(net("row", "ROW", "k1", "missing"));
     doc.boards.push(Board {
-        id: "board".into(),
-        name: "Board".into(),
         outline_ids: vec!["wrong".into()],
         part_ids: vec!["k1".into()],
         net_ids: vec!["row".into()],
         thickness: 0.0,
-        traces: vec![],
-        vias: vec![],
+        ..fixture::board("board", "Board")
     });
     let (bad, _) = scene(engine.open(doc.clone()));
     assert!(!bad.readiness.pcb);
@@ -63,8 +41,7 @@ fn pcb_readiness_checks_pads_outlines_and_thickness() {
 
 #[test]
 fn empty_board_subset_blocks_pcb() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.outline
         .push(fixture::rect("outer", 0.0, 0.0, 20.0, 20.0, Operation::Add));
     doc.outline.push(fixture::rect(
@@ -110,21 +87,13 @@ fn matrix_targets_board_and_preview_is_scoped() {
     engine.open(doc).unwrap();
     let mut target = matrix(1, 2);
     target.board_id = Some("right".into());
-    let preview = preview(engine.apply_edit(edit(
-        0,
-        EditPhase::Preview,
-        fixture::set_matrix(target.clone()),
-    )));
+    let preview = preview_edit(&mut engine, 0, fixture::set_matrix(target.clone()));
     assert_eq!(preview.board_contours[1].contours.len(), 1);
     assert!(preview.board_contours[0].contours.is_empty());
     assert!(preview.board_readiness[1].pcb);
     assert!(!preview.board_readiness[0].pcb);
     assert!(scene(engine.snapshot()).1.parts.is_empty());
-    let (_, placed) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(target.clone()),
-    )));
+    let (_, placed) = commit(&mut engine, 0, fixture::set_matrix(target.clone()));
     assert_eq!(placed.boards[1].part_ids.len(), 2);
     assert!(placed.boards[0].part_ids.is_empty());
     let OutlineFeature::PartEnvelope { part_ids, .. } = &placed.outline[1] else {
@@ -133,42 +102,25 @@ fn matrix_targets_board_and_preview_is_scoped() {
     assert_eq!(part_ids.len(), 2);
     let mut edit_matrix = target;
     edit_matrix.board_id = None;
-    let (_, updated) =
-        scene(engine.commit_edit(edit(1, EditPhase::Commit, fixture::set_matrix(edit_matrix))));
+    let (_, updated) = commit(&mut engine, 1, fixture::set_matrix(edit_matrix));
     assert_eq!(updated.matrices[0].board_id.as_deref(), Some("right"));
     assert_eq!(updated.boards[1].part_ids.len(), 2);
     let mut invalid = matrix(1, 1);
     invalid.board_id = Some("missing".into());
     assert!(
         engine
-            .commit_edit(edit(
-                2,
-                EditPhase::Commit,
-                EditOperation::SetMatrix {
-                    matrix: invalid,
-                    definitions: None,
-                }
-            ))
+            .commit_edit(edit(2, EditPhase::Commit, fixture::set_matrix(invalid)))
             .is_err()
     );
 }
 
 #[test]
 fn matrix_generates_stable_parts_and_one_undo_step() {
-    let mut engine = CoreEngine::new();
-    engine.open(matrix_doc()).unwrap();
-    let preview = preview(engine.apply_edit(edit(
-        0,
-        EditPhase::Preview,
-        fixture::set_matrix(matrix(2, 2)),
-    )));
+    let (mut engine, _, _) = open_engine(matrix_doc());
+    let preview = preview_edit(&mut engine, 0, fixture::set_matrix(matrix(2, 2)));
     assert_eq!(preview.transforms.len(), 4);
     assert!(scene(engine.snapshot()).1.parts.is_empty());
-    let (committed_scene, doc) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(matrix(2, 2)),
-    )));
+    let (committed_scene, doc) = commit(&mut engine, 0, fixture::set_matrix(matrix(2, 2)));
     assert_eq!(committed_scene.revision, 1);
     assert_eq!(
         doc.matrices[0].part_ids,
@@ -196,31 +148,12 @@ fn replacing_matrix_switch_remaps_existing_terminal_nets_and_undoes() {
     doc.definitions[0].pads = ["one", "two"].iter().enumerate().map(|(i, id)| serde_json::from_value(serde_json::json!({
         "id": id, "number": (i + 1).to_string(), "at": {"x": i, "y": 0}, "size": {"x": 1, "y": 1}, "shape": "circle"
     })).unwrap()).collect();
-    let mut engine = CoreEngine::new();
-    engine.open(doc).unwrap();
-    let (_, mut placed) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(matrix(1, 1)),
-    )));
+    let (mut engine, _, _) = open_engine(doc);
+    let (_, mut placed) = commit(&mut engine, 0, fixture::set_matrix(matrix(1, 1)));
     let id = placed.parts[0].id.clone();
-    placed.nets.push(Net {
-        id: "external".into(),
-        name: "ROW0".into(),
-        pins: vec![Pin {
-            part_id: id.clone(),
-            pad_id: "one".into(),
-        }],
-    });
+    placed.nets.push(net("external", "ROW0", &id, "one"));
     placed.boards[0].net_ids.push("external".into());
-    placed.nets.push(Net {
-        id: "external-column".into(),
-        name: "COL0".into(),
-        pins: vec![Pin {
-            part_id: id.clone(),
-            pad_id: "two".into(),
-        }],
-    });
+    placed.nets.push(net("external-column", "COL0", &id, "two"));
     placed.boards[0].net_ids.push("external-column".into());
     engine.open(placed.clone()).unwrap();
     let mut replacement = placed.definitions[0].clone();
@@ -253,14 +186,14 @@ fn replacing_matrix_switch_remaps_existing_terminal_nets_and_undoes() {
             ))
             .is_err()
     );
-    let (_, changed) = scene(engine.commit_edit(edit(
+    let (_, changed) = commit(
+        &mut engine,
         placed.revision,
-        EditPhase::Commit,
         EditOperation::SetMatrix {
             matrix: incoming,
             definitions: Some(vec![replacement]),
         },
-    )));
+    );
     assert_eq!(
         changed
             .nets
@@ -280,24 +213,14 @@ fn replacing_matrix_switch_remaps_existing_terminal_nets_and_undoes() {
 
 #[test]
 fn grouped_matrix_cell_actions_are_atomic_across_unlinked_matrices() {
-    let mut engine = CoreEngine::new();
-    engine.open(matrix_doc()).unwrap();
-    let (_, doc) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(matrix(1, 2)),
-    )));
+    let (mut engine, _, _) = open_engine(matrix_doc());
+    let (_, doc) = commit(&mut engine, 0, fixture::set_matrix(matrix(1, 2)));
     let mut other = matrix(1, 2);
     other.id = "other".into();
     other.origin.x = 60.0;
-    let (_, before) = scene(engine.commit_edit(edit(
-        doc.revision,
-        EditPhase::Commit,
-        fixture::set_matrix(other),
-    )));
+    let (_, before) = commit(&mut engine, doc.revision, fixture::set_matrix(other));
     let operation = serde_json::from_value(serde_json::json!({"kind":"set-matrix-cells-enabled", "cells":{"main":[[0,0]],"other":[[0,1]]}, "enabled":false})).expect("Core must support grouped matrix enable changes atomically");
-    let (geometry, disabled) =
-        scene(engine.commit_edit(edit(before.revision, EditPhase::Commit, operation)));
+    let (geometry, disabled) = commit(&mut engine, before.revision, operation);
     assert!(
         geometry
             .matrix_scenes
@@ -311,8 +234,7 @@ fn grouped_matrix_cell_actions_are_atomic_across_unlinked_matrices() {
             .all(|matrix| matrix.part_ids.len() == 1)
     );
     let operation = serde_json::from_value(serde_json::json!({"kind":"set-matrix-cells-enabled", "cells":{"main":[[0,0]],"other":[[0,1]]}, "enabled":true})).unwrap();
-    let (_, enabled) =
-        scene(engine.commit_edit(edit(disabled.revision, EditPhase::Commit, operation)));
+    let (_, enabled) = commit(&mut engine, disabled.revision, operation);
     assert!(
         enabled
             .matrices
@@ -320,8 +242,7 @@ fn grouped_matrix_cell_actions_are_atomic_across_unlinked_matrices() {
             .all(|matrix| matrix.part_ids.len() == 2)
     );
     let operation = serde_json::from_value(serde_json::json!({"kind":"remove-selected-matrix-cells", "cells":{"main":[[0,0]],"other":[[0,1]]}})).expect("Core must delete a grouped selection atomically");
-    let (geometry, deleted) =
-        scene(engine.commit_edit(edit(enabled.revision, EditPhase::Commit, operation)));
+    let (geometry, deleted) = commit(&mut engine, enabled.revision, operation);
     assert!(
         geometry
             .matrix_scenes
@@ -351,19 +272,11 @@ fn undo_retains_only_the_latest_hundred_commits() {
         .push(fixture::part("part-0", "catalog:unused", "P0"));
     let (_, mut document) = scene(engine.open(seed));
     for index in 1..=101 {
-        (_, document) = scene(engine.commit_edit(edit(
+        (_, document) = commit(
+            &mut engine,
             document.revision,
-            EditPhase::Commit,
-            EditOperation::MoveParts {
-                positions: vec![Position {
-                    id: "part-0".into(),
-                    at: Vec2 {
-                        x: index as f64,
-                        y: 0.0,
-                    },
-                }],
-            },
-        )));
+            move_key("part-0", index as f64, 0.0),
+        );
     }
     for _ in 0..100 {
         (_, document) = scene(engine.undo());
@@ -375,16 +288,7 @@ fn undo_retains_only_the_latest_hundred_commits() {
     }
     assert_eq!(document.parts[0].pose.at.x, 101.0);
     (_, document) = scene(engine.undo());
-    scene(engine.commit_edit(edit(
-        document.revision,
-        EditPhase::Commit,
-        EditOperation::MoveParts {
-            positions: vec![Position {
-                id: "part-0".into(),
-                at: Vec2 { x: 0.5, y: 0.0 },
-            }],
-        },
-    )));
+    commit(&mut engine, document.revision, move_key("part-0", 0.5, 0.0));
     assert!(engine.redo().is_err());
     scene(engine.open(ProjectDoc::empty("fresh", "Fresh")));
     assert!(engine.undo().is_err());

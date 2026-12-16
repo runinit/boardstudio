@@ -1,7 +1,9 @@
 //! Typed Core sessions and reply assertions used by integration tests.
 
 use super::fixture;
-use boardstudio_core::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+use boardstudio_core::mechanical::change::{
+    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+};
 use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome, model::*};
 use serde_json::Value;
 
@@ -18,6 +20,10 @@ pub(crate) fn instance_target(id: &str) -> MechanicalTarget {
     MechanicalTarget::Instance {
         instance_id: id.into(),
     }
+}
+
+pub(crate) fn dimension_change(field: MechanicalDimension, value: f64) -> MechanicalChange {
+    MechanicalChange::SetDimension { field, value }
 }
 
 pub(crate) fn wire_commit_to(

@@ -16,19 +16,15 @@ fn battery_follow_underside_toggles_and_requires_an_envelope() {
 
     doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
         cable_width: Some(2.0),
-        size: Vec3 {
-            x: 30.0,
-            y: 20.0,
-            z: 6.0,
-        },
-        at: Vec2 { x: 0.0, y: 0.0 },
-        cable_exit: Vec2 { x: 0.0, y: 0.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_core::model::BatteryPlacement::Manual,
+        ..fixture::battery(
+            Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 0.0, y: 0.0 },
+        )
     });
     assert_eq!(
         apply_change(
@@ -86,10 +82,7 @@ fn dimensions_apply_and_report_the_configuration_owner() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 3.0,
-            },
+            session::dimension_change(MechanicalDimension::WallThickness, 3.0),
         )
         .unwrap(),
         vec!["board"]
@@ -98,10 +91,7 @@ fn dimensions_apply_and_report_the_configuration_owner() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::BottomThickness,
-                value: 2.5,
-            },
+            session::dimension_change(MechanicalDimension::BottomThickness, 2.5),
         )
         .bottom_thickness,
         2.5
@@ -109,10 +99,7 @@ fn dimensions_apply_and_report_the_configuration_owner() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::PcbThickness,
-                value: 1.2,
-            },
+            session::dimension_change(MechanicalDimension::PcbThickness, 1.2),
         )
         .pcb_thickness,
         1.2
@@ -125,10 +112,7 @@ fn a_change_equal_to_the_accepted_value_is_a_no_op() {
     let before = stored(&doc).clone();
     let changed = apply_change(
         &mut doc,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: 2.0,
-        },
+        session::dimension_change(MechanicalDimension::WallThickness, 2.0),
     )
     .unwrap();
     assert!(changed.is_empty());
@@ -142,10 +126,7 @@ fn malformed_dimensions_error_and_mutate_nothing() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: -1.0,
-            },
+            session::dimension_change(MechanicalDimension::WallThickness, -1.0),
         )
         .is_err()
     );
@@ -236,19 +217,15 @@ fn enabling_a_wired_battery_uses_reference_defaults_and_preserves_other_settings
         after.battery,
         Some(MechanicalBattery {
             cable_width: Some(2.0),
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            at: Vec2 { x: 0.0, y: 0.0 },
-            cable_exit: Vec2 { x: 0.0, y: 0.0 },
-            angle_deg: 0.0,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_core::model::BatteryPlacement::Manual,
+            ..fixture::battery(
+                Vec3 {
+                    x: 30.0,
+                    y: 20.0,
+                    z: 6.0
+                },
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 0.0, y: 0.0 }
+            )
         })
     );
     assert_eq!(after.board_id, before.board_id);
@@ -265,22 +242,15 @@ fn enabling_a_wired_battery_uses_reference_defaults_and_preserves_other_settings
 #[test]
 fn removing_a_battery_preserves_all_non_battery_settings() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
-        cable_width: None,
-        size: Vec3 {
+    doc.mechanical.as_mut().unwrap().battery = Some(fixture::battery(
+        Vec3 {
             x: 42.0,
             y: 18.0,
             z: 5.0,
         },
-        at: Vec2 { x: 8.0, y: -3.0 },
-        cable_exit: Vec2 { x: 40.0, y: -3.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_core::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: 8.0, y: -3.0 },
+        Vec2 { x: 40.0, y: -3.0 },
+    ));
     let before = stored(&doc).clone();
 
     let changed = apply_change(
@@ -312,22 +282,15 @@ fn removing_a_battery_preserves_all_non_battery_settings() {
 #[test]
 fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
-        cable_width: None,
-        size: Vec3 {
+    doc.mechanical.as_mut().unwrap().battery = Some(fixture::battery(
+        Vec3 {
             x: 30.0,
             y: 20.0,
             z: 6.0,
         },
-        at: Vec2 { x: 0.0, y: 0.0 },
-        cable_exit: Vec2 { x: 0.0, y: 0.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_core::model::BatteryPlacement::Manual,
-    });
+        Vec2 { x: 0.0, y: 0.0 },
+        Vec2 { x: 0.0, y: 0.0 },
+    ));
     // The 52-variant flat dimensions collapse into the typed variants:
     // size fields fold into one `SetSize`, position/exit into `SetPlacement`.
     let size = stored(&doc).battery.as_ref().unwrap().size;
@@ -364,19 +327,15 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
         stored(&doc).battery,
         Some(MechanicalBattery {
             cable_width: Some(2.5),
-            size: Vec3 {
-                x: 31.0,
-                y: 21.0,
-                z: 7.0,
-            },
-            at: Vec2 { x: -12.0, y: 13.0 },
-            cable_exit: Vec2 { x: 30.0, y: -5.0 },
-            angle_deg: 0.0,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_core::model::BatteryPlacement::Manual,
+            ..fixture::battery(
+                Vec3 {
+                    x: 31.0,
+                    y: 21.0,
+                    z: 7.0
+                },
+                Vec2 { x: -12.0, y: 13.0 },
+                Vec2 { x: 30.0, y: -5.0 }
+            )
         })
     );
 
@@ -414,13 +373,7 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
 #[test]
 fn wireless_transport_rejects_a_manual_battery_toggle() {
     let mut doc = document();
-    doc.hardware = Some(HardwareConfiguration {
-        topology: HardwareTopology::Unibody,
-        transport: HardwareTransport::Wireless,
-        instances: vec![],
-        boards: vec![],
-        pairs: vec![],
-    });
+    doc.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
 
     assert!(
         apply_change(
@@ -438,19 +391,15 @@ fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
     let mut doc = document();
     doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
         cable_width: Some(2.0),
-        size: Vec3 {
-            x: 30.0,
-            y: 20.0,
-            z: 6.0,
-        },
-        at: Vec2 { x: 10.0, y: 5.0 },
-        cable_exit: Vec2 { x: 22.0, y: 5.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: boardstudio_core::model::BatteryPlacement::Manual,
+        ..fixture::battery(
+            Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            Vec2 { x: 10.0, y: 5.0 },
+            Vec2 { x: 22.0, y: 5.0 },
+        )
     });
     let turned = set(
         &mut doc,
@@ -502,12 +451,7 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
     // The 8 retired `SetClosure*` field setters now ride on `SetArchitecture`:
     // every hardware field is authored inside the gasket closure spec, and the
     // architecture validation rejects out-of-range values in the same commit.
-    fn architecture_with(mutate: impl FnOnce(&mut InternalClosureHardware)) -> MechanicalChange {
-        let mut hardware = CaseClosureSpec::default_screws()
-            .screw_hardware()
-            .expect("default screw hardware")
-            .clone();
-        mutate(&mut hardware);
+    fn gasket_architecture(hardware: InternalClosureHardware) -> MechanicalChange {
         MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
@@ -522,6 +466,14 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
             two_piece: None,
         })
     }
+    fn architecture_with(mutate: impl FnOnce(&mut InternalClosureHardware)) -> MechanicalChange {
+        let mut hardware = CaseClosureSpec::default_screws()
+            .screw_hardware()
+            .expect("default screw hardware")
+            .clone();
+        mutate(&mut hardware);
+        gasket_architecture(hardware)
+    }
     fn current(doc: &ProjectDoc) -> InternalClosureHardware {
         screw_hardware_of(stored(doc)).clone()
     }
@@ -535,22 +487,7 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
         // that follows a screw-length change).
         let mut hardware = current(doc);
         mutate(&mut hardware);
-        set(
-            doc,
-            MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
-                style: GasketStyle::PoronStrip,
-                carrier: GasketCarrier::Plate,
-                plate_mode: PlateMode::Plated,
-                compression: GasketCompressionSpec::poron_default(),
-                closure: CaseClosureSpec::Screws {
-                    hardware_id: None,
-                    hardware: Box::new(hardware),
-                },
-                tuning: GasketTuningSpec::default(),
-                pad: GasketPadSpec::default(),
-                two_piece: None,
-            }),
-        )
+        set(doc, gasket_architecture(hardware))
     }
 
     apply_hardware(&mut doc, |hardware| hardware.drive = ScrewDrive::Torx);

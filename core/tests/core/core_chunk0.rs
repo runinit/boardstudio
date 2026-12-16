@@ -1,14 +1,10 @@
 use super::*;
 use crate::support::fixture;
-use crate::support::session::{
-    builders::{move_key, offset_constraint},
-    open_engine,
-};
+use crate::support::session::builders::offset_constraint;
 
 #[test]
 fn union_difference_make_one_hole() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.outline
         .push(fixture::rect("left", -5.0, 0.0, 20.0, 20.0, Operation::Add));
     doc.outline
@@ -30,45 +26,22 @@ fn union_difference_make_one_hole() {
 
 #[test]
 fn duplicate_pad_nets_and_invalid_case_block_readiness() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.outline
         .push(fixture::rect("edge", 0.0, 0.0, 20.0, 20.0, Operation::Add));
     doc.definitions.push(PartDefinition {
-        pads: vec![Pad {
-            id: "p".into(),
-            number: "1".into(),
-            at: Vec2 { x: 0.0, y: 0.0 },
-            size: Vec2 { x: 1.0, y: 1.0 },
-            shape: PadShape::Rect,
-            drill: None,
-            plated: None,
-            side: None,
-            rotation: None,
-            net_id: None,
-        }],
+        pads: vec![pad("p", "1", PadShape::Rect)],
         ..fixture::part_definition("part", "Part", PartKind::Custom)
     });
     doc.parts.push(fixture::part("u1", "part", "U1"));
     for id in ["a", "b"] {
-        doc.nets.push(Net {
-            id: id.into(),
-            name: id.into(),
-            pins: vec![Pin {
-                part_id: "u1".into(),
-                pad_id: "p".into(),
-            }],
-        });
+        doc.nets.push(net(id, id, "u1", "p"));
     }
     doc.boards.push(Board {
-        id: "board".into(),
-        name: "Board".into(),
         outline_ids: vec!["edge".into()],
         part_ids: vec!["u1".into()],
         net_ids: vec!["a".into(), "b".into()],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
+        ..fixture::board("board", "Board")
     });
     let (bad, _) = scene(engine.open(doc.clone()));
     assert!(!bad.readiness.pcb);
@@ -86,8 +59,7 @@ fn duplicate_pad_nets_and_invalid_case_block_readiness() {
 
 #[test]
 fn board_contours_follow_each_boards_authored_order() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.outline.push(fixture::rect(
         "left",
         -20.0,
@@ -151,14 +123,13 @@ fn add_part_accepts_definition_and_selected_layout_atomically() {
     part.id = "board/custom-switch".into();
     part.definition_id = definition.id.clone();
     part.reference = "SW99".into();
-    let operation = EditOperation::AddPart {
-        part: part.clone(),
-        board_id: Some("board".into()),
-        definition: Some(definition.clone()),
-        layout_id: Some("left-layout".into()),
-    };
-    let (_, added) =
-        scene(engine.commit_edit(edit(document.revision, EditPhase::Commit, operation)));
+    let operation = add_part(
+        part.clone(),
+        Some("board".into()),
+        Some(definition.clone()),
+        Some("left-layout".into()),
+    );
+    let (_, added) = commit(&mut engine, document.revision, operation);
     assert_eq!(
         added
             .definitions
@@ -172,10 +143,7 @@ fn add_part_accepts_definition_and_selected_layout_atomically() {
         added
             .layouts
             .iter()
-            .find(|layout| layout.id == "left-layout")
-            .unwrap()
-            .part_ids
-            .contains(&part.id)
+            .any(|layout| layout.id == "left-layout" && layout.part_ids.contains(&part.id))
     );
     assert!(added.outline.iter().any(|feature| matches!(feature, OutlineFeature::PartEnvelope { id, part_ids, .. } if id == "edge" && part_ids.contains(&part.id))));
 }
@@ -187,16 +155,16 @@ fn add_part_reuses_identical_definition_without_duplicate_registration() {
     let mut part = document.parts[0].clone();
     part.id = "board/reused-definition".into();
     part.reference = "REUSE1".into();
-    let (_, added) = scene(engine.commit_edit(edit(
+    let (_, added) = commit(
+        &mut engine,
         document.revision,
-        EditPhase::Commit,
-        EditOperation::AddPart {
-            part: part.clone(),
-            board_id: Some("board".into()),
-            definition: Some(definition.clone()),
-            layout_id: Some("left-layout".into()),
-        },
-    )));
+        add_part(
+            part.clone(),
+            Some("board".into()),
+            Some(definition.clone()),
+            Some("left-layout".into()),
+        ),
+    );
     assert_eq!(
         added
             .definitions
@@ -211,10 +179,7 @@ fn add_part_reuses_identical_definition_without_duplicate_registration() {
         added
             .layouts
             .iter()
-            .find(|layout| layout.id == "left-layout")
-            .unwrap()
-            .part_ids
-            .contains(&part.id)
+            .any(|layout| layout.id == "left-layout" && layout.part_ids.contains(&part.id))
     );
 }
 
@@ -234,12 +199,12 @@ fn add_part_refuses_conflicting_definitions_and_invalid_layouts() {
         let reply = engine.commit_edit(edit(
             document.revision,
             EditPhase::Commit,
-            EditOperation::AddPart {
+            add_part(
                 part,
-                board_id: Some("board".into()),
+                Some("board".into()),
                 definition,
-                layout_id: Some(layout_id.into()),
-            },
+                Some(layout_id.into()),
+            ),
         ));
         assert!(reply.is_err(), "{reply:?}");
         let (_, after_refusal) = scene(engine.snapshot());
@@ -257,32 +222,13 @@ fn matrix_shrink_discards_out_of_bounds_edits() {
     value.row_layout.resize_with(6, Default::default);
     value.column_layout.resize_with(7, Default::default);
     value.cells = vec![MatrixCell {
-        shift: None,
-        bend: None,
-        deleted: false,
-        assemblies_local: None,
-        row: 5,
-        column: 0,
-        enabled: true,
-
-        definition_id: None,
-        variant: None,
         offset: Some(Vec2 { x: 2.0, y: 0.0 }),
-        rotation: None,
-        assemblies: vec![],
+        ..fixture::cell(5, 0)
     }];
-    let (_, original) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(value.clone()),
-    )));
+    let (_, original) = commit(&mut engine, 0, fixture::set_matrix(value.clone()));
     value.rows = 5;
     value.columns = 6;
-    let (_, shrunk) = scene(engine.commit_edit(edit(
-        original.revision,
-        EditPhase::Commit,
-        fixture::set_matrix(value),
-    )));
+    let (_, shrunk) = commit(&mut engine, original.revision, fixture::set_matrix(value));
     assert_eq!(shrunk.matrices[0].row_layout.len(), 5);
     assert_eq!(shrunk.matrices[0].column_layout.len(), 6);
     assert!(shrunk.matrices[0].cells.is_empty());
@@ -320,8 +266,7 @@ fn matrix_edit_preserves_moved_member_and_prunes_removed() {
         fixture::set_matrix(matrix(2, 2)),
     ));
     let moved_id = "matrix/main/r0c0";
-    let (_, moved) =
-        scene(engine.commit_edit(edit(1, EditPhase::Commit, move_key(moved_id, 5.0, 7.0))));
+    let (_, moved) = commit(&mut engine, 1, move_key(moved_id, 5.0, 7.0));
     assert_eq!(
         moved.matrices[0].cells[0].offset,
         Some(Vec2 { x: 5.0, y: 7.0 })
@@ -335,8 +280,7 @@ fn matrix_edit_preserves_moved_member_and_prunes_removed() {
     let mut changed = moved.matrices[0].clone();
     changed.rows = 1;
     changed.origin = Vec2 { x: 100.0, y: 50.0 };
-    let (_, doc) =
-        scene(engine.commit_edit(edit(2, EditPhase::Commit, fixture::set_matrix(changed))));
+    let (_, doc) = commit(&mut engine, 2, fixture::set_matrix(changed));
     assert_eq!(doc.parts.len(), 2);
     assert_eq!(
         fixture::part_by_id(&doc, moved_id).pose.at,
@@ -356,8 +300,7 @@ fn matrix_edit_preserves_moved_member_and_prunes_removed() {
 
 #[test]
 fn constraint_preview_commit_and_undo() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     for id in ["source", "target"] {
         doc.parts.push(fixture::part(id, "switch", id));
     }
@@ -366,7 +309,7 @@ fn constraint_preview_commit_and_undo() {
     let (_, opened) = scene(engine.open(doc));
     assert_eq!(opened.parts[1].pose.at.x, 10.0);
     let op = move_key("source", 5.0, 0.0);
-    let preview = preview(engine.apply_edit(edit(0, EditPhase::Preview, op.clone())));
+    let preview = preview_edit(&mut engine, 0, op.clone());
     assert!(preview.changed_ids.contains(&"target".into()));
     assert_eq!(
         preview
@@ -383,13 +326,12 @@ fn constraint_preview_commit_and_undo() {
         fixture::outline_snapshot(&mut engine).parts[1].pose.at.x,
         10.0
     );
-    let (_, committed) = scene(engine.commit_edit(edit(0, EditPhase::Commit, op.clone())));
+    let (_, committed) = commit(&mut engine, 0, op.clone());
     assert_eq!(committed.parts[1].pose.at.x, 15.0);
     assert!(engine.commit_edit(edit(0, EditPhase::Commit, op)).is_err());
     let (_, undone) = scene(engine.undo());
     assert_eq!(undone.parts[1].pose.at.x, 10.0);
-    let (_, moved) =
-        scene(engine.commit_edit(edit(2, EditPhase::Commit, move_key("target", 8.0, 0.0))));
+    let (_, moved) = commit(&mut engine, 2, move_key("target", 8.0, 0.0));
     assert_eq!(moved.parts[1].pose.at.x, 8.0);
     let (_, restored) = scene(engine.undo());
     assert_eq!(restored.parts[1].pose.at.x, 10.0);
@@ -403,8 +345,7 @@ fn matrix_cumulative_stagger_splay_survive_growth_and_serialization() {
     value.column_layout.resize_with(2, Default::default);
     value.column_layout[1].stagger = 5.0;
     value.column_layout[1].splay = 90.0;
-    let (_, doc) =
-        scene(engine.commit_edit(edit(0, EditPhase::Commit, fixture::set_matrix(value))));
+    let (_, doc) = commit(&mut engine, 0, fixture::set_matrix(value));
     let key = fixture::part_by_id(&doc, "matrix/main/r1c1");
     assert!(key.pose.at.x.abs() < 1e-9);
     assert!((key.pose.at.y - 5.0).abs() < 1e-9);
@@ -421,16 +362,14 @@ fn matrix_cumulative_stagger_splay_survive_growth_and_serialization() {
     let mut value = reopened.matrices[0].clone();
     value.columns = 4;
     value.mirror = Some(Mirror::Y);
-    let (_, grown) =
-        scene(engine.commit_edit(edit(1, EditPhase::Commit, fixture::set_matrix(value))));
+    let (_, grown) = commit(&mut engine, 1, fixture::set_matrix(value));
     let key = fixture::part_by_id(&grown, "matrix/main/r0c3");
     assert!((key.pose.at.x - 20.0).abs() < 1e-9);
     assert!((key.pose.at.y + 45.0).abs() < 1e-9);
     assert_eq!(key.pose.rotation, -90.0);
     let mut value = grown.matrices[0].clone();
     value.columns = 1;
-    let (_, shrunk) =
-        scene(engine.commit_edit(edit(2, EditPhase::Commit, fixture::set_matrix(value))));
+    let (_, shrunk) = commit(&mut engine, 2, fixture::set_matrix(value));
     assert_eq!(
         shrunk.matrices[0]
             .column_layout
@@ -457,12 +396,12 @@ fn deleting_matrix_cells_removes_geometry_and_assembly_but_disabled_cells_stay()
         {"row":0,"column":0,"enabled":true,"assemblies":[{"id":"led","definitionId":"switch","offset":{"x":0,"y":4}}]},
         {"row":0,"column":1,"enabled":false}
     ])).unwrap();
-    scene(engine.commit_edit(edit(0, EditPhase::Commit, fixture::set_matrix(value))));
+    commit(&mut engine, 0, fixture::set_matrix(value));
     let operation = EditOperation::RemoveMatrixCells {
         matrix_id: "main".into(),
         cells: vec![(0, 0)],
     };
-    let (geometry, doc) = scene(engine.commit_edit(edit(1, EditPhase::Commit, operation)));
+    let (geometry, doc) = commit(&mut engine, 1, operation);
     assert!(
         !doc.parts
             .iter()
@@ -491,11 +430,7 @@ fn deleting_matrix_cells_removes_geometry_and_assembly_but_disabled_cells_stay()
 #[test]
 fn deleting_matrix_row_remaps_nets_constraints_keycaps_and_direct_wiring() {
     let (mut engine, _, _) = open_engine(matrix_doc());
-    let (_, mut doc) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(matrix(3, 1)),
-    )));
+    let (_, mut doc) = commit(&mut engine, 0, fixture::set_matrix(matrix(3, 1)));
     let mut probe = doc.parts[0].clone();
     probe.id = "probe".into();
     probe.reference = "PROBE".into();
@@ -544,14 +479,14 @@ fn deleting_matrix_row_remaps_nets_constraints_keycaps_and_direct_wiring() {
         ..Default::default()
     });
     engine.open(doc.clone()).unwrap();
-    let (_, compacted) = scene(engine.commit_edit(edit(
+    let (_, compacted) = commit(
+        &mut engine,
         doc.revision,
-        EditPhase::Commit,
         EditOperation::RemoveMatrixRow {
             matrix_id: "main".into(),
             row: 1,
         },
-    )));
+    );
     assert_eq!(
         compacted.nets[0].pins,
         vec![Pin {
@@ -582,8 +517,7 @@ fn deleting_matrix_key_detaches_inactive_outline_snapshots_in_world_coordinates(
             let mut value = matrix(if removal == 2 { 1 } else { 2 }, 1);
             value.origin = Vec2 { x: 100.0, y: 20.0 };
             value.rotation = Some(90.0);
-            let (_, mut doc) =
-                scene(engine.commit_edit(edit(0, EditPhase::Commit, fixture::set_matrix(value))));
+            let (_, mut doc) = commit(&mut engine, 0, fixture::set_matrix(value));
             doc.parts
                 .iter_mut()
                 .find(|part| part.id == "matrix/main/r0c0")
@@ -645,8 +579,7 @@ fn deleting_matrix_key_detaches_inactive_outline_snapshots_in_world_coordinates(
                     cells: vec![(0, 0)],
                 }
             };
-            let (_, deleted) =
-                scene(engine.commit_edit(edit(doc.revision, EditPhase::Commit, operation)));
+            let (_, deleted) = commit(&mut engine, doc.revision, operation);
             for snapshot in [
                 &deleted.board_outlines[0].versions[0].geometry,
                 deleted.board_outlines[0]

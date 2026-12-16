@@ -16,16 +16,88 @@ fn document() -> Value {
     doc
 }
 
+fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
+    vec![
+        Vec2 { x: x0, y: y0 },
+        Vec2 { x: x1, y: y0 },
+        Vec2 { x: x1, y: y1 },
+        Vec2 { x: x0, y: y1 },
+    ]
+}
+
 fn host_outline() -> Vec<Contour> {
     vec![Contour {
         hole: false,
-        points: vec![
-            Vec2 { x: -40.0, y: -40.0 },
-            Vec2 { x: 40.0, y: -40.0 },
-            Vec2 { x: 40.0, y: 40.0 },
-            Vec2 { x: -40.0, y: 40.0 },
-        ],
+        points: rect_points(-40.0, -40.0, 40.0, 40.0),
     }]
+}
+
+/// The resolved assembly, asserting the blocked gate the same way every
+/// board-support test does. Returned owned so callers keep plain indexing.
+fn resolved_assembly(doc: &Value, blocked: bool) -> Value {
+    let resolved = resolve_case(&mut CoreEngine::new(), "case", doc, host_outline());
+    let assembly = resolved["assembly"].clone();
+    assert_eq!(
+        assembly["generationBlocked"], blocked,
+        "{}",
+        assembly["diagnostics"]
+    );
+    assembly
+}
+
+/// The exported standoff body for the single `mh1` fixture mount, if any.
+fn standoff_body(assembly: &Value) -> Option<&Value> {
+    assembly["case"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|body| body["body"]["id"] == "module-standoff/module-1/mh1")
+}
+
+/// Whether any entry of a findings/diagnostics array matches.
+fn has_entry(items: &Value, matches: impl Fn(&Value) -> bool) -> bool {
+    items.as_array().unwrap().iter().any(matches)
+}
+
+/// The x/y extent of point values, for the standoff-width and drill-pattern
+/// assertions that each used to fold the same four extrema by hand.
+fn point_bounds(points: &[Value]) -> (f64, f64, f64, f64) {
+    let mut bounds = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for point in points {
+        let x = point["x"].as_f64().unwrap();
+        let y = point["y"].as_f64().unwrap();
+        bounds.0 = bounds.0.min(x);
+        bounds.1 = bounds.1.max(x);
+        bounds.2 = bounds.2.min(y);
+        bounds.3 = bounds.3.max(y);
+    }
+    bounds
+}
+
+fn host_export_plan(token: &str, project: ProjectDoc) -> ExportPlan {
+    artifact::kicad::prepare_export(PrepareExportRequest {
+        snapshot_token: token.into(),
+        expected_revision: 0,
+        document: project,
+        target: ExportTarget::Board {
+            board_id: "host".into(),
+        },
+        contours: host_outline(),
+        model_paths: Default::default(),
+    })
+    .unwrap()
+}
+
+fn finish(plan: ExportPlan) -> Result<ExportArtifact, ArtifactError> {
+    artifact::kicad::finish_export(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
 }
 
 #[test]
@@ -50,20 +122,9 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
     assert!((support_preview["body"]["z"].as_f64().unwrap() - 0.8).abs() < 1e-8);
     assert!((support_preview["body"]["thickness"].as_f64().unwrap() - 3.0).abs() < 1e-8);
 
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
-    let assembly = &resolved["assembly"];
-    assert_eq!(
-        assembly["generationBlocked"], false,
-        "{}",
-        assembly["diagnostics"]
-    );
+    let assembly = resolved_assembly(&doc, false);
 
-    let standoff = assembly["case"]["bodies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|body| body["body"]["id"] == "module-standoff/module-1/mh1")
-        .expect("a separate exported standoff body");
+    let standoff = standoff_body(&assembly).expect("a separate exported standoff body");
     assert_eq!(standoff["body"]["role"], "spacer");
     assert!((standoff["body"]["z"].as_f64().unwrap() - 0.0).abs() < 1e-8);
     assert!((standoff["body"]["thickness"].as_f64().unwrap() - 3.0).abs() < 1e-8);
@@ -74,15 +135,9 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
     );
     // BodyOp standoffs carry the annulus as contours + Extrude ops; verify the
     // real diameters from the settled contours.
-    let width_of = |points: &Vec<Value>| {
-        points
-            .iter()
-            .map(|p| p["x"].as_f64().unwrap())
-            .fold(f64::NEG_INFINITY, f64::max)
-            - points
-                .iter()
-                .map(|p| p["x"].as_f64().unwrap())
-                .fold(f64::INFINITY, f64::min)
+    let width_of = |points: &[Value]| {
+        let (min_x, max_x, _, _) = point_bounds(points);
+        max_x - min_x
     };
     let outer_contour = contours
         .iter()
@@ -130,60 +185,15 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
         })
         .expect("the host PCB reference has a hole at the transformed source mount");
     let hole_points = drilled_hole["points"].as_array().unwrap();
-    assert!(
-        (hole_points
-            .iter()
-            .map(|p| p["x"].as_f64().unwrap())
-            .fold(f64::INFINITY, f64::min)
-            - 23.6)
-            .abs()
-            < 0.05
-    );
-    assert!(
-        (hole_points
-            .iter()
-            .map(|p| p["x"].as_f64().unwrap())
-            .fold(f64::NEG_INFINITY, f64::max)
-            - 26.4)
-            .abs()
-            < 0.05
-    );
-    assert!(
-        (hole_points
-            .iter()
-            .map(|p| p["y"].as_f64().unwrap())
-            .fold(f64::INFINITY, f64::min)
-            + 11.4)
-            .abs()
-            < 0.05
-    );
-    assert!(
-        (hole_points
-            .iter()
-            .map(|p| p["y"].as_f64().unwrap())
-            .fold(f64::NEG_INFINITY, f64::max)
-            + 8.6)
-            .abs()
-            < 0.05
-    );
+    let (min_x, max_x, min_y, max_y) = point_bounds(hole_points);
+    assert!((min_x - 23.6).abs() < 0.05);
+    assert!((max_x - 26.4).abs() < 0.05);
+    assert!((min_y + 11.4).abs() < 0.05);
+    assert!((max_y + 8.6).abs() < 0.05);
 
     let project: ProjectDoc = serde_json::from_value(doc).unwrap();
-    let plan = artifact::kicad::prepare_export(PrepareExportRequest {
-        snapshot_token: "module-support-host-drill".into(),
-        expected_revision: 0,
-        document: project,
-        target: ExportTarget::Board {
-            board_id: "host".into(),
-        },
-        contours: host_outline(),
-        model_paths: Default::default(),
-    })
-    .unwrap();
-    let exported = artifact::kicad::finish_export(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
-    .unwrap();
+    let plan = host_export_plan("module-support-host-drill", project);
+    let exported = finish(plan).unwrap();
     let board = &exported
         .files
         .iter()
@@ -215,22 +225,7 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
             .iter()
             .any(|hole| {
                 let points = hole.as_array().unwrap();
-                let min_x = points
-                    .iter()
-                    .map(|p| p["x"].as_f64().unwrap())
-                    .fold(f64::INFINITY, f64::min);
-                let max_x = points
-                    .iter()
-                    .map(|p| p["x"].as_f64().unwrap())
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let min_y = points
-                    .iter()
-                    .map(|p| p["y"].as_f64().unwrap())
-                    .fold(f64::INFINITY, f64::min);
-                let max_y = points
-                    .iter()
-                    .map(|p| p["y"].as_f64().unwrap())
-                    .fold(f64::NEG_INFINITY, f64::max);
+                let (min_x, max_x, min_y, max_y) = point_bounds(points);
                 (min_x - 23.6).abs() < 0.01
                     && (max_x - 26.4).abs() < 0.01
                     && (min_y + 11.4).abs() < 0.01
@@ -247,19 +242,8 @@ fn board_attached_supports_contact_below_host_with_back_facing_module() {
     doc["modules"][0]["facingFace"] = json!("back");
     doc["modules"][0]["mountSupports"][0]["z"] = json!(-3.8);
 
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
-    let assembly = &resolved["assembly"];
-    assert_eq!(
-        assembly["generationBlocked"], false,
-        "{}",
-        assembly["diagnostics"]
-    );
-    let standoff = assembly["case"]["bodies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|body| body["body"]["id"] == "module-standoff/module-1/mh1")
-        .expect("a separate below-board standoff body");
+    let assembly = resolved_assembly(&doc, false);
+    let standoff = standoff_body(&assembly).expect("a separate below-board standoff body");
     assert!((standoff["body"]["z"].as_f64().unwrap() + 4.6).abs() < 1e-8);
     assert!((standoff["body"]["thickness"].as_f64().unwrap() - 3.0).abs() < 1e-8);
     let drilled_hole = assembly["pcbReference"]["contours"]
@@ -278,10 +262,7 @@ fn board_attached_supports_contact_below_host_with_back_facing_module() {
         })
         .expect("the below-module mount also becomes a host PCB drill");
     let points = drilled_hole["points"].as_array().unwrap();
-    let max_y = points
-        .iter()
-        .map(|p| p["y"].as_f64().unwrap())
-        .fold(f64::NEG_INFINITY, f64::max);
+    let (_, _, _, max_y) = point_bounds(points);
     assert!((max_y + 8.6).abs() < 0.05);
 }
 
@@ -294,47 +275,27 @@ fn invalid_board_standoff_endpoint_is_blocked_without_guessing_a_host_drill() {
         json!({"id":"modules","kind":"resolve-modules","document":doc.clone(),"boardId":"host"}),
     );
     assert!(
-        module_scene["result"]["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| {
-                finding["id"] == "module/module-1/host-drill"
-                    && finding["scope"] == "pcb"
-                    && finding["severity"] == "error"
-            }),
+        has_entry(&module_scene["result"]["findings"], |finding| {
+            finding["id"] == "module/module-1/host-drill"
+                && finding["scope"] == "pcb"
+                && finding["severity"] == "error"
+        }),
         "{}",
         module_scene["result"]["findings"]
     );
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
-    let assembly = &resolved["assembly"];
-    assert_eq!(
-        assembly["generationBlocked"], true,
+    let assembly = resolved_assembly(&doc, true);
+    assert!(
+        has_entry(&assembly["diagnostics"], |finding| {
+            finding["id"] == "mechanical:module/module-1/mount-support"
+                && finding["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("span the selected module-to-host gap")
+        }),
         "{}",
         assembly["diagnostics"]
     );
-    assert!(
-        assembly["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| {
-                finding["id"] == "mechanical:module/module-1/mount-support"
-                    && finding["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("span the selected module-to-host gap")
-            }),
-        "{}",
-        assembly["diagnostics"]
-    );
-    assert!(
-        !assembly["case"]["bodies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|body| { body["body"]["id"] == "module-standoff/module-1/mh1" })
-    );
+    assert!(standoff_body(&assembly).is_none());
     assert!(
         !assembly["pcbReference"]["contours"]
             .as_array()
@@ -363,64 +324,36 @@ fn missing_or_partial_board_mount_configuration_blocks_pcb_fabrication() {
             ]);
         } else {
             doc["modules"][0]["mountSupports"] = json!([]);
-            let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
-            let assembly = &resolved["assembly"];
-            assert_eq!(
-                assembly["generationBlocked"], true,
+            let assembly = resolved_assembly(&doc, true);
+            assert!(
+                has_entry(&assembly["diagnostics"], |finding| {
+                    finding["id"] == "module/module-1/board-support/mh1"
+                        && finding["scope"] == "pcb"
+                }),
                 "{}",
                 assembly["diagnostics"]
             );
-            assert!(
-                assembly["diagnostics"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|finding| {
-                        finding["id"] == "module/module-1/board-support/mh1"
-                            && finding["scope"] == "pcb"
-                    }),
-                "{}",
-                assembly["diagnostics"]
-            );
-            assert!(
-                !assembly["case"]["bodies"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|body| { body["body"]["id"] == "module-standoff/module-1/mh1" })
-            );
+            assert!(standoff_body(&assembly).is_none());
         }
 
         let project: ProjectDoc = serde_json::from_value(doc).unwrap();
-        let plan = artifact::kicad::prepare_export(PrepareExportRequest {
-            snapshot_token: if partial {
+        let plan = host_export_plan(
+            if partial {
                 "partial-module-support"
             } else {
                 "missing-module-support"
-            }
-            .into(),
-            expected_revision: 0,
-            document: project,
-            target: ExportTarget::Board {
-                board_id: "host".into(),
             },
-            contours: host_outline(),
-            model_paths: Default::default(),
-        })
-        .unwrap();
+            project,
+        );
         let preview = finish_board_preview(&plan);
         assert_eq!(preview["kind"], "preview-board", "{preview}");
         assert!(
-            preview["result"]["diagnostics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|diagnostic| {
-                    diagnostic
-                        .as_str()
-                        .unwrap()
-                        .contains("omits 1 unconfigured source mounting drill")
-                }),
+            has_entry(&preview["result"]["diagnostics"], |diagnostic| {
+                diagnostic
+                    .as_str()
+                    .unwrap()
+                    .contains("omits 1 unconfigured source mounting drill")
+            }),
             "{}",
             preview["result"]["diagnostics"]
         );
@@ -429,11 +362,9 @@ fn missing_or_partial_board_mount_configuration_blocks_pcb_fabrication() {
             expected_holes,
             "preview includes only configured host drills (partial={partial})"
         );
-        let error = artifact::kicad::finish_export(FinishExportRequest {
-            plan,
-            results: vec![],
-        })
-        .expect_err("a source-mounted board module cannot export an incomplete host-drill pattern");
+        let error = finish(plan).expect_err(
+            "a source-mounted board module cannot export an incomplete host-drill pattern",
+        );
         assert!(error.message.contains("Every source mount"), "{error:?}");
     }
 }
@@ -481,12 +412,7 @@ fn pinned_splitter_edge_mounts_keep_standoffs_with_partial_contact_warning() {
         "at":{"x":29,"y":20},"rotation":0,"gap":3,"attachment":"board","mountSupports":supports
     }]);
     let mut outline = host_outline();
-    outline[0].points = vec![
-        Vec2 { x: -60.0, y: -60.0 },
-        Vec2 { x: 60.0, y: -60.0 },
-        Vec2 { x: 60.0, y: 60.0 },
-        Vec2 { x: -60.0, y: 60.0 },
-    ];
+    outline[0].points = rect_points(-60.0, -60.0, 60.0, 60.0);
     let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, outline);
     let assembly = &resolved["assembly"];
     let support_findings = assembly["diagnostics"]
@@ -540,11 +466,9 @@ fn pinned_splitter_edge_mounts_keep_standoffs_with_partial_contact_warning() {
         "host NPTH geometry is retained for both source mounts"
     );
     assert!(
-        assembly["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| finding["id"] == "mechanical:module/splitter/gate/assembled-envelope"),
+        has_entry(&assembly["diagnostics"], |finding| {
+            finding["id"] == "mechanical:module/splitter/gate/assembled-envelope"
+        }),
         "source assembly qualification gates remain intact"
     );
 }
@@ -557,26 +481,16 @@ fn board_standoff_without_module_pcb_contact_is_blocked() {
     let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
     let assembly = &resolved["assembly"];
     assert!(
-        assembly["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| {
-                finding["id"] == "module/module-1/board-support/mh1"
-                    && finding["severity"] == "error"
-                    && finding["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("no meaningful contact")
-            }),
+        has_entry(&assembly["diagnostics"], |finding| {
+            finding["id"] == "module/module-1/board-support/mh1"
+                && finding["severity"] == "error"
+                && finding["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no meaningful contact")
+        }),
         "{}",
         assembly["diagnostics"]
     );
-    assert!(
-        !assembly["case"]["bodies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|body| { body["body"]["id"] == "module-standoff/module-1/mh1" })
-    );
+    assert!(standoff_body(assembly).is_none());
 }

@@ -5,7 +5,7 @@ fn indexed_containment_matches_linear_precision_and_boundaries() {
     verify();
 }
 
-fn verify() -> (usize, usize) {
+fn verify() {
     fn subdivide(corners: &[[f32; 2]], splits: usize) -> Vec<[f32; 2]> {
         let mut ring = Vec::new();
         for (&a, &b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
@@ -146,5 +146,4 @@ fn verify() -> (usize, usize) {
     outside_domain[0][1] = f32::INFINITY;
     assert!(EdgeIndex::new(&outside_domain).is_none());
     assert!(EdgeIndex::new(&[[-f32::MAX, 0.], [f32::MAX, 0.], [0., 1.]]).is_none());
-    (rings, triangles)
 }

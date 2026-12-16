@@ -3,8 +3,7 @@ use crate::support::fixture;
 
 #[test]
 fn preview_does_not_commit_and_stale_edit_fails() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.definitions.push(fixture::part_definition(
         "switch",
         "Switch",
@@ -12,30 +11,14 @@ fn preview_does_not_commit_and_stale_edit_fails() {
     ));
     doc.parts.push(fixture::part("k1", "switch", "SW1"));
     engine.open(doc).unwrap();
-    let op = EditOperation::MoveParts {
-        positions: vec![Position {
-            id: "k1".into(),
-            at: Vec2 { x: 10.0, y: 5.0 },
-        }],
-    };
-    let preview = preview(engine.apply_edit(edit(0, EditPhase::Preview, op.clone())));
+    let op = move_key("k1", 10.0, 5.0);
+    let preview = preview_edit(&mut engine, 0, op.clone());
     assert_eq!(preview.revision, 0);
     assert_eq!(preview.transforms[0].pose.at.x, 10.0);
     let (_, snapshot) = scene(engine.snapshot());
     assert_eq!(snapshot.parts[0].pose.at.x, 0.0);
     assert!(engine.undo().is_err());
-    let failed = EditOperation::MoveParts {
-        positions: vec![
-            Position {
-                id: "k1".into(),
-                at: Vec2 { x: 20.0, y: 0.0 },
-            },
-            Position {
-                id: "missing".into(),
-                at: Vec2::default(),
-            },
-        ],
-    };
+    let failed = move_parts(&[("k1", 20.0, 0.0), ("missing", 0.0, 0.0)]);
     assert!(
         engine
             .apply_edit(edit(0, EditPhase::Preview, failed))
@@ -43,7 +26,7 @@ fn preview_does_not_commit_and_stale_edit_fails() {
     );
     let (_, snapshot) = scene(engine.snapshot());
     assert_eq!(snapshot.parts[0].pose.at.x, 0.0);
-    let (committed, _) = scene(engine.commit_edit(edit(0, EditPhase::Commit, op.clone())));
+    let (committed, _) = commit(&mut engine, 0, op.clone());
     assert_eq!(committed.revision, 1);
     assert!(engine.commit_edit(edit(0, EditPhase::Commit, op)).is_err());
 }
@@ -51,15 +34,14 @@ fn preview_does_not_commit_and_stale_edit_fails() {
 #[test]
 fn undo_redo_increments_revision() {
     use boardstudio_core::electrical::ElectricalMode;
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.boards.push(fixture::board("board", "Board"));
     scene(engine.open(doc));
     let op = EditOperation::SetWiringMode {
         board_id: "board".into(),
         mode: ElectricalMode::Direct,
     };
-    scene(engine.commit_edit(edit(0, EditPhase::Commit, op)));
+    commit(&mut engine, 0, op);
     let (undo, doc) = scene(engine.undo());
     assert_eq!(undo.revision, 2);
     assert!(doc.hardware.is_none());
@@ -77,16 +59,12 @@ fn mechanical_holes_do_not_need_pad_numbers() {
     doc.definitions[0].pads = vec!["center", "left", "right"]
         .into_iter()
         .map(|id| Pad {
-            id: id.into(),
             number: String::new(),
             at: Vec2::default(),
             size: Vec2 { x: 2.0, y: 2.0 },
-            shape: PadShape::Circle,
             drill: Some(2.0),
             plated: Some(false),
-            side: None,
-            rotation: None,
-            net_id: None,
+            ..pad(id, "", PadShape::Circle)
         })
         .collect();
     doc.parts.push(fixture::part("switch", "switch", "SW1"));
@@ -103,8 +81,7 @@ fn mechanical_holes_do_not_need_pad_numbers() {
 
 #[test]
 fn part_envelope_tracks_committed_move() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.definitions.push(PartDefinition {
         courtyard: vec![
             Vec2 { x: -1.0, y: -1.0 },
@@ -115,22 +92,11 @@ fn part_envelope_tracks_committed_move() {
         ..fixture::part_definition("switch", "Switch", PartKind::Switch)
     });
     doc.parts.push(fixture::part("k1", "switch", "SW1"));
-    doc.outline.push(OutlineFeature::PartEnvelope {
-        connections: vec![],
-        id: "boundary".into(),
-        part_ids: vec!["k1".into()],
-        settings: Default::default(),
-        margin: 1.0,
-        operation: Operation::Add,
-    });
+    doc.outline
+        .push(envelope("boundary", vec!["k1".into()], 1.0));
     let (before, _) = scene(engine.open(doc));
-    let op = EditOperation::MoveParts {
-        positions: vec![Position {
-            id: "k1".into(),
-            at: Vec2 { x: 10.0, y: 0.0 },
-        }],
-    };
-    let (after, _) = scene(engine.commit_edit(edit(0, EditPhase::Commit, op)));
+    let op = move_key("k1", 10.0, 0.0);
+    let (after, _) = commit(&mut engine, 0, op);
     let before_min = before.contours[0]
         .points
         .iter()
@@ -148,32 +114,20 @@ fn part_envelope_tracks_committed_move() {
 fn add_part_targets_board_and_removal_cleans_both_boards() {
     let mut engine = CoreEngine::new();
     let mut doc = matrix_doc();
-    doc.outline.push(OutlineFeature::PartEnvelope {
-        connections: vec![],
-        id: "right-edge".into(),
-        part_ids: vec![],
-        settings: Default::default(),
-        margin: 3.0,
-        operation: Operation::Add,
-    });
+    doc.outline.push(envelope("right-edge", vec![], 3.0));
     doc.boards.push(Board {
         outline_ids: vec!["right-edge".into()],
         ..fixture::board("right", "Right")
     });
     engine.open(doc).unwrap();
     let part = fixture::part("k1", "switch", "SW1");
-    let op = EditOperation::AddPart {
-        part: part.clone(),
-        board_id: Some("right".into()),
-        definition: None,
-        layout_id: None,
-    };
-    let preview = preview(engine.apply_edit(edit(0, EditPhase::Preview, op.clone())));
+    let op = add_part(part.clone(), Some("right".into()), None, None);
+    let preview = preview_edit(&mut engine, 0, op.clone());
     assert!(preview.board_readiness[1].pcb);
     assert!(!preview.board_readiness[0].pcb);
     assert!(scene(engine.snapshot()).1.parts.is_empty());
     assert!(engine.undo().is_err());
-    let (_, added) = scene(engine.commit_edit(edit(0, EditPhase::Commit, op)));
+    let (_, added) = commit(&mut engine, 0, op);
     assert!(added.boards[0].part_ids.is_empty());
     assert_eq!(added.boards[1].part_ids, vec!["k1"]);
     let OutlineFeature::PartEnvelope { part_ids: left, .. } = &added.outline[0] else {
@@ -187,12 +141,7 @@ fn add_part_targets_board_and_removal_cleans_both_boards() {
     };
     assert!(left.is_empty());
     assert_eq!(right, &vec!["k1"]);
-    let mut invalid = EditOperation::AddPart {
-        part,
-        board_id: Some("missing".into()),
-        definition: None,
-        layout_id: None,
-    };
+    let mut invalid = add_part(part, Some("missing".into()), None, None);
     assert!(
         engine
             .commit_edit(edit(1, EditPhase::Commit, invalid.clone()))
@@ -206,33 +155,24 @@ fn add_part_targets_board_and_removal_cleans_both_boards() {
             .commit_edit(edit(1, EditPhase::Commit, invalid))
             .is_err()
     );
-    let (_, removed) = scene(engine.commit_edit(edit(
+    let (_, removed) = commit(
+        &mut engine,
         1,
-        EditPhase::Commit,
         EditOperation::RemoveParts {
             ids: vec!["k1".into()],
         },
-    )));
+    );
     assert!(removed.boards.iter().all(|board| board.part_ids.is_empty()));
     assert!(removed.outline.iter().all(|feature| matches!(feature, OutlineFeature::PartEnvelope { part_ids, .. } if part_ids.is_empty())));
 }
 
 #[test]
 fn empty_definition_and_pad_ids_are_reported() {
-    let mut engine = CoreEngine::new();
-    let mut doc = ProjectDoc::empty("p", "Project");
+    let (mut engine, mut doc) = fresh();
     doc.definitions.push(PartDefinition {
         pads: vec![Pad {
-            id: "".into(),
-            number: "".into(),
-            at: Vec2 { x: 0.0, y: 0.0 },
-            size: Vec2 { x: 1.0, y: 1.0 },
-            shape: PadShape::Oval,
             drill: Some(f64::INFINITY),
-            plated: None,
-            side: None,
-            rotation: None,
-            net_id: None,
+            ..pad("", "", PadShape::Oval)
         }],
         ..fixture::part_definition("", "Custom", PartKind::Custom)
     });
@@ -260,12 +200,12 @@ fn add_part_refuses_definition_id_mismatch_without_mutation() {
     let reply = engine.commit_edit(edit(
         document.revision,
         EditPhase::Commit,
-        EditOperation::AddPart {
+        add_part(
             part,
-            board_id: Some("board".into()),
-            definition: Some(definition),
-            layout_id: Some("left-layout".into()),
-        },
+            Some("board".into()),
+            Some(definition),
+            Some("left-layout".into()),
+        ),
     ));
     assert!(reply.is_err(), "{reply:?}");
     let (_, after_refusal) = scene(engine.snapshot());
@@ -274,47 +214,18 @@ fn add_part_refuses_definition_id_mismatch_without_mutation() {
 
 #[test]
 fn matrix_cells_preserve_survivors_and_companions() {
-    let mut engine = CoreEngine::new();
-    engine.open(matrix_doc()).unwrap();
+    let (mut engine, _, _) = open_engine(matrix_doc());
     let mut value = matrix(2, 2);
-    {
-        let values = vec![Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 3.0, y: 0.0 }];
-        value
-            .row_layout
-            .resize_with(values.len().max(value.row_layout.len()), Default::default);
-        for record in &mut value.row_layout {
-            record.offset = Vec2::default();
-        }
-        for (record, value) in value.row_layout.iter_mut().zip(values) {
-            record.offset = value;
-        }
-    }
+    set_row_offsets(
+        &mut value,
+        vec![Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 3.0, y: 0.0 }],
+    );
     value.cells = vec![
         MatrixCell {
-            shift: None,
-            bend: None,
-            deleted: false,
-            assemblies_local: None,
-            row: 0,
-            column: 1,
             enabled: false,
-
-            definition_id: None,
-            variant: None,
-            offset: None,
-            rotation: None,
-            assemblies: vec![],
+            ..fixture::cell(0, 1)
         },
         MatrixCell {
-            shift: None,
-            bend: None,
-            deleted: false,
-            assemblies_local: None,
-            row: 1,
-            column: 0,
-            enabled: true,
-
-            definition_id: None,
             variant: Some("hotswap".into()),
             offset: Some(Vec2 { x: 2.0, y: 1.0 }),
             rotation: Some(10.0),
@@ -325,13 +236,10 @@ fn matrix_cells_preserve_survivors_and_companions() {
                 rotation: None,
                 side: None,
             }],
+            ..fixture::cell(1, 0)
         },
     ];
-    let (_, doc) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(value.clone()),
-    )));
+    let (_, doc) = commit(&mut engine, 0, fixture::set_matrix(value.clone()));
     assert_eq!(doc.matrices[0].part_ids.len(), 4);
     assert!(!doc.parts.iter().any(|part| part.id == "matrix/main/r0c1"));
     let host = doc
@@ -351,11 +259,7 @@ fn matrix_cells_preserve_survivors_and_companions() {
     assert!((companion.pose.at.y - 23.939231012048833).abs() < 1e-9);
     let reference = host.reference.clone();
     value.columns = 3;
-    let (_, grown) = scene(engine.commit_edit(edit(
-        1,
-        EditPhase::Commit,
-        fixture::set_matrix(value.clone()),
-    )));
+    let (_, grown) = commit(&mut engine, 1, fixture::set_matrix(value.clone()));
     assert_eq!(
         grown
             .parts
@@ -372,19 +276,18 @@ fn matrix_cells_preserve_survivors_and_companions() {
 fn matrix_registers_definitions_atomically() {
     let mut doc = matrix_doc();
     let definitions = std::mem::take(&mut doc.definitions);
-    let mut engine = CoreEngine::new();
-    engine.open(doc).unwrap();
+    let (mut engine, _, _) = open_engine(doc);
     let operation = EditOperation::SetMatrix {
         matrix: matrix(1, 1),
         definitions: Some(definitions),
     };
-    let projected = preview(engine.apply_edit(edit(0, EditPhase::Preview, operation.clone())));
+    let projected = preview_edit(&mut engine, 0, operation.clone());
     assert_eq!(projected.transforms.len(), 1);
     let (_, snapshot) = scene(engine.snapshot());
     assert!(snapshot.definitions.is_empty());
     assert!(snapshot.parts.is_empty());
     assert!(engine.undo().is_err());
-    let (_, placed) = scene(engine.commit_edit(edit(0, EditPhase::Commit, operation)));
+    let (_, placed) = commit(&mut engine, 0, operation);
     assert_eq!(placed.definitions.len(), 1);
     assert_eq!(placed.parts.len(), 1);
     let mut conflicting = placed.definitions[0].clone();
@@ -408,13 +311,11 @@ fn matrix_registers_definitions_atomically() {
 
 #[test]
 fn matrix_mirror_rotation_and_bad_dimensions() {
-    let mut engine = CoreEngine::new();
-    engine.open(matrix_doc()).unwrap();
+    let (mut engine, _, _) = open_engine(matrix_doc());
     let mut value = matrix(1, 2);
     value.mirror = Some(Mirror::X);
     value.rotation = Some(90.0);
-    let (_, doc) =
-        scene(engine.commit_edit(edit(0, EditPhase::Commit, fixture::set_matrix(value))));
+    let (_, doc) = commit(&mut engine, 0, fixture::set_matrix(value));
     let second = doc
         .parts
         .iter()
@@ -427,44 +328,24 @@ fn matrix_mirror_rotation_and_bad_dimensions() {
     bad_gap.edge_gap = Some(Vec2 { x: 19.0, y: 1.0 });
     assert!(
         engine
-            .commit_edit(edit(
-                1,
-                EditPhase::Commit,
-                EditOperation::SetMatrix {
-                    matrix: bad_gap,
-                    definitions: None,
-                }
-            ))
+            .commit_edit(edit(1, EditPhase::Commit, fixture::set_matrix(bad_gap)))
             .is_err()
     );
     let bad = matrix(0, 3);
     assert!(
         engine
-            .commit_edit(edit(
-                1,
-                EditPhase::Commit,
-                EditOperation::SetMatrix {
-                    matrix: bad,
-                    definitions: None,
-                }
-            ))
+            .commit_edit(edit(1, EditPhase::Commit, fixture::set_matrix(bad)))
             .is_err()
     );
 }
 
 #[test]
 fn deleting_matrix_removes_its_container_and_parts_in_one_edit() {
-    let mut engine = CoreEngine::new();
-    engine.open(matrix_doc()).unwrap();
-    let (_, before) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(matrix(2, 2)),
-    )));
+    let (mut engine, _, _) = open_engine(matrix_doc());
+    let (_, before) = commit(&mut engine, 0, fixture::set_matrix(matrix(2, 2)));
     let operation: EditOperation =
         serde_json::from_value(serde_json::json!({"kind":"remove-matrix", "id":"main"})).unwrap();
-    let (_, removed) =
-        scene(engine.commit_edit(edit(before.revision, EditPhase::Commit, operation)));
+    let (_, removed) = commit(&mut engine, before.revision, operation);
     assert!(removed.matrices.is_empty());
     assert!(
         !removed
@@ -478,19 +359,19 @@ fn deleting_matrix_removes_its_container_and_parts_in_one_edit() {
     let (_, deleted_again) = scene(engine.redo());
     assert!(deleted_again.matrices.is_empty());
     let (_, restored) = scene(engine.undo());
-    let (_, empty) = scene(engine.commit_edit(edit(
+    let (_, empty) = commit(
+        &mut engine,
         restored.revision,
-        EditPhase::Commit,
         EditOperation::RemoveParts {
             ids: restored.matrices[0].part_ids.clone(),
         },
-    )));
+    );
     assert!(empty.matrices[0].part_ids.is_empty());
-    let (_, removed_empty) = scene(engine.commit_edit(edit(
+    let (_, removed_empty) = commit(
+        &mut engine,
         empty.revision,
-        EditPhase::Commit,
         EditOperation::RemoveMatrix { id: "main".into() },
-    )));
+    );
     assert!(removed_empty.matrices.is_empty());
     let (_, restored_empty) = scene(engine.undo());
     assert_eq!(restored_empty.matrices, empty.matrices);
@@ -498,26 +379,21 @@ fn deleting_matrix_removes_its_container_and_parts_in_one_edit() {
 
 #[test]
 fn deleting_last_matrix_row_removes_matrix_and_key_metadata_and_is_undoable() {
-    let mut engine = CoreEngine::new();
-    engine.open(matrix_doc()).unwrap();
-    let (_, mut doc) = scene(engine.commit_edit(edit(
-        0,
-        EditPhase::Commit,
-        fixture::set_matrix(matrix(1, 1)),
-    )));
+    let (mut engine, _, _) = open_engine(matrix_doc());
+    let (_, mut doc) = commit(&mut engine, 0, fixture::set_matrix(matrix(1, 1)));
     doc.keymap = Some(KeymapConfiguration::default());
     doc.keymap.as_mut().unwrap().layers[0]
         .bindings
         .insert("matrix/main/r0c0".into(), KeyBinding::None);
     engine.open(doc.clone()).unwrap();
-    let (_, removed) = scene(engine.commit_edit(edit(
+    let (_, removed) = commit(
+        &mut engine,
         doc.revision,
-        EditPhase::Commit,
         EditOperation::RemoveMatrixRow {
             matrix_id: "main".into(),
             row: 0,
         },
-    )));
+    );
     assert!(removed.matrices.is_empty());
     assert!(removed.parts.is_empty());
     assert!(removed.keymap.unwrap().layers[0].bindings.is_empty());

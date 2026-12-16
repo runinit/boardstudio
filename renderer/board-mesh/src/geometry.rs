@@ -60,6 +60,15 @@ struct ClipRing {
     bounds: [f32; 4],
 }
 
+fn union_bounds(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
 fn bounds(points: &[[f32; 2]]) -> [f32; 4] {
     points.iter().fold(
         [
@@ -68,14 +77,7 @@ fn bounds(points: &[[f32; 2]]) -> [f32; 4] {
             f32::NEG_INFINITY,
             f32::NEG_INFINITY,
         ],
-        |b, p| {
-            [
-                b[0].min(p[0]),
-                b[1].min(p[1]),
-                b[2].max(p[0]),
-                b[3].max(p[1]),
-            ]
-        },
+        |b, p| union_bounds(b, [p[0], p[1], p[0], p[1]]),
     )
 }
 fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -87,17 +89,14 @@ fn tessellate_contours(
     fill_rule: lyon_tessellation::FillRule,
     context: &str,
 ) -> Result<VertexBuffers<[f32; 2], u32>, String> {
-    tessellate_contours_with(&mut FillTessellator::new(), contours, fill_rule, context)
-}
-
-fn tessellate_contours_with(
-    tessellator: &mut FillTessellator,
-    contours: &[BoardContour<'_>],
-    fill_rule: lyon_tessellation::FillRule,
-    context: &str,
-) -> Result<VertexBuffers<[f32; 2], u32>, String> {
     let mut buffers = VertexBuffers::new();
-    tessellate_contours_into(tessellator, &mut buffers, contours, fill_rule, context)?;
+    tessellate_contours_into(
+        &mut FillTessellator::new(),
+        &mut buffers,
+        contours,
+        fill_rule,
+        context,
+    )?;
     Ok(buffers)
 }
 
@@ -176,10 +175,7 @@ impl HoleGrid {
             if !hole.bounds.iter().all(|v| v.is_finite()) {
                 return None;
             }
-            grid_bounds[0] = grid_bounds[0].min(hole.bounds[0]);
-            grid_bounds[1] = grid_bounds[1].min(hole.bounds[1]);
-            grid_bounds[2] = grid_bounds[2].max(hole.bounds[2]);
-            grid_bounds[3] = grid_bounds[3].max(hole.bounds[3]);
+            grid_bounds = union_bounds(grid_bounds, hole.bounds);
         }
         let width = (grid_bounds[2] - grid_bounds[0]).max(f32::EPSILON);
         let height = (grid_bounds[3] - grid_bounds[1]).max(f32::EPSILON);
@@ -217,39 +213,36 @@ impl HoleGrid {
         (cx0, cx1, cy0, cy1)
     }
 
+    /// Flat cell indexes overlapping `bbox`, or `None` when the grid is disjoint.
     #[inline]
-    fn any_overlap(&self, bbox: [f32; 4], holes: &[ClipRing]) -> bool {
+    fn cells_in(&self, bbox: [f32; 4]) -> Option<impl Iterator<Item = usize>> {
         if !overlap(bbox, self.bounds) {
-            return false;
+            return None;
         }
         let (cx0, cx1, cy0, cy1) = self.clamped_range(bbox);
-        for cy in cy0..=cy1 {
-            let row = cy * HOLE_GRID_DIM;
-            for cx in cx0..=cx1 {
-                for &idx in &self.cells[row + cx] {
-                    if overlap(bbox, holes[idx].bounds) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        Some((cy0..=cy1).flat_map(move |cy| (cx0..=cx1).map(move |cx| cy * HOLE_GRID_DIM + cx)))
+    }
+
+    #[inline]
+    fn any_overlap(&self, bbox: [f32; 4], holes: &[ClipRing]) -> bool {
+        let Some(cells) = self.cells_in(bbox) else {
+            return false;
+        };
+        cells
+            .flat_map(|cell| self.cells[cell].iter())
+            .any(|&idx| overlap(bbox, holes[idx].bounds))
     }
 
     #[inline]
     fn collect_overlapping(&self, bbox: [f32; 4], holes: &[ClipRing], out: &mut Vec<usize>) {
         out.clear();
-        if !overlap(bbox, self.bounds) {
+        let Some(cells) = self.cells_in(bbox) else {
             return;
-        }
-        let (cx0, cx1, cy0, cy1) = self.clamped_range(bbox);
-        for cy in cy0..=cy1 {
-            let row = cy * HOLE_GRID_DIM;
-            for cx in cx0..=cx1 {
-                for &idx in &self.cells[row + cx] {
-                    if overlap(bbox, holes[idx].bounds) && !out.contains(&idx) {
-                        out.push(idx);
-                    }
+        };
+        for cell in cells {
+            for &idx in &self.cells[cell] {
+                if overlap(bbox, holes[idx].bounds) && !out.contains(&idx) {
+                    out.push(idx);
                 }
             }
         }
@@ -1137,17 +1130,10 @@ fn collect_board_mesh_feature_edges(
     thickness: f32,
     mut emit: impl FnMut([f32; 3], [f32; 3]),
 ) {
-    let key = |p: [f32; 3]| {
-        [
-            quantize_coord(p[0]),
-            quantize_coord(p[1]),
-            quantize_coord(p[2]),
-        ]
-    };
     let mut seen: std::collections::HashSet<([i32; 3], [i32; 3]), FxBuildHasher> =
         std::collections::HashSet::with_hasher(FxBuildHasher);
     let mut push = |mut a: [f32; 3], mut b: [f32; 3]| {
-        let (mut ka, mut kb) = (key(a), key(b));
+        let (mut ka, mut kb) = (quantize_point(a), quantize_point(b));
         if ka == kb {
             return;
         }
@@ -1464,6 +1450,15 @@ fn quantize_coord(value: f32) -> i32 {
         .clamp(i32::MIN as f64, i32::MAX as f64) as i32
 }
 
+/// Quantized edge key shared by the analytic and triangle-stream extractors.
+fn quantize_point(p: [f32; 3]) -> [i32; 3] {
+    [
+        quantize_coord(p[0]),
+        quantize_coord(p[1]),
+        quantize_coord(p[2]),
+    ]
+}
+
 struct EdgeEntry {
     first_a: [f32; 3],
     first_b: [f32; 3],
@@ -1481,13 +1476,6 @@ pub fn feature_edges_from_triangles(
     triangles: impl Iterator<Item = [[f32; 3]; 3]>,
     tri_count_hint: usize,
 ) -> Vec<[[f32; 3]; 2]> {
-    let key = |p: [f32; 3]| {
-        [
-            quantize_coord(p[0]),
-            quantize_coord(p[1]),
-            quantize_coord(p[2]),
-        ]
-    };
     let mut edges: std::collections::HashMap<([i32; 3], [i32; 3]), EdgeEntry, FxBuildHasher> =
         std::collections::HashMap::with_capacity_and_hasher(tri_count_hint * 3 / 2, FxBuildHasher);
     for p in triangles {
@@ -1506,7 +1494,7 @@ pub fn feature_edges_from_triangles(
         let normal = [cross[0] * inv_len, cross[1] * inv_len, cross[2] * inv_len];
         for i in 0..3 {
             let (mut ea, mut eb) = (p[i], p[(i + 1) % 3]);
-            let (mut ka, mut kb) = (key(ea), key(eb));
+            let (mut ka, mut kb) = (quantize_point(ea), quantize_point(eb));
             if ka > kb {
                 std::mem::swap(&mut ea, &mut eb);
                 std::mem::swap(&mut ka, &mut kb);
@@ -1538,9 +1526,44 @@ pub fn feature_edges_from_triangles(
         .collect()
 }
 
+/// Test-only circle/ellipse point ring shared with the board benches.
+#[cfg(test)]
+pub(crate) fn ellipse_points(
+    center: [f32; 2],
+    radius_x: f32,
+    radius_y: f32,
+    segments: usize,
+) -> Vec<[f32; 2]> {
+    (0..segments)
+        .map(|segment| {
+            let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
+            [
+                center[0] + radius_x * angle.cos(),
+                center[1] + radius_y * angle.sin(),
+            ]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn circle_points(center: [f32; 2], radius: f32, segments: usize) -> Vec<[f32; 2]> {
+    ellipse_points(center, radius, radius, segments)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn solid(points: &[[f32; 2]]) -> BoardContour<'_> {
+        BoardContour {
+            points,
+            hole: false,
+        }
+    }
+
+    fn cutout(points: &[[f32; 2]]) -> BoardContour<'_> {
+        BoardContour { points, hole: true }
+    }
 
     #[test]
     fn shrinking_outline_keeps_internal_drills_without_adding_solid_islands() {
@@ -1550,10 +1573,7 @@ mod tests {
             vec![[6., 1.], [7., 1.], [7., 2.], [6., 2.]],
             vec![[3.5, 1.], [4.5, 1.], [4.5, 2.], [3.5, 2.]],
         ];
-        let mut contours = vec![BoardContour {
-            points: &outer,
-            hole: false,
-        }];
+        let mut contours = vec![solid(&outer)];
         append_retained_drills(&mut contours, &drills);
         let mesh = board_mesh(&contours, 1.6).unwrap();
         assert!(mesh.positions.iter().all(|p| (0. ..=4.).contains(&p[0])));
@@ -1602,14 +1622,7 @@ mod tests {
     #[test]
     fn board_caps_face_their_normals() {
         let outline = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
-        let mesh = board_mesh(
-            &[BoardContour {
-                points: &outline,
-                hole: false,
-            }],
-            1.6,
-        )
-        .unwrap();
+        let mesh = board_mesh(&[solid(&outline)], 1.6).unwrap();
 
         assert_triangles_face_normal(&mesh);
     }
@@ -1618,20 +1631,7 @@ mod tests {
     fn hole_wall_normals_face_into_the_opening() {
         let outline = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
         let hole = [[5.0, 5.0], [8.0, 5.0], [8.0, 8.0], [5.0, 8.0]];
-        let mesh = board_mesh(
-            &[
-                BoardContour {
-                    points: &outline,
-                    hole: false,
-                },
-                BoardContour {
-                    points: &hole,
-                    hole: true,
-                },
-            ],
-            1.6,
-        )
-        .unwrap();
+        let mesh = board_mesh(&[solid(&outline), cutout(&hole)], 1.6).unwrap();
         let center = [6.5, 6.5];
         let mut walls = 0;
         for (pos, normal) in mesh.positions.iter().zip(&mesh.normals) {
@@ -1663,20 +1663,7 @@ mod tests {
             [0.0, 6.0],
         ];
         let hole = [[0.5, 0.5], [0.5, 1.5], [1.5, 1.5], [1.5, 0.5]];
-        let mesh = board_mesh(
-            &[
-                BoardContour {
-                    points: &outline,
-                    hole: false,
-                },
-                BoardContour {
-                    points: &hole,
-                    hole: true,
-                },
-            ],
-            1.2,
-        )
-        .unwrap();
+        let mesh = board_mesh(&[solid(&outline), cutout(&hole)], 1.2).unwrap();
         let contains_on_top = |point: [f32; 2]| {
             mesh.indices.as_chunks::<3>().0.iter().any(|triangle| {
                 let vertices = [triangle[0], triangle[1], triangle[2]]
@@ -1703,14 +1690,7 @@ mod tests {
     #[test]
     fn external_wall_normals_face_away_from_the_board() {
         let outline = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
-        let mesh = board_mesh(
-            &[BoardContour {
-                points: &outline,
-                hole: false,
-            }],
-            1.6,
-        )
-        .unwrap();
+        let mesh = board_mesh(&[solid(&outline)], 1.6).unwrap();
         let center = [10.0, 10.0];
         let mut walls = 0;
         for (pos, normal) in mesh.positions.iter().zip(&mesh.normals) {
@@ -1767,10 +1747,7 @@ mod tests {
             indices: vec![0, 1, 2],
             colors: None,
         };
-        let board = [BoardContour {
-            points: &notched_outline,
-            hole: false,
-        }];
+        let board = [solid(&notched_outline)];
         clip_surface_to_board(&mut crosses_notch, &board, &[]);
         assert!(!crosses_notch.indices.is_empty());
         assert!(crosses_notch.indices.as_chunks::<3>().0.iter().all(|t| {
@@ -1789,10 +1766,7 @@ mod tests {
             indices: vec![0, 1, 2],
             colors: None,
         };
-        let board = [BoardContour {
-            points: &outline,
-            hole: false,
-        }];
+        let board = [solid(&outline)];
         clip_surface_to_board(&mut crosses_drill, &board, &[drill]);
         assert!(!crosses_drill.indices.is_empty());
         assert!(crosses_drill.indices.as_chunks::<3>().0.iter().all(|t| {
@@ -1916,13 +1890,7 @@ mod tests {
                 [10.0 * angle.cos(), 10.0 * angle.sin()]
             })
             .collect();
-        let clipper = SurfaceClipper::new(
-            &[BoardContour {
-                points: &ring,
-                hole: false,
-            }],
-            &[],
-        );
+        let clipper = SurfaceClipper::new(&[solid(&ring)], &[]);
         let promotion = clipper.promotion.as_ref().unwrap();
         let print = |x, count| MeshData {
             positions: vec![[x, -0.0, 1.6], [x + 1.0, 0.0, 1.6], [x, 1.0, 1.6]],
@@ -1969,10 +1937,7 @@ mod tests {
     fn clips_crossing_triangles_instead_of_erasing_visible_copper() {
         let outline = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
         let mut mesh = surface_mesh(&[[-2., 2.], [4., 2.], [4., 8.]], 1.6, [0., 0., 1.]).unwrap();
-        let board = [BoardContour {
-            points: &outline,
-            hole: false,
-        }];
+        let board = [solid(&outline)];
         clip_surface_to_board(&mut mesh, &board, &[]);
         assert!(!mesh.indices.is_empty());
         assert!(
@@ -1985,10 +1950,7 @@ mod tests {
     #[test]
     fn disjoint_triangles_with_overlapping_hole_bounds_pass_through() {
         let outline = [[-1., -1.], [11., -1.], [11., 11.], [-1., 11.]];
-        let board = [BoardContour {
-            points: &outline,
-            hole: false,
-        }];
+        let board = [solid(&outline)];
         for (triangle, hole) in [
             (
                 [[0., 0.], [6., 0.], [0., 6.]],
@@ -2030,10 +1992,7 @@ mod tests {
         let outline = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
         let hole = vec![[-1., 4.], [3., 4.], [3., 6.], [-1., 6.]];
         let mut mesh = surface_mesh(&[[-2., 2.], [8., 2.], [-2., 12.]], 1.6, [0., 0., 1.]).unwrap();
-        let board = [BoardContour {
-            points: &outline,
-            hole: false,
-        }];
+        let board = [solid(&outline)];
         clip_surface_to_board(&mut mesh, &board, &[hole]);
         assert!(mesh.positions.iter().all(|p| p[0] >= -0.0001));
         assert!((mesh_area(&mesh) - 26.).abs() < 0.0001);
@@ -2043,10 +2002,7 @@ mod tests {
     fn strictly_contained_triangle_uses_even_odd_hole_fill() {
         let outline = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
         let hole = [[2., 2.], [8., 2.], [8., 8.], [2., 8.]];
-        let board = [BoardContour {
-            points: &outline,
-            hole: false,
-        }];
+        let board = [solid(&outline)];
         let source = surface_mesh(&[[3., 3.], [5., 3.], [3., 5.]], 1.6, [0., 0., 1.]).unwrap();
         let mut single = source.clone();
         clip_surface_to_board(&mut single, &board, &[hole.to_vec()]);
@@ -2073,10 +2029,7 @@ mod tests {
         let hole_a = vec![[2., 2.], [6., 2.], [6., 8.], [2., 8.]];
         let hole_b = vec![[4., 2.], [8., 2.], [8., 8.], [4., 8.]];
         let mut mesh = surface_mesh(&outline, 1.6, [0., 0., 1.]).unwrap();
-        let board = [BoardContour {
-            points: &outline,
-            hole: false,
-        }];
+        let board = [solid(&outline)];
         clip_surface_to_board(&mut mesh, &board, &[hole_a, hole_b]);
         // Center of the overlap region [4..6, 2..8] is (5.0, 5.0); no output
         // triangle may cover it.
@@ -2117,14 +2070,7 @@ mod tests {
     #[test]
     fn solid_box_has_twelve_feature_edges() {
         let points = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
-        let mesh = board_mesh(
-            &[BoardContour {
-                points: &points,
-                hole: false,
-            }],
-            2.,
-        )
-        .unwrap();
+        let mesh = board_mesh(&[solid(&points)], 2.).unwrap();
         assert_eq!(feature_edges(&mesh).len(), 12);
     }
 
@@ -2134,26 +2080,9 @@ mod tests {
     #[ignore = "manual release benchmark"]
     fn split_scale_clip_bench() {
         use std::{hint::black_box, time::Instant};
-        let polygon = |x: f32, y: f32, radius: f32, segments| {
-            (0..segments)
-                .map(|segment| {
-                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
-                    [x + radius * angle.cos(), y + radius * angle.sin()]
-                })
-                .collect::<Vec<_>>()
-        };
         let left = [[-170., -11.5], [-26., -11.5], [-26., 49.5], [-170., 49.5]];
         let right = left.map(|[x, y]| [x + 210., y]);
-        let contours = [
-            BoardContour {
-                points: &left,
-                hole: false,
-            },
-            BoardContour {
-                points: &right,
-                hole: false,
-            },
-        ];
+        let contours = [solid(&left), solid(&right)];
         let center = |i: usize| {
             [
                 left[0][0] + (i / 65) as f32 * 210. + 8. + (i % 13) as f32 * 10.,
@@ -2163,14 +2092,16 @@ mod tests {
         let holes = (0..129)
             .map(|i| {
                 let [x, y] = center(i);
-                polygon(x, y, 0.75 + 0.1 * (i % 5) as f32, 24)
+                circle_points([x, y], 0.75 + 0.1 * (i % 5) as f32, 24)
             })
             .collect::<Vec<_>>();
         let mut meshes = Vec::new();
         for i in 0..293 {
             let [x, y] = center(i % 129);
             let offset = if i < 230 { 0.0 } else { 2.2 };
-            meshes.push(surface_mesh(&polygon(x + offset, y, 1.6, 24), 1.6, [0., 0., 1.]).unwrap());
+            meshes.push(
+                surface_mesh(&circle_points([x + offset, y], 1.6, 24), 1.6, [0., 0., 1.]).unwrap(),
+            );
         }
         let mut stroke = StrokeTessellator::new();
         for i in 0..164 {
@@ -2248,14 +2179,6 @@ mod tests {
     #[ignore = "manual release benchmark"]
     fn board_build_and_edges_timing_bench() {
         use std::{hint::black_box, time::Instant};
-        let polygon = |x: f32, y: f32, radius: f32, segments| {
-            (0..segments)
-                .map(|segment| {
-                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
-                    [x + radius * angle.cos(), y + radius * angle.sin()]
-                })
-                .collect::<Vec<_>>()
-        };
         let left = [[-170., -11.5], [-26., -11.5], [-26., 49.5], [-170., 49.5]];
         let right = left.map(|[x, y]| [x + 210., y]);
         let center = |i: usize| {
@@ -2268,24 +2191,12 @@ mod tests {
             let holes = (0..hole_count)
                 .map(|i| {
                     let [x, y] = center(i);
-                    polygon(x, y, 0.75 + 0.1 * (i % 5) as f32, 24)
+                    circle_points([x, y], 0.75 + 0.1 * (i % 5) as f32, 24)
                 })
                 .collect::<Vec<_>>();
-            let mut contours = vec![
-                BoardContour {
-                    points: &left,
-                    hole: false,
-                },
-                BoardContour {
-                    points: &right,
-                    hole: false,
-                },
-            ];
+            let mut contours = vec![solid(&left), solid(&right)];
             for hole in &holes {
-                contours.push(BoardContour {
-                    points: hole,
-                    hole: true,
-                });
+                contours.push(cutout(hole));
             }
             let t0 = Instant::now();
             let mesh = board_mesh(&contours, 1.6).unwrap();
@@ -2311,81 +2222,30 @@ mod tests {
 
     #[test]
     fn board_mesh_feature_edges_match_triangle_extraction() {
-        let polygon = |x: f32, y: f32, radius: f32, segments| {
-            (0..segments)
-                .map(|segment| {
-                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
-                    [x + radius * angle.cos(), y + radius * angle.sin()]
-                })
-                .collect::<Vec<_>>()
-        };
         let outer = [[0., 0.], [40., 0.], [40., 20.], [0., 20.]];
-        let hole_round = polygon(10., 10., 1.5, 24);
+        let hole_round = circle_points([10., 10.], 1.5, 24);
         let hole_slot = [[20., 8.], [26., 8.], [26., 12.], [20., 12.]];
-        let contours = [
-            BoardContour {
-                points: &outer,
-                hole: false,
-            },
-            BoardContour {
-                points: &hole_round,
-                hole: true,
-            },
-            BoardContour {
-                points: &hole_slot,
-                hole: true,
-            },
-        ];
+        let contours = [solid(&outer), cutout(&hole_round), cutout(&hole_slot)];
         let mesh = board_mesh(&contours, 1.6).unwrap();
-        let triangles: Vec<[[f32; 3]; 3]> = mesh
-            .indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|t| t.map(|j| mesh.positions[j as usize]))
-            .collect();
         let canonical = |segs: Vec<[[f32; 3]; 2]>| {
             let mut set = std::collections::BTreeSet::new();
             for [a, b] in segs {
-                let ka = [
-                    quantize_coord(a[0]),
-                    quantize_coord(a[1]),
-                    quantize_coord(a[2]),
-                ];
-                let kb = [
-                    quantize_coord(b[0]),
-                    quantize_coord(b[1]),
-                    quantize_coord(b[2]),
-                ];
+                let (ka, kb) = (quantize_point(a), quantize_point(b));
                 set.insert(if ka <= kb { (ka, kb) } else { (kb, ka) });
             }
             set
         };
-        let extracted = canonical(feature_edges_from_triangles(
-            triangles.iter().copied(),
-            triangles.len(),
-        ));
+        let extracted = canonical(feature_edges(&mesh));
         let analytic = canonical(board_mesh_feature_edges(&contours, 1.6));
         assert_eq!(analytic, extracted);
     }
 
     #[test]
     fn pad_with_drill_fast_path_matches_clip_area() {
-        let polygon = |x: f32, y: f32, radius: f32, segments| {
-            (0..segments)
-                .map(|segment| {
-                    let angle = segment as f32 * std::f32::consts::TAU / segments as f32;
-                    [x + radius * angle.cos(), y + radius * angle.sin()]
-                })
-                .collect::<Vec<_>>()
-        };
         let outer = [[0., 0.], [20., 0.], [20., 20.], [0., 20.]];
-        let hole = polygon(10., 10., 0.8, 24);
-        let pad = polygon(10., 10., 1.6, 24);
-        let contours = [BoardContour {
-            points: &outer,
-            hole: false,
-        }];
+        let hole = circle_points([10., 10.], 0.8, 24);
+        let pad = circle_points([10., 10.], 1.6, 24);
+        let contours = [solid(&outer)];
         let holes = [hole];
         let clipper = SurfaceClipper::new(&contours, &holes);
         let mut fill = FillTessellator::new();

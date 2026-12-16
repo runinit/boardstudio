@@ -73,13 +73,7 @@ fn detach_keeps_world_frame_and_clears_the_anchor() {
     }
     let thumb = matrix(&detached, "thumb");
     // The stored frame is the actual evaluated frame, not world zero.
-    let cos30 = 30f64.to_radians().cos();
-    let sin30 = 30f64.to_radians().sin();
-    near(
-        thumb.origin,
-        38.0 * cos30 + 19.0 * sin30,
-        38.0 * sin30 - 19.0 * cos30,
-    );
+    assert_rotated_30(thumb.origin);
     assert_eq!(thumb.rotation, Some(30.0));
     // Moving the old anchor key no longer moves the detached members.
     let (_, moved) = commit_edit(
