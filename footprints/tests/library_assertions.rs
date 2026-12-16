@@ -9,34 +9,29 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::qualification::generator;
+use crate::common::qualification::{self, field, footprint, generator, number};
 use boardstudio_footprints::nets::NetAllocator;
 use boardstudio_footprints::sexpr::{Expr, child, children, serialize};
-use boardstudio_footprints::types::{PartRef, Pose2, Side, Vec2};
+use boardstudio_footprints::types::{Pad, PartRef, Side, Vec2};
 use boardstudio_footprints::{GeneratorError, Result, bundled};
 use serde_json::{Value, json};
 
-fn part(side: Side, rotation: f64) -> PartRef {
-    PartRef {
-        id: "part-1".into(),
-        reference: "U1".into(),
-        pose: Pose2 {
-            at: Vec2 { x: 0.0, y: 0.0 },
-            rotation,
-        },
-        side,
-        generator_parameters: None,
-    }
+fn part(rotation: f64) -> PartRef {
+    qualification::part(
+        "part-1",
+        "U1",
+        Side::Front,
+        Vec2 { x: 0.0, y: 0.0 },
+        rotation,
+    )
 }
 
 /// Render a placed front-side part and return the forms.
 fn forms(source: &str, parameters: Value) -> Result<Vec<Expr>> {
-    let mut nets = NetAllocator::new(&[], 1);
-    bundled().render(
+    qualification::render(
         "definition",
         &generator(source, parameters),
-        Some(&part(Side::Front, 0.0)),
-        &mut nets,
+        Some(&part(0.0)),
     )
 }
 
@@ -378,13 +373,7 @@ fn encoder_signal_drills_keep_nets_and_centers() {
                     .as_object_mut()
                     .unwrap()
                     .extend(extra.as_object().unwrap().clone());
-                let mut nets = NetAllocator::new(&[], 1);
-                bundled().render(
-                    "d",
-                    &generator(source, parameters),
-                    Some(&part(Side::Front, angle)),
-                    &mut nets,
-                )
+                qualification::render("d", &generator(source, parameters), Some(&part(angle)))
             };
             let pads = |forms: &[Expr]| -> Vec<Vec<Expr>> {
                 children(forms[0].as_list().unwrap(), "pad")
@@ -655,26 +644,15 @@ fn every_generator_renders_in_front_and_back_poses() {
             || source.contains("/pads")
             || source.contains("point_debugger");
         for side in [Side::Front, Side::Back] {
-            let placed = PartRef {
-                pose: Pose2 {
-                    at: Vec2 { x: 12.0, y: -7.0 },
-                    rotation: 23.0,
-                },
-                ..part(side.clone(), 0.0)
+            let parameters = if side == Side::Back {
+                json!({"side":"B"})
+            } else {
+                json!({})
             };
-            let mut nets = NetAllocator::new(&[], 1);
-            let mut parameters = serde_json::Map::new();
-            if side == Side::Back {
-                parameters.insert("side".into(), json!("B"));
-            }
-            let output = registry
-                .render(
-                    &entry.id,
-                    &generator(source, Value::Object(parameters)),
-                    Some(&placed),
-                    &mut nets,
-                )
-                .unwrap_or_else(|e| panic!("{source}: {e}"));
+            let placed = qualification::part("part-1", "U1", side, Vec2 { x: 12.0, y: -7.0 }, 23.0);
+            let output =
+                qualification::render(&entry.id, &generator(source, parameters), Some(&placed))
+                    .unwrap_or_else(|e| panic!("{source}: {e}"));
             assert!(!output.is_empty() || utility, "{source} produced no forms");
             if !output.is_empty() {
                 boardstudio_footprints::geometry::geometry(&output)
@@ -688,9 +666,8 @@ fn every_generator_renders_in_front_and_back_poses() {
 #[test]
 fn local_nets_follow_part_identity() {
     let local_names = |id: &str, reference: &str| -> Vec<String> {
-        let mut placed = part(Side::Front, 0.0);
-        placed.id = id.into();
-        placed.reference = reference.into();
+        let mut placed =
+            qualification::part(id, reference, Side::Front, Vec2 { x: 0.0, y: 0.0 }, 0.0);
         placed.generator_parameters =
             Some(serde_json::from_value(json!({ "reversible": true })).unwrap());
         let mut nets = NetAllocator::new(&[], 1);
@@ -729,25 +706,20 @@ fn local_nets_follow_part_identity() {
     );
 }
 
+fn graphic_layer(item: &[Expr]) -> Option<&str> {
+    child(item, "layer")?.get(1)?.value().ok()
+}
+
 fn courtyard_rect(forms: &[Expr], layer: &str) -> [f64; 4] {
-    let footprint = child(forms, "footprint").expect("footprint form");
-    let number = |node: Option<&Expr>| {
-        node.and_then(|node| node.value().ok())
-            .and_then(|text| text.parse::<f64>().ok())
-            .expect("rect coordinate")
-    };
     let mut found = None;
-    for item in children(footprint, "fp_rect") {
-        let item_layer = child(item, "layer")
-            .and_then(|layer| layer.get(1))
-            .and_then(|node| node.value().ok());
-        if item_layer != Some(layer) {
+    for item in children(footprint(forms), "fp_rect") {
+        if graphic_layer(item) != Some(layer) {
             continue;
         }
-        let start = child(item, "start").expect("rect start");
-        let end = child(item, "end").expect("rect end");
-        let (x1, y1) = (number(start.get(1)), number(start.get(2)));
-        let (x2, y2) = (number(end.get(1)), number(end.get(2)));
+        let start = field(item, "start");
+        let end = field(item, "end");
+        let (x1, y1) = (number(start, 1), number(start, 2));
+        let (x2, y2) = (number(end, 1), number(end, 2));
         found = Some([x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)]);
     }
     found.unwrap_or_else(|| panic!("{layer} courtyard rect"))
@@ -768,87 +740,54 @@ fn reversible_choc_courtyards_do_not_overlap_at_18mm_pitch_on_either_face() {
     }
 }
 
-fn courtyard_x_extent(forms: &[Expr]) -> (f64, f64) {
-    let measured = boardstudio_footprints::geometry::geometry(forms).unwrap();
-    assert!(!measured.courtyard_fallback);
-    let mut extent = (f64::INFINITY, f64::NEG_INFINITY);
-    for point in &measured.courtyard {
-        extent.0 = extent.0.min(point.x);
-        extent.1 = extent.1.max(point.x);
+fn assert_stabilizer_clearance(source: &str, mut params: Value, reach: fn(&Pad) -> f64) {
+    params["solder"] = json!(true);
+    params["hotswap"] = json!(false);
+    for plated in [false, true] {
+        params["include_plated_holes"] = json!(plated);
+        let rendered = forms(source, params.clone()).unwrap();
+        let measured = boardstudio_footprints::geometry::geometry(&rendered).unwrap();
+        assert!(!measured.courtyard_fallback);
+        let pad_reach = measured.pads.iter().map(reach).fold(0.0, f64::max);
+        assert!(
+            pad_reach > 7.0,
+            "{source} plated={plated}: stabilizer pads must reach past the old ±7.0 mm box (got {pad_reach})"
+        );
+        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        for point in &measured.courtyard {
+            min_x = min_x.min(point.x);
+            max_x = max_x.max(point.x);
+        }
+        assert!(
+            min_x <= -pad_reach - 0.25 + 1e-9 && max_x >= pad_reach + 0.25 - 1e-9,
+            "{source} plated={plated}: courtyard [{min_x}, {max_x}] must cover pads to ±{pad_reach} + 0.25 mm"
+        );
     }
-    extent
 }
 
 /// Wide stabilizer drills stay inside the MX courtyard, plated or not.
 #[test]
 fn mx_courtyard_contains_wide_stabilizer_holes() {
-    for plated in [false, true] {
-        let rendered = forms(
-            "ceoloide/switch_mx",
-            json!({
-                "stabilizers_diameter": 4,
-                "solder": true,
-                "hotswap": false,
-                "include_plated_holes": plated,
-            }),
-        )
-        .unwrap();
-        let measured = boardstudio_footprints::geometry::geometry(&rendered).unwrap();
-        assert!(!measured.courtyard_fallback);
-        let pad_reach = measured
-            .pads
-            .iter()
-            .map(|pad| {
-                let angle = pad.rotation.unwrap_or(0.0).to_radians();
-                pad.at.x.abs()
-                    + (pad.size.x / 2.0) * angle.cos().abs()
-                    + (pad.size.y / 2.0) * angle.sin().abs()
-            })
-            .fold(0.0, f64::max);
-        assert!(
-            pad_reach > 7.0,
-            "stabilizer pads must reach past the old ±7.0 mm box (got {pad_reach})"
-        );
-        let (min_x, max_x) = courtyard_x_extent(&rendered);
-        assert!(
-            min_x <= -pad_reach - 0.25 + 1e-9 && max_x >= pad_reach + 0.25 - 1e-9,
-            "courtyard [{min_x}, {max_x}] must cover pads to ±{pad_reach} + 0.25 mm"
-        );
-    }
+    assert_stabilizer_clearance(
+        "ceoloide/switch_mx",
+        json!({"stabilizers_diameter": 4}),
+        |pad| {
+            let angle = pad.rotation.unwrap_or(0.0).to_radians();
+            pad.at.x.abs()
+                + (pad.size.x / 2.0) * angle.cos().abs()
+                + (pad.size.y / 2.0) * angle.sin().abs()
+        },
+    );
 }
 
 /// Wide Choc V1 stabilizer drills stay inside the Choc courtyard, plated or not.
 #[test]
 fn choc_v1_courtyard_contains_wide_stabilizer_holes() {
-    for plated in [false, true] {
-        let rendered = forms(
-            "ceoloide/switch_choc_v1_v2",
-            json!({
-                "choc_v1_support": true,
-                "choc_v1_stabilizers_diameter": 4,
-                "solder": true,
-                "hotswap": false,
-                "include_plated_holes": plated,
-            }),
-        )
-        .unwrap();
-        let measured = boardstudio_footprints::geometry::geometry(&rendered).unwrap();
-        assert!(!measured.courtyard_fallback);
-        let pad_reach = measured
-            .pads
-            .iter()
-            .map(|pad| pad.at.x.abs() + pad.size.x / 2.0)
-            .fold(0.0, f64::max);
-        assert!(
-            pad_reach > 7.0,
-            "stabilizer pads must reach past the default ±7.0 mm box (got {pad_reach})"
-        );
-        let (min_x, max_x) = courtyard_x_extent(&rendered);
-        assert!(
-            min_x <= -pad_reach - 0.25 + 1e-9 && max_x >= pad_reach + 0.25 - 1e-9,
-            "courtyard [{min_x}, {max_x}] must cover pads to ±{pad_reach} + 0.25 mm"
-        );
-    }
+    assert_stabilizer_clearance(
+        "ceoloide/switch_choc_v1_v2",
+        json!({"choc_v1_support": true, "choc_v1_stabilizers_diameter": 4}),
+        |pad| pad.at.x.abs() + pad.size.x / 2.0,
+    );
 }
 
 /// Narrowing the Gateron outer pads must not expose the fixed socket outline.
@@ -863,10 +802,7 @@ fn gateron_courtyard_contains_the_socket_outline_at_narrow_pad_widths() {
     let mut fab_max_x = f64::NEG_INFINITY;
     for name in ["fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"] {
         for item in children(footprint, name) {
-            let item_layer = child(item, "layer")
-                .and_then(|layer| layer.get(1))
-                .and_then(|node| node.value().ok());
-            if item_layer != Some("F.Fab") {
+            if graphic_layer(item) != Some("F.Fab") {
                 continue;
             }
             for field in ["start", "end", "mid", "center"] {
@@ -899,94 +835,30 @@ fn gateron_courtyard_contains_the_socket_outline_at_narrow_pad_widths() {
 #[test]
 fn edge_access_generators_declare_their_port_interfaces() {
     let entries = bundled().catalogue().unwrap();
-    let interfaces = |source: &str| {
+    let entry_for = |source: &str| {
         entries
             .iter()
             .find(|entry| entry.generator.source == source)
             .unwrap_or_else(|| panic!("{source} is not catalogued"))
-            .port_interfaces
-            .clone()
     };
-    for (source, id, label, at, out, width, z_bottom, height, corner_radius) in [
-        (
-            "ceoloide/mcu_nice_nano",
-            "usb-c",
-            "USB-C",
-            (-0.127, 18.034),
-            (0.0, 1.0),
-            10.0,
-            1.5,
-            4.5,
-            1.5,
-        ),
-        (
-            "ceoloide/mcu_supermini_nrf52840",
-            "usb-c",
-            "USB-C",
-            (-0.127, 17.20),
-            (0.0, 1.0),
-            10.0,
-            1.5,
-            4.5,
-            1.5,
-        ),
-        (
-            "ceoloide/trrs_pj320a",
-            "trrs",
-            "TRRS",
-            (0.0, 2.0),
-            (0.0, 1.0),
-            6.5,
-            0.0,
-            6.5,
-            3.25,
-        ),
-        (
-            "ceoloide/power_switch_smd_side",
-            "power-switch",
-            "Power switch",
-            (2.845, 0.0),
-            (1.0, 0.0),
-            7.0,
-            0.0,
-            2.5,
-            0.5,
-        ),
-        (
-            "ceoloide/reset_switch_smd_side",
-            "reset-switch",
-            "Reset switch",
-            (0.0, 2.75),
-            (0.0, 1.0),
-            4.0,
-            0.0,
-            2.2,
-            0.5,
-        ),
-        (
-            "infused-kim/switch_power",
-            "power-switch",
-            "Power switch",
-            (2.845, 0.0),
-            (1.0, 0.0),
-            7.0,
-            0.0,
-            2.5,
-            0.5,
-        ),
-        (
-            "infused-kim/switch_reset",
-            "reset-switch",
-            "Reset switch",
-            (2.1, 0.0),
-            (1.0, 0.0),
-            4.0,
-            0.0,
-            2.2,
-            0.5,
-        ),
-    ] {
-        let found = interfaces(source);
+    // ID, label, width, bottom Z, height and corner radius in millimetres.
+    let usb = ("usb-c", "USB-C", 10.0, 1.5, 4.5, 1.5);
+    let trrs = ("trrs", "TRRS", 6.5, 0.0, 6.5, 3.25);
+    let power = ("power-switch", "Power switch", 7.0, 0.0, 2.5, 0.5);
+    let reset = ("reset-switch", "Reset switch", 4.0, 0.0, 2.2, 0.5);
+    let up = (0.0, 1.0);
+    let right = (1.0, 0.0);
+    let ports = [
+        ("ceoloide/mcu_nice_nano", usb, (-0.127, 18.034), up),
+        ("ceoloide/mcu_supermini_nrf52840", usb, (-0.127, 17.20), up),
+        ("ceoloide/trrs_pj320a", trrs, (0.0, 2.0), up),
+        ("ceoloide/power_switch_smd_side", power, (2.845, 0.0), right),
+        ("ceoloide/reset_switch_smd_side", reset, (0.0, 2.75), up),
+        ("infused-kim/switch_power", power, (2.845, 0.0), right),
+        ("infused-kim/switch_reset", reset, (2.1, 0.0), right),
+    ];
+    for (source, (id, label, width, z_bottom, height, corner_radius), at, out) in ports {
+        let found = &entry_for(source).port_interfaces;
         assert_eq!(found.len(), 1, "{source} declares one port interface");
         let interface = &found[0];
         assert_eq!(interface.id, id);
@@ -1025,13 +897,9 @@ fn edge_access_generators_declare_their_port_interfaces() {
     assert_eq!(symmetric[0].at.x, 0.0);
     // Every other generator has no interfaces, so the key stays absent.
     for entry in &entries {
-        if !entry.generator.source.contains("mcu_nice_nano")
-            && !entry.generator.source.contains("mcu_supermini_nrf52840")
-            && !entry.generator.source.contains("trrs_pj320a")
-            && !entry.generator.source.contains("power_switch_smd_side")
-            && !entry.generator.source.contains("reset_switch_smd_side")
-            && !entry.generator.source.contains("switch_power")
-            && !entry.generator.source.contains("switch_reset")
+        if !ports
+            .iter()
+            .any(|(source, ..)| entry.generator.source == *source)
         {
             assert!(
                 entry.port_interfaces.is_empty(),
@@ -1040,13 +908,7 @@ fn edge_access_generators_declare_their_port_interfaces() {
             );
         }
     }
-    let nano = serde_json::to_value(
-        entries
-            .iter()
-            .find(|entry| entry.generator.source == "ceoloide/mcu_nice_nano")
-            .unwrap(),
-    )
-    .unwrap();
+    let nano = serde_json::to_value(entry_for("ceoloide/mcu_nice_nano")).unwrap();
     assert_eq!(
         nano["portInterfaces"],
         json!([{
@@ -1060,12 +922,6 @@ fn edge_access_generators_declare_their_port_interfaces() {
             "cornerRadius": 1.5,
         }])
     );
-    let mx = serde_json::to_value(
-        entries
-            .iter()
-            .find(|entry| entry.generator.source == "ceoloide/switch_mx")
-            .unwrap(),
-    )
-    .unwrap();
+    let mx = serde_json::to_value(entry_for("ceoloide/switch_mx")).unwrap();
     assert!(mx.get("portInterfaces").is_none());
 }
