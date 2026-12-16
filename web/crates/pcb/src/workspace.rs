@@ -374,7 +374,6 @@ fn PcbWorkspaceBody(
                             scope: render_scope.clone(),
                             selected_ids: (*store.selection.read().part_ids).clone(),
                             selected_net: selected_net.clone(),
-                            generation: render_scope.scope_epoch,
                             on_part_hit,
                             on_part_pointer_down,
                             on_module_select: actions.select_module,

@@ -20,7 +20,6 @@ mod parts;
 pub struct PcbPartHit {
     pub scope: Scope,
     pub token: SnapshotToken,
-    pub generation: u64,
     pub part_id: String,
     pub additive: bool,
     pub range: bool,
@@ -28,15 +27,10 @@ pub struct PcbPartHit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PcbPartPointerDown {
-    pub scope: Scope,
-    pub token: SnapshotToken,
-    pub generation: u64,
-    pub part_id: String,
+    pub hit: PcbPartHit,
     pub pointer_id: i64,
     pub client_x: i32,
     pub client_y: i32,
-    pub additive: bool,
-    pub range: bool,
 }
 
 #[derive(Props, Clone)]
@@ -47,7 +41,6 @@ pub struct PcbSceneProps {
     pub selected_ids: Vec<String>,
     #[props(default)]
     pub selected_net: Option<Net>,
-    pub generation: u64,
     pub on_part_hit: EventHandler<PcbPartHit>,
     pub on_part_pointer_down: EventHandler<PcbPartPointerDown>,
     pub on_module_select: EventHandler<String>,
@@ -61,7 +54,6 @@ impl PartialEq for PcbSceneProps {
             && self.scope == other.scope
             && self.selected_ids == other.selected_ids
             && self.selected_net == other.selected_net
-            && self.generation == other.generation
     }
 }
 

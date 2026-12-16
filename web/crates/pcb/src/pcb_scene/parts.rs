@@ -19,12 +19,10 @@ pub(super) fn render(
         document,
         scope,
         selected_ids,
-        generation,
         on_part_hit,
         on_part_pointer_down,
         ..
     } = props;
-    let generation = *generation;
     let on_part_hit = *on_part_hit;
     let on_part_pointer_down = *on_part_pointer_down;
     let selected_set: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
@@ -41,7 +39,6 @@ pub(super) fn render(
                 let hit = PcbPartHit {
                     scope: scope.clone(),
                     token: snapshot.token,
-                    generation,
                     part_id: part_id.clone(),
                     additive: false,
                     range: false,
@@ -76,15 +73,14 @@ pub(super) fn render(
                             let modifiers = event.data().modifiers();
                             let client = event.client_coordinates();
                             on_part_pointer_down.call(PcbPartPointerDown {
-                                scope: hit.scope.clone(),
-                                token: hit.token,
-                                generation: hit.generation,
-                                part_id: hit.part_id.clone(),
+                                hit: PcbPartHit {
+                                    additive: modifiers.ctrl() || modifiers.meta(),
+                                    range: modifiers.shift(),
+                                    ..hit.clone()
+                                },
                                 pointer_id: i64::from(event.pointer_id()),
                                 client_x: client.x as i32,
                                 client_y: client.y as i32,
-                                additive: modifiers.ctrl() || modifiers.meta(),
-                                range: modifiers.shift(),
                             });
                         },
                         onclick: move |event: MouseEvent| {

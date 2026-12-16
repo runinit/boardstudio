@@ -27,34 +27,19 @@ struct ResolvedPcbSelection {
     range_ids: Vec<String>,
 }
 
-struct PcbSelectionContext<'a> {
-    model: &'a ReadModel,
-    board: &'a Board,
-    scope: &'a Scope,
-    owner: &'a LayoutOwnerIdentity,
-    tree_cell_anchor: &'a Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    selection_kind: LayoutSelectionKind,
-}
-
 fn resolve_pcb_part_selection(
-    ctx: &PcbSelectionContext<'_>,
-    part_id: &str,
-    range: bool,
-    additive: bool,
+    hit: &PcbPartHit,
+    model: &ReadModel,
+    board: &Board,
+    owner: &LayoutOwnerIdentity,
+    tree_cell_anchor: &Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
+    selection_kind: LayoutSelectionKind,
 ) -> Option<ResolvedPcbSelection> {
-    let PcbSelectionContext {
-        model,
-        board,
-        scope,
-        owner,
-        tree_cell_anchor,
-        selection_kind,
-    } = *ctx;
-    if !board.part_ids.contains(&part_id.to_owned()) {
+    if !board.part_ids.contains(&hit.part_id) {
         return None;
     }
-    let hit_context = context_for_part(model, part_id)?;
-    if !selection::context_is_current(model, scope, &hit_context) {
+    let hit_context = context_for_part(model, &hit.part_id)?;
+    if !selection::context_is_current(model, &hit.scope, &hit_context) {
         return None;
     }
     update_tree_cell_anchor(tree_cell_anchor, owner, model, Some(&hit_context));
@@ -65,9 +50,9 @@ fn resolve_pcb_part_selection(
         .as_ref()
         .map(|p| p.context.clone())
         .unwrap_or(hit_context);
-    let mode = if range {
+    let mode = if hit.range {
         SelectionMode::Range
-    } else if additive {
+    } else if hit.additive {
         SelectionMode::Toggle
     } else {
         SelectionMode::Replace
@@ -119,10 +104,7 @@ pub(super) fn part_hit(
 ) -> EventHandler<PcbPartHit> {
     let runtime = store.runtime();
     use_callback(move |request: PcbPartHit| {
-        if request.scope != scope
-            || request.token != token
-            || request.generation != scope.scope_epoch
-        {
+        if request.scope != scope || request.token != token {
             return;
         }
         let Some((model, snapshot)) = live_pcb_model(store, &scope, request.token) else {
@@ -145,17 +127,12 @@ pub(super) fn part_hit(
             return;
         }
         let Some(resolved) = resolve_pcb_part_selection(
-            &PcbSelectionContext {
-                model: &model,
-                board,
-                scope: &scope,
-                owner: &owner,
-                tree_cell_anchor: &tree_cell_anchor,
-                selection_kind: selection_kind(),
-            },
-            &request.part_id,
-            request.range,
-            request.additive,
+            &request,
+            &model,
+            board,
+            &owner,
+            &tree_cell_anchor,
+            selection_kind(),
         ) else {
             return;
         };
@@ -206,9 +183,9 @@ pub(super) fn part_pointer_down(
     let generation = scope.scope_epoch;
     let world_bounds = bounds.bounds;
     use_callback(move |request: PcbPartPointerDown| {
-        if request.scope != scope
-            || request.token != accepted_token
-            || request.generation != generation
+        let hit = &request.hit;
+        if hit.scope != scope
+            || hit.token != accepted_token
             || !selection::workspace_owner_is_current(&runtime, workspace, &owner, Workspace::Pcb)
             || !instance_selection.is_current(&runtime.model())
             || (gesture_host.is_busy)()
@@ -256,21 +233,16 @@ pub(super) fn part_pointer_down(
             return;
         };
         let Some(resolved) = resolve_pcb_part_selection(
-            &PcbSelectionContext {
-                model: &model,
-                board,
-                scope: &scope,
-                owner: &owner,
-                tree_cell_anchor: &tree_cell_anchor,
-                selection_kind: selection_kind(),
-            },
-            &request.part_id,
-            request.range,
-            request.additive,
+            hit,
+            &model,
+            board,
+            &owner,
+            &tree_cell_anchor,
+            selection_kind(),
         ) else {
             return;
         };
-        if !model.selected_part_ids.contains(&request.part_id)
+        if !model.selected_part_ids.contains(&hit.part_id)
             || resolved.mode != SelectionMode::Replace
             || resolved
                 .projection
@@ -303,9 +275,9 @@ pub(super) fn part_pointer_down(
         let Some(current_snapshot) = current.accepted.as_ref() else {
             return;
         };
-        if current_snapshot.token != request.token
+        if current_snapshot.token != hit.token
             || current_snapshot.document.revision != accepted_revision
-            || !current.selected_part_ids.contains(&request.part_id)
+            || !current.selected_part_ids.contains(&hit.part_id)
         {
             return;
         }
@@ -339,7 +311,7 @@ pub(super) fn part_pointer_down(
         }
         (gesture_host.begin_part_drag)(
             request.pointer_id as i32,
-            (f64::from(request.client_x), f64::from(request.client_y)),
+            client,
             scope.clone(),
             generation,
             origin,
