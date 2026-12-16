@@ -1,56 +1,15 @@
 use super::*;
-use crate::mechanical::datums::EnclosureDatums;
+use crate::compilers::tests::Harness;
 use crate::mechanical::joints::{apply_compiled_joints, compile_joints};
-use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::ports::apply_ports;
 use crate::test_support::*;
 use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
-
-/// Owned inputs for a [`CompileContext`]; every slice borrows from here.
-struct Harness {
-    document: ProjectDoc,
-    config: MechanicalConfiguration,
-    contours: Vec<Contour>,
-    datums: EnclosureDatums,
-    keepouts: KeepoutMap,
-}
 
 impl Harness {
     fn new(config: MechanicalConfiguration) -> Self {
         let document = switch_document(Vec::new(), Vec::new());
         let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
-        let datums = EnclosureDatums::solve(crate::mechanical::datums::DatumSolveInput::new(
-            &config, -8.0,
-        ));
-        let keepouts = KeepoutMap::from_configuration(&config);
-        Self {
-            document,
-            config,
-            contours,
-            datums,
-            keepouts,
-        }
-    }
-
-    fn context<'a>(&'a self, auto_openings: &'a [AutoPort]) -> CompileContext<'a> {
-        CompileContext {
-            document: &self.document,
-            config: &self.config,
-            contours: &self.contours,
-            plate_contours: &self.contours,
-            frame_contours: &self.contours,
-            plate_foam_contours: &[],
-            bottom_foam_contours: &[],
-            profile_openings: &[],
-            auto_openings,
-            component_volumes: &[],
-            keepouts: &self.keepouts,
-            datums: &self.datums,
-            suspension_bosses: &[],
-            battery_mount: None,
-            prior_blocked: false,
-            underside_tilt: None,
-        }
+        Self::with_inputs(document, config, contours, -8.0)
     }
 }
 
@@ -109,21 +68,7 @@ fn badge_spec(id: &str, side: AttachmentSide) -> BadgeSpec {
 
 /// Ops-carrying bottom shell over the harness frame for attachment tests.
 fn ops_bottom_seed(harness: &Harness) -> CaseIR {
-    ShellBuilder::walled_tub(
-        harness.document.revision,
-        "bottom",
-        "bottom",
-        "board",
-        harness.datums.bottom_z,
-        harness.datums.floor_z,
-        harness.datums.floor_z + 6.0,
-        2.0,
-        None,
-        None,
-        harness.contours.clone(),
-    )
-    .expect("seed bottom shell")
-    .build()
+    harness.bottom_shell(harness.datums.floor_z + 6.0, None)
 }
 
 /// Ops-carrying top shell over the harness frame for attachment tests.
@@ -156,13 +101,6 @@ fn apply_harness_joints(out: &mut CompiledEnclosure, config: &MechanicalConfigur
         compiled.diagnostics
     );
     apply_compiled_joints(&mut out.bodies, &compiled);
-}
-
-fn find_body<'a>(out: &'a CompiledEnclosure, id: &str) -> &'a CaseIR {
-    out.bodies
-        .iter()
-        .find(|body| body.body.id == id)
-        .unwrap_or_else(|| panic!("missing body {id}"))
 }
 
 #[test]
@@ -207,7 +145,7 @@ fn exposed_weight_sits_flush_with_pocket_fasteners_and_stack_layer() {
     apply_harness_joints(&mut out, &harness.config);
 
     let bottom_z = harness.datums.bottom_z;
-    let weight = find_body(&out, "weight:brass");
+    let weight = body_in(&out.bodies, "weight:brass");
     assert_eq!(weight.body.name, "brass weight");
     assert_eq!(weight.body.role, BodyRole::Weight);
     assert_eq!(weight.body.z, Some(bottom_z));
@@ -228,7 +166,7 @@ fn exposed_weight_sits_flush_with_pocket_fasteners_and_stack_layer() {
     );
 
     let expected_pocket_depth = (harness.datums.bottom_thickness - 0.8).clamp(0.4, 3.0);
-    let bottom = find_body(&out, "bottom");
+    let bottom = body_in(&out.bodies, "bottom");
     let pocket = bottom
         .body
         .ops
@@ -287,21 +225,24 @@ fn exposed_weight_sits_flush_with_pocket_fasteners_and_stack_layer() {
 
 #[test]
 fn exposed_weight_skips_its_pocket_once_under_an_underside_tilt() {
-    let mut config = configuration("board");
-    config.attachments.weights.push(weight_spec("brass", true));
-    let harness = Harness::new(config);
-    let no_ports: Vec<AutoPort> = Vec::new();
-    let mut ctx = harness.context(&no_ports);
-    ctx.underside_tilt = crate::mechanical::tilt::SlopedUnderside::from_typing_angle(
-        6.0,
-        Vec2 { x: 40.0, y: 0.0 },
-        harness.datums.bottom_z,
-    );
-    let mut out = CompiledEnclosure {
-        bodies: vec![ops_bottom_seed(&harness)],
-        ..CompiledEnclosure::default()
+    let tilted_weight = |id, exposed| {
+        let mut config = configuration("board");
+        config.attachments.weights.push(weight_spec(id, exposed));
+        let harness = Harness::new(config);
+        let mut ctx = harness.context(&[]);
+        ctx.underside_tilt = crate::mechanical::tilt::SlopedUnderside::from_typing_angle(
+            6.0,
+            Vec2 { x: 40.0, y: 0.0 },
+            harness.datums.bottom_z,
+        );
+        let mut out = CompiledEnclosure {
+            bodies: vec![ops_bottom_seed(&harness)],
+            ..CompiledEnclosure::default()
+        };
+        compile_attachments(&ctx, &mut out);
+        out
     };
-    compile_attachments(&ctx, &mut out);
+    let out = tilted_weight("brass", true);
     // The horizontal pocket would be buried by the wedge clip, so exactly one
     // notice replaces it; the sculpting pass seats the weight on the slope.
     let notices = out
@@ -311,44 +252,38 @@ fn exposed_weight_skips_its_pocket_once_under_an_underside_tilt() {
         .count();
     assert_eq!(notices, 1, "{:?}", out.diagnostics);
     assert!(
-        !find_body(&out, "bottom").body.ops.iter().any(|op| matches!(
-            op,
-            BodyOp::SubtractPrism {
-                semantic: Some(FeatureSemantic::WeightPocket),
-                ..
-            }
-        )),
+        !body_in(&out.bodies, "bottom")
+            .body
+            .ops
+            .iter()
+            .any(|op| matches!(
+                op,
+                BodyOp::SubtractPrism {
+                    semantic: Some(FeatureSemantic::WeightPocket),
+                    ..
+                }
+            )),
         "no buried pocket under the tilt"
     );
     // Recessed weights keep their floor pockets even when tilted.
-    let mut config = configuration("board");
-    config.attachments.weights.push(weight_spec("steel", false));
-    let harness = Harness::new(config);
-    let no_ports: Vec<AutoPort> = Vec::new();
-    let mut ctx = harness.context(&no_ports);
-    ctx.underside_tilt = crate::mechanical::tilt::SlopedUnderside::from_typing_angle(
-        6.0,
-        Vec2 { x: 40.0, y: 0.0 },
-        harness.datums.bottom_z,
-    );
-    let mut out = CompiledEnclosure {
-        bodies: vec![ops_bottom_seed(&harness)],
-        ..CompiledEnclosure::default()
-    };
-    compile_attachments(&ctx, &mut out);
+    let out = tilted_weight("steel", false);
     assert!(
         out.diagnostics
             .iter()
             .all(|finding| finding.id != "mechanical:typing-wedge-exposed-weight")
     );
     assert!(
-        find_body(&out, "bottom").body.ops.iter().any(|op| matches!(
-            op,
-            BodyOp::SubtractPrism {
-                semantic: Some(FeatureSemantic::WeightPocket),
-                ..
-            }
-        )),
+        body_in(&out.bodies, "bottom")
+            .body
+            .ops
+            .iter()
+            .any(|op| matches!(
+                op,
+                BodyOp::SubtractPrism {
+                    semantic: Some(FeatureSemantic::WeightPocket),
+                    ..
+                }
+            )),
         "recessed pocket survives the tilt"
     );
 }
@@ -366,13 +301,13 @@ fn recessed_weight_sits_on_the_cavity_floor() {
     let floor_z = harness.datums.floor_z;
     let expected_recess = (harness.datums.bottom_thickness - 0.8).clamp(0.4, 3.0);
     let expected_z = floor_z - expected_recess;
-    let weight = find_body(&out, "weight:steel");
+    let weight = body_in(&out.bodies, "weight:steel");
     let weight_z = weight.body.z.unwrap();
     assert!(
         (weight_z - expected_z).abs() < 1e-9,
         "recessed weight seats into the bottom floor: {weight_z} vs {expected_z}"
     );
-    let bottom = find_body(&out, "bottom");
+    let bottom = body_in(&out.bodies, "bottom");
     assert!(
         bottom.body.ops.iter().any(|op| {
             matches!(
@@ -478,7 +413,7 @@ fn badges_cover_all_sides_with_valid_poses() {
     };
     compile_attachments(&harness.context(&[]), &mut out);
     for id in ["top", "bottom", "front", "rear", "left", "right"] {
-        let badge = find_body(&out, &format!("badge:{id}"));
+        let badge = body_in(&out.bodies, &format!("badge:{id}"));
         assert_eq!(badge.body.role, BodyRole::Badge);
         assert_eq!(badge.body.thickness, 1.0);
         assert!(
@@ -496,11 +431,11 @@ fn badges_cover_all_sides_with_valid_poses() {
         );
     }
     // Flat badges stay in world XY; wall badges carry a rotated frame.
-    assert!(find_body(&out, "badge:top").body.pose.is_identity());
-    assert!(find_body(&out, "badge:bottom").body.pose.is_identity());
+    assert!(body_in(&out.bodies, "badge:top").body.pose.is_identity());
+    assert!(body_in(&out.bodies, "badge:bottom").body.pose.is_identity());
     for id in ["front", "rear", "left", "right"] {
         assert!(
-            !find_body(&out, &format!("badge:{id}"))
+            !body_in(&out.bodies, &format!("badge:{id}"))
                 .body
                 .pose
                 .is_identity(),
@@ -517,8 +452,8 @@ fn badges_cover_all_sides_with_valid_poses() {
         out.diagnostics
     );
     let bottom_z = harness.datums.bottom_z;
-    assert_eq!(find_body(&out, "badge:bottom").body.z, Some(bottom_z));
-    let bottom = find_body(&out, "bottom");
+    assert_eq!(body_in(&out.bodies, "badge:bottom").body.z, Some(bottom_z));
+    let bottom = body_in(&out.bodies, "bottom");
     assert!(
         bottom.body.ops.iter().any(|op| {
             matches!(
@@ -595,7 +530,7 @@ fn daughterboard_cuts_bay_with_mounts() {
     };
     compile_attachments(&harness.context(&[]), &mut out);
     apply_harness_joints(&mut out, &harness.config);
-    let bottom = find_body(&out, "bottom");
+    let bottom = body_in(&out.bodies, "bottom");
     let floor_z = harness.datums.floor_z;
     // Standoffs sit intact on the solid bottom floor without a cavity-level pocket
     // deleting them across the same Z span (H1).
@@ -683,7 +618,7 @@ fn two_piece_with_lip_and_integrated_plate_compose_cleanly_with_attachments() {
         &mut findings,
     );
     assert!(findings.is_empty(), "{findings:?}");
-    let bottom = find_body(&out, "bottom");
+    let bottom = body_in(&out.bodies, "bottom");
     assert!(
         !bottom.contours.is_empty(),
         "ops shell keeps footprint contours"
@@ -863,11 +798,10 @@ fn port_insert_for_a_missing_port_warns_and_omits_the_shell() {
     assert_prepares(&assembly);
 }
 
-// Single-body housings settle inserts through the unified Stage 3 path: the
-// shell allocates, the pocket widens, and the plug cuts its aperture.
-#[test]
-fn port_insert_settles_on_a_single_body_housing() {
+fn usb_insert_fixture() -> (Harness, Vec<AutoPort>) {
     let mut config = configuration("board");
+    // Lane B: the pocket must contain the 10 x 8 mm corridor plus DFM walls,
+    // so the insert is 14 x 8 mm (the 4.5 mm helper would mark a blank).
     config.attachments.port_inserts.push(PortInsertSpec {
         height: 8.0,
         ..port_insert_spec("usb-insert", "mcu")
@@ -889,6 +823,27 @@ fn port_insert_settles_on_a_single_body_housing() {
             height: 8.0,
         },
     }];
+    (harness, automatic)
+}
+
+fn settle_insert(harness: &Harness, out: &mut CompiledEnclosure, automatic: &[AutoPort]) {
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut out.bodies,
+        automatic,
+        &[],
+        &harness.config.attachments.port_inserts,
+        &harness.config,
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+// Single-body housings settle inserts through the unified Stage 3 path: the
+// shell allocates, the pocket widens, and the plug cuts its aperture.
+#[test]
+fn port_insert_settles_on_a_single_body_housing() {
+    let (harness, automatic) = usb_insert_fixture();
     let mut out = CompiledEnclosure {
         bodies: vec![walled_seed(
             harness.document.revision,
@@ -906,16 +861,7 @@ fn port_insert_settles_on_a_single_body_housing() {
         "single-body housing allocates the insert shell: {:?}",
         out.diagnostics
     );
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut out.bodies,
-        &automatic,
-        &[],
-        &harness.config.attachments.port_inserts,
-        &harness.config,
-        &mut findings,
-    );
-    assert!(findings.is_empty(), "{findings:?}");
+    settle_insert(&harness, &mut out, &automatic);
     let shell = out
         .bodies
         .iter()
@@ -1001,32 +947,9 @@ fn two_ops_body_seed(harness: &Harness) -> Vec<CaseIR> {
 
 #[test]
 fn port_insert_settles_across_a_straddled_seam() {
-    let mut config = configuration("board");
-    // Lane B: the pocket must contain the 10 x 8 mm corridor plus DFM walls,
-    // so the insert is 14 x 8 mm (the 4.5 mm helper would mark a blank).
-    config.attachments.port_inserts.push(PortInsertSpec {
-        height: 8.0,
-        ..port_insert_spec("usb-insert", "mcu")
-    });
-    let harness = Harness::new(config);
     // Port corridor through the shared wall (y = 40) spanning z = [-6, 2]:
     // bottom covers [-10, 0], top-case covers [0, 8].
-    let automatic = vec![AutoPort {
-        part_id: "mcu".into(),
-        max_reach: 24.0,
-        corner_radius: 0.0,
-        cable: None,
-        opening: CaseOpening {
-            points: vec![
-                Vec2 { x: 35.0, y: 20.0 },
-                Vec2 { x: 35.0, y: 40.05 },
-                Vec2 { x: 45.0, y: 40.05 },
-                Vec2 { x: 45.0, y: 20.0 },
-            ],
-            z: -6.0,
-            height: 8.0,
-        },
-    }];
+    let (harness, automatic) = usb_insert_fixture();
     let mut out = CompiledEnclosure {
         bodies: two_ops_body_seed(&harness),
         ..CompiledEnclosure::default()
@@ -1040,16 +963,7 @@ fn port_insert_settles_across_a_straddled_seam() {
     assert_eq!(shell.body.role, BodyRole::PortInsert);
     assert!(shell.contours.is_empty());
 
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut out.bodies,
-        &automatic,
-        &[],
-        &harness.config.attachments.port_inserts,
-        &harness.config,
-        &mut findings,
-    );
-    assert!(findings.is_empty(), "{findings:?}");
+    settle_insert(&harness, &mut out, &automatic);
     let shell = out
         .bodies
         .iter()
@@ -1085,7 +999,7 @@ fn port_insert_settles_across_a_straddled_seam() {
     );
     // Both housings take exact Z-clipped shares of the corridor.
     for (id, z_min, z_max) in [("bottom", -6.0, 0.0), ("top-case", 0.0, 2.0)] {
-        let housing = find_body(&out, id);
+        let housing = body_in(&out.bodies, id);
         assert!(
             housing.body.ops.iter().any(|op| {
                 matches!(

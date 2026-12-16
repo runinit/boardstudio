@@ -234,11 +234,9 @@ fn candidate_exits(
 fn horizontal_clearance_mm(
     ctx: &BatteryFitContext<'_>,
     query: &(impl BatteryObstacleQuery + ?Sized),
-    keepout_polygon: &[Vec2],
-    collision_z_band: (f64, f64),
-    pocket_floor_stock_mm: Option<f64>,
-    recessed_in_wedge: bool,
+    fit: &BatteryFitResult,
 ) -> f64 {
+    let keepout_polygon = &fit.keepout_polygon;
     let mut best = f64::INFINITY;
     let first = keepout_polygon.first().copied();
     for contour_set in [
@@ -266,9 +264,15 @@ fn horizontal_clearance_mm(
     }
     if !keepout_polygon.is_empty() {
         let bounds = points_bounds(keepout_polygon);
-        best = best.min(query.min_obstacle_clearance_mm(keepout_polygon, bounds, collision_z_band));
+        best = best.min(query.min_obstacle_clearance_mm(
+            keepout_polygon,
+            bounds,
+            fit.collision_z_band,
+        ));
     }
-    if recessed_in_wedge && let Some(stock) = pocket_floor_stock_mm {
+    if fit.is_recessed()
+        && let Some(stock) = fit.pocket_floor_stock_mm
+    {
         best = best.min((stock - ctx.min_pocket_floor_mm).max(0.0));
     }
     best
@@ -768,14 +772,7 @@ pub fn search_best_battery_placement_excluding(
         if !fit.findings.is_empty() || !fit.enclosure_height_mm.is_finite() {
             return;
         }
-        let min_clearance_mm = horizontal_clearance_mm(
-            ctx,
-            query,
-            &fit.keepout_polygon,
-            fit.collision_z_band,
-            fit.pocket_floor_stock_mm,
-            fit.is_recessed(),
-        );
+        let min_clearance_mm = horizontal_clearance_mm(ctx, query, &fit);
         let known_cable_route_mm = known_cable_route
             .and_then(|f| f(&candidate))
             .filter(|v| v.is_finite() && *v >= 0.0);
@@ -1046,15 +1043,7 @@ pub fn search_best_under_controller_placement(
                         &fit.envelope_polygon,
                         target.corridor,
                     );
-                    let min_clearance_mm = horizontal_clearance_mm(
-                        ctx,
-                        query,
-                        &fit.keepout_polygon,
-                        fit.collision_z_band,
-                        fit.pocket_floor_stock_mm,
-                        fit.is_recessed(),
-                    )
-                    .min(web);
+                    let min_clearance_mm = horizontal_clearance_mm(ctx, query, &fit).min(web);
                     let known_cable_route_mm = known_cable_route
                         .and_then(|f| f(&candidate))
                         .filter(|v| v.is_finite() && *v >= 0.0);

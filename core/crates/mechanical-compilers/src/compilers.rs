@@ -47,8 +47,86 @@ pub(crate) fn compile(ctx: &CompileContext<'_>) -> CompiledEnclosure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mechanical::datums::EnclosureDatums;
+    use crate::mechanical::keepouts::KeepoutMap;
+    use crate::mechanical::ports::AutoPort;
+    use crate::mechanical::shell_builder::ShellBuilder;
+    use crate::mechanical::tilt::ResolvedUnderside;
     use crate::test_support::rectangle;
     use two_piece::tests::{compile, document, spec};
+
+    /// Owned inputs for a [`CompileContext`]; every slice borrows from here.
+    pub(super) struct Harness {
+        pub(super) document: ProjectDoc,
+        pub(super) config: MechanicalConfiguration,
+        pub(super) contours: Vec<Contour>,
+        pub(super) datums: EnclosureDatums,
+        keepouts: KeepoutMap,
+    }
+
+    impl Harness {
+        pub(super) fn with_inputs(
+            document: ProjectDoc,
+            config: MechanicalConfiguration,
+            contours: Vec<Contour>,
+            floor: f64,
+        ) -> Self {
+            let datums = EnclosureDatums::solve(crate::mechanical::datums::DatumSolveInput::new(
+                &config, floor,
+            ));
+            let keepouts = KeepoutMap::from_configuration(&config);
+            Self {
+                document,
+                config,
+                contours,
+                datums,
+                keepouts,
+            }
+        }
+
+        pub(super) fn context<'a>(&'a self, auto_openings: &'a [AutoPort]) -> CompileContext<'a> {
+            CompileContext {
+                document: &self.document,
+                config: &self.config,
+                contours: &self.contours,
+                plate_contours: &self.contours,
+                frame_contours: &self.contours,
+                plate_foam_contours: &[],
+                bottom_foam_contours: &[],
+                profile_openings: &[],
+                auto_openings,
+                component_volumes: &[],
+                keepouts: &self.keepouts,
+                datums: &self.datums,
+                suspension_bosses: &[],
+                battery_mount: None,
+                prior_blocked: false,
+                underside_tilt: None,
+            }
+        }
+
+        pub(super) fn bottom_shell(
+            &self,
+            wall_top: f64,
+            underside: Option<ResolvedUnderside>,
+        ) -> CaseIR {
+            ShellBuilder::walled_tub(
+                self.document.revision,
+                "bottom",
+                "bottom",
+                "board",
+                self.datums.bottom_z,
+                self.datums.floor_z,
+                wall_top,
+                2.0,
+                None,
+                underside,
+                self.contours.clone(),
+            )
+            .expect("seed bottom shell")
+            .build()
+        }
+    }
 
     pub(super) fn set_cnc_process(
         config: &mut MechanicalConfiguration,

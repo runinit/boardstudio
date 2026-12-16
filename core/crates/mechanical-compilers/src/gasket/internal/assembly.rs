@@ -86,14 +86,8 @@ impl InternalGasket<'_> {
                 .as_ref()
                 .map_or(&[][..], |g| g.magnetic_rails.as_slice())
             {
-                let c = Candidate {
-                    at: rail.at,
-                    tangent: rail.tangent,
-                    normal: rail.normal,
-                    anchor: rail.anchor,
-                };
                 lands.push(rectangle(
-                    &c,
+                    &super::magnetic_rails::rail_candidate(rail),
                     rail.length + 2.0 * spec.min_wall_mm + 2.0 * env.clearance,
                     -env.rail_inner,
                     env.outer_offset,
@@ -499,18 +493,9 @@ impl InternalGasket<'_> {
             // parting, the upper shell voids the remainder up to the
             // seat (plus each style's own upper relief).
             let split_void = (env.seam - env.parting).max(0.);
-            match self.style {
+            let height = match self.style {
                 GasketStyle::GasketSock | GasketStyle::LeafSpring => {
-                    push_gasket_seat(
-                        &mut shells.top_openings,
-                        &mut shells.top_semantics,
-                        CaseOpening {
-                            points: pocket,
-                            z: env.parting,
-                            height: split_void
-                                + (env.compressed + env.clearance).min(env.top_height * 0.5),
-                        },
-                    );
+                    split_void + (env.compressed + env.clearance).min(env.top_height * 0.5)
                 }
                 GasketStyle::Tadpole => {
                     let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
@@ -538,21 +523,20 @@ impl InternalGasket<'_> {
                         seat_dia,
                         Some(FeatureSemantic::GasketSeat),
                     );
+                    continue;
                 }
-                GasketStyle::PoronStrip | GasketStyle::ORing => {
-                    if split_void > 1e-9 {
-                        push_gasket_seat(
-                            &mut shells.top_openings,
-                            &mut shells.top_semantics,
-                            CaseOpening {
-                                points: pocket,
-                                z: env.parting,
-                                height: split_void,
-                            },
-                        );
-                    }
-                }
-            }
+                GasketStyle::PoronStrip | GasketStyle::ORing if split_void > 1e-9 => split_void,
+                GasketStyle::PoronStrip | GasketStyle::ORing => continue,
+            };
+            push_gasket_seat(
+                &mut shells.top_openings,
+                &mut shells.top_semantics,
+                CaseOpening {
+                    points: pocket,
+                    z: env.parting,
+                    height,
+                },
+            );
         }
     }
 
