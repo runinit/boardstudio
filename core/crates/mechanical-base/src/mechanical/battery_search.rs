@@ -1082,6 +1082,22 @@ mod tests {
     use crate::test_support::{rectangle, rigid_configuration};
     use std::cell::Cell;
 
+    fn search_options(x: f64, y: f64, z: f64, search_margin_mm: f64) -> BatterySearchOptions {
+        BatterySearchOptions {
+            size: Vec3 { x, y, z },
+            cable_width: Some(2.0),
+            reference_pose: None,
+            allowed_angles_deg: None,
+            locked_local_exit: None,
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: false,
+            search_margin_mm,
+            preset: None,
+            allow_dimension_swap: false,
+        }
+    }
+
     fn test_ctx<'a>(
         config: &'a MechanicalConfiguration,
         board: &'a [Contour],
@@ -1120,25 +1136,13 @@ mod tests {
         );
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
             reference_pose: Some(BatteryReferencePose {
                 at: Vec2 { x: 60.0, y: 15.0 },
                 angle_deg: 0.0,
                 cable_exit: Vec2 { x: 77.0, y: 15.0 },
             }),
-            allowed_angles_deg: None,
-            locked_local_exit: None,
             recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: config.clearance,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(30.0, 20.0, 6.0, config.clearance)
         };
         let outcome = search_best_battery_placement(&ctx, &map, &options, map.controllers(), None);
         let best = outcome.best.expect("finds thinner rear wedge candidate");
@@ -1178,21 +1182,9 @@ mod tests {
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
-            allowed_angles_deg: None,
             locked_local_exit: Some(Vec2 { x: 17.0, y: 0.0 }),
             recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: 0.5,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(30.0, 20.0, 6.0, 0.5)
         };
         // Route oracle prefers left-pointing or right-side spots without changing height.
         let calls = Cell::new(0usize);
@@ -1240,25 +1232,13 @@ mod tests {
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
             reference_pose: Some(BatteryReferencePose {
                 at: Vec2 { x: 56.0, y: 30.0 },
                 angle_deg: 15.0,
                 cable_exit: Vec2 { x: 74.0, y: 34.0 },
             }),
             allowed_angles_deg: Some(vec![15.0]),
-            locked_local_exit: None,
-            recess_in_wedge: false,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: config.clearance,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(30.0, 20.0, 6.0, config.clearance)
         };
         let outcome = search_best_battery_placement(&ctx, &map, &options, &[], None);
         let best = outcome
@@ -1289,21 +1269,9 @@ mod tests {
         }
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
-            allowed_angles_deg: None,
-            locked_local_exit: None,
             recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: 0.5,
-            preset: None,
             allow_dimension_swap: true,
+            ..search_options(30.0, 20.0, 6.0, 0.5)
         };
         let outcome = search_best_battery_placement(&ctx, &map, &options, &[], None);
         assert!(outcome.best.is_some());
@@ -1319,21 +1287,13 @@ mod tests {
         let config = rigid_configuration("board");
         let map_at = |dx: f64, dy: f64| {
             let mut m = KeepoutMap::from_configuration(&config);
-            for row in [0usize, 3] {
-                for col in 0..4 {
-                    let cx = 20.0 + dx + col as f64 * 19.05;
-                    let cy = 10.0 + dy + row as f64 * 19.05;
-                    m.add_with_purpose(
-                        &format!("pin-{row}-{col}"),
-                        KeepoutKind::SwitchPin,
-                        ObstaclePurpose::Stackable,
-                        rectangle(cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0).points,
-                        (-4.8, -1.6),
-                    );
-                }
-            }
-            for row in [1usize, 2] {
-                for col in [0usize, 3] {
+            for row in [0usize, 3, 1, 2] {
+                let columns: &[usize] = if row == 0 || row == 3 {
+                    &[0, 1, 2, 3]
+                } else {
+                    &[0, 3]
+                };
+                for &col in columns {
                     let cx = 20.0 + dx + col as f64 * 19.05;
                     let cy = 10.0 + dy + row as f64 * 19.05;
                     m.add_with_purpose(
@@ -1354,21 +1314,9 @@ mod tests {
         let ctx_a = test_ctx(&config, &board_a, &board_a);
         let ctx_b = test_ctx(&config, &board_b, &board_b);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
-            allowed_angles_deg: None,
-            locked_local_exit: None,
             recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: 0.5,
-            preset: None,
             allow_dimension_swap: true,
+            ..search_options(30.0, 20.0, 6.0, 0.5)
         };
         let a = search_best_battery_placement(&ctx_a, &map_a, &options, &[], None)
             .best
@@ -1479,21 +1427,11 @@ mod tests {
         }
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
             allowed_angles_deg: Some(vec![0.0]),
             locked_local_exit: Some(Vec2 { x: 17.0, y: 0.0 }),
             recess_in_wedge: true,
             follow_underside: true,
-            recess_in_floor: false,
-            search_margin_mm: config.clearance,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(30.0, 20.0, 6.0, config.clearance)
         };
         let outcome = search_best_battery_placement(&ctx, &map, &options, &[], None);
         let best = outcome.best.expect(
@@ -1515,21 +1453,10 @@ mod tests {
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
             allowed_angles_deg: Some(vec![0.0]),
             locked_local_exit: Some(Vec2 { x: 17.0, y: 0.0 }),
             recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: config.clearance,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(30.0, 20.0, 6.0, config.clearance)
         };
         let initial = search_best_battery_placement(&ctx, &map, &options, &[], None);
         // Build a dense cluster of overlapping (< 4 mm apart) excluded keys near the deepest region.
@@ -1599,12 +1526,6 @@ mod tests {
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 24.0,
-                y: 16.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
             reference_pose: Some(BatteryReferencePose {
                 at: Vec2 { x: 70.0, y: 40.0 },
                 angle_deg: 0.0,
@@ -1612,12 +1533,8 @@ mod tests {
             }),
             allowed_angles_deg: Some(vec![0.0]),
             locked_local_exit: Some(Vec2 { x: 14.0, y: 0.0 }),
-            recess_in_wedge: false,
-            follow_underside: false,
             recess_in_floor: true,
-            search_margin_mm: config.clearance,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(24.0, 16.0, 6.0, config.clearance)
         };
         let outcome = search_best_battery_placement(&ctx, &map, &options, &[], None);
         let best = outcome
@@ -1663,12 +1580,6 @@ mod tests {
             .map_or(1.0, |r| r.min_pocket_floor.0)
             .max(1.0);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 24.0,
-                y: 16.0,
-                z: 6.0,
-            },
-            cable_width: Some(2.0),
             reference_pose: Some(BatteryReferencePose {
                 at: Vec2 { x: 70.0, y: 40.0 },
                 angle_deg: 0.0,
@@ -1676,12 +1587,8 @@ mod tests {
             }),
             allowed_angles_deg: Some(vec![0.0]),
             locked_local_exit: Some(Vec2 { x: 14.0, y: 0.0 }),
-            recess_in_wedge: false,
-            follow_underside: false,
             recess_in_floor: true,
-            search_margin_mm: config.clearance,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(24.0, 16.0, 6.0, config.clearance)
         };
         let blocked_at_center = solve_battery_fit(
             &ctx,
@@ -1753,21 +1660,8 @@ mod tests {
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 10.0,
-                y: 16.0,
-                z: 3.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
             allowed_angles_deg: Some(vec![0.0]),
-            locked_local_exit: None,
-            recess_in_wedge: false,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: 0.3,
-            preset: None,
-            allow_dimension_swap: false,
+            ..search_options(10.0, 16.0, 3.0, 0.3)
         };
         let target = UnderControllerSearchTarget {
             part_id: "mcu",
@@ -1820,21 +1714,9 @@ mod tests {
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
         let options = BatterySearchOptions {
-            size: Vec3 {
-                x: 4.0,
-                y: 6.0,
-                z: 2.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
             allowed_angles_deg: Some(vec![37.0]),
-            locked_local_exit: None,
-            recess_in_wedge: false,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: 0.3,
-            preset: None,
             allow_dimension_swap: true,
+            ..search_options(4.0, 6.0, 2.0, 0.3)
         };
         let manual = search_best_battery_placement(&ctx, &map, &options, &[], None)
             .best
@@ -1876,21 +1758,9 @@ mod tests {
         let ctx = test_ctx(&config, &board, &board);
         // Only the 4 × 18 mm orientation fits the 12.7 mm corridor.
         let swap_only = BatterySearchOptions {
-            size: Vec3 {
-                x: 18.0,
-                y: 4.0,
-                z: 2.0,
-            },
-            cable_width: Some(2.0),
-            reference_pose: None,
             allowed_angles_deg: Some(vec![0.0]),
-            locked_local_exit: None,
-            recess_in_wedge: false,
-            follow_underside: false,
-            recess_in_floor: false,
-            search_margin_mm: 0.3,
-            preset: None,
             allow_dimension_swap: true,
+            ..search_options(18.0, 4.0, 2.0, 0.3)
         };
         let target = UnderControllerSearchTarget {
             part_id: "mcu",

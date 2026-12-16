@@ -1,4 +1,5 @@
 use super::*;
+use crate::compilers::tests::set_cnc_process;
 use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::resolve;
@@ -722,11 +723,12 @@ fn cnc_cavity_corner_radius_preserved_when_sculpting_lowers_shell() {
         vec![],
     );
     let config = doc.mechanical.as_mut().unwrap();
-    config.method = PlateMethod::Cnc;
-    let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-    proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-    proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-    config.part_processes = Some(vec![proc]);
+    set_cnc_process(
+        config,
+        "bottom",
+        3.0,
+        ManufacturingProcessProfile::JlcCncMetal,
+    );
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
@@ -1054,82 +1056,69 @@ fn assert_typing_wedge(
     );
 }
 
+fn apply_wedge(doc: ProjectDoc, flat_bottom: &CaseIR) -> (CaseAssemblyIR, Vec<Finding>) {
+    let harness = WedgeHarness::new(doc, flat_bottom);
+    let ctx = harness.context();
+    let mut bodies = vec![wedge_bottom_seed(&harness, flat_bottom)];
+    let mut diagnostics = Vec::new();
+    let _pose = apply_typing_wedge(&ctx, &mut bodies, &mut diagnostics);
+    let case = CaseAssemblyIR {
+        revision: harness.document.revision,
+        bodies,
+    };
+    (case, diagnostics)
+}
+
 #[test]
 fn customizable_typing_angles_wedge_every_architecture() {
-    type Builder = fn(ExteriorProfileSpec) -> (ProjectDoc, Vec<Contour>);
-    let cases: [(&str, Builder); 9] = [
-        ("tray-recessed", |profile| {
-            (tray_doc(profile, vec![]), pcb())
-        }),
-        ("tray-low-profile", |profile| {
-            let mut doc = tray_doc(profile, vec![]);
-            doc.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Tray {
+    let flat_profile = ExteriorProfileSpec::default;
+    let two_piece = || two_piece_spec(4.0, None, None);
+    let standard = |arch| (arch_doc(arch, flat_profile()), pcb());
+    let gasket = |carrier, closure| gasket_fixture_doc(flat_profile(), carrier, closure);
+    let cases: [_; 9] = [
+        ("tray-recessed", (tray_doc(flat_profile(), vec![]), pcb())),
+        (
+            "tray-low-profile",
+            standard(EnclosureArchitecture::Tray {
                 profile: TrayProfile::LowProfile,
                 rim_height_mm: None,
-            };
-            (doc, pcb())
-        }),
-        ("top-mount", |profile| {
-            (
-                arch_doc(
-                    EnclosureArchitecture::TopMount {
-                        two_piece: two_piece_spec(4.0, None, None),
-                    },
-                    profile,
-                ),
-                pcb(),
-            )
-        }),
-        ("bottom-mount", |profile| {
-            (
-                arch_doc(
-                    EnclosureArchitecture::BottomMount {
-                        two_piece: two_piece_spec(4.0, None, None),
-                    },
-                    profile,
-                ),
-                pcb(),
-            )
-        }),
-        ("integrated-plate", |profile| {
-            (
-                arch_doc(
-                    EnclosureArchitecture::IntegratedPlate {
-                        two_piece: two_piece_spec(4.0, None, None),
-                    },
-                    profile,
-                ),
-                pcb(),
-            )
-        }),
-        ("sandwich", |profile| {
-            (
-                arch_doc(
-                    EnclosureArchitecture::Sandwich {
-                        layers: framed_sandwich_layers(),
-                    },
-                    profile,
-                ),
-                pcb(),
-            )
-        }),
-        ("gasket-plate-screws", |profile| {
-            gasket_fixture_doc(
-                profile,
-                GasketCarrier::Plate,
-                CaseClosureSpec::default_screws(),
-            )
-        }),
-        ("gasket-pcb-screws", |profile| {
-            gasket_fixture_doc(
-                profile,
-                GasketCarrier::Pcb,
-                CaseClosureSpec::default_screws(),
-            )
-        }),
-        ("gasket-pcb-magnets", |profile| {
-            gasket_fixture_doc(
-                profile,
+            }),
+        ),
+        (
+            "top-mount",
+            standard(EnclosureArchitecture::TopMount {
+                two_piece: two_piece(),
+            }),
+        ),
+        (
+            "bottom-mount",
+            standard(EnclosureArchitecture::BottomMount {
+                two_piece: two_piece(),
+            }),
+        ),
+        (
+            "integrated-plate",
+            standard(EnclosureArchitecture::IntegratedPlate {
+                two_piece: two_piece(),
+            }),
+        ),
+        (
+            "sandwich",
+            standard(EnclosureArchitecture::Sandwich {
+                layers: framed_sandwich_layers(),
+            }),
+        ),
+        (
+            "gasket-plate-screws",
+            gasket(GasketCarrier::Plate, CaseClosureSpec::default_screws()),
+        ),
+        (
+            "gasket-pcb-screws",
+            gasket(GasketCarrier::Pcb, CaseClosureSpec::default_screws()),
+        ),
+        (
+            "gasket-pcb-magnets",
+            gasket(
                 GasketCarrier::Pcb,
                 CaseClosureSpec::Magnets {
                     diameter_mm: 3.0,
@@ -1138,11 +1127,15 @@ fn customizable_typing_angles_wedge_every_architecture() {
                     radial_clearance_mm: 0.15,
                     min_per_half: 4,
                 },
-            )
-        }),
+            ),
+        ),
     ];
-    for (label, build) in cases {
-        let (flat_doc, contours) = build(ExteriorProfileSpec::default());
+    for (label, (flat_doc, contours)) in cases {
+        let tilted = |angle| {
+            let mut doc = flat_doc.clone();
+            doc.mechanical.as_mut().unwrap().exterior_profile = angle_profile(angle);
+            doc
+        };
         let flat = resolve(&flat_doc, &contours);
         assert!(
             !flat.generation_blocked,
@@ -1153,22 +1146,12 @@ fn customizable_typing_angles_wedge_every_architecture() {
         let flat_base = flat_bottom.body.z.unwrap();
         let flat_top = flat_base + flat_bottom.body.thickness;
         for angle in [4.5, 6.0, 8.0, 12.0] {
-            let (doc, _) = build(angle_profile(angle));
-            let harness = WedgeHarness::new(doc, flat_bottom);
-            let ctx = harness.context();
-            let mut bodies = vec![wedge_bottom_seed(&harness, flat_bottom)];
-            let mut diagnostics = Vec::new();
-            let _pose = apply_typing_wedge(&ctx, &mut bodies, &mut diagnostics);
-            let case = CaseAssemblyIR {
-                revision: harness.document.revision,
-                bodies,
-            };
+            let (case, diagnostics) = apply_wedge(tilted(angle), flat_bottom);
             assert_typing_wedge(&case, &diagnostics, angle, flat_base, flat_top, label);
         }
         // End-to-end smoke: the wedged architecture still resolves, clips,
         // and prepares through the full pipeline.
-        let (doc, contours) = build(angle_profile(6.0));
-        let assembly = resolve(&doc, &contours);
+        let assembly = resolve(&tilted(6.0), &contours);
         assert!(
             !assembly.generation_blocked,
             "{label} smoke blocked: {:?}",
@@ -1215,16 +1198,7 @@ fn split_two_half_tray_tilts_both_halves_on_one_datum() {
     let flat_base = flat_bottom.body.z.unwrap();
     let flat_top = flat_base + flat_bottom.body.thickness;
 
-    let doc = tray_doc(angle_profile(6.5), vec![]);
-    let harness = WedgeHarness::new(doc, flat_bottom);
-    let ctx = harness.context();
-    let mut bodies = vec![wedge_bottom_seed(&harness, flat_bottom)];
-    let mut diagnostics = Vec::new();
-    let _pose = apply_typing_wedge(&ctx, &mut bodies, &mut diagnostics);
-    let case = CaseAssemblyIR {
-        revision: harness.document.revision,
-        bodies,
-    };
+    let (case, diagnostics) = apply_wedge(tray_doc(angle_profile(6.5), vec![]), flat_bottom);
     assert_typing_wedge(&case, &diagnostics, 6.5, flat_base, flat_top, "split-tray");
     let bottom = case
         .bodies
@@ -1409,15 +1383,14 @@ fn tight_front_chin_preserves_pocket_floor_with_a_warning() {
         },
         true,
     );
-    let mut bottom_process =
-        crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 2.0);
-    bottom_process.profile = Some(ManufacturingProcessProfile::JlcCncPlastic);
-    bottom_process.material =
-        ManufacturingProcessProfile::JlcCncPlastic.material_options()[0].into();
     let cfg = doc.mechanical.as_mut().expect("config");
-    cfg.method = PlateMethod::Cnc;
+    set_cnc_process(
+        cfg,
+        "bottom",
+        2.0,
+        ManufacturingProcessProfile::JlcCncPlastic,
+    );
     cfg.wall_thickness = 1.2;
-    cfg.part_processes = Some(vec![bottom_process]);
     let assembly = resolve(&doc, &pcb());
     assert!(
         has_warning(&assembly, "mechanical:battery-tilt-clearance"),
@@ -1438,18 +1411,14 @@ fn tight_front_chin_preserves_pocket_floor_with_a_warning() {
     assert_prepares(&assembly);
 }
 
-#[test]
-fn unresolvable_front_breach_errors_and_skips_the_pocket() {
-    let mut doc = tray_with_battery(angle_profile(6.0), true);
-    {
-        let config = doc.mechanical.as_mut().expect("config");
-        // A floor thinner than the frame's front expansion plus the minimum
-        // perpendicular stock cannot be saved by lowering the wedge front.
-        config.bottom_thickness = 0.5;
-        let battery = config.battery.as_mut().expect("battery");
-        battery.at = Vec2 { x: 30.0, y: 11.0 };
-        battery.cable_exit = Vec2 { x: 32.0, y: 11.0 };
-    }
+fn resolve_front_breach(mut doc: ProjectDoc) -> MechanicalAssembly {
+    let config = doc.mechanical.as_mut().expect("config");
+    // A floor thinner than the frame's front expansion plus the minimum
+    // perpendicular stock cannot be saved by lowering the wedge front.
+    config.bottom_thickness = 0.5;
+    let battery = config.battery.as_mut().expect("battery");
+    battery.at = Vec2 { x: 30.0, y: 11.0 };
+    battery.cable_exit = Vec2 { x: 32.0, y: 11.0 };
     let assembly = resolve(&doc, &pcb());
     assert!(
         assembly.diagnostics.iter().any(|finding| {
@@ -1458,6 +1427,12 @@ fn unresolvable_front_breach_errors_and_skips_the_pocket() {
         "{:?}",
         assembly.diagnostics
     );
+    assembly
+}
+
+#[test]
+fn unresolvable_front_breach_errors_and_skips_the_pocket() {
+    let assembly = resolve_front_breach(tray_with_battery(angle_profile(6.0), true));
     let bottom = body(&assembly, "bottom");
     assert!(
         battery_pocket(bottom).is_none(),
@@ -1522,14 +1497,12 @@ fn unsupported_bottom_reports_battery_wedge_recess_info() {
 #[test]
 fn cnc_wedge_battery_pocket_keeps_filleted_arcs_and_expanded_clearance() {
     let mut doc = tray_with_battery(angle_profile(6.0), true);
-    {
-        let config = doc.mechanical.as_mut().expect("config");
-        config.method = PlateMethod::Cnc;
-        let mut process = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-        process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-        process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-        config.part_processes = Some(vec![process]);
-    }
+    set_cnc_process(
+        doc.mechanical.as_mut().expect("config"),
+        "bottom",
+        3.0,
+        ManufacturingProcessProfile::JlcCncMetal,
+    );
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
@@ -1549,29 +1522,18 @@ fn cnc_wedge_battery_pocket_keeps_filleted_arcs_and_expanded_clearance() {
 #[test]
 fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
     let (mut doc, contours) = gasket_fixture_doc(
-        ExteriorProfileSpec {
-            typing_angle_deg: 6.0,
-            ..ExteriorProfileSpec::default()
-        },
+        angle_profile(6.0),
         GasketCarrier::Plate,
         CaseClosureSpec::default_screws(),
     );
     let config = doc.mechanical.as_mut().expect("config");
     config.battery = Some(MechanicalBattery {
-        at: Vec2 { x: 50.0, y: 35.0 },
-        cable_exit: Vec2 { x: 52.0, y: 35.0 },
         size: Vec3 {
             x: 60.0,
             y: 40.0,
             z: 6.0,
         },
-        cable_width: Some(2.0),
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: None,
-        placement: BatteryPlacement::Manual,
+        ..wedge_battery(true, Vec2 { x: 50.0, y: 35.0 })
     });
     let assembly = resolve(&doc, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -1773,18 +1735,20 @@ fn compound_typing_and_tenting_uses_the_deepest_corner_and_prepares() {
 }
 
 #[track_caller]
-fn assert_sloped_battery_bay(
-    assembly: &MechanicalAssembly,
-    battery: &MechanicalBattery,
-    label: &str,
-) {
+fn assert_sloped_battery_bay(assembly: &MechanicalAssembly, doc: &ProjectDoc, label: &str) {
+    let battery = doc
+        .mechanical
+        .as_ref()
+        .expect("config")
+        .battery
+        .as_ref()
+        .expect("battery");
     let bottom = body(assembly, "bottom");
     let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
     assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
     let sloped = SlopedUnderside::from_plane(*origin, *normal).expect("sloped plane");
-    let (_, z_max, floor_origin, floor_normal) =
+    let (pocket_ring, z_max, floor_origin, floor_normal) =
         sloped_pocket(bottom).expect("sloped battery pocket");
-    let pocket_ring = sloped_pocket(bottom).expect("sloped battery pocket").0;
     let pocket_poly = crate::geometry::tessellate_exact_ring(pocket_ring, 0.005);
     let clip_pos = op_position(
         bottom,
@@ -1862,40 +1826,17 @@ fn assert_sloped_battery_bay(
 
 #[test]
 fn sloped_battery_bay_follows_the_underside_for_every_tilt() {
+    let compound = ExteriorProfileSpec {
+        tenting_angle_deg: 8.0,
+        ..angle_profile(6.0)
+    };
     for (label, profile, angle_deg, cnc) in [
         ("typing", angle_profile(6.0), 0.0, false),
         ("tenting-pos", tenting_profile(10.0), 0.0, false),
         ("tenting-neg", tenting_profile(-10.0), 0.0, false),
-        (
-            "compound",
-            ExteriorProfileSpec {
-                typing_angle_deg: 6.0,
-                tenting_angle_deg: 8.0,
-                ..ExteriorProfileSpec::default()
-            },
-            0.0,
-            false,
-        ),
-        (
-            "compound-yaw-30",
-            ExteriorProfileSpec {
-                typing_angle_deg: 6.0,
-                tenting_angle_deg: 8.0,
-                ..ExteriorProfileSpec::default()
-            },
-            30.0,
-            false,
-        ),
-        (
-            "compound-yaw-neg45-cnc",
-            ExteriorProfileSpec {
-                typing_angle_deg: 6.0,
-                tenting_angle_deg: 8.0,
-                ..ExteriorProfileSpec::default()
-            },
-            -45.0,
-            true,
-        ),
+        ("compound", compound.clone(), 0.0, false),
+        ("compound-yaw-30", compound.clone(), 30.0, false),
+        ("compound-yaw-neg45-cnc", compound, -45.0, true),
     ] {
         let mut doc = sloped_battery_doc(profile, Vec2 { x: 30.0, y: 20.0 });
         {
@@ -1905,13 +1846,12 @@ fn sloped_battery_bay_follows_the_underside_for_every_tilt() {
             battery.cable_exit =
                 crate::mechanical::part_geometry::rotated_battery_exit(battery, angle_deg);
             if cnc {
-                config.method = PlateMethod::Cnc;
-                let mut process =
-                    crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-                process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-                process.material =
-                    ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-                config.part_processes = Some(vec![process]);
+                set_cnc_process(
+                    config,
+                    "bottom",
+                    3.0,
+                    ManufacturingProcessProfile::JlcCncMetal,
+                );
             }
         }
         let assembly = resolve(&doc, &pcb());
@@ -1920,14 +1860,7 @@ fn sloped_battery_bay_follows_the_underside_for_every_tilt() {
             "{label}: {:?}",
             assembly.diagnostics
         );
-        let battery = doc
-            .mechanical
-            .as_ref()
-            .expect("config")
-            .battery
-            .as_ref()
-            .expect("battery");
-        assert_sloped_battery_bay(&assembly, battery, label);
+        assert_sloped_battery_bay(&assembly, &doc, label);
         assert_prepares(&assembly);
     }
 }
@@ -1945,60 +1878,32 @@ fn sloped_battery_bay_warns_only_for_strict_cnc() {
         "{:?}",
         assembly.diagnostics
     );
-    let battery = printed
-        .mechanical
-        .as_ref()
-        .expect("config")
-        .battery
-        .as_ref()
-        .expect("battery");
-    assert_sloped_battery_bay(&assembly, battery, "printed");
+    assert_sloped_battery_bay(&assembly, &printed, "printed");
     assert_prepares(&assembly);
 
     let mut cnc = sloped_battery_doc(angle_profile(6.0), Vec2 { x: 30.0, y: 20.0 });
-    {
-        let config = cnc.mechanical.as_mut().expect("config");
-        config.method = PlateMethod::Cnc;
-        let mut process = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-        process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-        process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-        config.part_processes = Some(vec![process]);
-    }
+    set_cnc_process(
+        cnc.mechanical.as_mut().expect("config"),
+        "bottom",
+        3.0,
+        ManufacturingProcessProfile::JlcCncMetal,
+    );
     let assembly = resolve(&cnc, &pcb());
     assert!(
         has_warning(&assembly, "mechanical:battery-sloped-cnc"),
         "{:?}",
         assembly.diagnostics
     );
-    let battery = cnc
-        .mechanical
-        .as_ref()
-        .expect("config")
-        .battery
-        .as_ref()
-        .expect("battery");
-    assert_sloped_battery_bay(&assembly, battery, "cnc");
+    assert_sloped_battery_bay(&assembly, &cnc, "cnc");
     assert_prepares(&assembly);
 }
 
 #[test]
 fn impossible_sloped_battery_floor_errors_and_skips_the_pocket() {
-    let mut doc = sloped_battery_doc(angle_profile(6.0), Vec2 { x: 30.0, y: 20.0 });
-    {
-        let config = doc.mechanical.as_mut().expect("config");
-        config.bottom_thickness = 0.5;
-        let battery = config.battery.as_mut().expect("battery");
-        battery.at = Vec2 { x: 30.0, y: 11.0 };
-        battery.cable_exit = Vec2 { x: 32.0, y: 11.0 };
-    }
-    let assembly = resolve(&doc, &pcb());
-    assert!(
-        assembly.diagnostics.iter().any(|finding| {
-            finding.id == "mechanical:battery-tilt-clearance" && finding.severity == Severity::Error
-        }),
-        "{:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_front_breach(sloped_battery_doc(
+        angle_profile(6.0),
+        Vec2 { x: 30.0, y: 20.0 },
+    ));
     let bottom = body(&assembly, "bottom");
     assert!(
         sloped_pocket(bottom).is_none(),
@@ -2018,17 +1923,14 @@ fn chin_clamp_preserves_the_sloped_pocket_floor() {
         },
         Vec2 { x: 30.0, y: 20.0 },
     );
-    {
-        let mut bottom_process =
-            crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 2.0);
-        bottom_process.profile = Some(ManufacturingProcessProfile::JlcCncPlastic);
-        bottom_process.material =
-            ManufacturingProcessProfile::JlcCncPlastic.material_options()[0].into();
-        let config = doc.mechanical.as_mut().expect("config");
-        config.method = PlateMethod::Cnc;
-        config.wall_thickness = 1.2;
-        config.part_processes = Some(vec![bottom_process]);
-    }
+    let config = doc.mechanical.as_mut().expect("config");
+    set_cnc_process(
+        config,
+        "bottom",
+        2.0,
+        ManufacturingProcessProfile::JlcCncPlastic,
+    );
+    config.wall_thickness = 1.2;
     let assembly = resolve(&doc, &pcb());
     assert!(
         has_warning(&assembly, "mechanical:battery-tilt-clearance"),
@@ -2262,12 +2164,7 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     // 2. Strict CNC Metal & CNC Plastic produce analytic arc fillets and process-aware floor targets.
     let cnc_tray = |profile: ManufacturingProcessProfile, cell| {
         let mut doc = flat_tray(3.0, cell);
-        let cfg = doc.mechanical.as_mut().unwrap();
-        cfg.method = PlateMethod::Cnc;
-        let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-        proc.profile = Some(profile);
-        proc.material = profile.material_options()[0].into();
-        cfg.part_processes = Some(vec![proc]);
+        set_cnc_process(doc.mechanical.as_mut().unwrap(), "bottom", 3.0, profile);
         doc
     };
     for (profile, expected_stock) in [
