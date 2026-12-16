@@ -350,7 +350,7 @@ pub fn Viewport3D(
     };
     let inputs = view.projection_inputs(keycaps_preview.as_deref(), &theme, board_style);
     let handle_projection = case
-        .and_then(|case| case.handle_source.clone())
+        .and_then(|case| case.exact_scene.clone())
         .filter(|accepted| {
             // Handles ride the retained exact scene only: the displayed
             // scene and the runtime's current scene must both be the
@@ -813,6 +813,8 @@ pub struct CompanionHalfSource {
 #[derive(Clone, PartialEq)]
 pub struct CaseViewerSource {
     pub scene: Option<Rc<CadScene>>,
+    /// The Case stage selected a retained slider overlay.
+    pub is_parametric_overlay: bool,
     pub preview: Option<Rc<NativePreviewSnapshot>>,
     /// Workspace-owned toolbar content (Case mechanical settings actions)
     /// rendered beside the generic edit-mode toggle.
@@ -822,7 +824,8 @@ pub struct CaseViewerSource {
     /// Case owns the edit-mode signal so its `toolbar_extra` content can
     /// react to the generic toggle the viewport renders.
     pub edit_mode: Option<Signal<Option<usize>>>,
-    pub handle_source: Option<Rc<CadScene>>,
+    /// Current exact scene for handles and the base of an active scrub.
+    pub exact_scene: Option<Rc<CadScene>>,
     pub handles: Vec<ViewportHandle>,
     pub handle_preview: Option<Vec<ViewportHandle>>,
     pub gesture_message: Option<String>,
@@ -1022,7 +1025,15 @@ impl ViewportSource {
                         runtime.with_model(|model| {
                             owner.is_current(scope.as_ref(), model.accepted.as_ref(), None)
                         }) && retained.is_none_or(|current| {
-                            !current.is_exact() || current.token != scene.token
+                            // Exact CAD retires loading drafts. Only the stage's
+                            // slider overlay may cover that same retained base.
+                            !current.is_exact()
+                                || current.token != scene.token
+                                || (case.is_parametric_overlay
+                                    && case
+                                        .exact_scene
+                                        .as_ref()
+                                        .is_some_and(|base| Rc::ptr_eq(base, &current)))
                         })
                     }
                 } else if let Some(preview) = &case.preview {
@@ -1583,11 +1594,12 @@ mod host_tests {
 
         let case_source = ViewportSource::Case(CaseViewerSource {
             scene: None,
+            is_parametric_overlay: false,
             preview: None,
             toolbar_extra: None,
             edit_labels: Vec::new(),
             edit_mode: None,
-            handle_source: None,
+            exact_scene: None,
             handles: Vec::new(),
             handle_preview: None,
             gesture_message: None,
@@ -1736,11 +1748,12 @@ mod host_tests {
         bumped_scope.scope_epoch = bumped_scope.scope_epoch.wrapping_add(1);
         let preview_only = ViewportSource::Case(CaseViewerSource {
             scene: None,
+            is_parametric_overlay: false,
             preview: Some(preview.clone()),
             toolbar_extra: None,
             edit_labels: Vec::new(),
             edit_mode: None,
-            handle_source: None,
+            exact_scene: None,
             handles: Vec::new(),
             handle_preview: None,
             gesture_message: None,
@@ -1771,11 +1784,12 @@ mod host_tests {
         runtime.set_cad_scene_test(Some(scene.clone()));
         let with_scene = ViewportSource::Case(CaseViewerSource {
             scene: Some(scene),
+            is_parametric_overlay: false,
             preview: Some(preview.clone()),
             toolbar_extra: None,
             edit_labels: Vec::new(),
             edit_mode: None,
-            handle_source: None,
+            exact_scene: None,
             handles: Vec::new(),
             handle_preview: None,
             gesture_message: None,

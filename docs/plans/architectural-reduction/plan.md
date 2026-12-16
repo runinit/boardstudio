@@ -196,4 +196,10 @@ All 125 active provider IDs remained and the new one passed. Four mutations befo
 
 No IDs retired. The literal BSPV check took combined from 33 to 34. It and the existing packet and accepted-frame checks took mechanical from 9 to 12. CAD stayed at 24, featureless at 2 and Runtime at 175. All passed. The partial-scene mutation failed both checks before consolidation and the survivor afterward. All 17 final mutations failed as intended, restored exactly and passed on rerun.
 
-Worker and page WASM, scoped quick (1,098 native passes, one skip and 51 browser passes) and 49 Case checkpoints passed. On both base and D2, Skirt drop 4 → 4.5 mm delivered BSPV before JSON and reached page decode without a commit. The unblocked preview produced no observed renderer submission in 12 seconds. Visible overlay delivery remains open. Logs are in `.evidence/reduction-11eae8aed/d2-1d5b42f68/`.
+Worker and page WASM, scoped quick (1,098 native passes, one skip and 51 browser passes) and 49 Case checkpoints passed. On both base and D2, Skirt drop 4 → 4.5 mm delivered BSPV before JSON and reached page decode without a commit. The unblocked preview produced no observed renderer submission in 12 seconds. Logs are in `.evidence/reduction-11eae8aed/d2-1d5b42f68/`.
+
+### Mounted preview correctness from `8001f1279`
+
+The slider and stage shared the workspace controller. The viewport rejected the overlay as a loading draft because exact CAD had the same token. Case now identifies the overlay and the viewport checks that its exact base is still retained. The extended draft test failed before the fix. All 409 Case and shared UI tests passed with unchanged discovery.
+
+Mounted `patchBodies` accepted every position float from the changed Skirt drop and Sandwich top height meshes before commit. Escape restored the original scene, Enter saved one revision, exact CAD took over and one Undo restored each fixture. This fix adds 8 production lines, 15 tests and support, 0 scripts, 23 total, separate from D2 savings. See `.evidence/reduction-11eae8aed/d2-preview-8001f1279/`.

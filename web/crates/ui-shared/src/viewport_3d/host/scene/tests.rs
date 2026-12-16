@@ -61,11 +61,12 @@ fn draft_case() -> (Rc<Runtime>, ViewerIdentity, Rc<CadScene>) {
 fn case_source(scene: Rc<CadScene>, preview: Option<Rc<NativePreviewSnapshot>>) -> ViewportSource {
     ViewportSource::Case(CaseViewerSource {
         scene: Some(scene),
+        is_parametric_overlay: false,
         preview,
         toolbar_extra: None,
         edit_labels: Vec::new(),
         edit_mode: None,
-        handle_source: None,
+        exact_scene: None,
         handles: Vec::new(),
         handle_preview: None,
         gesture_message: None,
@@ -200,6 +201,19 @@ fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
     let ViewportSource::Case(mut case) = source else {
         unreachable!()
     };
+    // Only a scrub over this exact base may replace it with an unkeyed frame.
+    case.exact_scene = Some(exact.clone());
+    assert!(!ViewportSource::Case(case.clone()).is_current(&runtime));
+    case.is_parametric_overlay = true;
+    let overlay = ViewportSource::Case(case.clone());
+    assert!(overlay.is_current(&runtime));
+    assert!(warm_scene_key(&overlay, viewer, "dark", "pcb", None, None, None).is_none());
+    let exact = Rc::new((*exact).clone());
+    runtime.set_cad_scene_test(Some(exact.clone()));
+    assert!(!overlay.is_current(&runtime));
+
+    case.is_parametric_overlay = false;
+    case.exact_scene = Some(exact.clone());
     case.scene = Some(exact);
     let source = ViewportSource::Case(case);
     let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None);

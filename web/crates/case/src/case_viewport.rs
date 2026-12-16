@@ -1071,11 +1071,12 @@ fn CaseViewportStage(
             Viewport3D {
                 source: ViewportSource::Case(CaseViewerSource {
                     scene: displayed_scene,
+                    is_parametric_overlay,
                     preview,
                     toolbar_extra: None,
                     edit_labels: vec![],
                     edit_mode: Some(edit_mode),
-                    handle_source: exact_scene,
+                    exact_scene,
                     handles,
                     handle_preview: handle_preview.as_deref().map(viewport_handles),
                     gesture_message,
