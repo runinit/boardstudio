@@ -39,21 +39,6 @@ pub(super) fn candidates(ring: &Contour, margin: f64) -> Vec<Candidate> {
     candidates
 }
 
-pub(super) fn reflect(candidate: &Candidate, axis: f64) -> Candidate {
-    Candidate {
-        at: reflect_x(candidate.at, axis),
-        tangent: Vec2 {
-            x: -candidate.tangent.x,
-            y: candidate.tangent.y,
-        },
-        normal: Vec2 {
-            x: -candidate.normal.x,
-            y: candidate.normal.y,
-        },
-        anchor: candidate.anchor,
-    }
-}
-
 pub(super) fn keycap_envelopes(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
@@ -72,7 +57,6 @@ pub(super) fn keycap_envelopes(
             .entry(definition.id.as_str())
             .or_insert(definition);
     }
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     let mut caps = vec![];
     for part in document
         .parts
@@ -95,7 +79,7 @@ pub(super) fn keycap_envelopes(
             y: size.y + 2. * config.clearance,
         };
         let local = crate::geometry2d::centered_rect(inflated);
-        let evaluated = poses.evaluated_part(part);
+        let evaluated = crate::matrix::layout::evaluated_part(document, part);
         caps.push(transform_part_points(&evaluated, &local));
     }
     Ok(caps)
@@ -396,7 +380,6 @@ pub(super) fn placed_pcb_tabs(
     if definitions.is_empty() {
         return Ok(Vec::new());
     }
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     let mut tabs = Vec::new();
     for part in document
         .parts
@@ -407,7 +390,7 @@ pub(super) fn placed_pcb_tabs(
             continue;
         };
         let interfaces = resolved_gasket_tab_interfaces(definition, part)?;
-        let pose = poses.evaluated_part_pose(part);
+        let pose = crate::matrix::layout::evaluated_part_pose(document, part);
         let world = |point| crate::geometry::part_to_world(point, &pose, part.side.clone());
         for interface in &interfaces {
             let tab_id = format!("{}:{}", part.id, interface.local_id);

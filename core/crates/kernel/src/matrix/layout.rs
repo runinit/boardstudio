@@ -6,18 +6,13 @@ mod keys;
 mod reflection;
 mod spacing;
 
-pub use adoption::{
-    EvaluatedPartIndex, evaluated_part, evaluated_part_pose, is_member_or_companion,
-    layout_half_offset, stored_part_pose,
-};
-pub use helpers::{
-    axis_mapping, companion_mode, half_offset, implied_gap, retune_driven_constraint, validate,
-};
+pub use adoption::{evaluated_part, evaluated_part_pose, is_member_or_companion};
+pub use helpers::{axis_mapping, companion_mode, implied_gap, retune_driven_constraint, validate};
 pub use keys::{
     AssemblyPlacement, assembly_placements, is_matrix_key, move_keys, reconcile_constraint_keys,
     refuse_omitted_storage_edit,
 };
-pub use reflection::{exception_state, part_correspondence, reflected, refresh_existing, resolve};
+pub use reflection::{exception_state, reflected, refresh_existing, resolve};
 pub use spacing::{DEFAULT_CREATION_GAP_MM, DEFAULT_SPACING_MARGIN_MM, proposed_creation_gap};
 
 pub fn set_detached_part_rotation(

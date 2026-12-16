@@ -217,9 +217,6 @@ pub(super) fn auto_place_gasket_tabs(
                 item.source_id != id || matches!(item.state, MirrorOverride::Local(_))
             });
         }
-        // Ticket 12: storage is half-frame on stored-gap pairs, so convert at
-        // insertion. Rotations are frame-free.
-        let stored = crate::matrix::layout::stored_part_pose(document, &id, board_pose);
         let mut properties = BTreeMap::new();
         properties.insert(
             AUTO_PLACED_GASKET_TAB_PROP.to_owned(),
@@ -229,7 +226,7 @@ pub(super) fn auto_place_gasket_tabs(
             id: id.clone(),
             definition_id: definition_id.clone(),
             reference,
-            pose: stored,
+            pose: board_pose,
             side: Side::Front,
             anchor,
             locked: None,

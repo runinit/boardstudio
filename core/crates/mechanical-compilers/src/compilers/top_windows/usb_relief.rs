@@ -26,7 +26,6 @@ pub fn usb_footprints(
         .iter()
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     let mut out = Vec::new();
     for part in document
         .parts
@@ -40,7 +39,7 @@ pub fn usb_footprints(
         if interfaces.is_empty() || config.disabled_auto_ports.contains(&part.id) {
             continue;
         }
-        let evaluated = poses.evaluated_part(part);
+        let evaluated = crate::matrix::layout::evaluated_part(document, part);
         let Ok(mount) = resolve_part_mount(
             document,
             &config.board_id,

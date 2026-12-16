@@ -126,10 +126,6 @@ pub(super) fn gap_from_origin(
     2.0 * (axis_x - origin_x) - (pitch_x - edge)
 }
 
-pub fn half_offset(_doc: &ProjectDoc, _matrix_id: &str) -> Option<Vec2> {
-    None
-}
-
 pub fn retune_driven_constraint(
     doc: &mut ProjectDoc,
     id: &str,

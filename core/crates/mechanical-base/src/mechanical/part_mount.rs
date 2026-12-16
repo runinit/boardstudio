@@ -516,7 +516,7 @@ impl MountResolveError {
 /// Pure unified mount resolver with a typed failure.
 ///
 /// `part` must already carry its evaluated board pose
-/// (`EvaluatedPartIndex::evaluated_part`); the ID still keys stack parents in
+/// (`crate::matrix::layout::evaluated_part`); the ID still keys stack parents in
 /// `document`. Returns `Err` on invalid socket/stack/layout data, missing
 /// parents, or cycles.
 pub fn resolve_part_mount_typed(

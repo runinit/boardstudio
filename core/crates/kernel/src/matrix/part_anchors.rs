@@ -669,7 +669,6 @@ fn region_ring_index(
         .layouts
         .iter()
         .find(|layout| layout.id == region && layout.board_id == board_id)?;
-    let poses = layout::EvaluatedPartIndex::build(doc);
     rings.iter().position(|ring| {
         doc.parts.iter().any(|part| {
             (layout.part_ids.contains(&part.id)
@@ -678,7 +677,7 @@ fn region_ring_index(
                     .iter()
                     .any(|id| part.id.starts_with(&format!("matrix/{id}/"))))
                 && inside_outline(
-                    poses.evaluated_part_pose(part).at,
+                    layout::evaluated_part_pose(doc, part).at,
                     std::slice::from_ref(*ring),
                 )
         })
@@ -1129,9 +1128,6 @@ mod tests {
         assert!((pose.at.x - 30.0).abs() < 1e-9, "{pose:?}");
         assert!((pose.at.y - 0.0).abs() < 1e-9, "{pose:?}");
         assert!((pose.rotation - 180.0).abs() < 1e-9, "{pose:?}");
-        // The indexed path agrees with the free function.
-        let index = layout::EvaluatedPartIndex::build(&doc);
-        assert_eq!(index.evaluated_part_pose(&doc.parts[0]), pose);
     }
 
     #[test]

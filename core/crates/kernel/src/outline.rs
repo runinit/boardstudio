@@ -515,10 +515,14 @@ fn union_part_envelopes<'a>(
     let mut port_keepouts = vec![];
     let mut bodies = vec![];
     // Use the same evaluated anchor poses as the canvas.
-    let pose_index = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let poses: BTreeMap<&str, Pose2> = selected
         .iter()
-        .map(|p| (p.id.as_str(), pose_index.evaluated_part_pose(p)))
+        .map(|p| {
+            (
+                p.id.as_str(),
+                crate::matrix::layout::evaluated_part_pose(doc, p),
+            )
+        })
         .collect();
     let mut last_local = None;
     let mut local_path = Vec::new();

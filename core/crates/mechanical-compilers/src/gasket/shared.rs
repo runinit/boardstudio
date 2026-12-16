@@ -95,51 +95,37 @@ pub fn simple_ring(contour: &Contour) -> Contour {
     }
 }
 pub fn region_id(document: &ProjectDoc, board_id: &str, ring: &Contour, index: usize) -> String {
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
-    region_id_with_poses(&poses, document, board_id, ring, index)
-}
-
-/// Region id for every ring in `rings`, building the evaluated part index once.
-pub fn region_ids_for_rings(
-    document: &ProjectDoc,
-    board_id: &str,
-    rings: &[Contour],
-) -> Vec<String> {
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
-    rings
-        .iter()
-        .enumerate()
-        .map(|(index, ring)| region_id_with_poses(&poses, document, board_id, ring, index))
-        .collect()
-}
-
-fn region_id_with_poses(
-    poses: &crate::matrix::layout::EvaluatedPartIndex<'_>,
-    document: &ProjectDoc,
-    board_id: &str,
-    ring: &Contour,
-    index: usize,
-) -> String {
     document
         .layouts
         .iter()
         .filter(|layout| layout.board_id == board_id)
         .find(|layout| {
             document.parts.iter().any(|part| {
-                // Ticket 12: containment tests the evaluated board pose, so a
-                // half-frame part attributes its ring to its own half.
                 (layout.part_ids.contains(&part.id)
                     || layout
                         .matrix_ids
                         .iter()
                         .any(|id| part.id.starts_with(&format!("matrix/{id}/"))))
                     && inside_outline(
-                        poses.evaluated_part_pose(part).at,
+                        crate::matrix::layout::evaluated_part_pose(document, part).at,
                         std::slice::from_ref(ring),
                     )
             })
         })
         .map_or_else(|| format!("outline-{index}"), |layout| layout.id.clone())
+}
+
+/// Region id for every ring in `rings`.
+pub fn region_ids_for_rings(
+    document: &ProjectDoc,
+    board_id: &str,
+    rings: &[Contour],
+) -> Vec<String> {
+    rings
+        .iter()
+        .enumerate()
+        .map(|(index, ring)| region_id(document, board_id, ring, index))
+        .collect()
 }
 
 pub fn outline_key(ring: &Contour) -> String {
@@ -180,12 +166,6 @@ pub fn on_tracks(
 
 pub fn on_track(region: &Region, anchor: f64) -> Option<Candidate> {
     on_tracks(&region.tracks, None, anchor)
-}
-pub fn reflect_x(at: Vec2, axis_x: f64) -> Vec2 {
-    Vec2 {
-        x: 2. * axis_x - at.x,
-        y: at.y,
-    }
 }
 pub fn track_fraction(track: &MechanicalGasketTrack, reflected: Vec2) -> Option<f64> {
     let delta = sub(track.end, track.start);
@@ -565,7 +545,6 @@ pub fn placed_tab_regions_filtered(
     if definitions.is_empty() {
         return regions;
     }
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     for part in document.parts.iter().filter(|part| {
         members.contains(part.id.as_str()) && !part.is_visual_only() && include(part)
     }) {
@@ -575,7 +554,7 @@ pub fn placed_tab_regions_filtered(
         let Ok(interfaces) = resolved_gasket_tab_interfaces(definition, part) else {
             continue;
         };
-        let pose = poses.evaluated_part_pose(part);
+        let pose = crate::matrix::layout::evaluated_part_pose(document, part);
         let world = |point| crate::geometry::part_to_world(point, &pose, part.side.clone());
         for interface in &interfaces {
             let outward = crate::geometry::part_to_world(

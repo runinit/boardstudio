@@ -262,7 +262,7 @@ impl UnderControllerMount {
 }
 
 /// Batch-resolves every controller owned by `board_id` (or unowned companions)
-/// using one borrowed definition index and one [`crate::matrix::layout::EvaluatedPartIndex`] pass.
+/// using one borrowed definition index.
 /// Controllers owned by other boards are excluded so live fit never accepts a
 /// cross-board corridor.
 pub fn resolve_board_under_controller_mounts(
@@ -271,7 +271,6 @@ pub fn resolve_board_under_controller_mounts(
     pcb_thickness_mm: f64,
 ) -> std::collections::BTreeMap<String, UnderControllerMount> {
     let definitions = definitions_index(document);
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     let mut mounts = std::collections::BTreeMap::new();
     for part in &document.parts {
         let Some(&definition) = definitions.get(part.definition_id.as_str()) else {
@@ -287,7 +286,7 @@ pub fn resolve_board_under_controller_mounts(
             resolve_under_controller_mount_with(
                 document,
                 board_id,
-                poses.evaluated_part(part).as_ref(),
+                crate::matrix::layout::evaluated_part(document, part).as_ref(),
                 definition,
                 &definitions,
                 pcb_thickness_mm,

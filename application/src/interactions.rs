@@ -1,5 +1,5 @@
 //! Application-owned part interaction geometry copied from the accepted editor policy.
-use boardstudio_core_engine::{EvaluatedPartIndex, ports};
+use boardstudio_core_engine::{evaluated_part, ports};
 use boardstudio_model::model::{
     Contour, OutlineFeature, Part, PartDefinition, PartKind, Pose2, Position, ProjectDoc,
     SceneDelta, Side, Vec2, polygon_signed_area,
@@ -1235,7 +1235,6 @@ fn plan_part_snap<'a>(
 ) -> SnapPlan {
     let mut plan = SnapPlan::default();
     // Keep the dragged pose. Evaluating its anchor would discard the pointer move.
-    let index = EvaluatedPartIndex::build(document);
     let board_contours =
         board_contours.filter(|_| !outline_follows_part(document, board_id, &moving.id));
     let moving_poly = selection_outline(std::slice::from_ref(moving), &document.definitions);
@@ -1274,7 +1273,7 @@ fn plan_part_snap<'a>(
         if target.id == moving.id {
             continue;
         }
-        let target = index.evaluated_part(target);
+        let target = evaluated_part(document, target);
         let target: &Part = &target;
         let target_poly = selection_outline(std::slice::from_ref(target), &document.definitions);
         let Some(target_bounds) = bounds(&target_poly) else {

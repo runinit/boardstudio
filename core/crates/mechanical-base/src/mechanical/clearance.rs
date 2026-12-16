@@ -87,7 +87,6 @@ fn has_pcb_hole(
     diameter: f64,
     exclude_generated: bool,
 ) -> bool {
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     document.parts.iter().any(|part| {
         if (exclude_generated && part.id.starts_with(PART_PREFIX))
             || !board.part_ids.contains(&part.id)
@@ -115,7 +114,7 @@ fn has_pcb_hole(
                 && crate::geometry2d::distance(
                     crate::geometry::part_to_world(
                         pad.at,
-                        &poses.evaluated_part_pose(part),
+                        &crate::matrix::layout::evaluated_part_pose(document, part),
                         part.side.clone(),
                     ),
                     at,

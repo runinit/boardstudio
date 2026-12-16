@@ -213,10 +213,6 @@ pub fn exception_state(
     boardstudio_model::mirrored_half::derived_override_state(doc, kind, id)
 }
 
-pub fn part_correspondence(_doc: &ProjectDoc, _part_id: &str) -> Option<(String, LayoutLinkPair)> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

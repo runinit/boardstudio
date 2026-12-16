@@ -8,8 +8,7 @@ pub use boardstudio_core_engine::{
 };
 pub use boardstudio_core_kernel::matrix::kernel as layout_kernel;
 pub use boardstudio_core_kernel::matrix::layout::{
-    evaluated_part_pose, half_offset, is_matrix_key, layout_half_offset, part_correspondence,
-    proposed_creation_gap,
+    evaluated_part_pose, is_matrix_key, proposed_creation_gap,
 };
 pub use boardstudio_core_kernel::{document_format, generators, hash, outline_edit};
 pub use boardstudio_core_mechanical::mechanical;

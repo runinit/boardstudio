@@ -1023,7 +1023,6 @@ fn append_circuit_marker_contours(
     doc: &ProjectDoc,
     board_id: &str,
     finding: &Finding,
-    poses: &crate::matrix::layout::EvaluatedPartIndex<'_>,
     contours: &mut Vec<Contour>,
 ) {
     for circuit in doc
@@ -1039,9 +1038,7 @@ fn append_circuit_marker_contours(
             circuit.part_ids.contains(&p.id) && (!specific || finding.target_ids.contains(&p.id))
         }) {
             if let Some(def) = doc.definitions.iter().find(|d| d.id == part.definition_id) {
-                // Ticket 12: markers draw half-frame parts at their
-                // evaluated board pose.
-                let pose = poses.evaluated_part_pose(part);
+                let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
                 contours.push(Contour {
                     points: def
                         .courtyard
@@ -1059,7 +1056,6 @@ pub fn finding_markers(doc: &ProjectDoc, findings: &[Finding]) -> Vec<FindingMar
     if doc.modules.is_empty() && doc.embedded_circuits.is_empty() {
         return Vec::new();
     }
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let mut markers = Vec::new();
     for board in &doc.boards {
         let resolved = resolve_modules(doc, &board.id);
@@ -1070,7 +1066,7 @@ pub fn finding_markers(doc: &ProjectDoc, findings: &[Finding]) -> Vec<FindingMar
             }
             let mut contours = Vec::new();
             append_module_marker_contours(&resolved, finding, &mut contours);
-            append_circuit_marker_contours(doc, &board.id, finding, &poses, &mut contours);
+            append_circuit_marker_contours(doc, &board.id, finding, &mut contours);
             if !contours.is_empty() {
                 markers.push(FindingMarker {
                     finding_id: finding.id.clone(),

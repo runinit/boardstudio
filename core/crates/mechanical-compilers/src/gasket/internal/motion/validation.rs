@@ -485,7 +485,6 @@ fn keycaps(
             .entry(definition.id.as_str())
             .or_insert(definition);
     }
-    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     document
         .parts
         .iter()
@@ -493,7 +492,7 @@ fn keycaps(
         .filter_map(|part| {
             let definition = definitions.get(part.definition_id.as_str()).copied();
             let size = part.keycap.or_else(|| definition.and_then(|d| d.keycap))?;
-            let part = poses.evaluated_part(part);
+            let part = crate::matrix::layout::evaluated_part(document, part);
             let outline = transform_part_points(&part, &crate::geometry2d::centered_rect(size));
             // Use the mounting plane as the conservative fully depressed skirt
             // datum when a footprint supplies only the plan-view cap dimensions.

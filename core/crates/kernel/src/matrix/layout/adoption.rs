@@ -3,15 +3,6 @@
 use crate::model::*;
 use std::borrow::Cow;
 
-// Temporary compatibility for mechanical and UI callers during integration.
-pub fn layout_half_offset(_doc: &ProjectDoc, _layout_id: &str) -> Option<Vec2> {
-    None
-}
-
-pub fn stored_part_pose(_doc: &ProjectDoc, _part_id: &str, pose: Pose2) -> Pose2 {
-    pose
-}
-
 /// Whether `part_id` is a matrix member or a generated companion: their world
 /// poses belong to the matrix refresh.
 ///
@@ -73,32 +64,6 @@ fn parse_canonical_u32(digits: &str) -> Option<u32> {
         value = value.checked_mul(10)?.checked_add(u32::from(byte - b'0'))?;
     }
     Some(value)
-}
-
-pub struct EvaluatedPartIndex<'a> {
-    doc: &'a ProjectDoc,
-}
-
-impl<'a> EvaluatedPartIndex<'a> {
-    pub fn build(doc: &'a ProjectDoc) -> Self {
-        Self { doc }
-    }
-
-    pub fn is_member_or_companion(&self, part_id: &str) -> bool {
-        is_member_or_companion(self.doc, part_id)
-    }
-
-    pub fn part_half_offset(&self, _part_id: &str) -> Option<Vec2> {
-        None
-    }
-
-    pub fn evaluated_part_pose(&self, part: &Part) -> Pose2 {
-        evaluated_part_pose(self.doc, part)
-    }
-
-    pub fn evaluated_part<'s>(&self, part: &'s Part) -> Cow<'s, Part> {
-        evaluated_part(self.doc, part)
-    }
 }
 
 /// An unresolved anchor holds the stored board pose.
@@ -331,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn part_pose_index_agrees_with_free_functions() {
+    fn evaluated_part_borrows_unless_anchor_resolves() {
         let mut doc = ProjectDoc::empty("poses", "Poses");
         doc.matrices.push(matrix("m", 30.0, None));
         doc.layouts.push(Layout {
@@ -353,8 +318,7 @@ mod tests {
             });
             doc.parts.push(anchored);
         }
-        let index = EvaluatedPartIndex::build(&doc);
-        assert_eq!(index.evaluated_part_pose(&doc.parts[3]).at.x, 30.0);
+        assert_eq!(evaluated_part_pose(&doc, &doc.parts[3]).at.x, 30.0);
         assert!(matches!(evaluated_part(&doc, &doc.parts[3]), Cow::Owned(_)));
         assert!(matches!(
             evaluated_part(&doc, &doc.parts[4]),
@@ -364,28 +328,5 @@ mod tests {
             evaluated_part(&doc, &doc.parts[1]),
             Cow::Borrowed(_)
         ));
-        for part in &doc.parts {
-            assert_eq!(
-                index.is_member_or_companion(&part.id),
-                is_member_or_companion(&doc, &part.id),
-                "membership {}",
-                part.id
-            );
-            assert_eq!(
-                index.evaluated_part_pose(part),
-                evaluated_part_pose(&doc, part),
-                "pose {}",
-                part.id
-            );
-            let indexed = index.evaluated_part(part);
-            let free = evaluated_part(&doc, part);
-            assert_eq!(indexed.pose, free.pose, "part pose {}", part.id);
-            assert_eq!(
-                matches!(indexed, Cow::Borrowed(_)),
-                matches!(free, Cow::Borrowed(_)),
-                "part borrow {}",
-                part.id
-            );
-        }
     }
 }
