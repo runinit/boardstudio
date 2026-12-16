@@ -25,6 +25,28 @@ mod warm_key;
 #[cfg(test)]
 mod tests;
 
+/// Test-only Case source with default toolbar/handles state, shared by the
+/// scene projection tests and the host viewport tests.
+#[cfg(test)]
+pub(super) fn case_source(
+    scene: Option<Rc<CadScene>>,
+    preview: Option<Rc<NativePreviewSnapshot>>,
+) -> ViewportSource {
+    ViewportSource::Case(CaseViewerSource {
+        scene,
+        is_parametric_overlay: false,
+        preview,
+        toolbar_extra: None,
+        edit_labels: Vec::new(),
+        edit_mode: None,
+        exact_scene: None,
+        handles: Vec::new(),
+        handle_preview: None,
+        gesture_message: None,
+        selected_reference: None,
+    })
+}
+
 use case_projection::{WarmBaseOwner, project_case};
 pub(super) use entries::js_obj;
 pub(in crate::viewport_3d) use entries::layout_delivered_parts;

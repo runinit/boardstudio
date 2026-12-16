@@ -685,25 +685,107 @@ mod tests {
     use boardstudio_model::model::{KeyBinding, KeycapKeySettings, KeycapProfile};
     use std::borrow::Cow;
 
+    /// Default board-1 probe: only theme and the skip sets vary per test.
+    fn probe_bodies(
+        doc: &ProjectDoc,
+        transforms: Option<&[Transform]>,
+        theme: &str,
+        skip_components: &BTreeSet<&str>,
+        skip_keycaps: &BTreeSet<&str>,
+    ) -> Vec<SceneMeshEntry> {
+        procedural_layout_bodies_filtered(
+            doc,
+            transforms,
+            &ProceduralLayoutFilter {
+                board_id: "board-1",
+                thickness: 1.6,
+                theme,
+                transient: false,
+                skip_component_part_ids: skip_components,
+                skip_keycap_part_ids: skip_keycaps,
+            },
+        )
+    }
+
+    /// Default board probe returning bodies and legend decals together.
+    fn probe_geometry(
+        doc: &ProjectDoc,
+        board_id: &str,
+        skip_components: &BTreeSet<&str>,
+        skip_keycaps: &BTreeSet<&str>,
+    ) -> (Vec<SceneMeshEntry>, Vec<LegendDecal>) {
+        procedural_layout_geometry(
+            doc,
+            None,
+            &ProceduralLayoutFilter {
+                board_id,
+                thickness: 1.6,
+                theme: "light",
+                transient: false,
+                skip_component_part_ids: skip_components,
+                skip_keycap_part_ids: skip_keycaps,
+            },
+        )
+    }
+
+    /// Highest vertex Z of a procedural body.
+    fn max_z(entry: &SceneMeshEntry) -> f32 {
+        entry
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| p[2])
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// Unrotated part fixture; only id, definition, reference, position and side vary.
+    fn test_part(id: &str, definition_id: &str, reference: &str, at: Vec2, side: Side) -> Part {
+        Part {
+            id: id.into(),
+            definition_id: definition_id.into(),
+            reference: reference.into(),
+            pose: Pose2 { at, rotation: 0.0 },
+            side,
+            anchor: None,
+            keycap: None,
+            outline: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
+    /// Enabled imported-board reference; only board, position, rotation and elevation vary.
+    fn board_reference(
+        board_id: &str,
+        x: f64,
+        y: f64,
+        rotation: f64,
+        elevation: f64,
+    ) -> BoardReference {
+        BoardReference {
+            id: "ref".into(),
+            board_id: board_id.into(),
+            asset_id: "asset".into(),
+            enabled: true,
+            pose: Pose2 {
+                at: Vec2 { x, y },
+                rotation,
+            },
+            elevation,
+            model_assets: Default::default(),
+        }
+    }
+
     #[test]
     fn imported_board_preserves_contours_and_reference_transform() {
-        use boardstudio_model::model::{Pose2, Vec2};
+        use boardstudio_model::model::Vec2;
         let contours = [Contour {
             points: vec![Vec2 { x: 10., y: 20. }],
             hole: true,
         }];
-        let reference = BoardReference {
-            id: "ref".into(),
-            board_id: "board".into(),
-            asset_id: "asset".into(),
-            enabled: true,
-            pose: Pose2 {
-                at: Vec2 { x: 17.25, y: -8.5 },
-                rotation: 31.,
-            },
-            elevation: 4.75,
-            model_assets: Default::default(),
-        };
+        let reference = board_reference("board", 17.25, -8.5, 31., 4.75);
         assert_eq!(
             board_packet(8, 1.6, &contours, None, json!([]), "layout")["contours"],
             json!(contours)
@@ -997,20 +1079,8 @@ mod tests {
             .part("sw1", 0.0, 0.0)
             .part("u1", 30.0, 10.0)
             .build();
-        let none = BTreeSet::new();
         for theme in ["light", "dark"] {
-            let bodies = procedural_layout_bodies_filtered(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: 1.6,
-                    theme,
-                    transient: false,
-                    skip_component_part_ids: &none,
-                    skip_keycap_part_ids: &none,
-                },
-            );
+            let bodies = probe_bodies(&doc, None, theme, &BTreeSet::new(), &BTreeSet::new());
             assert!(!bodies.is_empty());
             for body in &bodies {
                 assert!(
@@ -1024,7 +1094,7 @@ mod tests {
 
     #[test]
     fn procedural_layout_bodies_generate_switch_keycap_and_component_meshes() {
-        use boardstudio_model::model::{Part, PartDefinition, Pose2, Side, Transform, Vec2};
+        use boardstudio_model::model::{PartDefinition, Pose2, Side, Transform, Vec2};
         use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
 
         let doc = TestDoc::new("proc")
@@ -1042,22 +1112,13 @@ mod tests {
                     Vec2 { x: -9.0, y: 17.0 },
                 ];
                 doc.definitions.push(mcu_def);
-                doc.parts.push(Part {
-                    id: "u1".into(),
-                    definition_id: "def-mcu".into(),
-                    reference: "U1".into(),
-                    pose: Pose2 {
-                        at: Vec2 { x: 30.0, y: 10.0 },
-                        rotation: 0.0,
-                    },
-                    side: Side::Front,
-                    anchor: None,
-                    keycap: None,
-                    outline: None,
-                    locked: None,
-                    properties: None,
-                    generator_parameters: None,
-                });
+                doc.parts.push(test_part(
+                    "u1",
+                    "def-mcu",
+                    "U1",
+                    Vec2 { x: 30.0, y: 10.0 },
+                    Side::Front,
+                ));
             })
             .build();
         let mut scene = (*empty_scene(1)).clone();
@@ -1068,18 +1129,12 @@ mod tests {
                 rotation: 15.0,
             },
         }];
-        let none = BTreeSet::new();
-        let bodies = procedural_layout_bodies_filtered(
+        let bodies = probe_bodies(
             &doc,
             Some(&scene.transforms),
-            &ProceduralLayoutFilter {
-                board_id: "board-1",
-                thickness: 1.6,
-                theme: "light",
-                transient: false,
-                skip_component_part_ids: &none,
-                skip_keycap_part_ids: &none,
-            },
+            "light",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
         );
         assert_eq!(bodies.len(), 3);
         assert_eq!(bodies[0].id, "sw1");
@@ -1087,15 +1142,7 @@ mod tests {
         assert_eq!(bodies[2].id, "u1");
         assert_eq!(bodies[0].positions.len(), 108);
         assert_eq!(bodies[2].positions.len(), 108);
-        let top_z = |body: &SceneMeshEntry| {
-            body.positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| p[2])
-                .fold(f32::NEG_INFINITY, f32::max)
-        };
-        assert!(top_z(&bodies[1]) > top_z(&bodies[0]));
+        assert!(max_z(&bodies[1]) > max_z(&bodies[0]));
         for entry in &bodies {
             assert_eq!(entry.normals.len(), entry.positions.len());
             assert!(entry.positions.iter().all(|v| v.is_finite()));
@@ -1116,17 +1163,12 @@ mod tests {
                 }
             })
             .build();
-        let bodies = procedural_layout_bodies_filtered(
+        let bodies = probe_bodies(
             &doc,
             None,
-            &ProceduralLayoutFilter {
-                board_id: "board-1",
-                thickness: 1.6,
-                theme: "light",
-                transient: false,
-                skip_component_part_ids: &BTreeSet::from(["u1"]),
-                skip_keycap_part_ids: &BTreeSet::new(),
-            },
+            "light",
+            &BTreeSet::from(["u1"]),
+            &BTreeSet::new(),
         );
         let ids: Vec<_> = bodies.iter().map(|body| body.id.as_str()).collect();
         assert_eq!(ids, ["mirror/u1"]);
@@ -1137,7 +1179,6 @@ mod tests {
     #[test]
     fn procedural_prisms_face_outward_on_both_board_sides() {
         use boardstudio_web_runtime::test_support::TestDoc;
-        let none = BTreeSet::new();
 
         for side in [Side::Front, Side::Back] {
             let doc = TestDoc::new("proc")
@@ -1145,18 +1186,7 @@ mod tests {
                 .part("sw1", 4.0, -3.0)
                 .with(|doc| doc.parts[0].side = side.clone())
                 .build();
-            let bodies = procedural_layout_bodies_filtered(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: 1.6,
-                    theme: "light",
-                    transient: false,
-                    skip_component_part_ids: &none,
-                    skip_keycap_part_ids: &none,
-                },
-            );
+            let bodies = probe_bodies(&doc, None, "light", &BTreeSet::new(), &BTreeSet::new());
             assert_eq!(bodies.len(), 2);
             for body in &bodies {
                 let points = body.positions.as_chunks::<3>().0;
@@ -1198,40 +1228,16 @@ mod tests {
 
     #[test]
     fn procedural_bodies_and_picks_follow_the_enabled_board_reference() {
-        use boardstudio_model::model::{Pose2, Vec2};
         use boardstudio_web_runtime::test_support::TestDoc;
-        let none = BTreeSet::new();
 
-        let reference = BoardReference {
-            id: "ref".into(),
-            board_id: "board-1".into(),
-            asset_id: "asset".into(),
-            enabled: true,
-            pose: Pose2 {
-                at: Vec2 { x: 100.0, y: 50.0 },
-                rotation: 90.0,
-            },
-            elevation: 2.0,
-            model_assets: Default::default(),
-        };
+        let reference = board_reference("board-1", 100.0, 50.0, 90.0, 2.0);
         let doc = TestDoc::new("proc")
             .board("board-1", &["sw1"])
             .part("sw1", 10.0, 0.0)
             .with(|doc| doc.board_references.push(reference.clone()))
             .build();
         assert_eq!(enabled_board_reference(&doc, "board-1"), Some(&reference));
-        let bodies = procedural_layout_bodies_filtered(
-            &doc,
-            None,
-            &ProceduralLayoutFilter {
-                board_id: "board-1",
-                thickness: 1.6,
-                theme: "light",
-                transient: false,
-                skip_component_part_ids: &none,
-                skip_keycap_part_ids: &none,
-            },
-        );
+        let bodies = probe_bodies(&doc, None, "light", &BTreeSet::new(), &BTreeSet::new());
         let points = bodies[0].positions.as_chunks::<3>().0;
         let centre = points.iter().fold([0.0_f32; 3], |acc, p| {
             [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]]
@@ -1272,53 +1278,17 @@ mod tests {
         let keycap_ready = BTreeSet::from(["sw1"]);
 
         assert_eq!(
-            procedural_layout_bodies_filtered(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: 1.6,
-                    theme: "light",
-                    transient: false,
-                    skip_component_part_ids: &empty,
-                    skip_keycap_part_ids: &empty,
-                },
-            )
-            .len(),
+            probe_bodies(&doc, None, "light", &empty, &empty).len(),
             2,
             "missing model + missing CAD keycap -> housing and keycap"
         );
         assert_eq!(
-            procedural_layout_bodies_filtered(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: 1.6,
-                    theme: "light",
-                    transient: false,
-                    skip_component_part_ids: &model_delivered,
-                    skip_keycap_part_ids: &empty,
-                },
-            )
-            .len(),
+            probe_bodies(&doc, None, "light", &model_delivered, &empty).len(),
             1,
             "delivered switch model keeps procedural keycap until CAD keycap arrives"
         );
         assert_eq!(
-            procedural_layout_bodies_filtered(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: 1.6,
-                    theme: "light",
-                    transient: false,
-                    skip_component_part_ids: &model_delivered,
-                    skip_keycap_part_ids: &keycap_ready,
-                },
-            )
-            .len(),
+            probe_bodies(&doc, None, "light", &model_delivered, &keycap_ready).len(),
             0,
             "delivered switch model + CAD keycap emits zero fallback prisms"
         );
@@ -1326,7 +1296,7 @@ mod tests {
 
     #[test]
     fn procedural_bodies_skip_utility_and_visual_only_parts() {
-        use boardstudio_model::model::{Part, PartDefinition, Pose2};
+        use boardstudio_model::model::PartDefinition;
         use boardstudio_web_runtime::test_support::TestDoc;
 
         let doc = TestDoc::new("proc")
@@ -1356,40 +1326,20 @@ mod tests {
                 for (id, definition_id, visual_only) in
                     [("u1", "def-util", false), ("fix1", "def-fix", true)]
                 {
-                    doc.parts.push(Part {
-                        id: id.into(),
-                        definition_id: definition_id.into(),
-                        reference: id.to_uppercase(),
-                        pose: Pose2 {
-                            at: Vec2 { x: 30.0, y: 10.0 },
-                            rotation: 0.0,
-                        },
-                        side: Side::Front,
-                        anchor: None,
-                        keycap: None,
-                        outline: None,
-                        locked: None,
-                        properties: visual_only.then(|| {
-                            BTreeMap::from([("visualOnly".to_string(), Value::Bool(true))])
-                        }),
-                        generator_parameters: None,
-                    });
+                    let mut part = test_part(
+                        id,
+                        definition_id,
+                        &id.to_uppercase(),
+                        Vec2 { x: 30.0, y: 10.0 },
+                        Side::Front,
+                    );
+                    part.properties = visual_only
+                        .then(|| BTreeMap::from([("visualOnly".to_string(), Value::Bool(true))]));
+                    doc.parts.push(part);
                 }
             })
             .build();
-        let none = BTreeSet::new();
-        let bodies = procedural_layout_bodies_filtered(
-            &doc,
-            None,
-            &ProceduralLayoutFilter {
-                board_id: "board-1",
-                thickness: 1.6,
-                theme: "light",
-                transient: false,
-                skip_component_part_ids: &none,
-                skip_keycap_part_ids: &none,
-            },
-        );
+        let bodies = probe_bodies(&doc, None, "light", &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(
             bodies
                 .iter()
@@ -1402,7 +1352,6 @@ mod tests {
 
     #[test]
     fn procedural_component_prisms_center_on_asymmetric_courtyard_centroids() {
-        use boardstudio_model::model::{Part, Pose2};
         use boardstudio_web_runtime::test_support::TestDoc;
 
         // Courtyard x in [4, 12], y in [-3, 1]: centroid (8, -1), size 8 x 4.
@@ -1422,37 +1371,16 @@ mod tests {
                     definition.kind = PartKind::Controller;
                     definition.courtyard.clone_from(&courtyard);
                     doc.definitions.push(definition);
-                    doc.parts.push(Part {
-                        id: "u1".into(),
-                        definition_id: "def-comp".into(),
-                        reference: "U1".into(),
-                        pose: Pose2 {
-                            at: Vec2 { x: 10.0, y: 20.0 },
-                            rotation: 0.0,
-                        },
-                        side: side.clone(),
-                        anchor: None,
-                        keycap: None,
-                        outline: None,
-                        locked: None,
-                        properties: None,
-                        generator_parameters: None,
-                    });
+                    doc.parts.push(test_part(
+                        "u1",
+                        "def-comp",
+                        "U1",
+                        Vec2 { x: 10.0, y: 20.0 },
+                        side.clone(),
+                    ));
                 })
                 .build();
-            let none = BTreeSet::new();
-            let bodies = procedural_layout_bodies_filtered(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: 1.6,
-                    theme: "light",
-                    transient: false,
-                    skip_component_part_ids: &none,
-                    skip_keycap_part_ids: &none,
-                },
-            );
+            let bodies = probe_bodies(&doc, None, "light", &BTreeSet::new(), &BTreeSet::new());
             assert_eq!(bodies.len(), 1, "{side:?}");
             let (mut min_x, mut max_x, mut min_y, mut max_y) = (
                 f32::INFINITY,
@@ -1675,7 +1603,7 @@ mod tests {
 
     #[test]
     fn procedural_legends_follow_rendered_dishes_and_yield_to_cad() {
-        use boardstudio_model::model::{KeycapBoardSettings, KeycapConfiguration, Pose2};
+        use boardstudio_model::model::{KeycapBoardSettings, KeycapConfiguration};
         use boardstudio_web_runtime::test_support::TestDoc;
 
         // Recover the rendered height beneath each decal triangle using the
@@ -1703,18 +1631,9 @@ mod tests {
                     .with(|doc| {
                         doc.parts[0].side = side.clone();
                         doc.parts[0].pose.rotation = 32.0;
-                        doc.board_references.push(BoardReference {
-                            id: "ref".into(),
-                            board_id: "board".into(),
-                            asset_id: "board-source".into(),
-                            enabled: true,
-                            elevation: 5.0,
-                            pose: Pose2 {
-                                at: Vec2 { x: 17.0, y: 9.0 },
-                                rotation: -63.0,
-                            },
-                            model_assets: BTreeMap::new(),
-                        });
+                        let mut reference = board_reference("board", 17.0, 9.0, -63.0, 5.0);
+                        reference.asset_id = "board-source".into();
+                        doc.board_references.push(reference);
                         doc.keycaps = Some(KeycapConfiguration {
                             boards: BTreeMap::from([(
                                 "board".into(),
@@ -1738,18 +1657,7 @@ mod tests {
                     })
                     .build();
                 let geometry = |doc: &ProjectDoc, skip: &BTreeSet<&str>| {
-                    procedural_layout_geometry(
-                        doc,
-                        None,
-                        &ProceduralLayoutFilter {
-                            board_id: "board",
-                            thickness: 1.6,
-                            theme: "light",
-                            transient: false,
-                            skip_component_part_ids: &BTreeSet::new(),
-                            skip_keycap_part_ids: skip,
-                        },
-                    )
+                    probe_geometry(doc, "board", &BTreeSet::new(), skip)
                 };
                 let (entries, legends) = geometry(&doc, &BTreeSet::new());
                 let ([_, cap], [legend]) = (entries.as_slice(), legends.as_slice()) else {
@@ -1793,15 +1701,6 @@ mod tests {
         };
         use boardstudio_web_runtime::test_support::TestDoc;
 
-        let max_z = |entry: &SceneMeshEntry| {
-            entry
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| p[2])
-                .fold(f32::NEG_INFINITY, f32::max)
-        };
         let build_with = |profile: KeycapProfile, board_color: &str, key_color: Option<&str>| {
             let doc = TestDoc::new("proc")
                 .board("board-1", &["sw1"])
@@ -1826,22 +1725,10 @@ mod tests {
                     doc.keycaps = Some(config);
                 })
                 .build();
-            let none = BTreeSet::new();
-            procedural_layout_bodies_filtered(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: 1.6,
-                    theme: "light",
-                    transient: false,
-                    skip_component_part_ids: &none,
-                    skip_keycap_part_ids: &none,
-                },
-            )
-            .into_iter()
-            .find(|body| body.id == "keycap-prism:sw1")
-            .expect("procedural keycap")
+            probe_bodies(&doc, None, "light", &BTreeSet::new(), &BTreeSet::new())
+                .into_iter()
+                .find(|body| body.id == "keycap-prism:sw1")
+                .expect("procedural keycap")
         };
 
         let choc = build_with(KeycapProfile::Choc, "#397568", None);
@@ -1890,19 +1777,7 @@ mod tests {
                 }
             })
             .build();
-        let none = BTreeSet::new();
-        let (bodies, decals) = procedural_layout_geometry(
-            &doc,
-            None,
-            &ProceduralLayoutFilter {
-                board_id: "board-1",
-                thickness: 1.6,
-                theme: "light",
-                transient: false,
-                skip_component_part_ids: &none,
-                skip_keycap_part_ids: &none,
-            },
-        );
+        let (bodies, decals) = probe_geometry(&doc, "board-1", &BTreeSet::new(), &BTreeSet::new());
         let color = |prefix: &str, part: &str| {
             bodies
                 .iter()
@@ -1942,16 +1817,6 @@ mod tests {
         const MX_STEP_CROWN_MM: f32 = 11.67;
         const BOARD_THICKNESS_MM: f64 = 1.6;
         let z_top = (BOARD_THICKNESS_MM * 0.5) as f32;
-        let max_z = |entry: &SceneMeshEntry| {
-            entry
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| p[2])
-                .fold(f32::NEG_INFINITY, f32::max)
-        };
-        let none = BTreeSet::new();
 
         for profile in [
             None,
@@ -1978,18 +1843,7 @@ mod tests {
                     doc.keycaps = Some(config);
                 })
                 .build();
-            let (bodies, _) = procedural_layout_geometry(
-                &doc,
-                None,
-                &ProceduralLayoutFilter {
-                    board_id: "board-1",
-                    thickness: BOARD_THICKNESS_MM,
-                    theme: "light",
-                    transient: false,
-                    skip_component_part_ids: &none,
-                    skip_keycap_part_ids: &none,
-                },
-            );
+            let (bodies, _) = probe_geometry(&doc, "board-1", &BTreeSet::new(), &BTreeSet::new());
             let switch_max_z = bodies
                 .iter()
                 .find(|body| body.id == "sw1")

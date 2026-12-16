@@ -725,43 +725,63 @@ mod tests {
         fn scene(scope: &Scope, pcb_ready: bool) -> CaseCanvasScene<'_> {
             CaseCanvasScene { scope, pcb_ready }
         }
+        let hit = |key: Option<&str>,
+                   parked_scope: Option<&Scope>,
+                   parked_ready: bool,
+                   scope: &Scope,
+                   pcb_ready: bool,
+                   disposed: bool,
+                   lost: bool| {
+            parked_case_hit(
+                key,
+                parked_scope,
+                parked_ready,
+                scene(scope, pcb_ready),
+                disposed,
+                lost,
+            )
+        };
         let parked = case_scope("board-1", None, 0);
         // Retained ready Case scene matches while the new PCB is still pending
         // (`!scene.pcb_ready`), mirroring `Canvas::defer_case_scene`.
-        assert!(parked_case_hit(
+        assert!(hit(
             Some("warm:1"),
             Some(&parked),
             true,
-            scene(&parked, false),
+            &parked,
+            false,
             false,
             false
         ));
         // A revisit epoch keeps the warm hit; location ignores `scope_epoch`.
         let revisit = case_scope("board-1", None, 7);
-        assert!(parked_case_hit(
+        assert!(hit(
             Some("warm:1"),
             Some(&parked),
             true,
-            scene(&revisit, false),
+            &revisit,
+            false,
             false,
             false
         ));
         // A changed scene with `pcb_ready: true` (no exact `warm_scene_key` hit)
         // or a parked draft (`parked_pcb_ready: false`) must NOT take the
         // synchronous warm fast path because `start()` will run `submit_scene`.
-        assert!(!parked_case_hit(
+        assert!(!hit(
             Some("warm:1"),
             Some(&parked),
             true,
-            scene(&parked, true),
+            &parked,
+            true,
             false,
             false
         ));
-        assert!(!parked_case_hit(
+        assert!(!hit(
             Some("warm:1"),
             Some(&parked),
             false,
-            scene(&parked, false),
+            &parked,
+            false,
             false,
             false
         ));
@@ -776,24 +796,18 @@ mod tests {
             (Some("warm:1"), &parked, false, true),
         ] {
             assert!(
-                !parked_case_hit(
-                    key,
-                    Some(&parked),
-                    true,
-                    scene(scope, false),
-                    disposed,
-                    lost
-                ),
+                !hit(key, Some(&parked), true, scope, false, disposed, lost),
                 "key={key:?} board={} disposed={disposed} lost={lost}",
                 scope.board_id,
             );
         }
         // A parked canvas with no Case scope never matches.
-        assert!(!parked_case_hit(
+        assert!(!hit(
             Some("warm:1"),
             None,
             true,
-            scene(&parked, false),
+            &parked,
+            false,
             false,
             false
         ));

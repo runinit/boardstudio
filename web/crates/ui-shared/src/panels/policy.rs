@@ -92,130 +92,82 @@ impl WorkspacePanelTabs {
         }
     }
 
-    pub const fn legacy() -> Self {
+    const fn of(
+        first: (PanelSide, &'static str, &'static str),
+        second: (PanelSide, &'static str, &'static str),
+        default_side: PanelSide,
+    ) -> Self {
         Self {
             tabs: [
                 PanelTabSlot {
-                    side: PanelSide::Objects,
-                    label: "Objects",
-                    aria_label: "Objects",
+                    side: first.0,
+                    label: first.1,
+                    aria_label: first.2,
                 },
                 PanelTabSlot {
-                    side: PanelSide::Inspector,
-                    label: "Inspect",
-                    aria_label: "Inspector",
+                    side: second.0,
+                    label: second.1,
+                    aria_label: second.2,
                 },
             ],
-            default_side: PanelSide::Objects,
+            default_side,
         }
+    }
+
+    pub const fn legacy() -> Self {
+        Self::of(
+            (PanelSide::Objects, "Objects", "Objects"),
+            (PanelSide::Inspector, "Inspect", "Inspector"),
+            PanelSide::Objects,
+        )
     }
 
     pub const fn layout() -> Self {
-        Self {
-            tabs: [
-                PanelTabSlot {
-                    side: PanelSide::Inspector,
-                    label: "Inspect",
-                    aria_label: "Layout inspector",
-                },
-                PanelTabSlot {
-                    side: PanelSide::Objects,
-                    label: "Board",
-                    aria_label: "Layout board",
-                },
-            ],
-            default_side: PanelSide::Inspector,
-        }
+        Self::of(
+            (PanelSide::Inspector, "Inspect", "Layout inspector"),
+            (PanelSide::Objects, "Board", "Layout board"),
+            PanelSide::Inspector,
+        )
     }
 
     pub const fn pcb() -> Self {
-        Self {
-            tabs: [
-                PanelTabSlot {
-                    side: PanelSide::Inspector,
-                    label: "Wiring",
-                    aria_label: "PCB wiring",
-                },
-                PanelTabSlot {
-                    side: PanelSide::Objects,
-                    label: "Nets",
-                    aria_label: "PCB nets",
-                },
-            ],
-            default_side: PanelSide::Inspector,
-        }
+        Self::of(
+            (PanelSide::Inspector, "Wiring", "PCB wiring"),
+            (PanelSide::Objects, "Nets", "PCB nets"),
+            PanelSide::Inspector,
+        )
     }
 
     pub const fn parts() -> Self {
-        Self {
-            tabs: [
-                PanelTabSlot {
-                    side: PanelSide::Objects,
-                    label: "Catalog",
-                    aria_label: "Parts catalog",
-                },
-                PanelTabSlot {
-                    side: PanelSide::Inspector,
-                    label: "Customize",
-                    aria_label: "Parts customization",
-                },
-            ],
-            default_side: PanelSide::Objects,
-        }
+        Self::of(
+            (PanelSide::Objects, "Catalog", "Parts catalog"),
+            (PanelSide::Inspector, "Customize", "Parts customization"),
+            PanelSide::Objects,
+        )
     }
 
     pub const fn keymap() -> Self {
-        Self {
-            tabs: [
-                PanelTabSlot {
-                    side: PanelSide::Inspector,
-                    label: "Bindings",
-                    aria_label: "Keymap bindings",
-                },
-                PanelTabSlot {
-                    side: PanelSide::Objects,
-                    label: "Layers",
-                    aria_label: "Keymap layers",
-                },
-            ],
-            default_side: PanelSide::Inspector,
-        }
+        Self::of(
+            (PanelSide::Inspector, "Bindings", "Keymap bindings"),
+            (PanelSide::Objects, "Layers", "Keymap layers"),
+            PanelSide::Inspector,
+        )
     }
 
     pub const fn keycaps() -> Self {
-        Self {
-            tabs: [
-                PanelTabSlot {
-                    side: PanelSide::Inspector,
-                    label: "Style",
-                    aria_label: "Keycap style",
-                },
-                PanelTabSlot {
-                    side: PanelSide::Objects,
-                    label: "Fit",
-                    aria_label: "Keycap fit",
-                },
-            ],
-            default_side: PanelSide::Inspector,
-        }
+        Self::of(
+            (PanelSide::Inspector, "Style", "Keycap style"),
+            (PanelSide::Objects, "Fit", "Keycap fit"),
+            PanelSide::Inspector,
+        )
     }
 
     pub const fn case() -> Self {
-        Self {
-            tabs: [
-                PanelTabSlot {
-                    side: PanelSide::Inspector,
-                    label: "Settings",
-                    aria_label: "Case settings",
-                },
-                PanelTabSlot {
-                    side: PanelSide::Objects,
-                    label: "Case parts",
-                    aria_label: "Case parts",
-                },
-            ],
-            default_side: PanelSide::Inspector,
-        }
+        Self::of(
+            (PanelSide::Inspector, "Settings", "Case settings"),
+            (PanelSide::Objects, "Case parts", "Case parts"),
+            PanelSide::Inspector,
+        )
     }
 
     pub const fn slot_for(self, side: PanelSide) -> PanelTabSlot {
