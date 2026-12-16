@@ -508,6 +508,35 @@ struct SnapPlan {
     point: Option<PointCandidate>,
 }
 
+enum SnapPriority<'a> {
+    AngledPort(&'a AngledCandidate),
+    AxisPort,
+    EnvelopeGap,
+}
+
+impl SnapPlan {
+    fn priority(&self) -> Option<SnapPriority<'_>> {
+        let axes = || self.best_x.iter().chain(&self.best_y);
+        let axis_port_dist = axes()
+            .filter(|c| c.priority == AxisPriority::PortFlush)
+            .map(|c| c.dist)
+            .min_by(f64::total_cmp);
+        // A flush port beats a gap, and an axis port keeps an exact tie.
+        if let Some(angled) = &self.angled
+            && angled.is_port_flush
+            && axis_port_dist.is_none_or(|d| angled.dist < d)
+        {
+            Some(SnapPriority::AngledPort(angled))
+        } else if axis_port_dist.is_some() {
+            Some(SnapPriority::AxisPort)
+        } else if axes().any(|c| c.priority == AxisPriority::EnvelopeGap) {
+            Some(SnapPriority::EnvelopeGap)
+        } else {
+            None
+        }
+    }
+}
+
 struct WorldPort {
     label: String,
     at: Vec2,
@@ -1379,45 +1408,14 @@ fn resolve_single_shot_plan(
     plan: SnapPlan,
     is_non_axis_rotated: bool,
 ) -> Option<SnapGuide> {
-    let has_port_axis = plan
-        .best_x
-        .as_ref()
-        .is_some_and(|c| c.priority == AxisPriority::PortFlush)
-        || plan
-            .best_y
-            .as_ref()
-            .is_some_and(|c| c.priority == AxisPriority::PortFlush);
-    let has_port_angled = plan.angled.as_ref().is_some_and(|c| c.is_port_flush);
-
-    if has_port_axis || has_port_angled {
-        let axis_port_dist = [plan.best_x.as_ref(), plan.best_y.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter(|c| c.priority == AxisPriority::PortFlush)
-            .map(|c| c.dist)
-            .min_by(f64::total_cmp);
-        if let Some(angled) = &plan.angled
-            && angled.is_port_flush
-            && axis_port_dist.is_none_or(|d| angled.dist < d)
-        {
+    if let Some(priority) = plan.priority() {
+        if let SnapPriority::AngledPort(angled) = priority {
             let at = Vec2 {
                 x: origin_at.x + angled.delta.x,
                 y: origin_at.y + angled.delta.y,
             };
             return Some(make_snap_guide(at, vec![angled.line.clone()]));
         }
-        return combine_axes_within_tolerance(origin_at, tolerance, plan.best_x, plan.best_y);
-    }
-
-    let has_gap = plan
-        .best_x
-        .as_ref()
-        .is_some_and(|c| c.priority == AxisPriority::EnvelopeGap)
-        || plan
-            .best_y
-            .as_ref()
-            .is_some_and(|c| c.priority == AxisPriority::EnvelopeGap);
-    if has_gap {
         return combine_axes_within_tolerance(origin_at, tolerance, plan.best_x, plan.best_y);
     }
 
@@ -1746,21 +1744,17 @@ fn resolve_drag_snap(
     pixels_per_world: f64,
     state: &mut MagneticSnapState,
 ) -> (Vec2, Option<SnapGuide>) {
-    let has_port_axis = plan
-        .best_x
-        .as_ref()
-        .is_some_and(|c| c.priority == AxisPriority::PortFlush)
-        || plan
-            .best_y
-            .as_ref()
-            .is_some_and(|c| c.priority == AxisPriority::PortFlush);
-    let has_port_angled = plan.angled.as_ref().is_some_and(|c| c.is_port_flush);
+    let priority = plan.priority();
+    let has_port = matches!(
+        priority,
+        Some(SnapPriority::AxisPort | SnapPriority::AngledPort(_))
+    );
 
     // 1. Existing 2D coupled `Point` latch; any port-flush candidate overrides it.
     if let Some(latched) = state.latched.take() {
         let still_latched = screen_distance(raw_delta, latched.target.at, pixels_per_world)
             <= SNAP_RELEASE_RADIUS_PX;
-        if still_latched && !has_port_axis && !has_port_angled {
+        if still_latched && !has_port {
             let result = (latched.target.at, latched.target.guide.clone());
             state.latched = Some(latched);
             return result;
@@ -1773,7 +1767,7 @@ fn resolve_drag_snap(
     if let Some(active) = state.angled.take() {
         let normal = active.edge.normal;
         let perp_err = active.edge.anchor_delta - dot(raw_delta, normal);
-        let port_preempts = !active.port_flush && (has_port_axis || has_port_angled);
+        let port_preempts = !active.port_flush && has_port;
         if perp_err.abs() * pixels_per_world <= SNAP_RELEASE_RADIUS_PX && !port_preempts {
             let line = plan
                 .angled
@@ -1809,60 +1803,42 @@ fn resolve_drag_snap(
     }
 
     // 2. Angled `PortFlush` or `BoardEdge` (non-axis-aligned board edge).
-    if let Some(angled) = &plan.angled {
-        let axis_port_dist = [plan.best_x.as_ref(), plan.best_y.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter(|c| c.priority == AxisPriority::PortFlush)
-            .map(|c| c.dist)
-            .min_by(f64::total_cmp);
-        let angled_wins = if angled.is_port_flush {
-            axis_port_dist.is_none_or(|d| angled.dist < d)
-        } else {
-            !has_port_axis && plan.best_x.is_none() && plan.best_y.is_none()
-        };
-        if angled_wins {
-            let dist_px = angled.dist * pixels_per_world;
-            state.clear_axes();
-            let weight = if dist_px <= SNAP_CAPTURE_RADIUS_PX {
-                state.angled = Some(LatchedAngled {
-                    edge: LatchedCollinear {
-                        normal: angled.normal,
-                        anchor_delta: dot(raw_delta, angled.normal)
-                            + dot(angled.delta, angled.normal),
-                        line: angled.line.clone(),
-                    },
-                    port_flush: angled.is_port_flush,
-                });
-                1.0
-            } else {
-                smoothstep_pull_weight(dist_px)
-            };
-            let guide_at = Vec2 {
-                x: origin_at.x + raw_delta.x + angled.delta.x,
-                y: origin_at.y + raw_delta.y + angled.delta.y,
-            };
-            return (
-                Vec2 {
-                    x: raw_delta.x + angled.delta.x * weight,
-                    y: raw_delta.y + angled.delta.y * weight,
+    let angled = match priority {
+        Some(SnapPriority::AngledPort(edge)) => Some(edge),
+        None if plan.best_x.is_none() && plan.best_y.is_none() => plan.angled.as_ref(),
+        _ => None,
+    };
+    if let Some(angled) = angled {
+        let dist_px = angled.dist * pixels_per_world;
+        state.clear_axes();
+        let weight = if dist_px <= SNAP_CAPTURE_RADIUS_PX {
+            state.angled = Some(LatchedAngled {
+                edge: LatchedCollinear {
+                    normal: angled.normal,
+                    anchor_delta: dot(raw_delta, angled.normal) + dot(angled.delta, angled.normal),
+                    line: angled.line.clone(),
                 },
-                Some(make_snap_guide(guide_at, vec![angled.line.clone()])),
-            );
-        }
+                port_flush: angled.is_port_flush,
+            });
+            1.0
+        } else {
+            smoothstep_pull_weight(dist_px)
+        };
+        let guide_at = Vec2 {
+            x: origin_at.x + raw_delta.x + angled.delta.x,
+            y: origin_at.y + raw_delta.y + angled.delta.y,
+        };
+        return (
+            Vec2 {
+                x: raw_delta.x + angled.delta.x * weight,
+                y: raw_delta.y + angled.delta.y * weight,
+            },
+            Some(make_snap_guide(guide_at, vec![angled.line.clone()])),
+        );
     }
 
     // 3. Rotated collinear alignment (sliding along rotated axes with perpendicular hysteresis).
-    let has_gap = plan
-        .best_x
-        .as_ref()
-        .is_some_and(|c| c.priority == AxisPriority::EnvelopeGap)
-        || plan
-            .best_y
-            .as_ref()
-            .is_some_and(|c| c.priority == AxisPriority::EnvelopeGap);
-    if !has_port_axis
-        && !has_gap
+    if priority.is_none()
         && (state.collinear.iter().any(Option::is_some)
             || (is_non_axis_rotated
                 && (plan.collinear[0].is_some() || plan.collinear[1].is_some())))
@@ -1897,8 +1873,7 @@ fn resolve_drag_snap(
         .latched
         .as_ref()
         .is_some_and(|l| l.source == SnapSource::Geometry);
-    if !has_port_axis
-        && !has_gap
+    if priority.is_none()
         && !x_geometry_latched
         && !y_geometry_latched
         && let Some(point) = &plan.point
