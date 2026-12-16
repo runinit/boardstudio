@@ -16,27 +16,13 @@ use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::AssemblyViewer3d;
 use boardstudio_web_ui_shared::viewport_3d::camera::CameraMorphTween;
 use boardstudio_web_ui_shared::viewport_3d::geometry::enabled_board_reference;
 use boardstudio_web_ui_shared::viewport_3d::geometry::procedural_part_for_pick;
+use boardstudio_web_ui_shared::viewport_3d::{
+    ProjectedPoint,
+    bridge::{Viewport3dPickAtClient, Viewport3dPointOnPlaneAtClient, Viewport3dProjectPoints},
+};
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-/// CSS pixels relative to the stage; the viewer also reports frustum visibility.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ProjectedStagePoint {
-    pub x: f64,
-    pub y: f64,
-    pub visible: bool,
-}
-
-impl ProjectedStagePoint {
-    fn within(self, (width, height): (f64, f64)) -> Option<(f64, f64)> {
-        (self.visible && (0.0..=width).contains(&self.x) && (0.0..=height).contains(&self.y))
-            .then_some((self.x, self.y))
-    }
-}
-
-type PointOnPlane = Rc<dyn Fn(f64, f64, f32) -> Option<[f32; 3]>>;
-type ProjectStagePoints = Rc<dyn Fn(&[[f32; 3]]) -> Vec<ProjectedStagePoint>>;
-type PickStageReference = Rc<dyn Fn(f64, f64) -> Option<String>>;
 type PartTop = Rc<dyn Fn(&str) -> Option<f32>>;
 type ProjectLayoutParts = Callback<Vec<(String, Vec2)>, Vec<Option<(f64, f64)>>>;
 type LayoutStagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
@@ -44,14 +30,14 @@ type LayoutStagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
 /// The stage returns renderer references. Layout resolves both click and retry
 /// against the same accepted board. Plane and projection use Layout world XY.
 pub(crate) struct Stage3dBridge {
-    pub project_points: ProjectStagePoints,
+    pub project_points: Viewport3dProjectPoints,
     pub canvas_css_size: Callback<(), (f64, f64)>,
     pub camera_revision: Rc<dyn Fn() -> u64>,
     /// Top of visible part geometry in renderer units, or None when hidden or unavailable.
     pub part_top_z: PartTop,
     pub board_plane_z: f32,
-    pub point_on_plane_at_client: PointOnPlane,
-    pub pick_at_client: PickStageReference,
+    pub point_on_plane_at_client: Viewport3dPointOnPlaneAtClient,
+    pub pick_at_client: Viewport3dPickAtClient,
     pub render_viewer: Callback<Layout3dViewerInput, Element>,
 }
 
@@ -162,22 +148,14 @@ pub(crate) fn use_live_stage_3d_bridge(
             elevation: reference.elevation as f32,
         })
         .unwrap_or_default();
-    let project_points: ProjectStagePoints = {
+    let project_points: Viewport3dProjectPoints = {
         let bridge = viewport_bridge.clone();
         Rc::new(move |points| {
             let world: Vec<[f32; 3]> = points
                 .iter()
                 .map(|&point| board_transform.local_to_world(point))
                 .collect();
-            bridge
-                .project_points(&world)
-                .into_iter()
-                .map(|point| ProjectedStagePoint {
-                    x: point.x,
-                    y: point.y,
-                    visible: point.visible,
-                })
-                .collect()
+            bridge.project_points(&world)
         })
     };
     let canvas_css_size = {
@@ -193,7 +171,7 @@ pub(crate) fn use_live_stage_3d_bridge(
         let scene = scene.clone();
         Rc::new(move |part_id| layout_part_top_z(&document, &scene, board_plane_z, part_id))
     };
-    let point_on_plane_at_client: PointOnPlane = {
+    let point_on_plane_at_client: Viewport3dPointOnPlaneAtClient = {
         let bridge = viewport_bridge.clone();
         Rc::new(move |x, y, z| {
             bridge
@@ -201,7 +179,7 @@ pub(crate) fn use_live_stage_3d_bridge(
                 .map(|world| board_transform.world_to_local(world))
         })
     };
-    let pick_at_client: PickStageReference = {
+    let pick_at_client: Viewport3dPickAtClient = {
         let bridge = viewport_bridge.clone();
         Rc::new(move |x, y| bridge.pick_at_client(x, y))
     };
@@ -397,7 +375,7 @@ pub(super) fn use_projected_rail(
 pub(super) fn project_layout_parts(
     parts: Vec<(String, Vec2)>,
     height: &dyn Fn(&str) -> Option<f32>,
-    project: &dyn Fn(&[[f32; 3]]) -> Vec<ProjectedStagePoint>,
+    project: &dyn Fn(&[[f32; 3]]) -> Vec<ProjectedPoint>,
     size: (f64, f64),
 ) -> Vec<Option<(f64, f64)>> {
     let world: Vec<_> = parts
@@ -410,7 +388,9 @@ pub(super) fn project_layout_parts(
         .into_iter()
         .map(|point| {
             point?;
-            pixels.next()?.within(size)
+            let ProjectedPoint { x, y, visible } = pixels.next()?;
+            (visible && (0.0..=size.0).contains(&x) && (0.0..=size.1).contains(&y))
+                .then_some((x, y))
         })
         .collect()
 }

@@ -33,7 +33,7 @@ use stage_3d::{LayoutMorphProps, use_layout_assembly, use_projected_rail};
 
 pub(crate) use overlays::{use_canvas_selection_state, use_outline_overlay};
 #[cfg(test)]
-pub(crate) use stage_3d::{Layout3dViewerInput, ProjectedStagePoint};
+pub(crate) use stage_3d::Layout3dViewerInput;
 pub(crate) use stage_3d::{Stage3dBridge, use_live_stage_3d_bridge};
 
 /// The canvas layer flags behind a `LayerVisibility` state: each entry of the

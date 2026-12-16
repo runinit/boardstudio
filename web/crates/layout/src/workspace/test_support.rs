@@ -107,8 +107,9 @@ pub(crate) mod chrome {
     use crate::objects::{ScopedTreeContext, TreeContext};
     use crate::workspace::input::{LayoutInput, use_layout_input};
     use crate::workspace::runtime_providers::use_layout_runtime_providers;
-    use crate::workspace::scene::{Layout3dViewerInput, ProjectedStagePoint, Stage3dBridge};
+    use crate::workspace::scene::{Layout3dViewerInput, Stage3dBridge};
     use crate::workspace::view::LayoutWorkspace;
+    use boardstudio_web_ui_shared::viewport_3d::ProjectedPoint;
 
     #[derive(Clone)]
     pub struct InspectorSelection(pub Option<TreeContext>);
@@ -168,7 +169,7 @@ pub(crate) mod chrome {
                 provide_context(Rc::new(Stage3dBridge {
                     project_points: Rc::new(|points| {
                         vec![
-                            ProjectedStagePoint {
+                            ProjectedPoint {
                                 x: 120.0,
                                 y: 160.0,
                                 visible: true

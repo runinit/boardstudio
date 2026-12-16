@@ -3,11 +3,11 @@ use super::live_hits::{
     moved_part_ids, moved_parts,
 };
 use super::stage_3d::{
-    BoardWorldTransform, ProjectedStagePoint, project_layout_parts,
-    resolve_3d_part_selection_context,
+    BoardWorldTransform, project_layout_parts, resolve_3d_part_selection_context,
 };
 use crate::objects::TreeContext;
 use boardstudio_model::model::{ProjectDoc, SceneDelta, Vec2};
+use boardstudio_web_ui_shared::viewport_3d::ProjectedPoint;
 
 #[test]
 fn projected_part_hits_keep_layout_selection_kind_and_board_scope() {
@@ -107,17 +107,17 @@ fn projection_preserves_alignment_when_height_or_visibility_is_missing() {
     let project = |points: &[[f32; 3]]| {
         assert_eq!(points, &[[2.0, 4.0, 3.0]; 3]);
         vec![
-            ProjectedStagePoint {
+            ProjectedPoint {
                 x: 120.0,
                 y: 50.0,
                 visible: true,
             },
-            ProjectedStagePoint {
+            ProjectedPoint {
                 x: 20.0,
                 y: 50.0,
                 visible: false,
             },
-            ProjectedStagePoint {
+            ProjectedPoint {
                 x: 30.0,
                 y: 50.0,
                 visible: true,
