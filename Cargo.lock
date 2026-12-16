@@ -738,7 +738,6 @@ dependencies = [
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
  "boardstudio-core-mechanical-compilers",
- "boardstudio-core-mirrored-half",
  "boardstudio-model",
  "futures-channel",
  "js-sys",

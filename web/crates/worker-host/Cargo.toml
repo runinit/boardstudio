@@ -19,7 +19,6 @@ mechanical = [
     "dep:boardstudio-core-artifact",
     "dep:boardstudio-core-kernel",
     "dep:boardstudio-core-mechanical-compilers",
-    "dep:boardstudio-core-mirrored-half",
     "dep:boardstudio-model",
     "dep:serde_json",
 ]
@@ -31,7 +30,6 @@ boardstudio-board-mesh = { path = "../../../renderer/board-mesh", optional = tru
 boardstudio-body-preview = { path = "../../../core/crates/body-preview", optional = true }
 boardstudio-core-artifact = { path = "../../../core/crates/artifact", optional = true }
 boardstudio-core-mechanical-compilers = { path = "../../../core/crates/mechanical-compilers", optional = true }
-boardstudio-core-mirrored-half = { path = "../../../core/crates/mirrored-half", optional = true }
 boardstudio-contracts = { path = "../../../contracts/rust", optional = true }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel", optional = true }
 boardstudio-model = { path = "../../../core/crates/model", optional = true }

@@ -2,14 +2,12 @@
 
 use boardstudio_body_preview::{PreviewMesh, PreviewOptions, mesh_body};
 use boardstudio_core_kernel::case::grouped_extrude_ops;
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 use boardstudio_core_mechanical_compilers::mechanical::types::resolve_target;
 use boardstudio_core_mechanical_compilers::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
     inputs::effective_document_with_contours, preview::MechanicalPreviewPatch,
     resolve_accepted_timed,
 };
-use boardstudio_core_mirrored_half::project_document;
 use boardstudio_model::model::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -130,21 +128,10 @@ impl MechanicalRequest<'_> {
         mut self,
         proposals: &mut ClosureProposalCache,
     ) -> Result<MechanicalResolution, String> {
-        let effective_doc_start = crate::perf::now();
-        let (effective, _) = {
-            let _span = crate::perf::PerfSpan::new("bs:worker_effective_document");
-            effective_document_with_contours(&self.document, &self.target, &self.board_contours)?
-        };
-        let effective_document_ms = crate::perf::elapsed_ms(effective_doc_start);
-        let outline = self.outline.take().map(MechanicalOutline::into_projection);
-        let mut resolution = self.resolve(&effective, outline.as_ref(), proposals);
-        if let Some(timings) = resolution.worker_timings.as_mut() {
-            timings.effective_document_ms = effective_document_ms;
-        }
-        Ok(resolution)
+        self.resolve_frame_for_cache(proposals)
+            .map(|(resolution, _, _)| resolution)
     }
 
-    #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
     fn resolve_frame_for_cache(
         &mut self,
         proposals: &mut ClosureProposalCache,
@@ -174,23 +161,15 @@ impl MechanicalRequest<'_> {
                         .map(|(b, _)| b)
                 })
         });
-        let mut resolution = self.resolve_ref(&effective, outline.as_ref(), proposals);
+        let mut resolution = self.resolve(&effective, outline.as_ref(), proposals);
         if let Some(timings) = resolution.worker_timings.as_mut() {
             timings.effective_document_ms = effective_document_ms;
         }
         Ok((resolution, outline, outline_board_id))
     }
 
+    /// The effective document already contains projected parts and instance overrides.
     pub fn resolve(
-        self,
-        effective: &ProjectDoc,
-        accepted_outline: Option<&CaseOutlineProjection>,
-        proposals: &mut ClosureProposalCache,
-    ) -> MechanicalResolution {
-        self.resolve_ref(effective, accepted_outline, proposals)
-    }
-
-    fn resolve_ref(
         &self,
         effective: &ProjectDoc,
         accepted_outline: Option<&CaseOutlineProjection>,
@@ -213,7 +192,7 @@ impl MechanicalRequest<'_> {
         let (mut assembly, prepared, stage_timings) = {
             let _span = crate::perf::PerfSpan::new("bs:worker_resolve_accepted");
             resolve_accepted_timed(
-                project_document(effective).geometry(),
+                effective,
                 contours,
                 accepted_outline,
                 proposals,
