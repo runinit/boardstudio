@@ -210,11 +210,7 @@ impl BatteryPlacementSummary {
                 } else {
                     format!("Recessed in flat bottom floor pocket below {all_refs}.")
                 }];
-                if let Some(stock) = fit.pocket_floor_stock_mm.filter(|s| s.is_finite()) {
-                    detail_lines.push(format!(
-                        "Remaining solid pocket floor: {stock:.2} mm (flat outer bottom)."
-                    ));
-                }
+                detail_lines.extend(pocket_floor_stock_line(fit));
                 detail_lines.push(format!("Resulting case height: {total:.1} mm (unchanged)."));
                 return Some(Self {
                     status_label: format!("{prefix} · fits in floor pocket · {total:.1} mm"),
@@ -258,11 +254,7 @@ impl BatteryPlacementSummary {
             detail_lines.push("Partially recessed in underside wedge.".to_owned());
         } else if fit.recessed_in_floor {
             detail_lines.push("Partially recessed in flat bottom floor pocket.".to_owned());
-            if let Some(stock) = fit.pocket_floor_stock_mm.filter(|s| s.is_finite()) {
-                detail_lines.push(format!(
-                    "Remaining solid pocket floor: {stock:.2} mm (flat outer bottom)."
-                ));
-            }
+            detail_lines.extend(pocket_floor_stock_line(fit));
         }
         detail_lines.push(format!(
             "Resulting case height: {total_text} (was {accepted_text}, {delta_text})."
@@ -419,6 +411,39 @@ fn push_unique(lines: &mut Vec<String>, line: String) {
     }
 }
 
+/// "Remaining solid pocket floor" detail line when the fit reports finite pocket stock.
+fn pocket_floor_stock_line(fit: &BatteryFitResult) -> Option<String> {
+    fit.pocket_floor_stock_mm
+        .filter(|stock| stock.is_finite())
+        .map(|stock| format!("Remaining solid pocket floor: {stock:.2} mm (flat outer bottom)."))
+}
+
+/// Spacer-increase detail line shared by the sandwich-layer conflict arms.
+fn push_spacer_suggestion(
+    detail_lines: &mut Vec<String>,
+    architecture: &EnclosureArchitecture,
+    suggestion: Option<&SandwichSpacerSuggestion>,
+) {
+    if let Some(suggestion) = suggestion {
+        push_unique(
+            detail_lines,
+            format_spacer_suggestion(architecture, suggestion),
+        );
+    }
+}
+
+/// Blocker id fallback for unnamed keepout owners: ports track as `port`, the rest as `keepout`.
+fn normalized_owner_id(owner_id: &str, kind: KeepoutKind) -> &str {
+    if owner_id.is_empty() {
+        match kind {
+            KeepoutKind::PortAccessCorridor => "port",
+            _ => "keepout",
+        }
+    } else {
+        owner_id
+    }
+}
+
 fn obstacle_headline(
     obstacle: &PlacementObstacle,
     part_references: &BTreeMap<String, String>,
@@ -426,6 +451,9 @@ fn obstacle_headline(
     let part_ref = part_references
         .get(obstacle.blocker_id.trim())
         .map(String::as_str);
+    let part_name = part_ref
+        .map(str::to_owned)
+        .unwrap_or_else(|| capitalize_first(&obstacle.label));
     match obstacle.kind {
         PlacementObstacleKind::SiblingMount => {
             let name = part_ref.unwrap_or_else(|| obstacle.blocker_id.trim());
@@ -437,13 +465,10 @@ fn obstacle_headline(
         }
         PlacementObstacleKind::PortOpening => "Cable corridor blocked".to_owned(),
         PlacementObstacleKind::Component | PlacementObstacleKind::Controller => {
-            let name = part_ref
-                .map(str::to_owned)
-                .unwrap_or_else(|| capitalize_first(&obstacle.label));
-            if name.is_empty() {
+            if part_name.is_empty() {
                 "Component intersects cell".to_owned()
             } else {
-                format!("{name} intersects cell")
+                format!("{part_name} intersects cell")
             }
         }
         PlacementObstacleKind::Switch
@@ -451,10 +476,7 @@ fn obstacle_headline(
         | PlacementObstacleKind::Stabilizer
         | PlacementObstacleKind::PlateCutout
         | PlacementObstacleKind::KeycapEnvelope => {
-            let name = part_ref
-                .map(str::to_owned)
-                .unwrap_or_else(|| capitalize_first(&obstacle.label));
-            format!("{name} intersects cell")
+            format!("{part_name} intersects cell")
         }
         PlacementObstacleKind::CaseExterior
         | PlacementObstacleKind::CutoutHole
@@ -500,12 +522,11 @@ fn project_battery_conflict(
                     &mut detail_lines,
                     format!("Solid layer '{layer_name}' intersects the battery cell."),
                 );
-                if let Some(suggestion) = &finding.suggestion {
-                    push_unique(
-                        &mut detail_lines,
-                        format_spacer_suggestion(architecture, suggestion),
-                    );
-                }
+                push_spacer_suggestion(
+                    &mut detail_lines,
+                    architecture,
+                    finding.suggestion.as_ref(),
+                );
             }
             BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
                 covered_blockers.insert(format!("sandwich-layer:{layer_id}"));
@@ -522,12 +543,11 @@ fn project_battery_conflict(
                     &mut detail_lines,
                     format!("Solid layer '{layer_name}' intersects the PCB or component stack."),
                 );
-                if let Some(suggestion) = &finding.suggestion {
-                    push_unique(
-                        &mut detail_lines,
-                        format_spacer_suggestion(architecture, suggestion),
-                    );
-                }
+                push_spacer_suggestion(
+                    &mut detail_lines,
+                    architecture,
+                    finding.suggestion.as_ref(),
+                );
             }
             BatteryBlockReason::BelowBottom => {
                 covered_blockers.insert("sandwich-bottom".to_owned());
@@ -541,12 +561,11 @@ fn project_battery_conflict(
                     &mut detail_lines,
                     "Battery extends below the current sandwich bottom.".to_owned(),
                 );
-                if let Some(suggestion) = &finding.suggestion {
-                    push_unique(
-                        &mut detail_lines,
-                        format_spacer_suggestion(architecture, suggestion),
-                    );
-                }
+                push_spacer_suggestion(
+                    &mut detail_lines,
+                    architecture,
+                    finding.suggestion.as_ref(),
+                );
             }
             BatteryBlockReason::MountOverlap(mount_id) => {
                 covered_blockers.insert(mount_id.clone());
@@ -574,14 +593,7 @@ fn project_battery_conflict(
                 kind,
                 reason,
             } => {
-                let normalized_id = if owner_id.is_empty() {
-                    match kind {
-                        KeepoutKind::PortAccessCorridor => "port",
-                        _ => "keepout",
-                    }
-                } else {
-                    owner_id.as_str()
-                };
+                let normalized_id = normalized_owner_id(owner_id, *kind);
                 covered_blockers.insert(normalized_id.to_owned());
                 let part_ref = part_references.get(normalized_id).map(String::as_str);
                 let target = part_ref.unwrap_or(normalized_id);
@@ -638,14 +650,7 @@ fn project_battery_conflict(
                 push_unique(&mut detail_lines, detail);
             }
             BatteryBlockReason::ObstacleIntersection(hit) => {
-                let normalized_id = if hit.owner_id.is_empty() {
-                    match hit.kind {
-                        KeepoutKind::PortAccessCorridor => "port",
-                        _ => "keepout",
-                    }
-                } else {
-                    hit.owner_id.as_str()
-                };
+                let normalized_id = normalized_owner_id(&hit.owner_id, hit.kind);
                 covered_blockers.insert(normalized_id.to_owned());
                 let part_ref = part_references.get(normalized_id).map(String::as_str);
                 let eval_label = evaluation
@@ -767,46 +772,35 @@ fn project_battery_conflict(
                 push_unique(&mut headlines, "Closure screws cannot reach".to_owned());
                 push_unique(&mut detail_lines, message.clone());
             }
-            BatteryBlockReason::Containment => {
+            reason @ (BatteryBlockReason::Containment
+            | BatteryBlockReason::ExitContainment
+            | BatteryBlockReason::CableContainment
+            | BatteryBlockReason::PocketContainment) => {
                 covered_blockers.insert("case-wall".to_owned());
-                push_unique(
-                    &mut headlines,
-                    "Battery outside board · move battery".to_owned(),
-                );
-                push_unique(
-                    &mut detail_lines,
-                    "Battery body extends outside the board outline.".to_owned(),
-                );
-            }
-            BatteryBlockReason::ExitContainment => {
-                covered_blockers.insert("case-wall".to_owned());
-                push_unique(
-                    &mut headlines,
-                    "Cable exit outside board · move battery".to_owned(),
-                );
-                push_unique(
-                    &mut detail_lines,
-                    "Battery cable exit lies outside the board outline.".to_owned(),
-                );
-            }
-            BatteryBlockReason::CableContainment => {
-                covered_blockers.insert("case-wall".to_owned());
-                push_unique(&mut headlines, "Cable corridor blocked".to_owned());
-                push_unique(
-                    &mut detail_lines,
-                    "Battery cable corridor extends outside the allowed cavity.".to_owned(),
-                );
-            }
-            BatteryBlockReason::PocketContainment => {
-                covered_blockers.insert("case-wall".to_owned());
-                push_unique(
-                    &mut headlines,
-                    "CNC pocket outside cavity · move battery".to_owned(),
-                );
-                push_unique(
-                    &mut detail_lines,
-                    "Recessed CNC battery pocket extends outside the allowed cavity.".to_owned(),
-                );
+                let (headline, detail) = if matches!(reason, BatteryBlockReason::Containment) {
+                    (
+                        "Battery outside board · move battery",
+                        "Battery body extends outside the board outline.",
+                    )
+                } else if matches!(reason, BatteryBlockReason::ExitContainment) {
+                    (
+                        "Cable exit outside board · move battery",
+                        "Battery cable exit lies outside the board outline.",
+                    )
+                } else if matches!(reason, BatteryBlockReason::CableContainment) {
+                    (
+                        "Cable corridor blocked",
+                        "Battery cable corridor extends outside the allowed cavity.",
+                    )
+                } else {
+                    // PocketContainment is the only remaining merged variant.
+                    (
+                        "CNC pocket outside cavity · move battery",
+                        "Recessed CNC battery pocket extends outside the allowed cavity.",
+                    )
+                };
+                push_unique(&mut headlines, headline.to_owned());
+                push_unique(&mut detail_lines, detail.to_owned());
             }
             BatteryBlockReason::InvalidDimensions => {
                 covered_blockers.insert("battery-dimensions".to_owned());
