@@ -1,6 +1,5 @@
 //! Adaptive spacing between linked halves: envelope extents, gaps and clearance deficits.
 
-use super::adoption::adopt_half_frames;
 use super::helpers::{axis_mapping, implied_gap};
 use super::reflection::reflected;
 use crate::{matrix, model::*};
@@ -23,85 +22,6 @@ pub(super) const SPACING_EPSILON: f64 = 1e-9;
 /// Backstop for the minimum search; the rigid-halves case converges in one step.
 pub(super) const MAX_SPACING_PASSES: usize = 50;
 
-/// Ticket 10: bring every stored-gap pair's current spacing to
-/// `max(stored gap, minimum)` after a committed edit. The stored gap is never
-/// rewritten here; narrowing back stops at the stored floor. Adoptable legacy
-/// pairs adopt first (pose-preserving, like the matrix-edit tail), but stay
-/// unspaced until spacing is needed: a pair that already carries a stored gap
-/// re-spaces on every edit, while a newly adopted pair only gains a spacing
-/// when its envelopes touch. Fully anchored pairs stay legacy: with no
-/// unanchored matrix there is no implied gap to adopt. `accepted` is the
-/// pre-edit document: only pairs already gapped there follow the full rule.
-/// Returns the ids whose spacing changed.
-pub fn adapt_spacing(doc: &mut ProjectDoc, accepted: &ProjectDoc) -> Result<Vec<String>, String> {
-    let pre_gapped: BTreeSet<String> = accepted
-        .layouts
-        .iter()
-        .filter_map(|layout| {
-            layout
-                .mirror_link
-                .as_ref()
-                .and_then(|link| link.split_gap.map(|_| layout.id.clone()))
-        })
-        .collect();
-    let mut changed = adopt_half_frames(doc)?;
-    let pairs: Vec<(String, String, f64, f64)> = doc
-        .layouts
-        .iter()
-        .filter_map(|layout| {
-            let link = layout.mirror_link.as_ref()?;
-            let floor = link.split_gap?;
-            Some((
-                link.source_id.clone(),
-                layout.id.clone(),
-                link.axis_x,
-                floor,
-            ))
-        })
-        .collect();
-    for (source_id, target_id, axis_x, floor) in pairs {
-        // Newly adopted pairs keep their placement until their envelopes
-        // touch; stored-gap pairs follow the minimum on every edit.
-        if !pre_gapped.contains(&target_id) {
-            let source_left = source_is_left(doc, &source_id, &target_id)?;
-            let touching = envelope_clear(doc, &source_id, &target_id, axis_x, source_left)?
-                .is_some_and(|clear| clear <= SPACING_EPSILON);
-            if !touching {
-                continue;
-            }
-        }
-        let board_id = doc
-            .layouts
-            .iter()
-            .find(|layout| layout.id == target_id)
-            .map(|layout| layout.board_id.clone())
-            .ok_or("Linked layout is missing")?;
-        let margin = spacing_margin(doc, &board_id);
-        let current = doc
-            .layouts
-            .iter()
-            .find(|layout| layout.id == target_id)
-            .and_then(|layout| layout.mirror_link.as_ref())
-            .and_then(|link| link.spacing)
-            .unwrap_or(floor);
-        let Some(minimum) = minimum_gap(doc, &source_id, &target_id, axis_x, margin)? else {
-            continue;
-        };
-        let next_gap = floor.max(minimum);
-        if next_gap != current {
-            if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == target_id)
-                && let Some(link) = layout.mirror_link.as_mut()
-            {
-                link.spacing = Some(next_gap);
-            }
-            changed.extend(pair_member_ids(doc, &source_id, &target_id));
-        }
-    }
-    changed.sort();
-    changed.dedup();
-    Ok(changed)
-}
-
 /// Ticket 11: stored gap proposed for a mirrored pair about to be created from
 /// `matrix` about `axis_x`, without mutating `doc`: `max(requested placement
 /// gap, 40 mm default, ticket-10 minimum)`. The pair is staged in a scratch
@@ -109,8 +29,7 @@ pub fn adapt_spacing(doc: &mut ProjectDoc, accepted: &ProjectDoc) -> Result<Vec<
 /// temporary link) so the minimum sees the geometry the committed pair
 /// evaluates to at the requested gap. An unsatisfiable minimum (a key
 /// spanning the axis, a fixed part pinning an extent) falls back to the
-/// default floor instead of widening into the red, like the adaptive pass
-/// keeps the current spacing. Anchored matrices stay legacy: the request is
+/// default floor instead of widening into the red. Anchored matrices stay legacy: the request is
 /// returned unchanged and creation stores no gap.
 pub fn proposed_creation_gap(
     doc: &ProjectDoc,
@@ -199,22 +118,6 @@ pub(super) fn spacing_margin(doc: &ProjectDoc, board_id: &str) -> f64 {
             Some(widest.map_or(margin, |known| known.max(margin)))
         })
         .unwrap_or(DEFAULT_SPACING_MARGIN_MM)
-}
-
-/// Layouts, matrices and member parts of one pair, for the changed-id report.
-pub(super) fn pair_member_ids(doc: &ProjectDoc, source_id: &str, target_id: &str) -> Vec<String> {
-    let mut ids = vec![source_id.to_string(), target_id.to_string()];
-    for layout_id in [source_id, target_id] {
-        if let Some(layout) = doc.layouts.iter().find(|layout| layout.id == layout_id) {
-            for matrix_id in &layout.matrix_ids {
-                ids.push(matrix_id.clone());
-                if let Some(matrix) = doc.matrices.iter().find(|matrix| matrix.id == *matrix_id) {
-                    ids.extend(matrix.part_ids.iter().cloned());
-                }
-            }
-        }
-    }
-    ids
 }
 
 /// Half-plane x extents of one half: every item's overall min/max plus a
@@ -391,23 +294,6 @@ pub(super) fn collect_sides(
         source_half
     };
     Ok((left, right))
-}
-
-/// Key-envelope air between the halves at the evaluated geometry (`None`
-/// when a half has no keys or parts). Order-free: touching or overlapping
-/// reads zero or negative under either side mapping.
-pub(super) fn envelope_clear(
-    doc: &ProjectDoc,
-    source_id: &str,
-    target_id: &str,
-    axis_x: f64,
-    source_left: bool,
-) -> Result<Option<f64>, String> {
-    let (left, right) = collect_sides(doc, source_id, target_id, axis_x, source_left)?;
-    if left.center_count == 0 || right.center_count == 0 {
-        return Ok(None);
-    }
-    Ok(Some(right.min - left.max))
 }
 
 /// The prototype ticket-10 deficit at one candidate gap: the largest of the

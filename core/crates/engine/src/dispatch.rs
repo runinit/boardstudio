@@ -503,32 +503,8 @@ impl CoreEngine {
         }
         let (mut next, mut changed, layout_settled) =
             self.settle_edit_draft(&command.operation, false)?;
-        // Ticket 10: every committed edit that changed the document re-runs the
-        // adaptive spacing pass. It runs after resolve so the minimum sees the
-        // final geometry, and before the no-op check so a genuine edit that
-        // only moves the halves still publishes. Skipped when the edit changed
-        // nothing, so no-op commits stay no-ops. Same Undo entry: the spacing
-        // lands in `next` before the undo snapshot is pushed. Creation owns
-        // its own gap (ticket 11). The settled stagger route excludes linked
-        // layouts, so there is no half-frame or spacing adjustment to run.
-        let mut spacing_changed = false;
-        if command.phase == EditPhase::Commit
-            && !layout_settled
-            && next != self.document
-            && !matches!(
-                command.operation,
-                EditOperation::CreateMirroredPair { .. } | EditOperation::CreateMirroredHalf { .. }
-            )
-        {
-            let mut adapted = layout::adapt_spacing(&mut next, &self.document)?;
-            spacing_changed = !adapted.is_empty();
-            if spacing_changed {
-                layout::resolve(&mut next)?;
-                changed.append(&mut adapted);
-                changed.sort();
-                changed.dedup();
-            }
-        }
+        // Open, replacement and SetLayout reject stored layout links. Creation
+        // consumes its temporary link, leaving only the authored half to settle.
         if command.phase == EditPhase::Commit
             && next == self.document
             && !matches!(command.operation, EditOperation::ReplaceDocument { .. })
@@ -545,11 +521,8 @@ impl CoreEngine {
             && replacement_keeps_scene(&self.document, &mut next);
         mirrored_half::validate_pairs(&next)?;
         let resolved = self.project_settled_draft(&next, &mut changed)?;
-        let move_preview = move_preview.filter(|_| {
-            !spacing_changed
-                && self.document.mirrored_pairs.is_empty()
-                && move_scene_can_publish(&next)
-        });
+        let move_preview = move_preview
+            .filter(|_| self.document.mirrored_pairs.is_empty() && move_scene_can_publish(&next));
         let mirrored = !next.mirrored_pairs.is_empty() || !self.document.mirrored_pairs.is_empty();
         #[cfg(not(test))]
         let allow_mirrored_outline_reuse = true;

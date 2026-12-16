@@ -1,8 +1,8 @@
-//! Key moves, assembly placements, exception transitions and linked matrix removal.
+//! Key moves, assembly placements, and constraint reconciliation.
 
 use super::adoption::{evaluated_part_pose, stored_part_pose};
-use super::helpers::{companion_mode, partner, primary_member, retune_driven_constraint};
-use super::reflection::{exception_state, omitted, sync};
+use super::helpers::{companion_mode, primary_member, retune_driven_constraint};
+use super::reflection::{exception_state, omitted};
 use crate::{matrix, model::*};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -108,13 +108,6 @@ pub fn move_keys(
         });
         handled.insert(position.id.clone());
     }
-    // Editing both sides at once would give two competing values for one link.
-    if matrices
-        .keys()
-        .any(|id| partner(doc, id).is_some_and(|(other, _)| matrices.contains_key(&other)))
-    {
-        return Err("Move one linked half at a time".into());
-    }
     let mut changed = vec![];
     for part in &mut doc.parts {
         if handled.contains(&part.id)
@@ -139,7 +132,6 @@ pub fn move_keys(
     }
     for matrix in matrices.values() {
         changed.extend(matrix::set_matrix(doc, matrix)?);
-        changed.extend(sync(doc, &matrix.id)?);
     }
     changed.retain(|id| {
         before.get(id).is_none_or(|pose| {
@@ -264,7 +256,6 @@ pub fn reconcile_constraint_keys(
     let mut changed = Vec::new();
     for matrix in matrices.values() {
         changed.extend(matrix::set_matrix(doc, matrix)?);
-        changed.extend(sync(doc, &matrix.id)?);
     }
     // The combined dependency solver owns final poses, including independently
     // constrained and explicitly positioned companions overwritten by generation.
@@ -278,164 +269,10 @@ pub fn reconcile_constraint_keys(
     Ok(changed)
 }
 
-/// Follow-deleted mirror matrices and their member parts for one removal,
-/// plus retired absent (Omitted) records that leave no parts behind.
-#[derive(Default)]
-pub struct LinkedRemovalFollow {
-    pub matrices: Vec<String>,
-    pub part_ids: Vec<String>,
-    pub retired: Vec<String>,
-}
-
-/// Ticket 21: source-removal lifecycle for linked matrix pairs. A Local
-/// partner survives complete with its dimensions, layout and parts; only
-/// the defunct pair records retire. A linked partner follows the deletion;
-/// an Omitted partner stays absent and its record retires. Dependants of
-/// retired records detach keeping their frame (an asymmetric detach still
-/// refuses naming its Local exception). Unrelated pairs, surviving
-/// ownership and anchors are preserved; no replacement is joined.
-pub fn plan_linked_matrix_removal(
-    doc: &mut ProjectDoc,
-    matrix_id: &str,
-    detached: &mut Vec<String>,
-) -> Result<LinkedRemovalFollow, String> {
-    let pairs: Vec<(String, String)> = doc
-        .layouts
-        .iter()
-        .filter_map(|layout| layout.mirror_link.as_ref())
-        .flat_map(|link| link.correspondences.iter())
-        .filter(|record| {
-            record.kind == MirroredItemKind::Matrix
-                && (record.source_id == matrix_id || record.mirror_id == matrix_id)
-        })
-        .map(|record| (record.source_id.clone(), record.mirror_id.clone()))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut follow = LinkedRemovalFollow::default();
-    let mut retired_members: Vec<String> = vec![matrix_id.to_string()];
-    for (source_id, mirror_id) in &pairs {
-        let removed_is_source = source_id == matrix_id;
-        let partner_id = if removed_is_source {
-            mirror_id.clone()
-        } else {
-            source_id.clone()
-        };
-        if removed_is_source {
-            match exception_state(doc, MirroredItemKind::Matrix, &partner_id) {
-                // The Local partner survives complete; only the defunct
-                // pair records retire below.
-                Some(MirroredExceptionState::Local) => {}
-                // The absent partner stays absent: detach its dependants
-                // keeping their frame, then retire its record.
-                Some(MirroredExceptionState::Omitted) => {
-                    detached.extend(matrix::anchors::detach_dependants(doc, &partner_id)?);
-                    doc.matrices.retain(|matrix| matrix.id != partner_id);
-                    follow.retired.push(partner_id.clone());
-                    retired_members.push(partner_id.clone());
-                }
-                // A linked partner follows the deletion with its parts.
-                None => {
-                    detached.extend(matrix::anchors::detach_dependants(doc, &partner_id)?);
-                    if let Some(record) = doc.matrices.iter().find(|matrix| matrix.id == partner_id)
-                    {
-                        follow.part_ids.extend(record.part_ids.iter().cloned());
-                    }
-                    doc.matrices.retain(|matrix| matrix.id != partner_id);
-                    follow.matrices.push(partner_id.clone());
-                    retired_members.push(partner_id.clone());
-                }
-            }
-        }
-        retire_pair_records(doc, source_id, mirror_id, &retired_members);
-    }
-    Ok(follow)
-}
-
-/// Retire the matrix/part correspondences and member exceptions for one
-/// matrix pair, limited to members of removed records. Surviving members
-/// keep their exceptions and ownership.
-pub(super) fn retire_pair_records(
-    doc: &mut ProjectDoc,
-    source_id: &str,
-    mirror_id: &str,
-    retired_members: &[String],
-) {
-    let source_prefix = format!("matrix/{source_id}/");
-    let mirror_prefix = format!("matrix/{mirror_id}/");
-    for layout in &mut doc.layouts {
-        let Some(link) = layout.mirror_link.as_mut() else {
-            continue;
-        };
-        link.correspondences.retain(|record| {
-            if record.kind == MirroredItemKind::Matrix
-                && ((record.source_id == source_id && record.mirror_id == mirror_id)
-                    || (record.source_id == mirror_id && record.mirror_id == source_id))
-            {
-                return false;
-            }
-            if record.kind == MirroredItemKind::Part
-                && ((record.source_id.starts_with(&source_prefix)
-                    && record.mirror_id.starts_with(&mirror_prefix))
-                    || (record.source_id.starts_with(&mirror_prefix)
-                        && record.mirror_id.starts_with(&source_prefix)))
-            {
-                return false;
-            }
-            true
-        });
-        link.exceptions.retain(|exception| {
-            if exception.kind == MirroredItemKind::Matrix && exception.mirror_id == mirror_id {
-                return !retired_members.iter().any(|removed| removed == mirror_id);
-            }
-            if exception.kind == MirroredItemKind::Part {
-                for removed in retired_members {
-                    if exception
-                        .mirror_id
-                        .starts_with(&format!("matrix/{removed}/"))
-                    {
-                        return false;
-                    }
-                }
-            }
-            true
-        });
-    }
-}
-
-/// Ticket 21: record a Local matrix exception for a confirmed linked
-/// detach. Refuses when the matrix is not a linked mirror member or the
-/// overlay already exists, so stale confirmations change nothing.
-pub fn add_local_matrix_exception(doc: &mut ProjectDoc, mirror_id: &str) -> Result<(), String> {
-    let layout = doc
-        .layouts
-        .iter_mut()
-        .find(|layout| {
-            layout.matrix_ids.iter().any(|id| id == mirror_id) && layout.mirror_link.is_some()
-        })
-        .ok_or_else(|| format!("Matrix {mirror_id} is not a linked mirror member"))?;
-    let Some(link) = layout.mirror_link.as_mut() else {
-        return Err(format!("Matrix {mirror_id} is not a linked mirror member"));
-    };
-    if link.exceptions.iter().any(|exception| {
-        exception.kind == MirroredItemKind::Matrix && exception.mirror_id == mirror_id
-    }) {
-        return Err(format!(
-            "Confirmed detach is stale: {mirror_id} is already excepted"
-        ));
-    }
-    link.exceptions.push(MirroredException {
-        kind: MirroredItemKind::Matrix,
-        mirror_id: mirror_id.to_string(),
-        state: MirroredExceptionState::Local,
-    });
-    Ok(())
-}
-
 /// Ticket 21: an Omitted matrix has no independent storage state — it
 /// follows its source live and rejoins to adopt it. Refuse direct storage
 /// edits naming it (or its absent members) instead of silently diverging
-/// the live record or discarding the edit on the next sync.
+/// the live record or losing the edit when rejoining.
 pub fn refuse_omitted_storage_edit(
     doc: &ProjectDoc,
     matrix_id: &str,
@@ -457,22 +294,4 @@ pub fn refuse_omitted_storage_edit(
         }
     }
     Ok(())
-}
-
-/// Whether a matrix edits alone: an independent (Local) or absent (Omitted)
-/// matrix neither joins a grouped storage edit nor is joined by one. Its
-/// partner follows through `sync` (live for Omitted, skipped for Local).
-pub fn edits_alone(doc: &ProjectDoc, matrix_id: &str) -> bool {
-    if matches!(
-        exception_state(doc, MirroredItemKind::Matrix, matrix_id),
-        Some(MirroredExceptionState::Local | MirroredExceptionState::Omitted)
-    ) {
-        return true;
-    }
-    partner(doc, matrix_id).is_some_and(|(partner, _)| {
-        matches!(
-            exception_state(doc, MirroredItemKind::Matrix, &partner),
-            Some(MirroredExceptionState::Local | MirroredExceptionState::Omitted)
-        )
-    })
 }

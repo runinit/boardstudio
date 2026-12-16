@@ -110,13 +110,7 @@ fn compare_commit(
 }
 
 fn guard(engine: &CoreEngine, cmd: &EditCommand) -> bool {
-    let (mut draft, mut changed, _) = engine.settle_edit_draft(&cmd.operation, false).unwrap();
-    if !layout::adapt_spacing(&mut draft, &engine.document)
-        .unwrap()
-        .is_empty()
-    {
-        layout::resolve(&mut draft).unwrap();
-    }
+    let (draft, mut changed, _) = engine.settle_edit_draft(&cmd.operation, false).unwrap();
     let settled = engine.project_settled_draft(&draft, &mut changed).unwrap();
     can_reuse_mirrored_outline(cmd, engine.resolved.geometry(), settled.geometry())
 }

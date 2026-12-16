@@ -208,32 +208,6 @@ fn remap_parts(doc: &mut ProjectDoc, changes: &PartChanges) -> Vec<String> {
     }
     for layout in &mut doc.layouts {
         remap_ids(&mut layout.part_ids, changes);
-        if let Some(link) = &mut layout.mirror_link {
-            link.correspondences.retain_mut(|record| {
-                if record.kind != MirroredItemKind::Part {
-                    return true;
-                }
-                let (Some(source), Some(mirror)) = (
-                    remapped(&record.source_id, changes),
-                    remapped(&record.mirror_id, changes),
-                ) else {
-                    return false;
-                };
-                record.source_id = source;
-                record.mirror_id = mirror;
-                true
-            });
-            link.exceptions.retain_mut(|exception| {
-                if exception.kind != MirroredItemKind::Part {
-                    return true;
-                }
-                let Some(id) = remapped(&exception.mirror_id, changes) else {
-                    return false;
-                };
-                exception.mirror_id = id;
-                true
-            });
-        }
     }
     remap_outline(&mut doc.outline, changes, &before);
     for state in &mut doc.board_outlines {
@@ -298,30 +272,14 @@ fn remap_parts(doc: &mut ProjectDoc, changes: &PartChanges) -> Vec<String> {
     pruned
 }
 
-fn matrices(doc: &ProjectDoc, matrix_id: &str) -> Result<Vec<Matrix>, String> {
-    let current = doc
-        .matrices
+fn authored_matrix(doc: &ProjectDoc, matrix_id: &str) -> Result<Matrix, String> {
+    doc.matrices
         .iter()
         .find(|matrix| matrix.id == matrix_id)
-        .ok_or("Matrix does not exist")?;
-    let mut result = vec![current.clone()];
-    // Ticket 21: an independent (Local) or absent (Omitted) matrix edits
-    // alone; its partner follows through `sync` (live for Omitted, skipped
-    // for Local) instead of joining the grouped storage edit.
-    if layout::edits_alone(doc, matrix_id) {
-        return Ok(result);
-    }
-    if let Some((partner, _)) = layout::partner(doc, matrix_id) {
-        result.push(
-            doc.matrices
-                .iter()
-                .find(|matrix| matrix.id == partner)
-                .ok_or("Linked matrix is missing")?
-                .clone(),
-        );
-    }
-    Ok(result)
+        .cloned()
+        .ok_or_else(|| "Matrix does not exist".into())
 }
+
 fn cell_changes(
     matrix: &Matrix,
     row: u32,
@@ -358,31 +316,26 @@ pub fn remove_cells(
     cells: &[(u32, u32)],
 ) -> Result<Vec<String>, String> {
     layout::refuse_omitted_storage_edit(doc, matrix_id, cells)?;
-    let mut matrices = matrices(doc, matrix_id)?;
+    let mut matrix = authored_matrix(doc, matrix_id)?;
     if cells
         .iter()
-        .any(|(row, column)| *row >= matrices[0].rows || *column >= matrices[0].columns)
+        .any(|(row, column)| *row >= matrix.rows || *column >= matrix.columns)
     {
         return Err("Matrix cell coordinate is invalid".into());
     }
     let cells: BTreeSet<_> = cells.iter().copied().collect();
     let mut changes = PartChanges::new();
-    for matrix in &mut matrices {
-        for &(row, column) in &cells {
-            cell_changes(matrix, row, column, None, &mut changes);
-            let cell = cell_mut(matrix, row, column);
-            cell.deleted = true;
-            cell.enabled = false;
-            cell.assemblies.clear();
-        }
+    for &(row, column) in &cells {
+        cell_changes(&matrix, row, column, None, &mut changes);
+        let cell = cell_mut(&mut matrix, row, column);
+        cell.deleted = true;
+        cell.enabled = false;
+        cell.assemblies.clear();
     }
     let pruned = remap_parts(doc, &changes);
     let mut changed = changed_ids(&changes);
     changed.extend(pruned);
-    for matrix in matrices {
-        changed.extend(set_matrix(doc, &matrix)?);
-    }
-    changed.extend(layout::sync(doc, matrix_id)?);
+    changed.extend(set_matrix(doc, &matrix)?);
     Ok(changed)
 }
 
@@ -399,11 +352,11 @@ pub fn remove_axis(
     row_axis: bool,
     apply: ApplyUnscripted,
 ) -> Result<Vec<String>, String> {
-    let mut matrices = matrices(doc, matrix_id)?;
+    let mut matrix = authored_matrix(doc, matrix_id)?;
     let dimension = if row_axis {
-        matrices[0].rows
+        matrix.rows
     } else {
-        matrices[0].columns
+        matrix.columns
     };
     if index >= dimension {
         return Err("Matrix axis index is invalid".into());
@@ -413,97 +366,85 @@ pub fn remove_axis(
     layout::refuse_omitted_storage_edit(doc, matrix_id, &[])?;
     if dimension == 1 {
         let mut changes = PartChanges::new();
-        for matrix in &matrices {
-            for row in 0..matrix.rows {
-                for column in 0..matrix.columns {
-                    cell_changes(matrix, row, column, None, &mut changes);
-                }
+        for row in 0..matrix.rows {
+            for column in 0..matrix.columns {
+                cell_changes(&matrix, row, column, None, &mut changes);
             }
         }
         let pruned = remap_parts(doc, &changes);
         let mut changed = changed_ids(&changes);
         changed.extend(pruned);
-        for matrix in matrices {
-            changed.extend(apply(doc, &EditOperation::RemoveMatrix { id: matrix.id })?);
-        }
+        changed.extend(apply(doc, &EditOperation::RemoveMatrix { id: matrix.id })?);
         return Ok(changed);
     }
     let mut changes = PartChanges::new();
     // Anchors at the removed slot detach with their frame while the anchor key
     // still resolves; later anchors shift after the axis removal is stored.
-    let compacted: Vec<String> = matrices.iter().map(|matrix| matrix.id.clone()).collect();
+    let compacted = [matrix.id.clone()];
     let mut changed = super::anchors::remap_compacted(doc, &compacted, index, row_axis)?;
-    for matrix in &mut matrices {
-        for row in 0..matrix.rows {
-            for column in 0..matrix.columns {
-                let axis = if row_axis { row } else { column };
-                if axis < index {
-                    continue;
+    for row in 0..matrix.rows {
+        for column in 0..matrix.columns {
+            let axis = if row_axis { row } else { column };
+            if axis < index {
+                continue;
+            }
+            let next = (axis != index).then(|| {
+                if row_axis {
+                    (row - 1, column)
+                } else {
+                    (row, column - 1)
                 }
-                let next = (axis != index).then(|| {
-                    if row_axis {
-                        (row - 1, column)
-                    } else {
-                        (row, column - 1)
-                    }
-                });
-                cell_changes(matrix, row, column, next, &mut changes);
-            }
+            });
+            cell_changes(&matrix, row, column, next, &mut changes);
         }
-        matrix.cells.retain_mut(|cell| {
-            let axis = if row_axis {
-                &mut cell.row
-            } else {
-                &mut cell.column
-            };
-            if *axis == index {
-                return false;
-            }
-            if *axis > index {
-                *axis -= 1;
-            }
-            true
-        });
-        if row_axis {
-            matrix.rows -= 1;
-            remove_index(&mut matrix.row_layout, index);
-            if let Some(first) = matrix.row_layout.first_mut() {
-                first.padding = None;
-            }
-        } else {
-            matrix.columns -= 1;
-            remove_index(&mut matrix.column_layout, index);
-            if let Some(first) = matrix.column_layout.first_mut() {
-                first.spread = None;
-            }
-        }
-        remap_ids(&mut matrix.part_ids, &changes);
     }
+    matrix.cells.retain_mut(|cell| {
+        let axis = if row_axis {
+            &mut cell.row
+        } else {
+            &mut cell.column
+        };
+        if *axis == index {
+            return false;
+        }
+        if *axis > index {
+            *axis -= 1;
+        }
+        true
+    });
+    if row_axis {
+        matrix.rows -= 1;
+        remove_index(&mut matrix.row_layout, index);
+        if let Some(first) = matrix.row_layout.first_mut() {
+            first.padding = None;
+        }
+    } else {
+        matrix.columns -= 1;
+        remove_index(&mut matrix.column_layout, index);
+        if let Some(first) = matrix.column_layout.first_mut() {
+            first.spread = None;
+        }
+    }
+    remap_ids(&mut matrix.part_ids, &changes);
     let pruned = remap_parts(doc, &changes);
     changed.extend(changed_ids(&changes));
     changed.extend(pruned);
-    for matrix in matrices {
-        changed.extend(set_matrix(doc, &matrix)?);
-    }
-    changed.extend(layout::sync(doc, matrix_id)?);
+    changed.extend(set_matrix(doc, &matrix)?);
     changed.extend(super::anchors::shift_compacted(
         doc, &compacted, index, row_axis,
     )?);
     Ok(changed)
 }
 
-/// Resolve linked halves to one geometry source and union their coordinates, so
-/// a grouped selection cannot execute the same mirrored action twice.
+/// Validate every selected cell before mutating any matrix.
 pub fn edit_selected_cells(
     doc: &mut ProjectDoc,
     selected: &BTreeMap<String, Vec<(u32, u32)>>,
     enabled: Option<bool>,
 ) -> Result<Vec<String>, String> {
-    // Ticket 21: refuse absent targets before grouping merges halves.
     for (matrix_id, cells) in selected {
         layout::refuse_omitted_storage_edit(doc, matrix_id, cells)?;
     }
-    let mut groups: BTreeMap<String, BTreeSet<(u32, u32)>> = BTreeMap::new();
     for (matrix_id, cells) in selected {
         let matrix = doc
             .matrices
@@ -522,41 +463,17 @@ pub fn edit_selected_cells(
                 return Err("Matrix cell was deleted".into());
             }
         }
-        // Ticket 21: an independent or absent matrix is its own group;
-        // grouped selections only merge cleanly linked halves.
-        let canonical = if layout::edits_alone(doc, matrix_id) {
-            matrix_id.clone()
-        } else {
-            layout::partner(doc, matrix_id).map_or_else(
-                || matrix_id.clone(),
-                |(partner, _)| partner.min(matrix_id.clone()),
-            )
-        };
-        groups
-            .entry(canonical)
-            .or_default()
-            .extend(cells.iter().copied());
     }
     let mut changed = vec![];
-    for (matrix_id, cells) in groups {
+    for (matrix_id, cells) in selected {
         if let Some(enabled) = enabled {
-            let mut matrix = doc
-                .matrices
-                .iter()
-                .find(|matrix| matrix.id == matrix_id)
-                .ok_or("Matrix does not exist")?
-                .clone();
-            for (row, column) in cells {
+            let mut matrix = authored_matrix(doc, matrix_id)?;
+            for (row, column) in cells.iter().copied().collect::<BTreeSet<_>>() {
                 cell_mut(&mut matrix, row, column).enabled = enabled;
             }
             changed.extend(set_matrix(doc, &matrix)?);
-            changed.extend(layout::sync(doc, &matrix_id)?);
         } else {
-            changed.extend(remove_cells(
-                doc,
-                &matrix_id,
-                &cells.into_iter().collect::<Vec<_>>(),
-            )?);
+            changed.extend(remove_cells(doc, matrix_id, cells)?);
         }
     }
     Ok(changed)

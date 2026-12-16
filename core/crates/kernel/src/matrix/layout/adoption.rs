@@ -1,234 +1,9 @@
-//! Half-frame adoption, unadoption and evaluated part poses for linked matrix pairs.
+//! Evaluated and stored part poses in a layout frame.
 
-use super::helpers::{
-    MIRRORED_COMPONENT_SOURCE, MIRRORED_COMPONENT_SUBSTITUTE, carrier_offset, gap_from_origin,
-};
+use super::helpers::carrier_offset;
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::HashMap;
-
-/// Adopt the half frame for every legacy pair (no stored gap) that has an
-/// unanchored source matrix: store the implied gap and re-express unanchored
-/// World origins as half-frame values. Every evaluated world pose is
-/// preserved, so adoption moves nothing. Fully anchored pairs stay legacy;
-/// spacing owns their envelopes (ticket 10).
-pub fn adopt_half_frames(doc: &mut ProjectDoc) -> Result<Vec<String>, String> {
-    let targets: Vec<String> = doc
-        .layouts
-        .iter()
-        .filter(|layout| {
-            layout
-                .mirror_link
-                .as_ref()
-                .is_some_and(|link| link.split_gap.is_none())
-        })
-        .map(|layout| layout.id.clone())
-        .collect();
-    let mut changed = Vec::new();
-    for target_id in targets {
-        let (source_id, axis_x) = {
-            let link = doc
-                .layouts
-                .iter()
-                .find(|layout| layout.id == target_id)
-                .and_then(|layout| layout.mirror_link.as_ref())
-                .ok_or("Linked layout is missing")?;
-            (link.source_id.clone(), link.axis_x)
-        };
-        let Some(reference) = doc
-            .layouts
-            .iter()
-            .find(|layout| layout.id == source_id)
-            .map(|layout| layout.matrix_ids.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|id| doc.matrices.iter().find(|matrix| matrix.id == id))
-            .find(|matrix| matrix.anchor.is_none())
-            .map(|matrix| (matrix.origin.x, matrix.pitch.x, matrix.edge_gap))
-        else {
-            continue;
-        };
-        let gap = gap_from_origin(axis_x, reference.0, reference.1, reference.2);
-        if !gap.is_finite() {
-            return Err("Split gap must be finite".into());
-        }
-        let members: Vec<(String, bool)> = {
-            let source_ids = doc
-                .layouts
-                .iter()
-                .find(|layout| layout.id == source_id)
-                .map(|layout| layout.matrix_ids.clone())
-                .unwrap_or_default();
-            let target_ids = doc
-                .layouts
-                .iter()
-                .find(|layout| layout.id == target_id)
-                .map(|layout| layout.matrix_ids.clone())
-                .unwrap_or_default();
-            source_ids
-                .into_iter()
-                .map(|id| (id, false))
-                .chain(target_ids.into_iter().map(|id| (id, true)))
-                .collect()
-        };
-        for (matrix_id, mirror_side) in members {
-            if let Some(matrix) = doc
-                .matrices
-                .iter_mut()
-                .find(|matrix| matrix.id == matrix_id)
-                && matrix.anchor.is_none()
-            {
-                matrix.origin.x -= if mirror_side {
-                    axis_x + gap / 2.0
-                } else {
-                    axis_x - gap / 2.0
-                };
-                changed.push(matrix_id);
-            }
-        }
-        if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == target_id)
-            && let Some(link) = layout.mirror_link.as_mut()
-        {
-            link.split_gap = Some(gap);
-            changed.push(target_id.clone());
-        }
-        changed.extend(adopt_pair_parts(doc, &source_id, &target_id, axis_x, gap)?);
-    }
-    Ok(changed)
-}
-
-/// Ticket 12: adopt the half frame for a pair's independent parts: re-express
-/// board-space poses as half-frame values (rotation is frame-free), preserving
-/// every evaluated world pose, and record each properties-linked mirror pair
-/// as a Part correspondence on the mirror link so the toggle (ticket 12) and
-/// the mirror sync own them by record. Unlinked parts stay local by absence.
-pub(super) fn adopt_pair_parts(
-    doc: &mut ProjectDoc,
-    source_id: &str,
-    target_id: &str,
-    axis_x: f64,
-    gap: f64,
-) -> Result<Vec<String>, String> {
-    let mut changed = Vec::new();
-    let sides: Vec<(String, bool)> = [source_id, target_id]
-        .into_iter()
-        .map(|id| {
-            let mirror_side = id == target_id;
-            (id.to_string(), mirror_side)
-        })
-        .collect();
-    for (layout_id, mirror_side) in &sides {
-        let part_ids = doc
-            .layouts
-            .iter()
-            .find(|layout| layout.id == *layout_id)
-            .map(|layout| layout.part_ids.clone())
-            .unwrap_or_default();
-        for part_id in part_ids {
-            if is_member_or_companion(doc, &part_id) {
-                continue;
-            }
-            if let Some(part) = doc.parts.iter_mut().find(|part| part.id == part_id) {
-                let offset = if *mirror_side {
-                    axis_x + gap / 2.0
-                } else {
-                    axis_x - gap / 2.0
-                };
-                part.pose.at.x -= offset;
-                changed.push(part_id.clone());
-            }
-        }
-    }
-    // Record the properties-linked mirrors the legacy sync maintained, so the
-    // pair keeps mirroring them by correspondence under the half frame.
-    for (source_part, mirror_part) in unrecorded_mirror_pairs(doc, source_id, target_id) {
-        strip_substitute_flag(doc, &source_part);
-        strip_substitute_flag(doc, &mirror_part);
-        if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == target_id)
-            && let Some(link) = layout.mirror_link.as_mut()
-        {
-            link.correspondences.push(LayoutLinkPair {
-                kind: MirroredItemKind::Part,
-                source_id: source_part.clone(),
-                mirror_id: mirror_part.clone(),
-            });
-            changed.push(source_part);
-            changed.push(mirror_part);
-        }
-    }
-    changed.sort();
-    changed.dedup();
-    Ok(changed)
-}
-
-/// Ticket 12: properties-linked mirrors on a pair that carry no Part
-/// correspondence yet: legacy sync output (board-space) that never passed
-/// adoption, e.g. pairs created with their gap stored. Local-substitute parts
-/// stay out: their flag pins them local.
-pub(super) fn unrecorded_mirror_pairs(
-    doc: &ProjectDoc,
-    source_id: &str,
-    target_id: &str,
-) -> Vec<(String, String)> {
-    let has_substitute = |id: &str| {
-        doc.parts.iter().any(|part| {
-            part.id == id
-                && part.properties.as_ref().is_some_and(|properties| {
-                    properties.contains_key(MIRRORED_COMPONENT_SUBSTITUTE)
-                })
-        })
-    };
-    let recorded = |source_part: &str, mirror_part: &str| {
-        doc.layouts.iter().any(|layout| {
-            layout.mirror_link.as_ref().is_some_and(|link| {
-                link.correspondences.iter().any(|record| {
-                    record.kind == MirroredItemKind::Part
-                        && record.source_id == source_part
-                        && record.mirror_id == mirror_part
-                })
-            })
-        })
-    };
-    doc.parts
-        .iter()
-        .filter_map(|part| {
-            let source = part
-                .properties
-                .as_ref()?
-                .get(MIRRORED_COMPONENT_SOURCE)?
-                .as_str()?;
-            Some((source.to_string(), part.id.clone()))
-        })
-        .filter(|(source_part, mirror_part)| {
-            !recorded(source_part, mirror_part)
-                && !has_substitute(source_part)
-                && !has_substitute(mirror_part)
-                && doc
-                    .layouts
-                    .iter()
-                    .find(|layout| layout.id == source_id)
-                    .is_some_and(|layout| layout.part_ids.contains(source_part))
-                && doc
-                    .layouts
-                    .iter()
-                    .find(|layout| layout.id == target_id)
-                    .is_some_and(|layout| layout.part_ids.contains(mirror_part))
-        })
-        .collect()
-}
-
-/// Clear the local-substitute flag from a correspondence-managed part: the
-/// Part correspondence on the mirror link owns its mirroring now.
-pub(super) fn strip_substitute_flag(doc: &mut ProjectDoc, part_id: &str) {
-    if let Some(part) = doc.parts.iter_mut().find(|part| part.id == part_id)
-        && let Some(properties) = part.properties.as_mut()
-    {
-        properties.remove(MIRRORED_COMPONENT_SUBSTITUTE);
-        if properties.is_empty() {
-            part.properties = None;
-        }
-    }
-}
 
 /// Ticket 12: board-space position of the half frame an independent part is
 /// placed in: the split axis offset by half the current spacing (the adapted
@@ -437,7 +212,6 @@ pub fn stored_part_pose(doc: &ProjectDoc, part_id: &str, mut pose: Pose2) -> Pos
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn board(id: &str, part_ids: Vec<&str>) -> Board {
         Board {
@@ -541,38 +315,11 @@ mod tests {
     }
 
     #[test]
-    fn adopt_half_frames_sets_implied_gap_reframes_unanchored_matrices_and_skips_anchored() {
+    fn implied_gap_sets_opposite_half_offsets() {
         let mut doc = linked_pair_doc();
-        // Anchored pair has no unanchored source matrix -> skipped.
-        doc.matrices[0].anchor = Some(MatrixAnchor {
-            matrix_id: "right_m".into(),
-            row: 0,
-            column: 0,
-            follow: Follow::default(),
-            aggregate: None,
-        });
-        assert!(adopt_half_frames(&mut doc).unwrap().is_empty());
-        assert!(
-            doc.layouts[1]
-                .mirror_link
-                .as_ref()
-                .unwrap()
-                .split_gap
-                .is_none()
-        );
-
-        // Unanchored source adopts implied gap (2*(100-0) - (19-1) = 182) and reframes origins.
-        doc.matrices[0].anchor = None;
-        let changed = adopt_half_frames(&mut doc).unwrap();
-        assert!(changed.contains(&"left_m".into()));
-        assert!(changed.contains(&"right_m".into()));
-        assert!(changed.contains(&"right".into()));
-        assert_eq!(
-            doc.layouts[1].mirror_link.as_ref().unwrap().split_gap,
-            Some(182.0)
-        );
-        assert_eq!(doc.matrices[0].origin.x, -9.0);
-        assert_eq!(doc.matrices[1].origin.x, 9.0);
+        let gap = super::super::implied_gap(100.0, &doc.matrices[0]);
+        assert_eq!(gap, 182.0);
+        doc.layouts[1].mirror_link.as_mut().unwrap().split_gap = Some(gap);
         assert_eq!(
             super::super::helpers::half_offset(&doc, "left_m"),
             Some(Vec2 { x: 9.0, y: 0.0 })
@@ -584,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn adopt_pair_parts_reframes_independent_parts_while_preserving_evaluated_poses() {
+    fn stored_and_evaluated_poses_round_trip_independent_parts() {
         let mut doc = linked_pair_doc();
         doc.parts.push(part("p_left", 15.0, 5.0));
         doc.parts.push(part("p_right", 185.0, 5.0));
@@ -599,7 +346,11 @@ mod tests {
             .extend(["p_left".into(), "matrix/left_m/r0c0/diode".into()]);
         doc.layouts[1].part_ids.push("p_right".into());
 
-        adopt_half_frames(&mut doc).unwrap();
+        doc.layouts[1].mirror_link.as_mut().unwrap().split_gap = Some(182.0);
+        for i in 0..doc.parts.len() {
+            let part = &doc.parts[i];
+            doc.parts[i].pose = stored_part_pose(&doc, &part.id, part.pose);
+        }
 
         let left = doc.parts.iter().find(|p| p.id == "p_left").unwrap();
         let right = doc.parts.iter().find(|p| p.id == "p_right").unwrap();
@@ -618,61 +369,6 @@ mod tests {
         );
         assert!(matches!(evaluated_part(&doc, left), Cow::Owned(_)));
         assert!(matches!(evaluated_part(&doc, companion), Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn adopt_half_frames_migrates_unrecorded_mirror_pairs_and_keeps_substitutes_local() {
-        let mut doc = linked_pair_doc();
-        let mut mirrored = part("p_right", 185.0, 0.0);
-        mirrored.properties = Some(BTreeMap::from([(
-            MIRRORED_COMPONENT_SOURCE.into(),
-            serde_json::json!("p_left"),
-        )]));
-        let mut substitute = part("sub_right", 170.0, 0.0);
-        substitute.properties = Some(BTreeMap::from([
-            (
-                MIRRORED_COMPONENT_SOURCE.into(),
-                serde_json::json!("sub_left"),
-            ),
-            (
-                MIRRORED_COMPONENT_SUBSTITUTE.into(),
-                serde_json::json!(true),
-            ),
-        ]));
-        doc.parts.extend([
-            part("p_left", 15.0, 0.0),
-            mirrored,
-            part("sub_left", 30.0, 0.0),
-            substitute,
-        ]);
-        doc.layouts[0]
-            .part_ids
-            .extend(["p_left".into(), "sub_left".into()]);
-        doc.layouts[1]
-            .part_ids
-            .extend(["p_right".into(), "sub_right".into()]);
-
-        adopt_half_frames(&mut doc).unwrap();
-
-        let link = doc.layouts[1].mirror_link.as_ref().unwrap();
-        assert!(link.correspondences.contains(&LayoutLinkPair {
-            kind: MirroredItemKind::Part,
-            source_id: "p_left".into(),
-            mirror_id: "p_right".into(),
-        }));
-        assert!(
-            !link
-                .correspondences
-                .iter()
-                .any(|c| c.source_id == "sub_left")
-        );
-        let right = doc.parts.iter().find(|p| p.id == "p_right").unwrap();
-        assert!(
-            !right
-                .properties
-                .as_ref()
-                .is_some_and(|p| p.contains_key(MIRRORED_COMPONENT_SUBSTITUTE))
-        );
     }
 
     fn brute_member_or_companion(doc: &ProjectDoc, part_id: &str) -> bool {
@@ -768,7 +464,7 @@ mod tests {
             "matrix/left_m/r0c0".into(),
         ]);
         doc.layouts[1].part_ids.push("p_right".into());
-        adopt_half_frames(&mut doc).unwrap();
+        doc.layouts[1].mirror_link.as_mut().unwrap().split_gap = Some(182.0);
 
         let index = EvaluatedPartIndex::build(&doc);
         assert_eq!(

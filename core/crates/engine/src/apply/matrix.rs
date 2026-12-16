@@ -36,41 +36,22 @@ fn apply_remove_matrix(doc: &mut ProjectDoc, id: &str) -> Result<Vec<String>, St
         .clone();
     // Dependants keep their current world frame instead of dangling.
     let mut detached = crate::matrix::anchors::detach_dependants(doc, id)?;
-    // Ticket 21: linked partners follow the deletion or survive it
-    // complete; only defunct pair records retire.
-    let follow = layout::plan_linked_matrix_removal(doc, id, &mut detached)?;
-    for gone in std::iter::once(id.to_owned())
-        .chain(follow.matrices.clone())
-        .chain(follow.retired.clone())
-    {
-        layout::remove_matrix(doc, &gone);
-    }
-    let mut ids = ids;
-    ids.extend(follow.part_ids);
+    layout::remove_matrix(doc, id);
     let mut changed = apply_unscripted(doc, &EditOperation::RemoveParts { ids })?;
     changed.append(&mut detached);
-    doc.matrices.retain(|matrix| {
-        matrix.id != id
-            && !follow.matrices.contains(&matrix.id)
-            && !follow.retired.contains(&matrix.id)
-    });
-    let mut empty_owned: std::collections::BTreeSet<_> = std::collections::BTreeSet::new();
-    for gone in std::iter::once(id.to_owned()).chain(follow.matrices.clone()) {
-        let prefix = format!("matrix/{gone}/net/");
-        empty_owned.extend(
-            doc.nets
-                .iter()
-                .filter(|net| net.id.starts_with(&prefix) && net.pins.is_empty())
-                .map(|net| net.id.clone()),
-        );
-    }
+    doc.matrices.retain(|matrix| matrix.id != id);
+    let prefix = format!("matrix/{id}/net/");
+    let empty_owned: BTreeSet<_> = doc
+        .nets
+        .iter()
+        .filter(|net| net.id.starts_with(&prefix) && net.pins.is_empty())
+        .map(|net| net.id.clone())
+        .collect();
     doc.nets.retain(|net| !empty_owned.contains(&net.id));
     for board in &mut doc.boards {
         board.net_ids.retain(|id| !empty_owned.contains(id));
     }
     changed.push(id.to_owned());
-    changed.extend(follow.matrices);
-    changed.extend(follow.retired);
     Ok(changed)
 }
 
@@ -119,8 +100,6 @@ fn apply_set_matrix(
                 crate::matrix::anchors::check_anchored_frame_change(doc, &previous, matrix)?;
             }
             changed.extend(crate::matrix::set_matrix(doc, matrix)?);
-            changed.extend(layout::sync(doc, &matrix.id)?);
-            layout::sync_member_pairs(doc, &matrix.id)?;
             Ok(changed)
         },
     )
@@ -144,9 +123,7 @@ fn apply_matrix_transform(
         return Ok(Vec::new());
     }
     crate::matrix::placement::carrying_authored_companions(doc, reported, |doc| {
-        let mut changed = crate::matrix::set_matrix(doc, &matrix)?;
-        changed.extend(layout::sync(doc, matrix_id)?);
-        Ok(changed)
+        crate::matrix::set_matrix(doc, &matrix)
     })
 }
 
@@ -216,9 +193,9 @@ pub(super) fn try_apply(
         EditOperation::DetachMatrixAnchorConfirmed {
             matrix_id,
             local_matrix_id,
-        } => carry_moved(doc, |d| {
-            anchors::detach_confirmed(d, matrix_id, local_matrix_id)
-        }),
+        } => Err(format!(
+            "Confirmed detach is stale: {local_matrix_id} is not the linked partner of {matrix_id}"
+        )),
         _ => return None,
     })
 }

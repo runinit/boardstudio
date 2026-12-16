@@ -1,4 +1,4 @@
-use crate::{matrix, model::*};
+use crate::model::*;
 
 mod adoption;
 mod helpers;
@@ -7,135 +7,23 @@ mod reflection;
 mod spacing;
 
 pub use adoption::{
-    EvaluatedPartIndex, adopt_half_frames, evaluated_part, evaluated_part_pose,
-    is_member_or_companion, layout_half_offset, part_half_offset, stored_part_pose,
+    EvaluatedPartIndex, evaluated_part, evaluated_part_pose, is_member_or_companion,
+    layout_half_offset, part_half_offset, stored_part_pose,
 };
 pub use helpers::{
-    axis_mapping, companion_mode, half_offset, implied_gap, pair_gap, partner,
-    retune_driven_constraint, validate,
+    axis_mapping, companion_mode, half_offset, implied_gap, retune_driven_constraint, validate,
 };
 pub use keys::{
-    AssemblyPlacement, LinkedRemovalFollow, add_local_matrix_exception, assembly_placements,
-    edits_alone, is_matrix_key, move_keys, plan_linked_matrix_removal, reconcile_constraint_keys,
+    AssemblyPlacement, assembly_placements, is_matrix_key, move_keys, reconcile_constraint_keys,
     refuse_omitted_storage_edit,
 };
 pub use reflection::{
-    exception_state, omitted, part_correspondence, reflected, refresh_existing, resolve, sync,
+    exception_state, omitted, part_correspondence, reflected, refresh_existing, resolve,
 };
 pub use spacing::{
-    DEFAULT_CREATION_GAP_MM, DEFAULT_SPACING_MARGIN_MM, adapt_spacing, part_extent_offsets,
-    part_extents_at, proposed_creation_gap,
+    DEFAULT_CREATION_GAP_MM, DEFAULT_SPACING_MARGIN_MM, part_extent_offsets, part_extents_at,
+    proposed_creation_gap,
 };
-
-/// The slots both halves still own, paired by slot. A mirror without a physical matrix (an
-/// omitted group) pairs by the source shape.
-pub fn member_pairs(
-    source: &Matrix,
-    mirror_id: &str,
-    mirror: Option<&Matrix>,
-) -> Vec<(String, String)> {
-    let mirror_members = mirror.map(matrix::cell_members);
-    matrix::cell_members(source)
-        .into_iter()
-        .filter_map(|(slot, source_id)| {
-            Some((
-                source_id,
-                match &mirror_members {
-                    Some(members) => members.get(&slot).cloned()?,
-                    None => matrix::member_id(mirror_id, slot.0, slot.1),
-                },
-            ))
-        })
-        .collect()
-}
-
-/// Part correspondences for explicit member pairs.
-pub fn part_correspondences(
-    pairs: impl IntoIterator<Item = (String, String)>,
-) -> impl Iterator<Item = LayoutLinkPair> {
-    pairs
-        .into_iter()
-        .map(|(source_id, mirror_id)| LayoutLinkPair {
-            kind: MirroredItemKind::Part,
-            source_id,
-            mirror_id,
-        })
-}
-
-/// A Local Part exception excuses its mirror member from pairing.
-fn is_excepted(exceptions: &[MirroredException], mirror_id: &str) -> bool {
-    exceptions.iter().any(|exception| {
-        exception.kind == MirroredItemKind::Part && exception.mirror_id == mirror_id
-    })
-}
-
-/// Membership edits maintain explicit identities; admission never repairs them.
-pub fn sync_member_pairs(doc: &mut ProjectDoc, matrix_id: &str) -> Result<(), String> {
-    for index in 0..doc.layouts.len() {
-        let Some(link) = doc.layouts[index].mirror_link.as_ref() else {
-            continue;
-        };
-        let pairs: Vec<_> = link
-            .correspondences
-            .iter()
-            .filter(|record| {
-                record.kind == MirroredItemKind::Matrix
-                    && (record.source_id == matrix_id || record.mirror_id == matrix_id)
-            })
-            .cloned()
-            .collect();
-        if pairs.is_empty() {
-            continue;
-        }
-        let source_index = doc
-            .layouts
-            .iter()
-            .position(|layout| layout.id == link.source_id)
-            .ok_or("Linked layout is missing")?;
-        let pairs_of_slots: Vec<_> = pairs
-            .iter()
-            .map(|pair| {
-                let source_matrix = matrix::evaluation::logical_matrix(&pair.source_id, doc)?;
-                let mirror_matrix = matrix::evaluation::logical_matrix(&pair.mirror_id, doc)?;
-                Ok(member_pairs(
-                    &source_matrix,
-                    &pair.mirror_id,
-                    Some(mirror_matrix.as_ref()),
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let Some(mut link) = doc.layouts[index].mirror_link.take() else {
-            continue;
-        };
-        let source = &doc.layouts[source_index];
-        let target = &doc.layouts[index];
-        link.correspondences.retain(|record| {
-            record.kind != MirroredItemKind::Part
-                || (helpers::owns_member(doc, source, &record.source_id)
-                    && helpers::owns_member(doc, target, &record.mirror_id))
-        });
-        link.exceptions.retain(|record| {
-            record.kind != MirroredItemKind::Part
-                || helpers::owns_member(doc, target, &record.mirror_id)
-        });
-        for slots in pairs_of_slots {
-            for (source_id, mirror_id) in slots {
-                if is_excepted(&link.exceptions, &mirror_id)
-                    || link.correspondences.iter().any(|record| {
-                        record.kind == MirroredItemKind::Part
-                            && (record.source_id == source_id || record.mirror_id == mirror_id)
-                    })
-                {
-                    continue;
-                }
-                link.correspondences
-                    .extend(part_correspondences([(source_id, mirror_id)]));
-            }
-        }
-        doc.layouts[index].mirror_link = Some(link);
-    }
-    Ok(())
-}
 
 pub fn set_detached_part_rotation(
     doc: &mut ProjectDoc,

@@ -336,12 +336,6 @@ fn apply_remove_parts(doc: &mut ProjectDoc, ids: &[String]) -> Result<Vec<String
             authored.push(id.clone());
         }
     }
-    let affected: Vec<_> = doc
-        .matrices
-        .iter()
-        .filter(|matrix| matrix.part_ids.iter().any(|id| authored.contains(id)))
-        .map(|matrix| matrix.id.clone())
-        .collect();
     let ids = crate::matrix::removed_members(doc, &authored);
     // Overrides keyed by a removed source stop resolving: prune the
     // non-linking ones (`Local` copies are user-owned and stay orphaned).
@@ -376,15 +370,10 @@ fn apply_remove_parts(doc: &mut ProjectDoc, ids: &[String]) -> Result<Vec<String
     // A linked refinement drops exactly the authored choices that required a
     // removed component, inside this same accepted edit, so the cleanup and the
     // removal share one Undo step and never retarget onto another component.
-    // Ticket 12: removing either copy of a mirrored part drops its Part
-    // correspondence, so no dangling record survives the removal.
     let mut changed = ids;
     changed.extend(omitted);
     let cleanup = outline_versions::prune_removed_sources(doc, &changed);
     changed.extend(cleanup);
-    for matrix_id in affected {
-        changed.extend(layout::sync(doc, &matrix_id)?);
-    }
     Ok(changed)
 }
 
