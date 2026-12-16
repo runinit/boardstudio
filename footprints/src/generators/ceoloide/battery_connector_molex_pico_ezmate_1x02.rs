@@ -8,7 +8,7 @@ use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::join_numbers;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -22,19 +22,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("BAT_P", "BAT_P"), ("BAT_N", "GND")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/battery_connector_molex_pico_ezmate_1x02",
-    display_name: "battery connector molex pico ezmate 1x02",
-    kind: PartKind::Connector,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim + @ceoloide improvements",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/battery_connector_molex_pico_ezmate_1x02",
+    "battery connector molex pico ezmate 1x02",
+    PartKind::Connector,
+    PARAMS,
+    super::INFUSED_KIM_PORT,
+    Body::Text(body),
+);
 
 const SILK_F: &str = "0.5 3.85 1.5 3.85; 1 4.35 1 3.35; -0.5 3.85 -1.5 3.85; 0.64 2.63 1.14 2.63; 0.34 2.13 0.64 2.63; -0.34 2.13 0.34 2.13; -0.64 2.63 -0.34 2.13; -1.16 -2.09 -1.16 -2.3; -2.21 -2.09 -1.16 -2.09; -2.21 1.24 -2.21 -2.09; -1.14 2.63 -0.64 2.63; 2.21 -2.09 1.16 -2.09; 2.21 1.24 2.21 -2.09";
 const FAB_F: &str = "-0.45 2.02 0.45 2.02; -0.75 2.52 -0.45 2.02; -2.1 2.52 -0.75 2.52; -2.1 -1.98 2.1 -1.98; -0.6 -1.272893 -0.1 -1.98; -1.1 -1.98 -0.6 -1.272893; 2.1 -1.98 2.1 2.52; -2.1 -1.98 -2.1 2.52; 0.75 2.52 2.1 2.52; 0.45 2.02 0.75 2.52";

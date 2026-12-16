@@ -9,7 +9,7 @@ use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::generators::util::rect_ccw;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
@@ -24,19 +24,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("MOSI", "MOSI"), ("SCK", "SCK"), ("VCC", "VCC"), ("GND", "GND"), ("CS", "CS")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/display_nice_view",
-    display_name: "display nice view",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim + @ceoloide improvements",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/display_nice_view",
+    "display nice view",
+    PartKind::Custom,
+    PARAMS,
+    super::INFUSED_KIM_PORT,
+    Body::Text(body),
+);
 
 const SILK_F: &str = "-6.41 15.37 -6.41 18.03; 6.41 18.03 -6.41 18.03; 6.41 15.37 6.41 18.03; 6.41 15.37 -6.41 15.37";
 const SILK_B: &str = "6.41 15.37 6.41 18.03; 6.41 15.37 -6.41 15.37; 6.41 18.03 -6.41 18.03; -6.41 15.37 -6.41 18.03";

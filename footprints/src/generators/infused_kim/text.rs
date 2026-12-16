@@ -6,7 +6,7 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
@@ -17,19 +17,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     str("text", "Awesomeness"),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/text",
-    display_name: "text",
-    kind: PartKind::Utility,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/text",
+    "text",
+    PartKind::Utility,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let (side, reverse, text, at) = (p.side(), p.flag("reverse"), p.text("text"), p.at());

@@ -1,4 +1,14 @@
 //! Generators from the ceoloide library.
+use crate::registry::License;
+
+const CEOLOIDE_MIT: License = License {
+    spdx: "MIT",
+    author: "@ceoloide",
+};
+const INFUSED_KIM_PORT: License = License {
+    spdx: "CC-BY-NC-SA-4.0",
+    author: "@infused-kim + @ceoloide improvements",
+};
 
 pub mod battery_connector_jst_ph_2;
 pub mod battery_connector_molex_pico_ezmate_1x02;

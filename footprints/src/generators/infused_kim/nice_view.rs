@@ -7,7 +7,7 @@ use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::generators::util::ModelDefaults;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -20,19 +20,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     model_i("socket", "${KIPRJMOD}/models/boardstudio/kicad/PinSocket_1x05_P2.54mm_Vertical.step"),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/nice_view",
-    display_name: "nice view",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/nice_view",
+    "nice view",
+    PartKind::Custom,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 const FRONT_ART: &str = "@F.Fab 0.15; -6.5 -18 6.5 -18; 6.5 18 -6.5 18; -7 17.5 -7 -17.5; 7 17.5 7 -17.5; @F.SilkS 0.12; -6.41 15.37 -6.41 18.03; 6.41 18.03 -6.41 18.03; @F.CrtYd 0.15; 6.88 14.9 6.88 18.45; 6.88 18.45 -6.82 18.45; -6.82 18.45 -6.82 14.9; -6.82 14.9 6.88 14.9; @F.SilkS 0.12; 6.41 15.37 6.41 18.03; 6.41 15.37 -6.41 15.37; @F.Fab 0.15; K -6.5 17.5 -7 17.5 -90; K 6.5 17.5 6.5 18 -90; K 6.5 -17.5 6.5 -18 90; K -6.5 -17.5 -6.5 -18 -90";
 const BACK_ART: &str = "@B.SilkS 0.12; 6.41 15.37 6.41 18.03; 6.41 15.37 -6.41 15.37; 6.41 18.03 -6.41 18.03; @B.CrtYd 0.15; 6.88 14.9 6.88 18.45; 6.88 18.45 -6.82 18.45; -6.82 18.45 -6.82 14.9; -6.82 14.9 6.88 14.9; @B.SilkS 0.12; -6.41 15.37 -6.41 18.03; @B.Fab 0.15; -6.5 18 6.5 18; 7 -17.5 7 17.5; 6.5 -18 -6.5 -18; -7 -17.5 -7 17.5; K -6.5 -17.5 -7 -17.5 90; K 6.5 -17.5 6.5 -18 90; K 6.5 17.5 6.5 18 -90; K -6.5 17.5 -6.5 18 90";

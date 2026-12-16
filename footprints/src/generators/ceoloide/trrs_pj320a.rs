@@ -10,7 +10,7 @@ use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::{emit_courtyard_rect, join_numbers};
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::{PartKind, Vec2};
 use boardstudio_contracts::PortInterface;
@@ -23,19 +23,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("TP", "TP"), ("R1", "R1"), ("R2", "R2"), ("SL", "SL")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/trrs_pj320a",
-    display_name: "trrs pj320a",
-    kind: PartKind::Connector,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/trrs_pj320a",
+    "trrs pj320a",
+    PartKind::Connector,
+    PARAMS,
+    License {
         spdx: "MIT",
         author: "@ergogen + @ceoloide improvements",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 /// TRRS barrel access interface. The staggered reversible layout shifts the
 /// connector center by half a pin pitch, exactly as the renderer does.

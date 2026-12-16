@@ -7,7 +7,7 @@ use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::generators::util::{emit_courtyard_rect, side_label_justify};
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
@@ -19,19 +19,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     bool("label_at_bottom", false),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/pads",
-    display_name: "pads",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/pads",
+    "pads",
+    PartKind::Custom,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 fn emit_pads_side(
     w: &mut SexprWriter,

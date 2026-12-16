@@ -7,7 +7,7 @@
 use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
@@ -18,19 +18,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("BAT_P", "BAT_P"), ("BAT_N", "GND")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/battery_connector_jst_ph_2",
-    display_name: "battery connector jst ph 2",
-    kind: PartKind::Connector,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/battery_connector_jst_ph_2",
+    "battery connector jst ph 2",
+    PartKind::Connector,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Text(body),
+);
 
 const FAB_F: &str = "-2.95 -1.35 -2.95 6.25; -2.95 6.25 2.95 6.25; -2.25 -1.35 -2.95 -1.35; -2.25 0.25 -2.25 -1.35; 2.25 -1.35 2.25 0.25; 2.25 0.25 -2.25 0.25; 2.95 -1.35 2.25 -1.35; 2.95 6.25 2.95 -1.35";
 const FAB_B: &str = "-2.95 -1.35 -2.25 -1.35; -2.95 6.25 -2.95 -1.35; -2.25 -1.35 -2.25 0.25; -2.25 0.25 2.25 0.25; 2.25 -1.35 2.95 -1.35; 2.25 0.25 2.25 -1.35; 2.95 -1.35 2.95 6.25; 2.95 6.25 -2.95 6.25";

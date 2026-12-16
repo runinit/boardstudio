@@ -9,22 +9,28 @@ const ALLOWED: [&str; 2] = ["MIT", "CC-BY-NC-SA-4.0"];
 #[test]
 fn declared_licences_match_the_file_headers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generators");
-    let mut sources = Vec::new();
-    for directory in ["boardstudio", "ceoloide", "infused_kim"] {
-        for entry in fs::read_dir(root.join(directory)).unwrap() {
-            let path = entry.unwrap().path();
-            if path.file_name().is_some_and(|name| name != "mod.rs") {
-                sources.push(fs::read_to_string(path).unwrap());
-            }
-        }
-    }
     let notice =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("NOTICE.md")).unwrap();
     for spec in bundled().specs() {
-        let text = sources
-            .iter()
-            .find(|text| text.contains(&format!("source: \"{}\"", spec.source)))
-            .unwrap_or_else(|| panic!("no module for {}", spec.source));
+        let module = spec.source.replace('-', "_");
+        let text = fs::read_to_string(root.join(format!("{module}.rs")))
+            .unwrap_or_else(|error| panic!("{}: {error}", spec.source));
+        assert!(text.starts_with(&format!("//! `{}`", spec.source)));
+        let declaration = text.split_once("GeneratorSpec::bundled(").unwrap().1;
+        assert!(
+            declaration
+                .trim_start()
+                .starts_with(&format!("\"{}\",", spec.source))
+        );
+        assert!(
+            text.lines().any(|line| {
+                line.strip_prefix("//! Author: ")
+                    .or_else(|| line.strip_prefix("//! Authors: "))
+                    == Some(spec.license.author)
+            }),
+            "{}: author mismatch",
+            spec.source
+        );
         if spec.source.starts_with("boardstudio/") {
             assert_eq!(
                 spec.license.spdx, "MIT OR Apache-2.0",

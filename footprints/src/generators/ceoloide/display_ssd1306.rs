@@ -10,7 +10,7 @@ use crate::context::{NetRef, RenderContext};
 use crate::generators::util::join_numbers;
 use crate::generators::util::rect_ccw;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -24,19 +24,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("SDA", "SDA"), ("SCL", "SCL"), ("VCC", "VCC"), ("GND", "GND")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/display_ssd1306",
-    display_name: "display ssd1306",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/display_ssd1306",
+    "display ssd1306",
+    PartKind::Custom,
+    PARAMS,
+    License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@ceoloide",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 const SILK: &str = "5.14 15.37 5.14 18.03; 5.14 15.37 -5.14 15.37; 5.14 18.03 -5.14 18.03; -5.14 15.37 -5.14 18.03";
 const CRTYD: &str =

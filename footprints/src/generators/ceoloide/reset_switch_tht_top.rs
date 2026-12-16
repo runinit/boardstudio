@@ -8,7 +8,7 @@ use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::{emit_courtyard_rect, rect_ccw};
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -17,19 +17,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("from", "GND"), ("to", "RST")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/reset_switch_tht_top",
-    display_name: "reset switch tht top",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/reset_switch_tht_top",
+    "reset switch tht top",
+    PartKind::Custom,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Text(body),
+);
 
 const SILK_F: &str = "-3 1.75 3 1.75; 3 1.75 3 1.5; -3 1.75 -3 1.5; -3 -1.75 -3 -1.5; -3 -1.75 3 -1.75; 3 -1.75 3 -1.5";
 const SILK_B: &str = "3 1.5 3 1.75; 3 1.75 -3 1.75; -3 1.75 -3 1.5; -3 -1.5 -3 -1.75; -3 -1.75 3 -1.75; 3 -1.75 3 -1.5";

@@ -10,7 +10,7 @@ use super::mcu_promicro::{self, Board};
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::types::PartKind;
 use boardstudio_contracts::{PortInterface, SocketLayout};
 use serde_json::Value;
@@ -40,19 +40,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     ],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/mcu_supermini_nrf52840",
-    display_name: "mcu supermini nrf52840",
-    kind: PartKind::Controller,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim + @ceoloide improvements",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/mcu_supermini_nrf52840",
+    "mcu supermini nrf52840",
+    PartKind::Controller,
+    PARAMS,
+    super::INFUSED_KIM_PORT,
+    Body::Text(body),
+);
 
 /// USB-C access interface at the connector drawing edge.
 pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {

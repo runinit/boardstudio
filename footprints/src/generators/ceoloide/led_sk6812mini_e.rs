@@ -7,7 +7,7 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
@@ -37,19 +37,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net("P4"),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/led_sk6812mini-e",
-    display_name: "led sk6812mini e",
-    kind: PartKind::Passive,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/led_sk6812mini-e",
+    "led sk6812mini e",
+    PartKind::Passive,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Text(body),
+);
 
 const DWGS: &str = "-1.6 -1.4 1.6 -1.4; -1.6 1.4 1.6 1.4; -1.6 -1.4 -1.6 1.4; 1.6 -1.4 1.6 1.4; -1.6 -1.05 -2.94 -1.05; -2.94 -1.05 -2.94 -0.37; -2.94 -0.37 -1.6 -0.37; -1.6 0.35 -2.94 0.35; -2.94 1.03 -1.6 1.03; -2.94 0.35 -2.94 1.03; 1.6 1.03 2.94 1.03; 2.94 0.35 1.6 0.35; 2.94 1.03 2.94 0.35; 1.6 -0.37 2.94 -0.37; 2.94 -1.05 1.6 -1.05; 2.94 -0.37 2.94 -1.05";
 const MARKS_REV: &str = "-0.8 -1.4 -0.8 1.4; 0.8 -1.4 0.8 1.4; -1 -1.4 -1 1.4; 1 -1.4 1 1.4";

@@ -10,7 +10,7 @@ use crate::error::GeneratorError;
 use crate::generators::util::{points_text, yes_no};
 use crate::number::js_number as n;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
@@ -28,19 +28,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     arr("points", "[[0,0],[420,0],[420,297],[0,297]]"),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/utility_keepout_zone",
-    display_name: "utility keepout zone",
-    kind: PartKind::Utility,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/utility_keepout_zone",
+    "utility keepout zone",
+    PartKind::Utility,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Text(body),
+);
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let pitch = p.number("hatch_pitch");

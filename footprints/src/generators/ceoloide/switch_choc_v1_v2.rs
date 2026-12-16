@@ -12,7 +12,7 @@ use crate::generators::switch_shared::{
 };
 use crate::generators::util::emit_courtyard_rect_faces;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, KeycapParameters, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
@@ -33,22 +33,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     nets["from", "to"], net_defaults[("CENTERHOLE", "GND"), ("LEFTSTAB", "D1"), ("RIGHTSTAB", "D2")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/switch_choc_v1_v2",
-    display_name: "switch choc v1 v2",
-    kind: PartKind::Switch,
-    matrix_terminals: Some(("from", "to")),
-    keycap_parameters: Some(KeycapParameters {
-        width: "keycap_width",
-        height: "keycap_height",
-    }),
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/switch_choc_v1_v2",
+    "switch choc v1 v2",
+    PartKind::Switch,
+    PARAMS,
+    License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@ergogen + @infused-kim, @ceoloide, @grazfather, @nxtk improvements",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 const ROUTES_UNPLATED: &str = "F.Cu from: 3.275 -5.95 1.2 -3.875; 1.2 -3.875 0 -3.875; V 0 -3.875|B.Cu from: -1.2 -3.875 0 -3.875; -3.275 -5.95 -1.2 -3.875|F.Cu to: -6.421 -1.896 -2.154 -1.896; -0.975 -3.075 0 -3.075; -8.275 -3.75 -6.421 -1.896; -2.154 -1.896 -0.975 -3.075; V 0 -3.075|B.Cu to: 2.140166 -1.896 0.961166 -3.075; 6.421 -1.896 2.140166 -1.896; 0.961166 -3.075 0 -3.075; 8.275 -3.75 6.421 -1.896";
 const ROUTES_SAME_SIDE: &str = "F.Cu from: 3.275 -5.95 7.775 -5.95; V 7.775 -5.95|B.Cu from: 7.775 -3.75 7.775 -5.95|F.Cu to: -7.775 -3.75 -7.775 -5.95; V -7.775 -5.95|B.Cu to: -3.275 -5.95 -7.775 -5.95";

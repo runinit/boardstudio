@@ -9,7 +9,7 @@ use crate::context::RenderContext;
 use crate::error::GeneratorError;
 use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -21,19 +21,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     nets["from", "to"], bool("use_vishay_1n4148w_land_pattern", false),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/diode_tht_sod123",
-    display_name: "diode tht sod123",
-    kind: PartKind::Passive,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/diode_tht_sod123",
+    "diode tht sod123",
+    PartKind::Passive,
+    PARAMS,
+    License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@ergogen + (@infused-kim, @ceoloide, @achamian, @im-AMS improvements)",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 const SILK: &str = "0.25 0 0.75 0; 0.25 0.4 -0.35 0; 0.25 -0.4 0.25 0.4; -0.35 0 0.25 -0.4; -0.35 0 -0.35 0.55; -0.35 0 -0.35 -0.55; -0.75 0 -0.35 0";
 

@@ -10,7 +10,7 @@ use crate::build::{at, atom, effects, form, layer, num, nums, placement, string}
 use crate::context::RenderContext;
 use crate::number::js_number;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::types::PartKind;
 
 static PARAMS: &[ParamSpec] = param_specs!(
@@ -22,19 +22,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     bool("include_courtyard", true),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/mounting_hole_plated",
-    display_name: "mounting hole plated",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim + @ceoloide improvements",
-    },
-    body: crate::registry::Body::Forms(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/mounting_hole_plated",
+    "mounting hole plated",
+    PartKind::Custom,
+    PARAMS,
+    super::INFUSED_KIM_PORT,
+    Body::Forms(body),
+);
 
 fn body(p: &RenderContext<'_>) -> Result<Vec<Expr>> {
     let drill = p.number("drill");

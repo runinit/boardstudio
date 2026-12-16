@@ -1,4 +1,10 @@
 //! Generators from the infused-kim library.
+use crate::registry::License;
+
+const LICENSE: License = License {
+    spdx: "CC-BY-NC-SA-4.0",
+    author: "@infused-kim",
+};
 
 pub mod conn_molex_pico_ezmate_1x02;
 pub mod conn_molex_pico_ezmate_1x05;

@@ -6,7 +6,7 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter};
 use crate::types::PartKind;
 
@@ -18,19 +18,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     num("drill_y", 0.0)
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/mounting_hole",
-    display_name: "mounting hole",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/mounting_hole",
+    "mounting hole",
+    PartKind::Custom,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let drill = p.number("drill");

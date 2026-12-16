@@ -11,25 +11,20 @@ use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::CROSSHAIR;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
 static PARAMS: &[ParamSpec] = param_specs!(side, str("designator", "P"), bool("enabled", true));
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/utility_point_debugger",
-    display_name: "utility point debugger",
-    kind: PartKind::Utility,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim + @ceoloide improvements",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/utility_point_debugger",
+    "utility point debugger",
+    PartKind::Utility,
+    PARAMS,
+    super::INFUSED_KIM_PORT,
+    Body::Text(body),
+);
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     if !p.flag("enabled") {

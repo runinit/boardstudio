@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::{PartKind, Vec2};
 use boardstudio_contracts::PortInterface;
@@ -22,19 +22,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("from", "BAT_P"), ("to", "RAW")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/power_switch_smd_side",
-    display_name: "power switch smd side",
-    kind: PartKind::Passive,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim + @ceoloide improvements",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/power_switch_smd_side",
+    "power switch smd side",
+    PartKind::Passive,
+    PARAMS,
+    super::INFUSED_KIM_PORT,
+    Body::Text(body),
+);
 
 /// Power switch actuator-tip access interface.
 pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
