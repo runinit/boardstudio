@@ -1,7 +1,7 @@
 use crate::runtime::Runtime;
+use crate::setup::creation::KeyboardCreation;
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_host::project_listing::UnreadableProject;
-use boardstudio_web_ui_model::state::PendingNewKeyboard;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -71,8 +71,11 @@ pub fn Library(
 ) -> Element {
     let _ = (project_menu, menu_page);
     let store = boardstudio_web_ui_model::use_app_store();
-    let pending_new = use_context::<Signal<Option<PendingNewKeyboard>>>();
-    let new_error = use_context::<Signal<String>>();
+    let KeyboardCreation {
+        pending: pending_new,
+        error: new_error,
+        ..
+    } = use_context();
     let mut rename_open = use_signal(|| false);
     let demo_open = use_signal(|| false);
     let search_query = use_signal(String::new);
@@ -113,7 +116,7 @@ pub fn Library(
             {unreadable_projects_list(store, &(list.unreadable)(), pending_unreadable)}
             p { class: "library-foot-note", "Projects are saved in this browser. Download a .boardstudio copy to move or back them up." }
             LibraryDeleteDialogs { list, pending_delete, pending_unreadable }
-            if pending_new().is_some() { p { role: "status", class: "flex items-center gap-2", Spinner {} "Creating keyboard…" } }
+            if pending_new() { p { role: "status", class: "flex items-center gap-2", Spinner {} "Creating keyboard…" } }
             if !new_error().is_empty() { Alert { variant: AlertVariant::Destructive, "{new_error()}" } }
         }
     }

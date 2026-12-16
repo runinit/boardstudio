@@ -6,10 +6,9 @@ pub mod project_name;
 
 pub use boardstudio_web_ui_model::setup_guide::SetupGuidePreferencesSignal;
 pub use boardstudio_web_ui_model::setup_guide::{
-    CreationSettlement, GuideReveal, SetupGuidePreferences, SetupGuideStage, creation_settlement,
-    panel_reveal, stage_readiness,
+    GuideReveal, SetupGuidePreferences, SetupGuideStage, panel_reveal, stage_readiness,
 };
-pub use boardstudio_web_ui_model::state::{PendingNewKeyboard, SetupGuideRequest};
+pub use boardstudio_web_ui_model::state::SetupGuideRequest;
 
 pub use controller::{SetupGuideChromeInput, use_setup_guide_chrome};
 pub use creation::use_keyboard_creation;

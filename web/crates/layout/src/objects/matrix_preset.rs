@@ -1,16 +1,13 @@
 //! Matrix assembly presets: the preset and orientation choices, applying one to a matrix, and
 //! duplicating the whole design as a variant that carries a different preset.
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope, TerminalOutcome,
-};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, Matrix, PartDefinition, ProjectDoc};
 use boardstudio_web_layout_core::matrix_preset_logic::preset_variant;
 pub use boardstudio_web_layout_core::matrix_preset_logic::{
     MatrixPreset, SwitchOrientation, is_reversible, matrix_preset, matrix_with_preset,
     missing_definitions, switch_choices,
 };
-use boardstudio_web_runtime::platform;
 use std::rc::Rc;
 
 struct Prepared {
@@ -101,33 +98,6 @@ pub async fn apply_preset(
         .map(|_| ())
 }
 
-/// Poll an observed operation until it settles `Completed` with a saved accepted document `id`.
-async fn wait_saved(
-    runtime: &Rc<Runtime>,
-    outcome: crate::operation_outcomes::OutcomeSlot,
-    id: &str,
-) -> Result<AcceptedSnapshot, String> {
-    for _ in 0..1_200 {
-        if let Some(outcome) = outcome.borrow_mut().take() {
-            if outcome != TerminalOutcome::Completed {
-                return Err(format!(
-                    "The project operation did not complete: {outcome:?}"
-                ));
-            }
-            let model = runtime.model();
-            let accepted = model
-                .accepted
-                .ok_or("The project operation was not accepted.")?;
-            if accepted.document.id != id || model.lifecycle != Lifecycle::Ready {
-                return Err("The project operation was superseded by another open action.".into());
-            }
-            return Ok(accepted);
-        }
-        platform::sleep(25).await;
-    }
-    Err("The project operation did not settle.".into())
-}
-
 /// Clone the whole accepted project into a new document, open it, and apply `preset` to the copy.
 /// A failure after the copy opened reopens the saved original so the user returns to their design.
 pub async fn duplicate_variant(
@@ -152,11 +122,7 @@ pub async fn duplicate_variant(
     }
     .to_owned();
     document.name = format!("{name} (variant)");
-    let variant_id = document.id.clone();
-    let Some(opened) = runtime.open_project(document) else {
-        return Err("Unable to open the variant project right now.".into());
-    };
-    let variant = wait_saved(&runtime, opened, &variant_id).await?;
+    let variant = runtime.open_variant(document).await?;
     let navigation = runtime.navigate(source.board_id.clone(), source.instance_id.clone());
     let scope = runtime.scope().ok_or("The variant is no longer open.")?;
     let result = match navigation {
@@ -167,7 +133,7 @@ pub async fn duplicate_variant(
         return Ok(());
     };
     let restored = runtime
-        .reopen_saved_if_current(source_id, &variant, Lifecycle::Ready, &scope)
+        .reopen_saved_if_current(source_id, &variant, &scope)
         .await
         .is_ok();
     Err(if restored {

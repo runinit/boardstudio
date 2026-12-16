@@ -9,7 +9,7 @@ use boardstudio_web_ui_model::{
     AppStore, Workspace, instance_selection,
     selection::{self, ReentrancyReset, SelectionAdapter},
     state::{
-        AppearanceState, CompactPanelState, InstanceSelection, LayerVisibility, PendingNewKeyboard,
+        AppearanceState, CompactPanelState, InstanceSelection, LayerVisibility,
         PreferenceStorageWarning, ResolvedAppearance, SetupGuideRequest, ThemeState,
         WorkspaceState,
     },
@@ -28,8 +28,6 @@ use std::{
 pub(super) struct RuntimeBundle {
     pub(super) store: AppStore,
     pub(super) project_created: Signal<Option<SetupGuideRequest>>,
-    pub(super) pending_new_keyboard: Signal<Option<PendingNewKeyboard>>,
-    pub(super) new_keyboard_error: Signal<String>,
     pub(super) workspace: Signal<Workspace>,
     pub(super) project_browser: Signal<bool>,
     pub(super) return_workspace: Signal<Workspace>,
@@ -67,8 +65,6 @@ pub(super) fn use_workbench_runtime(
     );
     use_context_provider(|| store);
     let project_created = use_signal(|| None::<SetupGuideRequest>);
-    let pending_new_keyboard = use_signal(|| None::<PendingNewKeyboard>);
-    let new_keyboard_error = use_signal(String::new);
     let active = use_hook(|| Rc::new(Cell::new(true)));
     let selected_context = use_signal(|| None);
     let anchor_scope = use_signal(|| None);
@@ -216,8 +212,6 @@ pub(super) fn use_workbench_runtime(
     let project_browser = use_signal(|| false);
     use_context_provider(|| runtime);
     use_context_provider(|| project_created);
-    use_context_provider(|| pending_new_keyboard);
-    use_context_provider(|| new_keyboard_error);
     use_context_provider(|| adapter.clone());
     use_context_provider(|| WorkspaceState(workspace));
     use_context_provider(|| library::ProjectBrowserState(project_browser));
@@ -228,8 +222,6 @@ pub(super) fn use_workbench_runtime(
     RuntimeBundle {
         store,
         project_created,
-        pending_new_keyboard,
-        new_keyboard_error,
         workspace,
         project_browser,
         return_workspace,

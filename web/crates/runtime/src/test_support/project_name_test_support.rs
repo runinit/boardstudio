@@ -34,11 +34,12 @@ pub fn install_memory_persistence(runtime: &Runtime) {
 pub async fn open_document(runtime: &Rc<Runtime>, document: ProjectDoc) {
     install(runtime, Session::new());
     install_memory_persistence(runtime);
-    let outcome = runtime
+    let mut outcome = observe_next(runtime);
+    runtime
         .open_project(document)
-        .unwrap_or_else(|| panic!("the test project can open"));
+        .unwrap_or_else(|error| panic!("the test project can open: {error}"));
     run_pending(runtime).await;
-    assert_eq!(*outcome.borrow(), Some(TerminalOutcome::Completed));
+    assert_eq!(outcome.try_recv(), Ok(Some(TerminalOutcome::Completed)));
 }
 
 pub(super) fn installed(runtime: &Runtime) -> Rc<InProcessAdapters> {

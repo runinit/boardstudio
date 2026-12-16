@@ -1999,11 +1999,12 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
     }
 
     fn open_checked(runtime: &Rc<Runtime>, doc: ProjectDoc) {
-        let outcome = runtime.open_project(doc).expect("open_project starts");
+        let mut outcome = boardstudio_web_runtime::runtime::test_hooks::observe_next(runtime);
+        runtime.open_project(doc).expect("open_project starts");
         assert!(
             runtime.model().accepted.is_some(),
             "open_project failed: outcome={:?}, last_error={:?}",
-            outcome.borrow(),
+            outcome.try_recv(),
             runtime.model().last_error
         );
     }

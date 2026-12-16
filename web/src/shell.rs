@@ -36,18 +36,11 @@ fn WorkbenchApp() -> Element {
     let runtime::RuntimeBundle {
         store,
         project_created,
-        pending_new_keyboard,
-        new_keyboard_error,
         workspace,
         project_browser,
         return_workspace,
     } = runtime::use_workbench_runtime(runtime.clone(), layers);
-    use_keyboard_creation(
-        store,
-        pending_new_keyboard,
-        project_created,
-        new_keyboard_error,
-    );
+    let new_keyboard_error = use_keyboard_creation(store, project_created);
     use_project_tools();
     let panel_width = panels::use_panel_settings(panels::PanelSide::Inspector, preference_warning);
     let sheet_height = use_signal(|| None);

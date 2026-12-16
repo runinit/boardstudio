@@ -23,8 +23,7 @@ pub(super) fn dismiss_browser(browser: Option<ProjectBrowserState>) {
 struct ProjectActions {
     store: AppStore,
     browser: Option<ProjectBrowserState>,
-    pending_new: Signal<Option<PendingNewKeyboard>>,
-    new_error: Signal<String>,
+    creation: KeyboardCreation,
     guide: Signal<Option<SetupGuideRequest>>,
     guide_counter: Signal<u64>,
 }
@@ -33,28 +32,17 @@ fn use_project_actions(browser: Option<ProjectBrowserState>) -> ProjectActions {
     ProjectActions {
         store: boardstudio_web_ui_model::use_app_store(),
         browser,
-        pending_new: use_context::<Signal<Option<PendingNewKeyboard>>>(),
-        new_error: use_context::<Signal<String>>(),
+        creation: use_context(),
         guide: use_context::<Signal<Option<SetupGuideRequest>>>(),
         guide_counter: use_signal(|| 0_u64),
     }
 }
 
 impl ProjectActions {
-    fn start_new(mut self) {
+    fn start_new(self) {
         close_project_menu();
         dismiss_browser(self.browser);
-        if (self.pending_new)().is_some() {
-            return;
-        }
-        self.new_error.set(String::new());
-        match self.store.runtime().create_new_keyboard() {
-            Ok((project_id, outcome)) => self.pending_new.set(Some(PendingNewKeyboard {
-                project_id,
-                outcome,
-            })),
-            Err(error) => self.new_error.set(error),
-        }
+        self.creation.start.call(());
     }
 
     fn import_file(self, e: FormEvent, input: Option<dom::Element>) {
@@ -143,7 +131,7 @@ pub fn ProjectHeaderMenu(
                 ChevronDown {}
             }
             DropdownMenuContent { aria_label: "Project",
-                DropdownMenuItem::<()> { value: (), index: 0usize, disabled: (actions.pending_new)().is_some(), on_select: move |_| new_project.call(()), "New project" }
+                DropdownMenuItem::<()> { value: (), index: 0usize, disabled: (actions.creation.pending)(), on_select: move |_| new_project.call(()), "New project" }
                 DropdownMenuItem::<()> { value: (), index: 1usize, on_select: move |_| open_project.call(()), "Open project…" }
                 DropdownMenuItem::<()> { value: (), index: 2usize, disabled: !has_current, aria_label: "Save project copy…", on_select: move |_| save_copy.call(()), "Save project copy…" }
                 DropdownMenuItem::<()> { value: (), index: 3usize, on_select: move |_| browser.set(true), "Browse projects" }
@@ -185,7 +173,7 @@ pub(super) fn LibraryHeader(
                 p { if saved_count == 1 { "1 saved keyboard · stored in this browser" } else { "{saved_count} saved keyboards · stored in this browser" } }
             }
             div { class: "library-actions", role: "group", "aria-label": "Start a keyboard project",
-                Button { variant: ButtonVariant::Default, aria_label: "Create new keyboard", disabled: (actions.pending_new)().is_some(), onclick: move |_| actions.start_new(), Plus {} "New keyboard" }
+                Button { variant: ButtonVariant::Default, aria_label: "Create new keyboard", disabled: (actions.creation.pending)(), onclick: move |_| actions.start_new(), Plus {} "New keyboard" }
                 Button { variant: ButtonVariant::Secondary, aria_label: "Import project", disabled: import_disabled, onclick: move |_| { if let Some(input) = dom::get_element_by_id("library-import-file") { dom::click(&input); } }, "Import…" }
                 Button { variant: ButtonVariant::Secondary, aria_expanded: show_demos, aria_controls: "library-demo-tray", onclick: move |_| demo_open.set(!demo_open()), "Try a demo" }
                 if let Some(pid) = current_id {

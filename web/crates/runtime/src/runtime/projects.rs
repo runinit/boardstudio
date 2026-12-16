@@ -1,9 +1,5 @@
 //! Project lifecycle: creating, opening, importing, deleting and recovering saved projects.
 use super::*;
-use crate::operation_outcomes::OutcomeSlot;
-
-const PROJECT_OPEN_BLOCKED: &str =
-    "Wait for the saved keyboard deletion to finish before opening another project.";
 
 fn new_keyboard() -> Result<ProjectDoc, String> {
     let project_id = platform::new_unique_id()?;
@@ -38,14 +34,12 @@ fn new_keyboard() -> Result<ProjectDoc, String> {
 
 impl Runtime {
     pub fn create_new_keyboard(
-        self: &Rc<Self>,
-    ) -> Result<(String, crate::operation_outcomes::OutcomeSlot), String> {
-        self.storage.begin_open()?;
+        self: Rc<Self>,
+    ) -> Result<impl Future<Output = Result<AcceptedSnapshot, String>>, String> {
+        let sequence = self.storage.begin_open()?;
         let document = new_keyboard()?;
         self.confirm_project_replacement(&document)?;
-        let id = document.id.clone();
-        let outcome = self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
-        Ok((id, outcome))
+        Ok(self.start_open(document, sequence))
     }
 
     pub fn open_demo_copy(self: &Rc<Self>, mut document: ProjectDoc) -> Result<(), String> {
@@ -53,35 +47,80 @@ impl Runtime {
         document.id = platform::new_unique_id()?;
         document.revision = 0;
         self.confirm_project_replacement(&document)?;
-        self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
+        self.submit_open(self.operation(), document);
         Ok(())
     }
 
-    pub fn open_project(self: &Rc<Self>, document: ProjectDoc) -> Option<OutcomeSlot> {
-        self.open_document(document, false)
+    pub(super) fn submit_open(self: &Rc<Self>, operation: OperationId, document: ProjectDoc) {
+        let _span = crate::perf::PerfSpan::new("bs:open_document");
+        self.apply_async(|session| session.open_document(operation, document));
     }
 
-    pub(super) fn allow_project_open(&self, for_deletion: bool) -> bool {
-        if !for_deletion && self.storage.project_deletion_pending.get() {
-            self.report(PROJECT_OPEN_BLOCKED);
-            return false;
+    // Register and submit synchronously. Native saves and invalid opens can
+    // already have settled by the time the owner first polls the result.
+    fn start_open(
+        self: Rc<Self>,
+        document: ProjectDoc,
+        sequence: u64,
+    ) -> impl Future<Output = Result<AcceptedSnapshot, String>> {
+        let id = document.id.clone();
+        let operation = self.operation();
+        let outcome = self.operation_outcomes.observe(operation);
+        self.submit_open(operation, document);
+        async move {
+            #[cfg(any(test, feature = "test-support"))]
+            test_hooks::run_pending(&self).await;
+            match outcome.await {
+                Ok(TerminalOutcome::Completed) => {}
+                Ok(
+                    TerminalOutcome::Rejected(reason)
+                    | TerminalOutcome::PersistenceFailed(reason)
+                    | TerminalOutcome::ExecutorFailed(reason),
+                ) => return Err(reason),
+                Ok(TerminalOutcome::Superseded) => {
+                    return Err("A newer project open superseded this one.".into());
+                }
+                _ => return Err("The keyboard could not be opened. Try again.".into()),
+            }
+            self.with_model(|model| {
+                let saved = model.accepted.as_ref()?;
+                let revision = saved.document.revision;
+                (self.storage.open_sequence.get() == sequence
+                    && saved.document.id == id
+                    && model.lifecycle == Lifecycle::Ready
+                    && model.durability == Durability::Saved { revision })
+                .then(|| saved.clone())
+            })
+            .ok_or_else(|| "The keyboard changed or closed before it could open. Try again.".into())
         }
-        true
     }
 
-    fn open_document(
+    pub async fn open_variant(
         self: &Rc<Self>,
         document: ProjectDoc,
-        for_deletion: bool,
-    ) -> Option<OutcomeSlot> {
-        let _span = crate::perf::PerfSpan::new("bs:open_document");
-        if !self.allow_project_open(for_deletion) {
-            return None;
-        }
-        let operation_id = self.operation();
-        let outcome = self.observe_operation(operation_id);
-        self.apply_async(|session| session.open_document(operation_id, document));
-        Some(outcome)
+    ) -> Result<AcceptedSnapshot, String> {
+        self.open_replacement(document, self.storage.begin_open()?)
+            .await
+    }
+
+    async fn open_replacement(
+        self: &Rc<Self>,
+        document: ProjectDoc,
+        sequence: u64,
+    ) -> Result<AcceptedSnapshot, String> {
+        use std::{pin::pin, task::Poll};
+        let mut open = pin!(self.clone().start_open(document, sequence));
+        let mut deadline = pin!(platform::sleep(30_000));
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(result) = open.as_mut().poll(cx) {
+                return Poll::Ready(result);
+            }
+            deadline
+                .as_mut()
+                .poll(cx)
+                .map(|()| Err("Saving timed out. The original keyboard was kept.".into()))
+        })
+        .await
     }
 
     pub async fn delete_saved_project(self: &Rc<Self>, project_id: String) -> Result<(), String> {
@@ -124,49 +163,13 @@ impl Runtime {
             {
                 return Err("The active keyboard changed during deletion.".into());
             }
-            let replacement_id = replacement.id.clone();
-            let outcome = self
-                .open_document(replacement, true)
-                .ok_or(PROJECT_OPEN_BLOCKED)?;
-            self.wait_for_project_open(outcome, &replacement_id, sequence)
-                .await?;
+            self.open_replacement(replacement, sequence).await?;
         }
         self.store
             .delete_project_expected(project_id.clone(), expected.as_ref())
             .await
             .map_err(|error| format!("Could not delete the saved keyboard: {error}"))?;
         Ok(())
-    }
-
-    pub(super) async fn wait_for_project_open(
-        self: &Rc<Self>,
-        outcome: crate::operation_outcomes::OutcomeSlot,
-        expected_id: &str,
-        expected_sequence: u64,
-    ) -> Result<AcceptedSnapshot, String> {
-        for _ in 0..1_200 {
-            #[cfg(any(test, feature = "test-support"))]
-            test_hooks::run_pending(self).await;
-            if let Some(result) = outcome.borrow_mut().take() {
-                if result != TerminalOutcome::Completed {
-                    return Err(format!(
-                        "Could not save the replacement keyboard: {result:?}"
-                    ));
-                }
-                return self
-                    .accepted_snapshot()
-                    .filter(|accepted| {
-                        self.storage.open_sequence.get() == expected_sequence
-                            && accepted.document.id == expected_id
-                    })
-                    .ok_or_else(|| "A newer project open superseded the replacement.".into());
-            }
-            platform::sleep(25).await;
-        }
-        Err(
-            "The replacement keyboard did not finish saving; the original keyboard was kept."
-                .into(),
-        )
     }
 
     pub(super) fn cancel_frames(&self) {
@@ -255,7 +258,7 @@ impl Runtime {
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         self.confirm_project_replacement(&document)?;
         self.storage.assets.borrow_mut().extend(copied);
-        self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
+        self.submit_open(self.operation(), document);
         Ok(())
     }
     pub fn open_saved(self: &Rc<Self>, id: String) {
@@ -274,8 +277,7 @@ impl Runtime {
             let result = (|| {
                 let saved = loaded?;
                 this.confirm_project_replacement(&saved.document)?;
-                this.open_project(this.remember_saved(saved))
-                    .ok_or(PROJECT_OPEN_BLOCKED)?;
+                this.submit_open(this.operation(), this.remember_saved(saved));
                 Ok::<(), String>(())
             })();
             if let Err(error) = result {
@@ -312,31 +314,30 @@ impl Runtime {
         self: &Rc<Self>,
         id: String,
         expected: &AcceptedSnapshot,
-        expected_lifecycle: Lifecycle,
         expected_scope: &Scope,
     ) -> Result<AcceptedSnapshot, String> {
         let still_expected = |runtime: &Runtime| {
-            runtime.session.borrow().read_model().lifecycle == expected_lifecycle
+            runtime.session.borrow().read_model().lifecycle == Lifecycle::Ready
                 && runtime.snapshot_current(expected.token, expected_scope)
         };
         if !still_expected(self) {
             return Err("A newer project open superseded recovery of the original project.".into());
         }
         let sequence = self.storage.begin_open()?;
-        let document = self.load_saved(id.clone()).await?;
+        let document = self.load_saved(id).await?;
         if self.storage.open_sequence.get() != sequence || !still_expected(self) {
             return Err("A newer project open superseded recovery of the original project.".into());
         }
         let document = self.remember_saved(document);
-        let outcome = self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
-        self.wait_for_project_open(outcome, &id, sequence).await
+        self.open_replacement(document, sequence).await
     }
 
     async fn load_saved(&self, id: String) -> Result<SavedProject, String> {
         self.store
-            .load_document_with_token(id)
+            .load_document_with_token(id.clone())
             .await
             .map_err(|error| error.to_string())?
+            .filter(|saved| saved.document.id == id)
             .ok_or_else(|| "The saved keyboard is unavailable.".into())
     }
 
@@ -433,4 +434,88 @@ impl Runtime {
             reply => Err(format!("Archive export rejected: {reply:?}")),
         }
     }
+}
+
+#[test]
+fn creation_only_reveals_its_current_saved_project() {
+    use crate::test_support::{block_on, new_native_runtime};
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    let runtime = new_native_runtime();
+    let create = || runtime.clone().create_new_keyboard().unwrap();
+    runtime.hold_next_save();
+    let mut held = std::pin::pin!(create());
+    assert!(held.as_mut().poll(&mut cx).is_pending());
+    runtime.release_save();
+    let Poll::Ready(Ok(saved)) = held.poll(&mut cx) else {
+        panic!("the saved project must be delivered on release");
+    };
+    assert_eq!(
+        runtime.saved_document(&saved.document.id).unwrap(),
+        *saved.document
+    );
+
+    let changed = create();
+    runtime.submit_open(runtime.operation(), ProjectDoc::empty("other", "Other"));
+    assert!(block_on(changed).is_err());
+    let superseded = create();
+    runtime.open_saved("missing".into());
+    assert!(block_on(superseded).is_err());
+    let edited = create();
+    runtime.hold_next_save();
+    runtime
+        .commit(
+            "rename",
+            boardstudio_application::EditResolver::rename_project("rename", "Edited".into()),
+        )
+        .unwrap();
+    assert!(block_on(edited).is_err());
+    runtime.release_save();
+    let missing = create();
+    *runtime.session.borrow_mut() = Session::new();
+    assert!(block_on(missing).is_err());
+    let closed = create();
+    runtime.close();
+    assert!(block_on(closed).is_err());
+
+    let runtime = new_native_runtime();
+    runtime.hold_next_save();
+    let mut observed = test_hooks::observe_next(&runtime);
+    let cancelled = runtime.clone().create_new_keyboard().unwrap();
+    runtime.close();
+    assert_eq!(observed.try_recv(), Ok(Some(TerminalOutcome::Cancelled)));
+    assert!(block_on(cancelled).is_err());
+    runtime.release_save();
+    assert!(runtime.accepted_snapshot().is_none());
+}
+
+#[test]
+fn deletion_needs_a_durable_replacement_even_after_failure_or_timeout() {
+    use crate::test_support::{block_on, new_native_runtime};
+    let runtime = new_native_runtime();
+    runtime
+        .open_project(ProjectDoc::empty("original", "Original"))
+        .unwrap();
+    let delete = || block_on(runtime.delete_saved_project("original".into()));
+    runtime.fail_next_save("disk full");
+    assert!(delete().unwrap_err().contains("disk full"));
+    assert!(runtime.saved_document("original").is_some());
+    runtime.hold_next_save();
+    let mut deleting = std::pin::pin!(runtime.delete_saved_project("original".into()));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(deleting.as_mut().poll(&mut cx).is_pending());
+    assert!(runtime.save_entered());
+    assert!(runtime.clone().create_new_keyboard().is_err());
+    assert!(block_on(deleting).is_err());
+    runtime.release_save();
+    assert!(runtime.saved_document("original").is_some());
+    runtime.open_saved("original".into());
+    assert_eq!(runtime.scope().unwrap().document_id, "original");
+    delete().unwrap();
+    assert!(runtime.saved_document("original").is_none());
+    assert!(
+        runtime
+            .saved_document(&runtime.scope().unwrap().document_id)
+            .is_some()
+    );
 }

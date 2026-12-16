@@ -66,31 +66,6 @@ pub fn panel_reveal(intent: GuideReveal) -> crate::state::PanelSide {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum CreationSettlement {
-    Wait,
-    Reveal,
-    Retire,
-}
-
-/// Called only after this creation's exact Completed outcome has arrived.
-pub fn creation_settlement(
-    project_id: &str,
-    accepted_project_id: Option<&str>,
-    saved_and_ready: bool,
-) -> CreationSettlement {
-    let Some(accepted_project_id) = accepted_project_id else {
-        return CreationSettlement::Retire;
-    };
-    if accepted_project_id != project_id {
-        CreationSettlement::Retire
-    } else if saved_and_ready {
-        CreationSettlement::Reveal
-    } else {
-        CreationSettlement::Wait
-    }
-}
-
 fn guide_board<'a>(document: &'a ProjectDoc, board_id: &str) -> Option<&'a Board> {
     document.boards.iter().find(|board| board.id == board_id)
 }
@@ -244,26 +219,6 @@ pub fn stage_readiness(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn closed_or_superseded_completed_creation_releases_the_pending_slot() {
-        assert_eq!(
-            creation_settlement("new", None, false),
-            CreationSettlement::Retire
-        );
-        assert_eq!(
-            creation_settlement("new", Some("other"), true),
-            CreationSettlement::Retire
-        );
-        assert_eq!(
-            creation_settlement("new", Some("new"), false),
-            CreationSettlement::Wait
-        );
-        assert_eq!(
-            creation_settlement("new", Some("new"), true),
-            CreationSettlement::Reveal
-        );
-    }
 
     fn readiness(document: &ProjectDoc, scene: &SceneDelta) -> [bool; 5] {
         stage_readiness(document, "b", scene, None)

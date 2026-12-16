@@ -64,13 +64,14 @@ async fn invalid_raw_pcb_source_settles_export_without_delivery() {
     );
     support::run_pending(&runtime).await;
     runtime.set_cad_scene_test(Some(cad_scene));
-    let outcome = support::observe_next(&runtime);
+    let mut outcome = support::observe_next(&runtime);
     runtime.export_mechanical();
     support::run_pending(&runtime).await;
+    let outcome = outcome.try_recv().unwrap();
     assert!(
-        matches!(outcome.borrow().as_ref(), Some(TerminalOutcome::ExecutorFailed(reason)) if reason.contains(expected)),
+        matches!(outcome.as_ref(), Some(TerminalOutcome::ExecutorFailed(reason)) if reason.contains(expected)),
         "source failure must settle the export: {:?}",
-        outcome.borrow()
+        outcome
     );
     assert!(
         runtime.status().contains(expected),

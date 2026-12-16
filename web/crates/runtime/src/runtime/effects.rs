@@ -352,9 +352,7 @@ impl Runtime {
 
     /// Settled family: release the export lease and report terminal outcomes.
     fn handle_settled_effect(&self, operation_id: OperationId, outcome: TerminalOutcome) {
-        let observed = self
-            .operation_outcomes
-            .settle(operation_id, outcome.clone());
+        let observed = self.operation_outcomes.settle(operation_id, &outcome);
         let lease = self.workers.exports.borrow_mut().remove(&operation_id);
         let kind = lease.as_ref().map(|state| &state.kind);
         let current = lease

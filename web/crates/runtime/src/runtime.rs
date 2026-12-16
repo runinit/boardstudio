@@ -862,13 +862,6 @@ impl Runtime {
             self.cancel_native_case_preview();
         }
     }
-
-    pub fn observe_operation(
-        &self,
-        operation: OperationId,
-    ) -> crate::operation_outcomes::OutcomeSlot {
-        self.operation_outcomes.observe(operation)
-    }
 }
 
 /// One-shot save gates over the platform store; the memory backend parks saves

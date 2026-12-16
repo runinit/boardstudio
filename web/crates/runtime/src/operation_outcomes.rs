@@ -1,41 +1,31 @@
 //! Opt-in observation of asynchronous Session settlements.
 use boardstudio_application::{OperationId, TerminalOutcome};
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::{Rc, Weak},
-};
+use futures_channel::oneshot;
+use std::{cell::RefCell, collections::BTreeMap};
 
-pub type OutcomeSlot = Rc<RefCell<Option<TerminalOutcome>>>;
+pub type OutcomeReceiver = oneshot::Receiver<TerminalOutcome>;
 
 #[derive(Default)]
 pub struct OperationOutcomes {
-    waiting: RefCell<BTreeMap<OperationId, Weak<RefCell<Option<TerminalOutcome>>>>>,
+    waiting: RefCell<BTreeMap<OperationId, Vec<oneshot::Sender<TerminalOutcome>>>>,
 }
 
 impl OperationOutcomes {
-    pub fn observe(&self, operation: OperationId) -> OutcomeSlot {
+    pub fn observe(&self, operation: OperationId) -> OutcomeReceiver {
+        let (send, receive) = oneshot::channel();
         let mut waiting = self.waiting.borrow_mut();
-        waiting.retain(|_, slot| slot.strong_count() != 0);
-        let entry = waiting.entry(operation).or_default();
-        entry.upgrade().unwrap_or_else(|| {
-            let slot = Rc::new(RefCell::new(None));
-            *entry = Rc::downgrade(&slot);
-            slot
-        })
+        waiting.retain(|_, observers| observers.iter().any(|s| !s.is_canceled()));
+        waiting.entry(operation).or_default().push(send);
+        receive
     }
 
-    pub fn settle(&self, operation: OperationId, outcome: TerminalOutcome) -> bool {
-        let Some(slot) = self
-            .waiting
-            .borrow_mut()
-            .remove(&operation)
-            .and_then(|slot| slot.upgrade())
-        else {
-            return false;
-        };
-        *slot.borrow_mut() = Some(outcome);
-        true
+    pub fn settle(&self, operation: OperationId, outcome: &TerminalOutcome) -> bool {
+        let observers = self.waiting.borrow_mut().remove(&operation);
+        let mut delivered = false;
+        for send in observers.into_iter().flatten() {
+            delivered |= send.send(outcome.clone()).is_ok();
+        }
+        delivered
     }
 }
 
@@ -53,7 +43,7 @@ mod tests {
         let second = outcomes.observe(OperationId(2));
         let mut invalid = ProjectDoc::empty("invalid", "Invalid");
         invalid.format.clear();
-        for (id, slot) in [(OperationId(2), &second), (OperationId(1), &first)] {
+        for (id, mut slot) in [(OperationId(2), second), (OperationId(1), first)] {
             let step = session.open_document(id, invalid.clone());
             let [
                 Effect::Settled {
@@ -64,11 +54,11 @@ mod tests {
             else {
                 panic!("invalid open must settle its own operation");
             };
-            assert!(slot.borrow().is_none());
+            assert!(slot.try_recv().unwrap().is_none());
             assert_eq!(*operation_id, id);
-            assert!(outcomes.settle(*operation_id, outcome.clone()));
+            assert!(outcomes.settle(*operation_id, outcome));
             assert_eq!(
-                *slot.borrow(),
+                slot.try_recv().unwrap(),
                 Some(TerminalOutcome::Rejected(
                     "Unsupported document format".into()
                 ))
@@ -82,19 +72,19 @@ mod tests {
         let outcomes = OperationOutcomes::default();
         let abandoned = outcomes.observe(OperationId(1));
         drop(abandoned);
-        let current = outcomes.observe(OperationId(2));
-        assert!(!outcomes.settle(OperationId(1), TerminalOutcome::Completed));
+        let mut current = outcomes.observe(OperationId(2));
+        assert!(!outcomes.settle(OperationId(1), &TerminalOutcome::Completed));
         assert!(!outcomes.settle(
             OperationId(3),
-            TerminalOutcome::Rejected("other job".into())
+            &TerminalOutcome::Rejected("other job".into())
         ));
-        assert!(current.borrow().is_none());
+        assert!(current.try_recv().unwrap().is_none());
         assert!(outcomes.settle(
             OperationId(2),
-            TerminalOutcome::PersistenceFailed("disk".into())
+            &TerminalOutcome::PersistenceFailed("disk".into())
         ));
         assert_eq!(
-            *current.borrow(),
+            current.try_recv().unwrap(),
             Some(TerminalOutcome::PersistenceFailed("disk".into()))
         );
     }

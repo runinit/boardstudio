@@ -119,17 +119,23 @@ pub fn deliver_completion(runtime: &Rc<Runtime>, completion: Completion) {
     runtime.test.held_effects.borrow_mut().extend(effects);
 }
 
+impl Runtime {
+    pub fn open_project(self: &Rc<Self>, document: ProjectDoc) -> Result<(), String> {
+        self.storage.begin_open()?;
+        self.submit_open(self.operation(), document);
+        Ok(())
+    }
+}
+
 pub fn observe(
     runtime: &Runtime,
     operation: OperationId,
-) -> crate::operation_outcomes::OutcomeSlot {
+) -> crate::operation_outcomes::OutcomeReceiver {
     runtime.operation_outcomes.observe(operation)
 }
 
-pub fn observe_next(runtime: &Runtime) -> crate::operation_outcomes::OutcomeSlot {
-    runtime
-        .operation_outcomes
-        .observe(OperationId(runtime.next_operation.get()))
+pub fn observe_next(runtime: &Runtime) -> crate::operation_outcomes::OutcomeReceiver {
+    observe(runtime, OperationId(runtime.next_operation.get()))
 }
 
 pub async fn run_pending(runtime: &Rc<Runtime>) {
