@@ -113,6 +113,9 @@ try {
   const previewMesh = preview_body_json(JSON.stringify(plate(9, 0)), 'smoke-preview-key', (phase) => phases.push(phase));
   check('preview_body_json reports progress and returns mesh buffers',
     phases.length === 2 && previewMesh.positions instanceof Float32Array && previewMesh.positions.length > 0);
+  const warm = preview_body_json(JSON.stringify(plate(9, 0)), 'smoke-preview-key', (phase) => phases.push(phase));
+  check('cold and warm previews report exact geometry and cache state',
+    previewMesh.exact === true && !previewMesh.timing.cacheHit && warm.exact === true && warm.timing.cacheHit && phases.length === 2);
   const stepOnly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0)] }), JSON.stringify(['smoke-preview-key']), true);
   check('export_cached_assembly_json stepOnly returns STEP without mesh copy',
     stepOnly.revision === 9 && stepOnly.step instanceof Uint8Array && stepOnly.step.length > 1000 && stepOnly.mesh === undefined);

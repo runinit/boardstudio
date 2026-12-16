@@ -341,6 +341,7 @@ fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
             .unwrap()
         };
         assert!(exact.model.is_some());
+        assert!(std::rc::Rc::ptr_eq(&warm, &exact), "{operation}");
         let (display, exact) = preview_body_data(&ir, operation, |_| Ok(())).unwrap();
         assert!(exact, "{operation}");
         assert_eq!(display.positions, exact_mesh.positions);
@@ -597,6 +598,33 @@ fn analysis_reuses_exact_geometry_across_visual_identity_and_signed_zero() {
 }
 
 #[test]
+fn cold_analysis_supplies_the_exact_model_for_preview_tessellation() {
+    use std::rc::Rc;
+
+    let body = holed_plate();
+    let analysis = cache::analysis_body(&body).unwrap();
+    assert!(analysis.mesh.is_none());
+
+    // Cold unscoped analysis stores its model under the empty scope.
+    let mut phases = Vec::new();
+    let (mesh, _, timing) = preview_body_data_timed(&body, "", |phase| {
+        phases.push(phase);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(phases, ["tessellating"]);
+    assert!(!timing.cache_hit);
+    let (warm, timing) =
+        cache::body_timed(&body, "", true, &mut |phase| panic!("unexpected {phase}")).unwrap();
+    assert!(timing.cache_hit);
+    assert!(Rc::ptr_eq(
+        analysis.model.as_ref().unwrap(),
+        warm.model.as_ref().unwrap()
+    ));
+    assert!(Rc::ptr_eq(&mesh, warm.mesh.as_ref().unwrap()));
+}
+
+#[test]
 fn unscoped_exact_consumers_reuse_exact_geometry() {
     let body = holed_plate();
     let exact = cache::body(&body, "a", false, &mut |_| Ok(())).unwrap();
@@ -606,6 +634,7 @@ fn unscoped_exact_consumers_reuse_exact_geometry() {
     // consumers resolve to the newest exact entry for the same geometry.
     let scoped = cache::body(&body, "b", true, &mut |_| Ok(())).unwrap();
     let model = scoped.model.as_ref().unwrap();
+    assert!(!std::rc::Rc::ptr_eq(exact.model.as_ref().unwrap(), model));
     let analysis = cache::analysis_body(&body).unwrap();
     assert!(std::rc::Rc::ptr_eq(model, analysis.model.as_ref().unwrap()));
 
