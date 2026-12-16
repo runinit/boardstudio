@@ -79,7 +79,7 @@ pub fn preview_body_json(
     let pre_start = cache::now_ms();
     let ir: PreparedCaseIR = deserialize_json(input_json)?;
     let parse_ms = (cache::now_ms() - pre_start).max(0.0);
-    let (mesh, exact, mut timing) = preview_body_data_timed(&ir, &key, |phase| {
+    let (mesh, mut timing) = preview_body_data(&ir, &key, |phase| {
         progress
             .call1(&JsValue::NULL, &JsValue::from_str(phase))
             .map(|_| ())
@@ -88,11 +88,8 @@ pub fn preview_body_json(
     .map_err(js_error)?;
     timing.pre_ms += parse_ms;
     let result = mesh_to_js(&mesh)?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("exact"),
-        &JsValue::from_bool(exact),
-    )?;
+    // Every CAD preview is tessellated from the cached body's exact B-rep.
+    Reflect::set(&result, &JsValue::from_str("exact"), &JsValue::TRUE)?;
     Reflect::set(
         &result,
         &JsValue::from_str("timing"),
@@ -102,7 +99,7 @@ pub fn preview_body_json(
 }
 
 /// Warm the exact-model cache (model AND mesh) for one body without
-/// transferring the mesh. `Exact`/`ExportStep` pre-warming calls this
+/// transferring the mesh. The worker's `Exact` pre-warming calls this
 /// instead of `preview_body_json` so no discarded `Float32Array` is allocated,
 /// while `export_cached_assembly_json` still hits fully warm entries.
 #[wasm_bindgen]
@@ -122,35 +119,22 @@ pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, Js
     Ok(result.into())
 }
 
-#[cfg(test)]
 fn preview_body_data(
     ir: &PreparedCaseIR,
     key: &str,
-    progress: impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<(std::rc::Rc<MeshData>, bool), String> {
-    preview_body_data_timed(ir, key, progress).map(|(mesh, exact, _)| (mesh, exact))
-}
-
-fn preview_body_data_timed(
-    ir: &PreparedCaseIR,
-    key: &str,
     mut progress: impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<(std::rc::Rc<MeshData>, bool, cache::BodyTiming), String> {
-    // The cad-worker is exact-only: every preview mesh is tessellated from the
-    // exact B-rep model, so the returned mesh always has an exact model.
+) -> Result<(std::rc::Rc<MeshData>, cache::BodyTiming), String> {
     let (entry, timing) = cache::body_timed(ir, key, true, &mut progress)?;
     entry
         .mesh
-        .as_ref()
-        .cloned()
-        .map(|mesh| (mesh, entry.model.is_some(), timing))
+        .clone()
+        .map(|mesh| (mesh, timing))
         .ok_or_else(|| "Case preview has no mesh".into())
 }
 
 fn assembly_entries_timed(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
-    want_mesh: bool,
 ) -> Result<(Vec<std::rc::Rc<cache::CachedBody>>, Vec<cache::BodyTiming>), String> {
     if ir.bodies.is_empty() {
         return Err("Case assembly requires at least one body".into());
@@ -167,7 +151,7 @@ fn assembly_entries_timed(
     let mut entries = Vec::with_capacity(ir.bodies.len());
     let mut timings = Vec::with_capacity(ir.bodies.len());
     for (body, key) in ir.bodies.iter().zip(keys) {
-        let (entry, timing) = cache::body_timed(body, key, want_mesh, &mut |_| Ok(()))?;
+        let (entry, timing) = cache::body_timed(body, key, true, &mut |_| Ok(()))?;
         entries.push(entry);
         timings.push(timing);
     }
@@ -182,14 +166,12 @@ fn assembly_step(
         .bodies
         .iter()
         .zip(entries)
-        .map(|(body, entry)| {
-            Ok(boardstudio_cad::StepBody {
-                id: &body.body.id,
-                name: &body.body.name,
-                model: entry.exact_model()?,
-            })
+        .map(|(body, entry)| boardstudio_cad::StepBody {
+            id: &body.body.id,
+            name: &body.body.name,
+            model: &entry.model,
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Vec<_>>();
     boardstudio_cad::export_step_bodies(&bodies)
 }
 
@@ -205,7 +187,7 @@ fn full_assembly_data_timed(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
 ) -> Result<(CaseResultData, AssemblyTiming), String> {
-    let (entries, body_timings) = assembly_entries_timed(ir, keys, true)?;
+    let (entries, body_timings) = assembly_entries_timed(ir, keys)?;
     let export_start = cache::now_ms();
     let step = assembly_step(ir, &entries)?;
     let export_ms = (cache::now_ms() - export_start).max(0.0);
@@ -260,8 +242,7 @@ fn step_only_data_timed(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
 ) -> Result<(u64, Vec<u8>, AssemblyTiming), String> {
-    // Cold STEP exports reuse warm exact models but never publish new entries,
-    // so manufacturing exports cannot evict warm previews.
+    // Cold STEP exports publish only to the export cache, preserving warm previews.
     if ir.bodies.is_empty() {
         return Err("Case assembly requires at least one body".into());
     }
@@ -285,14 +266,12 @@ fn step_only_data_timed(
         .bodies
         .iter()
         .zip(&models)
-        .map(|(body, model)| {
-            Ok(boardstudio_cad::StepBody {
-                id: &body.body.id,
-                name: &body.body.name,
-                model,
-            })
+        .map(|(body, model)| boardstudio_cad::StepBody {
+            id: &body.body.id,
+            name: &body.body.name,
+            model,
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Vec<_>>();
     let export_start = cache::now_ms();
     let step = boardstudio_cad::export_step_bodies(&bodies)?;
     let export_ms = (cache::now_ms() - export_start).max(0.0);
@@ -377,7 +356,7 @@ fn generated_body_analysis_data(
     }
     // Reuse exact geometry only; analysis is never part of ordinary preview admission.
     let entry = cache::analysis_body(ir)?;
-    boardstudio_cad::mesh_profile_for_analysis(entry.exact_model()?, options.target_deflection_mm)
+    boardstudio_cad::mesh_profile_for_analysis(&entry.model, options.target_deflection_mm)
 }
 
 #[wasm_bindgen]
@@ -406,7 +385,7 @@ pub fn analyze_generated_body(input: JsValue, options: JsValue) -> Result<JsValu
     }
     let entry = cache::analysis_body(&ir).map_err(js_error)?;
     let prepared = boardstudio_cad::qualification::prepare_generated_analysis(
-        entry.exact_model().map_err(js_error)?,
+        &entry.model,
         options.target_deflection_mm,
     )
     .map_err(js_error)?;

@@ -41,7 +41,7 @@ pub(super) struct CachedBody {
     geometry: PreparedCaseIR,
     scope: String,
     key_bytes: usize,
-    pub(super) model: Option<Rc<ExactModel>>,
+    pub(super) model: Rc<ExactModel>,
     pub(super) mesh: Option<Rc<MeshData>>,
     complexity: (usize, usize),
 }
@@ -134,12 +134,6 @@ fn sub_cost(total: &mut [usize; 3], cost: [usize; 3]) {
 }
 
 impl CachedBody {
-    pub(super) fn exact_model(&self) -> Result<&ExactModel, String> {
-        self.model
-            .as_deref()
-            .ok_or_else(|| "CAD cache entry has no exact model".into())
-    }
-
     fn cost(&self) -> [usize; 3] {
         let mesh_bytes = self.mesh.as_ref().map_or(0, |mesh| {
             mesh.positions
@@ -201,13 +195,9 @@ impl CacheState {
             .entries
             .iter()
             .position(|old| old.scope == entry.scope && old.geometry == entry.geometry)
+            && let Some(old) = self.entries.remove(index)
         {
-            if entry.model.is_none() && self.entries[index].model.is_some() {
-                return;
-            }
-            if let Some(old) = self.entries.remove(index) {
-                sub_cost(&mut self.totals, old.cost());
-            }
+            sub_cost(&mut self.totals, old.cost());
         }
         add_cost(&mut self.totals, entry.cost());
         self.entries.push_back(entry);
@@ -221,31 +211,15 @@ impl CacheState {
     }
 
     fn lookup(&mut self, ir: &PreparedCaseIR, scope: Option<&str>) -> Option<Rc<CachedBody>> {
-        let index = match scope {
-            // The <=64-entry cache scans directly with a cheap scalar prefilter
-            // before the zero-clone structural comparison.
-            Some(scope) => self
-                .entries
-                .iter()
-                .rposition(|entry| entry.scope == scope && matches_candidate(entry, ir)),
-            None => self
-                .entries
-                .iter()
-                .rposition(|entry| entry.model.is_some() && matches_candidate(entry, ir))
-                .or_else(|| {
-                    self.entries
-                        .iter()
-                        .rposition(|entry| matches_candidate(entry, ir))
-                }),
-        }?;
+        // The <=64-entry cache scans directly with a cheap scalar prefilter
+        // before the zero-clone structural comparison.
+        let index = self.entries.iter().rposition(|entry| {
+            scope.is_none_or(|scope| entry.scope == scope) && matches_candidate(entry, ir)
+        })?;
         let entry = self.entries.remove(index)?;
         self.entries.push_back(Rc::clone(&entry));
         Some(entry)
     }
-}
-
-fn remember(entry: Rc<CachedBody>) {
-    CACHE.with(|cache| cache.borrow_mut().remember(entry));
 }
 
 #[cfg(test)]
@@ -286,38 +260,19 @@ pub(super) fn manufacturing_model_timed(
     };
     let pre_start = now_ms();
     check_revision(ir)?;
-    // A cold manufacturing export should not displace warm previews.
-    let cached = lookup(ir, None);
-    if let Some(cached) = &cached
-        && let Some(model) = &cached.model
-    {
-        timing.pre_ms = (now_ms() - pre_start).max(0.0);
-        timing.cache_hit = true;
-        return Ok((Rc::clone(model), timing));
-    }
-    if let Some(model) = lookup_export(ir) {
-        timing.pre_ms = (now_ms() - pre_start).max(0.0);
-        timing.cache_hit = true;
-        return Ok((model, timing));
-    }
+    // Prefer warm previews, but keep cold manufacturing exports in their own LRU.
+    let cached =
+        lookup(ir, None).or_else(|| EXPORT_CACHE.with(|cache| cache.borrow_mut().lookup(ir, None)));
     timing.pre_ms = (now_ms() - pre_start).max(0.0);
-    let Some(cached) = cached else {
-        let build_start = now_ms();
-        let model = boardstudio_cad::build_case(ir).map(Rc::new)?;
-        timing.build_ms = (now_ms() - build_start).max(0.0);
-        store_export(geometry_key(ir), Rc::clone(&model));
-        return Ok((model, timing));
-    };
-    let geometry = geometry_key(ir);
-    let (entry, exact_timing) =
-        load_exact_timed(ir, &cached.scope, geometry, None, false, &mut |_| Ok(()))?;
-    timing.build_ms = exact_timing.build_ms;
-    timing.tessellate_ms = exact_timing.tessellate_ms;
-    timing.tessellate_retries = exact_timing.tessellate_retries;
-    let model = entry
-        .model
-        .clone()
-        .ok_or_else(|| "Manufacturing export requires an exact model".to_string())?;
+    if let Some(entry) = cached {
+        timing.cache_hit = true;
+        return Ok((Rc::clone(&entry.model), timing));
+    }
+    let build_start = now_ms();
+    let model = Rc::new(boardstudio_cad::build_case(ir)?);
+    timing.build_ms = (now_ms() - build_start).max(0.0);
+    let entry = make_entry(ir, "", Rc::clone(&model), None);
+    EXPORT_CACHE.with(|cache| cache.borrow_mut().remember(entry));
     Ok((model, timing))
 }
 
@@ -339,15 +294,6 @@ fn lookup(ir: &PreparedCaseIR, scope: Option<&str>) -> Option<Rc<CachedBody>> {
     CACHE.with(|cache| cache.borrow_mut().lookup(ir, scope))
 }
 
-fn lookup_export(ir: &PreparedCaseIR) -> Option<Rc<ExactModel>> {
-    EXPORT_CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .lookup(ir, None)
-            .and_then(|entry| entry.model.clone())
-    })
-}
-
 fn load_timed(
     ir: &PreparedCaseIR,
     scope: Option<&str>,
@@ -362,45 +308,13 @@ fn load_timed(
     check_revision(ir)?;
     let cached = lookup(ir, scope);
     timing.pre_ms = (now_ms() - pre_start).max(0.0);
-    if let Some(entry) = cached
-        .as_ref()
-        .filter(|entry| entry.model.is_some() && (!want_mesh || entry.mesh.is_some()))
-    {
-        timing.cache_hit = true;
-        return Ok((Rc::clone(entry), timing));
-    }
-    let scope = scope
-        .or_else(|| cached.as_ref().map(|entry| entry.scope.as_str()))
-        .unwrap_or_default();
-    // Only cache misses clone the caller input into a stripped geometry key.
-    let (entry, exact_timing) = load_exact_timed(
-        ir,
-        scope,
-        geometry_key(ir),
-        cached.as_deref(),
-        want_mesh,
-        progress,
-    )?;
-    timing.build_ms = exact_timing.build_ms;
-    timing.tessellate_ms = exact_timing.tessellate_ms;
-    timing.tessellate_retries = exact_timing.tessellate_retries;
-    Ok((entry, timing))
-}
-
-fn load_exact_timed(
-    ir: &PreparedCaseIR,
-    scope: &str,
-    geometry: PreparedCaseIR,
-    cached: Option<&CachedBody>,
-    want_mesh: bool,
-    progress: &mut impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<(Rc<CachedBody>, BodyTiming), String> {
-    let mut timing = BodyTiming {
-        body_id: ir.body.id.clone(),
-        ..BodyTiming::default()
-    };
-    let model = if let Some(model) = cached.and_then(|entry| entry.model.as_ref()) {
-        Rc::clone(model)
+    let model = if let Some(entry) = cached {
+        if !want_mesh || entry.mesh.is_some() {
+            timing.cache_hit = true;
+            return Ok((entry, timing));
+        }
+        // Analysis can warm the exact model without display tessellation.
+        Rc::clone(&entry.model)
     } else {
         progress("building")?;
         let build_start = now_ms();
@@ -419,21 +333,22 @@ fn load_exact_timed(
     } else {
         None
     };
-    // Rebuild display tessellation from the exact model even if a fast mesh was cached.
-    Ok((store(geometry, scope, Some(model), mesh), timing))
+    let entry = make_entry(ir, scope.unwrap_or_default(), model, mesh);
+    CACHE.with(|cache| cache.borrow_mut().remember(Rc::clone(&entry)));
+    Ok((entry, timing))
 }
 
 fn make_entry(
-    geometry: PreparedCaseIR,
+    ir: &PreparedCaseIR,
     scope: &str,
-    model: Option<Rc<ExactModel>>,
+    model: Rc<ExactModel>,
     mesh: Option<boardstudio_cad::MeshBuffers>,
 ) -> Rc<CachedBody> {
+    // Only cache misses clone the caller input into a stripped geometry key.
+    let geometry = geometry_key(ir);
     // Charge the full scope and a rough capacity estimate for the typed key.
     let key_bytes = scope.len().saturating_add(estimated_ir_bytes(&geometry));
-    let complexity = model
-        .as_ref()
-        .map_or((0, 0), |model| model.cache_complexity());
+    let complexity = model.cache_complexity();
     let mesh = mesh.map(|mesh| {
         // Extract once per cached mesh so neither the worker reply path nor
         // the renderer ever runs triangle grouping for this body again.
@@ -453,22 +368,6 @@ fn make_entry(
         mesh,
         complexity,
     })
-}
-
-fn store(
-    geometry: PreparedCaseIR,
-    scope: &str,
-    model: Option<Rc<ExactModel>>,
-    mesh: Option<boardstudio_cad::MeshBuffers>,
-) -> Rc<CachedBody> {
-    let entry = make_entry(geometry, scope, model, mesh);
-    remember(Rc::clone(&entry));
-    entry
-}
-
-fn store_export(geometry: PreparedCaseIR, model: Rc<ExactModel>) {
-    let entry = make_entry(geometry, "", Some(model), None);
-    EXPORT_CACHE.with(|cache| cache.borrow_mut().remember(entry));
 }
 
 #[cfg(test)]

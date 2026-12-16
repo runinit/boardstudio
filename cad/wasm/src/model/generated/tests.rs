@@ -18,9 +18,9 @@ fn stl_export_uses_requested_tolerances_and_keeps_warm_preview() {
     let (_, fine) = export_stl_body_data(&ir, ExportMeshQuality::Fine.options()).unwrap();
     assert!(fine.triangles > standard.triangles);
     assert_eq!(fine.deflection_mm, 0.005);
-    let (again, exact) =
+    let (again, timing) =
         preview_body_data(&ir, "stl-control", |phase| panic!("unexpected {phase}")).unwrap();
-    assert!(exact);
+    assert!(timing.cache_hit);
     assert!(Rc::ptr_eq(&warm, &again));
 }
 
@@ -205,7 +205,7 @@ fn mesh_volume(mesh: &MeshData) -> f64 {
 
 #[test]
 fn exact_consumers_reuse_exact_sheet_entries() {
-    assert_upgrades(&holed_plate(), Some(14400.));
+    assert_exact_reuse(&holed_plate(), Some(14400.));
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn exact_consumers_reuse_exact_layered_case_entries() {
     ))
     .unwrap();
     let tray = &pair.bodies[0];
-    assert_upgrades(tray, None);
+    assert_exact_reuse(tray, None);
 
     let mut two_piece = plain_plate();
     let (outer, holes) = holed_plate_contours();
@@ -262,10 +262,10 @@ fn exact_consumers_reuse_exact_layered_case_entries() {
             semantic: None,
         },
     ];
-    assert_upgrades(&two_piece, None);
+    assert_exact_reuse(&two_piece, None);
 }
 
-fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
+fn assert_exact_reuse(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
     for (index, operation) in ["exact", "step", "stl", "analysis"].into_iter().enumerate() {
         let mut ir = body.clone();
         // STL and analysis look up geometry without a scope.
@@ -287,8 +287,8 @@ fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
         };
 
         // Exact-only: the first preview builds the exact model and tessellates it.
-        let (mesh, exact) = preview_body_data(&ir, operation, |_| Ok(())).unwrap();
-        assert!(exact, "{operation}");
+        let (mesh, timing) = preview_body_data(&ir, operation, |_| Ok(())).unwrap();
+        assert!(!timing.cache_hit, "{operation}");
         let volume = mesh_volume(&mesh);
         assert!(volume > 0.);
         if let Some(want) = analytic_volume {
@@ -298,7 +298,6 @@ fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
             panic!("unexpected {phase}")
         })
         .unwrap();
-        assert!(warm.model.is_some(), "{operation}");
         assert!(std::rc::Rc::ptr_eq(&mesh, warm.mesh.as_ref().unwrap()));
 
         match operation {
@@ -331,19 +330,13 @@ fn assert_upgrades(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
                 );
             }
         }
-        let exact = if operation == "step" {
-            // Cold STEP exports never publish, so the exact consumer builds on demand.
-            cache::body(&ir, operation, false, &mut |_| Ok(())).unwrap()
-        } else {
-            cache::body(&ir, operation, false, &mut |phase| {
-                panic!("upgrade missed: {phase}")
-            })
-            .unwrap()
-        };
-        assert!(exact.model.is_some());
-        assert!(std::rc::Rc::ptr_eq(&warm, &exact), "{operation}");
-        let (display, exact) = preview_body_data(&ir, operation, |_| Ok(())).unwrap();
-        assert!(exact, "{operation}");
+        let retained = cache::body(&ir, operation, false, &mut |phase| {
+            panic!("unexpected {phase} after {operation}")
+        })
+        .unwrap();
+        assert!(std::rc::Rc::ptr_eq(&warm, &retained), "{operation}");
+        let (display, timing) = preview_body_data(&ir, operation, |_| Ok(())).unwrap();
+        assert!(timing.cache_hit, "{operation}");
         assert_eq!(display.positions, exact_mesh.positions);
         assert_eq!(display.normals, exact_mesh.normals);
         assert!(std::rc::Rc::ptr_eq(&mesh, &display));
@@ -585,10 +578,7 @@ fn analysis_reuses_exact_geometry_across_visual_identity_and_signed_zero() {
     edited.body.material_id = Some("brass".into());
     sign_flip_zero(&mut edited);
     let analysis = cache::analysis_body(&edited).unwrap();
-    assert!(std::rc::Rc::ptr_eq(
-        preview.model.as_ref().unwrap(),
-        analysis.model.as_ref().unwrap()
-    ));
+    assert!(std::rc::Rc::ptr_eq(&preview.model, &analysis.model));
     let reused = preview_body_data(&edited, scope, |_| panic!("expected warm mesh"))
         .unwrap()
         .0;
@@ -607,7 +597,7 @@ fn cold_analysis_supplies_the_exact_model_for_preview_tessellation() {
 
     // Cold unscoped analysis stores its model under the empty scope.
     let mut phases = Vec::new();
-    let (mesh, _, timing) = preview_body_data_timed(&body, "", |phase| {
+    let (mesh, timing) = preview_body_data(&body, "", |phase| {
         phases.push(phase);
         Ok(())
     })
@@ -617,10 +607,7 @@ fn cold_analysis_supplies_the_exact_model_for_preview_tessellation() {
     let (warm, timing) =
         cache::body_timed(&body, "", true, &mut |phase| panic!("unexpected {phase}")).unwrap();
     assert!(timing.cache_hit);
-    assert!(Rc::ptr_eq(
-        analysis.model.as_ref().unwrap(),
-        warm.model.as_ref().unwrap()
-    ));
+    assert!(Rc::ptr_eq(&analysis.model, &warm.model));
     assert!(Rc::ptr_eq(&mesh, warm.mesh.as_ref().unwrap()));
 }
 
@@ -628,15 +615,14 @@ fn cold_analysis_supplies_the_exact_model_for_preview_tessellation() {
 fn unscoped_exact_consumers_reuse_exact_geometry() {
     let body = holed_plate();
     let exact = cache::body(&body, "a", false, &mut |_| Ok(())).unwrap();
-    assert!(exact.model.is_some());
 
     // Every scoped preview carries the exact model, so unscoped exact
     // consumers resolve to the newest exact entry for the same geometry.
     let scoped = cache::body(&body, "b", true, &mut |_| Ok(())).unwrap();
-    let model = scoped.model.as_ref().unwrap();
-    assert!(!std::rc::Rc::ptr_eq(exact.model.as_ref().unwrap(), model));
+    let model = &scoped.model;
+    assert!(!std::rc::Rc::ptr_eq(&exact.model, model));
     let analysis = cache::analysis_body(&body).unwrap();
-    assert!(std::rc::Rc::ptr_eq(model, analysis.model.as_ref().unwrap()));
+    assert!(std::rc::Rc::ptr_eq(model, &analysis.model));
 
     assert!(std::rc::Rc::ptr_eq(
         model,
@@ -713,10 +699,7 @@ fn cached_export_attaches_current_body_identity_without_copying_exact_geometry()
         [("new-id".into(), "New body's name".into())]
     );
     let after = cache::body(&renamed, &key, false, &mut |_| Ok(())).unwrap();
-    assert!(std::rc::Rc::ptr_eq(
-        before.model.as_ref().unwrap(),
-        after.model.as_ref().unwrap()
-    ));
+    assert!(std::rc::Rc::ptr_eq(&before.model, &after.model));
 }
 
 #[test]
@@ -776,7 +759,7 @@ fn plain_plate() -> PreparedCaseIR {
 fn body_cache_keeps_sixty_four_recent_entries_and_releases_the_evicted_model() {
     let body = plain_plate();
     let entry = cache::body(&body, "lru0", false, &mut |_| Ok(())).unwrap();
-    let weak = std::rc::Rc::downgrade(entry.model.as_ref().unwrap());
+    let weak = std::rc::Rc::downgrade(&entry.model);
     drop(entry);
     for i in 1..64 {
         cache::body(&body, &format!("lru{i}"), false, &mut |_| Ok(())).unwrap();
@@ -850,10 +833,10 @@ fn the_solid_budget_refuses_to_retain_a_257_component_model() {
     body.body.allow_multi_shell = true;
     let entry = cache::body(&body, "solid-budget", false, &mut |_| Ok(())).unwrap();
     assert!(
-        entry.exact_model().unwrap().cache_complexity().0 > 256,
+        entry.model.cache_complexity().0 > 256,
         "257 physical solids exceed the solid budget"
     );
-    let weak = std::rc::Rc::downgrade(entry.model.as_ref().unwrap());
+    let weak = std::rc::Rc::downgrade(&entry.model);
     drop(entry);
     assert!(
         weak.upgrade().is_none(),
@@ -878,7 +861,7 @@ fn dense_plate(vertices: usize) -> PreparedCaseIR {
 fn dense_exact_body_above_the_old_budget_hits_on_immediate_repeat() {
     let body = dense_plate(1_180);
     let entry = cache::body(&body, "dense", true, &mut |_| Ok(())).unwrap();
-    assert!(entry.exact_model().unwrap().cache_complexity().1 > 8_192);
+    assert!(entry.model.cache_complexity().1 > 8_192);
     let warm = cache::body(&body, "dense", true, &mut |phase| {
         panic!("unexpected {phase}")
     })
@@ -890,8 +873,8 @@ fn dense_exact_body_above_the_old_budget_hits_on_immediate_repeat() {
 fn the_entry_topology_ceiling_refuses_to_retain_an_oversized_exact_polygon() {
     let body = dense_plate(4_700);
     let entry = cache::body(&body, "topology-budget", false, &mut |_| Ok(())).unwrap();
-    assert!(entry.exact_model().unwrap().cache_complexity().1 > 32_768);
-    let weak = std::rc::Rc::downgrade(entry.model.as_ref().unwrap());
+    assert!(entry.model.cache_complexity().1 > 32_768);
+    let weak = std::rc::Rc::downgrade(&entry.model);
     drop(entry);
     assert!(
         weak.upgrade().is_none(),
@@ -905,7 +888,7 @@ fn geometry_key_storage_counts_against_the_64_mib_retention_limit() {
     let warm = cache::body(&body, "warm-before-oversized", false, &mut |_| Ok(())).unwrap();
     let scope = "x".repeat(64 * 1024 * 1024);
     let entry = cache::body(&body, &scope, false, &mut |_| Ok(())).unwrap();
-    let weak = std::rc::Rc::downgrade(entry.model.as_ref().unwrap());
+    let weak = std::rc::Rc::downgrade(&entry.model);
     drop(entry);
     assert!(
         weak.upgrade().is_none(),
@@ -1036,9 +1019,11 @@ fn export_cache_misses_on_geometry_edit_and_stays_invisible_to_body_and_analysis
 
     // EXPORT_CACHE is invisible to analysis_body (builds a distinct ExactModel in CACHE).
     let analysis_entry = cache::analysis_body(&edited).unwrap();
-    assert!(!std::rc::Rc::ptr_eq(
-        &edited_model,
-        analysis_entry.model.as_ref().unwrap()
+    assert!(!std::rc::Rc::ptr_eq(&edited_model, &analysis_entry.model));
+    // With both caches populated, manufacturing prefers the shared exact model.
+    assert!(std::rc::Rc::ptr_eq(
+        &analysis_entry.model,
+        &cache::manufacturing_model(&edited).unwrap()
     ));
 
     // EXPORT_CACHE is invisible to cache::body (still runs "building" on a fresh scope).
@@ -1049,8 +1034,5 @@ fn export_cache_misses_on_geometry_edit_and_stays_invisible_to_body_and_analysis
     })
     .unwrap();
     assert_eq!(body_phases, ["building"]);
-    assert!(!std::rc::Rc::ptr_eq(
-        &first_model,
-        exact_entry.model.as_ref().unwrap()
-    ));
+    assert!(!std::rc::Rc::ptr_eq(&first_model, &exact_entry.model));
 }
