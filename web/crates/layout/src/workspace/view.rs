@@ -570,15 +570,8 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
     );
     let key_size = use_key_size(runtime.clone(), model, adapter.selected_context, workspace);
     let lifetime = use_hook(|| Rc::new(LayoutComponentInspectorLifetime::default()));
-    let selection_state = use_canvas_selection_state(
-        store,
-        snapshot,
-        model,
-        &snapshot.document,
-        scope,
-        owner,
-        scene_bounds,
-    );
+    let selection_state =
+        use_canvas_selection_state(store, model, &snapshot.document, scope, owner, scene_bounds);
 
     let selected_tree_context = &selection_state.selected_tree_context;
     let component_inspector_key = component_dispatch::layout_component_inspector_owner_key(

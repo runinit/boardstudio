@@ -71,8 +71,11 @@ fn anchor_key_pose(doc: &ProjectDoc, anchor: &PartAnchor, layout_id: &str) -> Op
         .iter()
         .find(|part| part.id == key_id)
         .filter(|member| {
-            layout::exception_state(doc, MirroredItemKind::Part, &member.id)
-                == Some(crate::model::MirroredExceptionState::Local)
+            boardstudio_model::mirrored_half::derived_override_state(
+                doc,
+                MirroredItemKind::Part,
+                &member.id,
+            ) == Some(crate::model::MirroredExceptionState::Local)
                 || member.properties.as_ref().is_some_and(|properties| {
                     properties.get(super::OVERRIDE) == Some(&serde_json::json!(1))
                 })

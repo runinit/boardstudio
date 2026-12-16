@@ -407,7 +407,12 @@ fn rigid_translation_available(
     let mut matrices = vec![matrix.id.as_str()];
     // A derived counterpart follows the source unless the pair stores an overlay.
     for counterpart in &derived {
-        if super::layout::exception_state(doc, MirroredItemKind::Matrix, counterpart).is_none()
+        if boardstudio_model::mirrored_half::derived_override_state(
+            doc,
+            MirroredItemKind::Matrix,
+            counterpart,
+        )
+        .is_none()
             && !matrices.contains(&counterpart.as_str())
         {
             matrices.push(counterpart);
@@ -427,8 +432,11 @@ fn rigid_translation_available(
                 if !owner.part_ids.contains(&id) {
                     continue;
                 }
-                if super::layout::exception_state(doc, MirroredItemKind::Part, &id)
-                    == Some(MirroredExceptionState::Local)
+                if boardstudio_model::mirrored_half::derived_override_state(
+                    doc,
+                    MirroredItemKind::Part,
+                    &id,
+                ) == Some(MirroredExceptionState::Local)
                 {
                     return Err("Exact translation cannot move a Local key; explicitly Rejoin or edit its independent pose".into());
                 }

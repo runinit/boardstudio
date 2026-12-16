@@ -2,7 +2,6 @@
 
 use super::adoption::evaluated_part_pose;
 use super::helpers::{companion_mode, primary_member, retune_driven_constraint};
-use super::reflection::exception_state;
 use crate::{matrix, model::*};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -270,8 +269,11 @@ pub fn reconcile_constraint_keys(
 /// follows its source live and rejoins to adopt it. Refuse direct storage
 /// edits that would diverge from the live record or be lost on rejoining.
 pub fn refuse_omitted_storage_edit(doc: &ProjectDoc, matrix_id: &str) -> Result<(), String> {
-    if exception_state(doc, MirroredItemKind::Matrix, matrix_id)
-        == Some(MirroredExceptionState::Omitted)
+    if boardstudio_model::mirrored_half::derived_override_state(
+        doc,
+        MirroredItemKind::Matrix,
+        matrix_id,
+    ) == Some(MirroredExceptionState::Omitted)
     {
         return Err(format!(
             "Matrix {matrix_id} is Omitted and follows its source; Rejoin it to edit"

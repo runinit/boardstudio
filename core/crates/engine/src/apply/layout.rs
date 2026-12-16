@@ -316,7 +316,7 @@ fn apply_create_mirrored_half(
 
 fn apply_set_layout(doc: &mut ProjectDoc, incoming: &Layout) -> Result<Vec<String>, String> {
     if incoming.mirror_link.is_some() {
-        return Err("Layout mirror links are unsupported; use a mirrored pair".into());
+        return Err(crate::dispatch::UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR.into());
     }
     let current = doc
         .layouts
@@ -377,7 +377,7 @@ pub(super) fn try_apply(
         }
         EditOperation::SetLayout { layout: incoming } => apply_set_layout(doc, incoming),
         EditOperation::SetSplitGap { .. } => {
-            Err("Layout mirror links are unsupported; use a mirrored pair".into())
+            Err(crate::dispatch::UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR.into())
         }
         EditOperation::SetHalfException {
             pair_id,

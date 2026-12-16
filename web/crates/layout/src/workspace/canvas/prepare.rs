@@ -114,11 +114,7 @@ pub(super) struct PreparedScene<'a> {
 }
 
 impl<'a> PreparedScene<'a> {
-    pub(super) fn new(
-        source: &'a SceneSource,
-        _highlights: &'a SceneHighlights,
-        viewport: &'a SceneViewport,
-    ) -> Self {
+    pub(super) fn new(source: &'a SceneSource, viewport: &'a SceneViewport) -> Self {
         let document = &source.document;
         let scene_data = &source.scene;
         let board_part_ids: HashSet<_> = document

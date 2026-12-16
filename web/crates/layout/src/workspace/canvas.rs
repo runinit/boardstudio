@@ -89,7 +89,7 @@ pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
 
     let hovered_part = use_signal(|| None::<String>);
     let hovered_id = hovered_part().filter(|id| !layout_matrix_relations::field_previews(Some(id)));
-    let prepared = prepare::PreparedScene::new(&source, &highlights, &viewport);
+    let prepared = prepare::PreparedScene::new(&source, &viewport);
     let projection = prepared.project(&source.scene.transforms);
     let ghosts = prepared.collect_ghosts(&projection, &highlights);
     let preview_active = highlights.preview_active;

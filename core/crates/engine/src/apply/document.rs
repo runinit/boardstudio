@@ -226,13 +226,7 @@ fn apply_replace_document(
         return Err("Unsupported document format".into());
     }
     document_format::require_current_version(document.format_version)?;
-    if document
-        .layouts
-        .iter()
-        .any(|layout| layout.mirror_link.is_some())
-    {
-        return Err("Layout mirror links are unsupported; use a mirrored pair".into());
-    }
+    crate::dispatch::reject_layout_mirror_links(document)?;
     let accepted = doc.clone();
     let mut changed = crate::preview::changed_ids(doc, document);
     let mut prepared = document.clone();

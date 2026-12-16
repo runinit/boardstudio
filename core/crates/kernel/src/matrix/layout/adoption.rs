@@ -218,6 +218,8 @@ mod tests {
         });
         assert_eq!(proposed_creation_gap(&doc, &source, 32.25), Ok(24.0));
         assert!(proposed_creation_gap(&doc, &source, f64::NAN).is_err());
+        let extreme = matrix("extreme", 1e308, None);
+        assert!(proposed_creation_gap(&doc, &extreme, 1.4e308).is_err());
     }
 
     fn brute_member_or_companion(doc: &ProjectDoc, part_id: &str) -> bool {

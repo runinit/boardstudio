@@ -160,8 +160,11 @@ pub fn refresh_existing(doc: &mut ProjectDoc) -> Result<Vec<String>, String> {
             let mut poses = BTreeMap::new();
             for geometry in &evaluated.cells {
                 let id = matrix::member_id(&matrix.id, geometry.row as u32, geometry.column as u32);
-                if exception_state(doc, MirroredItemKind::Part, &id)
-                    == Some(MirroredExceptionState::Local)
+                if boardstudio_model::mirrored_half::derived_override_state(
+                    doc,
+                    MirroredItemKind::Part,
+                    &id,
+                ) == Some(MirroredExceptionState::Local)
                 {
                     continue;
                 }
@@ -203,14 +206,6 @@ pub fn refresh_existing(doc: &mut ProjectDoc) -> Result<Vec<String>, String> {
         // introduce a companion that needs the pre-refresh snapshot.
         refresh(doc)
     }
-}
-
-pub fn exception_state(
-    doc: &ProjectDoc,
-    kind: MirroredItemKind,
-    id: &str,
-) -> Option<MirroredExceptionState> {
-    boardstudio_model::mirrored_half::derived_override_state(doc, kind, id)
 }
 
 #[cfg(test)]

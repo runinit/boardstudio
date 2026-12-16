@@ -12,7 +12,7 @@ use crate::workspace::canvas::snap_origins;
 use crate::workspace::canvas_adapter::matrix_snap_parameters;
 use crate::{anchor_badge, part_rail};
 use boardstudio_application::{
-    AcceptedSnapshot, ReadModel, Scope,
+    ReadModel, Scope,
     interactions::{SnapGuide, SnapGuideKind, SnapGuideLine},
 };
 use boardstudio_model::model::{ProjectDoc, Vec2};
@@ -678,7 +678,6 @@ pub(super) fn finding_marker_draft(
 
 pub(crate) fn use_canvas_selection_state(
     store: AppStore,
-    _snapshot: &AcceptedSnapshot,
     model: &ReadModel,
     document: &Arc<ProjectDoc>,
     scope: &Scope,

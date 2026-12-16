@@ -12,7 +12,7 @@ pub use keys::{
     AssemblyPlacement, assembly_placements, is_matrix_key, move_keys, reconcile_constraint_keys,
     refuse_omitted_storage_edit,
 };
-pub use reflection::{exception_state, reflected, refresh_existing, resolve};
+pub use reflection::{reflected, refresh_existing, resolve};
 pub use spacing::{DEFAULT_CREATION_GAP_MM, DEFAULT_SPACING_MARGIN_MM, proposed_creation_gap};
 
 pub fn set_detached_part_rotation(

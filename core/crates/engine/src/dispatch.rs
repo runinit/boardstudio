@@ -74,6 +74,20 @@ fn normalize_definition_cached(definition: &PartDefinition) -> Result<PartDefini
     Ok(normalized)
 }
 
+pub(crate) const UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR: &str =
+    "Layout mirror links are unsupported; use a mirrored pair";
+
+pub(crate) fn reject_layout_mirror_links(document: &ProjectDoc) -> Result<(), String> {
+    if document
+        .layouts
+        .iter()
+        .any(|layout| layout.mirror_link.is_some())
+    {
+        return Err(UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR.into());
+    }
+    Ok(())
+}
+
 impl CoreEngine {
     /// Validate a typed Open candidate before retiring editor work, without changing Core.
     pub fn validate_open(document: &ProjectDoc) -> Result<(), String> {
@@ -97,13 +111,7 @@ impl CoreEngine {
         if let Some(message) = validate::duplicate_top_level_identity(&document) {
             return Err(message);
         }
-        if document
-            .layouts
-            .iter()
-            .any(|layout| layout.mirror_link.is_some())
-        {
-            return Err("Layout mirror links are unsupported; use a mirrored pair".into());
-        }
+        reject_layout_mirror_links(&document)?;
         mirrored_half::validate_pairs(&document)?;
         let mut canonical = document.into_owned();
         canonical.scripts.clear();
@@ -189,6 +197,7 @@ impl CoreEngine {
         board_id: &str,
         preview_top_z: Option<f64>,
     ) -> Result<ModuleResolution, String> {
+        reject_layout_mirror_links(document)?;
         let resolved = mirrored_half::resolved_document(document);
         let document = resolved.as_ref();
         let mut result = modules::resolve_modules(document, board_id);
@@ -1231,6 +1240,13 @@ impl CoreEngine {
                 board_id,
                 cases,
             } => {
+                if let Err(message) = reject_layout_mirror_links(&document) {
+                    return CoreReply::Error {
+                        id,
+                        revision: document.revision,
+                        message,
+                    };
+                }
                 return CoreReply::KeycapsResolved {
                     id,
                     result: Self::resolve_keycaps(&document, &board_id, cases.as_ref()),
@@ -1266,6 +1282,13 @@ impl CoreEngine {
                 document,
                 contours,
             } => {
+                if let Err(message) = reject_layout_mirror_links(&document) {
+                    return CoreReply::Error {
+                        id,
+                        revision: document.revision,
+                        message,
+                    };
+                }
                 return CoreReply::MechanicalResolved {
                     id,
                     assembly: Self::resolve_mechanical(&document, &contours),
@@ -1300,6 +1323,13 @@ impl CoreEngine {
                 };
             }
             ResolveElectrical { id, request } => {
+                if let Err(message) = reject_layout_mirror_links(&request.document) {
+                    return CoreReply::Error {
+                        id,
+                        revision: request.document.revision,
+                        message,
+                    };
+                }
                 return CoreReply::ElectricalResolved {
                     id,
                     plan: Self::resolve_electrical(request),
@@ -1837,6 +1867,7 @@ mod open_regression_tests {
             exceptions: vec![],
         });
         assert!(engine.open(legacy.clone()).is_err());
+        assert!(CoreEngine::resolve_modules(&legacy, "demo-board", None).is_err());
         for operation in [
             EditOperation::SetLayout {
                 layout: legacy.layouts[1].clone(),

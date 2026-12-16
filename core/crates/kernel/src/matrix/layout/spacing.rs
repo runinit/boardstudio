@@ -40,6 +40,15 @@ pub fn proposed_creation_gap(
     let origin = input.origin.x - source_frame;
     let source_x = origin + source_frame;
     let mirror_x = -origin + (axis_x + requested / 2.0);
+    let left_origin = origin + axis_x;
+    let right_origin = -origin + axis_x;
+    if !source_x.is_finite()
+        || !mirror_x.is_finite()
+        || !left_origin.is_finite()
+        || !right_origin.is_finite()
+    {
+        return Err("Split gap must be finite".into());
+    }
     input.origin.x = 0.0;
     let layout = matrix::kernel::evaluate(&input, matrix::kernel::RawAnchorContext::World)?;
     let members = matrix::cell_members(matrix);
@@ -60,16 +69,33 @@ pub fn proposed_creation_gap(
             continue;
         }
         let x = cell.pose.at.x;
-        source_sum += source_x + x;
-        mirror_sum += mirror_x - x;
+        let source_cell_x = source_x + x;
+        let mirror_cell_x = mirror_x - x;
         let half_width = rotated_half_width(size, cell.pose.rotation);
-        left_max = left_max.max((origin + axis_x) + x + half_width);
-        right_min = right_min.min((-origin + axis_x) - x - half_width);
+        let left_edge = left_origin + x + half_width;
+        let right_edge = right_origin - x - half_width;
+        if !source_cell_x.is_finite()
+            || !mirror_cell_x.is_finite()
+            || !left_edge.is_finite()
+            || !right_edge.is_finite()
+        {
+            return Err("Split gap must be finite".into());
+        }
+        source_sum += source_cell_x;
+        mirror_sum += mirror_cell_x;
+        left_max = left_max.max(left_edge);
+        right_min = right_min.min(right_edge);
+    }
+    if members.is_empty() {
+        return Ok(fallback);
+    }
+    if !source_sum.is_finite() || !mirror_sum.is_finite() {
+        return Err("Split gap must be finite".into());
     }
     // Freeze sides at the requested gap. If the source starts on the right,
     // widening moves the halves towards each other and cannot restore clearance.
     let count = members.len() as f64;
-    if members.is_empty() || source_sum / count > mirror_sum / count {
+    if source_sum / count > mirror_sum / count {
         return Ok(fallback);
     }
     // From gap zero, each inner edge retreats by gap/2. The separation
@@ -77,7 +103,11 @@ pub fn proposed_creation_gap(
     let minimum = (4.0 * margin - (right_min - left_max))
         .max(2.0 * (left_max + margin - axis_x))
         .max(2.0 * (axis_x + margin - right_min));
-    Ok(fallback.max(minimum))
+    let gap = fallback.max(minimum);
+    if !gap.is_finite() {
+        return Err("Split gap must be finite".into());
+    }
+    Ok(gap)
 }
 
 /// The clearance basis for one pair's board: the widest PartEnvelope margin on

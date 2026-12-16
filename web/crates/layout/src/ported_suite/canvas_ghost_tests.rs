@@ -122,7 +122,7 @@ fn transform_preview_ghosts_the_pre_drag_pose() {
         document.clone(),
         preview_scene,
         Some(initial_scene.clone()),
-        false,
+        true,
     );
     assert_eq!(
         ghost_count(&previewed, "scene"),
@@ -132,6 +132,17 @@ fn transform_preview_ghosts_the_pre_drag_pose() {
     assert!(
         previewed.contains("translate(0 0)"),
         "the ghost sits on the pre-drag pose: {previewed}"
+    );
+    let (multi_doc, narrow, wide) = spacing_fixture();
+    let multi_preview = render_case(multi_doc, wide, Some(narrow), true);
+    assert_eq!(
+        ghost_count(&multi_preview, "scene"),
+        2,
+        "active preview ghosts every moved matrix key: {multi_preview}"
+    );
+    assert!(
+        multi_preview.contains("translate(-30 0)") && multi_preview.contains("translate(30 0)"),
+        "multi-key preview ghosts sit on their pre-drag poses: {multi_preview}"
     );
     let cleared = render_case(document, initial_scene, None, false);
     assert_eq!(
