@@ -1256,12 +1256,8 @@ mod host_tests {
                     x: 0.0,
                     y: 0.0,
                     visible: false,
-                },
-                ProjectedPoint {
-                    x: 0.0,
-                    y: 0.0,
-                    visible: false,
-                },
+                };
+                2
             ]
         );
 
@@ -1319,6 +1315,16 @@ mod host_tests {
         assert_eq!(bridge.pick_at_client(150.0, 150.0), None);
     }
 
+    fn test_scope(document_id: &str, board_id: &str, scope_epoch: u64) -> Scope {
+        Scope {
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            scope_epoch,
+            document_id: document_id.into(),
+            board_id: board_id.into(),
+            instance_id: None,
+        }
+    }
+
     fn procedural(
         scope: &Scope,
         document: std::sync::Arc<boardstudio_model::model::ProjectDoc>,
@@ -1338,7 +1344,7 @@ mod host_tests {
 
     #[test]
     fn retained_layout_keeps_the_projection_and_warm_key_after_lease_retirement() {
-        use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
+        use boardstudio_application::AcceptedSnapshot;
         use boardstudio_model::model::{BoardContours, Contour, PcbPreview, Vec2};
         use boardstudio_web_runtime::{
             layout_viewer_source::LayoutSourceCapture,
@@ -1346,13 +1352,7 @@ mod host_tests {
         };
         use std::sync::Arc;
 
-        let scope = Scope {
-            session_epoch: SessionEpoch(1),
-            scope_epoch: 0,
-            document_id: "doc".into(),
-            board_id: "board".into(),
-            instance_id: None,
-        };
+        let scope = test_scope("doc", "board", 0);
         let document = Arc::new(TestDoc::new("doc").board("board", &[]).build());
         let revision = document.revision;
         let mut scene = empty_scene(revision);
@@ -1490,38 +1490,15 @@ mod host_tests {
 
     #[test]
     fn warm_projection_reuses_payloads_only_for_identical_scene_inputs() {
-        use boardstudio_model::model::{ProjectDoc, Readiness, SceneDelta};
+        use boardstudio_model::model::ProjectDoc;
+        use boardstudio_web_runtime::test_support::empty_scene;
         use std::sync::Arc;
 
-        let scope = Scope {
-            session_epoch: boardstudio_application::SessionEpoch(1),
-            scope_epoch: 2,
-            document_id: "doc-1".to_owned(),
-            board_id: "board-a".to_owned(),
-            instance_id: None,
-        };
+        let scope = test_scope("doc-1", "board-a", 2);
         let identity = (&scope, SnapshotToken(5), 3);
         let document = Arc::new(ProjectDoc::empty("doc-1", "Test"));
-        let scene = Arc::new(SceneDelta {
-            module_scenes: Vec::new(),
-            revision: 3,
-            transaction_id: String::new(),
-            changed_ids: Vec::new(),
-            transforms: Vec::new(),
-            matrix_scenes: Vec::new(),
-            contours: Vec::new(),
-            board_contours: Vec::new(),
-            board_readiness: Vec::new(),
-            board_outline_scenes: Vec::new(),
-            finding_markers: Vec::new(),
-            findings: Vec::new(),
-            readiness: Readiness {
-                layout: true,
-                outline: true,
-                pcb: true,
-                case_ready: false,
-            },
-        });
+        // Warm keys pin the scene allocation, not its contents.
+        let scene = empty_scene(3);
         let keycaps = |generation, revision| KeycapsCadPreview {
             generation,
             scope: scope.clone(),
@@ -1591,19 +1568,7 @@ mod host_tests {
             key(&base, "dark", Some(&keycaps(9, 4))) == key(&base, "dark", Some(&current_keycaps))
         );
 
-        let case_source = ViewportSource::Case(CaseViewerSource {
-            scene: None,
-            is_parametric_overlay: false,
-            preview: None,
-            toolbar_extra: None,
-            edit_labels: Vec::new(),
-            edit_mode: None,
-            exact_scene: None,
-            handles: Vec::new(),
-            handle_preview: None,
-            gesture_message: None,
-            selected_reference: None,
-        });
+        let case_source = case_source(None, None);
         assert!(key(&case_source, "dark", None).is_none());
 
         // Three distinct scenes stay warm simultaneously; a fourth evicts the LRU slot.
@@ -1745,19 +1710,7 @@ mod host_tests {
         // to the live scope at the same location across intra-project round trips.
         let mut bumped_scope: Scope = scope.clone();
         bumped_scope.scope_epoch = bumped_scope.scope_epoch.wrapping_add(1);
-        let preview_only = ViewportSource::Case(CaseViewerSource {
-            scene: None,
-            is_parametric_overlay: false,
-            preview: Some(preview.clone()),
-            toolbar_extra: None,
-            edit_labels: Vec::new(),
-            edit_mode: None,
-            exact_scene: None,
-            handles: Vec::new(),
-            handle_preview: None,
-            gesture_message: None,
-            selected_reference: None,
-        });
+        let preview_only = case_source(None, Some(preview.clone()));
         assert!(preview_only.is_current(&runtime));
         let rebound_view = preview_only
             .view(None, Workspace::Case, Some(&bumped_scope))
@@ -1781,19 +1734,7 @@ mod host_tests {
             contours: Rc::from(preview.pcb.contours()),
         });
         runtime.set_cad_scene_test(Some(scene.clone()));
-        let with_scene = ViewportSource::Case(CaseViewerSource {
-            scene: Some(scene),
-            is_parametric_overlay: false,
-            preview: Some(preview.clone()),
-            toolbar_extra: None,
-            edit_labels: Vec::new(),
-            edit_mode: None,
-            exact_scene: None,
-            handles: Vec::new(),
-            handle_preview: None,
-            gesture_message: None,
-            selected_reference: None,
-        });
+        let with_scene = case_source(Some(scene), Some(preview.clone()));
 
         preview.lease.invalidate();
         assert!(

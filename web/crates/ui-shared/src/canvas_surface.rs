@@ -4,7 +4,7 @@ use crate::canvas_navigation::{CanvasNavigationState, ZoomTarget};
 use crate::layout_camera;
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, Scope,
+    AcceptedSnapshot, CameraState, Scope,
     interactions::{SnapGuide, snap_guide_label},
 };
 use boardstudio_model::model::{Position, ProjectDoc, SceneDelta, Vec2};
@@ -866,12 +866,15 @@ fn ReactiveSvgViewport(
             camera_view_rect(world_bounds, &camera)
         })
         .unwrap_or_else(|| {
-            let (min_x, max_x, min_y, max_y) = world_bounds;
-            let width = (max_x - min_x).max(50.0);
-            let height = (max_y - min_y).max(50.0);
-            let vx = (min_x + max_x - width) * 0.5;
-            let vy = -(min_y + max_y + height) * 0.5;
-            (vx, vy, width, height)
+            // No store (standalone examples): the identity camera (zoom 1,
+            // origin center) through the same rect math as live camera reads.
+            camera_view_rect(
+                world_bounds,
+                &CameraState {
+                    center: Vec2::default(),
+                    zoom: 1.0,
+                },
+            )
         });
     let view_box = format!("{vx} {vy} {vw} {vh}");
     let scope_id = dioxus::core::current_scope_id().0;
@@ -992,60 +995,55 @@ mod stage_tests {
         }
     }
 
-    #[test]
-    fn snap_guide_readout_collapses_same_target_multi_axis_and_duplicates() {
-        let dual_same = SnapGuide {
+    fn guide(label: &str, lines: Vec<SnapGuideLine>) -> SnapGuide {
+        SnapGuide {
             at: Vec2::default(),
             from: Vec2::default(),
             to: Vec2::default(),
-            label: "SW1 · align X · SW1 · align Y".into(),
-            lines: vec![
+            label: label.into(),
+            lines,
+        }
+    }
+
+    #[test]
+    fn snap_guide_readout_collapses_same_target_multi_axis_and_duplicates() {
+        let dual_same = guide(
+            "SW1 · align X · SW1 · align Y",
+            vec![
                 guide_line(SnapGuideKind::AlignmentX, "SW1 · align X"),
                 guide_line(SnapGuideKind::AlignmentY, "SW1 · align Y"),
             ],
-        };
+        );
         assert_eq!(
             format_snap_guide_readout(&dual_same).as_deref(),
             Some("SW1 · align X + Y")
         );
 
-        let dual_diff = SnapGuide {
-            at: Vec2::default(),
-            from: Vec2::default(),
-            to: Vec2::default(),
-            label: "SW1 · align X · SW2 · center Y".into(),
-            lines: vec![
+        let dual_diff = guide(
+            "SW1 · align X · SW2 · center Y",
+            vec![
                 guide_line(SnapGuideKind::AlignmentX, "SW1 · align X"),
                 guide_line(SnapGuideKind::AlignmentY, "SW2 · center Y"),
             ],
-        };
+        );
         assert_eq!(
             format_snap_guide_readout(&dual_diff).as_deref(),
             Some("SW1 · align X · SW2 · center Y")
         );
 
-        let dup_port = SnapGuide {
-            at: Vec2::default(),
-            from: Vec2::default(),
-            to: Vec2::default(),
-            label: "USB-C flush with board edge".into(),
-            lines: vec![
+        let dup_port = guide(
+            "USB-C flush with board edge",
+            vec![
                 guide_line(SnapGuideKind::PortFlush, "USB-C flush with board edge"),
                 guide_line(SnapGuideKind::PortFlush, "USB-C flush with board edge"),
             ],
-        };
+        );
         assert_eq!(
             format_snap_guide_readout(&dup_port).as_deref(),
             Some("USB-C flush with board edge")
         );
 
-        let fallback = SnapGuide {
-            at: Vec2::default(),
-            from: Vec2::default(),
-            to: Vec2::default(),
-            label: "  Board edge  ".into(),
-            lines: Vec::new(),
-        };
+        let fallback = guide("  Board edge  ", Vec::new());
         assert_eq!(
             format_snap_guide_readout(&fallback).as_deref(),
             Some("Board edge")

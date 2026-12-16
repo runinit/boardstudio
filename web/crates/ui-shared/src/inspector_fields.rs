@@ -45,6 +45,11 @@ pub const TOUCH_CLS: &str =
 const SELECT_CLS: &str = "w-full max-[960px]:[&_[data-slot=select-trigger]]:min-h-control-touch [@media(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-control-touch";
 const COMBO_CLS: &str = "max-[960px]:[&_[data-slot=combobox-input]]:min-h-control-touch [@media(pointer:coarse)]:[&_[data-slot=combobox-input]]:min-h-control-touch";
 
+/// Stable per-mount DOM id root for an inspector control kind.
+fn inspector_id(kind: &str) -> String {
+    format!("inspector-{kind}-{}", dioxus::core::current_scope_id().0)
+}
+
 /// Parse finite user numeric text and clamp to optional inclusive bounds.
 pub fn parse_clamped_f64(raw: &str, min: Option<f64>, max: Option<f64>) -> Option<f64> {
     let mut v = raw.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
@@ -417,7 +422,7 @@ pub fn NumericField(
     #[props(into, optional)] error: Option<String>,
     on_commit: EventHandler<f64>,
 ) -> Element {
-    let id = id.unwrap_or_else(|| format!("inspector-num-{}", dioxus::core::current_scope_id().0));
+    let id = id.unwrap_or_else(|| inspector_id("num"));
     let accepted = if mixed || !value.is_finite() {
         String::new()
     } else {
@@ -714,7 +719,7 @@ pub fn TextCommitField(
     #[props(into, optional)] error: Option<String>,
     on_commit: EventHandler<String>,
 ) -> Element {
-    let id = id.unwrap_or_else(|| format!("inspector-text-{}", dioxus::core::current_scope_id().0));
+    let id = id.unwrap_or_else(|| inspector_id("text"));
     let current = value.clone();
     let validate = move |raw: &str| {
         (!allow_empty && raw.trim().is_empty()).then(|| "This field is required.".to_owned())
@@ -762,8 +767,7 @@ pub fn SelectFieldView(
     #[props(default)] hide_label: bool,
     on_select_index: EventHandler<usize>,
 ) -> Element {
-    let id =
-        id.unwrap_or_else(|| format!("inspector-select-{}", dioxus::core::current_scope_id().0));
+    let id = id.unwrap_or_else(|| inspector_id("select"));
     let disabled = disabled || disabled_reason.is_some();
     let long = labels.len() > 12;
     let mut combobox_open = use_signal(|| false);
@@ -867,8 +871,7 @@ pub fn ToggleField(
     #[props(into, optional)] aria_label: Option<String>,
     on_commit: EventHandler<bool>,
 ) -> Element {
-    let id =
-        id.unwrap_or_else(|| format!("inspector-toggle-{}", dioxus::core::current_scope_id().0));
+    let id = id.unwrap_or_else(|| inspector_id("toggle"));
     let disabled = disabled_reason.is_some();
     rsx! {
         CheckboxField {
@@ -882,7 +885,7 @@ pub fn ToggleField(
 /// A labeled switch for an immediately applied view setting.
 #[component]
 pub fn SwitchField(label: String, checked: bool, on_commit: EventHandler<bool>) -> Element {
-    let id = use_hook(|| format!("inspector-switch-{}", dioxus::core::current_scope_id().0));
+    let id = use_hook(|| inspector_id("switch"));
     rsx! {
         Field { variant: FieldVariant::Horizontal,
             FieldLabel { html_for: id.clone(), "{label}" }
@@ -1014,7 +1017,7 @@ pub fn TextareaField(
     #[props(default)] error: Option<String>,
     #[props(default)] description: Option<String>,
 ) -> Element {
-    let id = format!("inspector-textarea-{}", dioxus::core::current_scope_id().0);
+    let id = inspector_id("textarea");
     let message_id = format!("{id}-message");
     let has_error = error.is_some();
     let described_by = has_error.then(|| message_id.clone());
@@ -1091,9 +1094,7 @@ pub struct ColorSwatchPickerProps {
 /// on the activated chip. The `+` chip opens a hidden native color input.
 #[component]
 pub fn ColorSwatchPicker(props: ColorSwatchPickerProps) -> Element {
-    let base_id = props
-        .id
-        .unwrap_or_else(|| format!("inspector-swatch-{}", dioxus::core::current_scope_id().0));
+    let base_id = props.id.unwrap_or_else(|| inspector_id("swatch"));
     let input_id = format!("{base_id}-custom");
     let custom_button_id = format!("{base_id}-custom-button");
     let group_label = props.aria_label.unwrap_or_else(|| props.label.clone());

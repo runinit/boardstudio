@@ -1,10 +1,13 @@
 use super::case_projection::WARM_BASE_SCENE;
 use super::*;
-use boardstudio_model::model::{ExplosionGroup, PreparedCaseAssemblyIR, Vec2};
+use boardstudio_model::model::{
+    BatteryPlacement, ExplosionGroup, MechanicalBattery, PreparedCaseAssemblyIR, Vec2, Vec3,
+};
 use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult};
 use boardstudio_web_host::renderer_host::CaseSceneBase;
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
+use boardstudio_web_runtime::model_delivery::{DeliveredModel, ValidatedMesh};
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 
 fn draft_case() -> (Rc<Runtime>, ViewerIdentity, Rc<CadScene>) {
@@ -58,20 +61,72 @@ fn draft_case() -> (Rc<Runtime>, ViewerIdentity, Rc<CadScene>) {
     (runtime, identity, draft)
 }
 
-fn case_source(scene: Rc<CadScene>, preview: Option<Rc<NativePreviewSnapshot>>) -> ViewportSource {
-    ViewportSource::Case(CaseViewerSource {
-        scene: Some(scene),
-        is_parametric_overlay: false,
-        preview,
-        toolbar_extra: None,
-        edit_labels: Vec::new(),
-        edit_mode: None,
-        exact_scene: None,
-        handles: Vec::new(),
-        handle_preview: None,
-        gesture_message: None,
-        selected_reference: None,
+/// Default dark/pcb projection input; call sites override only what they vary.
+fn projection_input() -> SceneProjectionInput<'static> {
+    SceneProjectionInput {
+        theme: "dark",
+        board_style: "pcb",
+        preview: None,
+        model_rows: None,
+        keycaps_preview: None,
+        warm_scene_key: None,
+        companion: None,
+    }
+}
+
+/// The draft re-wrapped as an exact-fidelity scene for warm-keyed projections.
+fn exact_case(draft: &CadScene) -> Rc<CadScene> {
+    Rc::new(CadScene {
+        fidelity: CaseSceneFidelity::Exact,
+        ..draft.clone()
     })
+}
+
+/// Warm key for the default dark/pcb projection without models or keycaps.
+fn warm_key_for(
+    source: &ViewportSource,
+    viewer: (&Scope, SnapshotToken, u64),
+) -> Option<WarmSceneKey> {
+    warm_scene_key(source, viewer, "dark", "pcb", None, None, None)
+}
+
+/// The shared 301230 battery fixture; angle is the only per-test variable.
+fn test_battery(angle_deg: f64) -> MechanicalBattery {
+    MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 30.0,
+            y: 12.0,
+            z: 3.0,
+        },
+        at: Vec2 { x: -34.0, y: 10.0 },
+        cable_exit: Vec2 { x: -17.0, y: 10.0 },
+        angle_deg,
+        recess_in_wedge: true,
+        follow_underside: false,
+        recess_in_floor: false,
+        preset: Some("301230".into()),
+        placement: BatteryPlacement::Manual,
+    }
+}
+
+/// Empty 3-vertex mesh shared by the model-delivery fixtures.
+fn empty_mesh() -> Rc<ValidatedMesh> {
+    Rc::new(ValidatedMesh {
+        positions: Rc::from([0_f32; 9].as_slice()),
+        normals: Rc::from([0_f32; 9].as_slice()),
+        colors: None,
+        step_bounds: None,
+        vendor_step: None,
+    })
+}
+
+fn delivered(id: &str, mesh: &Rc<ValidatedMesh>) -> DeliveredModel {
+    DeliveredModel {
+        id: id.into(),
+        mesh: mesh.clone(),
+        matrix: None,
+    }
 }
 
 #[test]
@@ -81,24 +136,9 @@ fn accepted_pcb_moves_procedural_parts_while_mechanical_bodies_stay_retained() {
     use boardstudio_web_runtime::test_support::block_on;
 
     let (runtime, identity, draft) = draft_case();
-    let mut historical = (*draft).clone();
-    historical.fidelity = CaseSceneFidelity::Exact;
-    let historical = Rc::new(historical);
-    let old_source = case_source(historical.clone(), None);
-    let old = project_source(
-        &old_source,
-        &identity,
-        SceneProjectionInput {
-            theme: "dark",
-            board_style: "pcb",
-            preview: None,
-            model_rows: None,
-            keycaps_preview: None,
-            warm_scene_key: None,
-            companion: None,
-        },
-    )
-    .unwrap();
+    let historical = exact_case(&draft);
+    let old_source = case_source(Some(historical.clone()), None);
+    let old = project_source(&old_source, &identity, projection_input()).unwrap();
 
     let accepted = runtime
         .commit_with("Move switch", |_| {
@@ -120,18 +160,13 @@ fn accepted_pcb_moves_procedural_parts_while_mechanical_bodies_stay_retained() {
     ))
     .unwrap();
     let preview = runtime.native_case_preview().unwrap();
-    let source = case_source(historical.clone(), Some(preview.clone()));
+    let source = case_source(Some(historical.clone()), Some(preview.clone()));
     let next = project_source(
         &source,
         &identity,
         SceneProjectionInput {
-            theme: "dark",
-            board_style: "pcb",
             preview: Some(&preview),
-            model_rows: None,
-            keycaps_preview: None,
-            warm_scene_key: None,
-            companion: None,
+            ..projection_input()
         },
     )
     .unwrap();
@@ -164,22 +199,9 @@ fn accepted_pcb_moves_procedural_parts_while_mechanical_bodies_stay_retained() {
 fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
     let (runtime, identity, draft) = draft_case();
     let body_id = &draft.result.bodies[0].id;
-    let source = case_source(draft.clone(), None);
+    let source = case_source(Some(draft.clone()), None);
     assert!(source.is_current(&runtime));
-    let payload = project_source(
-        &source,
-        &identity,
-        SceneProjectionInput {
-            theme: "dark",
-            board_style: "pcb",
-            preview: None,
-            model_rows: None,
-            keycaps_preview: None,
-            warm_scene_key: None,
-            companion: None,
-        },
-    )
-    .unwrap();
+    let payload = project_source(&source, &identity, projection_input()).unwrap();
     let mesh = payload
         .meshes
         .bodies
@@ -190,12 +212,9 @@ fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
     assert_eq!(payload.input["keepCamera"], true);
 
     let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
-    assert!(warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).is_none());
+    assert!(warm_key_for(&source, viewer).is_none());
 
-    let exact = Rc::new(CadScene {
-        fidelity: CaseSceneFidelity::Exact,
-        ..(*draft).clone()
-    });
+    let exact = exact_case(&draft);
     runtime.set_cad_scene_test(Some(exact.clone()));
     assert!(!source.is_current(&runtime));
     let ViewportSource::Case(mut case) = source else {
@@ -207,7 +226,7 @@ fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
     case.is_parametric_overlay = true;
     let overlay = ViewportSource::Case(case.clone());
     assert!(overlay.is_current(&runtime));
-    assert!(warm_scene_key(&overlay, viewer, "dark", "pcb", None, None, None).is_none());
+    assert!(warm_key_for(&overlay, viewer).is_none());
     let exact = Rc::new((*exact).clone());
     runtime.set_cad_scene_test(Some(exact.clone()));
     assert!(!overlay.is_current(&runtime));
@@ -216,20 +235,15 @@ fn current_local_draft_projects_with_explosion_group_until_exact_arrives() {
     case.exact_scene = Some(exact.clone());
     case.scene = Some(exact);
     let source = ViewportSource::Case(case);
-    let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None);
+    let key = warm_key_for(&source, viewer);
     assert!(key.is_some());
     let first = warm_projection(key.clone(), |key| {
         project_source(
             &source,
             &identity,
             SceneProjectionInput {
-                theme: "dark",
-                board_style: "pcb",
-                preview: None,
-                model_rows: None,
-                keycaps_preview: None,
                 warm_scene_key: key,
-                companion: None,
+                ..projection_input()
             },
         )
     })
@@ -246,25 +260,17 @@ fn warm_key_survives_scope_epoch_round_trip() {
     // `prepared` payload. The warm key must stay equal so the remount
     // hits the projection cache instead of rebuilding the payload.
     let (_runtime, identity, draft) = draft_case();
-    let exact = Rc::new(CadScene {
-        fidelity: CaseSceneFidelity::Exact,
-        ..(*draft).clone()
-    });
-    let source = case_source(exact.clone(), None);
+    let exact = exact_case(&draft);
+    let source = case_source(Some(exact.clone()), None);
     let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
-    let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).unwrap();
+    let key = warm_key_for(&source, viewer).unwrap();
     let first = warm_projection(Some(key.clone()), |key| {
         project_source(
             &source,
             &identity,
             SceneProjectionInput {
-                theme: "dark",
-                board_style: "pcb",
-                preview: None,
-                model_rows: None,
-                keycaps_preview: None,
                 warm_scene_key: key,
-                companion: None,
+                ..projection_input()
             },
         )
     })
@@ -277,9 +283,9 @@ fn warm_key_survives_scope_epoch_round_trip() {
         ..(*exact).clone()
     });
     assert!(Rc::ptr_eq(&rebound.prepared, &exact.prepared));
-    let source = case_source(rebound, None);
+    let source = case_source(Some(rebound), None);
     let viewer = (&returned_scope, identity.snapshot_token, identity.revision);
-    let key_after = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).unwrap();
+    let key_after = warm_key_for(&source, viewer).unwrap();
     assert!(key == key_after, "warm key changed across scope_epoch bump");
     let warm = warm_projection(Some(key_after), |_| panic!("round trip reprojected")).unwrap();
     assert!(Rc::ptr_eq(&first, &warm));
@@ -288,10 +294,7 @@ fn warm_key_survives_scope_epoch_round_trip() {
 #[test]
 fn case_base_reuses_board_and_meshes_until_inputs_change_or_cache_clears() {
     use boardstudio_model::model::{PcbPreview, PcbSurface};
-    use boardstudio_web_runtime::{
-        case_preview::capture_native_preview,
-        model_delivery::{DeliveredModel, ValidatedMesh},
-    };
+    use boardstudio_web_runtime::case_preview::capture_native_preview;
 
     let (_, identity, draft) = draft_case();
     let mut exact = (*draft).clone();
@@ -337,20 +340,11 @@ fn case_base_reuses_board_and_meshes_until_inputs_change_or_cache_clears() {
             None,
         )),
     });
-    let source = case_source(Rc::new(exact), Some(preview.clone()));
-    let edited_source = case_source(Rc::new(edited), Some(preview.clone()));
+    let source = case_source(Some(Rc::new(exact)), Some(preview.clone()));
+    let edited_source = case_source(Some(Rc::new(edited)), Some(preview.clone()));
+    let mesh = empty_mesh();
     let rows = ModelDeliveryRows {
-        delivered: vec![DeliveredModel {
-            id: "model-test".into(),
-            matrix: None,
-            mesh: Rc::new(ValidatedMesh {
-                positions: Rc::from([0_f32; 9].as_slice()),
-                normals: Rc::from([0_f32; 9].as_slice()),
-                colors: None,
-                step_bounds: None,
-                vendor_step: None,
-            }),
-        }],
+        delivered: vec![delivered("model-test", &mesh)],
         ..ModelDeliveryRows::default()
     };
     let project = |source: &ViewportSource,
@@ -365,12 +359,10 @@ fn case_base_reuses_board_and_meshes_until_inputs_change_or_cache_clears() {
                 &identity,
                 SceneProjectionInput {
                     theme,
-                    board_style: "pcb",
                     preview: Some(preview),
                     model_rows: Some(rows),
-                    keycaps_preview: None,
                     warm_scene_key: key,
-                    companion: None,
+                    ..projection_input()
                 },
             )
         })
@@ -409,7 +401,7 @@ fn case_base_reuses_board_and_meshes_until_inputs_change_or_cache_clears() {
     let new_preview = Rc::new(new_preview);
     let new_preview_source = if let ViewportSource::Case(case) = &source {
         case_source(
-            case.scene.as_ref().unwrap().clone(),
+            Some(case.scene.as_ref().unwrap().clone()),
             Some(new_preview.clone()),
         )
     } else {
@@ -447,68 +439,20 @@ fn project_case_emits_battery_body_and_invalidates_warm_key() {
 
     let (_runtime, identity, draft) = draft_case();
     let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
-    let battery = boardstudio_model::model::MechanicalBattery {
-        cable_width: Some(2.0),
-        size: boardstudio_model::model::Vec3 {
-            x: 30.0,
-            y: 12.0,
-            z: 3.0,
-        },
-        at: boardstudio_model::model::Vec2 { x: -34.0, y: 10.0 },
-        cable_exit: boardstudio_model::model::Vec2 { x: -17.0, y: 10.0 },
-        angle_deg: 0.0,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: Some("301230".into()),
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    };
-    let without_battery = Rc::new(CadScene {
-        fidelity: CaseSceneFidelity::Exact,
-        ..(*draft).clone()
-    });
-    let mut assembly =
-        serde_json::from_value::<boardstudio_model::model::MechanicalAssembly>(json!({
-            "revision": 1,
-            "case": { "revision": 1, "bodies": [] },
-            "stack": [{ "id": "battery", "z": -4.6, "thickness": 3.0 }],
-            "suggestedMounts": [],
-            "nominalPlateContours": [],
-            "plateContours": [],
-            "diagnostics": []
-        }))
-        .unwrap();
-    assembly.battery = Some(battery.clone());
-    let with_battery = Rc::new(CadScene {
-        fidelity: CaseSceneFidelity::Exact,
-        mechanical: Some(Rc::new(assembly)),
-        ..(*draft).clone()
-    });
+    let battery = test_battery(0.0);
+    let without_battery = exact_case(&draft);
+    let with_battery = battery_scene_with(&draft, 0.0, None);
 
-    let source_without = case_source(without_battery, None);
-    let source_with = case_source(with_battery, None);
-    let key_without =
-        warm_scene_key(&source_without, viewer, "dark", "pcb", None, None, None).unwrap();
-    let key_with = warm_scene_key(&source_with, viewer, "dark", "pcb", None, None, None).unwrap();
+    let source_without = case_source(Some(without_battery), None);
+    let source_with = case_source(Some(with_battery), None);
+    let key_without = warm_key_for(&source_without, viewer).unwrap();
+    let key_with = warm_key_for(&source_with, viewer).unwrap();
     assert!(
         key_without != key_with,
         "adding a battery must invalidate the warm scene key"
     );
 
-    let payload = project_source(
-        &source_with,
-        &identity,
-        SceneProjectionInput {
-            theme: "dark",
-            board_style: "pcb",
-            preview: None,
-            model_rows: None,
-            keycaps_preview: None,
-            warm_scene_key: None,
-            companion: None,
-        },
-    )
-    .unwrap();
+    let payload = project_source(&source_with, &identity, projection_input()).unwrap();
     assert!(payload.input.get("battery").is_none());
     let idx = payload
         .meshes
@@ -548,22 +492,7 @@ fn battery_scene_with(
     angle_deg: f64,
     battery_pose: Option<boardstudio_model::model::Pose3>,
 ) -> Rc<CadScene> {
-    let battery = boardstudio_model::model::MechanicalBattery {
-        cable_width: Some(2.0),
-        size: boardstudio_model::model::Vec3 {
-            x: 30.0,
-            y: 12.0,
-            z: 3.0,
-        },
-        at: boardstudio_model::model::Vec2 { x: -34.0, y: 10.0 },
-        cable_exit: boardstudio_model::model::Vec2 { x: -17.0, y: 10.0 },
-        angle_deg,
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        preset: Some("301230".into()),
-        placement: boardstudio_model::model::BatteryPlacement::Manual,
-    };
+    let battery = test_battery(angle_deg);
     let mut assembly =
         serde_json::from_value::<boardstudio_model::model::MechanicalAssembly>(json!({
             "revision": 1,
@@ -589,8 +518,8 @@ fn project_case_carries_battery_yaw_through_primary_and_mirrored_companion() {
     let (_runtime, identity, draft) = draft_case();
     let scene_zero = battery_scene_with_yaw(&draft, 0.0);
     let scene = battery_scene_with_yaw(&draft, 45.0);
-    let source_zero = case_source(scene_zero, None);
-    let source = case_source(scene.clone(), None);
+    let source_zero = case_source(Some(scene_zero), None);
+    let source = case_source(Some(scene.clone()), None);
 
     let mut right_scope = identity.scope.clone();
     right_scope.instance_id = Some("right".to_owned());
@@ -605,31 +534,13 @@ fn project_case_carries_battery_yaw_through_primary_and_mirrored_companion() {
         keycaps_preview: None,
     };
 
-    let unrotated = project_source(
-        &source_zero,
-        &identity,
-        SceneProjectionInput {
-            theme: "dark",
-            board_style: "pcb",
-            preview: None,
-            model_rows: None,
-            keycaps_preview: None,
-            warm_scene_key: None,
-            companion: None,
-        },
-    )
-    .unwrap();
+    let unrotated = project_source(&source_zero, &identity, projection_input()).unwrap();
     let payload = project_source(
         &source,
         &identity,
         SceneProjectionInput {
-            theme: "dark",
-            board_style: "pcb",
-            preview: None,
-            model_rows: None,
-            keycaps_preview: None,
-            warm_scene_key: None,
             companion: Some(&companion),
+            ..projection_input()
         },
     )
     .unwrap();
@@ -670,17 +581,9 @@ fn project_case_builds_flat_and_sloped_battery_bodies_without_header_entry() {
     let (_runtime, identity, draft) = draft_case();
     let project = |scene: Rc<CadScene>| {
         project_source(
-            &case_source(scene, None),
+            &case_source(Some(scene), None),
             &identity,
-            SceneProjectionInput {
-                theme: "dark",
-                board_style: "pcb",
-                preview: None,
-                model_rows: None,
-                keycaps_preview: None,
-                warm_scene_key: None,
-                companion: None,
-            },
+            projection_input(),
         )
         .unwrap()
     };
@@ -758,27 +661,19 @@ fn project_case_builds_flat_and_sloped_battery_bodies_without_header_entry() {
 #[test]
 fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across_scope_switches() {
     let (_runtime, identity, draft) = draft_case();
-    let exact = Rc::new(CadScene {
-        fidelity: CaseSceneFidelity::Exact,
-        ..(*draft).clone()
-    });
-    let source = case_source(exact.clone(), None);
+    let exact = exact_case(&draft);
+    let source = case_source(Some(exact.clone()), None);
     let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
 
     // Single-board projection stays unchanged when no companion is attached.
-    let single_key = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).unwrap();
+    let single_key = warm_key_for(&source, viewer).unwrap();
     let single = warm_projection(Some(single_key.clone()), |warm_scene_key| {
         project_source(
             &source,
             &identity,
             SceneProjectionInput {
-                theme: "dark",
-                board_style: "pcb",
-                preview: None,
-                model_rows: None,
-                keycaps_preview: None,
                 warm_scene_key,
-                companion: None,
+                ..projection_input()
             },
         )
     })
@@ -799,27 +694,17 @@ fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across
         ..identity.clone()
     };
     let _left_payload = warm_projection(
-        warm_scene_key(
+        warm_key_for(
             &source,
             (&left_scope, identity.snapshot_token, identity.revision),
-            "dark",
-            "pcb",
-            None,
-            None,
-            None,
         ),
         |warm_scene_key| {
             project_source(
                 &source,
                 &left_identity,
                 SceneProjectionInput {
-                    theme: "dark",
-                    board_style: "pcb",
-                    preview: None,
-                    model_rows: None,
-                    keycaps_preview: None,
                     warm_scene_key,
-                    companion: None,
+                    ..projection_input()
                 },
             )
         },
@@ -831,27 +716,17 @@ fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across
         ..identity.clone()
     };
     let _right_payload = warm_projection(
-        warm_scene_key(
+        warm_key_for(
             &source,
             (&right_scope, identity.snapshot_token, identity.revision),
-            "dark",
-            "pcb",
-            None,
-            None,
-            None,
         ),
         |warm_scene_key| {
             project_source(
                 &source,
                 &right_identity,
                 SceneProjectionInput {
-                    theme: "dark",
-                    board_style: "pcb",
-                    preview: None,
-                    model_rows: None,
-                    keycaps_preview: None,
                     warm_scene_key,
-                    companion: None,
+                    ..projection_input()
                 },
             )
         },
@@ -860,20 +735,7 @@ fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across
 
     // Projecting again directly (bypassing WARM_PROJECTION_CACHE) for `None` scope
     // still hits WARM_BASE_SCENE LRU and shares the exact same base mesh Rc buffers!
-    let direct_recheck = project_source(
-        &source,
-        &identity,
-        SceneProjectionInput {
-            theme: "dark",
-            board_style: "pcb",
-            preview: None,
-            model_rows: None,
-            keycaps_preview: None,
-            warm_scene_key: None,
-            companion: None,
-        },
-    )
-    .unwrap();
+    let direct_recheck = project_source(&source, &identity, projection_input()).unwrap();
     assert!(Rc::ptr_eq(
         &single.meshes.bodies[2].positions,
         &direct_recheck.meshes.bodies[2].positions
@@ -905,13 +767,9 @@ fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across
             &source,
             &identity,
             SceneProjectionInput {
-                theme: "dark",
-                board_style: "pcb",
-                preview: None,
-                model_rows: None,
-                keycaps_preview: None,
                 warm_scene_key,
                 companion: Some(&companion),
+                ..projection_input()
             },
         )
     })
@@ -940,41 +798,18 @@ fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across
 
 #[test]
 fn socket_models_keep_per_instance_groups_while_sharing_cached_mesh_buffers() {
-    use boardstudio_web_runtime::model_delivery::{DeliveredModel, ValidatedMesh};
     use std::collections::BTreeMap;
 
     // Mirrored halves share one decoded mesh allocation (cached reuse) but
     // ride distinct explosion groups per half's part mapping; a remapped
     // same-bytes source row refreshes to its own part's group.
-    let mesh = Rc::new(ValidatedMesh {
-        positions: Rc::from([0_f32; 9].as_slice()),
-        normals: Rc::from([0_f32; 9].as_slice()),
-        colors: None,
-        step_bounds: None,
-        vendor_step: None,
-    });
+    let mesh = empty_mesh();
     let rows = ModelDeliveryRows {
         delivered: vec![
-            DeliveredModel {
-                id: "U1:1".into(),
-                mesh: mesh.clone(),
-                matrix: None,
-            },
-            DeliveredModel {
-                id: "mirror-U1:1".into(),
-                mesh: mesh.clone(),
-                matrix: None,
-            },
-            DeliveredModel {
-                id: "U1:source".into(),
-                mesh: mesh.clone(),
-                matrix: None,
-            },
-            DeliveredModel {
-                id: "SW1:source".into(),
-                mesh: mesh.clone(),
-                matrix: None,
-            },
+            delivered("U1:1", &mesh),
+            delivered("mirror-U1:1", &mesh),
+            delivered("U1:source", &mesh),
+            delivered("SW1:source", &mesh),
         ],
         ..ModelDeliveryRows::default()
     };
