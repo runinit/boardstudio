@@ -44,7 +44,7 @@ fn stagger_document(columns: Option<u32>) -> ProjectDoc {
             },
         ];
         let mut engine = CoreEngine::new();
-        assert!(apply_op(&mut engine, &open_req(document)).is_ok());
+        assert!(apply_op(&mut engine, &ReuseOp::Open(document)).is_ok());
         let Ok(EditOutcome::Committed(CommittedScene {
             document: resized, ..
         })) = apply_op(
@@ -87,19 +87,20 @@ enum ReuseOp {
     Snapshot,
 }
 
-fn open_req(document: ProjectDoc) -> ReuseOp {
-    ReuseOp::Open(document)
+fn edit_op(base_revision: u64, phase: EditPhase, operation: EditOperation) -> ReuseOp {
+    ReuseOp::Edit(EditCommand {
+        base_revision,
+        transaction_id: "project edit".into(),
+        phase,
+        target_ids: vec![],
+        operation,
+    })
 }
-fn preview_edit(op: &mut ReuseOp) {
-    let ReuseOp::Edit(command) = op else {
-        unreachable!()
-    };
-    command.phase = EditPhase::Preview;
+fn edit(revision: u64, operation: EditOperation) -> ReuseOp {
+    edit_op(revision, EditPhase::Commit, operation)
 }
 fn preview_op(revision: u64, operation: EditOperation) -> ReuseOp {
-    let mut req = edit(revision, operation);
-    preview_edit(&mut req);
-    req
+    edit_op(revision, EditPhase::Preview, operation)
 }
 fn apply_op(engine: &mut CoreEngine, op: &ReuseOp) -> Result<EditOutcome, String> {
     match op {
@@ -110,30 +111,29 @@ fn apply_op(engine: &mut CoreEngine, op: &ReuseOp) -> Result<EditOutcome, String
         ReuseOp::Snapshot => engine.snapshot().map(EditOutcome::Committed),
     }
 }
-fn assert_warm_matches_cold(
-    engine: &mut CoreEngine,
-    cold: &mut CoreEngine,
-    request: ReuseOp,
-) -> Result<EditOutcome, String> {
-    let reply = compare(engine, cold, request);
+fn open_pair(document: ProjectDoc) -> (CoreEngine, CoreEngine, CommittedScene) {
+    let mut engine = CoreEngine::new();
+    let mut cold = CoreEngine::new();
+    let Ok(EditOutcome::Committed(open)) = compare(&mut engine, &mut cold, ReuseOp::Open(document))
+    else {
+        panic!("open should publish a scene");
+    };
     assert_eq!(engine.document, cold.document);
     assert_eq!(
         serde_json::to_vec(&engine.document).unwrap(),
         serde_json::to_vec(&cold.document).unwrap()
     );
-    reply
+    (engine, cold, open)
 }
 #[test]
 fn settled_stagger_matches_cold_wire_and_history() {
-    let mut engine = CoreEngine::new();
-    let mut cold = CoreEngine::new();
     let mut document = stagger_document(Some(12));
     document.matrices[0].column_layout = vec![ColumnLayout {
         splay: 9.0,
         ..Default::default()
     }];
     document.matrices[0].mirror = Some(Mirror::X);
-    let _ = assert_warm_matches_cold(&mut engine, &mut cold, open_req(document));
+    let (mut engine, mut cold, _) = open_pair(document);
     let before = serde_json::to_vec(&engine.document).unwrap();
     for operation in [stagger(11, -0.0), stagger(12, 4.0), stagger(11, f64::NAN)] {
         let _ = compare(&mut engine, &mut cold, edit(0, operation));
@@ -180,14 +180,12 @@ fn settled_stagger_matches_cold_wire_and_history() {
 
 #[test]
 fn stagger_uses_full_writeback_to_repair_saved_envelope_membership() {
-    let mut engine = CoreEngine::new();
-    let mut cold = CoreEngine::new();
     let mut document = synthetic_outline();
     let OutlineFeature::PartEnvelope { part_ids, .. } = &mut document.outline[0] else {
         panic!("expected a part envelope");
     };
     let missing = part_ids.pop().unwrap();
-    let _ = assert_warm_matches_cold(&mut engine, &mut cold, open_req(document));
+    let (mut engine, mut cold, _) = open_pair(document);
     let operation = stagger(1, 4.0);
     let mut draft = engine.document.clone();
     assert!(
@@ -201,16 +199,6 @@ fn stagger_uses_full_writeback_to_repair_saved_envelope_membership() {
         panic!("expected a part envelope");
     };
     assert_eq!(part_ids.last(), Some(&missing));
-}
-
-fn edit(revision: u64, operation: EditOperation) -> ReuseOp {
-    ReuseOp::Edit(EditCommand {
-        base_revision: revision,
-        transaction_id: "project edit".into(),
-        phase: EditPhase::Commit,
-        target_ids: vec![],
-        operation,
-    })
 }
 
 fn compare(
@@ -251,9 +239,7 @@ fn compare(
     actual
 }
 fn open_preview_fixture(document: ProjectDoc) -> (CoreEngine, CoreEngine) {
-    let mut engine = CoreEngine::new();
-    let mut cold = CoreEngine::new();
-    assert!(assert_warm_matches_cold(&mut engine, &mut cold, open_req(document)).is_ok());
+    let (engine, cold, _) = open_pair(document);
     assert!(engine.reusable_scene.is_some());
     (engine, cold)
 }
@@ -301,12 +287,8 @@ fn plain_move_commit_reuses_only_a_matching_preview() {
             Some("transaction") => command.transaction_id.push_str(" other"),
             Some("targets") => command.target_ids.push("other".into()),
             Some("edit") => {
-                let ReuseOp::Edit(mut command) = edit(0, rename("draft")) else {
-                    unreachable!()
-                };
-                command.phase = EditPhase::Preview;
                 assert!(matches!(
-                    engine.apply_edit(command),
+                    apply_op(&mut engine, &preview_op(0, rename("draft"))),
                     Ok(EditOutcome::Preview(_))
                 ));
                 assert!(engine.move_preview.is_none());
@@ -360,7 +342,7 @@ fn matched_preview_of_a_mirrored_move_reprojects_the_commit() {
         },
         overrides: vec![],
     });
-    let open = open_req(document);
+    let open = ReuseOp::Open(document);
     let mut engine = CoreEngine::new();
     let mut cold = CoreEngine::new();
     for session in [&mut engine, &mut cold] {
@@ -627,14 +609,12 @@ fn matching_part_poses_do_not_reuse_a_different_stagger_draft() {
 
 #[test]
 fn stagger_preview_commit_and_invalidation_match_cold_projection() {
-    let mut engine = CoreEngine::new();
-    let mut cold = CoreEngine::new();
     let mut document = fixture();
     document.matrices[0].column_layout = vec![ColumnLayout {
         splay: -17.125,
         ..Default::default()
     }];
-    let _ = assert_warm_matches_cold(&mut engine, &mut cold, open_req(document));
+    let (mut engine, mut cold, _) = open_pair(document);
     let value = -3.125_000_000_000_001;
     let initial = serde_json::to_vec(&engine.document).unwrap();
     let Ok(EditOutcome::Preview(preview)) =
@@ -730,13 +710,8 @@ fn stagger_preview_commit_and_invalidation_match_cold_projection() {
 }
 #[test]
 fn rename_and_stagger_match_full_scene_recomputation_through_history() {
-    let mut engine = CoreEngine::new();
-    let mut cold = CoreEngine::new();
-    let Ok(EditOutcome::Committed(CommittedScene { scene: initial, .. })) =
-        assert_warm_matches_cold(&mut engine, &mut cold, open_req(fixture()))
-    else {
-        panic!("open should publish a scene");
-    };
+    let (mut engine, mut cold, open) = open_pair(fixture());
+    let initial = open.scene;
     assert!(!initial.findings.is_empty());
     assert!(!initial.finding_markers.is_empty());
     assert!(engine.reusable_scene.is_some());
@@ -756,10 +731,7 @@ fn rename_and_stagger_match_full_scene_recomputation_through_history() {
     ));
     assert!(compare(&mut engine, &mut cold, edit(0, rename)).is_err());
 
-    let stagger = |column| EditOperation::SetMatrixPlacement {
-        matrix_id: "matrix".into(),
-        change: MatrixPlacementChange::ColumnStagger { column, value: 4.0 },
-    };
+    let stagger = |column| stagger(column, 4.0);
     assert!(compare(&mut engine, &mut cold, edit(1, stagger(10))).is_err());
     let before = engine.document.clone();
     let Ok(EditOutcome::Committed(CommittedScene { scene, document })) =
@@ -824,7 +796,7 @@ fn typed_snapshot_reuses_the_accepted_scene_and_refreshes_its_receipt() {
     let snapshot = |_id: &str| ReuseOp::Snapshot;
     let _ = compare(&mut engine, &mut cold, snapshot("before open"));
     assert!(engine.reusable_scene.is_none());
-    let _ = compare(&mut engine, &mut cold, open_req(fixture()));
+    let _ = compare(&mut engine, &mut cold, ReuseOp::Open(fixture()));
     let _ = compare(&mut engine, &mut cold, edit(0, rename("Renamed")));
     assert!(matches!(
         compare(&mut engine, &mut cold, edit(1, rename("Renamed"))),
@@ -833,7 +805,7 @@ fn typed_snapshot_reuses_the_accepted_scene_and_refreshes_its_receipt() {
     assert_eq!(engine.undo.len(), 1);
     let mut invalid = fixture();
     invalid.format.clear();
-    assert!(compare(&mut engine, &mut cold, open_req(invalid)).is_err());
+    assert!(compare(&mut engine, &mut cold, ReuseOp::Open(invalid)).is_err());
     let projections = engine.full_scene_projections.get();
     for _id in ["first snapshot", "second snapshot"] {
         assert!(matches!(
@@ -859,7 +831,7 @@ fn typed_snapshot_reuses_the_accepted_scene_and_refreshes_its_receipt() {
     reopened.revision = engine.document.revision;
     reopened.outline.clear();
     reopened.boards[0].outline_ids.clear();
-    let _ = compare(&mut engine, &mut cold, open_req(reopened));
+    let _ = compare(&mut engine, &mut cold, ReuseOp::Open(reopened));
     assert!(matches!(
         compare(&mut engine, &mut cold, snapshot("after reopen")),
         Ok(EditOutcome::Committed(CommittedScene { scene, document }))
@@ -870,8 +842,6 @@ fn typed_snapshot_reuses_the_accepted_scene_and_refreshes_its_receipt() {
 
 #[test]
 fn shared_courtyard_findings_keep_part_order_and_follow_staggered_poses() {
-    let mut engine = CoreEngine::new();
-    let mut cold = CoreEngine::new();
     let mut document = fixture();
     document.definitions[0].courtyard.swap(1, 2);
     // Give fabrication validation material independently of the invalid courtyard.
@@ -907,11 +877,8 @@ fn shared_courtyard_findings_keep_part_order_and_follow_staggered_poses() {
             .unwrap();
         marker.contours[0].points[0]
     };
-    let Ok(EditOutcome::Committed(CommittedScene { scene: open, .. })) =
-        assert_warm_matches_cold(&mut engine, &mut cold, open_req(document))
-    else {
-        panic!("open should publish its fabrication findings");
-    };
+    let (mut engine, mut cold, opened) = open_pair(document);
+    let open = opened.scene;
     let Ok(EditOutcome::Preview(preview)) =
         compare(&mut engine, &mut cold, preview_op(0, stagger(0, 4.0)))
     else {
@@ -932,24 +899,11 @@ fn shared_courtyard_findings_keep_part_order_and_follow_staggered_poses() {
 }
 #[test]
 fn typed_rename_matches_legacy_preview_commit_and_history() {
-    let mut typed = CoreEngine::new();
-    let mut legacy = CoreEngine::new();
-    let Ok(EditOutcome::Committed(CommittedScene { document, .. })) =
-        assert_warm_matches_cold(&mut typed, &mut legacy, open_req(fixture()))
-    else {
-        panic!("open should publish a scene");
-    };
-    let mut replacement = document;
+    let (mut typed, mut legacy, opened) = open_pair(fixture());
+    let mut replacement = opened.document;
     replacement.name = "Élan / 測試".into();
     for phase in [EditPhase::Preview, EditPhase::Commit] {
-        let request = |operation| {
-            let mut request = edit(0, operation);
-            let ReuseOp::Edit(command) = &mut request else {
-                unreachable!();
-            };
-            command.phase = phase;
-            request
-        };
+        let request = |operation| edit_op(0, phase, operation);
         let actual = apply_op(&mut typed, &request(rename(&replacement.name)));
         let expected = apply_op(
             &mut legacy,
@@ -966,16 +920,7 @@ fn typed_rename_matches_legacy_preview_commit_and_history() {
     }
 
     for request in [
-        edit(
-            1,
-            EditOperation::SetMatrixPlacement {
-                matrix_id: "matrix".into(),
-                change: MatrixPlacementChange::ColumnStagger {
-                    column: 1,
-                    value: 4.0,
-                },
-            },
-        ),
+        edit(1, stagger(1, 4.0)),
         ReuseOp::Undo,
         ReuseOp::Undo,
         ReuseOp::Redo,
@@ -989,11 +934,9 @@ fn typed_rename_matches_legacy_preview_commit_and_history() {
 }
 #[test]
 fn typed_rename_validates_and_preserves_scene_without_a_reusable_projection() {
-    let mut engine = CoreEngine::new();
-    let mut fresh = CoreEngine::new();
     let mut document = fixture();
     document.revision = u64::MAX - 1;
-    let _ = assert_warm_matches_cold(&mut engine, &mut fresh, open_req(document));
+    let (mut engine, mut fresh, _) = open_pair(document);
     engine.reusable_scene = None;
     let revision = u64::MAX - 1;
     for (base, name, expected) in [

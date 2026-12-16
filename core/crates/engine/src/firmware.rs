@@ -104,16 +104,13 @@ fn validate_half(request: &FirmwareRequest) -> Result<(), String> {
                     module.name
                 ));
             }
-            let rotary_only = source_rotary
-                && request.encoder_ids.contains(&module.id)
-                && matching_rotary_encoders == 1;
             if let Some(gate) = module.gates.iter().find(|gate| {
                 gate.output == crate::model::HardwareOutput::Firmware
-                    && !(rotary_only && gate.code == "module-driver")
+                    && !(source_rotary && gate.code == "module-driver")
             }) {
                 return Err(format!("{}: {}", module.name, gate.message));
             }
-            if module.protocol != crate::model::ModuleProtocol::PassThrough && !rotary_only {
+            if module.protocol != crate::model::ModuleProtocol::PassThrough && !source_rotary {
                 return Err(format!(
                     "{}: local ZMK driver support is not qualified for this module; source export cannot claim it is operational.",
                     module.name
@@ -285,15 +282,8 @@ fn normalize_request(request: &FirmwareRequest) -> Result<(FirmwareRequest, bool
     encoders::prepare(&mut normalized)?;
     let used_designer_encoder_configuration = clear_configured_thq_encoder_gates(&mut normalized);
     if let Some(map) = &normalized.keymap {
-        let known = normalized
-            .encoder_ids
-            .iter()
-            .chain(
-                normalized
-                    .peripheral
-                    .iter()
-                    .flat_map(|half| half.encoder_ids.iter()),
-            )
+        let known = halves(&normalized)
+            .flat_map(|half| &half.encoder_ids)
             .collect::<std::collections::BTreeSet<_>>();
         if let Some(id) = map
             .layers
@@ -321,18 +311,25 @@ fn normalize_request(request: &FirmwareRequest) -> Result<(FirmwareRequest, bool
     Ok((normalized, used_designer_encoder_configuration))
 }
 
+fn halves(request: &FirmwareRequest) -> impl Iterator<Item = &FirmwareRequest> {
+    std::iter::once(request).chain(request.peripheral.as_deref())
+}
+
+fn scan_rows(half: &FirmwareRequest) -> usize {
+    if half.mode == FirmwareScanMode::Direct {
+        1
+    } else {
+        half.rows.len()
+    }
+}
+
 fn emit_files(request: &FirmwareRequest) -> Result<BTreeMap<String, String>, String> {
     let transport = request.transport.as_ref().map(|mode| match mode {
         SplitTransport::Wireless => "wireless",
         SplitTransport::WiredUart => "wired-uart",
     });
-    let local_rows = |half: &FirmwareRequest| {
-        (if half.mode == FirmwareScanMode::Direct {
-            1
-        } else {
-            half.rows.len()
-        }) + usize::from(!half.auxiliary_pins.is_empty())
-    };
+    let local_rows =
+        |half: &FirmwareRequest| scan_rows(half) + usize::from(!half.auxiliary_pins.is_empty());
     let local_columns = |half: &FirmwareRequest| {
         (if half.mode == FirmwareScanMode::Direct {
             half.direct_pins.len()
@@ -342,40 +339,28 @@ fn emit_files(request: &FirmwareRequest) -> Result<BTreeMap<String, String>, Str
         .max(half.auxiliary_pins.len())
     };
     let right_offset = local_rows(request);
-    let global_rows = right_offset + request.peripheral.as_deref().map(local_rows).unwrap_or(0);
-    let global_columns = local_columns(request).max(
-        request
-            .peripheral
-            .as_deref()
-            .map(local_columns)
-            .unwrap_or(0),
-    );
-    let mut global_keys = request.keys.clone();
-    if let Some(peripheral) = request.peripheral.as_deref() {
-        global_keys.extend(peripheral.keys.iter().map(|key| FirmwareKey {
-            id: format!("right/{}", key.id),
-            row: key.row + right_offset,
-            column: key.column,
-        }));
-    }
+    let global_rows = halves(request).map(local_rows).sum();
+    let global_columns = halves(request).map(local_columns).max().unwrap_or_default();
+    // Both overlays share one global transform. Only peripheral events need a row offset.
+    let map = halves(request)
+        .enumerate()
+        .flat_map(|(index, half)| {
+            let offset = if index == 0 { 0 } else { right_offset };
+            half.keys
+                .iter()
+                .map(move |key| format!("RC({}, {})", key.row + offset, key.column))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     files.insert("config/boards/shields/boardstudio/Kconfig.shield".into(), "config SHIELD_BOARDSTUDIO\n    def_bool $(shields_list_contains,boardstudio)\n\nconfig SHIELD_BOARDSTUDIO_LEFT\n    def_bool $(shields_list_contains,boardstudio_left)\n\nconfig SHIELD_BOARDSTUDIO_RIGHT\n    def_bool $(shields_list_contains,boardstudio_right)\n".into());
-    let mut all_keys = request.keys.clone();
-    if let Some(peripheral) = request.peripheral.as_deref() {
-        all_keys.extend(peripheral.keys.clone());
-    }
     files.insert(
         "config/boards/shields/boardstudio/boardstudio.keymap".into(),
-        keymap(&all_keys, request)?,
+        keymap(request)?,
     );
-    let overlay_text = overlay(
-        request,
-        transport,
-        &global_keys,
-        global_rows,
-        global_columns,
-        0,
-    );
+    let render_overlay =
+        |half, offset| overlay(half, transport, &map, global_rows, global_columns, offset);
+    let overlay_text = render_overlay(request, 0);
     files.insert(
         "config/boards/shields/boardstudio/boardstudio.overlay".into(),
         overlay_text.clone(),
@@ -388,14 +373,7 @@ fn emit_files(request: &FirmwareRequest) -> Result<BTreeMap<String, String>, Str
         if let Some(peripheral) = request.peripheral.as_deref() {
             files.insert(
                 "config/boards/shields/boardstudio/boardstudio_right.overlay".into(),
-                overlay(
-                    peripheral,
-                    transport,
-                    &global_keys,
-                    global_rows,
-                    global_columns,
-                    right_offset,
-                ),
+                render_overlay(peripheral, right_offset),
             );
         }
     }
@@ -417,26 +395,16 @@ fn emit_files(request: &FirmwareRequest) -> Result<BTreeMap<String, String>, Str
                 role_kconfig(false, transport)
             ),
         );
-        files.insert(
-            "config/boards/shields/boardstudio/boardstudio_left.conf".into(),
-            format!(
-                "{}\n{}",
-                role_conf(transport),
-                request.peripheral_config.join("\n")
-            ),
-        );
-        files.insert(
-            "config/boards/shields/boardstudio/boardstudio_right.conf".into(),
-            format!(
-                "{}\n{}",
-                role_conf(transport),
-                request
-                    .peripheral
-                    .as_ref()
-                    .map(|half| half.peripheral_config.join("\n"))
-                    .unwrap_or_default()
-            ),
-        );
+        for (side, half) in ["left", "right"].into_iter().zip(halves(request)) {
+            files.insert(
+                format!("config/boards/shields/boardstudio/boardstudio_{side}.conf"),
+                format!(
+                    "{}\n{}",
+                    role_conf(transport),
+                    half.peripheral_config.join("\n")
+                ),
+            );
+        }
     } else {
         files.insert(
             "config/boards/shields/boardstudio/boardstudio.conf".into(),
@@ -483,16 +451,11 @@ fn firmware_warnings(
 fn overlay(
     request: &FirmwareRequest,
     transport: Option<&str>,
-    keys: &[FirmwareKey],
+    map: &str,
     rows_count: usize,
     columns_count: usize,
     row_offset: usize,
 ) -> String {
-    let map = keys
-        .iter()
-        .map(|key| format!("RC({}, {})", key.row, key.column))
-        .collect::<Vec<_>>()
-        .join(" ");
     let transform = format!(
         "matrix_transform0: matrix_transform0 {{ compatible = \"zmk,matrix-transform\"; rows = <{rows_count}>; columns = <{columns_count}>; row-offset = <{row_offset}>; map = <{map}>; }};"
     );
@@ -516,12 +479,7 @@ fn overlay(
         _ => String::new(),
     };
     let scanner = if request.mode == FirmwareScanMode::Direct {
-        let inputs = request
-            .direct_pins
-            .iter()
-            .map(|pin| gpio_spec(&pin.gpio))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let inputs = gpio_list(&request.direct_pins, None);
         format!(
             "kscan0: kscan0 {{ compatible = \"zmk,kscan-gpio-direct\"; wakeup-source; input-gpios = <{inputs}>; }};"
         )
@@ -531,18 +489,8 @@ fn overlay(
         } else {
             ("0", "GPIO_PULL_DOWN")
         };
-        let rows = request
-            .rows
-            .iter()
-            .map(|pin| gpio_spec_flags(&pin.gpio, row_flags))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let columns = request
-            .columns
-            .iter()
-            .map(|pin| gpio_spec_flags(&pin.gpio, column_flags))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let rows = gpio_list(&request.rows, Some(row_flags));
+        let columns = gpio_list(&request.columns, Some(column_flags));
         format!(
             "kscan0: kscan0 {{ compatible = \"zmk,kscan-gpio-matrix\"; wakeup-source; diode-direction = \"{}\"; row-gpios = <{rows}>; col-gpios = <{columns}>; }};",
             request.diode_direction
@@ -551,17 +499,8 @@ fn overlay(
     let extra_scan = if request.auxiliary_pins.is_empty() {
         String::new()
     } else {
-        let pins = request
-            .auxiliary_pins
-            .iter()
-            .map(|pin| gpio_spec(&pin.gpio))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let offset = if request.mode == FirmwareScanMode::Direct {
-            1
-        } else {
-            request.rows.len()
-        };
+        let pins = gpio_list(&request.auxiliary_pins, None);
+        let offset = scan_rows(request);
         format!(
             "kscan_extra: kscan_extra {{ compatible = \"zmk,kscan-gpio-direct\"; input-gpios = <{pins}>; }}; kscan_combo: kscan_combo {{ compatible = \"zmk,kscan-composite\"; rows = <{}>; columns = <{columns_count}>; main {{ kscan = <&kscan0>; }}; buttons {{ kscan = <&kscan_extra>; row-offset = <{offset}>; }}; }};",
             offset + 1
@@ -607,34 +546,44 @@ fn gpio_node(gpio: &str, suffix: &str) -> String {
 // Direct keys are wired to the scan return/common rail. Keep the
 // input biased high and report a pressed key as active-low, matching
 // the matrix pull-up convention and avoiding a floating input.
-fn gpio_spec(gpio: &str) -> String {
-    gpio_node(gpio, "(GPIO_ACTIVE_LOW | GPIO_PULL_UP)")
-}
+const DIRECT_FLAGS: &str = "(GPIO_ACTIVE_LOW | GPIO_PULL_UP)";
 
 fn gpio_spec_flags(gpio: &str, flags: &str) -> String {
     gpio_node(gpio, &format!("(GPIO_ACTIVE_HIGH | {flags})"))
 }
 
-fn keymap(keys: &[FirmwareKey], request: &FirmwareRequest) -> Result<String, String> {
-    let mut values = if request.key_bindings.is_empty() {
-        vec!["&none".to_string(); request.keys.len()]
-    } else {
-        request.key_bindings.clone()
-    };
-    if let Some(half) = &request.peripheral {
-        values.extend(if half.key_bindings.is_empty() {
-            vec!["&none".to_string(); half.keys.len()]
+fn gpio_list(pins: &[ScanPin], matrix_flags: Option<&str>) -> String {
+    pins.iter()
+        .map(|pin| match matrix_flags {
+            Some(flags) => gpio_spec_flags(&pin.gpio, flags),
+            None => gpio_node(&pin.gpio, DIRECT_FLAGS),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn keymap(request: &FirmwareRequest) -> Result<String, String> {
+    let mut values = Vec::new();
+    for half in halves(request) {
+        if half.key_bindings.is_empty() {
+            values.extend(std::iter::repeat_n("&none".to_string(), half.keys.len()));
         } else {
-            half.key_bindings.clone()
-        });
-    }
-    debug_assert_eq!(values.len(), keys.len());
-    if let Some(map) = &request.keymap {
-        let ids = keys.iter().map(|key| key.id.clone()).collect::<Vec<_>>();
-        let mut encoders = request.encoder_ids.clone();
-        if let Some(half) = &request.peripheral {
-            encoders.extend(half.encoder_ids.clone());
+            values.extend_from_slice(&half.key_bindings);
         }
+    }
+    debug_assert_eq!(
+        values.len(),
+        halves(request).map(|half| half.keys.len()).sum::<usize>()
+    );
+    if let Some(map) = &request.keymap {
+        let ids = halves(request)
+            .flat_map(|half| &half.keys)
+            .map(|key| key.id.clone())
+            .collect::<Vec<_>>();
+        let encoders = halves(request)
+            .flat_map(|half| &half.encoder_ids)
+            .cloned()
+            .collect::<Vec<_>>();
         return crate::keymap::source(map, &ids, &values, &encoders);
     }
     let bindings = values.join(" ");
