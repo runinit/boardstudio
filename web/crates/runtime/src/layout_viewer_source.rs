@@ -120,11 +120,7 @@ impl LayoutSourceCapture {
         if !accepted_matches_scope(snapshot, scope) {
             return Err("Layout preview scope does not match its accepted source".into());
         }
-        let resolved_document = match boardstudio_application::resolved_document(&snapshot.document)
-        {
-            std::borrow::Cow::Borrowed(_) => snapshot.document.clone(),
-            std::borrow::Cow::Owned(resolved) => Arc::new(resolved),
-        };
+        let resolved_document = boardstudio_application::resolved_document_arc(&snapshot.document);
         let contours = capture_board_contours(
             &resolved_document,
             &snapshot.scene,

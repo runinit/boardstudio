@@ -83,9 +83,9 @@ mod reactive {
     use boardstudio_web_runtime::{case_preview::NativePreviewSnapshot, runtime::CadScene};
     use dioxus::prelude::*;
     use dioxus::signals::{BorrowError, BorrowMutError};
-    use std::{borrow::Cow, rc::Rc, sync::Arc};
     #[cfg(any(test, feature = "test-support"))]
     use std::{cell::Cell, collections::BTreeSet};
+    use std::{rc::Rc, sync::Arc};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct SnapshotMeta {
@@ -357,12 +357,10 @@ mod reactive {
             let snapshot_meta = use_signal(move || initial_meta);
             let document = use_signal(move || initial_doc);
             let resolved_document = use_memo(move || {
-                document.read().as_ref().map(
-                    |raw| match boardstudio_application::resolved_document(&raw.0) {
-                        Cow::Borrowed(_) => raw.clone(),
-                        Cow::Owned(doc) => PtrArc(Arc::new(doc)),
-                    },
-                )
+                document
+                    .read()
+                    .as_ref()
+                    .map(|raw| PtrArc(boardstudio_application::resolved_document_arc(&raw.0)))
             });
             let scene = use_signal(move || initial_scene);
             let display_preview = use_signal(move || initial_preview);

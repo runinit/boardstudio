@@ -225,10 +225,7 @@ fn SharedObjectsTreeBody(
     let resolved = use_memo(use_reactive((&raw,), move |(raw,)| {
         store
             .and_then(|store| (store.resolved_document)())
-            .unwrap_or_else(|| match boardstudio_application::resolved_document(&raw) {
-                std::borrow::Cow::Borrowed(_) => raw,
-                std::borrow::Cow::Owned(document) => std::sync::Arc::new(document).into(),
-            })
+            .unwrap_or_else(|| boardstudio_application::resolved_document_arc(&raw.0).into())
     }))();
     let document = &*resolved;
     let board_id = model.active_board_id.clone();

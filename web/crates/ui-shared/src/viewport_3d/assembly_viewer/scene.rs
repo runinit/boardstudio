@@ -79,10 +79,7 @@ pub(super) fn resolved_document_for(
     if let Some(store) = store {
         return store.resolved_document_or(accepted);
     }
-    match boardstudio_application::resolved_document(&accepted.document) {
-        std::borrow::Cow::Borrowed(_) => accepted.document.clone(),
-        std::borrow::Cow::Owned(document) => Arc::new(document),
-    }
+    boardstudio_application::resolved_document_arc(&accepted.document)
 }
 
 #[derive(Clone)]
