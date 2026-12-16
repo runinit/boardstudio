@@ -3636,33 +3636,33 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     assert_eq!(boundary.status_label, "-0.05 mm · 18.40 mm case");
 
     // 4. Structural conflicts
+    let hit = |owner: &str, kind| {
+        BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
+            owner_id: owner.into(),
+            kind,
+            z_range: (-5.0, -2.0),
+        })
+    };
+    let weight =
+        |id: &str, exposed, fastener_overlap, remaining_web_mm| BatteryBlockReason::WeightOverlap {
+            weight_id: id.into(),
+            exposed,
+            fastener_overlap,
+            remaining_web_mm,
+            required_mm: 1.0,
+        };
     for (reason, expected_label) in [
         (
             BatteryBlockReason::MountOverlap("M3".into()),
             "Mount M3 blocks cell · move battery",
         ),
         (
-            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: "part-x".into(),
-                kind: KeepoutKind::ComponentBody,
-                z_range: (-5.0, -2.0),
-            }),
+            hit("part-x", KeepoutKind::ComponentBody),
             "Component intersects cell",
         ),
+        (hit("u1", KeepoutKind::ComponentBody), "U1 intersects cell"),
         (
-            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: "u1".into(),
-                kind: KeepoutKind::ComponentBody,
-                z_range: (-5.0, -2.0),
-            }),
-            "U1 intersects cell",
-        ),
-        (
-            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
-                owner_id: "usb".into(),
-                kind: KeepoutKind::PortAccessCorridor,
-                z_range: (-5.0, -2.0),
-            }),
+            hit("usb", KeepoutKind::PortAccessCorridor),
             "Cable corridor blocked",
         ),
         (
@@ -3677,33 +3677,15 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
             "Closure screws cannot reach",
         ),
         (
-            BatteryBlockReason::WeightOverlap {
-                weight_id: "brass".into(),
-                exposed: false,
-                fastener_overlap: false,
-                remaining_web_mm: 0.0,
-                required_mm: 1.0,
-            },
+            weight("brass", false, false, 0.0),
             "Weight bay brass overlaps pocket · move battery",
         ),
         (
-            BatteryBlockReason::WeightOverlap {
-                weight_id: "brass-exp".into(),
-                exposed: true,
-                fastener_overlap: false,
-                remaining_web_mm: 0.4,
-                required_mm: 1.0,
-            },
+            weight("brass-exp", true, false, 0.4),
             "Weight bay brass-exp web too thin · move battery",
         ),
         (
-            BatteryBlockReason::WeightOverlap {
-                weight_id: "brass-bolt".into(),
-                exposed: true,
-                fastener_overlap: true,
-                remaining_web_mm: 1.4,
-                required_mm: 1.0,
-            },
+            weight("brass-bolt", true, true, 1.4),
             "Weight bay brass-bolt fasteners hit pocket · move battery",
         ),
         (
@@ -3738,6 +3720,25 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         assert!(summary.blocked);
         assert_eq!(summary.tone, StatusBadgeTone::Blocked);
     }
+
+    // The first finding owns the headline. Later distinct details stay in encounter order.
+    let mut multiple = base_fit.clone();
+    let mount = BatteryBlockReason::MountOverlap("M3".into());
+    multiple.findings = vec![
+        mount.clone().into(),
+        BatteryBlockReason::ClosureReach("screws too short".into()).into(),
+        mount.into(),
+        BatteryBlockReason::ClosureReach("screws too short".into()).into(),
+    ];
+    let summary = project(Some(multiple), 18.4, &rigid, None);
+    assert_eq!(summary.status_label, "Mount M3 blocks cell · move battery");
+    assert_eq!(
+        summary.detail_lines,
+        [
+            "Mount M3 overlaps battery or cable corridor.",
+            "screws too short"
+        ]
+    );
 
     // 5. Sandwich fixed-stack conflict with verified spacer suggestion (never mutates layers)
     let sandwich = default_architecture(ArchitectureKind::Sandwich);
