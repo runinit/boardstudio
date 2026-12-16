@@ -28,16 +28,24 @@ pub(crate) fn closed_oriented_edges<K: Copy + Ord + std::hash::Hash>(
     triangles: &[[Point3; 3]],
     point_key: impl Fn(Point3) -> Option<K>,
 ) -> bool {
-    closed_oriented_edges_iter(triangles.iter().copied(), triangles.len(), point_key)
+    closed_oriented_edges_iter(
+        triangles.iter().copied(),
+        triangles.len(),
+        point_key,
+        std::hash::RandomState::new(),
+    )
 }
 
 pub(crate) fn closed_oriented_edges_iter<P: Copy, K: Copy + Ord + std::hash::Hash>(
     triangles: impl Iterator<Item = [P; 3]>,
     triangle_hint: usize,
     point_key: impl Fn(P) -> Option<K>,
+    hasher: impl std::hash::BuildHasher,
 ) -> bool {
-    let mut counts =
-        std::collections::HashMap::with_capacity(triangle_hint.saturating_mul(3) / 2 + 1);
+    let mut counts = std::collections::HashMap::with_capacity_and_hasher(
+        triangle_hint.saturating_mul(3) / 2 + 1,
+        hasher,
+    );
     for triangle in triangles {
         let Some(k0) = point_key(triangle[0]) else {
             return false;
@@ -53,7 +61,7 @@ pub(crate) fn closed_oriented_edges_iter<P: Copy, K: Copy + Ord + std::hash::Has
                 return false;
             }
             let (key, direction) = if a < b { ((a, b), 1i64) } else { ((b, a), -1) };
-            let (count, orientation) = counts.entry(key).or_insert((0, 0));
+            let (count, orientation) = counts.entry(key).or_insert((0u32, 0));
             *count += 1;
             *orientation += direction;
         }
@@ -81,7 +89,7 @@ pub(crate) fn push_generated_triangle(
         .map_err(|error| format!("Generated triangle {points:?}: {error}"))
 }
 
-fn push_triangle_with_normal(
+pub(crate) fn push_triangle_with_normal(
     buffers: &mut MeshBuffers,
     points: [Point3; 3],
     normal: Vector3,
@@ -144,20 +152,15 @@ pub fn degraded_triangle_normal(points: [Point3; 3]) -> Result<Vector3, String> 
     Ok(unit)
 }
 
-pub(crate) fn append_point(output: &mut Vec<f32>, point: Point3) -> Result<(), String> {
+fn push_point(output: &mut Vec<f32>, point: Point3) -> Result<(), String> {
     for coordinate in [point.x, point.y, point.z] {
         let coordinate = coordinate as f32;
         if !coordinate.is_finite() {
-            return Err("mesh contains a coordinate outside the render range".into());
+            return Err("CAD mesh contains a coordinate outside the render range".into());
         }
         output.push(coordinate);
     }
     Ok(())
-}
-
-fn push_point(output: &mut Vec<f32>, point: Point3) -> Result<(), String> {
-    append_point(output, point)
-        .map_err(|_| "CAD mesh contains a coordinate outside the render range".into())
 }
 
 #[cfg(test)]

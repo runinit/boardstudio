@@ -215,6 +215,87 @@ pub fn exact_rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> ExactRi
     }
 }
 
+/// Horizontal magnet channel with square or semicircular ends.
+pub fn stadium_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: bool) -> ExactRing {
+    let radius = width / 2.0;
+    if !rounded {
+        return exact_rect(
+            cx - length / 2.0,
+            cy - radius,
+            cx + length / 2.0,
+            cy + radius,
+        );
+    }
+    let half_straight = ((length - width) / 2.0).max(0.0);
+    if half_straight <= 1e-6 {
+        let p0 = Vec2 {
+            x: cx,
+            y: cy + radius,
+        };
+        let p1 = Vec2 {
+            x: cx,
+            y: cy - radius,
+        };
+        let center = Vec2 { x: cx, y: cy };
+        return ExactRing {
+            start: p0,
+            segments: vec![
+                RingSegment::Arc {
+                    end: p1,
+                    center,
+                    ccw: true,
+                },
+                RingSegment::Arc {
+                    end: p0,
+                    center,
+                    ccw: true,
+                },
+            ],
+        };
+    }
+    let c_neg = Vec2 {
+        x: cx - half_straight,
+        y: cy,
+    };
+    let c_pos = Vec2 {
+        x: cx + half_straight,
+        y: cy,
+    };
+    let p0 = Vec2 {
+        x: c_neg.x,
+        y: cy + radius,
+    };
+    let p1 = Vec2 {
+        x: c_neg.x,
+        y: cy - radius,
+    };
+    let p2 = Vec2 {
+        x: c_pos.x,
+        y: cy - radius,
+    };
+    let p3 = Vec2 {
+        x: c_pos.x,
+        y: cy + radius,
+    };
+    ExactRing {
+        start: p0,
+        segments: vec![
+            RingSegment::Arc {
+                end: p1,
+                center: c_neg,
+                ccw: true,
+            },
+            RingSegment::Line { end: p2 },
+            RingSegment::Arc {
+                end: p3,
+                center: c_pos,
+                ccw: true,
+            },
+            RingSegment::Line { end: p0 },
+        ],
+    }
+}
+
 /// Prepared `BodyOp` case IR fixture.
 pub fn ops_case(ops: Vec<BodyOp>, allow_multi_shell: bool) -> PreparedCaseIR {
     PreparedCaseIR {

@@ -21,6 +21,15 @@ struct AssemblyTiming {
     export_ms: f64,
 }
 
+fn with_timing(result: JsValue, timing: &impl Serialize) -> Result<JsValue, JsValue> {
+    Reflect::set(
+        &result,
+        &JsValue::from_str("timing"),
+        &serde_wasm_bindgen::to_value(timing).map_err(js_error)?,
+    )?;
+    Ok(result)
+}
+
 /// Returns the verified STL bytes as `stl: Uint8Array` and their `report`.
 #[wasm_bindgen]
 pub fn export_stl_body(input: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
@@ -41,12 +50,7 @@ pub fn export_stl_body(input: JsValue, options: JsValue) -> Result<JsValue, JsVa
         "report",
         &serde_wasm_bindgen::to_value(&report).map_err(js_error)?,
     )?;
-    set(
-        &result,
-        "timing",
-        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
-    )?;
-    Ok(result.into())
+    with_timing(result.into(), &timing)
 }
 
 #[cfg(test)]
@@ -90,12 +94,7 @@ pub fn preview_body_json(
     let result = mesh_to_js(&mesh)?;
     // Every CAD preview is tessellated from the cached body's exact B-rep.
     Reflect::set(&result, &JsValue::from_str("exact"), &JsValue::TRUE)?;
-    Reflect::set(
-        &result,
-        &JsValue::from_str("timing"),
-        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
-    )?;
-    Ok(result)
+    with_timing(result, &timing)
 }
 
 /// Warm the exact-model cache (model AND mesh) for one body without
@@ -111,12 +110,7 @@ pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, Js
     timing.pre_ms += parse_ms;
     let result = Object::new();
     set(&result, "warmed", &JsValue::from_bool(true))?;
-    set(
-        &result,
-        "timing",
-        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
-    )?;
-    Ok(result.into())
+    with_timing(result.into(), &timing)
 }
 
 fn preview_body_data(
@@ -132,10 +126,11 @@ fn preview_body_data(
         .ok_or_else(|| "Case preview has no mesh".into())
 }
 
-fn assembly_entries_timed(
+fn assembly_data_timed(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
-) -> Result<(Vec<std::rc::Rc<cache::CachedBody>>, Vec<cache::BodyTiming>), String> {
+    step_only: bool,
+) -> Result<(CaseResultData, AssemblyTiming), String> {
     if ir.bodies.is_empty() {
         return Err("Case assembly requires at least one body".into());
     }
@@ -148,121 +143,32 @@ fn assembly_entries_timed(
     if ir.bodies.iter().any(|body| body.revision != ir.revision) {
         return Err("Case assembly contains a stale body revision".into());
     }
-    let mut entries = Vec::with_capacity(ir.bodies.len());
+    // Keep every exact model alive through export, even across LRU evictions.
+    let mut models = Vec::with_capacity(ir.bodies.len());
     let mut timings = Vec::with_capacity(ir.bodies.len());
+    let mut bodies = (!step_only).then(|| Vec::with_capacity(ir.bodies.len()));
     for (body, key) in ir.bodies.iter().zip(keys) {
-        let (entry, timing) = cache::body_timed(body, key, true, &mut |_| Ok(()))?;
-        entries.push(entry);
-        timings.push(timing);
-    }
-    Ok((entries, timings))
-}
-
-fn assembly_step(
-    ir: &PreparedCaseAssemblyIR,
-    entries: &[std::rc::Rc<cache::CachedBody>],
-) -> Result<Vec<u8>, String> {
-    let bodies = ir
-        .bodies
-        .iter()
-        .zip(entries)
-        .map(|(body, entry)| boardstudio_cad::StepBody {
-            id: &body.body.id,
-            name: &body.body.name,
-            model: &entry.model,
-        })
-        .collect::<Vec<_>>();
-    boardstudio_cad::export_step_bodies(&bodies)
-}
-
-#[cfg(test)]
-fn full_assembly_data(
-    ir: &PreparedCaseAssemblyIR,
-    keys: &[String],
-) -> Result<CaseResultData, String> {
-    full_assembly_data_timed(ir, keys).map(|(data, _)| data)
-}
-
-fn full_assembly_data_timed(
-    ir: &PreparedCaseAssemblyIR,
-    keys: &[String],
-) -> Result<(CaseResultData, AssemblyTiming), String> {
-    let (entries, body_timings) = assembly_entries_timed(ir, keys)?;
-    let export_start = cache::now_ms();
-    let step = assembly_step(ir, &entries)?;
-    let export_ms = (cache::now_ms() - export_start).max(0.0);
-    let bodies = ir
-        .bodies
-        .iter()
-        .zip(&entries)
-        .map(|(body, entry)| {
-            let mesh = entry
-                .mesh
-                .clone()
-                .ok_or("Exact assembly body has no mesh")?;
-            Ok(BodyMeshData {
+        let (model, timing) = if let Some(bodies) = &mut bodies {
+            let (entry, timing) = cache::body_timed(body, key, true, &mut |_| Ok(()))?;
+            bodies.push(BodyMeshData {
                 id: body.body.id.clone(),
                 name: body.body.name.clone(),
-                mesh,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let total: usize = bodies.iter().map(|body| body.mesh.positions.len()).sum();
-    let mut mesh = MeshData {
-        positions: Vec::with_capacity(total),
-        normals: Vec::with_capacity(total),
-        // The concatenated legacy mesh carries no edges; per-body entries do.
-        edge_starts: None,
-        edge_ends: None,
-    };
-    for body in &bodies {
-        mesh.positions.extend_from_slice(&body.mesh.positions);
-        mesh.normals.extend_from_slice(&body.mesh.normals);
-    }
-    Ok((
-        CaseResultData {
-            revision: ir.revision,
-            step,
-            mesh,
-            bodies: Some(bodies),
-        },
-        AssemblyTiming {
-            bodies: body_timings,
-            export_ms,
-        },
-    ))
-}
-
-#[cfg(test)]
-fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, Vec<u8>), String> {
-    step_only_data_timed(ir, keys).map(|(rev, step, _)| (rev, step))
-}
-
-fn step_only_data_timed(
-    ir: &PreparedCaseAssemblyIR,
-    keys: &[String],
-) -> Result<(u64, Vec<u8>, AssemblyTiming), String> {
-    // Cold STEP exports publish only to the export cache, preserving warm previews.
-    if ir.bodies.is_empty() {
-        return Err("Case assembly requires at least one body".into());
-    }
-    if ir.revision > MAX_REVISION {
-        return Err("Invalid CAD revision".into());
-    }
-    if keys.len() != ir.bodies.len() {
-        return Err("Invalid CAD cache keys".into());
-    }
-    if ir.bodies.iter().any(|body| body.revision != ir.revision) {
-        return Err("Case assembly contains a stale body revision".into());
-    }
-    let mut models = Vec::with_capacity(ir.bodies.len());
-    let mut body_timings = Vec::with_capacity(ir.bodies.len());
-    for body in &ir.bodies {
-        let (model, timing) = cache::manufacturing_model_timed(body)?;
+                mesh: entry
+                    .mesh
+                    .clone()
+                    .ok_or("Exact assembly body has no mesh")?,
+            });
+            (entry.model.clone(), timing)
+        } else {
+            // Cold STEP exports publish only to the export cache, preserving warm previews.
+            cache::manufacturing_model_timed(body)?
+        };
         models.push(model);
-        body_timings.push(timing);
+        timings.push(timing);
     }
-    let bodies = ir
+    // Full-export timing includes STEP body projection, STEP-only measures serialization.
+    let export_start = (!step_only).then(cache::now_ms);
+    let step_bodies = ir
         .bodies
         .iter()
         .zip(&models)
@@ -272,14 +178,30 @@ fn step_only_data_timed(
             model,
         })
         .collect::<Vec<_>>();
-    let export_start = cache::now_ms();
-    let step = boardstudio_cad::export_step_bodies(&bodies)?;
+    let export_start = export_start.unwrap_or_else(cache::now_ms);
+    let step = boardstudio_cad::export_step_bodies(&step_bodies)?;
     let export_ms = (cache::now_ms() - export_start).max(0.0);
+
+    // The concatenated legacy mesh carries no edges; per-body entries do.
+    let mut mesh = MeshData::default();
+    if let Some(bodies) = &bodies {
+        let total = bodies.iter().map(|body| body.mesh.positions.len()).sum();
+        mesh.positions.reserve_exact(total);
+        mesh.normals.reserve_exact(total);
+        for body in bodies {
+            mesh.positions.extend_from_slice(&body.mesh.positions);
+            mesh.normals.extend_from_slice(&body.mesh.normals);
+        }
+    }
     Ok((
-        ir.revision,
-        step,
+        CaseResultData {
+            revision: ir.revision,
+            step,
+            mesh,
+            bodies,
+        },
         AssemblyTiming {
-            bodies: body_timings,
+            bodies: timings,
             export_ms,
         },
     ))
@@ -296,32 +218,11 @@ pub fn export_cached_assembly_json(
     let ir: PreparedCaseAssemblyIR = deserialize_json(input_json)?;
     let keys: Vec<String> = deserialize_json(keys_json)?;
     let parse_ms = (cache::now_ms() - pre_start).max(0.0);
-    if !step_only {
-        let (data, mut timing) = full_assembly_data_timed(&ir, &keys).map_err(js_error)?;
-        if let Some(first) = timing.bodies.first_mut() {
-            first.pre_ms += parse_ms;
-        }
-        let result = case_result_to_js(data)?;
-        Reflect::set(
-            &result,
-            &JsValue::from_str("timing"),
-            &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
-        )?;
-        return Ok(result);
-    }
-    let (revision, step, mut timing) = step_only_data_timed(&ir, &keys).map_err(js_error)?;
+    let (data, mut timing) = assembly_data_timed(&ir, &keys, step_only).map_err(js_error)?;
     if let Some(first) = timing.bodies.first_mut() {
         first.pre_ms += parse_ms;
     }
-    let result = Object::new();
-    set(&result, "revision", &JsValue::from_f64(revision as f64))?;
-    set(&result, "step", &Uint8Array::from(step.as_slice()))?;
-    set(
-        &result,
-        "timing",
-        &serde_wasm_bindgen::to_value(&timing).map_err(js_error)?,
-    )?;
-    Ok(result.into())
+    with_timing(case_result_to_js(data)?, &timing)
 }
 
 #[derive(Default, Deserialize)]

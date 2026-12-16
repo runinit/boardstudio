@@ -253,9 +253,12 @@ mod tests {
         let second = tetrahedron(origin, [0., -1., 0.], [-1., 0., 0.], [0., 0., -1.]);
         let key = |vertex: Vertex| vertex.map(f32::to_bits);
         let triangles = first.into_iter().chain(second);
-        assert!(closed_oriented_edges_iter(triangles.clone(), 8, |v| Some(
-            key(v)
-        )));
+        assert!(closed_oriented_edges_iter(
+            triangles.clone(),
+            8,
+            |v| Some(key(v)),
+            std::hash::RandomState::new()
+        ));
         assert_eq!(
             validate_manifold(triangles.map(|triangle| triangle.map(key)), 8),
             Err(VERTEX_ERROR),

@@ -14,7 +14,7 @@ const PANASONIC: &[u8] = include_bytes!(
 // Walk original records, independently of compressed-shell incidence or meshing.
 fn census(bytes: &[u8], shell: u64) -> BTreeMap<u64, Vec<(u64, bool)>> {
     let original = parser::parse(std::str::from_utf8(bytes).unwrap()).unwrap();
-    let records = source_records(&original);
+    let records = source_records(&original).unwrap();
     let params = |id| {
         let [record] = records[&id].as_slice() else {
             panic!("simple fixture record")
@@ -267,7 +267,7 @@ fn original_panasonic_preserves_every_face_and_boundary_line() {
         import_step(PANASONIC.to_vec()).expect("complete original Panasonic surfaces must preview");
     assert_complete(&model, PANASONIC, 155);
     let original = parser::parse(std::str::from_utf8(PANASONIC).unwrap()).unwrap();
-    let records = source_records(&original);
+    let records = source_records(&original).unwrap();
     // Every authored edge of the one shell is retained: 425 two-use and 4 four-use.
     assert_eq!(uses.len(), 429);
     let expected: BTreeSet<_> = records

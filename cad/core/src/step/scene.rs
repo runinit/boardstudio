@@ -77,28 +77,11 @@ impl<'a> Scene<'a> {
         }
         Ok(roots)
     }
-    pub(super) fn instances(
-        &self,
-        representation: u64,
-        placement: Matrix4,
-        budget: &mut OccurrenceBudget,
-    ) -> Result<Vec<(u64, Matrix4, u64)>, String> {
-        let mut result = Vec::new();
-        self.walk(
-            representation,
-            placement,
-            &mut HashSet::new(),
-            &mut result,
-            budget,
-        )?;
-        Ok(result)
-    }
-    fn walk(
+    pub(super) fn walk(
         &self,
         representation: u64,
         placement: Matrix4,
         path: &mut HashSet<u64>,
-        result: &mut Vec<(u64, Matrix4, u64)>,
         budget: &mut OccurrenceBudget,
     ) -> Result<(), String> {
         budget.traverse()?;
@@ -112,16 +95,12 @@ impl<'a> Scene<'a> {
         for id in items {
             budget.traverse()?;
             if self.solids.contains(id) {
-                budget.emit()?;
-                result.push((*id, placement, representation));
+                budget.emit((*id, placement, representation))?;
                 continue;
             }
             let record = self.simple(*id)?;
             match record.name.as_str() {
-                "GEOMETRIC_CURVE_SET" => {
-                    budget.emit()?;
-                    result.push((*id, placement, representation));
-                }
+                "GEOMETRIC_CURVE_SET" => budget.emit((*id, placement, representation))?,
                 "AXIS2_PLACEMENT_3D" => {
                     self.frame(*id, self.factor(representation)?)?;
                 }
@@ -148,7 +127,7 @@ impl<'a> Scene<'a> {
                     let target = self.operator(to_frame, parent_factor)?;
                     let next = target * origin.invert().ok_or("singular mapping origin")?;
                     super::units::validate_placement_matrix(next)?;
-                    self.walk(child, placement * next, path, result, budget)?;
+                    self.walk(child, placement * next, path, budget)?;
                 }
                 kind => {
                     return Err(format!(
@@ -158,7 +137,7 @@ impl<'a> Scene<'a> {
             }
         }
         for child in self.related(representation)? {
-            self.walk(child, placement, path, result, budget)?;
+            self.walk(child, placement, path, budget)?;
         }
         path.remove(&representation);
         Ok(())
@@ -215,7 +194,7 @@ impl<'a> Scene<'a> {
             .ok_or_else(|| format!("representation #{representation} has no authenticated units"))
     }
     fn named(&self, id: u64, name: &str) -> Result<&Record, String> {
-        named_record(&self.records, id, name)
+        named_record(self.records, id, name)
     }
     pub(super) fn vector(&self, id: u64, kind: &str) -> Result<Vector3, String> {
         let params = parameters(self.named(id, kind)?, 2)?;

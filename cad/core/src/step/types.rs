@@ -242,22 +242,9 @@ pub(super) fn push_render_degraded_triangle(
     buffers: &mut MeshBuffers,
     points: [Point3; 3],
 ) -> Result<(), String> {
-    let normal = (points[1] - points[0]).cross(points[2] - points[0]);
-    let length = normal.x.hypot(normal.y).hypot(normal.z);
-    if !length.is_finite() || length == 0.0 {
-        return Err("fallback triangle lost its f64 area".into());
-    }
-    let normal = Point3::new(normal.x / length, normal.y / length, normal.z / length);
-    if !normal.x.is_finite() || !normal.y.is_finite() || !normal.z.is_finite() {
-        return Err("fallback triangle lost its f64 area".into());
-    }
-    for point in points {
-        crate::mesh::append_point(&mut buffers.positions, point)
-            .map_err(|_| "fallback triangle is outside the render range".to_string())?;
-        crate::mesh::append_point(&mut buffers.normals, normal)
-            .map_err(|_| "fallback triangle is outside the render range".to_string())?;
-    }
-    Ok(())
+    let normal = crate::mesh::degraded_triangle_normal(points)?;
+    crate::mesh::push_triangle_with_normal(buffers, points, normal)
+        .map_err(|_| "fallback triangle is outside the render range".to_string())
 }
 
 pub(super) fn closed_oriented_mesh(triangles: &[[Point3; 3]]) -> bool {

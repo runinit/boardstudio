@@ -3,7 +3,6 @@ use super::bands::canonical_f64_bits;
 use super::brep::wrap_angle;
 use super::brep::{
     EdgeCurve, EdgeUse, Face, FxHashMap, FxHashSet, Point3, Strip, Support, Topology, Vector3,
-    fx_map_with_capacity,
 };
 use boardstudio_contracts::ExportMeshOptions;
 use cgmath::InnerSpace;
@@ -198,43 +197,13 @@ pub(crate) fn tessellate_with_retries(
     if faces.iter().any(|face| face.triangles.is_empty()) {
         return Err("Layered tessellation left a source face empty".into());
     }
-    if !closed_oriented_shell(&faces) {
+    if !crate::model::closed_oriented_shell_triangle_iter(
+        faces.iter().flat_map(FaceMesh::triangle_points),
+        faces.iter().map(|face| face.triangles.len()).sum(),
+    ) {
         return Err("Layered tessellation has an open or inconsistently wound shell".into());
     }
     Ok((faces, attempts))
-}
-
-/// Same predicate as `mesh::closed_oriented_edges_iter` over canonical f64 vertex
-/// bits: a non-finite or degenerate triangle fails, and every undirected edge must be
-/// shared by exactly two oppositely-oriented triangles. FxHash keeps this linear
-/// whole-shell check off the STL critical path on multi-hundred-hole plates.
-fn closed_oriented_shell(faces: &[FaceMesh]) -> bool {
-    let tri_count: usize = faces.iter().map(|face| face.triangles.len()).sum();
-    let mut counts = fx_map_with_capacity(tri_count.saturating_mul(3) / 2 + 1);
-    for triangle in faces.iter().flat_map(FaceMesh::triangle_points) {
-        let mut keys = [[0u64; 3]; 3];
-        for (key, point) in keys.iter_mut().zip(triangle) {
-            if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
-                return false;
-            }
-            // Exact coordinate identity, with signed zero canonicalized; never weld a gap.
-            *key = [point.x, point.y, point.z].map(canonical_f64_bits);
-        }
-        let [k0, k1, k2] = keys;
-        for (a, b) in [(k0, k1), (k1, k2), (k2, k0)] {
-            if a == b {
-                return false;
-            }
-            let (key, direction) = if a < b { ((a, b), 1i64) } else { ((b, a), -1) };
-            let (count, orientation): &mut (u32, i64) = counts.entry(key).or_insert((0, 0));
-            *count += 1;
-            *orientation += direction;
-        }
-    }
-    !counts.is_empty()
-        && counts
-            .values()
-            .all(|&(count, orientation)| count == 2 && orientation == 0)
 }
 
 // Both f64 analysis and f32 rendering use these strips. An internal Z break

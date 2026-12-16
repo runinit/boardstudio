@@ -1,6 +1,6 @@
-use crate::step::records::{SourceRecords, source_records};
+use crate::step::records::SourceRecords;
 use std::collections::HashSet;
-use step_p21::ast::{Exchange, Name, Parameter, Record};
+use step_p21::ast::{Name, Parameter, Record};
 
 pub(super) type Records<'a> = SourceRecords<'a>;
 
@@ -12,14 +12,6 @@ pub(in crate::step) fn decode_step_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, s
         Ok(text) => std::borrow::Cow::Borrowed(text),
         Err(_) => std::borrow::Cow::Owned(bytes.iter().map(|&byte| char::from(byte)).collect()),
     }
-}
-
-pub(super) fn checked_records(exchange: &Exchange) -> Result<Records<'_>, String> {
-    let records = source_records(exchange);
-    if records.len() != exchange.data[0].entities.len() {
-        return Err("duplicate STEP entity identity".into());
-    }
-    Ok(records)
 }
 
 pub(super) fn is_shape_representation_kind(name: &str) -> bool {

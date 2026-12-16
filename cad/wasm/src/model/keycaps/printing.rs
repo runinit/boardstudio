@@ -49,10 +49,7 @@ pub(super) fn mesh_cached(
     template: &KeycapMeshTemplate,
     geometry_key: &str,
 ) -> Result<Rc<MeshData>, String> {
-    cached_printed_mesh(geometry_key, || {
-        let shell_stem = build_shell_stem(&template.shell, &template.stem)?;
-        extract_and_validate_mesh(&shell_stem)
-    })
+    cached_printed_mesh(geometry_key, || mesh(template))
 }
 
 pub(super) fn mesh_for_spec(spec: &KeycapSpec, geometry_key: &str) -> Result<Rc<MeshData>, String> {
@@ -206,6 +203,7 @@ fn import(mesh: &MeshData) -> Result<Manifold, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::buffer_bits;
     use super::*;
     use crate::model::keycaps::mesh_template::build_keycap_mesh_template;
     use boardstudio_contracts::{KeycapMount, KeycapProfile, Pose2, Vec2};
@@ -253,43 +251,19 @@ mod tests {
         let cached_b = mesh_cached(&template_b, geom_key).expect("cached cap B");
 
         assert_eq!(
-            cached_b
-                .positions
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-            uncached_b
-                .positions
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
+            buffer_bits(&cached_b.positions),
+            buffer_bits(&uncached_b.positions)
         );
         assert_eq!(
-            cached_b
-                .normals
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-            uncached_b
-                .normals
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
+            buffer_bits(&cached_b.normals),
+            buffer_bits(&uncached_b.normals)
         );
         let spec_blank = test_spec("");
         let for_a = mesh_for_spec(&spec_a, geom_key).expect("mesh_for_spec A");
         let for_blank = mesh_for_spec(&spec_blank, geom_key).expect("mesh_for_spec blank");
         assert_eq!(
-            for_a
-                .positions
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-            for_blank
-                .positions
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
+            buffer_bits(&for_a.positions),
+            buffer_bits(&for_blank.positions)
         );
     }
 

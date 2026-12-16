@@ -5,7 +5,7 @@ use super::{
     MeshData,
     mesh_template::build_keycap_mesh_template,
     printing,
-    test_support::{closed_edges, contains, cross, dot, triangles},
+    test_support::{buffer_bits, closed_edges, contains, cross, dot, triangles},
 };
 use boardstudio_contracts::KeycapSpec;
 use serde_json::{Value, json};
@@ -124,10 +124,7 @@ fn assert_roof_thickness_and_cavity(spec: &Value, mesh: &MeshData, label: &str) 
 }
 
 fn mesh_bits(mesh: &MeshData) -> (Vec<u32>, Vec<u32>) {
-    (
-        mesh.positions.iter().map(|v| v.to_bits()).collect(),
-        mesh.normals.iter().map(|v| v.to_bits()).collect(),
-    )
+    (buffer_bits(&mesh.positions), buffer_bits(&mesh.normals))
 }
 
 /// Printable DCS row 3 produces the blank shell+stem mesh regardless of legend text: closed,

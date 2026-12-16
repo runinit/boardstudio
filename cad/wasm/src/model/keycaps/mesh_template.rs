@@ -1,6 +1,6 @@
 // Local-coordinate keycap display-mesh constructor.
 
-use super::{MeshData, empty_mesh, validate};
+use super::{MeshData, validate};
 use boardstudio_contracts::{KeycapMount, KeycapSpec, keycap_roof};
 
 pub(crate) struct KeycapMeshTemplate {
@@ -60,7 +60,7 @@ fn build_shell_mesh(spec: &KeycapSpec) -> Result<MeshData, String> {
         return Err("Keycap mesh profile rings do not match".into());
     }
 
-    let mut mesh = empty_mesh();
+    let mut mesh = MeshData::default();
     let count = outer_bottom.len();
     for index in 0..count {
         let next = (index + 1) % count;
@@ -294,8 +294,8 @@ fn build_mount_meshes(
         return Err("Keycap mount does not fit below the roof".into());
     }
 
-    let mut stems = empty_mesh();
-    let mut sockets = empty_mesh();
+    let mut stems = MeshData::default();
+    let mut sockets = MeshData::default();
     match spec.mount {
         KeycapMount::Mx | KeycapMount::ChocV2 => {
             add_cross_stem(&mut stems, 0.0, 6.0, socket_depth, stem_top)?;

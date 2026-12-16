@@ -4,15 +4,22 @@ use step_p21::ast::{EntityInstance, Exchange, Name, Parameter, Record};
 pub(super) type Matrix4 = cgmath::Matrix4<f64>;
 pub(super) type SourceRecords<'a> = HashMap<u64, Vec<&'a Record>>;
 
-pub(super) fn source_records(exchange: &Exchange) -> SourceRecords<'_> {
-    exchange.data[0]
+pub(super) fn source_records(exchange: &Exchange) -> Result<SourceRecords<'_>, String> {
+    if exchange.data.len() != 1 {
+        return Err("STEP input requires exactly one DATA section".into());
+    }
+    let records: SourceRecords<'_> = exchange.data[0]
         .entities
         .iter()
         .map(|entity| match entity {
             EntityInstance::Simple { id, record } => (*id, vec![record]),
             EntityInstance::Complex { id, subsuper } => (*id, subsuper.0.iter().collect()),
         })
-        .collect()
+        .collect();
+    if records.len() != exchange.data[0].entities.len() {
+        return Err("duplicate STEP entity identity".into());
+    }
+    Ok(records)
 }
 
 pub(super) fn simple_record<'a>(
@@ -62,8 +69,8 @@ pub(super) const MAX_STEP_OCCURRENCES: usize = 1_024;
 
 #[derive(Default)]
 pub(super) struct OccurrenceBudget {
-    pub(super) traversal_steps: usize,
-    pub(super) occurrences: usize,
+    traversal_steps: usize,
+    pub(super) instances: Vec<(u64, Matrix4, u64)>,
     pub(super) seen_mappings: HashSet<u64>,
 }
 
@@ -78,13 +85,13 @@ impl OccurrenceBudget {
         Ok(())
     }
 
-    pub(super) fn emit(&mut self) -> Result<(), String> {
-        if self.occurrences == MAX_STEP_OCCURRENCES {
+    pub(super) fn emit(&mut self, instance: (u64, Matrix4, u64)) -> Result<(), String> {
+        if self.instances.len() == MAX_STEP_OCCURRENCES {
             return Err(format!(
                 "STEP occurrence limit exceeded ({MAX_STEP_OCCURRENCES} occurrences)"
             ));
         }
-        self.occurrences += 1;
+        self.instances.push(instance);
         Ok(())
     }
 }

@@ -1,10 +1,10 @@
 //! Authenticated length uncertainty attached to the owning representation context.
 use super::decode::{
-    UnitKind, checked_records, entity_ref, is_shape_representation_kind, length_measure,
-    list_params, unit_factor_mm, unit_kind,
+    Records, UnitKind, entity_ref, is_shape_representation_kind, length_measure, list_params,
+    unit_factor_mm, unit_kind,
 };
 use std::collections::HashSet;
-use step_p21::ast::{Exchange, Parameter};
+use step_p21::ast::Parameter;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepUncertainty {
@@ -35,13 +35,9 @@ impl StepPrecision {
     }
 }
 
-pub(in crate::step) fn resolve(exchange: &Exchange) -> Result<Vec<StepPrecision>, String> {
-    if exchange.data.len() != 1 {
-        return Err("precision requires one DATA section".into());
-    }
-    let records = checked_records(exchange)?;
+pub(in crate::step) fn resolve(records: &Records<'_>) -> Result<Vec<StepPrecision>, String> {
     let mut result = Vec::new();
-    for (id, parts) in &records {
+    for (id, parts) in records {
         let Some(representation) = parts.iter().find(|r| is_shape_representation_kind(&r.name))
         else {
             continue;
@@ -142,7 +138,7 @@ pub(in crate::step) fn resolve(exchange: &Exchange) -> Result<Vec<StepPrecision>
                     continue;
                 }
                 let value = length_measure(&measure[0])?;
-                let factor = unit_factor_mm(unit_id, &records, &mut HashSet::new())?;
+                let factor = unit_factor_mm(unit_id, records, &mut HashSet::new())?;
                 let millimetres = value * factor;
                 if !millimetres.is_finite() || millimetres <= 0. {
                     return Err("invalid physical uncertainty".into());
