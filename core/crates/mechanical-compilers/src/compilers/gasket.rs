@@ -53,7 +53,7 @@ pub(super) fn compile(ctx: &CompileContext<'_>, spec: GasketSpec<'_>) -> Compile
     let (integrated, sheet_bottom, middle_frame) =
         crate::mechanical::rules::rigid_flags(ctx.config);
 
-    build_base_enclosure(ctx, true, integrated, sheet_bottom, middle_frame, &mut out);
+    build_base_enclosure(ctx, integrated, sheet_bottom, middle_frame, &mut out);
 
     let mut plate_contours = ctx.plate_contours.to_vec();
     let mut nominal_plate_contours = Vec::new();

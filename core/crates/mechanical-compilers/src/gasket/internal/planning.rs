@@ -32,7 +32,6 @@ struct SupportSpec {
     fit_error: Option<String>,
     placement: Option<GasketPlacement>,
     pair_id: Option<String>,
-    mirror_axis: Option<f64>,
     unlinked: bool,
 }
 
@@ -390,7 +389,7 @@ impl InternalGasket<'_> {
             z: self.env.contact,
             thickness: self.env.compressed,
             pair_id: spec.pair_id,
-            mirror_axis: spec.mirror_axis,
+            mirror_axis: None,
             unlinked: spec.unlinked,
         }
     }
@@ -737,7 +736,7 @@ impl InternalGasket<'_> {
         for support in gasket_out
             .supports
             .iter_mut()
-            .filter(|support| support.pair_id.is_some() && support.mirror_axis.is_none())
+            .filter(|support| support.pair_id.is_some())
         {
             // Supports without a placement are invalid placeholders that
             // already carry their own fit error.

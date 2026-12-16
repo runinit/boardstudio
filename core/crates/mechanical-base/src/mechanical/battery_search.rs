@@ -97,48 +97,31 @@ pub fn battery_candidate_key(battery: &MechanicalBattery) -> CandidateKey {
     )
 }
 
-fn quant_f(v: f64) -> i64 {
+// Preserve the sign of non-finite inputs, including signed NaNs.
+fn rounded_key(v: f64, scaled: f64) -> i64 {
     if v.is_finite() {
-        (v * 1000.0).round() as i64
+        scaled.round() as i64
     } else if v.is_sign_negative() {
         i64::MIN
     } else {
         i64::MAX
     }
+}
+
+fn quant_f(v: f64) -> i64 {
+    rounded_key(v, v * 1000.0)
 }
 
 fn quant_height(v: f64) -> i64 {
-    if v.is_finite() {
-        (v / HEIGHT_TOLERANCE_MM).round() as i64
-    } else if v.is_sign_negative() {
-        i64::MIN
-    } else {
-        i64::MAX
-    }
+    rounded_key(v, v / HEIGHT_TOLERANCE_MM)
 }
 
 fn quant_metric(v: f64) -> i64 {
-    if v.is_finite() {
-        (v * 100_000.0).round() as i64
-    } else if v.is_sign_negative() {
-        i64::MIN
-    } else {
-        i64::MAX
-    }
+    rounded_key(v, v * 100_000.0)
 }
 
 fn quant_tenth(v: f64) -> i64 {
-    if v.is_finite() {
-        (v * 10.0).round() as i64
-    } else if v.is_sign_negative() {
-        i64::MIN
-    } else {
-        i64::MAX
-    }
-}
-
-fn candidate_key(battery: &MechanicalBattery) -> CandidateKey {
-    battery_candidate_key(battery)
+    rounded_key(v, v * 10.0)
 }
 
 fn deterministic_excluded_centers(excluded: &HashSet<CandidateKey>) -> Vec<Vec2> {
@@ -512,6 +495,43 @@ pub fn search_best_battery_placement_excluding(
     let angles = resolve_candidate_angles(ctx, options);
     let size_pairs = candidate_size_pairs(options);
 
+    // Screen the bare envelope before expanding exits, then the full cable keepout.
+    let probe_clearance =
+        |battery: &MechanicalBattery,
+         footprint: fn(&MechanicalBattery, Option<&SlopedUnderside>, f64) -> Vec<Vec2>| {
+            let points = footprint(battery, sloped_for_footprint, margin);
+            if mounts
+                .iter()
+                .any(|mount| mount_hits_battery_access(&points, mount))
+                || !polygon_within_contours(&points, ctx.board_contours)
+                || (ctx.gasket_mode
+                    && ctx.base_board_contours.is_some_and(|base| {
+                        !polygon_within_contours(
+                            &footprint(battery, sloped_for_footprint, base_margin),
+                            base,
+                        )
+                    }))
+            {
+                return None;
+            }
+            let bounds = points_bounds(&points);
+            if !query
+                .unknown_obstacles_in_ranges(&points, bounds, &[under_pcb_range])
+                .is_empty()
+            {
+                return None;
+            }
+            let (top, _) = query.battery_ceiling_z(&points, bounds, clearance);
+            if !options.follow_underside
+                && !query
+                    .all_overlaps_excluding_battery(&points, bounds, top - options.size.z, top)
+                    .is_empty()
+            {
+                return None;
+            }
+            Some((points, top))
+        };
+
     let cheap_eval = |positions: &[Vec2]| -> Vec<CoarseEntry> {
         let mut results = Vec::new();
         for &at in positions {
@@ -525,48 +545,7 @@ pub fn search_best_battery_placement_excluding(
                         angle_deg,
                         BatteryPlacement::Manual,
                     );
-                    let body_points =
-                        effective_battery_envelope(&probe, sloped_for_footprint, margin);
-                    if mounts
-                        .iter()
-                        .any(|mount| mount_hits_battery_access(&body_points, mount))
-                    {
-                        continue;
-                    }
-                    if !polygon_within_contours(&body_points, ctx.board_contours)
-                        || (ctx.gasket_mode
-                            && ctx.base_board_contours.is_some_and(|base| {
-                                !polygon_within_contours(
-                                    &effective_battery_envelope(
-                                        &probe,
-                                        sloped_for_footprint,
-                                        base_margin,
-                                    ),
-                                    base,
-                                )
-                            }))
-                    {
-                        continue;
-                    }
-                    let body_bounds = points_bounds(&body_points);
-                    if !query
-                        .unknown_obstacles_in_ranges(&body_points, body_bounds, &[under_pcb_range])
-                        .is_empty()
-                    {
-                        continue;
-                    }
-                    let (body_top, _) =
-                        query.battery_ceiling_z(&body_points, body_bounds, clearance);
-                    if !options.follow_underside
-                        && !query
-                            .all_overlaps_excluding_battery(
-                                &body_points,
-                                body_bounds,
-                                body_top - options.size.z,
-                                body_top,
-                            )
-                            .is_empty()
-                    {
+                    if probe_clearance(&probe, effective_battery_envelope).is_none() {
                         continue;
                     }
                     for cable_exit in candidate_exits(at, Vec2 { x, y }, angle_deg, options) {
@@ -581,53 +560,11 @@ pub fn search_best_battery_placement_excluding(
                             angle_deg,
                             BatteryPlacement::Manual,
                         );
-                        let keepout_points =
-                            effective_battery_keepout(&battery, sloped_for_footprint, margin);
-                        if mounts
-                            .iter()
-                            .any(|mount| mount_hits_battery_access(&keepout_points, mount))
-                        {
+                        let Some((keepout_points, top)) =
+                            probe_clearance(&battery, effective_battery_keepout)
+                        else {
                             continue;
-                        }
-                        if !polygon_within_contours(&keepout_points, ctx.board_contours)
-                            || (ctx.gasket_mode
-                                && ctx.base_board_contours.is_some_and(|base| {
-                                    !polygon_within_contours(
-                                        &effective_battery_keepout(
-                                            &battery,
-                                            sloped_for_footprint,
-                                            base_margin,
-                                        ),
-                                        base,
-                                    )
-                                }))
-                        {
-                            continue;
-                        }
-                        let bounds = points_bounds(&keepout_points);
-                        if !query
-                            .unknown_obstacles_in_ranges(
-                                &keepout_points,
-                                bounds,
-                                &[under_pcb_range],
-                            )
-                            .is_empty()
-                        {
-                            continue;
-                        }
-                        let (top, _) = query.battery_ceiling_z(&keepout_points, bounds, clearance);
-                        if !options.follow_underside
-                            && !query
-                                .all_overlaps_excluding_battery(
-                                    &keepout_points,
-                                    bounds,
-                                    top - options.size.z,
-                                    top,
-                                )
-                                .is_empty()
-                        {
-                            continue;
-                        }
+                        };
                         let gain = wedge.as_ref().map_or(flat_gain, |sloped| {
                             if options.follow_underside {
                                 sloped.sloped_battery_wedge_gain(&battery, c.bottom_thickness)
@@ -658,39 +595,30 @@ pub fn search_best_battery_placement_excluding(
                 }
             }
         }
+        results.retain(|entry| !excluded.contains(&battery_candidate_key(&entry.battery)));
         results
     };
 
     let inset = options.size.x.min(options.size.y) * 0.5 + margin;
     let desired_clear = inset + 3.0;
     let near = options.reference_pose.map(|r| r.at);
-    let coarse_positions = battery_candidate_positions(
-        ctx.board_contours,
-        ctx.base_board_contours,
-        controllers,
-        inset,
-        desired_clear,
-        near,
-        4.0,
-    );
-    stats.coarse_positions_tested = coarse_positions.len();
-    let mut ran_fine_grid = false;
-    let mut coarse = cheap_eval(&coarse_positions);
-    coarse.retain(|entry| !excluded.contains(&candidate_key(&entry.battery)));
-    if coarse.is_empty() {
-        ran_fine_grid = true;
-        let fine_positions = battery_candidate_positions(
+    let mut grid = |step| {
+        let positions = battery_candidate_positions(
             ctx.board_contours,
             ctx.base_board_contours,
             controllers,
             inset,
             desired_clear,
             near,
-            1.25,
+            step,
         );
-        stats.coarse_positions_tested += fine_positions.len();
-        coarse = cheap_eval(&fine_positions);
-        coarse.retain(|entry| !excluded.contains(&candidate_key(&entry.battery)));
+        stats.coarse_positions_tested += positions.len();
+        cheap_eval(&positions)
+    };
+    let mut coarse = grid(4.0);
+    let ran_fine_grid = coarse.is_empty();
+    if ran_fine_grid {
+        coarse = grid(1.25);
     }
     if coarse.is_empty() {
         return BatterySearchOutcome {
@@ -721,17 +649,18 @@ pub fn search_best_battery_placement_excluding(
                 .iter()
                 .all(|&c| distance(c, pt) >= 4.0 - 1e-6)
     };
-    let mut by_floor = coarse.clone();
-    by_floor.sort_by(|a, b| {
+    let cmp_away_first = |a: &CoarseEntry, b: &CoarseEntry| {
         away_from_excluded(b.battery.at)
             .cmp(&away_from_excluded(a.battery.at))
             .then_with(|| cmp_coarse_floor(a, b))
-    });
+    };
+    let mut by_floor = coarse.clone();
+    by_floor.sort_by(cmp_away_first);
 
     let mut finalists: Vec<MechanicalBattery> = Vec::new();
     let mut seen: HashSet<CandidateKey> = excluded.clone();
     let mut push_finalist = |battery: &MechanicalBattery| {
-        if seen.insert(candidate_key(battery)) {
+        if seen.insert(battery_candidate_key(battery)) {
             finalists.push(battery.clone());
         }
     };
@@ -774,7 +703,7 @@ pub fn search_best_battery_placement_excluding(
         }
     }
     if options.reference_pose.is_some() {
-        let mut by_disp = coarse.clone();
+        let mut by_disp = coarse;
         by_disp.sort_by(|a, b| {
             away_from_excluded(b.battery.at)
                 .cmp(&away_from_excluded(a.battery.at))
@@ -816,7 +745,6 @@ pub fn search_best_battery_placement_excluding(
         stats.refined_positions_tested += local.len();
         refined_pool.extend(cheap_eval(&local));
     }
-    refined_pool.retain(|entry| !excluded.contains(&candidate_key(&entry.battery)));
     refined_pool.sort_by(cmp_coarse_floor);
     for entry in refined_pool.iter().take(16) {
         push_finalist(&entry.battery);
@@ -831,21 +759,14 @@ pub fn search_best_battery_placement_excluding(
         }
     }
 
-    let mut evaluated: HashSet<CandidateKey> = excluded.clone();
     let mut tried_centers: Vec<Vec2> = Vec::new();
     let mut ranked = Vec::new();
-    let evaluate_one = |candidate: MechanicalBattery,
-                        evaluated: &mut HashSet<CandidateKey>,
-                        stats: &mut BatterySearchStats,
-                        ranked: &mut Vec<RankedBatteryCandidate>|
-     -> bool {
-        if !evaluated.insert(candidate_key(&candidate)) {
-            return false;
-        }
+    let mut evaluate_one = |candidate: MechanicalBattery,
+                            ranked: &mut Vec<RankedBatteryCandidate>| {
         stats.exact_solves += 1;
         let fit = solve_battery_fit(ctx, Some(&candidate), query);
         if !fit.findings.is_empty() || !fit.enclosure_height_mm.is_finite() {
-            return true;
+            return;
         }
         let min_clearance_mm = horizontal_clearance_mm(
             ctx,
@@ -870,7 +791,6 @@ pub fn search_best_battery_placement_excluding(
             min_clearance_mm,
             displacement_mm,
         });
-        true
     };
 
     for candidate in finalists {
@@ -880,136 +800,88 @@ pub fn search_best_battery_placement_excluding(
         {
             tried_centers.push(candidate.at);
         }
-        evaluate_one(candidate, &mut evaluated, &mut stats, &mut ranked);
+        evaluate_one(candidate, &mut ranked);
     }
 
     const MAX_CONTINUATION_EXACT_SOLVES: usize = 128;
     const TARGET_CONTINUATION_FEASIBLE: usize = 12;
     const MAX_FINE_FALLBACK_SOLVES: usize = 64;
 
+    // Finalists are already unique. Only newly solved poses consume a pass budget,
+    // including infeasible solves. Spacing is local to the supplied set of centers.
+    let mut evaluate_pass = |pools: [&[CoarseEntry]; 2],
+                             mut spacing: Option<(&mut Vec<Vec2>, f64)>,
+                             solves: &mut usize,
+                             cap: usize,
+                             target: usize,
+                             ranked: &mut Vec<RankedBatteryCandidate>| {
+        for entry in pools.into_iter().flatten() {
+            if *solves >= cap || ranked.len() >= target {
+                break;
+            }
+            let key = battery_candidate_key(&entry.battery);
+            if seen.contains(&key) {
+                continue;
+            }
+            if let Some((centers, stride)) = &mut spacing {
+                let at = entry.battery.at;
+                if !centers.iter().all(|&c| distance(c, at) >= *stride - 1e-6) {
+                    continue;
+                }
+                centers.push(at);
+            }
+            seen.insert(key);
+            evaluate_one(entry.battery.clone(), ranked);
+            *solves += 1;
+        }
+    };
+    let wide_stride = (options.size.x.min(options.size.y) * 0.75).clamp(8.0, 24.0);
     if ranked.is_empty() || (!excluded.is_empty() && ranked.len() < TARGET_CONTINUATION_FEASIBLE) {
-        let mut cont_solves = 0usize;
+        let mut cont_solves = 0;
         // Pass 1a: jump across unseen wide regions first so large blocked clusters never
         // exhaust the budget before reaching alternate feasible zones on the board.
-        let wide_stride = (options.size.x.min(options.size.y) * 0.75).clamp(8.0, 24.0);
-        let mut wide_centers = tried_centers.clone();
-        for entry in by_floor.iter() {
-            if cont_solves >= MAX_CONTINUATION_EXACT_SOLVES / 2
-                || ranked.len() >= TARGET_CONTINUATION_FEASIBLE
-            {
-                break;
-            }
-            if evaluated.contains(&candidate_key(&entry.battery)) {
-                continue;
-            }
-            if wide_centers
-                .iter()
-                .all(|&c| distance(c, entry.battery.at) >= wide_stride - 1e-6)
-            {
-                wide_centers.push(entry.battery.at);
-                if evaluate_one(
-                    entry.battery.clone(),
-                    &mut evaluated,
-                    &mut stats,
-                    &mut ranked,
-                ) {
-                    cont_solves += 1;
-                }
-            }
-        }
-        // Pass 1b: explore remaining unseen 4 mm spatial regions (best floor first).
-        let mut distinct_centers = tried_centers.clone();
-        for entry in by_floor.iter().chain(refined_pool.iter()) {
-            if cont_solves >= MAX_CONTINUATION_EXACT_SOLVES
-                || ranked.len() >= TARGET_CONTINUATION_FEASIBLE
-            {
-                break;
-            }
-            if evaluated.contains(&candidate_key(&entry.battery)) {
-                continue;
-            }
-            if distinct_centers
-                .iter()
-                .all(|&c| distance(c, entry.battery.at) >= 4.0 - 1e-6)
-            {
-                distinct_centers.push(entry.battery.at);
-                if evaluate_one(
-                    entry.battery.clone(),
-                    &mut evaluated,
-                    &mut stats,
-                    &mut ranked,
-                ) {
-                    cont_solves += 1;
-                }
-            }
-        }
-        // Pass 2: sweep remaining unseen coarse/refined candidates if still empty or < target.
-        for entry in refined_pool.iter().chain(by_floor.iter()) {
-            if cont_solves >= MAX_CONTINUATION_EXACT_SOLVES
-                || ranked.len() >= TARGET_CONTINUATION_FEASIBLE
-            {
-                break;
-            }
-            if evaluate_one(
-                entry.battery.clone(),
-                &mut evaluated,
-                &mut stats,
-                &mut ranked,
-            ) {
-                cont_solves += 1;
-            }
-        }
+        evaluate_pass(
+            [&by_floor, &[]],
+            Some((&mut tried_centers.clone(), wide_stride)),
+            &mut cont_solves,
+            MAX_CONTINUATION_EXACT_SOLVES / 2,
+            TARGET_CONTINUATION_FEASIBLE,
+            &mut ranked,
+        );
+        // Reset to finalist centers for the 4 mm pass, then sweep refined poses first.
+        evaluate_pass(
+            [&by_floor, &refined_pool],
+            Some((&mut tried_centers.clone(), 4.0)),
+            &mut cont_solves,
+            MAX_CONTINUATION_EXACT_SOLVES,
+            TARGET_CONTINUATION_FEASIBLE,
+            &mut ranked,
+        );
+        evaluate_pass(
+            [&refined_pool, &by_floor],
+            None,
+            &mut cont_solves,
+            MAX_CONTINUATION_EXACT_SOLVES,
+            TARGET_CONTINUATION_FEASIBLE,
+            &mut ranked,
+        );
     }
 
     if !ran_fine_grid && (ranked.is_empty() || !excluded.is_empty()) {
-        let fine_positions = battery_candidate_positions(
-            ctx.board_contours,
-            ctx.base_board_contours,
-            controllers,
-            inset,
-            desired_clear,
-            near,
-            1.25,
-        );
-        stats.coarse_positions_tested += fine_positions.len();
-        let mut fine_pool = cheap_eval(&fine_positions);
-        fine_pool.retain(|entry| !excluded.contains(&candidate_key(&entry.battery)));
-        fine_pool.sort_by(|a, b| {
-            away_from_excluded(b.battery.at)
-                .cmp(&away_from_excluded(a.battery.at))
-                .then_with(|| cmp_coarse_floor(a, b))
-        });
-        let fine_start_len = ranked.len();
-        let mut fine_solves = 0usize;
-        let mut distinct_centers = tried_centers.clone();
+        let mut fine_pool = grid(1.25);
+        fine_pool.sort_by(cmp_away_first);
+        let mut fine_solves = 0;
+        let mut distinct_centers = tried_centers;
         if !excluded.is_empty() {
-            let distant_cap = MAX_FINE_FALLBACK_SOLVES / 2;
-            let distant_target = fine_start_len + TARGET_CONTINUATION_FEASIBLE / 2;
-            let wide_stride = (options.size.x.min(options.size.y) * 0.75).clamp(8.0, 24.0);
-            let mut distant_centers = tried_centers.clone();
-            for entry in &fine_pool {
-                if fine_solves >= distant_cap || ranked.len() >= distant_target {
-                    break;
-                }
-                if evaluated.contains(&candidate_key(&entry.battery)) {
-                    continue;
-                }
-                if distant_centers
-                    .iter()
-                    .all(|&c| distance(c, entry.battery.at) >= wide_stride - 1e-6)
-                {
-                    distant_centers.push(entry.battery.at);
-                    distinct_centers.push(entry.battery.at);
-                    if evaluate_one(
-                        entry.battery.clone(),
-                        &mut evaluated,
-                        &mut stats,
-                        &mut ranked,
-                    ) {
-                        fine_solves += 1;
-                    }
-                }
-            }
+            let distant_target = ranked.len() + TARGET_CONTINUATION_FEASIBLE / 2;
+            evaluate_pass(
+                [&fine_pool, &[]],
+                Some((&mut distinct_centers, wide_stride)),
+                &mut fine_solves,
+                MAX_FINE_FALLBACK_SOLVES / 2,
+                distant_target,
+                &mut ranked,
+            );
         }
         // When exclusions exist, also sweep highest-scoring off-4 mm fine pockets near
         // excluded coarse centers so narrow clear pockets are never skipped. Compute the
@@ -1019,45 +891,25 @@ pub fn search_best_battery_placement_excluding(
         } else {
             ranked.len() + TARGET_CONTINUATION_FEASIBLE
         };
-        let mut nearby_fine = fine_pool;
         if !excluded.is_empty() {
-            nearby_fine.sort_by(cmp_coarse_floor);
+            fine_pool.sort_by(cmp_coarse_floor);
         }
-        for entry in &nearby_fine {
-            if fine_solves >= MAX_FINE_FALLBACK_SOLVES || ranked.len() >= nearby_target {
-                break;
-            }
-            if evaluated.contains(&candidate_key(&entry.battery)) {
-                continue;
-            }
-            if distinct_centers
-                .iter()
-                .all(|&c| distance(c, entry.battery.at) >= 1.25 - 1e-6)
-            {
-                distinct_centers.push(entry.battery.at);
-                if evaluate_one(
-                    entry.battery.clone(),
-                    &mut evaluated,
-                    &mut stats,
-                    &mut ranked,
-                ) {
-                    fine_solves += 1;
-                }
-            }
-        }
-        for entry in &nearby_fine {
-            if fine_solves >= MAX_FINE_FALLBACK_SOLVES || ranked.len() >= nearby_target {
-                break;
-            }
-            if evaluate_one(
-                entry.battery.clone(),
-                &mut evaluated,
-                &mut stats,
-                &mut ranked,
-            ) {
-                fine_solves += 1;
-            }
-        }
+        evaluate_pass(
+            [&fine_pool, &[]],
+            Some((&mut distinct_centers, 1.25)),
+            &mut fine_solves,
+            MAX_FINE_FALLBACK_SOLVES,
+            nearby_target,
+            &mut ranked,
+        );
+        evaluate_pass(
+            [&fine_pool, &[]],
+            None,
+            &mut fine_solves,
+            MAX_FINE_FALLBACK_SOLVES,
+            nearby_target,
+            &mut ranked,
+        );
     }
 
     finish_search_outcome(options, stats, ranked)
@@ -1163,7 +1015,7 @@ pub fn search_best_under_controller_placement(
                             part_id: target.part_id.into(),
                         },
                     );
-                    if !evaluated.insert(candidate_key(&candidate)) {
+                    if !evaluated.insert(battery_candidate_key(&candidate)) {
                         continue;
                     }
                     // Cheap corridor precheck before the exact solve.

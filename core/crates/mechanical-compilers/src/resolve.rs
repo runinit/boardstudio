@@ -994,6 +994,25 @@ fn resolve_pipeline(
     };
     let (mut effective_config, incompatible_switches) =
         stages::select_effective_config(document, config);
+    let publish_fallback = |resolver: &mut MechanicalResolver<'_>,
+                            contours: &[Contour],
+                            frame: &[Contour],
+                            keepouts: &mut KeepoutMap| {
+        populate_live_placement(
+            resolver,
+            contours,
+            frame,
+            keepouts,
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+    };
     let mut resolver = MechanicalResolver {
         document,
         config: &effective_config,
@@ -1024,20 +1043,7 @@ fn resolve_pipeline(
                 } else {
                     contours.to_vec()
                 };
-            populate_live_placement(
-                &mut resolver,
-                contours,
-                &fallback_frame,
-                &mut keepouts,
-                None,
-                Vec::new(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                None,
-                None,
-            );
+            publish_fallback(&mut resolver, contours, &fallback_frame, &mut keepouts);
         }
         return (resolver.result, None, stage1_only());
     };
@@ -1115,20 +1121,7 @@ fn resolve_pipeline(
     )
     else {
         if run_finalize_and_live {
-            populate_live_placement(
-                &mut resolver,
-                contours,
-                &frame_contours,
-                &mut keepouts,
-                None,
-                Vec::new(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                None,
-                None,
-            );
+            publish_fallback(&mut resolver, contours, &frame_contours, &mut keepouts);
         }
         return (resolver.result, None, stage1_only());
     };

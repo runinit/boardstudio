@@ -11,7 +11,7 @@ pub(super) fn compile(ctx: &CompileContext<'_>) -> CompiledEnclosure {
         crate::mechanical::rules::rigid_flags(ctx.config);
     let has_middle_frame = sheet_bottom && middle_frame && !integrated;
 
-    build_base_enclosure(ctx, false, integrated, sheet_bottom, middle_frame, &mut out);
+    build_base_enclosure(ctx, integrated, sheet_bottom, middle_frame, &mut out);
     if sheet_bottom {
         push_spacer_bodies(ctx, &mut out);
     }
