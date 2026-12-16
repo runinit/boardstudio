@@ -1854,6 +1854,86 @@ mod open_regression_tests {
         doc
     }
 
+    #[test]
+    fn stored_layout_links_cannot_enter_history() {
+        let mut engine = CoreEngine::new();
+        let accepted = engine.open(split42_like()).unwrap().document;
+        let mut legacy = accepted.clone();
+        legacy.layouts[1].mirror_link = Some(LayoutMirrorLink {
+            source_id: "left".into(),
+            axis_x: 0.0,
+            split_gap: Some(40.0),
+            spacing: Some(45.0),
+            correspondences: vec![],
+            exceptions: vec![],
+        });
+        assert!(engine.open(legacy.clone()).is_err());
+        for operation in [
+            EditOperation::SetLayout {
+                layout: legacy.layouts[1].clone(),
+            },
+            EditOperation::ReplaceDocument {
+                document: Box::new(legacy),
+            },
+        ] {
+            assert!(
+                engine
+                    .commit_edit(EditCommand {
+                        base_revision: accepted.revision,
+                        transaction_id: "legacy".into(),
+                        phase: EditPhase::Commit,
+                        target_ids: vec![],
+                        operation,
+                    })
+                    .is_err()
+            );
+        }
+        assert_eq!(engine.snapshot().unwrap().document, accepted);
+        assert!(engine.undo().is_err());
+    }
+
+    #[test]
+    fn anchored_add_projects_one_counterpart_and_undo_removes_both() {
+        let mut engine = CoreEngine::new();
+        let before = engine.open(split42_like()).unwrap().document;
+        let mut rev = before.revision;
+        let added = commit_op(
+            &mut engine,
+            &mut rev,
+            EditOperation::AddAnchoredMatrix {
+                id: "thumb".into(),
+                anchor: MatrixAnchor {
+                    matrix_id: "left-main".into(),
+                    row: 1,
+                    column: 2,
+                    follow: Follow::default(),
+                    aggregate: None,
+                },
+            },
+        )
+        .document;
+        assert_eq!(added.layouts[0].matrix_ids, ["left-main", "thumb"]);
+        assert!(added.layouts[1].matrix_ids.is_empty());
+        assert_eq!(added.matrices.len(), before.matrices.len() + 1);
+        let projected = engine.resolved.geometry();
+        let right = &projected.layouts[1].matrix_ids;
+        assert_eq!(right.len(), 2);
+        let thumb = projected
+            .matrices
+            .iter()
+            .find(|m| m.id == right[1])
+            .unwrap();
+        let anchor = thumb.anchor.as_ref().unwrap();
+        assert_eq!(
+            (&anchor.matrix_id, anchor.row, anchor.column),
+            (&right[0], 1, 2)
+        );
+        let mut undone = engine.undo().unwrap().document;
+        undone.revision = before.revision;
+        assert_eq!(undone, before);
+        assert_eq!(engine.resolved.geometry().layouts[1].matrix_ids.len(), 1);
+    }
+
     fn single_matrix_like(name: &str, rows: u32, columns: u32, origin: Vec2) -> ProjectDoc {
         let mut engine = CoreEngine::new();
         let opened = engine.open(shell(name, false)).unwrap();

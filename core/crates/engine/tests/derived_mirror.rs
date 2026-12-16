@@ -146,6 +146,26 @@ fn version_and_linked_target_errors_preserve_the_accepted_snapshot() {
 }
 
 #[test]
+fn projected_matrix_keeps_cell_offset_and_reflects_companions_once() {
+    let mut doc = document();
+    doc.matrices.push(
+        serde_json::from_value(json!({
+            "id":"keys","rows":1,"columns":1,"pitch":{"x":19,"y":19},
+            "origin":{"x":3,"y":4},"definitionId":"switch","partIds":[],"boardId":"source",
+            "cells":[{"row":0,"column":0,"enabled":true,"offset":{"x":3,"y":0},
+                "assemblies":[{"id":"diode","definitionId":"diode",
+                    "offset":{"x":2,"y":5},"rotation":15}]}]
+        }))
+        .unwrap(),
+    );
+    let projected = boardstudio_core_mirrored_half::project_document(&doc);
+    let cell = &projected.geometry().matrices[1].cells[0];
+    assert_eq!(cell.offset, Some(Vec2 { x: 3.0, y: 0.0 }));
+    assert_eq!(cell.assemblies[0].offset, Vec2 { x: -2.0, y: 5.0 });
+    assert_eq!(cell.assemblies[0].rotation, Some(-15.0));
+}
+
+#[test]
 fn projection_reflects_matrix_geometry_outline_and_keycap_settings() {
     use boardstudio_core_mirrored_half::project_document;
 
