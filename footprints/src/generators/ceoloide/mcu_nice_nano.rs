@@ -6,13 +6,12 @@
 //! Author: @infused-kim + @ceoloide improvements
 use std::collections::BTreeMap;
 
-use super::mcu_promicro;
+use super::mcu_promicro::{self, Board};
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
-use crate::sexpr_writer::Drill;
-use crate::types::{PartKind, Vec2};
+use crate::types::PartKind;
 use boardstudio_contracts::{PortInterface, SocketLayout};
 use serde_json::Value;
 
@@ -57,21 +56,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
 
 /// USB-C access interface at the connector drawing edge.
 pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
-    vec![PortInterface {
-        id: "usb-c".into(),
-        label: "USB-C".into(),
-        at: Vec2 {
-            x: -0.127,
-            y: 18.034,
-        },
-        out: Vec2 { x: 0.0, y: 1.0 },
-        width: 10.0,
-        z_bottom: 1.5,
-        height: 4.5,
-        corner_radius: 1.5,
-        max_reach: None,
-        cable_access: None,
-    }]
+    mcu_promicro::usb_port("usb-c", "USB-C", [-0.127, 18.034], 10.0, 1.5)
 }
 
 /// Universal mounting contact groups (Wave 1A A2): the two required ProMicro
@@ -80,36 +65,7 @@ pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterfa
 /// never join a group. Extra `pad-{index}` IDs follow the shared emission
 /// ordering after the socket rows, aligned with the X-sorted positions.
 pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
-    let reversible = mcu_promicro::reversible_from_parameters(parameters);
-    let only_required = mcu_promicro::only_required_from_parameters(parameters);
-    let mut groups = mcu_promicro::base_socket_groups(reversible, only_required);
-    if !mcu_promicro::extra_pins_enabled(parameters) {
-        return Some(SocketLayout { groups });
-    }
-    let invert = mcu_promicro::invert_pins_from_parameters(parameters);
-    let s = if invert { 1.0 } else { -1.0 };
-    let total_rows = mcu_promicro::total_row_pads(reversible, only_required);
-    // Emission order with pad indices, mirroring `body`: pads 25-27 then 28-29.
-    let mut extra_emission: Vec<(f64, f64, usize)> = Vec::new();
-    if !reversible || only_required {
-        extra_emission.extend(
-            [(s * 5.08, 10.16), (s * 2.54, 10.16), (0.0, 10.16)]
-                .into_iter()
-                .enumerate()
-                .map(|(offset, (x, y))| (x, y, total_rows + offset)),
-        );
-    }
-    if reversible && only_required {
-        let base = total_rows + extra_emission.len();
-        extra_emission.extend(
-            [(-s * 5.08, 10.16), (-s * 2.54, 10.16)]
-                .into_iter()
-                .enumerate()
-                .map(|(offset, (x, y))| (x, y, base + offset)),
-        );
-    }
-    groups.extend(mcu_promicro::optional_contact_group(extra_emission));
-    Some(SocketLayout { groups })
+    Some(mcu_promicro::layout_for(parameters, Some(Board::NiceNano)))
 }
 
 const USB_LINES: &str =
@@ -136,60 +92,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     mcu_promicro::render_promicro_body(
         p,
         "ceoloide:mcu_nice_nano",
-        9,
+        Board::NiceNano,
         (USB_LINES, -18.034),
         [moff, mscale, mrot],
-        |w, p, invert_pins| {
-            let s = if invert_pins { 1.0 } else { -1.0 };
-            if p.flag("include_extra_pins")
-                && (!p.flag("reversible") || p.flag("only_required_jumpers"))
-            {
-                w.tht(
-                    "25",
-                    "circle",
-                    [s * 5.08, 10.16],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P101")),
-                )
-                .tht(
-                    "26",
-                    "circle",
-                    [s * 2.54, 10.16],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P102")),
-                )
-                .tht(
-                    "27",
-                    "circle",
-                    [0.0, 10.16],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P107")),
-                );
-            }
-            if p.flag("include_extra_pins")
-                && p.flag("reversible")
-                && p.flag("only_required_jumpers")
-            {
-                w.tht(
-                    "28",
-                    "circle",
-                    [-s * 5.08, 10.16],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P101")),
-                )
-                .tht(
-                    "29",
-                    "circle",
-                    [-s * 2.54, 10.16],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P102")),
-                );
-            }
-        },
     )
 }

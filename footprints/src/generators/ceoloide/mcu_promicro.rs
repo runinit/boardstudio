@@ -58,61 +58,69 @@ const PAD_B: &str = "\"B.Cu\" \"B.Paste\" \"B.Mask\"";
 /// interface still describes the shared board edge for saved definitions that
 /// reference the source directly.
 pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    usb_port("usb", "USB", [0.0, 16.51], 9.0, 1.2)
+}
+
+pub(super) fn usb_port(
+    id: &str,
+    label: &str,
+    [x, y]: [f64; 2],
+    width: f64,
+    corner_radius: f64,
+) -> Vec<PortInterface> {
     vec![PortInterface {
-        id: "usb".into(),
-        label: "USB".into(),
-        at: Vec2 { x: 0.0, y: 16.51 },
+        id: id.into(),
+        label: label.into(),
+        at: Vec2 { x, y },
         out: Vec2 { x: 0.0, y: 1.0 },
-        width: 9.0,
+        width,
         z_bottom: 1.5,
         height: 4.5,
-        corner_radius: 1.2,
+        corner_radius,
         max_reach: None,
         cable_access: None,
     }]
 }
 
-/// Read a boolean generator parameter with a `false` default.
-fn flag_from_parameters(parameters: &BTreeMap<String, Value>, name: &str) -> bool {
-    parameters
-        .get(name)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// Read the `side` generator parameter (`F` default).
-fn side_from_parameters(parameters: &BTreeMap<String, Value>) -> &str {
-    parameters
-        .get("side")
-        .and_then(Value::as_str)
-        .unwrap_or("F")
-}
-
-/// Mirror of [`invert_pins`] for registry-level layout resolution (Wave 1A).
-/// Determines whether extra-pin columns flip sides; the two main socket rows
-/// stay at fixed X ±7.62 mm regardless.
-pub(crate) fn invert_pins_from_parameters(parameters: &BTreeMap<String, Value>) -> bool {
-    let (side, rev, rm) = (
-        side_from_parameters(parameters),
-        flag_from_parameters(parameters, "reversible"),
-        flag_from_parameters(parameters, "reverse_mount"),
-    );
+/// The two main rows stay at fixed X ±7.62 mm even when pin columns flip.
+fn invert_pins(side: &str, rev: bool, rm: bool) -> bool {
     (side == "B" && !rm && !rev) || (side == "F" && rm && !rev) || (!rm && rev)
 }
 
-/// Whether the merged parameters enable the optional extra-pin pads.
-pub(crate) fn extra_pins_enabled(parameters: &BTreeMap<String, Value>) -> bool {
-    flag_from_parameters(parameters, "include_extra_pins")
+#[derive(Clone, Copy)]
+pub(super) enum Board {
+    NiceNano,
+    SuperMini,
 }
 
-/// Whether the merged parameters enable reversible jumper builds.
-pub(crate) fn reversible_from_parameters(parameters: &BTreeMap<String, Value>) -> bool {
-    flag_from_parameters(parameters, "reversible")
+impl Board {
+    /// Keep the copper and optional contact IDs in the same emission order.
+    /// Reversible SuperMini skips pin 27, leaving a gap between its two pairs.
+    fn extra_pins(
+        self,
+        invert: bool,
+        reversible: bool,
+    ) -> impl Iterator<Item = (&'static str, &'static str, [f64; 2])> {
+        let s = if invert { 1.0 } else { -1.0 };
+        let (outer, inner, center, y) = match self {
+            Self::NiceNano => (s * 5.08, s * 2.54, 0.0, 10.16),
+            Self::SuperMini => (s * 4.54, s * 2.0, -s * 0.54, -13.2548 + 25.4),
+        };
+        let include_center = !reversible || matches!(self, Self::NiceNano);
+        [
+            Some(("25", "P101", [outer, y])),
+            Some(("26", "P102", [inner, y])),
+            include_center.then_some(("27", "P107", [center, y])),
+            reversible.then_some(("28", "P101", [-outer, y])),
+            reversible.then_some(("29", "P102", [-inner, y])),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
-/// Whether the merged parameters restrict jumpers to the required rows.
-pub(crate) fn only_required_from_parameters(parameters: &BTreeMap<String, Value>) -> bool {
-    flag_from_parameters(parameters, "only_required_jumpers")
+fn include_extras(enabled: bool, reversible: bool, only_required: bool) -> bool {
+    enabled && (!reversible || only_required)
 }
 
 /// Jumper pads per reversible row: 2 vias plus 8 SMD/chevron pads, matching
@@ -129,7 +137,7 @@ fn row_has_jumpers(reversible: bool, only_required: bool, row: usize) -> bool {
 /// Pad index of the left socket pad in `row`; the right pad is `+1`.
 /// Counts prior rows' socket pads plus jumper pads so `pad-{index}` IDs match
 /// `geometry::geometry` emission order without re-rendering.
-pub(crate) fn row_socket_base(reversible: bool, only_required: bool, row: usize) -> usize {
+fn row_socket_base(reversible: bool, only_required: bool, row: usize) -> usize {
     let mut base = 0;
     for prior in 0..row {
         base += SOCKET_PADS_PER_ROW;
@@ -140,13 +148,8 @@ pub(crate) fn row_socket_base(reversible: bool, only_required: bool, row: usize)
     base
 }
 
-/// Total pads emitted by the 12 socket rows, before extras.
-pub(crate) fn total_row_pads(reversible: bool, only_required: bool) -> usize {
-    row_socket_base(reversible, only_required, SOCKET_ROW_COUNT)
-}
-
 /// KiCad Y (down) to footprint-local Y (up), mirroring `geometry::point`.
-pub(crate) fn footprint_y(kicad_y: f64) -> f64 {
+fn footprint_y(kicad_y: f64) -> f64 {
     -kicad_y
 }
 
@@ -155,7 +158,7 @@ pub(crate) fn footprint_y(kicad_y: f64) -> f64 {
 /// Positions follow emission order (row 0 first); in Y-up that runs toward
 /// -Y, so `orientation_deg` is -90. Each position carries its actual
 /// `pad-{index}` ID from the shared emission ordering.
-pub(crate) fn base_socket_groups(reversible: bool, only_required: bool) -> Vec<SocketContactGroup> {
+fn base_socket_groups(reversible: bool, only_required: bool) -> Vec<SocketContactGroup> {
     [(-SOCKET_ROW_X_MM, "left", 0), (SOCKET_ROW_X_MM, "right", 1)]
         .map(|(x, id, side_offset)| {
             let mut positions = Vec::with_capacity(SOCKET_ROW_COUNT);
@@ -190,12 +193,7 @@ pub(crate) fn base_socket_groups(reversible: bool, only_required: bool) -> Vec<S
 
 /// Finalize the optional `"extra"` contact group from KiCad `(x, y, pad_index)`
 /// emission entries. Sort by KiCad X then Y before converting to footprint-local Y-up.
-pub(crate) fn optional_contact_group(
-    mut extra_emission: Vec<(f64, f64, usize)>,
-) -> Option<SocketContactGroup> {
-    if extra_emission.is_empty() {
-        return None;
-    }
+fn optional_contact_group(mut extra_emission: Vec<(f64, f64, usize)>) -> SocketContactGroup {
     extra_emission.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     let positions = extra_emission
         .iter()
@@ -210,7 +208,7 @@ pub(crate) fn optional_contact_group(
         .collect::<Vec<_>>();
     #[allow(clippy::cast_possible_truncation)]
     let populated = positions.len() as u32;
-    Some(SocketContactGroup {
+    SocketContactGroup {
         id: "extra".into(),
         pad_ids,
         positions,
@@ -220,18 +218,45 @@ pub(crate) fn optional_contact_group(
         populated_count: populated,
         construction: SocketConstruction::Strip,
         requirement: SocketRequirement::Optional,
-    })
+    }
 }
 
 /// Socket layout for the legacy shared `ceoloide/mcu_promicro` source: the two
 /// required mounting rows with no extras.
 pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
-    Some(SocketLayout {
-        groups: base_socket_groups(
-            reversible_from_parameters(parameters),
-            only_required_from_parameters(parameters),
-        ),
-    })
+    Some(layout_for(parameters, None))
+}
+
+pub(super) fn layout_for(
+    parameters: &BTreeMap<String, Value>,
+    board: Option<Board>,
+) -> SocketLayout {
+    let flag = |name: &str| {
+        parameters
+            .get(name)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let reversible = flag("reversible");
+    let only_required = flag("only_required_jumpers");
+    let mut groups = base_socket_groups(reversible, only_required);
+    if let Some(board) = board
+        && include_extras(flag("include_extra_pins"), reversible, only_required)
+    {
+        let side = parameters
+            .get("side")
+            .and_then(Value::as_str)
+            .unwrap_or("F");
+        let invert = invert_pins(side, reversible, flag("reverse_mount"));
+        let base = row_socket_base(reversible, only_required, SOCKET_ROW_COUNT);
+        let extras = board
+            .extra_pins(invert, reversible)
+            .enumerate()
+            .map(|(i, (_, _, [x, y]))| (x, y, base + i))
+            .collect();
+        groups.push(optional_contact_group(extras));
+    }
+    SocketLayout { groups }
 }
 
 pub(crate) fn pin_label(p: &RenderContext<'_>, pin: &str) -> String {
@@ -536,11 +561,6 @@ fn emit_socket_row(
     Ok(())
 }
 
-pub(crate) fn invert_pins(p: &RenderContext<'_>) -> bool {
-    let (side, rev, rm) = (p.side(), p.flag("reversible"), p.flag("reverse_mount"));
-    (side == "B" && !rm && !rev) || (side == "F" && rm && !rev) || (!rm && rev)
-}
-
 pub(crate) fn reject_inverted_jumpers(source: &str, p: &RenderContext<'_>) -> Result<()> {
     if p.flag("invert_jumpers_position") {
         return Err(GeneratorError::rejected(
@@ -552,15 +572,19 @@ pub(crate) fn reject_inverted_jumpers(source: &str, p: &RenderContext<'_>) -> Re
     Ok(())
 }
 
-pub(crate) fn render_promicro_body(
+pub(super) fn render_promicro_body(
     p: &RenderContext<'_>,
     fp_name: &str,
-    extra_pin_row: usize,
+    board: Board,
     (usb_lines, usb_top): (&str, f64),
     model: [[f64; 3]; 3],
-    emit_extra_pins: impl FnOnce(&mut SexprWriter, &RenderContext<'_>, bool),
 ) -> Result<String> {
-    let (reversible, invert, rot) = (p.flag("reversible"), invert_pins(p), p.rotation());
+    let (reversible, rot) = (p.flag("reversible"), p.rotation());
+    let invert = invert_pins(p.side(), reversible, p.flag("reverse_mount"));
+    let extra_pin_row = match board {
+        Board::NiceNano => 9,
+        Board::SuperMini => 10,
+    };
     let mut w = SexprWriter::kicad7(32 * 1024, rot);
     w.fp_head(fp_name, side_layer(p.side(), "Cu"), p)
         .ref_prop(p, [0.0, -15.0], Some(rot), side_layer(p.side(), "SilkS"))
@@ -603,7 +627,28 @@ pub(crate) fn render_promicro_body(
             );
         }
     }
-    emit_extra_pins(&mut w, p, invert);
+    if include_extras(
+        p.flag("include_extra_pins"),
+        reversible,
+        p.flag("only_required_jumpers"),
+    ) {
+        for (name, pin, [x, y]) in board.extra_pins(invert, reversible) {
+            let net = Some(p.net(pin));
+            if matches!((board, name), (Board::SuperMini, "26" | "29")) {
+                // The SuperMini goldens retain trailing zeros on these X coordinates.
+                w.pad_raw_x(
+                    name,
+                    "thru_hole",
+                    "circle",
+                    (&format!("{x:.2}"), y),
+                    [1.7, 1.7],
+                    ("\"*.Cu\" \"*.Mask\"", Some(1.0), net),
+                );
+            } else {
+                w.tht(name, "circle", [x, y], [1.7, 1.7], Drill::Circle(1.0), net);
+            }
+        }
+    }
 
     if reversible && p.flag("show_instructions") {
         let arrow = if p.flag("reverse_mount") {
