@@ -29,3 +29,14 @@ use super::*;
 
 #[path = "tests/placement.rs"]
 mod placement;
+
+fn stock(outer: crate::model::ExactRing, z_max: f64) -> crate::model::BodyOp {
+    crate::model::BodyOp::Extrude {
+        id: "stock".into(),
+        outer,
+        holes: vec![],
+        z_min: 0.0,
+        z_max,
+        semantic: None,
+    }
+}

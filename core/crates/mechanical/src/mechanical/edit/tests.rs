@@ -1964,6 +1964,44 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
 
 #[test]
 fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors() {
+    fn apply_with_contours(
+        doc: &mut ProjectDoc,
+        board_contours: &[BoardContours],
+        target: MechanicalTarget,
+        change: MechanicalChange,
+    ) {
+        apply(
+            doc,
+            board_contours,
+            &MechanicalEdit {
+                target,
+                change,
+                mounting_hole: Some(Box::new(mounting_hole_template())),
+            },
+        )
+        .unwrap();
+    }
+    fn resolved_right_rail(
+        doc: &ProjectDoc,
+        board_contours: &[BoardContours],
+    ) -> crate::model::ResolvedMagneticRail {
+        let (eff_right, right_c) = crate::mechanical::inputs::effective_document_with_contours(
+            doc,
+            &MechanicalTarget::Instance {
+                instance_id: "right".into(),
+            },
+            board_contours,
+        )
+        .unwrap();
+        let resolved_right = crate::mechanical::resolve(&eff_right, &right_c);
+        let rail = resolved_right
+            .magnetic_rails
+            .into_iter()
+            .find(|r| r.id == "rail:shared")
+            .expect("resolved right rail");
+        assert_eq!(rail.fit_error, None);
+        rail
+    }
     let setup = || -> (ProjectDoc, Vec<BoardContours>, String) {
         let (mut doc, left_contours) = crate::test_support::rectangle_gasket_fixture();
         doc.boards[0].id = "board-left".into();
@@ -2009,22 +2047,18 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
             vec![left_inst, right_inst],
             HardwareTransport::None,
         ));
-        apply(
+        apply_with_contours(
             &mut doc,
             &board_contours,
-            &MechanicalEdit {
-                target: board_target_for("board-left"),
-                change: MechanicalChange::Pair(PairChange::Link {
-                    pair_id: "pair-split".into(),
-                    members: ["left".into(), "right".into()],
-                    mapping: pose(0.0, 0.0, 0.0),
-                    construction_source: "left".into(),
-                    correspondences: Vec::new(),
-                }),
-                mounting_hole: Some(Box::new(mounting_hole_template())),
-            },
-        )
-        .unwrap();
+            board_target_for("board-left"),
+            MechanicalChange::Pair(PairChange::Link {
+                pair_id: "pair-split".into(),
+                members: ["left".into(), "right".into()],
+                mapping: pose(0.0, 0.0, 0.0),
+                construction_source: "left".into(),
+                correspondences: Vec::new(),
+            }),
+        );
 
         let (eff_left, left_c) = crate::mechanical::inputs::effective_document_with_contours(
             &doc,
@@ -2039,29 +2073,23 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
             .into_iter()
             .find(|r| r.normal.y < -0.5)
             .expect("left bottom rail");
-        apply(
+        apply_with_contours(
             &mut doc,
             &board_contours,
-            &MechanicalEdit {
-                target: MechanicalTarget::Instance {
-                    instance_id: "left".into(),
-                },
-                change: MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
-                    rails: vec![MagneticRailAnchor {
-                        id: "rail:shared".into(),
-                        region_id: seed_left.region_id,
-                        outline_key: seed_left.outline_key.clone(),
-                        anchor: seed_left.anchor,
-                        length: Some(seed_left.length),
-                        placement: Some(GasketPlacement::User),
-                        unlinked: false,
-                        suppressed: false,
-                    }],
-                }),
-                mounting_hole: Some(Box::new(mounting_hole_template())),
-            },
-        )
-        .unwrap();
+            instance_target(),
+            MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
+                rails: vec![MagneticRailAnchor {
+                    id: "rail:shared".into(),
+                    region_id: seed_left.region_id,
+                    outline_key: seed_left.outline_key.clone(),
+                    anchor: seed_left.anchor,
+                    length: Some(seed_left.length),
+                    placement: Some(GasketPlacement::User),
+                    unlinked: false,
+                    suppressed: false,
+                }],
+            }),
+        );
         (doc, board_contours, seed_left.outline_key)
     };
     fn board_target_for(board_id: &str) -> MechanicalTarget {
@@ -2072,61 +2100,37 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
 
     // 1. MakeFeatureLocal on derived right half materializes right-contour anchor with fit_error == None.
     let (mut doc_local, board_contours, left_outline_key) = setup();
-    apply(
+    apply_with_contours(
         &mut doc_local,
         &board_contours,
-        &MechanicalEdit {
-            target: MechanicalTarget::Instance {
-                instance_id: "right".into(),
-            },
-            change: MechanicalChange::Pair(PairChange::MakeFeatureLocal {
-                feature_id: "rail:shared".into(),
-                instance_id: "right".into(),
-            }),
-            mounting_hole: Some(Box::new(mounting_hole_template())),
+        MechanicalTarget::Instance {
+            instance_id: "right".into(),
         },
-    )
-    .unwrap();
+        MechanicalChange::Pair(PairChange::MakeFeatureLocal {
+            feature_id: "rail:shared".into(),
+            instance_id: "right".into(),
+        }),
+    );
     let local_right = rails_of(stored_instance(&doc_local, "right"));
     assert_eq!(local_right.len(), 1);
     assert_ne!(
         local_right[0].outline_key, left_outline_key,
         "local anchor must rewrite outline_key for destination right half"
     );
-    let (eff_right, right_c) = crate::mechanical::inputs::effective_document_with_contours(
-        &doc_local,
-        &MechanicalTarget::Instance {
-            instance_id: "right".into(),
-        },
-        &board_contours,
-    )
-    .unwrap();
-    let resolved_right = crate::mechanical::resolve(&eff_right, &right_c);
-    let resolved_rail = resolved_right
-        .magnetic_rails
-        .iter()
-        .find(|r| r.id == "rail:shared")
-        .expect("resolved local right rail");
-    assert_eq!(resolved_rail.fit_error, None);
+    let resolved_rail = resolved_right_rail(&doc_local, &board_contours);
     assert_eq!(local_right[0].outline_key, resolved_rail.outline_key);
 
     // 2. OmitFeatureMember on author left transfers authorship to right in right's contour frame.
     let (mut doc_omit, board_contours, left_outline_key) = setup();
-    apply(
+    apply_with_contours(
         &mut doc_omit,
         &board_contours,
-        &MechanicalEdit {
-            target: MechanicalTarget::Instance {
-                instance_id: "left".into(),
-            },
-            change: MechanicalChange::Pair(PairChange::OmitFeatureMember {
-                feature_id: "rail:shared".into(),
-                instance_id: "left".into(),
-            }),
-            mounting_hole: Some(Box::new(mounting_hole_template())),
-        },
-    )
-    .unwrap();
+        instance_target(),
+        MechanicalChange::Pair(PairChange::OmitFeatureMember {
+            feature_id: "rail:shared".into(),
+            instance_id: "left".into(),
+        }),
+    );
     let feature = pairs(&doc_omit)[0]
         .features
         .iter()
@@ -2137,62 +2141,22 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
         panic!("expected rail value");
     };
     assert_ne!(transferred.outline_key, left_outline_key);
-    let (eff_right, right_c) = crate::mechanical::inputs::effective_document_with_contours(
-        &doc_omit,
-        &MechanicalTarget::Instance {
-            instance_id: "right".into(),
-        },
-        &board_contours,
-    )
-    .unwrap();
-    let resolved_right = crate::mechanical::resolve(&eff_right, &right_c);
-    assert_eq!(
-        resolved_right
-            .magnetic_rails
-            .iter()
-            .find(|r| r.id == "rail:shared")
-            .unwrap()
-            .fit_error,
-        None
-    );
+    resolved_right_rail(&doc_omit, &board_contours);
 
     // 3. UnlinkMirrorPair materializes destination-local rail on right half with fit_error == None.
     let (mut doc_unlink, board_contours, left_outline_key) = setup();
-    apply(
+    apply_with_contours(
         &mut doc_unlink,
         &board_contours,
-        &MechanicalEdit {
-            target: MechanicalTarget::Instance {
-                instance_id: "left".into(),
-            },
-            change: MechanicalChange::Pair(PairChange::Unlink {
-                instance_id: "left".into(),
-            }),
-            mounting_hole: Some(Box::new(mounting_hole_template())),
-        },
-    )
-    .unwrap();
+        instance_target(),
+        MechanicalChange::Pair(PairChange::Unlink {
+            instance_id: "left".into(),
+        }),
+    );
     let unlinked_right = rails_of(stored_instance(&doc_unlink, "right"));
     assert_eq!(unlinked_right.len(), 1);
     assert_ne!(unlinked_right[0].outline_key, left_outline_key);
-    let (eff_right, right_c) = crate::mechanical::inputs::effective_document_with_contours(
-        &doc_unlink,
-        &MechanicalTarget::Instance {
-            instance_id: "right".into(),
-        },
-        &board_contours,
-    )
-    .unwrap();
-    let resolved_right = crate::mechanical::resolve(&eff_right, &right_c);
-    assert_eq!(
-        resolved_right
-            .magnetic_rails
-            .iter()
-            .find(|r| r.id == "rail:shared")
-            .unwrap()
-            .fit_error,
-        None
-    );
+    resolved_right_rail(&doc_unlink, &board_contours);
 }
 
 #[test]
@@ -2485,6 +2449,15 @@ fn probed_auto_closure_ids() -> Vec<String> {
         .collect()
 }
 
+fn left_closure_ids(doc: &ProjectDoc) -> Vec<String> {
+    instance_config(doc, "left")
+        .effective_closure_mounts()
+        .unwrap()
+        .into_iter()
+        .map(|m| m.mount.id)
+        .collect()
+}
+
 #[test]
 fn initialize_closures_promotes_source_mount_colliding_with_stale_pair_feature_id() {
     let doc = assert_foreign_pair_initializes(
@@ -2500,15 +2473,7 @@ fn initialize_closures_promotes_source_mount_colliding_with_stale_pair_feature_i
             ));
         },
     );
-    assert_eq!(
-        instance_config(&doc, "left")
-            .effective_closure_mounts()
-            .unwrap()
-            .iter()
-            .map(|m| m.mount.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["closure-legacy_2"]
-    );
+    assert_eq!(left_closure_ids(&doc), vec!["closure-legacy_2"]);
 }
 
 #[test]
@@ -2553,15 +2518,7 @@ fn initialize_closures_promotes_source_mount_avoiding_local_member_id_reservatio
             ));
         },
     );
-    assert_eq!(
-        instance_config(&doc, "left")
-            .effective_closure_mounts()
-            .unwrap()
-            .iter()
-            .map(|m| m.mount.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["closure-legacy_2"]
-    );
+    assert_eq!(left_closure_ids(&doc), vec!["closure-legacy_2"]);
 }
 
 #[test]
@@ -2573,12 +2530,7 @@ fn initialize_closures_proposals_avoid_omitted_member_id_reservation() {
             MechanicalFeatureState::Omitted,
         ));
     });
-    let ids: Vec<String> = instance_config(&doc, "left")
-        .effective_closure_mounts()
-        .unwrap()
-        .into_iter()
-        .map(|m| m.mount.id)
-        .collect();
+    let ids = left_closure_ids(&doc);
     assert!(!ids.contains(&reserved_auto_id), "{ids:?}");
     assert!(ids.contains(&format!("{reserved_auto_id}_2")), "{ids:?}");
 }
@@ -2814,7 +2766,8 @@ fn gasket_document() -> ProjectDoc {
 
 #[test]
 fn gasket_support_placement_validates_associations_and_dimensions() {
-    let valid = || support_anchor("board:0", "board", "key", 0.25, Some(20.0), Some(3.0));
+    let sized = |length, width| support_anchor("board:0", "board", "key", 0.25, length, width);
+    let valid = || sized(Some(20.0), Some(3.0));
     for (name, anchors, field) in [
         (
             "empty region",
@@ -2831,54 +2784,14 @@ fn gasket_support_placement_validates_associations_and_dimensions() {
             vec![support_anchor("board:0", "board", "", 0.25, None, None)],
             "outline",
         ),
-        (
-            "zero length",
-            vec![support_anchor(
-                "board:0",
-                "board",
-                "key",
-                0.25,
-                Some(0.0),
-                None,
-            )],
-            "length",
-        ),
-        (
-            "negative length",
-            vec![support_anchor(
-                "board:0",
-                "board",
-                "key",
-                0.25,
-                Some(-1.0),
-                None,
-            )],
-            "length",
-        ),
+        ("zero length", vec![sized(Some(0.0), None)], "length"),
+        ("negative length", vec![sized(Some(-1.0), None)], "length"),
         (
             "non-finite length",
-            vec![support_anchor(
-                "board:0",
-                "board",
-                "key",
-                0.25,
-                Some(f64::NAN),
-                None,
-            )],
+            vec![sized(Some(f64::NAN), None)],
             "length",
         ),
-        (
-            "narrow width",
-            vec![support_anchor(
-                "board:0",
-                "board",
-                "key",
-                0.25,
-                None,
-                Some(0.2),
-            )],
-            "width",
-        ),
+        ("narrow width", vec![sized(None, Some(0.2))], "width"),
         (
             "anchor range",
             vec![support_anchor("board:0", "board", "key", 1.5, None, None)],
@@ -3336,10 +3249,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
 fn closure_insert_preset_clamps_to_the_shorter_insert() {
     // Stretch the thread start and lead-in past a short insert, then apply
     // the m2-3 insert preset through the architecture hardware.
-    fn preset_architecture(doc: &ProjectDoc) -> EnclosureArchitecture {
-        let mut hardware = screw_hardware(doc).clone();
-        hardware.thread_start = 4.5;
-        hardware.seat_lead_depth = 4.0;
+    fn preset_architecture(hardware: InternalClosureHardware) -> EnclosureArchitecture {
         let hardware = hardware
             .with_insert_preset("m2-3")
             .expect("a known insert preset");
@@ -3353,10 +3263,11 @@ fn closure_insert_preset_clamps_to_the_shorter_insert() {
         architecture
     }
 
-    let mut doc = document();
-    doc.mechanical.as_mut().unwrap().architecture =
-        EnclosureArchitecture::plate_tab_gasket_default();
-    let architecture = preset_architecture(&doc);
+    let mut doc = gasket_document();
+    let mut hardware = screw_hardware(&doc).clone();
+    hardware.thread_start = 4.5;
+    hardware.seat_lead_depth = 4.0;
+    let architecture = preset_architecture(hardware);
     apply_change(&mut doc, MechanicalChange::SetArchitecture(architecture)).unwrap();
     let hardware = screw_hardware(&doc);
     assert_eq!(hardware.insert_length, 3.0);
@@ -3366,25 +3277,8 @@ fn closure_insert_preset_clamps_to_the_shorter_insert() {
     assert_close(hardware.seat_lead_depth, 3.45);
 
     // A same-size preset leaves healthy values alone.
-    fn plain_preset_architecture(doc: &ProjectDoc) -> EnclosureArchitecture {
-        let hardware = screw_hardware(doc)
-            .clone()
-            .with_insert_preset("m2-3")
-            .expect("a known insert preset");
-        let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
-        if let EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
-            *closure = CaseClosureSpec::Screws {
-                hardware_id: None,
-                hardware: Box::new(hardware),
-            };
-        }
-        architecture
-    }
-
-    let mut doc = document();
-    doc.mechanical.as_mut().unwrap().architecture =
-        EnclosureArchitecture::plate_tab_gasket_default();
-    let architecture = plain_preset_architecture(&doc);
+    let mut doc = gasket_document();
+    let architecture = preset_architecture(screw_hardware(&doc).clone());
     apply_change(&mut doc, MechanicalChange::SetArchitecture(architecture)).unwrap();
     let hardware = screw_hardware(&doc);
     assert_eq!(hardware.thread_start, 0.2);

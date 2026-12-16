@@ -8,6 +8,17 @@ use crate::test_support::{
     two_piece_spec, wedge_and_trim,
 };
 
+#[track_caller]
+fn resolve_unblocked(doc: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
+    let assembly = crate::mechanical::resolve(doc, contours);
+    assert!(
+        !assembly.generation_blocked,
+        "blocked: {:?}",
+        assembly.diagnostics
+    );
+    assembly
+}
+
 #[test]
 fn union_retains_enclosed_voids_and_degenerate_rings_create_no_tracks() {
     let base = rectangle(0., 0., 2., 10.);
@@ -599,12 +610,7 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
         CaseClosureSpec::default_screws(),
         None,
     ));
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     assert!(
         assembly
             .diagnostics
@@ -814,12 +820,7 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
     ));
     doc.parts.retain(|part| part.id != "b");
     doc.boards[0].part_ids.retain(|id| id != "b");
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     let bottom = body(&assembly, "bottom");
     let (outer_lo, outer_hi) = crate::geometry2d::contour_bounds(&bottom.contours);
     let cavity_ring = bottom
@@ -865,12 +866,7 @@ fn gasket_alignment_lip_lowers_to_stepped_exact_shells() {
         }),
         None,
     ));
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     // The upper gasket seat doubles as the default parting plane.
     let seam = 5.0 + 2.0 * (1.0 - 0.15);
     let (z_min, z_max, inset) = step_rabbet(body(&assembly, "bottom"));
@@ -905,12 +901,7 @@ fn plateless_validates_switch_and_stabilizer_retention() {
         units: 2.0,
         rotation: None,
     }]);
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     for id in ["plateless-switch-retention", "plateless-stabilizers"] {
         assert!(
             assembly
@@ -938,12 +929,7 @@ fn oring_builds_one_interfering_ring_per_physical_half() {
         plate_gasket(GasketStyle::ORing, CaseClosureSpec::default_screws(), None),
     );
     let contours = split_contours();
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     let cords: Vec<_> = assembly
         .case
         .bodies
@@ -982,12 +968,7 @@ fn oring_builds_one_interfering_ring_per_physical_half() {
 fn magnet_closure_honors_per_half_minimum_and_blind_roofs() {
     let (doc, contours) =
         switched_board(plate_gasket(GasketStyle::PoronStrip, magnets(2.1, 6), None));
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     assert_eq!(
         assembly
             .suggested_mounts
@@ -1013,12 +994,7 @@ fn screw_lands_clear_the_swept_tab_envelope() {
         PlateMode::Plated,
         CaseClosureSpec::default_screws(),
     ));
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     // Closure rails stay outside the swept PCB + tab + lateral envelope.
     let bottom = body(&assembly, "bottom");
     let lands: Vec<_> = BodyDetails::read_features(&bottom.body)
@@ -1053,12 +1029,7 @@ fn split_floating_pcb_gasket_synthesizes_tabs_and_magnets_per_half() {
         pcb_gasket(PlateMode::Plated, magnets(2.1, 4)),
     );
     let contours = split_contours();
-    let assembly = crate::mechanical::resolve(&doc, &contours);
-    assert!(
-        !assembly.generation_blocked,
-        "blocked: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_unblocked(&doc, &contours);
     assert!(
         assembly
             .diagnostics
@@ -1263,12 +1234,7 @@ fn unmodeled_closures_warn_and_fall_back_to_screws() {
         },
     ] {
         let (doc, contours) = switched_board(plate_gasket(GasketStyle::PoronStrip, closure, None));
-        let assembly = crate::mechanical::resolve(&doc, &contours);
-        assert!(
-            !assembly.generation_blocked,
-            "blocked: {:?}",
-            assembly.diagnostics
-        );
+        let assembly = resolve_unblocked(&doc, &contours);
         assert!(
             assembly
                 .diagnostics
