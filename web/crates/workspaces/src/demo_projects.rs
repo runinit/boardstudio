@@ -176,6 +176,66 @@ fn demo_matrix(id: &str, name: Option<&str>, rows: u32, columns: u32, origin: Ve
     }
 }
 
+fn demo_part(id: &str, reference: &str, definition_id: String, at: Vec2, rotation: f64) -> Part {
+    Part {
+        id: id.into(),
+        reference: reference.into(),
+        definition_id,
+        pose: Pose2 { at, rotation },
+        side: Side::Front,
+        keycap: None,
+        outline: None,
+        anchor: None,
+        locked: None,
+        generator_parameters: Default::default(),
+        properties: Default::default(),
+    }
+}
+
+fn demo_layout(id: &str, name: &str, matrix_ids: &[&str], part_ids: &[&str]) -> Layout {
+    Layout {
+        id: id.into(),
+        name: name.into(),
+        board_id: "demo-board".into(),
+        matrix_ids: matrix_ids.iter().map(|id| id.to_string()).collect(),
+        part_ids: part_ids.iter().map(|id| id.to_string()).collect(),
+        mirror_link: None,
+    }
+}
+
+/// Attach standalone parts to the demo board and its PartEnvelope outline.
+fn attach_demo_parts(doc: &mut ProjectDoc, part_ids: &[&str]) {
+    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
+        board
+            .part_ids
+            .extend(part_ids.iter().map(|id| id.to_string()));
+    }
+    for feature in &mut doc.outline {
+        if let OutlineFeature::PartEnvelope {
+            part_ids: envelope, ..
+        } = feature
+        {
+            for id in part_ids {
+                if !envelope.iter().any(|existing| existing == id) {
+                    envelope.push(id.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn set_demo_architecture(architecture: EnclosureArchitecture) -> EditOperation {
+    EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: MechanicalTarget::Board {
+                board_id: "demo-board".into(),
+            },
+            change: MechanicalChange::SetArchitecture(architecture),
+            mounting_hole: None,
+        }),
+    }
+}
+
 fn single_matrix(
     name: &str,
     rows: u32,
@@ -196,14 +256,8 @@ fn single_matrix(
         matrix: m,
         definitions: None,
     })?;
-    doc.layouts.push(Layout {
-        id: "layout".into(),
-        name: "Main".into(),
-        board_id: "demo-board".into(),
-        matrix_ids: vec!["main".into()],
-        part_ids: vec![],
-        mirror_link: None,
-    });
+    doc.layouts
+        .push(demo_layout("layout", "Main", &["main"], &[]));
     let (mut doc, transforms) = b.commit(EditOperation::ReplaceDocument {
         document: Box::new(doc),
     })?;
@@ -303,38 +357,20 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         definitions: None,
     })?;
     // Place nice!nano v2 controller inboard of col 0 with USB-C facing the top-rear edge (+Y).
-    let mcu_part = Part {
-        id: "mcu-left".into(),
-        reference: "U1".into(),
-        definition_id: mcu_def_id,
-        pose: Pose2 {
-            at: Vec2 {
-                // Keep the rear wall within cable reach and clear floating PCB travel.
-                x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
-                y: 15.0,
-            },
-            rotation: 0.0,
+    // Keep the rear wall within cable reach and clear floating PCB travel.
+    doc.parts.push(demo_part(
+        "mcu-left",
+        "U1",
+        mcu_def_id,
+        Vec2 {
+            x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
+            y: 15.0,
         },
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        anchor: None,
-        locked: None,
-        generator_parameters: Default::default(),
-        properties: Default::default(),
-    };
-    doc.parts.push(mcu_part);
-    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
-        board.part_ids.push("mcu-left".into());
-    }
-    doc.layouts.push(Layout {
-        id: "left".into(),
-        name: "Left".into(),
-        board_id: "demo-board".into(),
-        matrix_ids: vec!["left-main".into()],
-        part_ids: vec!["mcu-left".into()],
-        mirror_link: None,
-    });
+        0.0,
+    ));
+    attach_demo_parts(&mut doc, &["mcu-left"]);
+    doc.layouts
+        .push(demo_layout("left", "Left", &["left-main"], &["mcu-left"]));
     b.commit(EditOperation::ReplaceDocument {
         document: Box::new(doc),
     })?;
@@ -393,39 +429,21 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
     // Per-key diodes live on each cell's `assemblies` list (`MatrixAssembly { id: "diode", ... }`)
     // so they follow key moves/rotations, swap cleanly per key, and mirror onto the right half.
     // Add a side reset switch below the MCU (mirrored via the `right` MirroredPair).
-    doc.parts.push(Part {
-        id: "reset-left".into(),
-        reference: "RST1".into(),
-        definition_id: reset_def_id,
-        pose: Pose2 {
-            at: Vec2 {
-                x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
-                y: -6.5,
-            },
-            rotation: 90.0,
+    doc.parts.push(demo_part(
+        "reset-left",
+        "RST1",
+        reset_def_id,
+        Vec2 {
+            x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
+            y: -6.5,
         },
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        anchor: None,
-        locked: None,
-        generator_parameters: Default::default(),
-        properties: Default::default(),
-    });
-    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
-        board.part_ids.push("reset-left".into());
-    }
+        90.0,
+    ));
+    attach_demo_parts(&mut doc, &["reset-left"]);
     if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == "left") {
         layout.part_ids.push("reset-left".into());
     }
-    doc.layouts.push(Layout {
-        id: "right".into(),
-        name: "Right".into(),
-        board_id: "demo-board".into(),
-        matrix_ids: vec![],
-        part_ids: vec![],
-        mirror_link: None,
-    });
+    doc.layouts.push(demo_layout("right", "Right", &[], &[]));
     doc.mirrored_pairs.push(MirroredPair {
         id: "right".into(),
         source: MirrorDestination::SameBoardLayout("left".into()),
@@ -436,30 +454,12 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         },
         overrides: vec![],
     });
-    // Include the MCU and reset switch in the generated PartEnvelope alongside the switch matrices.
-    for feature in &mut doc.outline {
-        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature {
-            for id in ["mcu-left", "reset-left"] {
-                if !part_ids.iter().any(|existing| existing == id) {
-                    part_ids.push(id.into());
-                }
-            }
-        }
-    }
     let (_, transforms) = b.commit(EditOperation::ReplaceDocument {
         document: Box::new(doc),
     })?;
     // Split 42 opens as Plate-Tab Gasket so the PCBs have no protruding
     // `BoardStudio:GasketTab` (`GT*`) parts or mounting holes by default.
-    let (mut doc, _) = b.commit(EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: "demo-board".into(),
-            },
-            change: MechanicalChange::SetArchitecture(split42_gasket_default()),
-            mounting_hole: None,
-        }),
-    })?;
+    let (mut doc, _) = b.commit(set_demo_architecture(split42_gasket_default()))?;
     doc.keymap = Some(default_split42_keymap(&doc, &transforms));
     doc.keycaps = Some(boardstudio_model::model::KeycapConfiguration::default());
     doc.revision = 0;
@@ -490,57 +490,25 @@ fn try_stress_grid(name: &str, rows: u32, cols: u32) -> Result<ProjectDoc, Strin
     // so USB-C exits cleanly along +Y without overlapping any switch courtyard.
     let right_x = ((cols.saturating_sub(1)) as f64) * DEMO_PITCH.x * 0.5;
     let top_y = ((rows.saturating_sub(1)) as f64) * DEMO_PITCH.y * 0.5;
-    doc.parts.push(Part {
-        id: "mcu-main".into(),
-        reference: "U1".into(),
-        definition_id: mcu_def_id,
-        pose: Pose2 {
-            at: Vec2 {
-                x: right_x + 20.0,
-                y: top_y - 6.4,
-            },
-            rotation: 0.0,
+    doc.parts.push(demo_part(
+        "mcu-main",
+        "U1",
+        mcu_def_id,
+        Vec2 {
+            x: right_x + 20.0,
+            y: top_y - 6.4,
         },
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        anchor: None,
-        locked: None,
-        generator_parameters: Default::default(),
-        properties: Default::default(),
-    });
-    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
-        board.part_ids.push("mcu-main".into());
-    }
-    doc.layouts.push(Layout {
-        id: "layout".into(),
-        name: "Main".into(),
-        board_id: "demo-board".into(),
-        matrix_ids: vec!["main".into()],
-        part_ids: vec!["mcu-main".into()],
-        mirror_link: None,
-    });
-    for feature in &mut doc.outline {
-        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature
-            && !part_ids.iter().any(|existing| existing == "mcu-main")
-        {
-            part_ids.push("mcu-main".into());
-        }
-    }
+        0.0,
+    ));
+    attach_demo_parts(&mut doc, &["mcu-main"]);
+    doc.layouts
+        .push(demo_layout("layout", "Main", &["main"], &["mcu-main"]));
     let (_, transforms) = b.commit(EditOperation::ReplaceDocument {
         document: Box::new(doc),
     })?;
-    let (mut doc, _) = b.commit(EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: "demo-board".into(),
-            },
-            change: MechanicalChange::SetArchitecture(
-                EnclosureArchitecture::floating_pcb_gasket_default(),
-            ),
-            mounting_hole: None,
-        }),
-    })?;
+    let (mut doc, _) = b.commit(set_demo_architecture(
+        EnclosureArchitecture::floating_pcb_gasket_default(),
+    ))?;
     doc.keymap = Some(default_stress_keymap(&doc, &transforms));
     doc.keycaps = Some(boardstudio_model::model::KeycapConfiguration::default());
     doc.revision = 0;

@@ -339,6 +339,21 @@ mod lifecycle_tests {
         task::{Context, Waker},
     };
 
+    fn fit_source(token: SnapshotToken) -> KeycapsFitSource {
+        KeycapsFitSource {
+            scope: Scope {
+                session_epoch: SessionEpoch(1),
+                scope_epoch: 0,
+                document_id: "document".into(),
+                board_id: "board".into(),
+                instance_id: None,
+            },
+            token,
+            revision: 1,
+            case_preview_current: false,
+        }
+    }
+
     #[test]
     fn fit_attributes_both_affected_matrices_on_the_accepted_board() {
         let mut document = TestDoc::new("fit-matrices")
@@ -381,18 +396,7 @@ mod lifecycle_tests {
     fn fit_badge_prioritizes_assessment_state_and_findings() {
         use StatusBadgeTone::{Blocked, Neutral, Ready, Warn};
 
-        let source = KeycapsFitSource {
-            scope: Scope {
-                session_epoch: SessionEpoch(1),
-                scope_epoch: 0,
-                document_id: "document".into(),
-                board_id: "board".into(),
-                instance_id: None,
-            },
-            token: SnapshotToken(1),
-            revision: 1,
-            case_preview_current: false,
-        };
+        let source = fit_source(SnapshotToken(1));
         let mut checking = KeycapsFitState::begin(source.clone(), None);
         checking.error = Some("assessment failed".into());
         let mut failed = checking.clone();
@@ -525,18 +529,7 @@ mod lifecycle_tests {
             token: SnapshotToken,
         ) -> Element {
             let fixture = use_context::<SharedFit>();
-            let source = KeycapsFitSource {
-                scope: Scope {
-                    session_epoch: SessionEpoch(1),
-                    scope_epoch: 0,
-                    document_id: "document".into(),
-                    board_id: "board".into(),
-                    instance_id: None,
-                },
-                token,
-                revision: 1,
-                case_preview_current: false,
-            };
+            let source = fit_source(token);
             let fit = use_keycaps_fit_with_state(fixture.runtime, Some(source), shared_state);
             fixture.retry.set(Some(fit.on_retry));
             rsx! {}
@@ -572,20 +565,6 @@ mod lifecycle_tests {
 
     #[test]
     fn accepted_source_settles_after_one_resolution() {
-        assert_settles(
-            Some(KeycapsFitSource {
-                scope: Scope {
-                    session_epoch: SessionEpoch(1),
-                    scope_epoch: 0,
-                    document_id: "document".into(),
-                    board_id: "board".into(),
-                    instance_id: None,
-                },
-                token: SnapshotToken(1),
-                revision: 1,
-                case_preview_current: false,
-            }),
-            1,
-        );
+        assert_settles(Some(fit_source(SnapshotToken(1))), 1);
     }
 }

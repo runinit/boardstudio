@@ -39,9 +39,7 @@ use boardstudio_web_ui_shared::{
         assembly_viewer::AssemblyViewer3d,
         morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
     },
-    workbench_actions::{
-        design_consumer_view_mode_handler, design_key_select_handler, toggle_footprints,
-    },
+    workbench_actions::{design_consumer_view_mode_handler, design_key_select_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
@@ -107,13 +105,8 @@ pub(crate) fn use_clearance_assessment(
 
 #[component]
 pub fn KeycapsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
-    let store = use_app_store();
-    // Keep the canonical Layout preview warm across this workspace's 2D <-> 3D toggles.
-    boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention(store.runtime());
-    let render_scope = store.scope.read().clone();
-    let snapshot = store.accepted_snapshot();
-    match (render_scope, snapshot) {
-        (Some(render_scope), Some(snapshot)) => rsx! {
+    match crate::keycaps_scene::use_design_workspace_scope() {
+        Some((render_scope, snapshot)) => rsx! {
             KeycapsWorkspaceBody { render_scope, snapshot, guide }
         },
         _ => rsx! {},
@@ -196,19 +189,14 @@ fn KeycapsWorkspaceBody(
     // colorway with live swatch previews.
     let target_matrix = target_matrix_profile(&document, view, selected_key_id);
     let matrix_count = view.map_or(0, |v| v.matrices.len());
-    let on_toggle_footprints = toggle_footprints(store.layers);
-    let footprints_visible =
-        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
     let is_3d = assembly_3d();
     let board_colors = document
         .keycaps
         .as_ref()
         .and_then(|keycaps| keycaps.boards.get(render_scope.board_id.as_str()))
         .map(|settings| (settings.color.clone(), settings.legend_color.clone()));
-    let panels = store.panels;
-    let on_open_layers = use_callback(move |()| {
-        select_panel(panels, Some(PanelSide::Objects));
-    });
+    let view_menu =
+        crate::keycaps_scene::use_view_dock_menu(store.panels, store.layers, is_3d, on_view_mode);
     let keycaps_dock = rsx! {
         ToolDock { aria_label: "Keycaps tools",
             DockMenu { id: "profile", label: "Profile".to_owned(), icon: DockIcon::Keycap,
@@ -290,30 +278,7 @@ fn KeycapsWorkspaceBody(
                 }
             }
             DockDivider {}
-            DockMenu { id: "view", label: "View".to_owned(), icon: DockIcon::Eye,
-                DockMenuItem {
-                    label: "2D".to_owned(), icon: Some(DockIcon::Grid),
-                    checked: Some(!is_3d),
-                    onclick: move |_| on_view_mode.call(false),
-                }
-                DockMenuItem {
-                    label: "3D".to_owned(), icon: Some(DockIcon::Cube),
-                    checked: Some(is_3d),
-                    onclick: move |_| on_view_mode.call(true),
-                }
-                if !is_3d {
-                    DockMenuItem {
-                        label: "Footprints".to_owned(), icon: Some(DockIcon::Layers),
-                        checked: Some(footprints_visible),
-                        keep_open: true,
-                        onclick: move |_| on_toggle_footprints.call(()),
-                    }
-                }
-                DockMenuItem {
-                    label: "Layers…".to_owned(), icon: Some(DockIcon::Layers),
-                    onclick: move |_| on_open_layers.call(()),
-                }
-            }
+            {view_menu}
         }
     };
     let mechanical_layer_ids =

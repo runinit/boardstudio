@@ -567,15 +567,14 @@ fn GeneratorParameterField(
     match entry.kind.as_str() {
         "array" | "object" | "anchor" => {
             let lower_key = key.to_ascii_lowercase();
-            if lower_key.ends_with("_xyz_offset")
-                || lower_key.ends_with("_xyz_rotation")
-                || lower_key.ends_with("_xyz_scale")
-            {
-                let default_axis = if lower_key.ends_with("_xyz_scale") {
-                    1.0
-                } else {
-                    0.0
-                };
+            let xyz_axis = [
+                ("_xyz_offset", 0.0, "mm"),
+                ("_xyz_rotation", 0.0, "°"),
+                ("_xyz_scale", 1.0, ""),
+            ]
+            .into_iter()
+            .find(|(suffix, _, _)| lower_key.ends_with(suffix));
+            if let Some((_, default_axis, unit)) = xyz_axis {
                 let axes = value
                     .as_array()
                     .and_then(|arr| {
@@ -588,13 +587,6 @@ fn GeneratorParameterField(
                         })
                     })
                     .unwrap_or([default_axis; 3]);
-                let unit = if lower_key.ends_with("_xyz_offset") {
-                    "mm"
-                } else if lower_key.ends_with("_xyz_rotation") {
-                    "°"
-                } else {
-                    ""
-                };
                 return rsx! {
                     div { class: "grid min-w-0 gap-1",
                         FieldLabel { "{label}" }

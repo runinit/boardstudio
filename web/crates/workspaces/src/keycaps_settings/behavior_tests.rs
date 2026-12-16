@@ -59,6 +59,10 @@ fn palette_swatches_deduplicate_and_include_cap_and_legend() {
     );
 }
 
+fn hex_chips(chips: [&str; 4]) -> [String; 4] {
+    chips.map(str::to_owned)
+}
+
 #[test]
 fn custom_palettes_round_trip_and_reject_invalid_entries() {
     let valid = CustomColorwayPalette {
@@ -66,12 +70,7 @@ fn custom_palettes_round_trip_and_reject_invalid_entries() {
         name: "Ocean".to_owned(),
         cap: "#112233".to_owned(),
         legend: "#ddeeff".to_owned(),
-        chips: [
-            "#112233".to_owned(),
-            "#224466".to_owned(),
-            "#3388aa".to_owned(),
-            "#ddeeff".to_owned(),
-        ],
+        chips: hex_chips(["#112233", "#224466", "#3388aa", "#ddeeff"]),
     };
     let encoded = encode_custom_palettes(std::slice::from_ref(&valid));
     assert_eq!(decode_custom_palettes(&encoded), vec![valid]);
@@ -137,12 +136,7 @@ fn controller_persists_custom_palettes_and_preserves_active_swatches_during_sing
         ctrl.add_custom_palette(
             "b1",
             "   ".to_owned(),
-            [
-                "#111111".to_owned(),
-                "#222222".to_owned(),
-                "#333333".to_owned(),
-                "#eeeeee".to_owned(),
-            ],
+            hex_chips(["#111111", "#222222", "#333333", "#eeeeee"]),
         )
         .is_none()
     );
@@ -152,12 +146,7 @@ fn controller_persists_custom_palettes_and_preserves_active_swatches_during_sing
         .add_custom_palette(
             "b1",
             "Sunset".to_owned(),
-            [
-                "#ff6b4a".to_owned(),
-                "#ffd166".to_owned(),
-                "#26547c".to_owned(),
-                "#fffcf9".to_owned(),
-            ],
+            hex_chips(["#ff6b4a", "#ffd166", "#26547c", "#fffcf9"]),
         )
         .expect("saved");
     let custom_settings = KeycapBoardSettings {

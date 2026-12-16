@@ -1,5 +1,6 @@
 //! Owner-tagged footprint and isolated 3D sample resources plus their source-backed loaders.
 use super::*;
+use crate::footprint_graphics::Graphic;
 
 /// The owner-tagged 2D footprint and isolated 3D sample resources. Every result is tagged with the `PreviewOwner` it was requested for, so a
 /// superseded generation never renders; the 3D sample replaces the lease only
@@ -193,22 +194,9 @@ pub(super) async fn load_single_preview(
     } else {
         None
     };
-    let layers = preview_layers(definition, &drawings, outline.as_ref(), part_side);
-    let member = PreviewGeometry {
-        definition: definition.clone(),
-        drawings,
-        outline: outline.clone(),
-        at: Vec2 { x: 0.0, y: 0.0 },
-        rotation: 0.0,
-        side: Side::Front,
-    };
-    let view_box =
-        recipe_view_box(std::slice::from_ref(&member)).unwrap_or_else(|| "0 0 0 0".into());
-    Ok(PreviewContent {
-        members: vec![member],
-        layers,
-        view_box,
-    })
+    Ok(single_preview_content(
+        definition, drawings, outline, part_side,
+    ))
 }
 
 fn source_backed_preview(
@@ -220,20 +208,33 @@ fn source_backed_preview(
         label: "Courtyard",
         points: definition.courtyard.clone(),
     });
+    Ok(single_preview_content(
+        definition, drawings, outline, part_side,
+    ))
+}
+
+/// One-member footprint preview: shared tail of the generator and
+/// source-backed single-definition loaders.
+fn single_preview_content(
+    definition: &PartDefinition,
+    drawings: Rc<Vec<Graphic>>,
+    outline: Option<PreviewOutline>,
+    part_side: &Side,
+) -> PreviewContent {
     let layers = preview_layers(definition, &drawings, outline.as_ref(), part_side);
     let member = PreviewGeometry {
         definition: definition.clone(),
         drawings,
-        outline: outline.clone(),
+        outline,
         at: Vec2 { x: 0.0, y: 0.0 },
         rotation: 0.0,
         side: Side::Front,
     };
     let view_box =
         recipe_view_box(std::slice::from_ref(&member)).unwrap_or_else(|| "0 0 0 0".into());
-    Ok(PreviewContent {
+    PreviewContent {
         members: vec![member],
         layers,
         view_box,
-    })
+    }
 }

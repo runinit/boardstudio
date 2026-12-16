@@ -605,6 +605,20 @@ pub fn Editor(
 
     let app = boardstudio_web_ui_model::store::use_app_store();
     let _ = app.document.read();
+    let request_context = {
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let owner = owner.clone();
+        move || {
+            BoardReferenceContext::for_request(
+                runtime.clone(),
+                workspace,
+                &adapter,
+                &owner,
+                request_generation,
+            )
+        }
+    };
     let on_action = use_callback({
         let runtime = runtime.clone();
         let adapter = adapter.clone();
@@ -628,22 +642,14 @@ pub fn Editor(
         }
     });
     let on_import = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let owner = owner.clone();
+        let request_context = request_context.clone();
         let reference = reference.clone();
         move |file: File| {
             if disabled {
                 return;
             }
             begin_board_import(
-                BoardReferenceContext::for_request(
-                    runtime.clone(),
-                    workspace,
-                    &adapter,
-                    &owner,
-                    request_generation,
-                ),
+                request_context(),
                 reference.clone(),
                 file,
                 busy,
@@ -654,22 +660,14 @@ pub fn Editor(
         }
     });
     let on_attach_file = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let owner = owner.clone();
+        let request_context = request_context.clone();
         let reference = reference.clone();
         move |(path, file): (String, File)| {
             if disabled {
                 return;
             }
             begin_model_attachment(
-                BoardReferenceContext::for_request(
-                    runtime.clone(),
-                    workspace,
-                    &adapter,
-                    &owner,
-                    request_generation,
-                ),
+                request_context(),
                 reference.clone(),
                 model_paths(),
                 ModelAttachment::Individual { path, file },
@@ -679,22 +677,14 @@ pub fn Editor(
         }
     });
     let on_attach_directory = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let owner = owner.clone();
+        let request_context = request_context.clone();
         let reference = reference.clone();
         move |files: Vec<File>| {
             if disabled {
                 return;
             }
             begin_model_attachment(
-                BoardReferenceContext::for_request(
-                    runtime.clone(),
-                    workspace,
-                    &adapter,
-                    &owner,
-                    request_generation,
-                ),
+                request_context(),
                 reference.clone(),
                 model_paths(),
                 ModelAttachment::Directory { files },

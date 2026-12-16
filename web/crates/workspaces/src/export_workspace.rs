@@ -579,33 +579,34 @@ fn export_rows(
             "Add a component definition before exporting footprints.",
             Some(callbacks.footprints),
         ),
-        ExportRow::new(
+    ];
+    rows.extend(
+        [
             (
-                ExportGroup::Outline,
                 "svg-board-outline",
                 "SVG board outline",
+                "Export SVG",
+                callbacks.svg,
             ),
-            "Resolved board contour",
-            "Export SVG",
-            outline_ready,
-            "Needs outline review",
-            outline_msg,
-            Some(callbacks.svg),
-        ),
-        ExportRow::new(
             (
-                ExportGroup::Outline,
                 "dxf-board-outline",
                 "DXF board outline",
+                "Export DXF",
+                callbacks.dxf,
             ),
-            "Resolved board contour",
-            "Export DXF",
-            outline_ready,
-            "Needs outline review",
-            outline_msg,
-            Some(callbacks.dxf),
-        ),
-    ];
+        ]
+        .map(|(id, label, action, callback)| {
+            ExportRow::new(
+                (ExportGroup::Outline, id, label),
+                "Resolved board contour",
+                action,
+                outline_ready,
+                "Needs outline review",
+                outline_msg,
+                Some(callback),
+            )
+        }),
+    );
     {
         use MechanicalExportReadiness::*;
         use MechanicalPackageBlocker::*;

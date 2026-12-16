@@ -165,65 +165,46 @@ mod tests {
         let (mut instance_selection, workspace, panels) = probe.get().unwrap();
         let (mut model, scope, token, revision) = sample_model();
 
-        assert!(can_admit_mounted_module_to_pcb(
-            &instance_selection,
-            &model,
-            &scope,
-            "mod-1",
-            "module/test",
-            token,
-            revision,
-        ));
-        assert!(!can_admit_mounted_module_to_pcb(
-            &instance_selection,
-            &model,
-            &scope,
-            "mod-1",
-            "module/test",
-            SnapshotToken(99),
-            revision,
-        ));
-        assert!(!can_admit_mounted_module_to_pcb(
-            &instance_selection,
-            &model,
-            &scope,
-            "mod-1",
-            "module/test",
-            token,
-            revision + 1,
-        ));
-        assert!(!can_admit_mounted_module_to_pcb(
-            &instance_selection,
-            &model,
-            &scope,
-            "mod-other",
-            "module/test",
-            token,
-            revision,
-        ));
-        assert!(!can_admit_mounted_module_to_pcb(
-            &instance_selection,
-            &model,
-            &scope,
-            "mod-1",
-            "module/other",
-            token,
-            revision,
-        ));
+        {
+            let check = |scope: &Scope,
+                         module_id: &str,
+                         definition_id: &str,
+                         token: SnapshotToken,
+                         revision: u64| {
+                can_admit_mounted_module_to_pcb(
+                    &instance_selection,
+                    &model,
+                    scope,
+                    module_id,
+                    definition_id,
+                    token,
+                    revision,
+                )
+            };
+            assert!(check(&scope, "mod-1", "module/test", token, revision));
+            assert!(!check(
+                &scope,
+                "mod-1",
+                "module/test",
+                SnapshotToken(99),
+                revision
+            ));
+            assert!(!check(&scope, "mod-1", "module/test", token, revision + 1));
+            assert!(!check(&scope, "mod-other", "module/test", token, revision));
+            assert!(!check(&scope, "mod-1", "module/other", token, revision));
 
-        let wrong_board_scope = Scope {
-            board_id: "board-2".into(),
-            ..scope.clone()
-        };
-        assert!(!can_admit_mounted_module_to_pcb(
-            &instance_selection,
-            &model,
-            &wrong_board_scope,
-            "mod-1",
-            "module/test",
-            token,
-            revision,
-        ));
+            let wrong_board_scope = Scope {
+                board_id: "board-2".into(),
+                ..scope.clone()
+            };
+            assert!(!check(
+                &wrong_board_scope,
+                "mod-1",
+                "module/test",
+                token,
+                revision
+            ));
+        }
 
         instance_selection.0.set(Some(Preference {
             session_epoch: SessionEpoch(1),

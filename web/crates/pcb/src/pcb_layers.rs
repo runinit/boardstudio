@@ -5,7 +5,7 @@ use crate::pcb_layer_inventory::{GeneratorLayerSource, extend_generator_layers};
 use crate::pcb_layer_projection::pad_copper_layers;
 pub use crate::pcb_layer_projection::pad_is_visible;
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_model::model::{Part, ProjectDoc};
+use boardstudio_model::model::{Board, Part, PartDefinition, ProjectDoc};
 use boardstudio_web_ui_model::PtrArc;
 use dioxus::prelude::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -66,20 +66,30 @@ pub fn use_layer_groups(
     )
 }
 
-fn generator_sources(document: &ProjectDoc, scope: &Scope) -> Vec<GeneratorLayerSource> {
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == scope.board_id)
-    else {
-        return Vec::new();
-    };
-    let members: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    let definitions: HashMap<&str, _> = document
+/// The scoped board plus its member-part and definition lookup maps.
+fn board_members_and_definitions<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+) -> Option<(
+    &'a Board,
+    HashSet<&'a str>,
+    HashMap<&'a str, &'a PartDefinition>,
+)> {
+    let board = document.boards.iter().find(|board| board.id == board_id)?;
+    let members = board.part_ids.iter().map(String::as_str).collect();
+    let definitions = document
         .definitions
         .iter()
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
+    Some((board, members, definitions))
+}
+
+fn generator_sources(document: &ProjectDoc, scope: &Scope) -> Vec<GeneratorLayerSource> {
+    let Some((_, members, definitions)) = board_members_and_definitions(document, &scope.board_id)
+    else {
+        return Vec::new();
+    };
     let mut unique = Vec::new();
     for part in &document.parts {
         if !members.contains(part.id.as_str()) {
@@ -110,10 +120,8 @@ fn layer_groups_for_resolved_scene(
     scope: &Scope,
     mut layers: BTreeSet<String>,
 ) -> Vec<CanvasLayerGroup> {
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == scope.board_id)
+    let Some((board, members, definitions)) =
+        board_members_and_definitions(document, &scope.board_id)
     else {
         return Vec::new();
     };
@@ -124,12 +132,6 @@ fn layer_groups_for_resolved_scene(
         .or_else(|| (document.boards.len() == 1).then_some(scene_contours))
         .unwrap_or_default();
     let has_edge_cuts = !contours.is_empty() || layers.contains("Edge.Cuts");
-    let members: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    let definitions: HashMap<&str, _> = document
-        .definitions
-        .iter()
-        .map(|definition| (definition.id.as_str(), definition))
-        .collect();
     let parts: Vec<&Part> = document
         .parts
         .iter()
