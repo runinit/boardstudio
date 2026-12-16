@@ -363,13 +363,9 @@ impl ShadowRaster {
         Some((cap_weight(top_world), cap_weight(bot_world)))
     }
 
-    /// Single-pass flat-cap rasterizer for `board_mesh`-built bodies.
-    ///
-    /// Walks only `0 .. cap_indices / 3` triangles instead of both caps + walls,
-    /// rejecting sub-pixel triangles in one pass and only touching the higher-Z
-    /// cap when `weight_high > 0.0` and at least one pixel in its bounding box
-    /// still sits below `weight_high`. Output is bit-identical to rasterizing
-    /// all `board_mesh` triangles.
+    // Keep the two source dispatchers out of the caller. Inlining both raster loops
+    // together slowed mixed typed/raw shadow rebuilds in optimized WASM.
+    #[inline(never)]
     pub(crate) fn accumulate_board_caps(
         &self,
         grid: &mut [f32],
@@ -377,147 +373,33 @@ impl ShadowRaster {
         caps: BoardShadowCaps,
         offset: Vec3,
     ) {
-        if self.size == 0
-            || caps.cap_indices == 0
-            || !caps.cap_indices.is_multiple_of(3)
-            || !caps.top_z.is_finite()
-            || !caps.bottom_z.is_finite()
-        {
-            return;
-        }
         let Positions::F32(positions) = &mesh.positions else {
             return;
         };
-        let total_indices = match &mesh.indices {
-            Indices::None => positions.len(),
-            Indices::U8(indices) => indices.len(),
-            Indices::U16(indices) => indices.len(),
-            Indices::U32(indices) => indices.len(),
-        };
-        if caps
-            .cap_indices
-            .checked_mul(2)
-            .is_none_or(|n| n > total_indices)
-        {
-            self.accumulate_cpu_mesh(grid, mesh, offset);
-            return;
-        }
-        let Some((weight_top, weight_bot)) = self.cap_weights(caps, offset) else {
-            self.accumulate_cpu_mesh(grid, mesh, offset);
-            return;
-        };
-        if weight_top <= 0.0 && weight_bot <= 0.0 {
-            return;
-        }
-        let (low_start, weight_low, high_start, weight_high) = if weight_bot >= weight_top {
-            (caps.cap_indices, weight_bot, 0usize, weight_top)
-        } else {
-            (0usize, weight_top, caps.cap_indices, weight_bot)
-        };
-        let cap_tris = caps.cap_indices / 3;
-        let low_base = low_start / 3;
-        let high_base = high_start / 3;
-
+        let fallback = |grid: &mut [f32]| self.accumulate_cpu_mesh(grid, mesh, offset);
         match &mesh.indices {
-            Indices::None => {
-                run_board_caps(
-                    self.bounds,
-                    self.size,
-                    offset,
-                    cap_tris,
-                    low_base,
-                    high_base,
-                    weight_low,
-                    weight_high,
-                    caps,
-                    weight_bot,
-                    weight_top,
-                    |tri_idx| {
-                        let base = tri_idx * 3;
-                        Some([
-                            *positions.get(base)?,
-                            *positions.get(base + 1)?,
-                            *positions.get(base + 2)?,
-                        ])
-                    },
-                    grid,
-                );
+            Indices::None => run_board_caps(
+                self,
+                grid,
+                positions,
+                None::<&[u32]>,
+                caps,
+                offset,
+                fallback,
+            ),
+            Indices::U8(i) => {
+                run_board_caps(self, grid, positions, Some(i), caps, offset, fallback)
             }
-            Indices::U8(indices) => {
-                run_board_caps(
-                    self.bounds,
-                    self.size,
-                    offset,
-                    cap_tris,
-                    low_base,
-                    high_base,
-                    weight_low,
-                    weight_high,
-                    caps,
-                    weight_bot,
-                    weight_top,
-                    |tri_idx| {
-                        let base = tri_idx * 3;
-                        Some([
-                            *positions.get(*indices.get(base)? as usize)?,
-                            *positions.get(*indices.get(base + 1)? as usize)?,
-                            *positions.get(*indices.get(base + 2)? as usize)?,
-                        ])
-                    },
-                    grid,
-                );
+            Indices::U16(i) => {
+                run_board_caps(self, grid, positions, Some(i), caps, offset, fallback)
             }
-            Indices::U16(indices) => {
-                run_board_caps(
-                    self.bounds,
-                    self.size,
-                    offset,
-                    cap_tris,
-                    low_base,
-                    high_base,
-                    weight_low,
-                    weight_high,
-                    caps,
-                    weight_bot,
-                    weight_top,
-                    |tri_idx| {
-                        let base = tri_idx * 3;
-                        Some([
-                            *positions.get(*indices.get(base)? as usize)?,
-                            *positions.get(*indices.get(base + 1)? as usize)?,
-                            *positions.get(*indices.get(base + 2)? as usize)?,
-                        ])
-                    },
-                    grid,
-                );
-            }
-            Indices::U32(indices) => {
-                run_board_caps(
-                    self.bounds,
-                    self.size,
-                    offset,
-                    cap_tris,
-                    low_base,
-                    high_base,
-                    weight_low,
-                    weight_high,
-                    caps,
-                    weight_bot,
-                    weight_top,
-                    |tri_idx| {
-                        let base = tri_idx * 3;
-                        Some([
-                            *positions.get(*indices.get(base)? as usize)?,
-                            *positions.get(*indices.get(base + 1)? as usize)?,
-                            *positions.get(*indices.get(base + 2)? as usize)?,
-                        ])
-                    },
-                    grid,
-                );
+            Indices::U32(i) => {
+                run_board_caps(self, grid, positions, Some(i), caps, offset, fallback)
             }
         }
     }
 
+    #[inline(never)]
     pub(crate) fn accumulate_board_caps_raw(
         &self,
         grid: &mut [f32],
@@ -526,84 +408,20 @@ impl ShadowRaster {
         caps: BoardShadowCaps,
         offset: Vec3,
     ) {
-        if self.size == 0
-            || caps.cap_indices == 0
-            || !caps.cap_indices.is_multiple_of(3)
-            || !caps.top_z.is_finite()
-            || !caps.bottom_z.is_finite()
-        {
-            return;
-        }
-        let total_indices = indices.map_or(positions.len(), <[u32]>::len);
-        if caps
-            .cap_indices
-            .checked_mul(2)
-            .is_none_or(|n| n > total_indices)
-        {
-            self.accumulate_raw_mesh(grid, positions, indices, offset);
-            return;
-        }
-        let Some((weight_top, weight_bot)) = self.cap_weights(caps, offset) else {
-            self.accumulate_raw_mesh(grid, positions, indices, offset);
-            return;
-        };
-        if weight_top <= 0.0 && weight_bot <= 0.0 {
-            return;
-        }
-        let (low_start, weight_low, high_start, weight_high) = if weight_bot >= weight_top {
-            (caps.cap_indices, weight_bot, 0usize, weight_top)
-        } else {
-            (0usize, weight_top, caps.cap_indices, weight_bot)
-        };
-        let cap_tris = caps.cap_indices / 3;
-        let low_base = low_start / 3;
-        let high_base = high_start / 3;
-
+        let fallback =
+            |grid: &mut [f32]| self.accumulate_raw_mesh(grid, positions, indices, offset);
+        // Specialize the loop once so triangle reads need no index-mode branch.
         match indices {
             None => run_board_caps(
-                self.bounds,
-                self.size,
-                offset,
-                cap_tris,
-                low_base,
-                high_base,
-                weight_low,
-                weight_high,
-                caps,
-                weight_bot,
-                weight_top,
-                |tri_idx| {
-                    let base = tri_idx * 3;
-                    Some([
-                        Vec3::from(*positions.get(base)?),
-                        Vec3::from(*positions.get(base + 1)?),
-                        Vec3::from(*positions.get(base + 2)?),
-                    ])
-                },
+                self,
                 grid,
-            ),
-            Some(indices) => run_board_caps(
-                self.bounds,
-                self.size,
-                offset,
-                cap_tris,
-                low_base,
-                high_base,
-                weight_low,
-                weight_high,
+                positions,
+                None::<&[u32]>,
                 caps,
-                weight_bot,
-                weight_top,
-                |tri_idx| {
-                    let base = tri_idx * 3;
-                    Some([
-                        Vec3::from(*positions.get(*indices.get(base)? as usize)?),
-                        Vec3::from(*positions.get(*indices.get(base + 1)? as usize)?),
-                        Vec3::from(*positions.get(*indices.get(base + 2)? as usize)?),
-                    ])
-                },
-                grid,
+                offset,
+                fallback,
             ),
+            Some(i) => run_board_caps(self, grid, positions, Some(i), caps, offset, fallback),
         }
     }
 
@@ -632,29 +450,72 @@ impl ShadowRaster {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Single-pass flat-cap rasterizer for `board_mesh`-built bodies.
+///
+/// Walks only `0 .. cap_indices / 3` triangles instead of both caps + walls,
+/// rejecting sub-pixel triangles in one pass and only touching the higher-Z
+/// cap when `weight_high > 0.0` and at least one pixel in its bounding box
+/// still sits below `weight_high`. Output is bit-identical to rasterizing
+/// all `board_mesh` triangles.
 #[inline(always)]
-fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
-    bounds: [f32; 4],
-    size: usize,
-    offset: Vec3,
-    cap_tris: usize,
-    low_base: usize,
-    high_base: usize,
-    weight_low: f32,
-    weight_high: f32,
-    caps: BoardShadowCaps,
-    weight_bot: f32,
-    weight_top: f32,
-    get_tri: F,
+fn run_board_caps<P: Copy + Into<Vec3>, I: Copy + Into<u32>>(
+    raster: &ShadowRaster,
     grid: &mut [f32],
+    positions: &[P],
+    indices: Option<&[I]>,
+    caps: BoardShadowCaps,
+    offset: Vec3,
+    fallback: impl FnOnce(&mut [f32]),
 ) {
+    if raster.size == 0
+        || caps.cap_indices == 0
+        || !caps.cap_indices.is_multiple_of(3)
+        || !caps.top_z.is_finite()
+        || !caps.bottom_z.is_finite()
+    {
+        return;
+    }
+    let total_indices = indices.map_or(positions.len(), <[I]>::len);
+    // Compare against half the available range so even malformed counts cannot overflow.
+    if caps.cap_indices > total_indices / 2 {
+        return fallback(grid);
+    }
+    let Some((weight_top, weight_bot)) = raster.cap_weights(caps, offset) else {
+        return fallback(grid);
+    };
+    if weight_top <= 0.0 && weight_bot <= 0.0 {
+        return;
+    }
+    let cap_tris = caps.cap_indices / 3;
+    let bottom_first = weight_bot >= weight_top;
+    let (low_base, weight_low, high_base, weight_high) = if bottom_first {
+        (cap_tris, weight_bot, 0, weight_top)
+    } else {
+        (0, weight_top, cap_tris, weight_bot)
+    };
+    #[inline(always)]
+    fn get_tri<P: Copy + Into<Vec3>, I: Copy + Into<u32>>(
+        positions: &[P],
+        indices: Option<&[I]>,
+        tri_idx: usize,
+    ) -> Option<[Vec3; 3]> {
+        let Some(indices) = indices else {
+            return Some(positions.as_chunks::<3>().0.get(tri_idx)?.map(Into::into));
+        };
+        let &[a, b, c] = indices.as_chunks::<3>().0.get(tri_idx)?;
+        Some([
+            (*positions.get(a.into() as usize)?).into(),
+            (*positions.get(b.into() as usize)?).into(),
+            (*positions.get(c.into() as usize)?).into(),
+        ])
+    }
+    let ShadowRaster { size, bounds, .. } = *raster;
     let [min_x, min_y, span_x, span_y] = bounds;
     let inv_x = (size as f32) / span_x.max(1e-3);
     let inv_y = (size as f32) / span_y.max(1e-3);
 
     for t in 0..cap_tris {
-        let Some([la, lb, lc]) = get_tri(low_base + t) else {
+        let Some([la, lb, lc]) = get_tri(positions, indices, low_base + t) else {
             return;
         };
         let ax = (la.x + offset.x - min_x) * inv_x;
@@ -698,19 +559,14 @@ fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
                     .iter()
                     .any(|&cell| cell < weight_high)
             })
-            && let Some([ha, hb, hc]) = get_tri(high_base + t)
+            && let Some([ha, hb, hc]) = get_tri(positions, indices, high_base + t)
         {
             #[cfg(debug_assertions)]
             {
-                let low_z = if weight_bot >= weight_top {
-                    caps.bottom_z
+                let (low_z, high_z) = if bottom_first {
+                    (caps.bottom_z, caps.top_z)
                 } else {
-                    caps.top_z
-                };
-                let high_z = if weight_bot >= weight_top {
-                    caps.top_z
-                } else {
-                    caps.bottom_z
+                    (caps.top_z, caps.bottom_z)
                 };
                 debug_assert_eq!(la.z, low_z);
                 debug_assert_eq!(lb.z, low_z);
@@ -719,7 +575,6 @@ fn run_board_caps<F: Fn(usize) -> Option<[Vec3; 3]>>(
                 debug_assert_eq!(hb.z, high_z);
                 debug_assert_eq!(hc.z, high_z);
             }
-            let _ = (caps, weight_bot, weight_top);
             let hax = (ha.x + offset.x - min_x) * inv_x;
             let hay = (ha.y + offset.y - min_y) * inv_y;
             let hbx = (hb.x + offset.x - min_x) * inv_x;
