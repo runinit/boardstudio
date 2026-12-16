@@ -375,29 +375,6 @@ fn packaged_model_asset(asset_id: &str) -> Option<crate::model_delivery::Resolve
     })
 }
 
-fn unique_model_paths(models: &[PcbModel]) -> Vec<String> {
-    models
-        .iter()
-        .map(|model| model.path.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-async fn bundled_preview_paths(
-    models: &[PcbModel],
-) -> Result<BTreeMap<String, Option<String>>, String> {
-    let paths = unique_model_paths(models);
-    if paths.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let ids = crate::bundled_models::generated_model_asset_ids_for_paths(&paths).await?;
-    if ids.len() != paths.len() {
-        return Err("Model path resolver returned an incomplete mapping".into());
-    }
-    Ok(paths.into_iter().zip(ids).collect())
-}
-
 struct PreviewModelBatch<'a> {
     adapter: &'a ModelDeliveryAdapter,
     owner: ModelOwnerIdentity,
@@ -406,37 +383,14 @@ struct PreviewModelBatch<'a> {
 }
 
 impl PreviewModelBatch<'_> {
-    async fn deliver_board_with_bundled(
-        &self,
-        models: &[PcbModel],
-        reference: Option<&BoardReference>,
-        path_assets: &BTreeMap<String, String>,
-        document: &ProjectDoc,
-    ) -> Result<Option<ModelDeliveryRows>, String> {
-        let bundled = bundled_preview_paths(models).await?;
-        if !(self.is_current)() {
-            return Ok(None);
-        }
-        Ok(self
-            .deliver_board_models(models, reference, path_assets, document, &bundled)
-            .await)
-    }
-
     async fn deliver_board_models(
         &self,
         models: &[PcbModel],
         reference: Option<&BoardReference>,
         path_assets: &BTreeMap<String, String>,
         document: &ProjectDoc,
-        bundled_ids_by_path: &BTreeMap<String, Option<String>>,
     ) -> Option<ModelDeliveryRows> {
-        let selections = board_model_selections(
-            models,
-            reference,
-            path_assets,
-            document,
-            bundled_ids_by_path,
-        );
+        let selections = board_model_selections(models, reference, path_assets, document);
         self.adapter
             .deliver_models(
                 models,
@@ -481,8 +435,15 @@ fn board_model_selections(
     reference: Option<&BoardReference>,
     path_assets: &BTreeMap<String, String>,
     document: &ProjectDoc,
-    bundled_ids_by_path: &BTreeMap<String, Option<String>>,
 ) -> BTreeMap<String, crate::model_delivery::AssetSelection> {
+    let paths: Vec<_> = models
+        .iter()
+        .map(|model| model.path.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let ids = boardstudio_core_kernel::generators::model_asset_ids_for_paths(&paths);
+    let bundled_ids_by_path: BTreeMap<_, _> = paths.into_iter().zip(ids).collect();
     let native_paths = crate::model_delivery::native_model_path_assets(path_assets);
     crate::model_delivery::resolve_preview_assets(
         models,

@@ -32,10 +32,7 @@ pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
                     platform::yield_for_paint().await;
                     #[cfg(target_arch = "wasm32")]
                     platform::sleep(120).await;
-                    if let Err(error) = runtime.deliver_native_case_models(preview.0.clone()).await
-                    {
-                        runtime.report(format!("Case model delivery failed: {error}"));
-                    }
+                    runtime.deliver_native_case_models(preview.0.clone()).await;
                 });
             }
         }

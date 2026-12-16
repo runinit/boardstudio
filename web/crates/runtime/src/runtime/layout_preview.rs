@@ -118,13 +118,13 @@ impl Runtime {
         }
         let module_placements = modules.model_placements;
         let mut rows = batch
-            .deliver_board_with_bundled(
+            .deliver_board_models(
                 &preview.preview.models,
                 preview.board_reference.as_ref(),
                 &preview.path_assets,
                 &preview.document,
             )
-            .await?;
+            .await;
         if !source_is_current() {
             return Ok(None);
         }

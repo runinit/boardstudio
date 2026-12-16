@@ -114,14 +114,11 @@ impl Runtime {
     // visible. A row's transform still comes from this preview's PCB packet.
     fn bind_cached_case_models(&self, preview: &NativePreviewSnapshot) {
         let models = &preview.pcb.preview().models;
-        let paths = unique_model_paths(models);
-        let ids = boardstudio_core_kernel::generators::model_asset_ids_for_paths(&paths);
         let selections = board_model_selections(
             models,
             preview.pcb.reference(),
             &preview.path_assets,
             &preview.inputs.0,
-            &paths.into_iter().zip(ids).collect(),
         );
         let rows = self
             .previews
@@ -134,17 +131,14 @@ impl Runtime {
     }
 
     /// Decode missing models for this exact accepted native preview.
-    pub async fn deliver_native_case_models(
-        self: &Rc<Self>,
-        preview: Rc<NativePreviewSnapshot>,
-    ) -> Result<(), String> {
+    pub async fn deliver_native_case_models(self: &Rc<Self>, preview: Rc<NativePreviewSnapshot>) {
         let Some(pending) = PendingDelivery::begin(
             &self.previews.native_model_delivery,
             &preview.owner,
             || self.native_preview_snapshot_is_current(&preview),
             || self.notify_dirty(DirtySlices::PREVIEWS),
         ) else {
-            return Ok(());
+            return;
         };
         let guarded = preview.clone();
         let source_is_current =
@@ -157,13 +151,13 @@ impl Runtime {
             source_is_current,
         );
         let results = batch
-            .deliver_board_with_bundled(
+            .deliver_board_models(
                 &preview.pcb.preview().models,
                 preview.pcb.reference(),
                 &preview.path_assets,
                 &preview.inputs.0,
             )
-            .await?;
+            .await;
         let published = if let Some(rows) = results
             && self.native_preview_snapshot_is_current(&preview)
         {
@@ -177,7 +171,6 @@ impl Runtime {
         if published {
             self.notify_dirty(DirtySlices::PREVIEWS);
         }
-        Ok(())
     }
 
     pub(super) fn native_preview_snapshot_is_current(
@@ -568,13 +561,13 @@ impl Runtime {
             is_current.clone(),
         );
         let model_rows = batch
-            .deliver_board_with_bundled(
+            .deliver_board_models(
                 &preview.models,
                 None,
                 &capture.path_assets,
                 &capture.sample_document,
             )
-            .await?;
+            .await;
         if !is_current() {
             capture.lease.invalidate();
             return Err("Parts model delivery became stale before publication".into());

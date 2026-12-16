@@ -200,12 +200,6 @@ pub async fn model_bindings(
     boardstudio_core_kernel::generators::model_bindings(definition, Some(part))
 }
 
-pub async fn generated_model_asset_ids_for_paths(
-    paths: &[String],
-) -> Result<Vec<Option<String>>, String> {
-    Ok(boardstudio_core_kernel::generators::model_asset_ids_for_paths(paths))
-}
-
 pub async fn bundled_model_bytes(id: &str) -> Result<Vec<u8>, String> {
     use boardstudio_web_host::dom;
 
