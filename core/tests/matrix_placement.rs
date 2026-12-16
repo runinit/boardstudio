@@ -2,8 +2,8 @@
 //! per-column stagger axis it publishes in the scene. These tests pin the axis
 //! maths to the same `location` Core uses to place keys.
 use crate::support::fixture::{
-    self, matrix_document as matrix_doc, member, part_at as at, scene_and_document as scene,
-    snapshot,
+    self, matrix_document as matrix_doc, member, outline_snapshot as snapshot, part_at as at,
+    scene_and_document as scene,
 };
 use crate::support::session::{
     builders::{

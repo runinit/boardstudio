@@ -1,7 +1,9 @@
 //! Ticket 19: Core-owned single-key anchor evaluation and typed Add/change/detach
 //! edits. All behavior runs through public Core routes (`Open` / `Edit`), never
 //! graph helpers alone.
-use crate::support::fixture::{self, key_part, member, part_pose as pose_of, snapshot};
+use crate::support::fixture::{
+    self, key_part, member, outline_snapshot as snapshot, part_pose as pose_of,
+};
 use crate::support::session::{commit_edit, open_engine};
 use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome, model::*};
 

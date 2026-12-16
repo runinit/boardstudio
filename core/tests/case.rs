@@ -1,4 +1,4 @@
-use crate::support::fixture::{self, snapshot};
+use crate::support::fixture::{self, outline_snapshot as snapshot};
 use boardstudio_core::CommittedScene;
 use boardstudio_core::CoreEngine;
 use boardstudio_core::model::*;

@@ -999,10 +999,10 @@ pub(crate) mod ui {
         read_only: Option<String>,
         mut ports: Signal<Option<Vec<PortInterface>>>,
     ) -> Element {
-        let shown_ports: Rc<[PortInterface]> = shown_ports.into();
         if shown_ports.is_empty() {
             return rsx! {};
         }
+        let shown_ports: Rc<[PortInterface]> = shown_ports.into();
         rsx! {
             SubSection { title: "USB cable openings",
                 p { class: "od-hint", "Pluggable openings sweep the plug nose plus the USB-C overmold/boot envelope. Bundled MCU ports include the practical default; imported ports opt in explicitly." }

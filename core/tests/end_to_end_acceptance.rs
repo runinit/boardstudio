@@ -3,7 +3,7 @@
 //! reopen, carrying an anchored matrix inside a same-board mirrored group.
 //! Every step runs through the real routes (CoreEngine Open/Edit/Undo and the
 //! real archive pack/unpack), never test doubles.
-use crate::support::fixture::{self, key_part, member, part_pose, snapshot};
+use crate::support::fixture::{self, key_part, member, outline_snapshot as snapshot, part_pose};
 use crate::support::session::{commit_edit, open_engine};
 use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome, archive, model::*};
 

@@ -433,10 +433,4 @@ pub(crate) mod fixture {
     pub fn outline_snapshot(engine: &mut CoreEngine) -> ProjectDoc {
         document(engine.snapshot())
     }
-
-    /// The live document without the snapshot envelope.
-    #[track_caller]
-    pub fn snapshot(engine: &mut CoreEngine) -> ProjectDoc {
-        document(engine.snapshot())
-    }
 }
