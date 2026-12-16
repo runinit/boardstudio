@@ -4106,7 +4106,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
 fn live_battery_placement_session_updates_panel_and_toolbar_together() {
     use crate::cad_presentation::{
         CasePlacementToolbarControls, CaseTransientView,
-        test_support::{contains_rendered_text, element_attr, find_in_vnode, has_rendered_attr},
+        test_support::{contains_rendered_text, element_attr, find_in_vnode},
     };
     use crate::test_support::manual_battery;
     use boardstudio_model::model::{PartGenerator, PartKind, Vec2, Vec3};
@@ -4204,51 +4204,47 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         .expect("placement-apply button rendered")
     };
 
-    let rendered_texts = |dom: &VirtualDom| {
-        let mut texts = Vec::new();
+    let check_status = |dom: &VirtualDom, expected: &str| {
         let root = dom.base_scope().root_node();
-        crate::cad_presentation::test_support::collect_texts(
-            dom,
-            root,
-            root.template.roots,
-            &mut texts,
-        );
-        texts
+        for (attr, value) in [
+            ("data-battery-status", "true"),
+            ("data-testid", "battery-fit-summary"),
+        ] {
+            let texts = find_in_vnode(
+                dom,
+                root,
+                root.template.roots,
+                &mut |node, _, attrs, children| {
+                    if element_attr(node, attrs, attr).as_deref() != Some(value) {
+                        return None;
+                    }
+                    let mut texts = Vec::new();
+                    crate::cad_presentation::test_support::collect_texts(
+                        dom, node, children, &mut texts,
+                    );
+                    Some(texts)
+                },
+            )
+            .expect("battery status region");
+            assert!(
+                texts.iter().any(|t| t.starts_with(expected)),
+                "{attr} expected {expected} in {texts:?}"
+            );
+        }
     };
-
-    let initial_texts = rendered_texts(&dom);
-    assert!(
-        initial_texts.iter().any(|t| t.starts_with("Fits · ")),
-        "expected initial 'Fits · ...' in {initial_texts:?}"
-    );
-    assert!(!initial_texts.iter().any(|t| t.contains("Below SW9")));
-    assert!(has_rendered_attr(&dom, "data-battery-status", "true"));
-    assert!(has_rendered_attr(
-        &dom,
-        "data-testid",
-        "battery-fit-summary"
-    ));
+    check_status(&dom, "Fits · ");
+    assert!(!crate::cad_presentation::test_support::contains_rendered_substring(&dom, "Below SW9"));
 
     // Move battery under SW9 (95, 35): panel & toolbar update together and Apply stays enabled.
     controller
         .set_item_position("battery", Vec2 { x: 95.0, y: 35.0 })
         .expect("move under sw9");
     dom.render_immediate_to_vec();
-    let sw9_texts = rendered_texts(&dom);
-    assert!(
-        sw9_texts.iter().any(|t| t.starts_with("Below SW9 · ")),
-        "expected 'Below SW9 · ...' in {sw9_texts:?}"
-    );
+    check_status(&dom, "Below SW9 · ");
     assert!(
         !apply_disabled(&dom),
         "valid under-SW9 move should allow Apply"
     );
-    assert!(has_rendered_attr(&dom, "data-battery-status", "true"));
-    assert!(has_rendered_attr(
-        &dom,
-        "data-testid",
-        "battery-fit-summary"
-    ));
 
     let accepted = runtime.model().accepted.unwrap();
     let mut other_scope = scope.clone();

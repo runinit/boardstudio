@@ -5465,6 +5465,42 @@ fn live_battery_evaluator_enforces_battery_named_opening_and_dedups_anonymous_po
 }
 
 #[test]
+fn battery_ranking_keeps_the_controller_but_ignores_retired_hardware() {
+    use crate::mechanical::battery_fit::OwnerExcludingQuery;
+    let mut live = snapshot();
+    let z = (-5., -2.);
+    let area = rect(0., 0., 10., 10.);
+    let bounds = points_bounds(&area);
+    let mut peer = keepout("old", KeepoutKind::ComponentBody, rect(9., 2., 15., 8.), z);
+    peer.circle = Some((v(12., 5.), 2.));
+    assert!(!peer.overlaps(&area, bounds), "tangent");
+    peer.circle = Some((v(12., 5.), 2.1));
+    assert!(peer.overlaps(&area, bounds));
+    live.keepouts = vec![
+        peer,
+        keepout(
+            "mcu",
+            KeepoutKind::ComponentBody,
+            rect(14., 0., 18., 10.),
+            z,
+        ),
+    ];
+    let query = SnapshotQueryIgnoringRetired {
+        snapshot: &live,
+        retired: &["old".into()],
+    };
+    query.visit_overlaps_with_purpose(&area, bounds, &mut |owner, _, _, _| {
+        panic!("unexpected blocker {owner}")
+    });
+    assert_eq!(query.min_obstacle_clearance_mm(&area, bounds, z), 4.);
+    let filtered = OwnerExcludingQuery {
+        query: &query,
+        owner_id: "mcu",
+    };
+    assert_eq!(filtered.min_obstacle_clearance_mm(&area, bounds, z), 4.);
+}
+
+#[test]
 fn find_best_battery_placement_validates_against_draft_peers_and_respects_locked_constraints() {
     use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
     use crate::test_support::battery;

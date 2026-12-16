@@ -1866,6 +1866,15 @@ fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelate
     controller
         .set_item_position("battery", Vec2 { x: 20.0, y: 20.0 })
         .expect("move battery onto mount m1");
+    // Isolate fit rejection from the independent red obstacle guard.
+    for eval in &mut controller.session.write().as_mut().unwrap().evaluations {
+        eval.obstacles.clear();
+    }
+    dom.render_immediate_to_vec();
+    let blocked = review().unwrap();
+    let summary = blocked.battery_summary.unwrap();
+    assert!(summary.blocked && !summary.incomplete);
+    assert!(!blocked.can_apply);
     let blocked_err = controller
         .apply(&runtime, Some(view), Some(&bridge), None)
         .expect_err("direct apply must block conflicting battery move");
