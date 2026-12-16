@@ -53,4 +53,14 @@ fn split_42_projects_both_halves_with_role_palette() {
     assert!(standard != homing && standard != function && homing != function);
     // The right-half J is a mirrored key and carries the homing palette.
     assert_eq!(pair("J"), homing);
+
+    let hardware = Some("&kp N7");
+    assert_eq!(key_binding_label(None, hardware), Some("7"));
+    assert_eq!(key_binding_label(Some(&KeyBinding::None), hardware), None);
+    assert_eq!(
+        key_binding_label(Some(&KeyBinding::Transparent), hardware),
+        Some("")
+    );
+    assert_eq!(key_binding_label(None, Some("&kp CUSTOM")), Some("CUSTOM"));
+    assert_eq!(key_binding_label(None, Some("&macro")), Some("&macro"));
 }

@@ -46,16 +46,12 @@ mod tests {
     use super::*;
     use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
     use boardstudio_model::model::{
-        Board, ModuleAttachment, MountedModule, ProjectDoc, Readiness, SceneDelta, Side, Vec2,
+        Board, ModuleAttachment, MountedModule, ProjectDoc, Side, Vec2,
     };
+    use boardstudio_web_runtime::test_support::{empty_scene, settle_vdom};
     use boardstudio_web_ui_model::instance_selection::Preference;
     use dioxus::prelude::*;
-    use std::{
-        cell::Cell,
-        rc::Rc,
-        sync::Arc,
-        task::{Context, Waker},
-    };
+    use std::{cell::Cell, rc::Rc, sync::Arc};
 
     type Probe = Rc<Cell<Option<(InstanceSelection, Signal<Workspace>, CompactPanelState)>>>;
 
@@ -68,21 +64,6 @@ mod tests {
         };
         probe.set(Some((instance_selection, workspace, panels)));
         rsx! {}
-    }
-
-    fn flush(dom: &mut VirtualDom) {
-        for _ in 0..4 {
-            let work = {
-                let mut pending = std::pin::pin!(dom.wait_for_work());
-                pending
-                    .as_mut()
-                    .poll(&mut Context::from_waker(Waker::noop()))
-            };
-            if work.is_pending() {
-                return;
-            }
-            dom.render_immediate_to_vec();
-        }
     }
 
     fn sample_model() -> (ReadModel, Scope, SnapshotToken, u64) {
@@ -122,32 +103,12 @@ mod tests {
             board_id: "board-1".into(),
             instance_id: None,
         };
-        let scene = SceneDelta {
-            module_scenes: vec![],
-            revision: 7,
-            transaction_id: String::new(),
-            changed_ids: vec![],
-            transforms: vec![],
-            matrix_scenes: vec![],
-            contours: vec![],
-            board_contours: vec![],
-            board_readiness: vec![],
-            board_outline_scenes: vec![],
-            finding_markers: vec![],
-            findings: vec![],
-            readiness: Readiness {
-                layout: false,
-                outline: false,
-                pcb: false,
-                case_ready: false,
-            },
-        };
         let model = ReadModel {
             accepted: Some(AcceptedSnapshot {
                 token,
                 session_epoch: SessionEpoch(1),
                 document: Arc::new(doc),
-                scene: Arc::new(scene),
+                scene: empty_scene(7),
             }),
             active_board_id: "board-1".into(),
             ..ReadModel::default()
@@ -161,7 +122,13 @@ mod tests {
         let mut dom = VirtualDom::new(host);
         dom.provide_root_context(probe.clone());
         dom.rebuild_in_place();
-        flush(&mut dom);
+        settle_vdom(|cx| {
+            let work = std::pin::pin!(dom.wait_for_work()).poll(cx);
+            if work.is_ready() {
+                dom.render_immediate_to_vec();
+            }
+            work
+        });
         let (mut instance_selection, workspace, panels) = probe.get().unwrap();
         let (mut model, scope, token, revision) = sample_model();
 

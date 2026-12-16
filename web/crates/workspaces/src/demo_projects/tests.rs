@@ -107,10 +107,21 @@ fn error_findings(
         .collect()
 }
 
-fn error_ids(findings: &[boardstudio_model::model::Finding]) -> Vec<String> {
+#[track_caller]
+fn assert_clean_case(assembly: &boardstudio_model::model::MechanicalAssembly, context: &str) {
+    assert!(
+        !assembly.generation_blocked,
+        "{context} generation blocked: {:?}",
+        assembly.diagnostics
+    );
+    let errors = error_findings(&assembly.diagnostics);
+    assert!(errors.is_empty(), "{context} case errors: {errors:?}");
+}
+
+fn error_ids(findings: &[boardstudio_model::model::Finding]) -> Vec<&str> {
     error_findings(findings)
         .into_iter()
-        .map(|finding| finding.id.clone())
+        .map(|finding| finding.id.as_str())
         .collect()
 }
 
@@ -316,29 +327,8 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
     let target = board_target("demo-board");
     let (eff_doc, eff_contours) = effective_pair(&doc, &target);
     let eff_assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
-    assert!(
-        !eff_assembly.generation_blocked,
-        "Split 42 effective_document resolution must not be blocked: {:?}",
-        eff_assembly.diagnostics
-    );
-    assert!(
-        eff_assembly
-            .diagnostics
-            .iter()
-            .all(|d| d.severity != boardstudio_model::model::Severity::Error),
-        "Split 42 effective_document resolution must have zero errors: {:?}",
-        eff_assembly.diagnostics
-    );
-    assert!(
-        !assembly.generation_blocked,
-        "Split 42 case generation must not be blocked: {:?}",
-        assembly.diagnostics
-    );
-    let case_errors = error_findings(&assembly.diagnostics);
-    assert!(
-        case_errors.is_empty(),
-        "Split 42 gasket case should resolve with zero errors: {case_errors:?}"
-    );
+    assert_clean_case(&eff_assembly, "Split 42 effective_document");
+    assert_clean_case(&assembly, "Split 42 gasket");
     for side in ["lower", "upper"] {
         assert!(
             assembly
@@ -640,16 +630,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     );
 
     let assembly = resolve_effective(&doc, &board_target("demo-board"));
-    assert!(
-        !assembly.generation_blocked,
-        "wireless fixture resolution must not be blocked: {:?}",
-        assembly.diagnostics
-    );
-    let errors = error_findings(&assembly.diagnostics);
-    assert!(
-        errors.is_empty(),
-        "wireless fixture should resolve with zero errors: {errors:?}"
-    );
+    assert_clean_case(&assembly, "wireless fixture");
     assert!(
         !assembly
             .diagnostics
@@ -894,11 +875,10 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
     let target = board_target("demo-board");
     for demo in DEMO_PROJECTS {
         let name = demo.name;
-        let mut builder =
-            DemoBuilder::open(demo.document().expect("build demo")).expect("open demo");
-        let accepted = accepted_contours(&demo.document().expect("build demo"));
-        let before =
-            resolve_effective_with(&demo.document().expect("build demo"), &target, &accepted);
+        let doc = demo.document().expect("build demo");
+        let accepted = accepted_contours(&doc);
+        let before = resolve_effective_with(&doc, &target, &accepted);
+        let mut builder = DemoBuilder::open(doc).expect("open demo");
         let (doc, _) = commit_battery_edit(&mut builder, &target, BatteryChange::SetEnabled(true))
             .expect("enable battery");
         let battery = effective_inputs(&doc, &accepted, &target)
@@ -1322,16 +1302,7 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
         );
 
         let assembly = resolve_effective(&doc, &board_target("demo-board"));
-        assert!(
-            !assembly.generation_blocked,
-            "{name} case generation must not be blocked: {:?}",
-            assembly.diagnostics
-        );
-        let case_errors = error_findings(&assembly.diagnostics);
-        assert!(
-            case_errors.is_empty(),
-            "{name} gasket case should resolve with zero errors: {case_errors:?}"
-        );
+        assert_clean_case(&assembly, name);
         assert!(
             !assembly.gasket_supports.is_empty(),
             "{name} should resolve editable gasket supports"
@@ -1839,7 +1810,7 @@ fn split42_rounded_corners_never_cut_into_the_flush_controller_body() {
 /// check. All three fixed, the board opens clean and the case generates.
 #[test]
 fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
-    use boardstudio_model::model::{BlockerSpec, Severity, TwoPieceSpec};
+    use boardstudio_model::model::{BlockerSpec, TwoPieceSpec};
     // Default seam (plate underside), plus a seam 0.1 mm below the stock USB
     // port's underside, which exercises the seam-film port merge end to end.
     for parting_seam_z in [None, Some(1.0)] {
@@ -1880,16 +1851,7 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
             "seam {parting_seam_z:?}: PCB errors: {pcb_errors:?}"
         );
         let assembly = resolve_effective(&doc, &board_target("demo-board"));
-        let case_errors: Vec<_> = assembly
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .map(|d| (d.id.as_str(), d.message.as_str()))
-            .collect();
-        assert!(
-            !assembly.generation_blocked && case_errors.is_empty(),
-            "seam {parting_seam_z:?}: case errors: {case_errors:?}"
-        );
+        assert_clean_case(&assembly, &format!("seam {parting_seam_z:?}"));
         CoreEngine::prepare_case(&assembly.case)
             .unwrap_or_else(|e| panic!("seam {parting_seam_z:?}: prepare_case: {e}"));
     }
@@ -1903,22 +1865,14 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
 #[test]
 fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     use boardstudio_core_mechanical_compilers::mechanical::change::PartMountingChange;
-    use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, Severity, SocketKind};
+    use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, SocketKind};
 
     let target = board_target("demo-board");
 
     let doc = build_demo("Split 42");
     let (from, out) = mcu_left_usb_ray(&doc);
     let (baseline_assembly, baseline_prepared) = resolve_prepared(&doc, &target);
-    assert!(
-        !baseline_assembly.generation_blocked
-            && baseline_assembly
-                .diagnostics
-                .iter()
-                .all(|d| d.severity != Severity::Error),
-        "baseline Split 42 must resolve cleanly: {:?}",
-        baseline_assembly.diagnostics
-    );
+    assert_clean_case(&baseline_assembly, "baseline Split 42");
     let baseline_z = cut_z_along_ray(&prepared_cuts(&baseline_prepared), from, out, 30.0);
     assert!(
         !baseline_z.is_empty(),
@@ -1943,12 +1897,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     assert_eq!(seated_part.socket_kind(), Some(socket));
 
     let (seated_assembly, seated_prepared) = resolve_prepared(&seated_doc, &target);
-    let seated_errors = error_findings(&seated_assembly.diagnostics);
-    assert!(
-        !seated_assembly.generation_blocked && seated_errors.is_empty(),
-        "socketed Split 42 must resolve cleanly: {:?}",
-        seated_assembly.diagnostics
-    );
+    assert_clean_case(&seated_assembly, "socketed Split 42");
     let seated_z = cut_z_along_ray(&prepared_cuts(&seated_prepared), from, out, 30.0);
     assert_eq!(
         seated_z.len(),
@@ -1985,15 +1934,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     let reloaded_part = part_by_id(&reloaded, "mcu-left").expect("mcu-left");
     assert_eq!(reloaded_part.socket_kind(), Some(socket));
     let (reloaded_assembly, _) = resolve_prepared(&reloaded, &target);
-    assert!(
-        !reloaded_assembly.generation_blocked
-            && reloaded_assembly
-                .diagnostics
-                .iter()
-                .all(|d| d.severity != Severity::Error),
-        "reloaded socketed Split 42 must resolve cleanly: {:?}",
-        reloaded_assembly.diagnostics
-    );
+    assert_clean_case(&reloaded_assembly, "reloaded socketed Split 42");
 }
 
 /// Wave 4 integrated overlap proof: an overlapping gasket shell on Split 42
@@ -2004,7 +1945,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
 /// skirt clears the limit and cuts USB again.
 #[test]
 fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
-    use boardstudio_model::model::{SeamGasketSpec, Severity, ShellOverlapSpec, TwoPieceSpec};
+    use boardstudio_model::model::{SeamGasketSpec, ShellOverlapSpec, TwoPieceSpec};
 
     let target = board_target("demo-board");
 
@@ -2126,15 +2067,7 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
     )
     .expect("tight skirt");
     let (tight_assembly, tight_prepared) = resolve_prepared(&tight_doc, &target);
-    assert!(
-        !tight_assembly.generation_blocked
-            && tight_assembly
-                .diagnostics
-                .iter()
-                .all(|d| d.severity != Severity::Error),
-        "a tighter skirt must clear the recess limit: {:?}",
-        tight_assembly.diagnostics
-    );
+    assert_clean_case(&tight_assembly, "tighter skirt must clear the recess limit");
     assert_eq!(
         tight_assembly.plate_contours, baseline_assembly.plate_contours,
         "the tighter shroud must preserve the interior cavity exactly"

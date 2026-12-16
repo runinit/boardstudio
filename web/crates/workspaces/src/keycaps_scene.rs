@@ -240,19 +240,18 @@ pub fn project(
         .iter(&doc.parts)
         .map(|(p, def)| {
             let s = doc.keycaps.as_ref().and_then(|k| k.keys.get(&p.id));
-            let binding = key_binding(saved_bindings, hardware_bindings, &p.id);
-            assigned_count += usize::from(binding != "&none");
-            let binding_label = key_binding_label(&binding);
+            let saved = saved_bindings.and_then(|bindings| bindings.get(&p.id));
+            let hardware = hardware_bindings
+                .and_then(|bindings| bindings.get(&p.id))
+                .map(String::as_str);
+            let label = key_binding_label(saved, hardware);
+            assigned_count += usize::from(label.is_some());
+            let binding_label: Rc<str> = Rc::from(label.unwrap_or_default());
             let (legend, legend_source) = s.and_then(|s| s.legend.as_deref()).map_or_else(
                 || (binding_label.clone(), LegendSource::Binding),
-                |l| (l.to_owned(), LegendSource::Explicit),
+                |l| (Rc::from(l), LegendSource::Explicit),
             );
-            let role = classify_key_role(
-                saved_bindings.and_then(|bindings| bindings.get(&p.id)),
-                hardware_bindings
-                    .and_then(|bindings| bindings.get(&p.id))
-                    .map(String::as_str),
-            );
+            let role = classify_key_role(saved, hardware);
             let colors = resolve_keycap_colors(
                 &board_settings.color,
                 &board_settings.legend_color,
@@ -267,10 +266,10 @@ pub fn project(
                 size: keycap_size(p, def, s),
                 color: Rc::from(colors.cap.as_str()),
                 legend_color: Rc::from(colors.legend.as_str()),
-                legend: Rc::from(legend.as_str()),
+                legend,
                 legend_source,
-                binding_label: Rc::from(binding_label.as_str()),
                 search_text: format!("{} {binding_label}", p.reference).to_lowercase(),
+                binding_label,
             }
         })
         .collect();
@@ -313,65 +312,34 @@ pub(crate) fn hardware_key_bindings<'a>(
         .map(|b| &b.key_bindings)
 }
 
-fn key_binding(
-    saved_bindings: Option<&BTreeMap<String, KeyBinding>>,
-    hardware_bindings: Option<&BTreeMap<String, String>>,
-    key_id: &str,
-) -> String {
-    if let Some(b) = saved_bindings.and_then(|bindings| bindings.get(key_id)) {
-        return match b {
-            KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => {
-                format!("&kp {keycode}")
-            }
-            KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. } => {
-                format!("&kp {tap}")
-            }
-            KeyBinding::Transparent => "&trans".into(),
-            _ => "&none".into(),
-        };
-    }
-    hardware_bindings
-        .and_then(|bindings| bindings.get(key_id))
-        .cloned()
-        .unwrap_or_else(|| "&none".into())
-}
-
-fn key_binding_label(b: &str) -> String {
-    if b == "&none" || b == "&trans" {
-        return String::new();
-    }
-    let Some(c) = b.strip_prefix("&kp ") else {
-        return b.to_owned();
+/// Transparent bindings are assigned but display a blank legend. A saved
+/// binding always takes precedence, including an explicit unassignment.
+fn key_binding_label<'a>(
+    saved: Option<&'a KeyBinding>,
+    hardware: Option<&'a str>,
+) -> Option<&'a str> {
+    let code = match saved {
+        Some(KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode }) => {
+            keycode.as_str()
+        }
+        Some(KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. }) => tap.as_str(),
+        Some(KeyBinding::Transparent) => return Some(""),
+        Some(_) => return None,
+        None => match hardware? {
+            "&none" => return None,
+            "&trans" => return Some(""),
+            raw => match raw.strip_prefix("&kp ") {
+                Some(code) => code,
+                None => return Some(raw),
+            },
+        },
     };
-    match c {
-        "SPACE" => "Space",
-        "ENTER" => "Enter",
-        "ESC" => "Esc",
-        "TAB" => "Tab",
-        "BSPC" => "Backspace",
-        "LSHFT" => "Shift",
-        "LCTRL" => "Ctrl",
-        "LALT" => "Alt",
-        "LGUI" => "Super",
-        "UP" => "Up",
-        "DOWN" => "Down",
-        "LEFT" => "Left",
-        "RIGHT" => "Right",
-        "MINUS" => "-",
-        "EQUAL" => "=",
-        "LBKT" => "[",
-        "RBKT" => "]",
-        "BSLH" => "\\",
-        "SEMI" => ";",
-        "SQT" => "'",
-        "COMMA" => ",",
-        "DOT" => ".",
-        "FSLH" => "/",
-        "GRAVE" => "`",
-        _ if c.len() == 2 && c.starts_with('N') && c.as_bytes()[1].is_ascii_digit() => &c[1..],
-        _ => c,
-    }
-    .to_owned()
+    Some(
+        crate::binding::KEYCODE_CHOICES
+            .iter()
+            .find_map(|&(key, label)| (key == code).then_some(label))
+            .unwrap_or(code),
+    )
 }
 
 #[component]
