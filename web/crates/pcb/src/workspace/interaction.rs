@@ -8,74 +8,84 @@ use boardstudio_web_ui_model::{
     state::LayoutOwnerIdentity,
     svg_coordinates::coordinates_at,
     tree::{
-        LayoutSelectionKind, LayoutSelectionProjection, OwnedTreeCellAnchor, ScopedTreeContext,
-        SelectionSource, TreeContext, tree_cell_anchor_for_owner,
+        LayoutSelectionKind, OwnedTreeCellAnchor, ScopedTreeContext, SelectionSource,
+        tree_cell_anchor_for_owner,
     },
 };
-use boardstudio_web_ui_shared::canvas_surface::{
-    CanvasGestureHost, SceneBounds, SvgRef, camera_view_rect,
-};
+use boardstudio_web_ui_shared::canvas_surface::{CanvasGestureHost, SvgRef, camera_view_rect};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
-struct ResolvedPcbSelection {
-    context: TreeContext,
-    projection: Option<LayoutSelectionProjection>,
-    mode: SelectionMode,
-    range_ids: Vec<String>,
-}
-
-fn resolve_pcb_part_selection(
-    hit: &PcbPartHit,
-    model: &ReadModel,
-    board: &Board,
-    owner: &LayoutOwnerIdentity,
-    tree_cell_anchor: &Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    selection_kind: LayoutSelectionKind,
-) -> Option<ResolvedPcbSelection> {
-    if !board.part_ids.contains(&hit.part_id) {
-        return None;
+impl PartInteractions {
+    fn select<'a>(
+        &self,
+        hit: &PcbPartHit,
+        model: &'a ReadModel,
+        pointer_down: bool,
+    ) -> Option<(&'a Board, SelectionMode)> {
+        let document = &model.accepted.as_ref()?.document;
+        let board = document
+            .boards
+            .iter()
+            .find(|b| b.id == hit.scope.board_id)?;
+        if !pointer_down && !document.parts.iter().any(|part| part.id == hit.part_id) {
+            return None;
+        }
+        if !board.part_ids.contains(&hit.part_id) {
+            return None;
+        }
+        let source = SelectionSource::for_scope(model, &hit.scope)?;
+        let hit_context = source.part(&hit.part_id)?;
+        source.geometry_for(&hit_context)?;
+        source.update_tree_cell_anchor(&self.tree_cell_anchor, &self.owner, model, &hit_context);
+        let retained = tree_cell_anchor_for_owner(&self.tree_cell_anchor, &self.owner);
+        let mode = if hit.range {
+            SelectionMode::Range
+        } else if hit.additive {
+            SelectionMode::Toggle
+        } else {
+            SelectionMode::Replace
+        };
+        let projection =
+            source.project_kind(&hit_context, (self.selection_kind)(), retained.as_ref());
+        let preserve = pointer_down
+            && mode == SelectionMode::Replace
+            && model.selected_part_ids.contains(&hit.part_id)
+            && projection
+                .as_ref()
+                .is_none_or(|p| p.part_ids == model.selected_part_ids);
+        let context = projection.map_or(hit_context, |p| p.context);
+        if preserve {
+            let mut selected_context = self.adapter.selected_context;
+            selected_context.set(Some(ScopedTreeContext {
+                scope: hit.scope.clone(),
+                context,
+            }));
+            return Some((board, mode));
+        }
+        let range_ids = if mode == SelectionMode::Range {
+            source
+                .eligible_ids()
+                .into_iter()
+                .filter(|id| board.part_ids.contains(id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        selection::submit_canvas_selection(
+            &self.store.runtime(),
+            &self.adapter,
+            &hit.scope,
+            context,
+            mode,
+            range_ids,
+        );
+        Some((board, mode))
     }
-    let source = SelectionSource::for_scope(model, &hit.scope)?;
-    let hit_context = source.part(&hit.part_id)?;
-    source.geometry_for(&hit_context)?;
-    source.update_tree_cell_anchor(tree_cell_anchor, owner, model, &hit_context);
-    let retained = tree_cell_anchor_for_owner(tree_cell_anchor, owner);
-    let projection = source.project_kind(&hit_context, selection_kind, retained.as_ref());
-    let context = projection
-        .as_ref()
-        .map(|p| p.context.clone())
-        .unwrap_or(hit_context);
-    let mode = if hit.range {
-        SelectionMode::Range
-    } else if hit.additive {
-        SelectionMode::Toggle
-    } else {
-        SelectionMode::Replace
-    };
-    let range_ids = if mode == SelectionMode::Range {
-        source
-            .eligible_ids()
-            .into_iter()
-            .filter(|id| board.part_ids.contains(id))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Some(ResolvedPcbSelection {
-        context,
-        projection,
-        mode,
-        range_ids,
-    })
 }
 
-fn live_pcb_model(
-    store: AppStore,
-    scope: &Scope,
-    token: SnapshotToken,
-) -> Option<(ReadModel, boardstudio_application::AcceptedSnapshot)> {
+fn live_pcb_model(store: AppStore, scope: &Scope, token: SnapshotToken) -> Option<ReadModel> {
     let runtime = store.runtime();
     if (store.workspace)() != Workspace::Pcb || runtime.scope().as_ref() != Some(scope) {
         return None;
@@ -84,68 +94,14 @@ fn live_pcb_model(
     if !active_board_scope_matches(&model, scope) || !store.instance_selection.is_current(&model) {
         return None;
     }
-    let snapshot = model
+    model
         .accepted
-        .clone()
+        .as_ref()
         .filter(|s| s.token == token && s.document.boards.iter().any(|b| b.id == scope.board_id))?;
-    Some((model, snapshot))
+    Some(model)
 }
 
-pub(super) fn part_hit(
-    store: AppStore,
-    adapter: SelectionAdapter,
-    scope: Scope,
-    token: SnapshotToken,
-    owner: LayoutOwnerIdentity,
-    tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    selection_kind: Signal<LayoutSelectionKind>,
-) -> EventHandler<PcbPartHit> {
-    let runtime = store.runtime();
-    use_callback(move |request: PcbPartHit| {
-        if request.scope != scope || request.token != token {
-            return;
-        }
-        let Some((model, snapshot)) = live_pcb_model(store, &scope, request.token) else {
-            return;
-        };
-        let Some(board) = snapshot
-            .document
-            .boards
-            .iter()
-            .find(|b| b.id == scope.board_id)
-        else {
-            return;
-        };
-        if !snapshot
-            .document
-            .parts
-            .iter()
-            .any(|part| part.id == request.part_id)
-        {
-            return;
-        }
-        let Some(resolved) = resolve_pcb_part_selection(
-            &request,
-            &model,
-            board,
-            &owner,
-            &tree_cell_anchor,
-            selection_kind(),
-        ) else {
-            return;
-        };
-        selection::submit_canvas_selection(
-            &runtime,
-            &adapter,
-            &scope,
-            resolved.context,
-            resolved.mode,
-            resolved.range_ids,
-        );
-    })
-}
-
-pub(super) struct PartPointerDownInput<'a> {
+pub(super) struct PartInteractions {
     pub store: AppStore,
     pub adapter: SelectionAdapter,
     pub scope: Scope,
@@ -155,36 +111,40 @@ pub(super) struct PartPointerDownInput<'a> {
     pub accepted_revision: u64,
     pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     pub gesture_host: CanvasGestureHost,
-    pub bounds: &'a SceneBounds,
+    pub bounds: (f64, f64, f64, f64),
     pub selection_kind: Signal<LayoutSelectionKind>,
 }
 
-pub(super) fn part_pointer_down(
-    input: PartPointerDownInput<'_>,
-) -> EventHandler<PcbPartPointerDown> {
-    let PartPointerDownInput {
-        store,
-        adapter,
-        scope,
-        svg,
-        owner,
-        accepted_token,
-        accepted_revision,
-        tree_cell_anchor,
-        gesture_host,
-        bounds,
-        selection_kind,
-    } = input;
-    let runtime = store.runtime();
-    let workspace = store.workspace;
-    let instance_selection = store.instance_selection;
-    let generation = scope.scope_epoch;
-    let world_bounds = bounds.bounds;
-    use_callback(move |request: PcbPartPointerDown| {
+pub(super) fn part_handlers(
+    input: PartInteractions,
+) -> (EventHandler<PcbPartHit>, EventHandler<PcbPartPointerDown>) {
+    let input = Rc::new(input);
+    let click = input.clone();
+    let on_hit = use_callback(move |hit: PcbPartHit| {
+        if hit.scope != click.scope || hit.token != click.accepted_token {
+            return;
+        }
+        let Some(model) = live_pcb_model(click.store, &hit.scope, hit.token) else {
+            return;
+        };
+        click.select(&hit, &model, false);
+    });
+    let runtime = input.store.runtime();
+    let workspace = input.store.workspace;
+    let instance_selection = input.store.instance_selection;
+    let on_down = use_callback(move |request: PcbPartPointerDown| {
+        let PartInteractions {
+            scope,
+            svg,
+            owner,
+            gesture_host,
+            ..
+        } = input.as_ref();
+        let generation = scope.scope_epoch;
         let hit = &request.hit;
-        if hit.scope != scope
-            || hit.token != accepted_token
-            || !selection::workspace_owner_is_current(&runtime, workspace, &owner, Workspace::Pcb)
+        if &hit.scope != scope
+            || hit.token != input.accepted_token
+            || !selection::workspace_owner_is_current(&runtime, workspace, owner, Workspace::Pcb)
             || !instance_selection.is_current(&runtime.model())
             || (gesture_host.is_busy)()
             || runtime.model().gesture.is_some()
@@ -196,7 +156,7 @@ pub(super) fn part_pointer_down(
             .as_ref()
             .map(|surface| boardstudio_web_host::dom::Element::from(surface.clone()));
         let (view_x, view_y, width, height) =
-            camera_view_rect(world_bounds, &runtime.with_model(|model| model.camera));
+            camera_view_rect(input.bounds, &runtime.with_model(|model| model.camera));
         let Some(origin) = coordinates_at(
             element.as_ref(),
             request.client_x,
@@ -216,57 +176,16 @@ pub(super) fn part_pointer_down(
                 scope.clone(),
                 generation,
                 runtime.with_model(|model| model.camera.center),
-                &svg,
+                svg,
             );
             return;
         }
         let model = runtime.model();
-        let Some(board) = model.accepted.as_ref().and_then(|snapshot| {
-            snapshot
-                .document
-                .boards
-                .iter()
-                .find(|board| board.id == scope.board_id)
-        }) else {
+        // Modified hits change selection only.
+        let Some((board, SelectionMode::Replace)) = input.select(hit, &model, true) else {
             return;
         };
-        let Some(resolved) = resolve_pcb_part_selection(
-            hit,
-            &model,
-            board,
-            &owner,
-            &tree_cell_anchor,
-            selection_kind(),
-        ) else {
-            return;
-        };
-        if !model.selected_part_ids.contains(&hit.part_id)
-            || resolved.mode != SelectionMode::Replace
-            || resolved
-                .projection
-                .as_ref()
-                .is_some_and(|projection| projection.part_ids != model.selected_part_ids)
-        {
-            selection::submit_canvas_selection(
-                &runtime,
-                &adapter,
-                &scope,
-                resolved.context,
-                resolved.mode,
-                resolved.range_ids,
-            );
-        } else {
-            let mut selected_context = adapter.selected_context;
-            selected_context.set(Some(ScopedTreeContext {
-                scope: scope.clone(),
-                context: resolved.context,
-            }));
-        }
-        // Modified hits change selection only, matching the reference.
-        if resolved.mode != SelectionMode::Replace {
-            return;
-        }
-        if runtime.scope().as_ref() != Some(&scope) {
+        if runtime.scope().as_ref() != Some(scope) {
             return;
         }
         let current = runtime.model();
@@ -274,7 +193,7 @@ pub(super) fn part_pointer_down(
             return;
         };
         if current_snapshot.token != hit.token
-            || current_snapshot.document.revision != accepted_revision
+            || current_snapshot.document.revision != input.accepted_revision
             || !current.selected_part_ids.contains(&hit.part_id)
         {
             return;
@@ -314,9 +233,10 @@ pub(super) fn part_pointer_down(
             generation,
             origin,
             positions,
-            &svg,
+            svg,
         );
-    })
+    });
+    (on_hit, on_down)
 }
 
 pub(super) fn empty_hit(

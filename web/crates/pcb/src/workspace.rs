@@ -316,28 +316,20 @@ fn PcbWorkspaceBody(
         }
     };
 
-    let on_part_hit = interaction::part_hit(
-        store,
-        adapter.clone(),
-        render_scope.clone(),
-        snapshot.token,
-        layout_owner.clone(),
-        tree_cell_anchor.clone(),
-        selection_kind,
-    );
-    let on_part_pointer_down = interaction::part_pointer_down(interaction::PartPointerDownInput {
-        store,
-        adapter: adapter.clone(),
-        scope: render_scope.clone(),
-        svg: canvas_out.svg,
-        owner: layout_owner,
-        accepted_token: snapshot.token,
-        accepted_revision: snapshot.document.revision,
-        tree_cell_anchor,
-        gesture_host: gesture_host.clone(),
-        bounds: &canvas_out.scene_bounds,
-        selection_kind,
-    });
+    let (on_part_hit, on_part_pointer_down) =
+        interaction::part_handlers(interaction::PartInteractions {
+            store,
+            adapter: adapter.clone(),
+            scope: render_scope.clone(),
+            svg: canvas_out.svg,
+            owner: layout_owner,
+            accepted_token: snapshot.token,
+            accepted_revision: snapshot.document.revision,
+            tree_cell_anchor,
+            gesture_host: gesture_host.clone(),
+            bounds: canvas_out.scene_bounds.bounds,
+            selection_kind,
+        });
     let on_empty_hit = interaction::empty_hit(
         store,
         adapter,
