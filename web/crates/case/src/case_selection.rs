@@ -1,7 +1,6 @@
 //! The Case Inspector's summary of the tree-owned PCB part selection.
 use boardstudio_application::ReadModel;
-use boardstudio_web_ui_model::tree::ScopedTreeContext;
-use boardstudio_web_ui_model::tree::selection_context_is_current;
+use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext, active_board_scope_matches};
 
 pub struct SelectedPartSummary {
     pub title: String,
@@ -17,13 +16,12 @@ pub fn selected_part_summary(
     selected: Option<&ScopedTreeContext>,
 ) -> Option<SelectedPartSummary> {
     let selected = selected?;
-    if !matches!(
-        &selected.context,
-        crate::objects::TreeContext::Key { .. } | crate::objects::TreeContext::Component { .. }
-    ) {
-        return None;
-    }
-    if !selection_context_is_current(model, &selected.scope, &selected.context) {
+    let matrix_id = match &selected.context {
+        TreeContext::Key { matrix_id, .. } => Some(matrix_id.as_str()),
+        TreeContext::Component { matrix_id, .. } => matrix_id.as_deref(),
+        _ => return None,
+    };
+    if !active_board_scope_matches(model, &selected.scope) {
         return None;
     }
     let ids = crate::objects::resolve_selection(model, &selected.context)?;
@@ -45,11 +43,6 @@ pub fn selected_part_summary(
                 .map(|part| part.reference.clone())
         })
         .collect::<Option<Vec<_>>>()?;
-    let matrix_id = match &selected.context {
-        crate::objects::TreeContext::Key { matrix_id, .. } => Some(matrix_id.as_str()),
-        crate::objects::TreeContext::Component { matrix_id, .. } => matrix_id.as_deref(),
-        _ => None,
-    };
     let context_name = matrix_id
         .and_then(|matrix_id| {
             document

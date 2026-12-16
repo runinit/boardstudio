@@ -162,22 +162,24 @@ pub fn layout_finding_return_is_current(
     let Some(scope) = owner.scope.as_ref() else {
         return false;
     };
-    let saved_selection_is_live =
-        crate::tree::selection_context_is_current(model, scope, &target.selection.context)
-            && match &target.selection.context {
-                TreeContext::Component {
-                    part_id: Some(_), ..
-                } => crate::tree::resolve_selection(model, &target.selection.context)
-                    .is_some_and(|part_ids| !part_ids.is_empty()),
-                _ => true,
-            };
-    target.selection.scope == *scope
-        && saved_selection_is_live
-        && current_selection.is_some_and(|selected| {
-            selected.scope == *scope
-                && selected.context == target.destination
-                && crate::tree::selection_context_is_current(model, scope, &selected.context)
+    if target.selection.scope != *scope
+        || !current_selection.is_some_and(|selected| {
+            selected.scope == *scope && selected.context == target.destination
         })
+        || !crate::tree::active_board_scope_matches(model, scope)
+    {
+        return false;
+    }
+    let Some(source) = crate::tree::SelectionSource::new(model) else {
+        return false;
+    };
+    source.is_resolvable(&target.destination)
+        && match &target.selection.context {
+            context @ TreeContext::Component {
+                part_id: Some(_), ..
+            } => source.resolve(context).is_some_and(|ids| !ids.is_empty()),
+            context => source.is_resolvable(context),
+        }
 }
 
 /// Selected generated mechanical layer (shared between Case workspace and finding navigation).
