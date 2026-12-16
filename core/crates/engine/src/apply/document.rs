@@ -227,7 +227,6 @@ fn apply_replace_document(
     }
     document_format::require_current_version(document.format_version)?;
     crate::dispatch::reject_layout_mirror_links(document)?;
-    let accepted = doc.clone();
     let mut changed = crate::preview::changed_ids(doc, document);
     let mut prepared = document.clone();
     // Replacements, like Open, discard legacy scripts without executing them.
@@ -236,7 +235,7 @@ fn apply_replace_document(
     generators::document_error(&prepared)?;
     // Decision 2: generator-parameter edits arrive as whole-document
     // replacements; the ones touching an auto-placed tab take ownership of it.
-    for accepted_part in &accepted.parts {
+    for accepted_part in &doc.parts {
         let Some(prepared_part) = prepared
             .parts
             .iter_mut()
@@ -251,7 +250,7 @@ fn apply_replace_document(
             super::promote_auto_gasket_tab(prepared_part);
         }
     }
-    *doc = prepared;
+    let accepted = std::mem::replace(doc, prepared);
     // A wholesale replacement can add or remove a physical member without the
     // typed pair operations. Reconcile ownership against the accepted state so
     // the replacement can never leave a dangling pair or lose the survivor's

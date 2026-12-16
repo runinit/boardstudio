@@ -947,26 +947,20 @@ impl CoreEngine {
         let Some(revision) = self.document.revision.checked_add(1) else {
             return Err("Document revision is exhausted".into());
         };
-        let Some(mut next) = match direction {
-            History::Undo => self.undo.last(),
-            History::Redo => self.redo.last(),
-        }
-        .cloned() else {
-            return Err("History is empty".into());
+        let (from, to, transaction) = match direction {
+            History::Undo => (&mut self.undo, &mut self.redo, "undo"),
+            History::Redo => (&mut self.redo, &mut self.undo, "redo"),
         };
+        let mut next = from.pop().ok_or("History is empty")?;
         let mut changed = changed_ids(&self.document, &next);
         electrical::preserve_handoff(&self.document, &mut next);
-        let (from, to) = match direction {
-            History::Undo => (&mut self.undo, &mut self.redo),
-            History::Redo => (&mut self.redo, &mut self.undo),
-        };
-        from.pop();
-        to.push(self.document.clone());
         next.revision = revision;
-        if self.document.id != next.id {
+        let previous = std::mem::replace(&mut self.document, next);
+        let project_changed = previous.id != self.document.id;
+        to.push(previous);
+        if project_changed {
             self.clear_erosion_cache();
         }
-        self.document = next;
         self.identity_ledger.capture(&self.document);
         self.refresh_resolved();
         self.recompute_outlines();
@@ -974,10 +968,6 @@ impl CoreEngine {
         changed.extend(targets);
         changed.sort();
         changed.dedup();
-        let transaction = match direction {
-            History::Undo => "undo",
-            History::Redo => "redo",
-        };
         self.project_committed_scene(transaction, changed, true, None)
     }
 
