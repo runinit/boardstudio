@@ -76,6 +76,12 @@ impl<'a> SelectionSource<'a> {
         })
     }
 
+    /// Return the same resolved geometry used to validate this context.
+    pub fn geometry_for(&self, context: &TreeContext) -> Option<(&ProjectDoc, &Board)> {
+        self.is_resolvable(context)
+            .then_some((&self.document, self.board()))
+    }
+
     fn board(&self) -> &Board {
         &self.document.boards[self.board_index]
     }

@@ -24,16 +24,22 @@ pub fn layout_component_inspector_projection(
     else {
         return None;
     };
-    if model.selected_part_ids.is_empty()
-        || model.selected_part_ids.first() != Some(part_id)
-        || !objects::selection_context_is_current(model, &selected.scope, &selected.context)
+    if model.selected_part_ids.first() != Some(part_id)
+        || !objects::active_board_scope_matches(model, &selected.scope)
     {
         return None;
     }
     let snapshot = model.accepted.as_ref()?;
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let document = document.as_ref();
-    let part = document.parts.iter().find(|part| part.id == *part_id)?;
+    let source = objects::SelectionSource::new(model)?;
+    let (document, board) = source.geometry_for(&selected.context)?;
+    let board_part_ids: BTreeSet<_> = board.part_ids.iter().map(String::as_str).collect();
+    let parts_by_id: BTreeMap<_, _> = document
+        .parts
+        .iter()
+        .filter(|part| board_part_ids.contains(part.id.as_str()))
+        .map(|part| (part.id.as_str(), part))
+        .collect();
+    let part = *parts_by_id.get(part_id.as_str())?;
     let mirrored_half = mirrored_half_projection(document, part_id);
     if matrix_id.is_some() && assembly_id.is_some() && mirrored_half.is_none() {
         return None;
@@ -42,21 +48,9 @@ pub fn layout_component_inspector_projection(
         .definitions
         .iter()
         .find(|definition| definition.id == part.definition_id)?;
-    let board = document
-        .boards
-        .iter()
-        .find(|board| board.id == model.active_board_id)?;
-    let board_part_ids: BTreeSet<_> = board.part_ids.iter().map(String::as_str).collect();
-    let parts_by_id: BTreeMap<_, _> = document
-        .parts
-        .iter()
-        .map(|part| (part.id.as_str(), part))
-        .collect();
-    if model.selected_part_ids.iter().any(|selected_id| {
-        !board_part_ids.contains(selected_id.as_str())
-            || !parts_by_id.contains_key(selected_id.as_str())
-    }) {
-        return None;
+    let mut locked = false;
+    for id in &model.selected_part_ids {
+        locked |= parts_by_id.get(id.as_str())?.locked.unwrap_or(false);
     }
     let mut matrix_key_ids = BTreeSet::new();
     for matrix in &document.matrices {
@@ -155,13 +149,7 @@ pub fn layout_component_inspector_projection(
             definition_name: definition.name.clone(),
             definition_kind: definition_kind.to_owned(),
             envelope_notice: definition.envelope_notice.clone(),
-            locked: model.selected_part_ids.iter().any(|selected_id| {
-                document
-                    .parts
-                    .iter()
-                    .find(|part| part.id == *selected_id)
-                    .is_none_or(|part| part.locked.unwrap_or(false))
-            }),
+            locked,
             selection_count: model.selected_part_ids.len(),
         },
         // Ticket 13: the Inspector edits board-space positions, so an anchored
