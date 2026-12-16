@@ -126,7 +126,7 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
         return;
     }
     let model = runtime.model();
-    if !context_is_current(&model, &request.scope, &request.context) {
+    if !objects::active_board_scope_matches(&model, &request.scope) {
         return;
     }
     let Some(ids) = objects::resolve_selection(&model, &request.context) else {
@@ -144,12 +144,7 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
             TreeContext::Key { row, column, .. } => {
                 Some(format!("matrix/{matrix_id}/r{row}c{column}"))
             }
-            _ => model.selection_anchor_id.clone().filter(|anchor| {
-                matches!(
-                    objects::context_for_part(&model, anchor),
-                    Some(TreeContext::Key { matrix_id: anchor_matrix, .. }) if anchor_matrix == matrix_id
-                )
-            }),
+            _ => model.selection_anchor_id.clone(),
         };
         if let Some(target_part_id) = target_part_id
             && let Some(hit_context) = objects::context_for_part(&model, &target_part_id)
@@ -202,11 +197,12 @@ pub fn submit_canvas_selection(
         return None;
     }
     let model = runtime.model();
-    if !context_is_current(&model, scope, &context) {
+    if !objects::active_board_scope_matches(&model, scope) {
         return None;
     }
+    let ids = objects::resolve_selection(&model, &context)?;
     let eligible = eligible_live_ids(&model);
-    let ids = narrow_to_eligible(&eligible, objects::resolve_selection(&model, &context)?);
+    let ids = narrow_to_eligible(&eligible, ids);
     let range_ids = narrow_to_eligible(&eligible, range_ids);
     let invalid_range_anchor = mode == SelectionMode::Range
         && ((adapter.anchor_scope)().as_ref() != Some(scope)
@@ -290,12 +286,11 @@ pub fn submit_matrix_cell_selection(
     let range_anchor_is_current = mode != SelectionMode::Range
         || ((adapter.anchor_scope)().as_ref() == Some(scope)
             && model.selection_anchor_id.as_ref().is_some_and(|anchor| {
-                eligible(anchor)
-                    && matches!(
-                        objects::context_for_part(&model, anchor),
-                        Some(TreeContext::Key { matrix_id: anchor_matrix, .. })
-                            if anchor_matrix == matrix_id
-                    )
+                matches!(
+                    objects::context_for_part(&model, anchor),
+                    Some(TreeContext::Key { matrix_id: anchor_matrix, .. })
+                        if anchor_matrix == matrix_id
+                )
             }));
     let (context, mode) = if mode == SelectionMode::Range && range_anchor_is_current {
         (hit_context.clone(), SelectionMode::Range)
@@ -352,32 +347,29 @@ fn additive_inspector_context(
     }
     let mut resulting_ids = model.selected_part_ids.clone();
     boardstudio_application::update_selection(&mut resulting_ids, incoming_ids.to_vec(), mode);
-    if resulting_ids.is_empty() {
+    let Some((first_id, rest)) = resulting_ids.split_first() else {
         return requested.clone();
+    };
+    let Some(first) = objects::context_for_part(model, first_id) else {
+        return requested.clone();
+    };
+    // Keep a cell context for all-key groups, even across matrices. It survives
+    // disabling generated parts and lets the inspector re-enable the group.
+    let mut selected = &first;
+    if matches!(first, TreeContext::Key { .. })
+        && rest.iter().all(|id| {
+            let Some(key @ TreeContext::Key { .. }) = objects::context_for_part(model, id) else {
+                return false;
+            };
+            if let Some(hit) = hit_context.filter(|hit| **hit == key) {
+                selected = hit;
+            }
+            true
+        })
+    {
+        return selected.clone();
     }
-
-    let contexts = resulting_ids
-        .iter()
-        .map(|id| objects::context_for_part(model, id))
-        .collect::<Vec<_>>();
-    // A key selection keeps a cell context across matrices as well as within one
-    // matrix. Generated primary part IDs disappear when disabled; the cell's
-    // context still resolves and can own re-enabling the selected group.
-    let all_primary_keys = contexts
-        .iter()
-        .all(|context| matches!(context, Some(TreeContext::Key { .. })));
-    if all_primary_keys {
-        if let Some(hit) = hit_context
-            && contexts.iter().any(|context| context.as_ref() == Some(hit))
-        {
-            return hit.clone();
-        }
-        if let Some(Some(context)) = contexts.first() {
-            return context.clone();
-        }
-    }
-
-    objects::component_context_for_finding_part(model, &resulting_ids[0])
+    objects::component_context_for_explicit_part(first_id, &first)
         .unwrap_or_else(|| requested.clone())
 }
 

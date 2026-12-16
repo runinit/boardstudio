@@ -1151,8 +1151,7 @@ pub fn matrix_display_name(document: &ProjectDoc, matrix: &Matrix) -> String {
 }
 
 mod selection;
-#[cfg(test)]
-use selection::component_context_for_explicit_part;
+pub(super) use selection::component_context_for_explicit_part;
 #[cfg(test)]
 pub(super) use selection::context_is_resolvable;
 pub(super) use selection::eligible_with_live;
