@@ -102,7 +102,6 @@ fn pieces_from_mount(
                     kind,
                     segment: Some(segment_id),
                     contacts: Vec::new(),
-                    rect: None,
                     polygon: Some(outline.clone()),
                     z_mm,
                     height_mm,
@@ -132,7 +131,6 @@ fn pieces_from_mount(
             kind,
             segment: None,
             contacts: contacts.clone(),
-            rect: None,
             polygon: None,
             z_mm,
             height_mm,
@@ -380,8 +378,6 @@ fn model_emissions_from_mount(
                 DecodedSocketSpec {
                     owner: SocketHardwareOwner::Pcb,
                     pin_style: None,
-                    rects: Vec::new(),
-                    rect_spans: Vec::new(),
                     quads,
                     quad_spans,
                     contacts: contacts.clone(),
@@ -398,8 +394,6 @@ fn model_emissions_from_mount(
                 DecodedSocketSpec {
                     owner: SocketHardwareOwner::Mcu,
                     pin_style: Some(mcu_pin),
-                    rects: Vec::new(),
-                    rect_spans: Vec::new(),
                     quads,
                     quad_spans,
                     contacts: contacts.clone(),
@@ -1138,14 +1132,13 @@ mod tests {
                 .filter(|piece| piece.group_id == group && piece.kind == kind)
                 .collect::<Vec<_>>()
         };
-        // Continuous oblique housing + carrier: oriented quads, never rects,
-        // with the true 6 x 2.54 along-row length (an axis box would read
-        // ~14.5 mm instead of 15.24 mm).
+        // Continuous oblique housing + carrier: oriented quads with the true
+        // 6 x 2.54 along-row length (an axis box would read ~14.5 mm instead
+        // of 15.24 mm).
         for kind in [SocketHardwareKind::PcbStrip, SocketHardwareKind::McuCarrier] {
             let found = strips("diag_a", kind);
             assert_eq!(found.len(), 1);
             let outline = found[0].polygon.as_ref().expect("oriented polygon");
-            assert!(found[0].rect.is_none());
             assert_eq!(outline.len(), 4);
             assert!(
                 (outline[0].x - outline[1].x).abs() > 1.0

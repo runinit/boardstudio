@@ -146,18 +146,6 @@ fn remap_parts(doc: &mut ProjectDoc, changes: &PartChanges) -> Vec<String> {
         if let Some(Some(id)) = changes.get(&part.id) {
             part.id = id.clone();
         }
-        if let Some(properties) = &mut part.properties {
-            // Mirror component links refer to generated companions across halves.
-            if let Some(serde_json::Value::String(id)) =
-                properties.get_mut("boardstudio.mirroredComponentSource")
-            {
-                if let Some(next) = remapped(id, changes) {
-                    *id = next;
-                } else {
-                    properties.remove("boardstudio.mirroredComponentSource");
-                }
-            }
-        }
     }
     doc.constraints.retain_mut(|constraint| match constraint {
         Constraint::Offset {

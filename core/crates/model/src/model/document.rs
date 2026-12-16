@@ -922,17 +922,6 @@ pub enum EditOperation {
         #[cfg_attr(feature = "wire-json", serde(rename = "matrixId"))]
         matrix_id: String,
     },
-    /// Applies a confirmed linked detach that needs one additional Local
-    /// matrix exception: clears both anchors, keeps both world poses, and
-    /// records the named Local exception in the same Undo entry. The named
-    /// matrix must be the linked partner needing the exception; anything
-    /// else refuses as a stale confirmation and changes nothing.
-    DetachMatrixAnchorConfirmed {
-        #[cfg_attr(feature = "wire-json", serde(rename = "matrixId"))]
-        matrix_id: String,
-        #[cfg_attr(feature = "wire-json", serde(rename = "localMatrixId"))]
-        local_matrix_id: String,
-    },
     SetConstraint {
         constraint: Constraint,
     },
@@ -1054,25 +1043,6 @@ pub enum EditOperation {
     },
     SetLayout {
         layout: Layout,
-    },
-    /// Sets the stored Split gap of a mirrored pair in one Undo entry. The
-    /// halves move apart symmetrically about the split axis; matrix origins
-    /// keep their half-frame values and the partner still reflects exactly.
-    SetSplitGap {
-        #[cfg_attr(feature = "wire-json", serde(rename = "layoutId"))]
-        layout_id: String,
-        #[cfg_attr(feature = "wire-json", serde(rename = "splitGap"))]
-        split_gap: f64,
-    },
-    /// Mirrors an independent part on both halves of a split pair, or makes
-    /// it local to its own half, in one Undo entry. Mirroring records a Part
-    /// correspondence on the mirror link and materializes the partner at the
-    /// reflected half-frame pose; making it local removes the partner. Either
-    /// copy edits both while the link lasts.
-    SetMirroredPart {
-        #[cfg_attr(feature = "wire-json", serde(rename = "partId"))]
-        part_id: String,
-        mirrored: bool,
     },
     /// Ticket 13, retarget rule 04: retarget an independent part's anchor
     /// key (Pick) to a new target and Follow subset. Core keeps the stored

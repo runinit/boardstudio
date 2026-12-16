@@ -67,7 +67,7 @@ impl SocketHardwareOwner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SocketHardwareKind {
-    /// PCB-side plastic housing: one rect per split segment, or one square
+    /// PCB-side plastic housing: one quad per split segment, or one square
     /// per position for `Individual` construction.
     PcbStrip,
     /// PCB-side female receptacle contact field (one box per contact).
@@ -101,11 +101,11 @@ impl SocketHardwareKind {
 
 /// One fine-grained mounting-hardware piece in footprint-local geometry.
 ///
-/// Strip/carrier pieces carry exactly one of `polygon` (oriented housing
-/// outline, typically a quad; preserves arbitrarily rotated continuous and
-/// split housings) or legacy `rect` (axis-aligned `[min, max]` bounds) and no
-/// contacts; contact/pin/tail fields carry `contacts` and neither. `z_mm`
-/// is the piece base relative to the mounting surface (`+` into the assembly).
+/// Strip/carrier pieces carry the oriented `polygon` housing outline
+/// (typically a quad; preserves arbitrarily rotated continuous and split
+/// housings) and no contacts; contact/pin/tail fields carry `contacts` and
+/// no outline. `z_mm` is the piece base relative to the mounting surface
+/// (`+` into the assembly).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SocketHardwarePiece {
@@ -120,11 +120,6 @@ pub struct SocketHardwarePiece {
     /// Footprint-local contact positions for field pieces; empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<Vec2>,
-    /// Axis-aligned `[min, max]` housing bounds for strip/carrier pieces.
-    /// Legacy axis fast-path: new code emits `polygon` so rotated housings
-    /// are never collapsed to bounding boxes with wrong lengths.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rect: Option<[Vec2; 2]>,
     /// Oriented housing outline for strip/carrier pieces (CCW quad).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polygon: Option<Vec<Vec2>>,
@@ -179,22 +174,6 @@ impl SocketHardwarePiece {
                 ));
             }
         }
-        if let Some([min, max]) = self.rect {
-            for corner in [min, max] {
-                if !corner.x.is_finite() || !corner.y.is_finite() {
-                    return Err(format!(
-                        "Socket hardware piece {} has a non-finite rect.",
-                        self.id
-                    ));
-                }
-            }
-            if max.x < min.x || max.y < min.y {
-                return Err(format!(
-                    "Socket hardware piece {} rect must run min to max.",
-                    self.id
-                ));
-            }
-        }
         if let Some(polygon) = &self.polygon
             && (polygon.len() < 3
                 || polygon
@@ -208,9 +187,9 @@ impl SocketHardwarePiece {
         }
         match self.kind {
             SocketHardwareKind::PcbStrip | SocketHardwareKind::McuCarrier => {
-                if self.rect.is_some() == self.polygon.is_some() || !self.contacts.is_empty() {
+                if self.polygon.is_none() || !self.contacts.is_empty() {
                     return Err(format!(
-                        "Socket hardware piece {} must carry exactly one of rect or polygon and no contacts.",
+                        "Socket hardware piece {} must carry a polygon and no contacts.",
                         self.id
                     ));
                 }
@@ -218,7 +197,7 @@ impl SocketHardwarePiece {
             SocketHardwareKind::FemaleContact
             | SocketHardwareKind::SolderTail
             | SocketHardwareKind::McuPin => {
-                if self.contacts.is_empty() || self.rect.is_some() || self.polygon.is_some() {
+                if self.contacts.is_empty() || self.polygon.is_some() {
                     return Err(format!(
                         "Socket hardware piece {} must carry contacts and no housing outline.",
                         self.id
@@ -237,21 +216,10 @@ impl SocketHardwarePiece {
         Ok(())
     }
 
-    /// Housing outline for strip/carrier pieces: the oriented `polygon` when
-    /// present, else the legacy `rect` expanded to CCW corners. `None` for
-    /// contact/pin/tail fields.
+    /// Housing outline for strip/carrier pieces: the oriented `polygon`.
+    /// `None` for contact/pin/tail fields.
     pub fn housing_outline(&self) -> Option<Vec<Vec2>> {
-        if let Some(polygon) = &self.polygon {
-            return Some(polygon.clone());
-        }
-        self.rect.map(|[min, max]| {
-            vec![
-                Vec2 { x: min.x, y: min.y },
-                Vec2 { x: max.x, y: min.y },
-                Vec2 { x: max.x, y: max.y },
-                Vec2 { x: min.x, y: max.y },
-            ]
-        })
+        self.polygon.clone()
     }
 
     /// True strip length (mm) for strip/carrier pieces; `None` for fields.
@@ -421,13 +389,7 @@ pub fn parametric_socket_spec_from_path(path: &str) -> Option<&str> {
 pub struct DecodedSocketSpec {
     pub owner: SocketHardwareOwner,
     pub pin_style: Option<McuPinPreset>,
-    /// Legacy housing (PCB) or carrier (MCU) rects as `[min, max]` corners.
-    /// Populated only by legacy `r` fields; new consumers read `quads`.
-    pub rects: Vec<[Vec2; 2]>,
-    /// Rect Z base/height paired 1:1 with `rects`.
-    pub rect_spans: Vec<(f64, f64)>,
-    /// Every housing/carrier outline as an oriented CCW quad: legacy `r`
-    /// fields converted plus native `q` fields, in spec order.
+    /// Every housing/carrier outline as an oriented CCW quad, in spec order.
     pub quads: Vec<Vec<Vec2>>,
     /// Quad Z base/height paired 1:1 with `quads`.
     pub quad_spans: Vec<(f64, f64)>,
@@ -446,8 +408,7 @@ impl DecodedSocketSpec {
     /// one asset ID regardless of group order. Returns `None` (fail closed,
     /// never a corrupt spec) when contacts are empty, any coordinate is
     /// non-finite or out of range, a quad is not 4 points, spans mismatch,
-    /// or an MCU model lacks its pin style/span. Legacy `rects` are ignored:
-    /// legacy `r` emission stays on [`encode_pcb_spec`]/[`encode_mcu_spec`].
+    /// or an MCU model lacks its pin style/span.
     pub fn encode_spec(&self) -> Option<String> {
         if self.contacts.is_empty() || self.quads.len() != self.quad_spans.len() {
             return None;
@@ -586,64 +547,6 @@ fn format_float_list(values: &[f64]) -> String {
         .join(",")
 }
 
-/// Encode one legacy PCB-side model spec: housing rects + contact field +
-/// tails, using `r` (axis rect) housing fields.
-///
-/// `housing` holds `(rect_min, rect_max, z0, height)` per split segment;
-/// `contacts` holds every populated footprint-local contact; `tails` holds
-/// the solder-tail `(z0, height)` span (skipped when height is zero).
-/// Oriented housings encode via [`DecodedSocketSpec::encode_spec`].
-pub fn encode_pcb_spec(
-    housing: &[([Vec2; 2], f64, f64)],
-    contacts: &[Vec2],
-    tails: (f64, f64),
-) -> String {
-    let mut fields = vec!["v1".to_owned(), "opcb".to_owned()];
-    fields.push(format!(
-        "t{},{}",
-        format_float(tails.0),
-        format_float(tails.1)
-    ));
-    for (rect, z0, height) in housing {
-        fields.push(format!(
-            "r{},{}",
-            format_float_list(&[rect[0].x, rect[0].y, rect[1].x, rect[1].y]),
-            format_float_list(&[*z0, *height])
-        ));
-    }
-    let flat: Vec<f64> = contacts.iter().flat_map(|at| [at.x, at.y]).collect();
-    fields.push(format!("c{}", format_float_list(&flat)));
-    fields.join("_")
-}
-
-/// Encode one legacy MCU-side model spec: pin field + optional carrier
-/// rects, using `r` (axis rect) housing fields. Oriented carriers encode via
-/// [`DecodedSocketSpec::encode_spec`].
-pub fn encode_mcu_spec(
-    style: McuPinPreset,
-    pin_span: (f64, f64),
-    carriers: &[([Vec2; 2], f64, f64)],
-    contacts: &[Vec2],
-) -> Option<String> {
-    let token = pin_style_token(style)?;
-    let mut fields = vec!["v1".to_owned(), "omcu".to_owned(), format!("s{token}")];
-    fields.push(format!(
-        "p{},{}",
-        format_float(pin_span.0),
-        format_float(pin_span.1)
-    ));
-    for (rect, z0, height) in carriers {
-        fields.push(format!(
-            "r{},{}",
-            format_float_list(&[rect[0].x, rect[0].y, rect[1].x, rect[1].y]),
-            format_float_list(&[*z0, *height])
-        ));
-    }
-    let flat: Vec<f64> = contacts.iter().flat_map(|at| [at.x, at.y]).collect();
-    fields.push(format!("c{}", format_float_list(&flat)));
-    Some(fields.join("_"))
-}
-
 /// Decode one spec body (without asset/path affixes).
 pub fn decode_socket_spec(spec: &str) -> Result<DecodedSocketSpec, String> {
     let fields =
@@ -654,8 +557,6 @@ pub fn decode_socket_spec(spec: &str) -> Result<DecodedSocketSpec, String> {
         _ => return Err("Parametric socket spec needs a pcb or mcu owner.".into()),
     };
     let mut pin_style = None;
-    let mut rects = Vec::new();
-    let mut rect_spans = Vec::new();
     let mut quads: Vec<Vec<Vec2>> = Vec::new();
     let mut quad_spans = Vec::new();
     let mut contacts = Vec::new();
@@ -705,17 +606,6 @@ pub fn decode_socket_spec(spec: &str) -> Result<DecodedSocketSpec, String> {
                 if values[2] < values[0] || values[3] < values[1] {
                     return Err("Parametric socket spec rect must run min to max.".into());
                 }
-                rects.push([
-                    Vec2 {
-                        x: values[0],
-                        y: values[1],
-                    },
-                    Vec2 {
-                        x: values[2],
-                        y: values[3],
-                    },
-                ]);
-                rect_spans.push((values[4], values[5]));
                 quads.push(vec![
                     Vec2 {
                         x: values[0],
@@ -789,8 +679,6 @@ pub fn decode_socket_spec(spec: &str) -> Result<DecodedSocketSpec, String> {
             Ok(DecodedSocketSpec {
                 owner,
                 pin_style: None,
-                rects,
-                rect_spans,
                 quads,
                 quad_spans,
                 contacts,
@@ -806,8 +694,6 @@ pub fn decode_socket_spec(spec: &str) -> Result<DecodedSocketSpec, String> {
             Ok(DecodedSocketSpec {
                 owner,
                 pin_style: Some(style),
-                rects,
-                rect_spans,
                 quads,
                 quad_spans,
                 contacts,
@@ -822,9 +708,16 @@ pub fn decode_socket_spec(spec: &str) -> Result<DecodedSocketSpec, String> {
 mod tests {
     use super::*;
 
-    fn socket_rect() -> ([Vec2; 2], f64, f64) {
+    fn socket_quad() -> (Vec<Vec2>, f64, f64) {
+        let min = Vec2 { x: -8.89, y: -14.0 };
+        let max = Vec2 { x: -6.35, y: 14.0 };
         (
-            [Vec2 { x: -8.89, y: -14.0 }, Vec2 { x: -6.35, y: 14.0 }],
+            vec![
+                min,
+                Vec2 { x: max.x, y: min.y },
+                max,
+                Vec2 { x: min.x, y: max.y },
+            ],
             0.0,
             1.8,
         )
@@ -833,7 +726,18 @@ mod tests {
     #[test]
     fn spec_round_trips_pcb_and_mcu_models() {
         let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
-        let pcb = encode_pcb_spec(&[socket_rect()], &contacts, (-2.6, 1.0));
+        let (quad, z0, height) = socket_quad();
+        let pcb = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Pcb,
+            pin_style: None,
+            quads: vec![quad.clone()],
+            quad_spans: vec![(z0, height)],
+            contacts: contacts.clone(),
+            contact_size_mm: FEMALE_CONTACT_MM,
+            pin_span: Some((-2.6, 1.0)),
+        }
+        .encode_spec()
+        .expect("pcb quad spec");
         assert!(is_parametric_socket_path(&parametric_socket_path(&pcb)));
         assert!(is_parametric_socket_asset_id(&parametric_socket_asset_id(
             &pcb
@@ -851,26 +755,38 @@ mod tests {
         );
         let decoded = decode_socket_spec(&pcb).unwrap();
         assert_eq!(decoded.owner, SocketHardwareOwner::Pcb);
-        assert_eq!(decoded.rects.len(), 1);
-        // Legacy `r` fields convert to quads so one mesh path serves both.
-        assert_eq!(decoded.quads.len(), 1);
-        assert_eq!(decoded.quad_spans, decoded.rect_spans);
-        assert_eq!(decoded.contacts, contacts);
+        assert_eq!(decoded.quads, vec![quad.clone()]);
+        assert_eq!(decoded.quad_spans, vec![(z0, height)]);
+        // Contacts encode in canonical sorted order.
+        assert_eq!(
+            decoded.contacts,
+            vec![Vec2 { x: -7.62, y: 10.16 }, Vec2 { x: -7.62, y: 12.7 }]
+        );
         assert_eq!(decoded.pin_span, Some((-2.6, 1.0)));
+        // A legacy `r` body still decodes to the same oriented quad.
+        let legacy =
+            decode_socket_spec("v1_opcb_t-2.6,1_r-8.89,-14,-6.35,14,0,1.8_c-7.62,12.7,-7.62,10.16")
+                .unwrap();
+        assert_eq!(legacy.quads, vec![quad.clone()]);
+        assert_eq!(legacy.quad_spans, vec![(z0, height)]);
 
-        let mcu = encode_mcu_spec(
-            McuPinPreset::MachinedRoundPin,
-            (0.0, 5.0),
-            &[socket_rect()],
-            &contacts,
-        )
-        .unwrap();
+        let mcu = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Mcu,
+            pin_style: Some(McuPinPreset::MachinedRoundPin),
+            quads: vec![quad.clone()],
+            quad_spans: vec![(z0, height)],
+            contacts,
+            contact_size_mm: 0.0,
+            pin_span: Some((0.0, 5.0)),
+        }
+        .encode_spec()
+        .expect("mcu quad spec");
         let decoded = decode_socket_spec(&mcu).unwrap();
         assert_eq!(decoded.owner, SocketHardwareOwner::Mcu);
         assert_eq!(decoded.pin_style, Some(McuPinPreset::MachinedRoundPin));
         assert_eq!(decoded.pin_span, Some((0.0, 5.0)));
-        assert_eq!(decoded.rects.len(), 1);
-        assert_eq!(decoded.quads.len(), 1);
+        assert_eq!(decoded.quads, vec![quad]);
+        assert_eq!(decoded.quad_spans, vec![(z0, height)]);
     }
 
     #[test]
@@ -935,8 +851,12 @@ mod tests {
             kind: SocketHardwareKind::PcbStrip,
             segment: Some(0),
             contacts: vec![],
-            rect: Some([Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 1.0, y: 2.0 }]),
-            polygon: None,
+            polygon: Some(vec![
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 1.0, y: 0.0 },
+                Vec2 { x: 1.0, y: 2.0 },
+                Vec2 { x: 0.0, y: 2.0 },
+            ]),
             z_mm: 0.0,
             height_mm: 1.8,
             count: 1,
@@ -949,17 +869,18 @@ mod tests {
         bad.owner = SocketHardwareOwner::Mcu;
         assert!(bad.validate().is_err());
         bad = piece.clone();
-        bad.rect = None;
+        bad.polygon = None;
         assert!(bad.validate().is_err());
-        // Exactly one of rect/polygon: both or a polygon on a field fails.
+        // Contacts on a strip, or an outline on a field, both fail.
         bad = piece.clone();
-        bad.polygon = piece.housing_outline();
+        bad.contacts.push(Vec2 { x: 0.0, y: 0.0 });
         assert!(bad.validate().is_err());
-        let mut poly = piece.clone();
-        poly.rect = None;
-        poly.polygon = piece.housing_outline();
-        poly.validate().unwrap();
-        assert_eq!(poly.housing_length_mm(), Some(2.0));
+        let mut field = piece.clone();
+        field.kind = SocketHardwareKind::FemaleContact;
+        field.contacts = vec![Vec2 { x: 0.0, y: 0.0 }];
+        assert!(field.validate().is_err());
+        field.polygon = None;
+        field.validate().unwrap();
 
         let item = MountingBomItem {
             part_id: "U1".into(),
@@ -1012,8 +933,6 @@ mod tests {
         let pcb = DecodedSocketSpec {
             owner: SocketHardwareOwner::Pcb,
             pin_style: None,
-            rects: Vec::new(),
-            rect_spans: Vec::new(),
             quads: vec![quad.clone()],
             quad_spans: vec![(0.0, 1.8)],
             contacts: contacts.clone(),
@@ -1025,7 +944,6 @@ mod tests {
         assert!(is_parametric_socket_path(&parametric_socket_path(&spec)));
         let decoded = decode_socket_spec(&spec).unwrap();
         assert_eq!(decoded.owner, SocketHardwareOwner::Pcb);
-        assert!(decoded.rects.is_empty());
         assert_eq!(decoded.quads, vec![quad.clone()]);
         assert_eq!(decoded.quad_spans, vec![(0.0, 1.8)]);
         assert_eq!(decoded.contacts, contacts);
@@ -1036,8 +954,6 @@ mod tests {
         let mcu = DecodedSocketSpec {
             owner: SocketHardwareOwner::Mcu,
             pin_style: Some(McuPinPreset::SquareHeaderPin),
-            rects: Vec::new(),
-            rect_spans: Vec::new(),
             quads: vec![quad.clone()],
             quad_spans: vec![(1.96, 2.54)],
             contacts,
@@ -1059,8 +975,6 @@ mod tests {
         let base = DecodedSocketSpec {
             owner: SocketHardwareOwner::Pcb,
             pin_style: None,
-            rects: Vec::new(),
-            rect_spans: Vec::new(),
             quads: vec![quad, reversed],
             quad_spans: vec![(0.0, 1.8), (0.0, 1.8)],
             contacts: vec![Vec2 { x: 5.2, y: -3.73 }, Vec2 { x: 3.0, y: -5.0 }],

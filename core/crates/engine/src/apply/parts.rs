@@ -394,9 +394,6 @@ pub(super) fn try_apply(
             definition.as_ref(),
             layout_id.as_deref(),
         ),
-        EditOperation::SetMirroredPart { .. } => {
-            Err("Use a mirror exception to change derived part ownership".into())
-        }
         EditOperation::SetPartRotation { part_id, rotation } => {
             if let Some(part) = mirrored_half::local_part_mut(doc, part_id) {
                 if !rotation.is_finite() || part.locked == Some(true) {

@@ -352,9 +352,9 @@ fn stl_bytes(positions: &[f32], normals: &[f32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::socket::{contacts, housing};
+    use crate::test_support::socket::{contacts, housing_quad, mcu_spec, pcb_spec};
     use boardstudio_model::model::{
-        FEMALE_CONTACT_MM, McuPinPreset, encode_mcu_spec, encode_pcb_spec,
+        DecodedSocketSpec, FEMALE_CONTACT_MM, McuPinPreset, SocketHardwareOwner,
     };
 
     /// Oriented 30-degree housing quad over a non-zero origin.
@@ -384,38 +384,49 @@ mod tests {
     fn pcb_and_mcu_specs_mesh_with_exact_triangle_counts() {
         // PCB: 1 strip box (12) + 2 female boxes (24) + 2 tail
         // cylinders (2 x 12 segments x 4 tris) = 132 triangles.
-        let pcb = encode_pcb_spec(&housing(), &contacts(), (-2.6, 1.0));
+        let pcb = pcb_spec((-2.6, 1.0));
         let mesh = mesh_for_spec(&pcb).unwrap();
         assert_eq!(mesh.positions.len(), 132 * 9);
         assert_eq!(mesh.normals.len(), mesh.positions.len());
 
         // MCU round pins: 2 x 48-tri cylinders = 96 triangles.
-        let mcu =
-            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts()).unwrap();
+        let mcu = mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0));
         let mesh = mesh_for_spec(&mcu).unwrap();
         assert_eq!(mesh.positions.len(), 96 * 9);
 
         // MCU square pins: 2 x 12-tri boxes = 24 triangles.
-        let mcu =
-            encode_mcu_spec(McuPinPreset::SquareHeaderPin, (0.0, 5.0), &[], &contacts()).unwrap();
+        let mcu = mcu_spec(McuPinPreset::SquareHeaderPin, (0.0, 5.0));
         let mesh = mesh_for_spec(&mcu).unwrap();
         assert_eq!(mesh.positions.len(), 24 * 9);
 
         // Independently pin exact asymmetric XY/Z contact corners for both hardware owners.
         let asymmetric_contacts = vec![Vec2 { x: -3.25, y: 1.75 }, Vec2 { x: 4.5, y: -2.25 }];
-        let asymmetric_housing = vec![
+        let quad_for = |z0: f64, height: f64| {
+            let min = Vec2 { x: -5.0, y: -4.0 };
+            let max = Vec2 { x: 6.0, y: 4.0 };
             (
-                [Vec2 { x: -5.0, y: -4.0 }, Vec2 { x: 6.0, y: 4.0 }],
-                -1.25_f64,
-                2.0_f64,
-            ),
-            (
-                [Vec2 { x: -5.0, y: -4.0 }, Vec2 { x: 6.0, y: 4.0 }],
-                0.25_f64,
-                1.5_f64,
-            ),
-        ];
-        let pcb_contacts = encode_pcb_spec(&asymmetric_housing, &asymmetric_contacts, (0.0, 0.0));
+                vec![
+                    min,
+                    Vec2 { x: max.x, y: min.y },
+                    max,
+                    Vec2 { x: min.x, y: max.y },
+                ],
+                (z0, height),
+            )
+        };
+        let (first_quad, first_span) = quad_for(-1.25_f64, 2.0_f64);
+        let (second_quad, second_span) = quad_for(0.25_f64, 1.5_f64);
+        let pcb_contacts = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Pcb,
+            pin_style: None,
+            quads: vec![first_quad, second_quad],
+            quad_spans: vec![first_span, second_span],
+            contacts: asymmetric_contacts.clone(),
+            contact_size_mm: FEMALE_CONTACT_MM,
+            pin_span: Some((0.0, 0.0)),
+        }
+        .encode_spec()
+        .expect("asymmetric pcb spec encodes");
         let pcb_mesh = mesh_for_spec(&pcb_contacts).unwrap();
         let half_female = (FEMALE_CONTACT_MM / 2.0) as f32;
         for at in &asymmetric_contacts {
@@ -444,13 +455,17 @@ mod tests {
             ));
         }
 
-        let mcu_contacts = encode_mcu_spec(
-            McuPinPreset::SquareHeaderPin,
-            (-1.5, 3.25),
-            &[],
-            &asymmetric_contacts,
-        )
-        .unwrap();
+        let mcu_contacts = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Mcu,
+            pin_style: Some(McuPinPreset::SquareHeaderPin),
+            quads: Vec::new(),
+            quad_spans: Vec::new(),
+            contacts: asymmetric_contacts.clone(),
+            contact_size_mm: 0.0,
+            pin_span: Some((-1.5, 3.25)),
+        }
+        .encode_spec()
+        .expect("asymmetric mcu spec encodes");
         let mcu_mesh = mesh_for_spec(&mcu_contacts).unwrap();
         assert_eq!(mcu_mesh.positions.len(), 24 * 9);
         let half_square = 0.32_f32;
@@ -505,7 +520,7 @@ mod tests {
 
     #[test]
     fn mesh_z_spans_follow_face_relative_datums() {
-        let pcb = encode_pcb_spec(&housing(), &contacts(), (-2.6, 1.0));
+        let pcb = pcb_spec((-2.6, 1.0));
         let mesh = mesh_for_spec(&pcb).unwrap();
         let zs: Vec<f32> = mesh.positions.iter().skip(2).step_by(3).copied().collect();
         let min = zs.iter().fold(f32::INFINITY, |a, b| a.min(*b));
@@ -513,7 +528,7 @@ mod tests {
         assert!((min + 2.6).abs() < 1e-4, "{min}");
         assert!((max - 1.8).abs() < 1e-4, "{max}");
 
-        let mcu = encode_mcu_spec(McuPinPreset::BarePin, (0.0, 4.2), &[], &contacts()).unwrap();
+        let mcu = mcu_spec(McuPinPreset::BarePin, (0.0, 4.2));
         let mesh = mesh_for_spec(&mcu).unwrap();
         let max = mesh
             .positions
@@ -540,8 +555,7 @@ mod tests {
 
     #[test]
     fn stl_bytes_carry_the_mesh_triangles_verbatim() {
-        let mcu =
-            encode_mcu_spec(McuPinPreset::SquareHeaderPin, (0.0, 5.0), &[], &contacts()).unwrap();
+        let mcu = mcu_spec(McuPinPreset::SquareHeaderPin, (0.0, 5.0));
         let bytes = stl_bytes_for_spec(&mcu).unwrap();
         let text = str::from_utf8(&bytes).unwrap();
         assert!(text.starts_with("solid parametric-socket\n"));
@@ -559,7 +573,7 @@ mod tests {
 
     #[test]
     fn tailless_housings_still_mesh_strips_and_contacts() {
-        let pcb = encode_pcb_spec(&housing(), &contacts(), (0.0, 0.0));
+        let pcb = pcb_spec((0.0, 0.0));
         let mesh = mesh_for_spec(&pcb).unwrap();
         // Strip (12) + 2 female boxes (24), no tails: 36 triangles.
         assert_eq!(mesh.positions.len(), 36 * 9);
@@ -571,8 +585,6 @@ mod tests {
         let spec = DecodedSocketSpec {
             owner: SocketHardwareOwner::Pcb,
             pin_style: None,
-            rects: Vec::new(),
-            rect_spans: Vec::new(),
             quads: vec![quad.clone()],
             quad_spans: vec![(0.0, 1.8)],
             contacts: contacts(),
@@ -601,33 +613,34 @@ mod tests {
     }
 
     #[test]
-    fn legacy_rect_and_quad_specs_mesh_identical_bounds() {
-        let (rect, z0, height) = housing()[0];
-        let legacy = encode_pcb_spec(&housing(), &contacts(), (-2.6, 1.0));
+    fn axis_quad_specs_mesh_identical_bounds() {
+        let (quad, span) = housing_quad();
         let quad_spec = DecodedSocketSpec {
             owner: SocketHardwareOwner::Pcb,
             pin_style: None,
-            rects: Vec::new(),
-            rect_spans: Vec::new(),
-            quads: vec![vec![
-                rect[0],
-                Vec2 {
-                    x: rect[1].x,
-                    y: rect[0].y,
-                },
-                rect[1],
-                Vec2 {
-                    x: rect[0].x,
-                    y: rect[1].y,
-                },
-            ]],
-            quad_spans: vec![(z0, height)],
+            quads: vec![quad.clone()],
+            quad_spans: vec![span],
             contacts: contacts(),
             contact_size_mm: FEMALE_CONTACT_MM,
             pin_span: Some((-2.6, 1.0)),
         }
         .encode_spec()
-        .unwrap();
+        .expect("axis quad spec encodes");
+        // Same outline with reordered contacts encodes to the same mesh.
+        let mut reordered = contacts();
+        reordered.reverse();
+        let reordered_spec = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Pcb,
+            pin_style: None,
+            quads: vec![quad],
+            quad_spans: vec![span],
+            contacts: reordered,
+            contact_size_mm: FEMALE_CONTACT_MM,
+            pin_span: Some((-2.6, 1.0)),
+        }
+        .encode_spec()
+        .expect("reordered quad spec encodes");
+        assert_eq!(quad_spec, reordered_spec);
         let bounds = |mesh: &ValidatedMesh| {
             let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
             for v in mesh.positions.as_chunks::<3>().0 {
@@ -638,10 +651,10 @@ mod tests {
             }
             (lo, hi)
         };
-        let legacy_mesh = mesh_for_spec(&legacy).unwrap();
         let quad_mesh = mesh_for_spec(&quad_spec).unwrap();
-        assert_eq!(legacy_mesh.positions.len(), quad_mesh.positions.len());
-        assert_eq!(bounds(&legacy_mesh), bounds(&quad_mesh));
+        let reordered_mesh = mesh_for_spec(&reordered_spec).unwrap();
+        assert_eq!(quad_mesh.positions.len(), reordered_mesh.positions.len());
+        assert_eq!(bounds(&quad_mesh), bounds(&reordered_mesh));
     }
 
     #[test]
@@ -650,8 +663,6 @@ mod tests {
         let forward = DecodedSocketSpec {
             owner: SocketHardwareOwner::Mcu,
             pin_style: Some(McuPinPreset::SquareHeaderPin),
-            rects: Vec::new(),
-            rect_spans: Vec::new(),
             quads: vec![quad.clone()],
             quad_spans: vec![(1.96, 2.54)],
             contacts: contacts(),
@@ -664,8 +675,6 @@ mod tests {
         let reversed = DecodedSocketSpec {
             owner: SocketHardwareOwner::Mcu,
             pin_style: Some(McuPinPreset::SquareHeaderPin),
-            rects: Vec::new(),
-            rect_spans: Vec::new(),
             quads: vec![quad],
             quad_spans: vec![(1.96, 2.54)],
             contacts: contacts(),

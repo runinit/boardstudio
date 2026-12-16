@@ -38,7 +38,6 @@ pub fn admit_edit(doc: &ProjectDoc, operation: &EditOperation) -> Result<(), Mir
         }
         RemoveParts { ids } => part_targets.extend(ids.iter().map(String::as_str)),
         SetInputScanMode { part_id, .. }
-        | SetMirroredPart { part_id, .. }
         | SetPartAnchor { part_id, .. }
         | SetPartAnchorFollow { part_id, .. }
         | DetachPartAnchor { part_id }
@@ -68,8 +67,7 @@ pub fn admit_edit(doc: &ProjectDoc, operation: &EditOperation) -> Result<(), Mir
         | SetMatrixSplay { matrix_id, .. }
         | SetMatrixPlacement { matrix_id, .. }
         | SetMatrixAnchor { matrix_id, .. }
-        | DetachMatrixAnchor { matrix_id, .. }
-        | DetachMatrixAnchorConfirmed { matrix_id, .. } => matrix_targets.push(matrix_id.as_str()),
+        | DetachMatrixAnchor { matrix_id, .. } => matrix_targets.push(matrix_id.as_str()),
         ApplyMechanicalEdit { .. }
         | ApplyOutlineEdit { .. }
         | SetMountedModule { .. }

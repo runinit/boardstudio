@@ -376,19 +376,47 @@ mod tests {
 
     #[test]
     fn socket_rows_label_ownership_and_explode_with_their_side() {
-        use boardstudio_model::model::{McuPinPreset, Vec2, encode_mcu_spec, encode_pcb_spec};
+        use boardstudio_model::model::{
+            DecodedSocketSpec, FEMALE_CONTACT_MM, McuPinPreset, SocketHardwareOwner, Vec2,
+        };
+        let axis_quad = |min: Vec2, max: Vec2| {
+            vec![
+                min,
+                Vec2 { x: max.x, y: min.y },
+                max,
+                Vec2 { x: min.x, y: max.y },
+            ]
+        };
+        let quad_spec = |contacts: &[Vec2], quad: Vec<Vec2>, span: (f64, f64)| {
+            DecodedSocketSpec {
+                owner: SocketHardwareOwner::Pcb,
+                pin_style: None,
+                quads: vec![quad],
+                quad_spans: vec![span],
+                contacts: contacts.to_vec(),
+                contact_size_mm: FEMALE_CONTACT_MM,
+                pin_span: Some((-2.6, 1.0)),
+            }
+            .encode_spec()
+            .expect("pcb socket spec encodes")
+        };
+        let pin_spec = |contacts: &[Vec2], pin_span: (f64, f64)| {
+            DecodedSocketSpec {
+                owner: SocketHardwareOwner::Mcu,
+                pin_style: Some(McuPinPreset::MachinedRoundPin),
+                quads: Vec::new(),
+                quad_spans: Vec::new(),
+                contacts: contacts.to_vec(),
+                contact_size_mm: 0.0,
+                pin_span: Some(pin_span),
+            }
+            .encode_spec()
+            .expect("mcu socket spec encodes")
+        };
         let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
-        let pcb_spec = encode_pcb_spec(
-            &[(
-                [Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 }],
-                0.0,
-                1.8,
-            )],
-            &contacts,
-            (-2.6, 1.0),
-        );
-        let mcu_spec =
-            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts).unwrap();
+        let quad = axis_quad(Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 });
+        let pcb_spec = quad_spec(&contacts, quad, (0.0, 1.8));
+        let mcu_spec = pin_spec(&contacts, (0.0, 5.0));
         let models = vec![
             model(
                 "U1:0",
@@ -420,20 +448,48 @@ mod tests {
 
     #[test]
     fn socket_groups_join_source_controllers_with_their_pins_and_leave_decoys_ungrouped() {
-        use boardstudio_model::model::{McuPinPreset, Vec2, encode_mcu_spec, encode_pcb_spec};
+        use boardstudio_model::model::{
+            DecodedSocketSpec, FEMALE_CONTACT_MM, McuPinPreset, SocketHardwareOwner, Vec2,
+        };
+        let axis_quad = |min: Vec2, max: Vec2| {
+            vec![
+                min,
+                Vec2 { x: max.x, y: min.y },
+                max,
+                Vec2 { x: min.x, y: max.y },
+            ]
+        };
+        let quad_spec = |contacts: &[Vec2], quad: Vec<Vec2>, span: (f64, f64)| {
+            DecodedSocketSpec {
+                owner: SocketHardwareOwner::Pcb,
+                pin_style: None,
+                quads: vec![quad],
+                quad_spans: vec![span],
+                contacts: contacts.to_vec(),
+                contact_size_mm: FEMALE_CONTACT_MM,
+                pin_span: Some((-2.6, 1.0)),
+            }
+            .encode_spec()
+            .expect("pcb socket spec encodes")
+        };
+        let pin_spec = |contacts: &[Vec2], pin_span: (f64, f64)| {
+            DecodedSocketSpec {
+                owner: SocketHardwareOwner::Mcu,
+                pin_style: Some(McuPinPreset::MachinedRoundPin),
+                quads: Vec::new(),
+                quad_spans: Vec::new(),
+                contacts: contacts.to_vec(),
+                contact_size_mm: 0.0,
+                pin_span: Some(pin_span),
+            }
+            .encode_spec()
+            .expect("mcu socket spec encodes")
+        };
         use std::collections::BTreeMap;
         let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
-        let pcb_spec = encode_pcb_spec(
-            &[(
-                [Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 }],
-                0.0,
-                1.8,
-            )],
-            &contacts,
-            (-2.6, 1.0),
-        );
-        let mcu_spec =
-            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts).unwrap();
+        let quad = axis_quad(Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 });
+        let pcb_spec = quad_spec(&contacts, quad, (0.0, 1.8));
+        let mcu_spec = pin_spec(&contacts, (0.0, 5.0));
         let pcb_path = format!("${{KIPRJMOD}}/models/parametric/{pcb_spec}.stl");
         let mcu_path = format!("models/parametric/{mcu_spec}.stl");
         // Mirrored halves share the spec (shared mesh buffers on delivery)
@@ -472,8 +528,7 @@ mod tests {
         ]);
         let groups = socket_model_explosion_groups(&models, &parts);
         let mut reversed = models.clone();
-        let spec =
-            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (-6.6, -1.6), &[], &contacts).unwrap();
+        let spec = pin_spec(&contacts, (-6.6, -1.6));
         reversed[1].path = format!("models/parametric/{spec}.stl");
         let reversed = socket_model_explosion_groups(&reversed, &parts);
         assert_eq!(reversed["U1:source"], "mcu-reversed:left/U1");
