@@ -1,10 +1,10 @@
 use super::super::tests::test_support::{
     SQUARE_BAR, apply_edits, battery_24x12, battery_cell, board_target, boss, cell, closure,
-    compiled_battery_band, draft, empty_document, evaluator, first_rail, fixture_gasket_layout,
-    gasket_with, inputs_for, keepout, locked_search, magnets_spec, mount, pcb_magnet_gasket,
-    placement_snapshot as snapshot, plain_hole, rail_spec, right_partner, snapshot_for,
-    split_pair_rigid_fixture, support_with_anchor as support, suspension, switch_mx_doc,
-    switch_under_doc, test_rail, v, valid_pair_hardware,
+    closure_mount, compiled_battery_band, draft, empty_document, evaluator, first_rail,
+    fixture_gasket_layout, gasket_with, inputs_for, keepout, locked_search, magnets_spec, mount,
+    pcb_magnet_gasket, placement_snapshot as snapshot, plain_hole, rail_spec, right_partner,
+    snapshot_for, split_pair_rigid_fixture, support_with_anchor as support, suspension,
+    switch_mx_doc, switch_under_doc, test_rail, v, valid_pair_hardware,
 };
 use super::super::types::BLOCKER_CLOSURE_SITE;
 use super::*;
@@ -23,15 +23,19 @@ use boardstudio_model::mechanical::change::{
 };
 use serde_json::json;
 
+fn closure_at(mount: &Mount, at: Vec2) -> PlacementItem {
+    closure_mount(Mount {
+        at,
+        ..mount.clone()
+    })
+}
+
 // Deliverable 1: full-size geometry descriptors.
 
 #[test]
 fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
     let evaluator = evaluator(snapshot(), &empty_document());
-    let m2 = PlacementItem::Mount {
-        mount: mount("m2", v(5.0, 5.0), 2.2, 4.0, Some(3.0)),
-        collection: MountCollection::Closure,
-    };
+    let m2 = closure_mount(mount("m2", v(5.0, 5.0), 2.2, 4.0, Some(3.0)));
     let Some(PlacementGeometry::ScrewBore(bore)) = evaluator.geometry(&m2) else {
         panic!("closure mount must yield a screw bore");
     };
@@ -63,10 +67,7 @@ fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
     assert_eq!(bore.z_band, (-6.0, 6.5), "plain holes span the stack");
     assert_eq!(ScrewThread::for_hole(2.7), ScrewThread::M2_5);
 
-    let degenerate = PlacementItem::Mount {
-        mount: mount("bad", v(f64::NAN, 0.0), 2.2, 4.0, None),
-        collection: MountCollection::Closure,
-    };
+    let degenerate = closure_mount(mount("bad", v(f64::NAN, 0.0), 2.2, 4.0, None));
     assert_eq!(evaluator.geometry(&degenerate), None);
 }
 
@@ -1037,13 +1038,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         .clone();
     let off_track = add(target.center, scale(target.normal, 1.5));
     let mut draft = base.clone();
-    let off_item = PlacementItem::Mount {
-        mount: Mount {
-            at: off_track,
-            ..seed.clone()
-        },
-        collection: MountCollection::Closure,
-    };
+    let off_item = closure_at(&seed, off_track);
     draft.place(off_item.clone());
     let off_eval = evaluator.evaluate_item(&draft, &off_item);
     assert!(
@@ -1061,13 +1056,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         "the snap lands on the nearest eligible site: {snapped:?} vs {:?}",
         target.center
     );
-    let snapped_item = PlacementItem::Mount {
-        mount: Mount {
-            at: snapped,
-            ..seed.clone()
-        },
-        collection: MountCollection::Closure,
-    };
+    let snapped_item = closure_at(&seed, snapped);
     draft.place(snapped_item.clone());
     let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
     assert!(
@@ -2239,13 +2228,7 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
         .expect("resolved magnet")
         .clone();
     let off_perimeter = v(mount.at.x + 0.35, mount.at.y + 0.35);
-    let off_item = PlacementItem::Mount {
-        mount: Mount {
-            at: off_perimeter,
-            ..mount.clone()
-        },
-        collection: MountCollection::Closure,
-    };
+    let off_item = closure_at(&mount, off_perimeter);
     draft.place(off_item.clone());
     let off_eval = evaluator.evaluate_item(&draft, &off_item);
     assert!(
@@ -2259,13 +2242,7 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
     let snapped = evaluator
         .snap_closure_site(&mount.id, off_perimeter)
         .expect("magnet perimeter snap target");
-    let snapped_item = PlacementItem::Mount {
-        mount: Mount {
-            at: snapped,
-            ..mount.clone()
-        },
-        collection: MountCollection::Closure,
-    };
+    let snapped_item = closure_at(&mount, snapped);
     draft.place(snapped_item.clone());
     let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
     assert!(
@@ -2341,13 +2318,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         .at;
 
     // Raw coordinate in region B for a region-A magnet must fail live check with `BLOCKER_CLOSURE_SITE`.
-    let cross_region_item = PlacementItem::Mount {
-        mount: Mount {
-            at: site_in_b,
-            ..mount_a.clone()
-        },
-        collection: MountCollection::Closure,
-    };
+    let cross_region_item = closure_at(&mount_a, site_in_b);
     draft.place(cross_region_item.clone());
     let cross_eval = evaluator.evaluate_item(&draft, &cross_region_item);
     assert!(
@@ -2391,13 +2362,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
     let free_site_a = right_edge_sites_a
         .into_iter()
         .find(|site| {
-            let probe_item = PlacementItem::Mount {
-                mount: Mount {
-                    at: site.center,
-                    ..mount_a.clone()
-                },
-                collection: MountCollection::Closure,
-            };
+            let probe_item = closure_at(&mount_a, site.center);
             let mut probe_draft = draft.clone();
             probe_draft.place(probe_item.clone());
             evaluator
@@ -2413,13 +2378,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         snapped_a.x < 150.0,
         "region-A magnet must stay in region A after snap: {snapped_a:?}"
     );
-    let snapped_item = PlacementItem::Mount {
-        mount: Mount {
-            at: snapped_a,
-            ..mount_a.clone()
-        },
-        collection: MountCollection::Closure,
-    };
+    let snapped_item = closure_at(&mount_a, snapped_a);
     draft.place(snapped_item.clone());
     let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
     assert!(
@@ -2711,6 +2670,26 @@ fn resolved_placement(
     let evaluator = PlacementEvaluator::new(doc, &inputs, &assembly);
     let draft = PlacementDraft::from_resolved(&inputs.configuration, &assembly);
     (assembly, evaluator, draft)
+}
+
+#[track_caller]
+fn assert_clear_battery(
+    ev: &mut PlacementEvaluator,
+    draft: &PlacementDraft,
+    battery: MechanicalBattery,
+    message: &str,
+) -> Vec<PlacementEvaluation> {
+    let mut check_draft = draft.clone();
+    check_draft.place(PlacementItem::Battery { battery });
+    let evals = ev.evaluate_draft(&check_draft);
+    assert!(
+        evals
+            .iter()
+            .find(|e| e.item_id == BATTERY_ITEM_ID)
+            .is_some_and(PlacementEvaluation::is_clear),
+        "{message}: {evals:?}"
+    );
+    evals
 }
 
 fn evaluate_battery(ev: &mut PlacementEvaluator, draft: &PlacementDraft) -> PlacementEvaluation {
@@ -3639,6 +3618,28 @@ fn switch_placement(
     (doc, assembly, evaluator)
 }
 
+// Compare the live move with an independent resolve at the destination.
+#[track_caller]
+fn moved_battery_placement(
+    mut config: MechanicalConfiguration,
+    contours: &[Contour],
+    destination: &MechanicalBattery,
+    label: &str,
+) -> (PlacementEvaluator, PlacementDraft, MechanicalAssembly) {
+    let (_, assembly, evaluator) = switch_placement(&config, contours);
+    let mut draft = PlacementDraft::from_resolved(&config, &assembly);
+    assert!(draft.set_battery_pose(destination.at, destination.angle_deg));
+
+    config.battery = Some(destination.clone());
+    let moved = crate::mechanical::resolve(&switch_under_doc(config), contours);
+    assert!(
+        !moved.generation_blocked,
+        "{label}: {:?}",
+        moved.diagnostics
+    );
+    (evaluator, draft, moved)
+}
+
 fn first_closure(draft: &PlacementDraft) -> Option<&PlacementItem> {
     draft
         .candidates
@@ -3674,19 +3675,8 @@ fn closure_boss_preview_matches_compiled_joints_for_authored_mt_proposal_and_una
         let mut flush_cfg = rigid_configuration("board");
         flush_cfg.battery = Some(battery_24x12(v(30.0, 35.0), v(44.0, 35.0)));
         flush_cfg.closure_mounts = authored_closures;
-        let (_, flush_assembly, mut ev) = switch_placement(&flush_cfg, &contours);
-        let mut draft = PlacementDraft::from_resolved(&flush_cfg, &flush_assembly);
-        assert!(draft.set_battery_pose(under_sw9.at, under_sw9.angle_deg));
-
-        let mut grew_cfg = flush_cfg;
-        grew_cfg.battery = Some(under_sw9.clone());
-        let grew_doc = switch_under_doc(grew_cfg);
-        let grew_assembly = crate::mechanical::resolve(&grew_doc, &contours);
-        assert!(
-            !grew_assembly.generation_blocked,
-            "{label}: {:?}",
-            grew_assembly.diagnostics
-        );
+        let (mut ev, draft, grew_assembly) =
+            moved_battery_placement(flush_cfg, &contours, &under_sw9, label);
 
         let closure_item = first_closure(&draft).expect("closure item in draft");
         let eval = ev.evaluate_item(&draft, closure_item);
@@ -3775,10 +3765,7 @@ fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
         .mount
         .clone();
     moved_closure.at = v(80.0, 35.0);
-    let moved_item = PlacementItem::Mount {
-        mount: moved_closure,
-        collection: MountCollection::Closure,
-    };
+    let moved_item = closure_mount(moved_closure);
     draft.place(moved_item.clone());
 
     let eval = ev_left.evaluate_item(&draft, &moved_item);
@@ -3923,10 +3910,7 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
     assert!(combined_draft.set_battery_pose(deeper_pose.0, deeper_pose.1));
     let mut moved_closure = orig_closure.clone();
     moved_closure.at = v(orig_closure.at.x + 1.0, orig_closure.at.y);
-    let moved_item = PlacementItem::Mount {
-        mount: moved_closure.clone(),
-        collection: MountCollection::Closure,
-    };
+    let moved_item = closure_mount(moved_closure.clone());
     combined_draft.place(moved_item.clone());
     let candidate_floor = ev
         .candidate_floor_z(&combined_draft)
@@ -3986,10 +3970,7 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         .mount
         .clone();
     moved_custom.at = v(16.0, 15.0);
-    let moved_custom_item = PlacementItem::Mount {
-        mount: moved_custom,
-        collection: MountCollection::Closure,
-    };
+    let moved_custom_item = closure_mount(moved_custom);
     authored_draft.place(moved_custom_item.clone());
     let authored_floor = authored_ev
         .candidate_floor_z(&authored_draft)
@@ -4177,10 +4158,7 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     assert!(combined_a.set_battery_pose(left_deeper_cell.at, left_deeper_cell.angle_deg));
     let mut moved_closure_a = orig_closure.clone();
     moved_closure_a.at = v(orig_closure.at.x + 1.0, orig_closure.at.y);
-    let moved_item_a = PlacementItem::Mount {
-        mount: moved_closure_a.clone(),
-        collection: MountCollection::Closure,
-    };
+    let moved_item_a = closure_mount(moved_closure_a.clone());
     combined_a.place(moved_item_a.clone());
     let floor_left_a = ev_left_a
         .candidate_floor_z(&combined_a)
@@ -4255,10 +4233,7 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     let mut draft_b = PlacementDraft::from_resolved(&cfg_left_b, &asm_left_b);
     let mut moved_closure_b = asm_left_b.suggested_mounts[0].mount.clone();
     moved_closure_b.at = v(moved_closure_b.at.x + 1.0, moved_closure_b.at.y);
-    let moved_item_b = PlacementItem::Mount {
-        mount: moved_closure_b,
-        collection: MountCollection::Closure,
-    };
+    let moved_item_b = closure_mount(moved_closure_b);
     draft_b.place(moved_item_b.clone());
     let eval_b = ev_left_b.evaluate_item(&draft_b, &moved_item_b);
     let Some(PlacementGeometry::ScrewBore(bore_right_b)) = &eval_b.mirrored else {
@@ -4295,10 +4270,7 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     let mut draft_c = base_c.clone();
     let mut moved_closure_c = asm_left_c.suggested_mounts[0].mount.clone();
     moved_closure_c.at = v(73.8, 0.0);
-    let moved_item_c = PlacementItem::Mount {
-        mount: moved_closure_c.clone(),
-        collection: MountCollection::Closure,
-    };
+    let moved_item_c = closure_mount(moved_closure_c.clone());
     draft_c.place(moved_item_c.clone());
     let floor_c = ev_left_c.candidate_floor_z(&draft_c).expect("equal floor");
     let eval_c = ev_left_c.evaluate_item(&draft_c, &moved_item_c);
@@ -4383,19 +4355,8 @@ fn closure_boss_preview_matches_compiled_joints_across_architectures() {
         flush_cfg.architecture = arch.clone();
         flush_cfg.closure_mounts = None;
         flush_cfg.battery = Some(flush_cell.clone());
-        let (_, flush_assembly, mut ev) = switch_placement(&flush_cfg, &contours);
-        let mut draft = PlacementDraft::from_resolved(&flush_cfg, &flush_assembly);
-        assert!(draft.set_battery_pose(under_sw9.at, under_sw9.angle_deg));
-
-        let mut grew_cfg = flush_cfg;
-        grew_cfg.battery = Some(under_sw9.clone());
-        let grew_doc = switch_under_doc(grew_cfg);
-        let grew_assembly = crate::mechanical::resolve(&grew_doc, &contours);
-        assert!(
-            !grew_assembly.generation_blocked,
-            "{label}: {:?}",
-            grew_assembly.diagnostics
-        );
+        let (mut ev, draft, grew_assembly) =
+            moved_battery_placement(flush_cfg, &contours, &under_sw9, label);
 
         let closure_item = first_closure(&draft).expect("closure item");
         let eval = ev.evaluate_item(&draft, closure_item);
@@ -4693,10 +4654,7 @@ fn loaded_partner_snapshot_without_floor_datum_blocks_linked_edits() {
     let mut closure_draft = base.clone();
     let mut moved_closure = asm_left.suggested_mounts[0].mount.clone();
     moved_closure.at.x += 1.0;
-    let closure_item = PlacementItem::Mount {
-        mount: moved_closure,
-        collection: MountCollection::Closure,
-    };
+    let closure_item = closure_mount(moved_closure);
     closure_draft.place(closure_item.clone());
     let eval_closure = ev.evaluate_item(&closure_draft, &closure_item);
     assert!(eval_closure.mirrored.is_none());
@@ -4859,10 +4817,7 @@ fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after
     let new_suggestions: Vec<PlacementItem> = new_asm
         .suggested_mounts
         .iter()
-        .map(|c| PlacementItem::Mount {
-            mount: c.mount.clone(),
-            collection: MountCollection::Closure,
-        })
+        .map(|c| closure_mount(c.mount.clone()))
         .collect();
 
     let mut regenerated = old_draft.regenerate_unpinned(&new_ev, new_suggestions);
@@ -4915,10 +4870,7 @@ fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after
     let mag_suggestions: Vec<PlacementItem> = mag_asm
         .suggested_mounts
         .iter()
-        .map(|c| PlacementItem::Mount {
-            mount: c.mount.clone(),
-            collection: MountCollection::Closure,
-        })
+        .map(|c| closure_mount(c.mount.clone()))
         .collect();
     let mut mag_regen = old_draft.regenerate_unpinned(&mag_ev, mag_suggestions);
     mag_regen.adopt_generated_closures(&mag_cfg.architecture, mag_asm.suggested_mounts.clone());
@@ -5220,17 +5172,7 @@ fn find_best_battery_placement_validates_against_draft_peers_and_respects_locked
         alt.at,
         top_spot.at
     );
-    let mut check_draft = draft.clone();
-    check_draft.place(PlacementItem::Battery { battery: alt });
-    let evals = ev.evaluate_draft(&check_draft);
-    assert!(
-        evals
-            .iter()
-            .find(|e| e.item_id == BATTERY_ITEM_ID)
-            .is_some_and(PlacementEvaluation::is_clear),
-        "battery must be clear: {:?}",
-        evals
-    );
+    let evals = assert_clear_battery(&mut ev, &draft, alt, "battery must be clear");
     assert!(
         evals.iter().all(|e| e.item_id == BATTERY_ITEM_ID
             || e.is_clear()
@@ -5386,17 +5328,11 @@ fn find_best_battery_placement_continues_past_draft_peer_blocked_finalists() {
     let best = outcome.best.expect(
         "bounded continuation must discover clear placement after Round 1 draft-peer rejections",
     );
-    let mut check_draft = draft.clone();
-    check_draft.place(PlacementItem::Battery {
-        battery: best.battery.clone(),
-    });
-    let evals = ev.evaluate_draft(&check_draft);
-    assert!(
-        evals
-            .iter()
-            .find(|e| e.item_id == BATTERY_ITEM_ID)
-            .is_some_and(PlacementEvaluation::is_clear),
-        "recovered battery placement must clear draft gasket supports: evals={evals:?}"
+    assert_clear_battery(
+        &mut ev,
+        &draft,
+        best.battery,
+        "recovered battery placement must clear draft gasket supports",
     );
 }
 
@@ -5556,17 +5492,11 @@ fn find_best_battery_placement_uses_fine_grid_fallback_when_all_coarse_finalists
         "expected fine-grid y inside (50.60, 51.05), got {:?}",
         best.battery.at
     );
-    let mut check_draft = draft.clone();
-    check_draft.place(PlacementItem::Battery {
-        battery: best.battery.clone(),
-    });
-    let evals = ev.evaluate_draft(&check_draft);
-    assert!(
-        evals
-            .iter()
-            .find(|e| e.item_id == BATTERY_ITEM_ID)
-            .is_some_and(PlacementEvaluation::is_clear),
-        "fine-grid winner must clear full draft: evals={evals:?}"
+    assert_clear_battery(
+        &mut ev,
+        &draft,
+        best.battery,
+        "fine-grid winner must clear full draft",
     );
 }
 

@@ -866,6 +866,21 @@ fn check_siblings(
         return;
     };
     let is_magnetic = magnetic_target(snapshot, target).is_some();
+    let mut record = |id: &str, kind, band, gap, marker, required| {
+        if let Some((deficit_mm, near)) = classify(gap, required, true) {
+            hits.push(LiveInterference {
+                target_id: lowered.target_id.clone(),
+                blocker_id: id.to_owned(),
+                kind,
+                deficit_mm,
+                near,
+                marker_pose: MarkerPose {
+                    at: marker,
+                    z: z_overlap_mid(shape.z_band, band),
+                },
+            });
+        }
+    };
     let target_mount_id = match target {
         DragTarget::Mount { mount, .. } => Some(mount.id.as_str()),
         _ => None,
@@ -899,19 +914,14 @@ fn check_siblings(
         } else {
             snapshot.clearance
         };
-        if let Some((deficit_mm, near)) = classify(gap, required, true) {
-            hits.push(LiveInterference {
-                target_id: lowered.target_id.clone(),
-                blocker_id: mount.id.clone(),
-                kind: LiveBlockerKind::SiblingMount,
-                deficit_mm,
-                near,
-                marker_pose: MarkerPose {
-                    at: marker,
-                    z: z_overlap_mid(shape.z_band, band),
-                },
-            });
-        }
+        record(
+            &mount.id,
+            LiveBlockerKind::SiblingMount,
+            band,
+            gap,
+            marker,
+            required,
+        );
     }
     let target_support = match target {
         DragTarget::GasketSupport { support } => Some(support),
@@ -949,19 +959,14 @@ fn check_siblings(
         } else {
             snapshot.clearance
         };
-        if let Some((deficit_mm, near)) = classify(gap, required, true) {
-            hits.push(LiveInterference {
-                target_id: lowered.target_id.clone(),
-                blocker_id: sibling.id.clone(),
-                kind: LiveBlockerKind::SiblingGasket,
-                deficit_mm,
-                near,
-                marker_pose: MarkerPose {
-                    at: marker,
-                    z: z_overlap_mid(shape.z_band, band),
-                },
-            });
-        }
+        record(
+            &sibling.id,
+            LiveBlockerKind::SiblingGasket,
+            band,
+            gap,
+            marker,
+            required,
+        );
     }
     // The battery normally participates as a snapshot keepout; only fall back
     // to the sibling placement when no such keepout was built.
@@ -979,19 +984,7 @@ fn check_siblings(
             && is_finite_polygon(&points)
         {
             let (gap, marker) = signed_gap(&shape.points, shape.circle, &points, None);
-            if let Some((deficit_mm, near)) = classify(gap, 0.0, true) {
-                hits.push(LiveInterference {
-                    target_id: lowered.target_id.clone(),
-                    blocker_id: "battery".into(),
-                    kind: LiveBlockerKind::Battery,
-                    deficit_mm,
-                    near,
-                    marker_pose: MarkerPose {
-                        at: marker,
-                        z: z_overlap_mid(shape.z_band, band),
-                    },
-                });
-            }
+            record("battery", LiveBlockerKind::Battery, band, gap, marker, 0.0);
         }
     }
 }

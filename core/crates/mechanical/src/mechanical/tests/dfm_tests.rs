@@ -463,9 +463,20 @@ fn fr4_stock_and_cam_corner_relief_advise_on_a_real_mx_plate() {
     }
 }
 
-fn cross_bore(id: &str, axis: Vec3, radius: f64) -> BodyOp {
+const HORIZONTAL: Vec3 = Vec3 {
+    x: 1.0,
+    y: 0.0,
+    z: 0.0,
+};
+const VERTICAL: Vec3 = Vec3 {
+    x: 0.0,
+    y: 0.0,
+    z: 1.0,
+};
+
+fn cross_bore(axis: Vec3, radius: f64) -> BodyOp {
     BodyOp::CrossBore {
-        id: id.into(),
+        id: "bore".into(),
         origin: Vec3 {
             x: 0.0,
             y: 25.0,
@@ -529,32 +540,10 @@ fn cnc_cross_bores_and_oblique_clips_need_multi_setup() {
             "{profile:?} {clean:?}"
         );
         for (ops, expected) in [
-            (
-                vec![cross_bore(
-                    "bore",
-                    Vec3 {
-                        x: 1.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                    1.1,
-                )],
-                Some(Severity::Warning),
-            ),
+            (vec![cross_bore(HORIZONTAL, 1.1)], Some(Severity::Warning)),
             (vec![clip_plane("wedge", wedge)], Some(Severity::Warning)),
             // Vertical bores and axis-aligned clips machine in one setup.
-            (
-                vec![cross_bore(
-                    "bore",
-                    Vec3 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 1.0,
-                    },
-                    1.1,
-                )],
-                None,
-            ),
+            (vec![cross_bore(VERTICAL, 1.1)], None),
             (
                 vec![clip_plane(
                     "face",
@@ -600,43 +589,10 @@ fn printed_overhangs_flag_steep_clips_and_large_horizontal_bores() {
             // A 6-degree typing wedge reads 84 degrees from vertical.
             (vec![clip_plane("wedge", wedge)], Some(Severity::Warning)),
             // Small side-panel pilot bores print without support.
-            (
-                vec![cross_bore(
-                    "bore",
-                    Vec3 {
-                        x: 1.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                    1.1,
-                )],
-                None,
-            ),
-            (
-                vec![cross_bore(
-                    "bore",
-                    Vec3 {
-                        x: 1.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                    2.5,
-                )],
-                Some(Severity::Warning),
-            ),
+            (vec![cross_bore(HORIZONTAL, 1.1)], None),
+            (vec![cross_bore(HORIZONTAL, 2.5)], Some(Severity::Warning)),
             // Vertical holes and upward-facing bevels are self-supporting.
-            (
-                vec![cross_bore(
-                    "bore",
-                    Vec3 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 1.0,
-                    },
-                    3.0,
-                )],
-                None,
-            ),
+            (vec![cross_bore(VERTICAL, 3.0)], None),
             (
                 vec![clip_plane(
                     "bevel",

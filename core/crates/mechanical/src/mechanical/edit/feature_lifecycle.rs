@@ -41,14 +41,7 @@ pub(super) fn apply_feature_lifecycle(
     if changed.is_empty() {
         return Ok(changed);
     }
-    let mut changed = changed;
-    project_changed(
-        doc,
-        board_contours,
-        edit.mounting_hole.as_deref(),
-        &mut changed,
-    )?;
-    Ok(changed)
+    project_changed(doc, board_contours, edit, changed)
 }
 
 /// The linked pair at `index`, or an error when the document has no hardware.

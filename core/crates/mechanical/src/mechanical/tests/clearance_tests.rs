@@ -201,6 +201,14 @@ fn mount(at: Vec2, kind: MountKind, hole: f64, boss: Option<f64>) -> Mount {
     }
 }
 
+fn generated_part(document: &ProjectDoc) -> &Part {
+    document
+        .parts
+        .iter()
+        .find(|part| part.id.starts_with(PART_PREFIX))
+        .unwrap()
+}
+
 fn flipped_instance(mechanical: Option<MechanicalConfiguration>) -> PhysicalBoardInstance {
     PhysicalBoardInstance {
         mechanical_disabled: false,
@@ -374,11 +382,7 @@ fn projects_canonical_and_flipped_instance_union_and_preserves_other_parts() {
 
     let template = mounting_hole_template();
     let projected = project_closure_clearance(&document, &template).unwrap();
-    let generated = projected
-        .parts
-        .iter()
-        .find(|part| part.id.starts_with(PART_PREFIX))
-        .unwrap();
+    let generated = generated_part(&projected);
     assert_eq!(
         generated.pose.at,
         Vec2 {
@@ -453,11 +457,7 @@ fn screw_clearance_uses_hole_diameter_and_empty_mounts_remove_owned_projection()
         4.0,
     ));
     let first = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
-    let part = first
-        .parts
-        .iter()
-        .find(|part| part.id.starts_with(PART_PREFIX))
-        .unwrap();
+    let part = generated_part(&first);
     assert_eq!(
         first
             .definitions
@@ -604,11 +604,7 @@ fn suspension_hole_mounts_project_pcb_holes_for_tray_and_rigid() {
         unsaved_pcb_holes(&document, document.mechanical.as_ref().unwrap(), &contours).is_some()
     );
     let projected_tray = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
-    let tray_part = projected_tray
-        .parts
-        .iter()
-        .find(|part| part.id.starts_with(PART_PREFIX))
-        .unwrap();
+    let tray_part = generated_part(&projected_tray);
     assert_eq!(
         projected_tray
             .definitions
@@ -638,11 +634,7 @@ fn suspension_hole_mounts_project_pcb_holes_for_tray_and_rigid() {
     )];
     document.mechanical = Some(rigid);
     let projected_rigid = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
-    let rigid_part = projected_rigid
-        .parts
-        .iter()
-        .find(|part| part.id.starts_with(PART_PREFIX))
-        .unwrap();
+    let rigid_part = generated_part(&projected_rigid);
     assert_eq!(
         projected_rigid
             .definitions

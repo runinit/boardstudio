@@ -128,12 +128,7 @@ pub(super) fn apply_settings(
     }
     persist(doc, &edit.target, local)?;
     if projection_required {
-        project_changed(
-            doc,
-            board_contours,
-            edit.mounting_hole.as_deref(),
-            &mut changed,
-        )?;
+        return project_changed(doc, board_contours, edit, changed);
     }
     dedup_changed(&mut changed);
     Ok(changed)

@@ -87,12 +87,7 @@ pub(super) fn persist(
             Ok(())
         }
         MechanicalTarget::Instance { instance_id } => {
-            let hardware = physical_hardware_mut(doc)?;
-            let instance = hardware
-                .instances
-                .iter_mut()
-                .find(|instance| instance.id == *instance_id)
-                .ok_or("The selected physical instance is unavailable")?;
+            let instance = selected_instance_mut(doc, instance_id)?;
             instance.mechanical = Some(configuration);
             instance.mechanical_disabled = false;
             Ok(())
@@ -106,6 +101,17 @@ pub(super) fn physical_hardware_mut(
     doc.hardware
         .as_mut()
         .ok_or_else(|| "Physical instances are unavailable".into())
+}
+
+pub(super) fn selected_instance_mut<'a>(
+    doc: &'a mut ProjectDoc,
+    instance_id: &str,
+) -> Result<&'a mut PhysicalBoardInstance, String> {
+    physical_hardware_mut(doc)?
+        .instances
+        .iter_mut()
+        .find(|instance| instance.id == instance_id)
+        .ok_or_else(|| "The selected physical instance is unavailable".into())
 }
 
 pub(super) fn instance_configuration_mut<'a>(

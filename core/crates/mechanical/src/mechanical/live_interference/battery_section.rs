@@ -1106,11 +1106,11 @@ mod tests {
         rectangle, rigid_configuration, switch_document,
     };
 
-    fn setup_evaluator_and_draft(
+    fn evaluate_section_battery(
         doc: &ProjectDoc,
         contours: &[Contour],
         bat: MechanicalBattery,
-    ) -> (PlacementEvaluator, PlacementDraft) {
+    ) -> (PlacementEvaluator, PlacementDraft, PlacementEvaluation) {
         let board_contours = [BoardContours {
             board_id: "board".into(),
             contours: contours.to_vec(),
@@ -1124,10 +1124,12 @@ mod tests {
             .unwrap()
             .0;
         let assembly = resolve_mechanical(&effective_doc, contours);
-        let eval = PlacementEvaluator::new(&effective_doc, &inputs, &assembly);
+        let mut eval = PlacementEvaluator::new(&effective_doc, &inputs, &assembly);
         let mut draft = PlacementDraft::from_accepted(&inputs.configuration, &assembly);
-        draft.place(PlacementItem::Battery { battery: bat });
-        (eval, draft)
+        let item = PlacementItem::Battery { battery: bat };
+        draft.place(item.clone());
+        let evaluation = eval.evaluate_item(&draft, &item);
+        (eval, draft, evaluation)
     }
 
     #[test]
@@ -1151,13 +1153,7 @@ mod tests {
         let cfg = rigid_configuration("board");
         doc.mechanical = Some(cfg);
 
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let item_eval = eval.evaluate_item(
-            &draft,
-            &PlacementItem::Battery {
-                battery: bat.clone(),
-            },
-        );
+        let (mut eval, draft, item_eval) = evaluate_section_battery(&doc, &contours, bat.clone());
         let initial_section = eval
             .project_battery_section(&draft, &item_eval)
             .expect("section available");
@@ -1251,13 +1247,7 @@ mod tests {
         bat.recess_in_wedge = true;
         bat.follow_underside = true;
 
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let item_eval = eval.evaluate_item(
-            &draft,
-            &PlacementItem::Battery {
-                battery: bat.clone(),
-            },
-        );
+        let (eval, draft, item_eval) = evaluate_section_battery(&doc, &contours, bat);
         let section = eval
             .project_battery_section(&draft, &item_eval)
             .expect("sloped section");
@@ -1316,13 +1306,7 @@ mod tests {
         bat.recess_in_wedge = true;
         bat.follow_underside = false;
 
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let item_eval = eval.evaluate_item(
-            &draft,
-            &PlacementItem::Battery {
-                battery: bat.clone(),
-            },
-        );
+        let (eval, draft, item_eval) = evaluate_section_battery(&doc, &contours, bat);
         let fit = item_eval.battery_fit.as_ref().expect("flat pocket fit");
         assert!(fit.recessed_in_wedge && !fit.sloped);
         assert!(fit.floor_z > fit.datums.battery_z + 1e-6);
@@ -1353,8 +1337,7 @@ mod tests {
         doc.mechanical = Some(rigid_configuration("board"));
 
         let bat = battery();
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let mut item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        let (eval, draft, mut item_eval) = evaluate_section_battery(&doc, &contours, bat);
         item_eval.battery_fit = None;
         let section = eval
             .project_battery_section(&draft, &item_eval)
@@ -1420,13 +1403,7 @@ mod tests {
         bat.at = Vec2 { x: 40.0, y: 35.0 };
         bat.cable_exit = Vec2 { x: 57.0, y: 35.0 };
 
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let item_eval = eval.evaluate_item(
-            &draft,
-            &PlacementItem::Battery {
-                battery: bat.clone(),
-            },
-        );
+        let (eval, draft, item_eval) = evaluate_section_battery(&doc, &contours, bat);
         let section = eval
             .project_battery_section(&draft, &item_eval)
             .expect("sandwich section");
@@ -1439,9 +1416,7 @@ mod tests {
         );
 
         // Degenerate/empty contours must mark section explicitly as schematic.
-        let (mut empty_eval, empty_draft) = setup_evaluator_and_draft(&doc, &[], battery());
-        let bare_eval =
-            empty_eval.evaluate_item(&empty_draft, &PlacementItem::Battery { battery: battery() });
+        let (empty_eval, empty_draft, bare_eval) = evaluate_section_battery(&doc, &[], battery());
         let schem = empty_eval
             .project_battery_section(&empty_draft, &bare_eval)
             .expect("schematic fallback");
@@ -1470,8 +1445,7 @@ mod tests {
         bat.at = Vec2 { x: 60.0, y: 22.0 };
         bat.cable_exit = Vec2 { x: 72.0, y: 22.0 };
         bat.angle_deg = 0.0;
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        let (eval, draft, item_eval) = evaluate_section_battery(&doc, &contours, bat);
         let fit = item_eval.battery_fit.as_ref().expect("fit present");
         let section = eval
             .project_battery_section(&draft, &item_eval)
@@ -1518,8 +1492,7 @@ mod tests {
         let mut bat = battery();
         bat.at = Vec2 { x: 200.0, y: 200.0 };
         bat.cable_exit = Vec2 { x: 212.0, y: 200.0 };
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        let (eval, draft, item_eval) = evaluate_section_battery(&doc, &contours, bat);
         let fit = item_eval.battery_fit.as_ref().expect("fit present");
         let section = eval
             .project_battery_section(&draft, &item_eval)
@@ -1545,8 +1518,7 @@ mod tests {
         bat.cable_exit = Vec2 { x: 75.0, y: 40.0 };
         bat.recess_in_wedge = false;
         bat.recess_in_floor = true;
-        let (mut eval, draft) = setup_evaluator_and_draft(&doc, &contours, bat.clone());
-        let item_eval = eval.evaluate_item(&draft, &PlacementItem::Battery { battery: bat });
+        let (eval, draft, item_eval) = evaluate_section_battery(&doc, &contours, bat);
         let fit = item_eval.battery_fit.as_ref().expect("fit present");
         assert!(fit.recessed_in_floor && !fit.recessed_in_wedge);
         let stock = fit.pocket_floor_stock_mm.expect("pocket floor stock");
