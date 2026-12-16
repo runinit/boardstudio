@@ -1,7 +1,6 @@
 use super::{FrameGeometry, positive_finite, wall_frame};
-use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
+use crate::compilers::shared::{CompileContext, CompiledEnclosure, flat_body, push_issue};
 use crate::model::{AttachmentSide, BodyRole, Contour, Pose3, Severity, Vec2, Vec3};
-use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 pub(super) fn compile_side_panels(
     ctx: &CompileContext<'_>,
@@ -97,42 +96,33 @@ pub(super) fn compile_side_panels(
             continue;
         }
         let body_id = format!("side-panel:{}", spec.id);
-        let body = match ShellBuilder::flat_plate(
-            ctx.document.revision,
-            body_id.clone(),
-            spec.name.clone(),
-            ctx.config.board_id.clone(),
+        let body = flat_body(
+            ctx,
+            &body_id,
+            &spec.name,
             BodyRole::SidePanel,
             0.0,
             spec.thickness,
             vec![Contour {
-                points: vec![
+                points: crate::geometry2d::rect_corners(
                     Vec2 { x: 0.0, y: 0.0 },
-                    Vec2 { x: length, y: 0.0 },
                     Vec2 {
                         x: length,
                         y: height,
                     },
-                    Vec2 { x: 0.0, y: height },
-                ],
+                )
+                .to_vec(),
                 hole: false,
             }],
-        ) {
-            Ok(shell) => shell.with_pose(pose).build(),
-            Err(error) => {
-                push_issue(
-                    out,
-                    "side-panel-geometry",
-                    Severity::Warning,
-                    &format!(
-                        "Side panel {} has invalid geometry ({error}); it was skipped.",
-                        spec.id
-                    ),
-                    vec![body_id],
-                );
-                continue;
-            }
-        };
-        out.bodies.push(body);
+        );
+        super::push_attachment(
+            out,
+            body,
+            Some(pose),
+            "side-panel-geometry",
+            "Side panel",
+            &spec.id,
+            &body_id,
+        );
     }
 }

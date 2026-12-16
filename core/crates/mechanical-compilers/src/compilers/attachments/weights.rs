@@ -1,5 +1,5 @@
-use super::{FrameGeometry, body_index_by_role, finite_offset, positive_finite};
-use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
+use super::{FrameGeometry, body_index_by_role, valid_dimensions};
+use crate::compilers::shared::{CompileContext, CompiledEnclosure, flat_body, push_issue};
 use crate::geometry2d::{add, centered_rect, inside_outline};
 use crate::mechanical::joints::{JointKind, JointSpec};
 use crate::mechanical::types::push_subtract_prism;
@@ -10,7 +10,6 @@ use crate::model::{
 use boardstudio_core_mechanical_base::mechanical::battery_fit::{
     WEIGHT_FASTENER_HOLE_DIAMETER_MM, weight_fastener_centers,
 };
-use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 pub(super) fn compile_weights(
     ctx: &CompileContext<'_>,
@@ -19,11 +18,7 @@ pub(super) fn compile_weights(
 ) {
     let bottom = body_index_by_role(&out.bodies, BodyRole::BottomCase);
     for spec in &ctx.config.attachments.weights {
-        if ![spec.width, spec.depth, spec.thickness]
-            .iter()
-            .all(|v| positive_finite(*v))
-            || !finite_offset(spec.offset)
-        {
+        if !valid_dimensions([spec.width, spec.depth, spec.thickness], spec.offset) {
             super::warn_invalid_spec(out, "weight-invalid", "Weight bay", &spec.id);
             continue;
         }
@@ -58,11 +53,10 @@ pub(super) fn compile_weights(
         .into_iter()
         .map(|p| add(center, p))
         .collect();
-        let body = match ShellBuilder::flat_plate(
-            ctx.document.revision,
-            body_id.clone(),
-            spec.name.clone(),
-            ctx.config.board_id.clone(),
+        let body = flat_body(
+            ctx,
+            &body_id,
+            &spec.name,
             BodyRole::Weight,
             z,
             spec.thickness,
@@ -70,23 +64,18 @@ pub(super) fn compile_weights(
                 points: points.clone(),
                 hole: false,
             }],
+        );
+        if !super::push_attachment(
+            out,
+            body,
+            None,
+            "weight-geometry",
+            "Weight bay",
+            &spec.id,
+            &body_id,
         ) {
-            Ok(shell) => shell.build(),
-            Err(error) => {
-                push_issue(
-                    out,
-                    "weight-geometry",
-                    Severity::Warning,
-                    &format!(
-                        "Weight bay {} has invalid geometry ({error}); it was skipped.",
-                        spec.id
-                    ),
-                    vec![body_id.clone()],
-                );
-                continue;
-            }
-        };
-        out.bodies.push(body);
+            continue;
+        }
         out.stack.push(MechanicalStackLayer {
             id: body_id.clone(),
             z,

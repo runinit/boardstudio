@@ -1082,6 +1082,42 @@ mod tests {
         assert_close(hi.x, 20.0 + 6.35);
         assert_close(lo.y, 30.0 - 12.7);
         assert_close(hi.y, 30.0 + 15.24);
+        // Horizontal rows use the fallback axis. Reversing the groups must
+        // still give the same counterclockwise footprint after transposition.
+        let mut horizontal = document.clone();
+        horizontal.parts[0].pose.rotation = 37.0;
+        let profile = horizontal.definitions[0]
+            .mechanical_profile
+            .as_mut()
+            .unwrap();
+        let groups = &mut profile.socket_layout.as_mut().unwrap().groups;
+        groups.reverse();
+        for group in groups {
+            group.orientation_deg = 0.0;
+            for p in &mut group.positions {
+                std::mem::swap(&mut p.x, &mut p.y);
+            }
+        }
+        let (_, rotated) = ready_mount(&horizontal);
+        let points = &corridor.polygon_footprint;
+        let transposed = [0, 3, 2, 1].map(|i| Vec2 {
+            x: points[i].y,
+            y: points[i].x,
+        });
+        assert_eq!(rotated.polygon_footprint, transposed);
+        assert_eq!(
+            rotated
+                .polygon_board
+                .iter()
+                .map(|p| (p.x.to_bits(), p.y.to_bits()))
+                .collect::<Vec<_>>(),
+            [
+                (0x4040_fb6a_c96b_f2f2, 0x4040_492d_f795_4b55),
+                (0x4027_4cf6_c5bb_1c5d, 0x402f_8395_f86c_3eb4),
+                (0x4010_0771_a32e_19fa, 0x4039_e651_1205_0166),
+                (0x403a_5236_98c5_de34, 0x4045_5b71_027c_bc5b),
+            ]
+        );
         // The cell band anchors at the supporting PCB face toward seating.
         let band = under_controller_expected_band(&mount, &corridor_cell());
         assert_close(band.0, -2.6);

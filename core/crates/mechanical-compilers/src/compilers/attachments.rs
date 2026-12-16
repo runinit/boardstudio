@@ -7,7 +7,7 @@
 //! `out.extra_ports`; port-insert shells stay empty until Stage 3 settles them.
 use super::shared::{CompileContext, CompiledEnclosure, push_issue};
 use crate::geometry2d::contour_bounds;
-use crate::model::{AttachmentSide, BodyRole, CaseIR, Contour, Severity, Vec2, Vec3};
+use crate::model::{AttachmentSide, BodyRole, CaseIR, Contour, Pose3, Severity, Vec2, Vec3};
 
 mod badges;
 mod daughterboard;
@@ -101,8 +101,39 @@ fn positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
-fn finite_offset(offset: Vec2) -> bool {
-    offset.x.is_finite() && offset.y.is_finite()
+fn valid_dimensions(dimensions: [f64; 3], offset: Vec2) -> bool {
+    dimensions.into_iter().all(positive_finite) && offset.x.is_finite() && offset.y.is_finite()
+}
+
+// Invalid optional attachments warn and skip their dependent cuts and joints.
+fn push_attachment(
+    out: &mut CompiledEnclosure,
+    body: Result<CaseIR, String>,
+    pose: Option<Pose3>,
+    code: &str,
+    label: &str,
+    id: &str,
+    body_id: &str,
+) -> bool {
+    match body {
+        Ok(mut shell) => {
+            if let Some(pose) = pose {
+                shell.body.pose = pose;
+            }
+            out.bodies.push(shell);
+            true
+        }
+        Err(error) => {
+            push_issue(
+                out,
+                code,
+                Severity::Warning,
+                &format!("{label} {id} has invalid geometry ({error}); it was skipped."),
+                vec![body_id.into()],
+            );
+            false
+        }
+    }
 }
 
 fn body_index_by_role(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {

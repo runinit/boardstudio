@@ -485,55 +485,27 @@ fn iface_definition(id: &str, interfaces: Vec<TopInterface>) -> PartDefinition {
 }
 
 fn plain_bodies() -> Vec<CaseIR> {
-    let contours = || vec![rectangle(0.0, 0.0, 100.0, 70.0)];
+    let shell = |id: &str, role, thickness, z| CaseIR {
+        revision: 7,
+        body: CaseBody {
+            id: id.into(),
+            name: id.into(),
+            role,
+            board_id: "board".into(),
+            thickness,
+            z: Some(z),
+            ..CaseBody::default()
+        },
+        contours: vec![rectangle(0.0, 0.0, 100.0, 70.0)],
+    };
+    let mut bottom = shell("bottom", BodyRole::BottomCase, 2.0, -4.0);
+    bottom.body.ops =
+        crate::case::grouped_extrude_ops(&bottom.contours, "bottom", "shell-stock", -4.0, 7.0)
+            .unwrap();
     vec![
-        CaseIR {
-            revision: 7,
-            body: CaseBody {
-                id: "plate".into(),
-                name: "plate".into(),
-                role: BodyRole::Plate,
-                board_id: "board".into(),
-                thickness: 1.5,
-                z: Some(3.5),
-                ..CaseBody::default()
-            },
-            contours: contours(),
-        },
-        CaseIR {
-            revision: 7,
-            body: CaseBody {
-                id: "top-case".into(),
-                name: "top-case".into(),
-                role: BodyRole::TopCase,
-                board_id: "board".into(),
-                thickness: 3.0,
-                z: Some(5.0),
-                ..CaseBody::default()
-            },
-            contours: contours(),
-        },
-        CaseIR {
-            revision: 7,
-            body: CaseBody {
-                id: "bottom".into(),
-                name: "bottom".into(),
-                role: BodyRole::BottomCase,
-                board_id: "board".into(),
-                thickness: 2.0,
-                z: Some(-4.0),
-                ops: crate::case::grouped_extrude_ops(
-                    &contours(),
-                    "bottom",
-                    "shell-stock",
-                    -4.0,
-                    7.0,
-                )
-                .unwrap(),
-                ..CaseBody::default()
-            },
-            contours: contours(),
-        },
+        shell("plate", BodyRole::Plate, 1.5, 3.5),
+        shell("top-case", BodyRole::TopCase, 3.0, 5.0),
+        bottom,
     ]
 }
 
@@ -899,30 +871,12 @@ fn usb_footprint_37deg_nonzero_origin_is_bit_exact() {
 // boot cannot seat under solid roof); a clear bridge stays quiet.
 #[test]
 fn display_bridge_over_usb_blocks_while_clear_bridge_stays_quiet() {
-    fn framed_top_case() -> CaseIR {
-        CaseIR {
-            revision: 7,
-            body: CaseBody {
-                id: "top-case".into(),
-                name: "top-case".into(),
-                role: BodyRole::TopCase,
-                board_id: "board".into(),
-                thickness: 3.0,
-                z: Some(5.0),
-                ..CaseBody::default()
-            },
-            contours: vec![
-                rectangle(0.0, 0.0, 100.0, 70.0),
-                Contour {
-                    points: rect_points(20.0, 20.0, 80.0, 50.0),
-                    hole: true,
-                },
-            ],
-        }
-    }
     fn framed_bodies() -> Vec<CaseIR> {
         let mut plain = plain_bodies();
-        plain[1] = framed_top_case();
+        plain[1].contours.push(Contour {
+            points: rect_points(20.0, 20.0, 80.0, 50.0),
+            hole: true,
+        });
         plain
     }
     let display_def = iface_definition(
