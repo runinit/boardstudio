@@ -361,6 +361,21 @@ fn explicit_link_proposals_store_reviewed_choices_scope_to_their_boards_and_reje
             matrix_ids: vec!["matrix-b".into()],
             part_ids: vec![],
         });
+        doc.mirrored_pairs
+            .push(boardstudio_model::mirrored_half::MirroredPair {
+                id: "right-layout".into(),
+                source: boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(
+                    "left-layout".into(),
+                ),
+                destination: boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(
+                    "right-layout".into(),
+                ),
+                mapping: Pose2 {
+                    at: Vec2 { x: 0.0, y: 0.0 },
+                    rotation: 0.0,
+                },
+                overrides: vec![],
+            });
         let accepted = doc.clone();
 
         let proposal = propose_with_mirror_pair(

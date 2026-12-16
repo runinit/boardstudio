@@ -1756,7 +1756,25 @@ mod open_regression_tests {
         let mut doc_value = serde_json::to_value(split42_like()).unwrap();
         doc_value["layouts"][1]["mirrorLink"] =
             serde_json::json!({"sourceId": "left", "axisX": 0.0});
-        assert!(serde_json::from_value::<ProjectDoc>(doc_value).is_err());
+        assert!(serde_json::from_value::<ProjectDoc>(doc_value.clone()).is_err());
+        let reply: serde_json::Value = serde_json::from_str(
+            &CoreEngine::new().request(
+                &serde_json::json!({
+                    "kind": "open",
+                    "id": "legacy-mirror-link",
+                    "document": doc_value,
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(reply["kind"], "error", "{reply}");
+        assert!(
+            reply["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("mirrorLink")),
+            "{reply}"
+        );
     }
 
     #[test]

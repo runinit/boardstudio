@@ -198,7 +198,6 @@ mod tests {
             let document = prepared.document;
             assert_eq!(document.matrices.len(), 1);
             assert_eq!(document.layouts.len(), 2);
-            assert_eq!(document.layouts.len(), 2);
             let pair = &document.mirrored_pairs[0];
             let MirrorDestination::SameBoardLayout(source) = &pair.source else {
                 panic!("same board source")

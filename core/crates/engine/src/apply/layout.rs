@@ -374,7 +374,6 @@ pub(super) fn try_apply(
             pair_id,
             mirror_id,
             state,
-            ..
         } => mirrored_half::set_exception(doc, pair_id, mirror_id, *state),
         EditOperation::UnlinkHalves { pair_id } => mirrored_half::unlink_pair(doc, pair_id),
         EditOperation::SetCompanionPlacement {

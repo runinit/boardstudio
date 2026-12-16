@@ -654,18 +654,6 @@ fn generated_anchors_repair_but_user_positions_stay_protected() {
 }
 
 #[test]
-fn resolve_requests_reject_legacy_layout_mirror_links() {
-    let layout = json!({"id":"right","name":"Right","boardId":"board","matrixIds":[],"partIds":[],"mirrorLink":{"sourceId":"left","axisX":150}});
-    assert!(serde_json::from_value::<Layout>(layout).is_err());
-    let mut document = internal_document();
-    document["layouts"] = json!([
-        {"id":"left","name":"Left","boardId":"board","matrixIds":[],"partIds":[]},
-        {"id":"right","name":"Right","boardId":"board","matrixIds":[],"partIds":[],"mirrorLink":{"sourceId":"left","axisX":150}}
-    ]);
-    assert!(serde_json::from_value::<ProjectDoc>(document).is_err());
-}
-
-#[test]
 fn longer_screw_precedes_a_supported_downward_boss_fallback() {
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([12, 15]);

@@ -663,8 +663,6 @@ mod tests {
 
         let cases = [
             ("plain", plain_document(), false),
-            // Legacy layout links solve and list each half's gaps separately.
-
             // No part envelope solved once on the source half.
             ("same-board pair without a shared solve", same_board, false),
             ("second-board pair", second_board, true),
