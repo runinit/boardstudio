@@ -32,8 +32,12 @@ fn open_preserves_generator_and_copper() {
     });
     let mut engine = CoreEngine::new();
     let reply = fixture::wire_open(&mut engine, "open", &doc);
-    assert_eq!(reply["kind"], "scene");
-    let reopened: ProjectDoc = serde_json::from_value(reply["document"].clone()).unwrap();
+    let CoreReply::Scene {
+        document: reopened, ..
+    } = serde_json::from_value(reply).unwrap()
+    else {
+        panic!("expected scene reply");
+    };
     assert_eq!(
         reopened.definitions[0].generator.as_ref().unwrap().source,
         "builtin:mx-switch"

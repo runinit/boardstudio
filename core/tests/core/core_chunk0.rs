@@ -2,6 +2,16 @@ use super::*;
 use crate::support::fixture;
 use crate::support::session::builders::offset_constraint;
 
+fn assert_single_layout_contains(doc: &ProjectDoc, layout_id: &str, part_id: &str) {
+    let matching: Vec<_> = doc
+        .layouts
+        .iter()
+        .filter(|layout| layout.id == layout_id)
+        .collect();
+    assert_eq!(matching.len(), 1, "expected exactly one layout {layout_id}");
+    assert!(matching[0].part_ids.contains(&part_id.to_owned()));
+}
+
 #[test]
 fn union_difference_make_one_hole() {
     let (mut engine, mut doc) = fresh();
@@ -139,12 +149,7 @@ fn add_part_accepts_definition_and_selected_layout_atomically() {
         1
     );
     assert!(added.boards[0].part_ids.contains(&part.id));
-    assert!(
-        added
-            .layouts
-            .iter()
-            .any(|layout| layout.id == "left-layout" && layout.part_ids.contains(&part.id))
-    );
+    assert_single_layout_contains(&added, "left-layout", &part.id);
     assert!(added.outline.iter().any(|feature| matches!(feature, OutlineFeature::PartEnvelope { id, part_ids, .. } if id == "edge" && part_ids.contains(&part.id))));
 }
 
@@ -175,12 +180,7 @@ fn add_part_reuses_identical_definition_without_duplicate_registration() {
         "an identical registered definition is reused"
     );
     assert!(added.boards[0].part_ids.contains(&part.id));
-    assert!(
-        added
-            .layouts
-            .iter()
-            .any(|layout| layout.id == "left-layout" && layout.part_ids.contains(&part.id))
-    );
+    assert_single_layout_contains(&added, "left-layout", &part.id);
 }
 
 #[test]

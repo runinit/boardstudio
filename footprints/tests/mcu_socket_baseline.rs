@@ -403,6 +403,14 @@ fn wave1_mcu_extra_pins_opt_in_as_an_optional_group() {
 
     // SuperMini: three extras, four with a central gap when mirrored.
     let mini_y = -(-13.2548 + 25.4);
+    let plain_inverted = json!({"side": "B", "include_extra_pins": true});
+    let mirrored_reverse = json!({
+        "side": "F",
+        "reverse_mount": true,
+        "reversible": true,
+        "only_required_jumpers": true,
+        "include_extra_pins": true,
+    });
     check(
         mini,
         &plain,
@@ -410,12 +418,26 @@ fn wave1_mcu_extra_pins_opt_in_as_an_optional_group() {
         &[-4.54, -2.0, 0.54],
         &["pad-24", "pad-25", "pad-26"],
     );
+    check(
+        mini,
+        &plain_inverted,
+        mini_y,
+        &[-0.54, 2.0, 4.54],
+        &["pad-26", "pad-25", "pad-24"],
+    );
     let xs = check(
         mini,
         &mirrored,
         mini_y,
         &[-4.54, -2.0, 2.0, 4.54],
         &["pad-66", "pad-67", "pad-65", "pad-64"],
+    );
+    check(
+        mini,
+        &mirrored_reverse,
+        mini_y,
+        &[-4.54, -2.0, 2.0, 4.54],
+        &["pad-64", "pad-65", "pad-67", "pad-66"],
     );
     let mut gaps: Vec<f64> = xs
         .windows(2)
@@ -430,6 +452,9 @@ fn wave1_mcu_extra_pins_opt_in_as_an_optional_group() {
     // reversible build with no extras to match.
     for parameters in [plain, mirrored, full] {
         assert_layout_matches_projection(nano, parameters.clone());
+        assert_layout_matches_projection(mini, parameters);
+    }
+    for parameters in [plain_inverted, mirrored_reverse] {
         assert_layout_matches_projection(mini, parameters);
     }
 }

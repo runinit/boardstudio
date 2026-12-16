@@ -646,6 +646,54 @@ fn column_axes_match_step_differences_and_mirrored_frames() {
             );
         }
     }
+
+    let rotate_vec = |v: Vec2, deg: f64| -> Vec2 {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        Vec2 {
+            x: v.x * cos - v.y * sin,
+            y: v.x * sin + v.y * cos,
+        }
+    };
+    let reflect_vec = |v: Vec2, mirror: Mirror| -> Vec2 {
+        match mirror {
+            Mirror::None => v,
+            Mirror::X => Vec2 { x: -v.x, y: v.y },
+            Mirror::Y => Vec2 { x: v.x, y: -v.y },
+        }
+    };
+    for mirror in [Mirror::None, Mirror::X] {
+        let input = LayoutInput {
+            rows: 2,
+            columns: 3,
+            origin: Vec2 { x: 20.0, y: -3.0 },
+            rotation: 37.0,
+            mirror,
+            column_layout: vec![
+                ColumnLayout::default(),
+                ColumnLayout {
+                    splay: -19.0,
+                    rotation: 11.0,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let layout = evaluate(&input, RawAnchorContext::World).unwrap();
+        let expected_x = rotate_vec(
+            reflect_vec(rotate_vec(Vec2 { x: 1.0, y: 0.0 }, -8.0), mirror),
+            37.0,
+        );
+        let expected_y = rotate_vec(
+            reflect_vec(rotate_vec(Vec2 { x: 0.0, y: 1.0 }, -8.0), mirror),
+            37.0,
+        );
+        for frame in [&layout.columns[1].frame, &layout.cells[3].offset_frame] {
+            assert_eq!(frame.axis_x.x.to_bits(), expected_x.x.to_bits());
+            assert_eq!(frame.axis_x.y.to_bits(), expected_x.y.to_bits());
+            assert_eq!(frame.axis_y.x.to_bits(), expected_y.x.to_bits());
+            assert_eq!(frame.axis_y.y.to_bits(), expected_y.y.to_bits());
+        }
+    }
 }
 
 fn check_column_axes(

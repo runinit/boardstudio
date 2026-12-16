@@ -2227,16 +2227,18 @@ mod tests {
         let hole_slot = [[20., 8.], [26., 8.], [26., 12.], [20., 12.]];
         let contours = [solid(&outer), cutout(&hole_round), cutout(&hole_slot)];
         let mesh = board_mesh(&contours, 1.6).unwrap();
+        let quantize = |p: [f32; 3]| p.map(|v| (v as f64 * 10_000.0).round() as i32);
         let canonical = |segs: Vec<[[f32; 3]; 2]>| {
             let mut set = std::collections::BTreeSet::new();
             for [a, b] in segs {
-                let (ka, kb) = (quantize_point(a), quantize_point(b));
+                let (ka, kb) = (quantize(a), quantize(b));
                 set.insert(if ka <= kb { (ka, kb) } else { (kb, ka) });
             }
             set
         };
         let extracted = canonical(feature_edges(&mesh));
         let analytic = canonical(board_mesh_feature_edges(&contours, 1.6));
+        assert_eq!(analytic.len(), 72);
         assert_eq!(analytic, extracted);
     }
 
