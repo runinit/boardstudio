@@ -86,11 +86,7 @@ pub(in crate::compilers) fn fastener(id: &str, x: f64, y: f64) -> Mount {
     }
 }
 
-pub(in crate::compilers) fn compile(
-    doc: &ProjectDoc,
-    pcb: &[Contour],
-    compiler: impl ArchitectureCompiler,
-) -> CompiledEnclosure {
+pub(in crate::compilers) fn compile(doc: &ProjectDoc, pcb: &[Contour]) -> CompiledEnclosure {
     let config = doc.mechanical.as_ref().unwrap();
     let frame =
         expanded_outline(pcb, config.wall_thickness + config.clearance, doc.revision).unwrap();
@@ -103,7 +99,7 @@ pub(in crate::compilers) fn compile(
         wedge_gain_mm: 0.0,
         battery_sloped: false,
     });
-    compiler.compile(&CompileContext {
+    crate::compilers::select_compiler(config).compile(&CompileContext {
         document: doc,
         config,
         contours: pcb,
@@ -819,15 +815,11 @@ fn wave2_overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
         body(&flush, "plate").body.ops
     );
     let compiled_joints = |spec: TwoPieceSpec| {
-        compile(
-            &document(EnclosureArchitecture::TwoPiece { spec: spec.clone() }),
-            &pcb,
-            TwoPieceCompiler { spec },
-        )
-        .joints
-        .into_iter()
-        .map(|joint| (joint.id, joint.z_from, joint.z_to))
-        .collect::<Vec<_>>()
+        compile(&document(EnclosureArchitecture::TwoPiece { spec }), &pcb)
+            .joints
+            .into_iter()
+            .map(|joint| (joint.id, joint.z_from, joint.z_to))
+            .collect::<Vec<_>>()
     };
     assert_eq!(
         compiled_joints(overlap_spec(4.0)),
@@ -1120,12 +1112,7 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
         );
     }
     let compiled_joints = |spec: TwoPieceSpec| {
-        compile(
-            &document(EnclosureArchitecture::TwoPiece { spec: spec.clone() }),
-            &pcb,
-            TwoPieceCompiler { spec },
-        )
-        .joints
+        compile(&document(EnclosureArchitecture::TwoPiece { spec }), &pcb).joints
     };
     assert_eq!(
         compiled_joints(gasketed),

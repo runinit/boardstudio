@@ -575,17 +575,9 @@ mod tests {
     fn top_mount_rejects_zero_depth_receivers() {
         let mut two_piece = spec();
         two_piece.bezel_top_height = 5.0;
-        let doc = document(EnclosureArchitecture::TopMount {
-            two_piece: two_piece.clone(),
-        });
+        let doc = document(EnclosureArchitecture::TopMount { two_piece });
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-        let compiled = compile(
-            &doc,
-            &pcb,
-            crate::compilers::TopMountCompiler {
-                two_piece: two_piece.clone(),
-            },
-        );
+        let compiled = compile(&doc, &pcb);
         assert!(compiled.generation_blocked);
         assert!(
             !compiled

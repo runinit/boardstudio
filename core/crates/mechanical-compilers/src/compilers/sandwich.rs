@@ -457,7 +457,7 @@ mod tests {
             layers: layers.clone(),
         });
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        let compiled = compile(&doc, &pcb);
         let expected = [
             ("bottom", BodyRole::BottomCase, -4.5, 2.0),
             ("layer:diffuser", BodyRole::MidLayer, -2.5, 1.0),
@@ -531,7 +531,7 @@ mod tests {
             },
         )]);
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        let compiled = compile(&doc, &pcb);
         assert!(!compiled.generation_blocked, "{:?}", compiled.diagnostics);
         let bottom = compiled
             .bodies
@@ -561,7 +561,7 @@ mod tests {
             layers: layers.clone(),
         });
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        let compiled = compile(&doc, &pcb);
         assert!(compiled.generation_blocked);
         assert!(
             compiled
@@ -584,7 +584,7 @@ mod tests {
             layers: layers.clone(),
         });
         doc.mechanical.as_mut().unwrap().closure_mounts = None;
-        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        let compiled = compile(&doc, &pcb);
         assert_eq!(compiled.stack[0].z, -4.1);
         assert_eq!(compiled.stack[1].z, compiled.stack[0].z + 2.0);
         assert!(!compiled.joints.is_empty());
@@ -593,7 +593,9 @@ mod tests {
             vec![layer("base", StackLayerKind::ClosedPlate, 0.0, None)],
             vec![layer("base", StackLayerKind::ClosedPlate, f64::NAN, None)],
         ] {
-            let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+            doc.mechanical.as_mut().unwrap().architecture =
+                EnclosureArchitecture::Sandwich { layers };
+            let compiled = compile(&doc, &pcb);
             assert!(compiled.generation_blocked);
             assert!(
                 compiled
@@ -765,10 +767,7 @@ mod tests {
                     cable: Some(CableAccessSpec::usb_c_default()),
                 },
             ];
-            SandwichCompiler {
-                layers: layers.clone(),
-            }
-            .compile(&CompileContext {
+            crate::compilers::select_compiler(config).compile(&CompileContext {
                 document: &doc,
                 config,
                 contours: &pcb,
@@ -846,9 +845,6 @@ mod tests {
                 layers: tall.clone(),
             }),
             &pcb,
-            SandwichCompiler {
-                layers: tall.clone(),
-            },
         );
         assert!(bolted.generation_blocked, "{:?}", bolted.diagnostics);
         assert!(
@@ -864,7 +860,7 @@ mod tests {
             layers: tall.clone(),
         });
         unbolted.mechanical.as_mut().unwrap().closure_mounts = Some(vec![]);
-        let unbolted = compile(&unbolted, &pcb, SandwichCompiler { layers: tall });
+        let unbolted = compile(&unbolted, &pcb);
         assert!(unbolted.joints.is_empty());
         assert!(
             !unbolted
@@ -882,7 +878,6 @@ mod tests {
                 layers: lidded.clone(),
             }),
             &pcb,
-            SandwichCompiler { layers: lidded },
         );
         assert!(!covered.generation_blocked, "{:?}", covered.diagnostics);
         assert!(
@@ -907,7 +902,7 @@ mod tests {
         doc.boards[0].part_ids.push(switch.id.clone());
         doc.parts.push(switch);
         doc.definitions.push(definition("sw-def", "switch", None));
-        let blocked = compile(&doc, &pcb, SandwichCompiler { layers: keyed });
+        let blocked = compile(&doc, &pcb);
         assert!(blocked.generation_blocked, "{:?}", blocked.diagnostics);
         assert!(
             blocked.diagnostics.iter().any(|d| {
