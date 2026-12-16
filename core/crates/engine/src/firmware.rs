@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 mod encoders;
 
 pub use boardstudio_model::firmware::*;
-fn is_source_vik_rotary(module: &FirmwareModuleQualification) -> bool {
+pub(super) fn is_source_vik_rotary(module: &FirmwareModuleQualification) -> bool {
     module.catalogue_row.as_deref() == Some("ec11-evqwgd001")
         && module.source.as_ref().is_some_and(|source| {
             source.repository == "https://github.com/sadekbaroudi/vik"
@@ -311,7 +311,7 @@ fn normalize_request(request: &FirmwareRequest) -> Result<(FirmwareRequest, bool
     Ok((normalized, used_designer_encoder_configuration))
 }
 
-fn halves(request: &FirmwareRequest) -> impl Iterator<Item = &FirmwareRequest> {
+pub(super) fn halves(request: &FirmwareRequest) -> impl Iterator<Item = &FirmwareRequest> {
     std::iter::once(request).chain(request.peripheral.as_deref())
 }
 

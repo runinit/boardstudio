@@ -9,6 +9,13 @@ fn label(id: &str) -> String {
     )
 }
 
+fn is_source_vik_rotary_id(request: &FirmwareRequest, id: &str) -> bool {
+    super::halves(request)
+        .filter_map(|half| half.hardware.as_ref())
+        .flat_map(|hardware| &hardware.modules)
+        .any(|module| module.id == id && super::is_source_vik_rotary(module))
+}
+
 pub(super) fn prepare(request: &mut FirmwareRequest) -> Result<(), String> {
     let all = request
         .encoders
@@ -22,7 +29,12 @@ pub(super) fn prepare(request: &mut FirmwareRequest) -> Result<(), String> {
         .chain(request.peripheral.iter().flat_map(|p| p.encoder_ids.iter()))
         .cloned()
         .collect::<Vec<_>>();
-    if all.is_empty() && ids.is_empty() {
+    if all.is_empty() {
+        // VIK source-rotary modules without a matching encoder node are rejected
+        // with their module-specific message later by `validate_half`.
+        if let Some(id) = ids.iter().find(|id| !is_source_vik_rotary_id(request, id)) {
+            return Err(format!("Missing rotary profile for {id}"));
+        }
         return Ok(());
     }
     let mut unique = BTreeSet::new();
