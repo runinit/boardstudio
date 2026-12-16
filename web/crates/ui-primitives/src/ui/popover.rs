@@ -129,15 +129,3 @@ pub fn PopoverTitle(#[props(into, optional)] class: Option<String>, children: El
     );
     rsx! { h3 { "data-slot": "popover-title", class: "{merged}", {children} } }
 }
-
-#[component]
-pub fn PopoverDescription(
-    #[props(into, optional)] class: Option<String>,
-    children: Element,
-) -> Element {
-    let merged = merge_classes!(
-        "text-muted-foreground text-sm",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { p { "data-slot": "popover-description", class: "{merged}", {children} } }
-}

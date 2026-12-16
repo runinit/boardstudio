@@ -7,7 +7,7 @@
 //! - every root element carries a `data-slot` (theme contract section 9)
 
 use crate::ui::class_merge::merge_classes;
-use crate::ui::icons::{Loader, LoaderCircle};
+use crate::ui::icons::LoaderCircle;
 use dioxus::prelude::*;
 
 #[component]
@@ -16,14 +16,5 @@ pub fn Spinner(#[props(into, optional)] class: Option<String>) -> Element {
 
     rsx! {
         LoaderCircle { class: "{merged_class}" }
-    }
-}
-
-#[component]
-pub fn SpinnerCircle(#[props(into, optional)] class: Option<String>) -> Element {
-    let merged_class = merge_classes!("size-4 animate-spin", class.as_deref().unwrap_or(""));
-
-    rsx! {
-        Loader { class: "{merged_class}" }
     }
 }

@@ -14,7 +14,7 @@
 //! - upstream's `Line` variant is dropped: the mapping uses the default pill tabs.
 
 use dioxus::prelude::*;
-use dioxus_primitives::tabs::{self, TabContentProps, TabListProps, TabTriggerProps, TabsProps};
+use dioxus_primitives::tabs::{self, TabListProps, TabTriggerProps, TabsProps};
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
 #[component]
@@ -64,23 +64,6 @@ pub fn TabsTrigger(props: TabTriggerProps) -> Element {
             value: props.value,
             index: props.index,
             disabled: props.disabled,
-            attributes: merged,
-            {props.children}
-        }
-    }
-}
-
-#[component]
-pub fn TabsContent(props: TabContentProps) -> Element {
-    let base =
-        attributes!(div { class: "flex-1 text-sm outline-none", "data-slot": "tabs-content" });
-    let merged = merge_attributes(vec![base, props.attributes]);
-    rsx! {
-        tabs::TabContent {
-            class: props.class,
-            value: props.value,
-            id: props.id,
-            index: props.index,
             attributes: merged,
             {props.children}
         }

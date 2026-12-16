@@ -42,17 +42,6 @@ pub fn Alert(
 }
 
 #[component]
-pub fn AlertTitle(#[props(into, default)] class: Option<String>, children: Element) -> Element {
-    let class = merge_classes!(
-        "mb-1 font-medium tracking-tight leading-none",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! {
-        h4 { "data-slot": "alert-title", class: "{class}", {children} }
-    }
-}
-
-#[component]
 pub fn AlertDescription(
     #[props(into, default)] class: Option<String>,
     children: Element,

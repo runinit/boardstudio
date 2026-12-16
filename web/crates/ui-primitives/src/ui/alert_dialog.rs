@@ -10,13 +10,12 @@
 //! - every part carries a `data-slot` (theme contract section 9);
 //! - upstream builds Alert Dialog on its own Dialog; here it is the primitive's alert dialog with the same
 //! -   panel classes as `dialog.rs` (border removed, cards style);
-//! - Cancel is a secondary button and Action a primary one, with upstream's `DialogClose` / `DialogAction` classes
-//! -   (Cancel filled instead of outlined).
+//! - Cancel uses a secondary button.
 
 use dioxus::prelude::*;
 use dioxus_primitives::alert_dialog::{
-    self, AlertDialogActionProps, AlertDialogActionsProps, AlertDialogCancelProps,
-    AlertDialogDescriptionProps, AlertDialogRootProps, AlertDialogTitleProps,
+    self, AlertDialogActionsProps, AlertDialogCancelProps, AlertDialogDescriptionProps,
+    AlertDialogRootProps, AlertDialogTitleProps,
 };
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
@@ -82,17 +81,5 @@ pub fn AlertDialogCancel(props: AlertDialogCancelProps) -> Element {
     let merged = merge_attributes(vec![base, props.attributes]);
     rsx! {
         alert_dialog::AlertDialogCancel { on_click: props.on_click, attributes: merged, {props.children} }
-    }
-}
-
-#[component]
-pub fn AlertDialogAction(props: AlertDialogActionProps) -> Element {
-    let base = attributes!(button {
-        class: "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 h-control px-4 py-2 cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-        "data-slot": "alert-dialog-action",
-    });
-    let merged = merge_attributes(vec![base, props.attributes]);
-    rsx! {
-        alert_dialog::AlertDialogAction { on_click: props.on_click, attributes: merged, {props.children} }
     }
 }

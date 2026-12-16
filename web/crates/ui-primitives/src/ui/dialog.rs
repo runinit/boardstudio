@@ -12,9 +12,8 @@
 //! -   is dropped (the primitive has no close part; callers close through `open` / `on_open_change`);
 //! - the panel's border is removed, cards style (theme contract section 8).
 
-use crate::ui::class_merge::merge_classes;
 use dioxus::prelude::*;
-use dioxus_primitives::dialog::{self, DialogDescriptionProps, DialogRootProps, DialogTitleProps};
+use dioxus_primitives::dialog::{self, DialogRootProps, DialogTitleProps};
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
 #[component]
@@ -45,37 +44,4 @@ pub fn DialogTitle(props: DialogTitleProps) -> Element {
     rsx! {
         dialog::DialogTitle { id: props.id, attributes: merged, {props.children} }
     }
-}
-
-#[component]
-pub fn DialogDescription(props: DialogDescriptionProps) -> Element {
-    let base = attributes!(p { class: "text-muted-foreground text-sm", "data-slot": "dialog-description" });
-    let merged = merge_attributes(vec![base, props.attributes]);
-    rsx! {
-        dialog::DialogDescription { id: props.id, attributes: merged, {props.children} }
-    }
-}
-
-#[component]
-pub fn DialogHeader(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "flex flex-col gap-2 text-center sm:text-left",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { div { "data-slot": "dialog-header", class: "{merged}", {children} } }
-}
-
-#[component]
-pub fn DialogBody(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!("flex flex-col gap-4", class.as_deref().unwrap_or(""));
-    rsx! { div { "data-slot": "dialog-body", class: "{merged}", {children} } }
-}
-
-#[component]
-pub fn DialogFooter(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { div { "data-slot": "dialog-footer", class: "{merged}", {children} } }
 }

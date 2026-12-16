@@ -56,30 +56,3 @@ pub fn EmptyContent(#[props(into, optional)] class: Option<String>, children: El
     );
     rsx! { div { "data-slot": "empty-content", class: "{merged}", {children} } }
 }
-
-#[derive(Default, Clone, PartialEq, Eq)]
-pub enum EmptyMediaVariant {
-    #[default]
-    Default,
-    Icon,
-}
-
-#[component]
-pub fn EmptyMedia(
-    #[props(into, optional)] class: Option<String>,
-    #[props(default = EmptyMediaVariant::default())] variant: EmptyMediaVariant,
-    children: Element,
-) -> Element {
-    let variant_class = match variant {
-        EmptyMediaVariant::Default => "bg-transparent",
-        EmptyMediaVariant::Icon => {
-            "bg-muted text-foreground flex size-10 shrink-0 items-center justify-center rounded-lg [&_svg:not([class*='size-'])]:size-6"
-        }
-    };
-    let merged = merge_classes!(
-        "flex shrink-0 items-center justify-center mb-2 [&_svg]:pointer-events-none [&_svg]:shrink-0",
-        variant_class,
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { div { "data-slot": "empty-media", class: "{merged}", {children} } }
-}

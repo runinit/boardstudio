@@ -22,7 +22,7 @@
 //! uses it for the selected label and typeahead without changing the caller's value.
 
 use dioxus::prelude::*;
-use dioxus_primitives::select::{self, SelectGroupLabelProps, SelectOptionProps, SelectProps};
+use dioxus_primitives::select::{self, SelectOptionProps, SelectProps};
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
 pub use dioxus_primitives::select::SelectGroup;
@@ -146,15 +146,6 @@ pub fn Select(props: SelectProps) -> Element {
                 {props.children}
             }
         }
-    }
-}
-
-#[component]
-pub fn SelectGroupLabel(props: SelectGroupLabelProps) -> Element {
-    let base = attributes!(div { class: "px-2 py-1.5 text-sm font-medium mb-1", "data-slot": "select-label" });
-    let merged = merge_attributes(vec![base, props.attributes]);
-    rsx! {
-        select::SelectGroupLabel { id: props.id, attributes: merged, {props.children} }
     }
 }
 

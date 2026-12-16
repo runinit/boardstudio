@@ -8,17 +8,16 @@
 //! - rust-ui classes go on the primitive's parts through `merge_attributes`, so a caller's `class` is
 //!   appended, not `merge_classes`d;
 //! - every part carries a `data-slot` (theme contract section 9);
-//! - upstream's hidden radio inputs are replaced by the primitive's trigger and content;
+//! - upstream's hidden radio inputs are replaced by the primitive's trigger;
 //! - the item divider (`divide-y`) is kept: it separates rows, it is not an outline;
 //! - icons come from `crate::ui::icons` (ticket 004).
 
 use dioxus::prelude::*;
 use dioxus_primitives::accordion::{
-    self, AccordionContentProps, AccordionItemProps, AccordionProps, AccordionTriggerProps,
+    self, AccordionItemProps, AccordionProps, AccordionTriggerProps,
 };
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
-use crate::ui::class_merge::merge_classes;
 use crate::ui::icons::ChevronDown;
 
 #[component]
@@ -69,34 +68,4 @@ pub fn AccordionTrigger(props: AccordionTriggerProps) -> Element {
             ChevronDown { class: "shrink-0 transition-transform duration-200 group-data-[open=true]/accordion-item:rotate-180" }
         }
     }
-}
-
-#[component]
-pub fn AccordionContent(props: AccordionContentProps) -> Element {
-    let base = attributes!(div { class: "p-3 pt-0", "data-slot": "accordion-content" });
-    let merged = merge_attributes(vec![base, props.attributes]);
-    rsx! {
-        accordion::AccordionContent { id: props.id, attributes: merged, {props.children} }
-    }
-}
-
-#[component]
-pub fn AccordionTitle(
-    #[props(into, optional)] class: Option<String>,
-    children: Element,
-) -> Element {
-    let merged = merge_classes!("text-sm font-medium", class.as_deref().unwrap_or(""));
-    rsx! { span { "data-slot": "accordion-title", class: "{merged}", {children} } }
-}
-
-#[component]
-pub fn AccordionDescription(
-    #[props(into, optional)] class: Option<String>,
-    children: Element,
-) -> Element {
-    let merged = merge_classes!(
-        "text-muted-foreground text-sm",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { p { "data-slot": "accordion-description", class: "{merged}", {children} } }
 }

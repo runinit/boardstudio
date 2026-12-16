@@ -4,42 +4,10 @@
 //!
 //! Edits to the upstream file:
 //! - built-in borders removed, cards style (theme contract section 8); focus rings kept (the choice-card border on `FieldLabel`)
-//! - `FieldGroup`'s optional `data_slot` falls back to `field-group`
 //! - every root element carries a `data-slot` (theme contract section 9)
 
 use crate::ui::class_merge::merge_classes;
 use dioxus::prelude::*;
-
-use crate::ui::separator::Separator;
-
-#[component]
-pub fn FieldSet(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "flex flex-col gap-6 has-[>[data-name=CheckboxGroup]]:gap-3 has-[>[data-name=RadioGroup]]:gap-3",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { fieldset { "data-slot": "field-set", class: "{merged}", {children} } }
-}
-
-#[component]
-pub fn FieldGroup(
-    #[props(into, optional)] class: Option<String>,
-    #[props(into, optional)] data_slot: Option<String>,
-    children: Element,
-) -> Element {
-    let merged = merge_classes!(
-        "group/field-group @container/field-group flex flex-col gap-7 w-full has-[>[data-name=CheckboxGroup]]:gap-3 [&>[data-name=FieldGroup]]:gap-4",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! {
-        div {
-            "data-name": "FieldGroup",
-            class: "{merged}",
-            "data-slot": data_slot.as_deref().unwrap_or("field-group"),
-            {children}
-        }
-    }
-}
 
 #[component]
 pub fn FieldContent(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
@@ -53,15 +21,6 @@ pub fn FieldContent(#[props(into, optional)] class: Option<String>, children: El
 }
 
 #[component]
-pub fn FieldTitle(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "flex items-center gap-2 text-sm leading-snug font-medium w-fit group-data-[disabled=true]/field:opacity-50",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { div { "data-slot": "field-title", class: "{merged}", {children} } }
-}
-
-#[component]
 pub fn FieldDescription(
     #[props(into, optional)] class: Option<String>,
     children: Element,
@@ -71,37 +30,6 @@ pub fn FieldDescription(
         class.as_deref().unwrap_or("")
     );
     rsx! { p { "data-slot": "field-description", class: "{merged}", {children} } }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum FieldLegendVariant {
-    #[default]
-    Legend,
-    Label,
-}
-
-#[component]
-pub fn FieldLegend(
-    #[props(into, optional)] class: Option<String>,
-    #[props(default = FieldLegendVariant::default())] variant: FieldLegendVariant,
-    children: Element,
-) -> Element {
-    let variant_attr = match variant {
-        FieldLegendVariant::Legend => "legend",
-        FieldLegendVariant::Label => "label",
-    };
-    let merged = merge_classes!(
-        "mb-3 font-medium data-[variant=legend]:text-base data-[variant=label]:text-sm",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! {
-        legend {
-            "data-slot": "field-legend",
-            "data-variant": "{variant_attr}",
-            class: "{merged}",
-            {children}
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -164,33 +92,6 @@ pub fn FieldLabel(
             r#for: "{field_target}",
             class: "{merged}",
             {children}
-        }
-    }
-}
-
-#[component]
-pub fn FieldSeparator(
-    #[props(into, optional)] class: Option<String>,
-    #[props(optional)] children: Option<Element>,
-) -> Element {
-    let has_content = children.is_some();
-    let merged = merge_classes!(
-        "relative -my-2 h-5 text-sm group-data-[variant=outline]/field-group:-mb-2",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! {
-        div {
-            "data-slot": "field-separator",
-            "data-content": if has_content { "true" } else { "false" },
-            class: "{merged}",
-            Separator { class: "absolute inset-0 top-1/2" }
-            if let Some(c) = children {
-                span {
-                    class: "block relative px-2 mx-auto bg-background text-muted-foreground w-fit",
-                    "data-slot": "field-separator-content",
-                    {c}
-                }
-            }
         }
     }
 }

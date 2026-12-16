@@ -376,15 +376,6 @@ pub fn DropdownMenuLabel(
 }
 
 #[component]
-pub fn DropdownMenuGroup(
-    #[props(into, optional)] class: Option<String>,
-    children: Element,
-) -> Element {
-    let merged = merge_classes!("group", class.as_deref().unwrap_or(""));
-    rsx! { div { "data-slot": "dropdown-menu-group", role: "group", class: "{merged}", {children} } }
-}
-
-#[component]
 pub fn DropdownMenuSeparator(#[props(into, optional)] class: Option<String>) -> Element {
     let merged = merge_classes!("-mx-1 my-1 h-px bg-border", class.as_deref().unwrap_or(""));
     rsx! { div { "data-slot": "dropdown-menu-separator", role: "separator", class: "{merged}" } }

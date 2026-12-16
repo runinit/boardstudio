@@ -3,22 +3,13 @@
 //! `web/assets/licenses/rust-ui-MIT.txt`). Upstream changes are pulled in by hand.
 //!
 //! Edits to the upstream file:
-//! - built-in borders removed, cards style (theme contract section 8); focus rings kept (wrapper and footer outline; row dividers kept)
+//! - built-in borders removed, cards style (theme contract section 8); focus rings kept (row dividers kept)
 //! - every root element carries a `data-slot` (theme contract section 9)
 //! - `TableCell` checkbox selectors fixed to `[&:has([role=checkbox])]:pl-3` (the leptos source
 //!   dropped the leading `[`, so Tailwind emitted nothing for the second selector).
 
 use crate::ui::class_merge::merge_classes;
 use dioxus::prelude::*;
-
-#[component]
-pub fn TableWrapper(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "overflow-auto rounded-md max-h-96",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { div { "data-slot": "table-wrapper", "data-name": "TableWrapper", class: "{merged}", {children} } }
-}
 
 #[component]
 pub fn Table(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
@@ -29,15 +20,6 @@ pub fn Table(#[props(into, optional)] class: Option<String>, children: Element) 
     rsx! {
         table { "data-slot": "table", class: "{merged}", {children} }
     }
-}
-
-#[component]
-pub fn TableHeader(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "[&_tr]:border-b sticky top-0 z-10 bg-card",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { thead { "data-slot": "table-header", class: "{merged}", {children} } }
 }
 
 #[component]
@@ -66,37 +48,10 @@ pub fn TableRow(
 }
 
 #[component]
-pub fn TableHead(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "h-10 px-2 text-left align-middle font-medium text-muted-foreground [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { th { "data-slot": "table-head", class: "{merged}", {children} } }
-}
-
-#[component]
 pub fn TableCell(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
     let merged = merge_classes!(
         "p-4 align-middle [&:has([role=checkbox])]:pr-0 [&:has([role=checkbox])]:pl-3",
         class.as_deref().unwrap_or("")
     );
     rsx! { td { "data-slot": "table-cell", class: "{merged}", {children} } }
-}
-
-#[component]
-pub fn TableFooter(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "font-medium border-t bg-muted/50 [&>tr]:last:border-b-0",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { tfoot { "data-slot": "table-footer", class: "{merged}", {children} } }
-}
-
-#[component]
-pub fn TableCaption(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    let merged = merge_classes!(
-        "mt-4 text-sm text-muted-foreground",
-        class.as_deref().unwrap_or("")
-    );
-    rsx! { caption { "data-slot": "table-caption", class: "{merged}", {children} } }
 }
