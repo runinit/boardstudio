@@ -202,6 +202,87 @@ class MutationCheckTests(unittest.TestCase):
         ignored = (HERE.parent / ".gitignore").read_text().splitlines()
         self.assertIn(".evidence/", ignored)
 
+    def test_require_all_killed_passes_only_when_every_mutant_is_killed(self):
+        killed_spec = Path(self.directory.name) / "killed.json"
+        killed_spec.write_text(json.dumps([
+            {"name": "m1", "description": "", "edits": [edit("alpha GOOD", "alpha BAD")]}
+        ]))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ok_status = mutation_check.main([
+                str(killed_spec), "--root", str(self.root),
+                "--evidence-dir", str(self.evidence / "all-killed"),
+                "--command", f"{sys.executable} -c \"{PROBE}\"",
+                "--require-all-killed",
+            ])
+        self.assertEqual(ok_status, 0)
+
+        for label, mutant in [
+            ("survivor", {"name": "m-survive", "edits": [edit("omega", "OMEGA")]}),
+            ("compile-err", {"name": "m-compile", "edits": [edit("second GOOD", "SYNTAX")]}),
+        ]:
+            with self.subTest(case=label):
+                spec_path = Path(self.directory.name) / f"{label}.json"
+                spec_path.write_text(json.dumps([
+                    {"name": "m1", "edits": [edit("alpha GOOD", "alpha BAD")]},
+                    mutant,
+                ]))
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    bad_status = mutation_check.main([
+                        str(spec_path), "--root", str(self.root),
+                        "--evidence-dir", str(self.evidence / label),
+                        "--command", f"{sys.executable} -c \"{PROBE}\"",
+                        "--require-all-killed",
+                    ])
+                self.assertEqual(bad_status, 1)
+                self.assertIn("--require-all-killed failed", err.getvalue())
+                self.assert_original()
+
+    def test_evidence_dir_persists_spec_json_copy(self):
+        spec_list = [{"name": "m1", "description": "desc", "edits": [edit("alpha GOOD", "alpha BAD")]}]
+        external_spec = Path(self.directory.name) / "custom-spec.json"
+        external_bytes = json.dumps(spec_list, indent=4) + "\n"
+        external_spec.write_text(external_bytes)
+        cli_evidence = self.evidence / "cli-copy"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = mutation_check.main([
+                str(external_spec), "--root", str(self.root),
+                "--evidence-dir", str(cli_evidence),
+                "--command", f"{sys.executable} -c \"{PROBE}\"",
+            ])
+        self.assertEqual(status, 0)
+        self.assertEqual((cli_evidence / "spec.json").read_text(), external_bytes)
+
+        direct_evidence = self.evidence / "direct-copy"
+        results, status, _ = self.run_check(spec_list)
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads((self.evidence / "spec.json").read_text()), spec_list)
+
+        in_place_evidence = self.evidence / "in-place"
+        in_place_evidence.mkdir(parents=True, exist_ok=True)
+        in_place_spec = in_place_evidence / "spec.json"
+        in_place_spec.write_text(external_bytes)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = mutation_check.main([
+                str(in_place_spec), "--root", str(self.root),
+                "--evidence-dir", str(in_place_evidence),
+                "--command", f"{sys.executable} -c \"{PROBE}\"",
+            ])
+        self.assertEqual(status, 0)
+        self.assertEqual(in_place_spec.read_text(), external_bytes)
+        self.assertFalse(direct_evidence.exists())
+
+    def test_bad_spec_errors_include_schema_example(self):
+        for payload in [{"mutations": []}, [{"name": "m1", "file": "sample.txt"}]]:
+            with self.subTest(payload=payload):
+                path = Path(self.directory.name) / "bad-shape.json"
+                path.write_text(json.dumps(payload))
+                with self.assertRaises(mutation_check.SpecError) as ctx:
+                    mutation_check.load_spec(path)
+                message = str(ctx.exception)
+                self.assertIn(mutation_check.SPEC_EXAMPLE, message)
+                self.assertIn('"edits"', message)
+
 
 if __name__ == "__main__":
     unittest.main()

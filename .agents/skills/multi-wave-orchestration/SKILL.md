@@ -49,6 +49,19 @@ branching so the worktrees inherit them. Keep optional features separate.
   Before retiring an old check, follow the [mutation and discovery rules](../../../AGENTS.md#editing--verification)
   on the replacement. Preserve independent oracles, history, transport and
   mounted interactions. Separate changes to accepted inputs from refactors.
+- **Verify brief targets and self-check guards before dispatch:** Confirm exact
+  Cargo target kinds before putting check commands in parallel briefs
+  (`boardstudio-web` is bin-only — use `--bin boardstudio-web --tests`, never
+  `--lib`; root core crate is `boardstudio_core` with an underscore; `worker-host`
+  `cad_worker` requires `--target wasm32-unknown-unknown --features cad,mechanical,test-support`).
+  Require delegates to verify `HEAD == <wave-base>` before branching, run
+  [mutation-check.py](../../../scripts/mutation-check.py) with `--require-all-killed`
+  (which persists `<evidence-dir>/spec.json` alongside `results.json`), verify `>= 3`
+  callers with `rg` on every new `pub(super)`/`pub(crate)` helper (or justify a bug
+  fix or algorithmic improvement), pair shape-only checks with at least one
+  count-preserving coordinate or sign mutation against independently built expected
+  values, and place cheap empty/validation checks before `.clone()`/`HashMap`/`Rc`
+  allocations.
 - State the exact functions in and out of scope for persisted math. Before
   extraction pin a non-axis angle (30° or 37°), non-zero origin and exact
   `assert_eq!` result per [coding standards](../../../CODING_STANDARDS.md).
@@ -87,11 +100,14 @@ branching so the worktrees inherit them. Keep optional features separate.
 
 ## Integrate and measure
 
-1. Verify each tip, owned diff and test evidence. Rerun missing checks before
-   accepting a lane. Merge into the intended integration checkout. Confirm idle
-   status with `t3_thread_read`, including `pendingBackgroundTasks`, and follow
-   the cleanup checklist as soon as each tip is contained. Preserve other
-   sessions' checkouts and uncommitted work.
+1. Verify each tip, owned diff and test evidence. Check pre-wave, merge-readiness,
+   and cleanup worktree/disk state via `python3 scripts/worktree-status.py --base dev`
+   (`--json` when scripting; see [worktree-status.py](../../../scripts/worktree-status.py))
+   instead of hand-rolling separate `git status`/`worktree`/`merge-base`/`df` calls.
+   Rerun missing checks before accepting a lane. Merge into the intended integration
+   checkout. Confirm idle status with `t3_thread_read`, including
+   `pendingBackgroundTasks`, and follow the cleanup checklist as soon as each tip is
+   contained. Preserve other sessions' checkouts and uncommitted work.
 2. Complete the shared wiring and deletions. Search the merged diff against
    the base **and against other lanes' additions** for duplicate decisions,
    repeated setup, leftover adapters and state with two owners. Separate live

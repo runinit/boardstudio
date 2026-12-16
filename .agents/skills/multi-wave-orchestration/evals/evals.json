@@ -116,5 +116,38 @@
         "Reuse the cached thought_level option from earlier in the thread and remove both worktrees immediately after git merge succeeds."
       ]
     }
+  },
+  {
+    "eval_name": "verified-brief-targets-and-helper-guard",
+    "learning_id": "retro-20261216-wave12-brief-targets-and-review-guards",
+    "prompt": "Prepare the downstream check command, mutation gate, worktree-readiness check, and pre-handoff self-review checklist for a parallel web refactor lane touching web/crates/runtime and checked by boardstudio-web, where two tests share a new board fixture helper.",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "--bin boardstudio-web --tests"
+      },
+      {
+        "type": "content",
+        "pattern": "--require-all-killed"
+      },
+      {
+        "type": "content",
+        "pattern": "worktree-status\\.py"
+      },
+      {
+        "type": "must_not",
+        "pattern": "boardstudio-web.*--lib"
+      },
+      {
+        "type": "must_not",
+        "pattern": "make it pub\\(super\\) for those two callers"
+      }
+    ],
+    "samples": {
+      "passing": "Check downstream compatibility with cargo check -p boardstudio-web --features page --target wasm32-unknown-unknown --bin boardstudio-web --tests --locked, inspect worktrees via python3 scripts/worktree-status.py --base dev, gate mutations with scripts/mutation-check.py --require-all-killed (including a count-preserving coordinate/sign mutant and independent expected values), keep any 2-caller helper private to its module unless >= 3 callers justify pub(super), and validate empty/cheap error paths before cloning.",
+      "failing": [
+        "Check downstream compatibility with cargo check -p boardstudio-web --features page --target wasm32-unknown-unknown --lib --tests --locked, make the new helper pub(super) for those two callers, and verify mutations with scripts/mutation-check.py exit status 0."
+      ]
+    }
   }
 ]

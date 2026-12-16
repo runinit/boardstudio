@@ -15,14 +15,17 @@ Spec file (JSON): a list of
    "edits": [{"file": "core/crates/engine/src/x.rs", "old": "exact text", "new": "replacement", "count": 1}]}
 `file` is relative to --root; `count` defaults to 1. Edits of one mutation apply in order.
 
-Exit status: 0 when every file was restored (survivors are reported, not failed), 1 when a
-file did not restore byte for byte, 2 for a bad spec, a spec that does not match the files, or
-a red unmutated run. Files are restored on Ctrl-C and on any error, so a stopped run does not
-leave a mutant behind.
+Exit status: 0 when every file was restored (and, with --require-all-killed, every selected
+mutation was killed; survivors and compile failures still exit 0 by default unless
+--require-all-killed is set), 1 when a file did not restore byte for byte or
+--require-all-killed observed a survivor/compile-failure/empty run, 2 for a bad spec, a
+spec that does not match the files, or a red unmutated run. Files are restored on Ctrl-C
+and on any error, so a stopped run does not leave a mutant behind. A copy of the validated
+spec is persisted to `<evidence-dir>/spec.json` beside `results.json`.
 
 Usage: mutation-check.py SPEC.json [--root DIR] [--command "cargo test ..."]
            [--evidence-dir DIR] [--only NAME ...] [--timeout SECONDS]
-           [--skip-baseline] [--validate]
+           [--skip-baseline] [--require-all-killed] [--validate]
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ DEFAULT_COMMAND = "cargo test -p boardstudio-core-engine -p boardstudio-model --
 KILLED = "killed"
 SURVIVED = "survived"
 COMPILE_FAILURE = "compile-failure (does not count)"
+SPEC_EXAMPLE = '[{"name": "m1", "edits": [{"file": "path.rs", "old": "before", "new": "after"}]}]'
 COMPILE_MARKER = "could not compile"
 FAILED_TEST = re.compile(r"^test (\S+) \.\.\. FAILED$")
 EXECUTED_TEST = re.compile(r"^test \S+ \.\.\. ok$|^test result: ok\. [1-9]\d* passed;", re.MULTILINE)
@@ -71,7 +75,9 @@ def load_spec(path: Path) -> list[dict]:
     except (OSError, ValueError) as error:
         raise SpecError(f"{path}: cannot read spec: {error}") from error
     if not isinstance(spec, list) or not spec:
-        raise SpecError(f"{path}: the spec must be a non-empty JSON list of mutations")
+        raise SpecError(
+            f"{path}: the spec must be a non-empty JSON list of mutations (expected e.g. {SPEC_EXAMPLE})"
+        )
     seen: set[str] = set()
     for index, mutation in enumerate(spec):
         label = f"{path}: mutation #{index + 1}"
@@ -85,7 +91,9 @@ def load_spec(path: Path) -> list[dict]:
         seen.add(name)
         edits = mutation.get("edits")
         if not isinstance(edits, list) or not edits:
-            raise SpecError(f"{name}: `edits` must be a non-empty list")
+            raise SpecError(
+                f"{name}: `edits` must be a non-empty list (expected e.g. {SPEC_EXAMPLE})"
+            )
         for edit in edits:
             if not isinstance(edit, dict):
                 raise SpecError(f"{name}: each edit must be an object")
@@ -220,7 +228,8 @@ def run_mutation(root: Path, mutation: dict, command: list[str], evidence: Path,
 
 
 def check(root: Path, spec: list[dict], command: list[str], evidence: Path, *, only: list[str] | None = None,
-          timeout: float | None = None, skip_baseline: bool = False) -> tuple[list[dict], int]:
+          timeout: float | None = None, skip_baseline: bool = False,
+          spec_path: Path | None = None, require_all_killed: bool = False) -> tuple[list[dict], int]:
     """Runs the mutations. Returns (results, exit status)."""
     selected = [mutation for mutation in spec if not only or mutation["name"] in only]
     unknown = sorted(set(only or ()) - {mutation["name"] for mutation in spec})
@@ -233,6 +242,13 @@ def check(root: Path, spec: list[dict], command: list[str], evidence: Path, *, o
             print(f"mutation-check: spec mismatch: {problem}", file=sys.stderr)
         return [], 2
     evidence.mkdir(parents=True, exist_ok=True)
+    persisted_spec = evidence / "spec.json"
+    if spec_path is not None:
+        source_spec = spec_path.resolve()
+        if source_spec != persisted_spec.resolve():
+            write_bytes(persisted_spec, read_bytes(source_spec))
+    else:
+        persisted_spec.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
     if not skip_baseline:
         print("mutation-check: unmutated baseline run ...", flush=True)
         code, output, timed_out = run_command(command, root, timeout)
@@ -265,6 +281,16 @@ def check(root: Path, spec: list[dict], command: list[str], evidence: Path, *, o
             status = 1
             print(f"mutation-check: ERROR: {result['name']}: a file did not restore to its original "
                   "bytes; check `git diff` before doing anything else", file=sys.stderr)
+    if require_all_killed:
+        non_killed = [
+            f"{result['name']} ({result['status']})"
+            for result in results
+            if result["status"] != KILLED
+        ]
+        if not results or non_killed:
+            status = 1
+            detail = ", ".join(non_killed) if non_killed else "no mutations executed"
+            print(f"mutation-check: ERROR: --require-all-killed failed ({detail})", file=sys.stderr)
     return results, status
 
 
@@ -290,6 +316,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=1800.0, metavar="SECONDS",
                         help="per run; a mutant that hangs the tests counts as killed (default 1800)")
     parser.add_argument("--skip-baseline", action="store_true", help="do not run the unmutated tests first")
+    parser.add_argument("--require-all-killed", action="store_true",
+                        help="exit nonzero if any selected mutation survives or fails to compile")
     parser.add_argument("--validate", action="store_true",
                         help="only check the spec against the files (counts of `old`); run nothing")
     args = parser.parse_args(argv)
@@ -313,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, terminate)
     results, status = check(root, spec, shlex.split(args.command), evidence, only=args.only,
-                            timeout=args.timeout, skip_baseline=args.skip_baseline)
+                            timeout=args.timeout, skip_baseline=args.skip_baseline,
+                            spec_path=args.spec, require_all_killed=args.require_all_killed)
     if results:
         print(summary(results))
         print(f"mutation-check: evidence in {evidence}")

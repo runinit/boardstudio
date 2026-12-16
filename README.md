@@ -92,6 +92,7 @@ python3 scripts/check.py           # the full pre-PR check
 
 A single Core Rust test runs with `cargo test -p boardstudio_core --test integration <filter>`.
 Native CAD tests run with `python3 cad/scripts/test-cad.py` (or `cargo test --manifest-path cad/Cargo.toml -p boardstudio-cad --profile cad-test --locked`).
+Inspect active worktrees, merge readiness and free disk space in one call with `python3 scripts/worktree-status.py [--base dev] [--json]`.
 
 **Optional Node/npm execution check.** On Linux, install `strace` and run
 `python3 scripts/verify-no-node.py -- COMMAND [ARG ...]` around the command to check.
