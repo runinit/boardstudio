@@ -55,6 +55,7 @@ fn mirrored_pair_resolver(
     left: Layout,
     right: Layout,
     matrix: Matrix,
+    axis_x: f64,
     right_mid: String,
     definitions: Vec<PartDefinition>,
 ) -> EditResolver {
@@ -82,6 +83,7 @@ fn mirrored_pair_resolver(
                 left: left.clone(),
                 right: right.clone(),
                 matrix: Box::new(matrix.clone()),
+                axis_x,
                 definitions: Some(definitions.clone()),
             },
         )
@@ -293,6 +295,7 @@ pub fn use_mirrored_pair(
                 pair.matrix.id.clone(),
                 act.ids.right_matrix_id.clone(),
             );
+            let axis_x = pair.axis_x;
             match rt.commit(
                 "layout-mirrored-pair",
                 mirrored_pair_resolver(
@@ -300,6 +303,7 @@ pub fn use_mirrored_pair(
                     pair.left,
                     pair.right,
                     pair.matrix,
+                    axis_x,
                     right_mid.clone(),
                     act.definitions,
                 ),

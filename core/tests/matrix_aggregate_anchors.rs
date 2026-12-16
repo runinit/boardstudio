@@ -123,7 +123,6 @@ fn typed_doc(main: Matrix, extra: Vec<Matrix>, order: Vec<&str>) -> ProjectDoc {
         board_id: "board".into(),
         matrix_ids: order.iter().map(|id| id.to_string()).collect(),
         part_ids: vec![],
-        mirror_link: None,
     });
     doc
 }

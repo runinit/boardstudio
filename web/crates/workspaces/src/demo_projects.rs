@@ -199,7 +199,6 @@ fn demo_layout(id: &str, name: &str, matrix_ids: &[&str], part_ids: &[&str]) -> 
         board_id: "demo-board".into(),
         matrix_ids: matrix_ids.iter().map(|id| id.to_string()).collect(),
         part_ids: part_ids.iter().map(|id| id.to_string()).collect(),
-        mirror_link: None,
     }
 }
 

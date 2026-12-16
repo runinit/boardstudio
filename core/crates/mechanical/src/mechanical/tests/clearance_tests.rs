@@ -342,7 +342,6 @@ fn projects_canonical_and_flipped_instance_union_and_preserves_other_parts() {
         board_id: "board".into(),
         matrix_ids: vec!["matrix".into()],
         part_ids: vec!["authored".into(), "case-closure/stale".into()],
-        mirror_link: None,
     });
     document.parts.push(part_full(
         "case-closure/stale",

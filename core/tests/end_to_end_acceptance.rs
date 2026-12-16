@@ -84,7 +84,6 @@ fn anchored_mirrored_doc() -> ProjectDoc {
         board_id: "board".into(),
         matrix_ids: vec!["main".into(), "thumb".into()],
         part_ids: vec![],
-        mirror_link: None,
     });
     doc.layouts.push(Layout {
         id: "mirror-layout".into(),
@@ -92,7 +91,6 @@ fn anchored_mirrored_doc() -> ProjectDoc {
         board_id: "board".into(),
         matrix_ids: vec![],
         part_ids: vec![],
-        mirror_link: None,
     });
     use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
     doc.mirrored_pairs.push(MirroredPair {

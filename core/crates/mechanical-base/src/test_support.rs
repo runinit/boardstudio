@@ -730,7 +730,6 @@ pub fn split_switch_document(
             board_id: "board".into(),
             matrix_ids: Vec::new(),
             part_ids: vec![part_id.into()],
-            mirror_link: None,
         })
         .into();
     doc.mechanical = Some(configuration("board"));

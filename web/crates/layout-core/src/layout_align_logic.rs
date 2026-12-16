@@ -188,7 +188,6 @@ pub(crate) mod tests {
             board_id: "board-main".into(),
             matrix_ids: vec!["m".into()],
             part_ids: vec!["ref-part".into()],
-            mirror_link: None,
         });
         document
     }

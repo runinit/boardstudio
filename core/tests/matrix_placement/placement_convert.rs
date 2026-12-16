@@ -325,7 +325,6 @@ fn hold_origin_solves_the_final_point_with_partial_follow_and_refuses_atomically
         board_id: "board".into(),
         matrix_ids: vec!["anchor".into(), "main".into()],
         part_ids: vec![],
-        mirror_link: None,
     });
     let target = doc.matrices.iter_mut().find(|m| m.id == "main").unwrap();
     target.anchor = Some(MatrixAnchor {

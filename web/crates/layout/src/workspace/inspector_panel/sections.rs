@@ -353,7 +353,6 @@ mod tests {
             board_id: board_id.to_owned(),
             matrix_ids: vec!["missing-matrix".to_owned()],
             part_ids: vec!["missing-part".to_owned()],
-            mirror_link: None,
         }
     }
 

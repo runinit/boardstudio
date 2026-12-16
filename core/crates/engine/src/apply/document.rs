@@ -208,7 +208,6 @@ fn apply_replace_document(
         return Err("Unsupported document format".into());
     }
     document_format::require_current_version(document.format_version)?;
-    crate::dispatch::reject_layout_mirror_links(document)?;
     let mut changed = crate::preview::changed_ids(doc, document);
     let mut prepared = document.clone();
     // Replacements, like Open, discard legacy scripts without executing them.

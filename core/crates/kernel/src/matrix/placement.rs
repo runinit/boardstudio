@@ -5,7 +5,7 @@ use super::splay::rotate;
 use super::{OVERRIDE, cell_mut, member_id, valid_projection_matrix};
 use crate::model::{
     ColumnLayout, EditOperation, Matrix, MatrixCell, MatrixPlacementChange, Mirror,
-    MirroredExceptionState, MirroredItemKind, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
+    MirroredExceptionState, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
     convert_offset_available,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -421,11 +421,8 @@ fn rigid_translation_available(
                 if !owner.part_ids.contains(&id) {
                     continue;
                 }
-                if boardstudio_model::mirrored_half::derived_override_state(
-                    doc,
-                    MirroredItemKind::Part,
-                    &id,
-                ) == Some(MirroredExceptionState::Local)
+                if boardstudio_model::mirrored_half::derived_override_state(doc, &id)
+                    == Some(MirroredExceptionState::Local)
                 {
                     return Err("Exact translation cannot move a Local key; explicitly Rejoin or edit its independent pose".into());
                 }

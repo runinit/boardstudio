@@ -176,7 +176,6 @@ pub(crate) mod fixture {
             board_id: board_id.into(),
             matrix_ids,
             part_ids,
-            mirror_link: None,
         }
     }
 

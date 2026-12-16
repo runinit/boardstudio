@@ -200,7 +200,6 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["matrix".into()],
             part_ids: vec![],
-            mirror_link: None,
         });
         document.layouts.push(Layout {
             id: "paired-layout".into(),
@@ -208,7 +207,6 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["paired".into()],
             part_ids: vec![],
-            mirror_link: None,
         });
         document.mirrored_pairs.push(MirroredPair {
             id: "split".into(),

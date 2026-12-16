@@ -11,7 +11,6 @@ fn test_layout(id: &str, matrix_id: &str) -> boardstudio_model::model::Layout {
         board_id: "board-main".into(),
         matrix_ids: vec![matrix_id.into()],
         part_ids: vec![],
-        mirror_link: None,
     }
 }
 
@@ -183,9 +182,9 @@ fn catalogue_placement_emits_typed_linked_and_mirror_only_operations_only_for_pa
             PlacementIntent::MirrorOnly,
         )
         .unwrap(),
-        EditOperation::AddMirrorOnlyPart {
+        EditOperation::AddPart {
             part: placed.clone(),
-            board_id: "board-mirror".into(),
+            board_id: Some("board-mirror".into()),
             definition: Some(definition.clone()),
             layout_id: Some("layout-mirror".into()),
         }

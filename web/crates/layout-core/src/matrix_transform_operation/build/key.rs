@@ -6,7 +6,7 @@ use crate::matrix_transform_operation::placement::{
     PlacementParameter, PlacementValue, placement_operation,
 };
 use boardstudio_model::model::{
-    EditOperation, Follow, HalfExceptionState, Matrix, MatrixAnchor, MirroredItemKind, Vec2,
+    EditOperation, Follow, HalfExceptionState, Matrix, MatrixAnchor, Vec2,
 };
 
 /// The selected key's current state, as captured in its transform fields.
@@ -75,7 +75,6 @@ pub(super) fn build_key_operation(
             };
             Ok(EditOperation::SetHalfException {
                 pair_id: exception.pair_id.clone(),
-                kind: MirroredItemKind::Part,
                 mirror_id: exception.mirror_id.clone(),
                 state: if omit {
                     HalfExceptionState::Omitted

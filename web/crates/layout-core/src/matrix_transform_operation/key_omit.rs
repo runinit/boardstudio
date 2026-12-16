@@ -2,7 +2,7 @@
 
 use super::KeyHalfException;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
-use boardstudio_model::model::{EditOperation, HalfExceptionState, MirroredItemKind, ProjectDoc};
+use boardstudio_model::model::{EditOperation, HalfExceptionState, ProjectDoc};
 
 /// Read one mirror-side key's derived-pair exception context, if the member
 /// part is the derived mirror side of a live or omitted link. Pure:
@@ -125,7 +125,6 @@ pub fn key_half_exception_resolver(pair_id: String, mirror_id: String, omit: boo
                 vec![pair_id.clone(), mirror_id.clone()],
                 EditOperation::SetHalfException {
                     pair_id: pair_id.clone(),
-                    kind: MirroredItemKind::Part,
                     mirror_id: mirror_id.clone(),
                     state: if omit {
                         HalfExceptionState::Omitted

@@ -85,7 +85,6 @@ pub fn prepare_existing_half(
                 board_id: board_id.to_owned(),
                 matrix_ids: vec![source.id.clone()],
                 part_ids: Vec::new(),
-                mirror_link: None,
             };
             next.layouts.push(layout.clone());
             layout
@@ -98,7 +97,6 @@ pub fn prepare_existing_half(
             board_id: board_id.to_owned(),
             matrix_ids: vec![],
             part_ids: vec![],
-            mirror_link: None,
         });
         next.mirrored_pairs.push(MirroredPair {
             id: target_layout_id.clone(),
@@ -172,7 +170,6 @@ mod tests {
                 board_id: "board".into(),
                 matrix_ids: vec!["matrix-source".into()],
                 part_ids: Vec::new(),
-                mirror_link: None,
             });
         }
         document
@@ -201,12 +198,7 @@ mod tests {
             let document = prepared.document;
             assert_eq!(document.matrices.len(), 1);
             assert_eq!(document.layouts.len(), 2);
-            assert!(
-                document
-                    .layouts
-                    .iter()
-                    .all(|layout| layout.mirror_link.is_none())
-            );
+            assert_eq!(document.layouts.len(), 2);
             let pair = &document.mirrored_pairs[0];
             let MirrorDestination::SameBoardLayout(source) = &pair.source else {
                 panic!("same board source")
@@ -276,7 +268,6 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["unlinked".into()],
             part_ids: vec![],
-            mirror_link: None,
         });
 
         let expected = vec![

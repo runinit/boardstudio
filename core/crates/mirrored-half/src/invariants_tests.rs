@@ -75,7 +75,6 @@ fn same_board_layout_projection_is_idempotent() {
             board_id: "source".into(),
             matrix_ids: vec![],
             part_ids: vec!["authored".into()],
-            mirror_link: None,
         },
         Layout {
             id: "right".into(),
@@ -83,7 +82,6 @@ fn same_board_layout_projection_is_idempotent() {
             board_id: "source".into(),
             matrix_ids: vec![],
             part_ids: vec![],
-            mirror_link: None,
         },
     ];
     doc.mirrored_pairs[0].source = MirrorDestination::SameBoardLayout("left".into());
@@ -115,7 +113,6 @@ fn layout_projection_local_omission_rejoin_and_unlink_use_the_same_geometry() {
             } else {
                 vec![]
             },
-            mirror_link: None,
         });
     }
     let pair = &mut doc.mirrored_pairs[0];
@@ -260,7 +257,6 @@ fn same_board_fixture() -> ProjectDoc {
             } else {
                 vec![]
             },
-            mirror_link: None,
         });
     }
     let pair = &mut doc.mirrored_pairs[0];

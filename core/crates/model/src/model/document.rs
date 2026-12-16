@@ -389,8 +389,6 @@ pub struct MirroredCompanionTweak {
 pub enum CompanionPlacementTarget {
     Pair,
     Item {
-        #[serde(rename = "itemKind")]
-        item_kind: MirroredItemKind,
         #[serde(rename = "mirrorId")]
         mirror_id: String,
     },
@@ -427,37 +425,6 @@ pub struct MirroredHalves {
     pub source_board_id: String,
     /// The board that reflects the source.
     pub mirror_board_id: String,
-}
-
-/// A state overlay on a same-board layout mirror item: kept `local` or `omitted`.
-/// An exception never changes the source or a neighbouring item.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MirroredException {
-    pub kind: MirroredItemKind,
-    pub mirror_id: String,
-    pub state: MirroredExceptionState,
-}
-
-/// The kinds of item a mirrored half reflects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MirroredItemKind {
-    Matrix,
-    Layout,
-    Part,
-    Outline,
-    Net,
-    Assembly,
-    /// A module mounted on the board (`modules`, by its host board).
-    Module,
-    /// A board's electrical configuration (`hardware.boards`, by board id).
-    ElectricalBoard,
-    /// A fixed outline version of a board (`boardOutlines`, by version id).
-    OutlineVersion,
-    MechanicalFeature,
-    /// An embedded circuit hosted on the board (`embeddedCircuits`, by its host board).
-    EmbeddedCircuit,
 }
 
 /// Where a [`EditOperation::CreateMirroredHalf`] puts the second half.
@@ -525,16 +492,6 @@ pub struct MirroredHalfPhysicalSetup {
     pub topology: HardwareTopology,
     pub transport: HardwareTransport,
     pub source_instance: PhysicalBoardInstance,
-}
-
-/// How copied item ids are named. Ids are `<board>/<local>` or `matrix/<board>-<cluster>/...`:
-/// every whole `<source board>` token is replaced by the mirror board id, and an id that names
-/// no such token is prefixed with `<mirror board>/`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "kebab-case"))]
-pub enum MirroredIdRule {
-    BoardPrefix,
 }
 
 /// The states an exception can take. A linked item needs no exception.
@@ -837,21 +794,6 @@ pub enum EditOperation {
         )]
         layout_id: Option<String>,
     },
-    AddMirrorOnlyPart {
-        part: Part,
-        #[cfg_attr(feature = "wire-json", serde(rename = "boardId"))]
-        board_id: String,
-        #[cfg_attr(
-            feature = "wire-json",
-            serde(default, skip_serializing_if = "Option::is_none")
-        )]
-        definition: Option<PartDefinition>,
-        #[cfg_attr(
-            feature = "wire-json",
-            serde(rename = "layoutId", default, skip_serializing_if = "Option::is_none")
-        )]
-        layout_id: Option<String>,
-    },
     RemoveMatrix {
         id: String,
     },
@@ -949,6 +891,8 @@ pub enum EditOperation {
         left: Layout,
         right: Layout,
         matrix: Box<Matrix>,
+        #[cfg_attr(feature = "wire-json", serde(rename = "axisX"))]
+        axis_x: f64,
         #[cfg_attr(
             feature = "wire-json",
             serde(default, skip_serializing_if = "Option::is_none")
@@ -1002,8 +946,6 @@ pub enum EditOperation {
         )]
         companion_tweak: Option<MirroredCompanionTweak>,
         mapping: Pose2,
-        #[cfg_attr(feature = "wire-json", serde(rename = "idRule"))]
-        id_rule: MirroredIdRule,
         /// The normalized mounting-hole definition, needed when the source has closure mounts:
         /// the second half's clearance holes are generated from them, as for `LinkMirrorPair`.
         #[cfg_attr(
@@ -1019,9 +961,6 @@ pub enum EditOperation {
     SetHalfException {
         #[cfg_attr(feature = "wire-json", serde(rename = "pairId"))]
         pair_id: String,
-        // EditOperation is internally tagged by `kind`, so the item category uses itemKind.
-        #[cfg_attr(feature = "wire-json", serde(rename = "itemKind"))]
-        kind: MirroredItemKind,
         #[cfg_attr(feature = "wire-json", serde(rename = "mirrorId"))]
         mirror_id: String,
         state: HalfExceptionState,

@@ -118,7 +118,6 @@ fn paired_and_free_document() -> (ProjectDoc, String) {
             board_id: "board".into(),
             matrix_ids: vec!["m-left".into()],
             part_ids: vec![],
-            mirror_link: None,
         },
         Layout {
             id: "right".into(),
@@ -126,7 +125,6 @@ fn paired_and_free_document() -> (ProjectDoc, String) {
             board_id: "board".into(),
             matrix_ids: vec![],
             part_ids: vec![],
-            mirror_link: None,
         },
     ];
     doc.mirrored_pairs.push(MirroredPair {
@@ -340,13 +338,7 @@ async fn existing_half_picker_excludes_paired_matrices_and_applies_with_undo() {
         .find(|pair| pair.id != "pair-1")
         .expect("newly created pair");
     assert!((new_pair.mapping.at.x - 200.0).abs() < 1e-6);
-    assert!(
-        accepted
-            .document
-            .layouts
-            .iter()
-            .all(|layout| layout.mirror_link.is_none())
-    );
+    assert_eq!(accepted.document.layouts.len(), 2);
     wait_until("picker disabled once all board matrices are paired", || {
         root.query_selector("#can-open")
             .ok()

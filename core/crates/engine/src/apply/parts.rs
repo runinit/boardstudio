@@ -382,18 +382,6 @@ pub(super) fn try_apply(
             definition.as_ref(),
             layout_id.as_deref(),
         ),
-        EditOperation::AddMirrorOnlyPart {
-            part,
-            board_id,
-            definition,
-            layout_id,
-        } => add_part_placement(
-            doc,
-            part,
-            Some(board_id),
-            definition.as_ref(),
-            layout_id.as_deref(),
-        ),
         EditOperation::SetPartRotation { part_id, rotation } => {
             if let Some(part) = mirrored_half::local_part_mut(doc, part_id) {
                 if !rotation.is_finite() || part.locked == Some(true) {

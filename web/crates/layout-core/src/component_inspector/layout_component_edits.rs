@@ -523,7 +523,7 @@ pub fn companion_placement_resolver(
             for target in &targets {
                 let id = match target {
                     CompanionPlacementTarget::Pair => None,
-                    CompanionPlacementTarget::Item { mirror_id, .. } => Some(mirror_id),
+                    CompanionPlacementTarget::Item { mirror_id } => Some(mirror_id),
                     CompanionPlacementTarget::Row { matrix_id, .. }
                     | CompanionPlacementTarget::Column { matrix_id, .. }
                     | CompanionPlacementTarget::Matrix { matrix_id } => Some(matrix_id),

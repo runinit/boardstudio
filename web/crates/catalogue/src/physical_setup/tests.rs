@@ -2,9 +2,8 @@ use super::*;
 use boardstudio_core_mechanical_compilers::mechanical::change::MechanicalFeatureCorrespondence;
 use boardstudio_model::model::{
     Board, ElectricalBoardConfiguration, HardwareConfiguration, HardwareTopology,
-    HardwareTransport, Layout, LayoutMirrorLink, MechanicalConfiguration, MechanicalMirrorPair,
-    MechanicalOpening, MechanicalOpeningVertex, Mount, MountKind, PartDefinition,
-    PhysicalBoardInstance, ProjectDoc,
+    HardwareTransport, Layout, MechanicalConfiguration, MechanicalMirrorPair, MechanicalOpening,
+    MechanicalOpeningVertex, Mount, MountKind, PartDefinition, PhysicalBoardInstance, ProjectDoc,
 };
 use serde_json::{Value, json};
 

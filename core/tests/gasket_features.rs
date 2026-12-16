@@ -655,27 +655,14 @@ fn generated_anchors_repair_but_user_positions_stay_protected() {
 
 #[test]
 fn resolve_requests_reject_legacy_layout_mirror_links() {
-    let mut input = internal_input();
-    input["document"]["layouts"] = json!([
+    let layout = json!({"id":"right","name":"Right","boardId":"board","matrixIds":[],"partIds":[],"mirrorLink":{"sourceId":"left","axisX":150}});
+    assert!(serde_json::from_value::<Layout>(layout).is_err());
+    let mut document = internal_document();
+    document["layouts"] = json!([
         {"id":"left","name":"Left","boardId":"board","matrixIds":[],"partIds":[]},
         {"id":"right","name":"Right","boardId":"board","matrixIds":[],"partIds":[],"mirrorLink":{"sourceId":"left","axisX":150}}
     ]);
-    let document = input["document"].clone();
-    let contours = input["contours"].clone();
-    for request in [
-        json!({"kind":"resolve-mechanical","id":"mech","document":document,"contours":contours}),
-        json!({"kind":"resolve-modules","id":"mods","document":document,"boardId":"board"}),
-        json!({"kind":"resolve-keycaps","id":"caps","document":document,"boardId":"board"}),
-        json!({"kind":"resolve-electrical","id":"elec","request":{"document":document,"boardId":"board"}}),
-    ] {
-        let reply: Value =
-            serde_json::from_str(&CoreEngine::new().request(&request.to_string())).unwrap();
-        assert_eq!(reply["kind"], "error", "{reply}");
-        assert_eq!(
-            reply["message"], "Layout mirror links are unsupported; use a mirrored pair",
-            "{reply}"
-        );
-    }
+    assert!(serde_json::from_value::<ProjectDoc>(document).is_err());
 }
 
 #[test]

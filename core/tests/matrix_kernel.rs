@@ -355,9 +355,10 @@ fn production_core_actual_draft_and_materialized_keys_match_committed_fixtures()
                 ))
                 .unwrap();
                 if case["links"].is_array() {
-                    assert_eq!(
-                        opened["message"],
-                        "Layout mirror links are unsupported; use a mirrored pair"
+                    let legacy = json!({"id":"mirror","name":"Mirror","boardId":"board","partIds":[],"matrixIds":[],
+                        "mirrorLink":{"sourceId":"source","axisX":0.0}});
+                    assert!(
+                        serde_json::from_value::<boardstudio_core::model::Layout>(legacy).is_err()
                     );
                     continue;
                 }

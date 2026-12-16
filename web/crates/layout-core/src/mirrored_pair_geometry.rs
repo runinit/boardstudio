@@ -1,7 +1,5 @@
 //! Private geometry for projecting a mirrored pair before Core commits the source matrix.
-use boardstudio_model::model::{
-    Layout, LayoutLinkPair, LayoutMirrorLink, Matrix, MatrixScene, Mirror, MirroredItemKind, Vec2,
-};
+use boardstudio_model::model::{Layout, Matrix, MatrixScene, Mirror, Vec2};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MirroredPairProjection {
@@ -58,21 +56,6 @@ pub fn preview_cells(scene: &MatrixScene, matrix: &Matrix) -> Vec<PairPreviewCel
         .collect()
 }
 
-/// One explicit per-matrix correspondence for a mirrored matrix pair.
-///
-/// Shared by mirrored-pair creation and mirror-existing-half so every linked
-/// pair carries its source-to-mirror matrix identity instead of an empty vec.
-pub fn matrix_pair_correspondences(
-    source_matrix_id: &str,
-    mirror_matrix_id: &str,
-) -> Vec<LayoutLinkPair> {
-    vec![LayoutLinkPair {
-        kind: MirroredItemKind::Matrix,
-        source_id: source_matrix_id.to_owned(),
-        mirror_id: mirror_matrix_id.to_owned(),
-    }]
-}
-
 /// Matches React `pairAt`: inset both halves from the shared axis by half the requested key-edge
 /// gap plus half the pitch, minus half the matrix edge gap.
 pub fn project_mirrored_pair(
@@ -121,7 +104,6 @@ pub fn project_mirrored_pair(
         board_id: board_id.clone(),
         matrix_ids: vec![matrix.id.clone()],
         part_ids: Vec::new(),
-        mirror_link: None,
     };
     let right_layout = Layout {
         id: ids.right_layout_id.clone(),
@@ -129,14 +111,6 @@ pub fn project_mirrored_pair(
         board_id,
         matrix_ids: vec![ids.right_matrix_id.clone()],
         part_ids: Vec::new(),
-        mirror_link: Some(LayoutMirrorLink {
-            correspondences: matrix_pair_correspondences(&matrix.id, &ids.right_matrix_id),
-            exceptions: vec![],
-            source_id: left_layout.id.clone(),
-            axis_x: center.x,
-            split_gap: None,
-            spacing: None,
-        }),
     };
 
     matrix.name = Some(left_name.to_owned());
@@ -223,11 +197,8 @@ mod tests {
         assert_eq!(pair.left.name, "Left half");
         assert_eq!(pair.left.matrix_ids, ["left-matrix"]);
         assert_eq!(pair.right.matrix_ids, ["right-matrix"]);
-        assert_eq!(
-            pair.right.mirror_link.as_ref().unwrap().source_id,
-            "left-layout"
-        );
-        assert_eq!(pair.right.mirror_link.as_ref().unwrap().axis_x, 100.0);
+        assert_eq!(pair.right.id, "right-layout");
+        assert_eq!(pair.left.id, "left-layout");
         assert_eq!(pair.matrix.mirror, Some(Mirror::X));
         assert_eq!(pair.right_preview.mirror, Some(Mirror::None));
         assert_eq!(pair.matrix.name.as_deref(), Some("Left half"));
@@ -291,27 +262,6 @@ mod tests {
                 Vec2 { x: 0.0, y: 0.0 }
             )
             .is_err()
-        );
-    }
-
-    #[test]
-    fn projection_emits_one_explicit_matrix_correspondence_for_the_pair() {
-        let pair = project_mirrored_pair(matrix(), &ids(), &request(), Vec2 { x: 100.0, y: 50.0 })
-            .unwrap();
-
-        let link = pair
-            .right
-            .mirror_link
-            .as_ref()
-            .expect("the mirrored pair carries a link");
-        assert_eq!(
-            link.correspondences,
-            vec![boardstudio_model::model::LayoutLinkPair {
-                kind: boardstudio_model::model::MirroredItemKind::Matrix,
-                source_id: "left-matrix".into(),
-                mirror_id: "right-matrix".into(),
-            }],
-            "pair creation must emit one explicit per-matrix correspondence"
         );
     }
 

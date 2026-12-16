@@ -8,8 +8,8 @@ use boardstudio_core_engine::mechanical::change::{
 };
 use boardstudio_core_engine::mechanical::gasket::shared::is_auto_placed_gasket_tab;
 use boardstudio_core_engine::model::{
-    EditCommand, EditOperation, EditPhase, EnclosureArchitecture, HalfExceptionState,
-    MirroredItemKind, Part, Position, ProjectDoc, Vec2,
+    EditCommand, EditOperation, EditPhase, EnclosureArchitecture, HalfExceptionState, Part,
+    Position, ProjectDoc, Vec2,
 };
 use boardstudio_core_engine::{CommittedScene as Scene, CoreEngine};
 use boardstudio_core_mirrored_half::{MirrorOverride, project_document};
@@ -296,7 +296,6 @@ fn detach_promotes_and_local_copies_take_manual_edits() {
         "local",
         EditOperation::SetHalfException {
             pair_id: "right".into(),
-            kind: MirroredItemKind::Part,
             mirror_id: target_id.clone(),
             state: HalfExceptionState::Local,
         },
@@ -382,7 +381,6 @@ fn omit_source_delete_and_linked_refusal_cover_the_tab_lifecycle() {
         "omit",
         EditOperation::SetHalfException {
             pair_id: "right".into(),
-            kind: MirroredItemKind::Part,
             mirror_id: target_id.clone(),
             state: HalfExceptionState::Omitted,
         },

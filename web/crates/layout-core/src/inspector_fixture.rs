@@ -69,7 +69,6 @@ pub(super) fn fixture_document(configure: impl FnOnce(&mut ProjectDoc)) -> Proje
         board_id: "board".into(),
         matrix_ids: vec!["matrix".into()],
         part_ids: vec!["selected-part".into()],
-        mirror_link: None,
     });
     document.layouts.push(Layout {
         id: "paired-layout".into(),
@@ -77,7 +76,6 @@ pub(super) fn fixture_document(configure: impl FnOnce(&mut ProjectDoc)) -> Proje
         board_id: "board".into(),
         matrix_ids: vec![],
         part_ids: vec![],
-        mirror_link: None,
     });
     document.mirrored_pairs.push(MirroredPair {
         id: "pair-1".into(),

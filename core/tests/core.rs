@@ -100,8 +100,8 @@ fn mirrored_pair_request(base: u64, phase: &str) -> String {
                 "matrix": {"id": "left-matrix", "rows": 2, "columns": 3, "pitch": {"x": 19, "y": 19},
                     "origin": {"x": -20, "y": 5}, "mirror": "x", "definitionId": "switch", "boardId": "board", "partIds": []},
                 "left": {"id": "left-layout", "name": "Left half", "boardId": "board", "matrixIds": ["left-matrix"], "partIds": []},
-                "right": {"id": "right-layout", "name": "Right half", "boardId": "board", "matrixIds": ["right-matrix"], "partIds": [],
-                    "mirrorLink": {"sourceId": "left-layout", "axisX": 10}}
+                "right": {"id": "right-layout", "name": "Right half", "boardId": "board", "matrixIds": ["right-matrix"], "partIds": []},
+                "axisX": 10
             }
         }
     }).to_string()

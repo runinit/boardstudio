@@ -698,7 +698,6 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
             board_id: "board".into(),
             matrix_ids: vec!["m".into()],
             part_ids: vec![],
-            mirror_link: None,
         },
         Layout {
             id: "right".into(),
@@ -706,7 +705,6 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
             board_id: "board".into(),
             matrix_ids: vec![],
             part_ids: vec![],
-            mirror_link: None,
         },
     ];
     paired.mirrored_pairs.push(MirroredPair {
@@ -871,7 +869,6 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
             target_ids: vec![partner_key_id.clone()],
             operation: EditOperation::SetHalfException {
                 pair_id: "pair-1".into(),
-                kind: boardstudio_model::model::MirroredItemKind::Part,
                 mirror_id: partner_key_id.clone(),
                 state: boardstudio_model::model::HalfExceptionState::Local,
             },

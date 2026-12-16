@@ -215,7 +215,6 @@ mod bundle_slot_tests {
             name: "Left".into(),
             matrix_ids: vec!["left-matrix".into()],
             part_ids: Vec::new(),
-            mirror_link: None,
         });
         doc.layouts.push(Layout {
             id: "right".into(),
@@ -223,7 +222,6 @@ mod bundle_slot_tests {
             name: "Right".into(),
             matrix_ids: vec!["right-matrix".into()],
             part_ids: Vec::new(),
-            mirror_link: None,
         });
         let runtime = open_runtime(doc);
 
