@@ -198,27 +198,23 @@ impl<'s> PickHits<'s> {
         chunks: Option<&OnceCell<Vec<PickChunk>>>,
         id: &'s str,
     ) {
-        match chunks {
-            Some(cell) if triangles.len() > CHUNKED_PICK_TRIANGLES => {
-                for chunk in cell.get_or_init(|| build_pick_chunks(triangles)) {
-                    if !ray_intersects_aabb(
-                        ray.origin,
-                        ray.direction,
-                        chunk.min,
-                        chunk.max,
-                        self.nearest,
-                    ) {
-                        continue;
-                    }
-                    for triangle in &triangles[chunk.start..chunk.end] {
-                        self.test(ray, order, triangle, id);
-                    }
-                }
+        let walk = |hits: &mut Self, slice: &[[Vec3; 3]]| {
+            for triangle in slice {
+                hits.test(ray, order, triangle, id);
             }
-            _ => {
-                for triangle in triangles {
-                    self.test(ray, order, triangle, id);
-                }
+        };
+        let Some(cell) = chunks.filter(|_| triangles.len() > CHUNKED_PICK_TRIANGLES) else {
+            return walk(self, triangles);
+        };
+        for chunk in cell.get_or_init(|| build_pick_chunks(triangles)) {
+            if ray_intersects_aabb(
+                ray.origin,
+                ray.direction,
+                chunk.min,
+                chunk.max,
+                self.nearest,
+            ) {
+                walk(self, &triangles[chunk.start..chunk.end]);
             }
         }
     }

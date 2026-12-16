@@ -36,10 +36,6 @@ pub(crate) fn is_stale_scene_revision(current: u64, incoming: u64) -> bool {
 mod tests {
     use super::*;
 
-    fn bytes(source: &str) -> Vec<u8> {
-        source.as_bytes().to_vec()
-    }
-
     #[test]
     fn reads_ascii_stl_into_flat_millimeter_triangles() {
         let source = b"solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 3 0\nendloop\nendfacet\nendsolid part";
@@ -72,20 +68,14 @@ mod tests {
 
     #[test]
     fn reads_static_wrl_material_colors_and_kicad_units() {
-        let mesh = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nShape { appearance Appearance { material Material { diffuseColor 1 0 0 } } geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0, 1, 2, -1 ] } }",
-        ))
-        .unwrap();
+        let mesh = decode_wrl(b"#VRML V2.0 utf8\nShape { appearance Appearance { material Material { diffuseColor 1 0 0 } } geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0, 1, 2, -1 ] } }").unwrap();
         assert!((mesh.positions.iter().copied().fold(0.0_f32, f32::max) - 2.54).abs() < 0.0001);
         assert_eq!(mesh.colors.as_ref().unwrap()[0..3], [1.0, 0.0, 0.0]);
     }
 
     #[test]
     fn supports_wrl_vertex_colors() {
-        let colored = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] color Color { color [ 1 0 0, 0 1 0, 0 0 1 ] } colorPerVertex TRUE } }",
-        ))
-        .unwrap();
+        let colored = decode_wrl(b"#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] color Color { color [ 1 0 0, 0 1 0, 0 0 1 ] } colorPerVertex TRUE } }").unwrap();
         assert_eq!(
             colored.colors.as_ref().unwrap(),
             &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
@@ -123,19 +113,13 @@ mod tests {
 
     #[test]
     fn decodes_wrl_sphere_with_finite_outward_normals() {
-        let mesh = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nShape { geometry Sphere { radius 1 } }",
-        ))
-        .unwrap();
+        let mesh = decode_wrl(b"#VRML V2.0 utf8\nShape { geometry Sphere { radius 1 } }").unwrap();
         assert_outward_unit_normals(&mesh);
     }
 
     #[test]
     fn assigns_per_face_colors_by_face_index_without_color_index() {
-        let mesh = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0, 0 0 1 ] } coordIndex [ 0 1 2 -1, 0 2 3 -1 ] color Color { color [ 1 0 0, 0 1 0 ] } colorPerVertex FALSE } }",
-        ))
-        .unwrap();
+        let mesh = decode_wrl(b"#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0, 0 0 1 ] } coordIndex [ 0 1 2 -1, 0 2 3 -1 ] color Color { color [ 1 0 0, 0 1 0 ] } colorPerVertex FALSE } }").unwrap();
         let colors = mesh.colors.as_ref().unwrap();
         assert_eq!(
             &colors[0..9],
@@ -149,19 +133,14 @@ mod tests {
 
     #[test]
     fn winds_wrl_box_triangles_with_outward_normals() {
-        let mesh = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nShape { geometry Box { size 10 8 4 } }",
-        ))
-        .unwrap();
+        let mesh = decode_wrl(b"#VRML V2.0 utf8\nShape { geometry Box { size 10 8 4 } }").unwrap();
         assert_eq!(mesh.positions.len(), 12 * 9);
         assert_outward_unit_normals(&mesh);
     }
 
     #[test]
     fn applies_static_wrl_translation_and_axis_rotation() {
-        let mesh = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nTransform { translation 1 2 3 rotation 0 0 1 1.57079632679 children [ Shape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] } } ] }",
-        )).unwrap();
+        let mesh = decode_wrl(b"#VRML V2.0 utf8\nTransform { translation 1 2 3 rotation 0 0 1 1.57079632679 children [ Shape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] } } ] }").unwrap();
         for (actual, expected) in mesh.positions[..3].iter().zip([2.54, 5.08, 7.62]) {
             assert!((actual - expected).abs() < 0.0001);
         }
@@ -172,18 +151,15 @@ mod tests {
 
     #[test]
     fn resolves_static_wrl_def_use_nodes() {
-        let mesh = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nDEF triangle Shape { geometry IndexedFaceSet { coord DEF points Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] } } USE triangle",
-        ))
-        .unwrap();
+        let mesh = decode_wrl(b"#VRML V2.0 utf8\nDEF triangle Shape { geometry IndexedFaceSet { coord DEF points Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] } } USE triangle").unwrap();
         assert_eq!(mesh.positions.len(), 18);
         assert_eq!(mesh.positions[0..9], mesh.positions[9..18]);
     }
 
     #[test]
     fn rejects_cyclic_wrl_use_nodes() {
-        let source = bytes("#VRML V2.0 utf8\nDEF loop Group { children [ USE loop ] }");
-        assert!(decode_wrl(&source).unwrap_err().contains("cyclic USE"));
+        let source = b"#VRML V2.0 utf8\nDEF loop Group { children [ USE loop ] }";
+        assert!(decode_wrl(source).unwrap_err().contains("cyclic USE"));
     }
 
     /// Nested groups around one shape, counting `depth` traversed node frames.
@@ -229,20 +205,14 @@ mod tests {
     #[test]
     fn admits_wrl_shared_node_work_within_the_budget_and_refuses_more() {
         // 14 doubling levels visit 98286 frames; 18 visit 1572842.
-        let mut admitted = String::from("#VRML V2.0 utf8\n");
-        for definition in doubling_chain("a", 14) {
-            admitted.push_str(&definition);
-            admitted.push('\n');
-        }
-        admitted.push_str("USE a14");
+        let scene = |prefix, levels| {
+            let definitions = doubling_chain(prefix, levels).join("\n");
+            format!("#VRML V2.0 utf8\n{definitions}\nUSE {prefix}{levels}")
+        };
+        let admitted = scene("a", 14);
         assert!(decode_wrl(admitted.as_bytes()).is_ok());
 
-        let mut refused = String::from("#VRML V2.0 utf8\n");
-        for definition in doubling_chain("b", 18) {
-            refused.push_str(&definition);
-            refused.push('\n');
-        }
-        refused.push_str("USE b18");
+        let refused = scene("b", 18);
         let error = decode_wrl(refused.as_bytes()).unwrap_err();
         assert!(error.contains("work"), "unexpected error: {error}");
     }
@@ -314,11 +284,9 @@ mod tests {
 
     #[test]
     fn rejects_malformed_wrl_triangle_indexes() {
-        let source = bytes(
-            "#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 9 -1 ] } }",
-        );
+        let source = b"#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 9 -1 ] } }";
         assert!(
-            decode_wrl(&source)
+            decode_wrl(source)
                 .unwrap_err()
                 .contains("invalid coordinate index")
         );

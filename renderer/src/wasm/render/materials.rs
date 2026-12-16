@@ -145,41 +145,24 @@ impl Renderer {
 
     fn apply_scene_item_states(&mut self, clip: Option<Vec4>) {
         let _edges_span = PerfSpan::new("bs:apply_state_edges");
+        let env = BatchStateEnv::from_parts(
+            &self.gpu,
+            &self.scene.state,
+            &self.scene.focused_ids,
+            &self.live_preview.live_highlights,
+            &self.scene.assembly_roles,
+            clip,
+        );
         for item in self
             .scene
             .objects
             .iter_mut()
             .chain(self.live_preview.transient_board.iter_mut().flatten())
         {
-            ensure_edges(
-                &self.gpu.context,
-                &self.gpu.edge_template,
-                item,
-                &self.scene.state,
-                true,
-            );
-            let highlight = self.live_preview.live_highlights.get(&item.id).copied();
-            apply_object_state(
-                item,
-                &self.scene.state,
-                &self.scene.focused_ids,
-                &self.scene.assembly_roles,
-                clip,
-                highlight,
-            );
+            env.apply_with_edges(item, true);
         }
-        {
-            let env = BatchStateEnv::from_parts(
-                &self.gpu,
-                &self.scene.state,
-                &self.scene.focused_ids,
-                &self.live_preview.live_highlights,
-                &self.scene.assembly_roles,
-                clip,
-            );
-            for batch in &mut self.scene.batches {
-                batch.apply_state(&env, false);
-            }
+        for batch in &mut self.scene.batches {
+            batch.apply_state(&env, false);
         }
         for item in self
             .scene
@@ -187,22 +170,7 @@ impl Renderer {
             .iter_mut()
             .chain(&mut self.live_preview.proxies)
         {
-            ensure_edges(
-                &self.gpu.context,
-                &self.gpu.edge_template,
-                item,
-                &self.scene.state,
-                false,
-            );
-            let highlight = self.live_preview.live_highlights.get(&item.id).copied();
-            apply_object_state(
-                item,
-                &self.scene.state,
-                &self.scene.focused_ids,
-                &self.scene.assembly_roles,
-                clip,
-                highlight,
-            );
+            env.apply_with_edges(item, false);
         }
     }
 
@@ -242,22 +210,20 @@ pub(super) fn sync_item_visibility_edges_and_state(
     is_scene_object: bool,
 ) {
     item.visible = object_visible(item, env.state, env.focused_ids, env.assembly_roles);
-    ensure_edges(
-        env.context,
-        env.edge_template,
-        item,
-        env.state,
-        is_scene_object,
-    );
-    let highlight = env.live_highlights.get(&item.id).copied();
-    apply_object_state(
-        item,
-        env.state,
-        env.focused_ids,
-        env.assembly_roles,
-        env.clip,
-        highlight,
-    );
+    env.apply_with_edges(item, is_scene_object);
+}
+
+impl BatchStateEnv<'_> {
+    pub(super) fn apply_with_edges(&self, item: &mut RenderObject, is_scene_object: bool) {
+        ensure_edges(
+            self.context,
+            self.edge_template,
+            item,
+            self.state,
+            is_scene_object,
+        );
+        apply_object_state(item, self);
+    }
 }
 
 pub(super) fn solid_material(
@@ -314,7 +280,7 @@ pub(in crate::wasm) fn displays_edges(
     shows_all_edges(state)
 }
 
-pub(super) fn ensure_edges(
+fn ensure_edges(
     context: &three_d::core::Context,
     template: &Rc<EdgeTemplate>,
     item: &mut RenderObject,
@@ -625,19 +591,14 @@ fn line_emissive_color(selected: bool, state: &DisplayState) -> Srgba {
 /// Colour, selection, live highlight tint, section clip and placement of one
 /// object under the current display state. A live tint wins over selection,
 /// which wins over the saved colour.
-pub(super) fn apply_object_state(
-    item: &mut RenderObject,
-    state: &DisplayState,
-    focused_ids: &[String],
-    roles: &HashMap<String, AssemblyClass>,
-    clip: Option<Vec4>,
-    highlight: Option<Srgba>,
-) {
+pub(super) fn apply_object_state(item: &mut RenderObject, env: &BatchStateEnv<'_>) {
+    let state = env.state;
+    let highlight = env.live_highlights.get(&item.id).copied();
     // The handle overlay's red/orange validity cue must survive dimming.
     let highlight = highlight.or_else(|| {
         (state.dim_non_selected && item.handle_length.is_some()).then_some(item.base_color)
     });
-    let class = classify_object(&item.id, &item.groups, roles);
+    let class = classify_object(&item.id, &item.groups, env.assembly_roles);
     let (final_albedo, viewer_selected) = resolve_effective_albedo(
         &item.id,
         &item.groups,
@@ -648,11 +609,11 @@ pub(super) fn apply_object_state(
     );
     let selected = viewer_selected
         || (!state.selected_layer.is_empty() && item.id == state.selected_layer)
-        || focused_ids.contains(&item.id);
+        || env.focused_ids.contains(&item.id);
     let clip = if item.handle_length.is_some() {
-        state.handle_clip(clip)
+        state.handle_clip(env.clip)
     } else {
-        clip
+        env.clip
     };
     apply_batch_render_object_state(item, final_albedo, selected, state, clip);
 }

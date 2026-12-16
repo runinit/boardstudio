@@ -2,15 +2,7 @@ use super::*;
 
 #[wasm_bindgen_test::wasm_bindgen_test]
 fn fit_refreshes_display_only_when_clearing_focus() {
-    let canvas = web_sys::window()
-        .unwrap()
-        .document()
-        .unwrap()
-        .create_element("canvas")
-        .unwrap()
-        .dyn_into::<HtmlCanvasElement>()
-        .unwrap();
-    let mut renderer = Renderer::new(canvas).unwrap();
+    let mut renderer = live_preview_tests::new_renderer();
     renderer.camera_rig.bounds_center = Vec3::new(1.0, 2.0, 3.0);
     for focused in [false, true] {
         renderer.camera_rig.yaw = -1.0;
@@ -36,47 +28,20 @@ fn fit_refreshes_display_only_when_clearing_focus() {
 
 mod lane_d1a_tests {
     use super::*;
-    use js_sys::{Array, Float32Array, Object, Reflect};
+    use live_preview_tests::{js_arr as arr, js_mesh, js_obj as obj, js_rect_board, test_renderer};
     use wasm_bindgen_test::*;
 
-    fn test_renderer() -> Renderer {
-        let canvas = web_sys::window()
-            .unwrap()
-            .document()
-            .unwrap()
-            .create_element("canvas")
-            .unwrap()
-            .dyn_into::<HtmlCanvasElement>()
-            .unwrap();
-        let mut renderer = Renderer::new(canvas).unwrap();
-        renderer.resize(320, 240);
+    fn set_assembly_flag(renderer: &mut Renderer, key: &str, enabled: bool) {
         renderer
-    }
-
-    fn obj<const N: usize>(entries: [(&str, JsValue); N]) -> Object {
-        let map = Object::new();
-        for (k, v) in entries {
-            Reflect::set(&map, &k.into(), &v).unwrap();
-        }
-        map
-    }
-
-    fn arr(items: impl IntoIterator<Item = JsValue>) -> Array {
-        items.into_iter().collect()
-    }
-
-    fn rect_board(thickness: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> JsValue {
-        let pts = arr([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-            .into_iter()
-            .map(|(x, y)| obj([("x", x.into()), ("y", y.into())]).into()));
-        obj([
-            ("thickness", thickness.into()),
-            (
-                "contours",
-                arr([obj([("points", pts.into())]).into()]).into(),
-            ),
-        ])
-        .into()
+            .set_state(
+                obj([
+                    ("view", "assembled".into()),
+                    ("mode", "hybrid".into()),
+                    (key, enabled.into()),
+                ])
+                .into(),
+            )
+            .unwrap();
     }
 
     fn box_body(id: &str, color: &str, min: [f32; 3], max: [f32; 3]) -> JsValue {
@@ -98,15 +63,11 @@ mod lane_d1a_tests {
             0., 0., -1., 0., 0., -1., 0., 0., -1.,
             0., 0., -1., 0., 0., -1., 0., 0., -1.,
         ];
-        let mesh = obj([
-            ("positions", Float32Array::from(pos.as_slice()).into()),
-            ("normals", Float32Array::from(norm.as_slice()).into()),
-        ]);
         obj([
             ("id", id.into()),
             ("name", id.into()),
             ("color", color.into()),
-            ("mesh", mesh.into()),
+            ("mesh", js_mesh(&pos, Some(&norm))),
         ])
         .into()
     }
@@ -137,7 +98,7 @@ mod lane_d1a_tests {
                 "transform",
                 Float32Array::from(half_transform.as_slice()).into(),
             ),
-            ("board", rect_board(1.6, -20., -15., 20., 15.)),
+            ("board", js_rect_board(1.6, -20., -15., 20., 15.).into()),
             ("bodies", arr([right_body]).into()),
         ]);
         let mirrored_half = obj([
@@ -147,14 +108,14 @@ mod lane_d1a_tests {
                 "transform",
                 Float32Array::from(mirrored_transform.as_slice()).into(),
             ),
-            ("board", rect_board(1.6, -10., -10., 10., 10.)),
+            ("board", js_rect_board(1.6, -10., -10., 10., 10.).into()),
             ("bodies", arr([flipped_body]).into()),
         ]);
         let scene = obj([
             ("revision", 1.into()),
             ("theme", "dark".into()),
             ("view", "assembled".into()),
-            ("board", rect_board(1.6, -20., -15., 20., 15.)),
+            ("board", js_rect_board(1.6, -20., -15., 20., 15.).into()),
             ("bodies", arr([primary_body]).into()),
             (
                 "halves",
@@ -190,16 +151,7 @@ mod lane_d1a_tests {
         );
 
         // Toggling showCompanionHalf hides companion halves while preserving primary board/shell.
-        renderer
-            .set_state(
-                obj([
-                    ("view", "assembled".into()),
-                    ("mode", "hybrid".into()),
-                    ("showCompanionHalf", JsValue::FALSE),
-                ])
-                .into(),
-            )
-            .unwrap();
+        set_assembly_flag(&mut renderer, "showCompanionHalf", false);
         assert!(
             renderer
                 .scene
@@ -218,16 +170,7 @@ mod lane_d1a_tests {
                 .unwrap()
                 .visible
         );
-        renderer
-            .set_state(
-                obj([
-                    ("view", "assembled".into()),
-                    ("mode", "hybrid".into()),
-                    ("showCompanionHalf", JsValue::TRUE),
-                ])
-                .into(),
-            )
-            .unwrap();
+        set_assembly_flag(&mut renderer, "showCompanionHalf", true);
         assert!(
             renderer
                 .scene
@@ -282,7 +225,7 @@ mod lane_d1a_tests {
             ("revision", 1.into()),
             ("theme", "dark".into()),
             ("view", "assembled".into()),
-            ("board", rect_board(1.6, -38., -18., 38., 18.)),
+            ("board", js_rect_board(1.6, -38., -18., 38., 18.).into()),
             ("bodies", arr(bodies).into()),
             ("assemblyRoles", roles.into()),
         ]);
@@ -293,16 +236,7 @@ mod lane_d1a_tests {
             "four matching switches must batch into one MeshBatch"
         );
 
-        renderer
-            .set_state(
-                obj([
-                    ("view", "assembled".into()),
-                    ("mode", "hybrid".into()),
-                    ("translucentAssembly", JsValue::TRUE),
-                ])
-                .into(),
-            )
-            .unwrap();
+        set_assembly_flag(&mut renderer, "translucentAssembly", true);
 
         fn obj_by_id<'a>(r: &'a Renderer, id: &str) -> &'a RenderObject {
             r.scene
@@ -400,16 +334,7 @@ mod lane_d1a_tests {
         renderer.render().unwrap();
         assert!(renderer.scene.batches[0].render_object.visible);
 
-        renderer
-            .set_state(
-                obj([
-                    ("view", "assembled".into()),
-                    ("mode", "hybrid".into()),
-                    ("translucentAssembly", JsValue::FALSE),
-                ])
-                .into(),
-            )
-            .unwrap();
+        set_assembly_flag(&mut renderer, "translucentAssembly", false);
         assert!(
             !obj_by_id(&renderer, "top-shell")
                 .object
@@ -445,20 +370,11 @@ mod lane_d1a_tests {
             ("revision", 1.into()),
             ("theme", "dark".into()),
             ("view", "assembled".into()),
-            ("board", rect_board(1.6, -30., -20., 30., 20.)),
+            ("board", js_rect_board(1.6, -30., -20., 30., 20.).into()),
             ("bodies", arr([shell]).into()),
         ]);
         assert!(renderer.set_scene(scene.into()).unwrap());
-        renderer
-            .set_state(
-                obj([
-                    ("view", "assembled".into()),
-                    ("mode", "hybrid".into()),
-                    ("translucentAssembly", JsValue::TRUE),
-                ])
-                .into(),
-            )
-            .unwrap();
+        set_assembly_flag(&mut renderer, "translucentAssembly", true);
         renderer.view("top");
 
         // Closer proxy sitting directly in front of the handle (`z = +11..+13`).
@@ -513,7 +429,7 @@ mod lane_d1a_tests {
             ("revision", 1.into()),
             ("theme", "dark".into()),
             ("view", "assembled".into()),
-            ("board", rect_board(1.6, -30., -20., 30., 20.)),
+            ("board", js_rect_board(1.6, -30., -20., 30., 20.).into()),
         ]);
         assert!(renderer.set_scene(scene.into()).unwrap());
 

@@ -16,7 +16,7 @@
 use crate::assets::{MAX_MODEL_POSITION_FLOATS, ModelMesh, check_size};
 use boardstudio_board_mesh::box_corners;
 use std::collections::HashMap;
-use three_d::{InnerSpace, Mat4, Rad, SquareMatrix, Vec3, Vec4};
+use three_d::{InnerSpace, Mat4, Rad, SquareMatrix, Vec3};
 
 const KICAD_VRML_UNIT_MM: f32 = 2.54;
 
@@ -324,39 +324,31 @@ fn walk_node<'a>(
     state.active_nodes.push(node.open);
     let result = (|| -> Result<(), String> {
         match node.name {
-            "Transform" => {
-                let translation = scalar(tokens, node, "translation", &[0.0, 0.0, 0.0]);
-                let rotation = scalar(tokens, node, "rotation", &[0.0, 0.0, 1.0, 0.0]);
-                let scale = scalar(tokens, node, "scale", &[1.0, 1.0, 1.0]);
-                let center = scalar(tokens, node, "center", &[0.0, 0.0, 0.0]);
-                let axis = Vec3::new(rotation[0], rotation[1], rotation[2]);
-                let rotation_matrix = if axis.magnitude2() > 0.0 {
-                    Mat4::from_axis_angle(axis.normalize(), Rad(rotation[3]))
+            "Transform" | "Group" => {
+                let transform = if node.name == "Transform" {
+                    let translation = scalar(tokens, node, "translation", &[0.0, 0.0, 0.0]);
+                    let rotation = scalar(tokens, node, "rotation", &[0.0, 0.0, 1.0, 0.0]);
+                    let scale = scalar(tokens, node, "scale", &[1.0, 1.0, 1.0]);
+                    let center = scalar(tokens, node, "center", &[0.0, 0.0, 0.0]);
+                    let axis = Vec3::new(rotation[0], rotation[1], rotation[2]);
+                    let rotation_matrix = if axis.magnitude2() > 0.0 {
+                        Mat4::from_axis_angle(axis.normalize(), Rad(rotation[3]))
+                    } else {
+                        Mat4::identity()
+                    };
+                    let center = Vec3::new(center[0], center[1], center[2]);
+                    let local = Mat4::from_translation(Vec3::new(
+                        translation[0],
+                        translation[1],
+                        translation[2],
+                    )) * Mat4::from_translation(center)
+                        * rotation_matrix
+                        * Mat4::from_nonuniform_scale(scale[0], scale[1], scale[2])
+                        * Mat4::from_translation(-center);
+                    transform * local
                 } else {
-                    Mat4::identity()
+                    transform
                 };
-                let center = Vec3::new(center[0], center[1], center[2]);
-                let local = Mat4::from_translation(Vec3::new(
-                    translation[0],
-                    translation[1],
-                    translation[2],
-                )) * Mat4::from_translation(center)
-                    * rotation_matrix
-                    * Mat4::from_nonuniform_scale(scale[0], scale[1], scale[2])
-                    * Mat4::from_translation(-center);
-                for child in child_nodes(tokens, node, "children", definitions) {
-                    walk_node(
-                        tokens,
-                        child,
-                        definitions,
-                        transform * local,
-                        inherited_color,
-                        output,
-                        state,
-                    )?;
-                }
-            }
-            "Group" => {
                 for child in child_nodes(tokens, node, "children", definitions) {
                     walk_node(
                         tokens,
@@ -537,16 +529,9 @@ fn append_triangle(
         return Err("Model exceeds preview triangle limits".to_owned());
     }
     let transformed = points.map(|point| {
-        let result = transform * Vec4::new(point[0], point[1], point[2], 1.0);
-        [
-            result.x * KICAD_VRML_UNIT_MM,
-            result.y * KICAD_VRML_UNIT_MM,
-            result.z * KICAD_VRML_UNIT_MM,
-        ]
+        crate::transform_point(transform, point).map(|value| value * KICAD_VRML_UNIT_MM)
     });
-    let a = Vec3::new(transformed[0][0], transformed[0][1], transformed[0][2]);
-    let b = Vec3::new(transformed[1][0], transformed[1][1], transformed[1][2]);
-    let c = Vec3::new(transformed[2][0], transformed[2][1], transformed[2][2]);
+    let [a, b, c] = transformed.map(Vec3::from);
     let normal = (b - a).cross(c - a).normalize();
     for index in 0..3 {
         output.positions.extend_from_slice(&transformed[index]);

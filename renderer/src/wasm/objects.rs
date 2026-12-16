@@ -96,21 +96,11 @@ impl SceneMeshTemplate {
 
     pub(super) fn local_bounds(&self) -> (Option<(Vec3, Vec3)>, bool) {
         *self.gpu_cache.local_bounds.get_or_init(|| {
-            let mut finite = self.finite_vertices;
-            let (low, high) = if self.finite_vertices {
-                bounds_of(self.positions.iter().chain(&self.lines).copied())
-            } else {
-                bounds_of(
-                    self.positions
-                        .iter()
-                        .chain(&self.lines)
-                        .copied()
-                        .inspect(|p| {
-                            finite &= p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
-                        }),
-                )
-            };
-            (low.x.is_finite().then_some((low, high)), finite)
+            let (low, high) = bounds_of(self.positions.iter().chain(&self.lines).copied());
+            (
+                low.x.is_finite().then_some((low, high)),
+                self.finite_vertices,
+            )
         })
     }
 
@@ -440,10 +430,9 @@ impl PickMesh {
     }
 
     pub(super) fn triangles(&self) -> Vec<[Vec3; 3]> {
-        match self {
-            Self::Cpu(mesh) => mesh_triangles(mesh),
-            Self::Raw(raw) => raw_mesh_triangles(raw),
-        }
+        let mut triangles = Vec::with_capacity(self.triangle_count());
+        self.for_each_triangle(|triangle| triangles.push(triangle));
+        triangles
     }
 
     pub(super) fn for_each_triangle(&self, visit: impl FnMut([Vec3; 3])) {
@@ -620,24 +609,6 @@ pub(super) fn mesh_triangle_count(mesh: &CpuMesh) -> usize {
         Indices::U16(indices) => indices.len() / 3,
         Indices::U32(indices) => indices.len() / 3,
     }
-}
-
-pub(super) fn mesh_triangles(mesh: &CpuMesh) -> Vec<[Vec3; 3]> {
-    let mut triangles = Vec::with_capacity(mesh_triangle_count(mesh));
-    for_each_cpu_mesh_triangle(mesh, |triangle| triangles.push(triangle));
-    triangles
-}
-
-pub(super) fn raw_mesh_triangles(raw: &RawBoardMesh) -> Vec<[Vec3; 3]> {
-    let count = raw
-        .indices
-        .as_ref()
-        .map_or(raw.positions.len() / 3, |indices| indices.len() / 3);
-    let mut triangles = Vec::with_capacity(count);
-    for_each_raw_triangle(&raw.positions, raw.indices.as_deref(), |triangle| {
-        triangles.push(triangle)
-    });
-    triangles
 }
 
 /// Whether a triangle projects to exactly zero XY area because two vertices

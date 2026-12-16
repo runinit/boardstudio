@@ -17,9 +17,13 @@ pub(crate) struct SupersampleSize {
 }
 
 impl SupersampleSize {
+    fn fits(active: [u32; 2], limits: [u32; 2]) -> bool {
+        (0..2).all(|axis| (2..=limits[axis]).contains(&active[axis]))
+    }
+
     pub(crate) fn new(active: [u32; 2], previous: [u32; 2], max_texture_size: u32) -> Option<Self> {
         let limits = [MAX_SSAA_WIDTH, MAX_SSAA_HEIGHT].map(|limit| limit.min(max_texture_size / 2));
-        if !(0..2).all(|axis| (2..=limits[axis]).contains(&active[axis])) {
+        if !Self::fits(active, limits) {
             return None;
         }
         let grow = |axis: usize| {
@@ -38,7 +42,7 @@ impl SupersampleSize {
     }
 
     pub(crate) fn resize(&mut self, active: [u32; 2]) -> bool {
-        if !(0..2).all(|axis| (2..=self.allocated[axis]).contains(&active[axis])) {
+        if !Self::fits(active, self.allocated) {
             return false;
         }
         self.active = active;

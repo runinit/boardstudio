@@ -108,23 +108,6 @@ impl Renderer {
     /// Re-apply colours/clip/transforms under the current tint set without
     /// rescanning the scene for the section plane (per-frame tint updates).
     pub(in crate::wasm) fn refresh_live_tints(&mut self) {
-        for item in self
-            .scene
-            .objects
-            .iter_mut()
-            .chain(self.live_preview.transient_board.iter_mut().flatten())
-            .chain(&mut self.live_preview.proxies)
-        {
-            let highlight = self.live_preview.live_highlights.get(&item.id).copied();
-            apply_object_state(
-                item,
-                &self.scene.state,
-                &self.scene.focused_ids,
-                &self.scene.assembly_roles,
-                self.scene.section_clip,
-                highlight,
-            );
-        }
         let env = BatchStateEnv::from_parts(
             &self.gpu,
             &self.scene.state,
@@ -133,6 +116,15 @@ impl Renderer {
             &self.scene.assembly_roles,
             self.scene.section_clip,
         );
+        for item in self
+            .scene
+            .objects
+            .iter_mut()
+            .chain(self.live_preview.transient_board.iter_mut().flatten())
+            .chain(&mut self.live_preview.proxies)
+        {
+            apply_object_state(item, &env);
+        }
         for batch in &mut self.scene.batches {
             batch.apply_state(&env, false);
         }

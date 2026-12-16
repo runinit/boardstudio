@@ -20,7 +20,9 @@ pub fn decode_stl(bytes: &[u8]) -> Result<ModelMesh, String> {
     let scene: Scene = deserialize("model.stl", bytes.to_vec())
         .map_err(|error| format!("STL preview failed: {error}"))?;
     let mut mesh = ModelMesh::default();
-    append_scene_nodes(&scene, Mat4::identity(), &mut mesh)?;
+    for node in &scene.children {
+        append_scene_node(&scene, node, Mat4::identity(), &mut mesh)?;
+    }
     mesh.finish("STL")
 }
 
@@ -38,102 +40,61 @@ pub(crate) fn append_geometry(
     vertex_colors: Option<&[[f32; 3]]>,
     result: &mut ModelMesh,
 ) -> Result<(), String> {
-    let positions = match &triangles.positions {
-        Positions::F32(values) => values
-            .iter()
-            .map(|point| [point.x, point.y, point.z])
-            .collect::<Vec<_>>(),
-        Positions::F64(values) => values
-            .iter()
-            .map(|point| [point.x as f32, point.y as f32, point.z as f32])
-            .collect::<Vec<_>>(),
+    let vertex_count = match &triangles.positions {
+        Positions::F32(values) => values.len(),
+        Positions::F64(values) => values.len(),
     };
-    let normals = triangles.normals.as_deref();
-    let colors = triangles.colors.as_deref();
     let indices = triangles.indices.to_u32();
-    let count = indices.as_ref().map_or(positions.len(), Vec::len);
+    let count = indices.as_ref().map_or(vertex_count, Vec::len);
     if !count.is_multiple_of(3) {
         return Err("Model has incomplete triangles".to_owned());
     }
 
-    let triangle_count = count / 3;
-    let color_count =
-        vertex_colors.map_or(colors.map_or(0, |items| items.len()), |items| items.len());
-    let needs_colors = vertex_colors.is_some() || colors.is_some() || result.colors.is_some();
     if result.positions.len() + count * 3 > MAX_MODEL_POSITION_FLOATS {
         return Err("Model exceeds preview triangle limits".to_owned());
     }
-    if needs_colors && result.colors.is_none() {
+    let normals = triangles
+        .normals
+        .as_deref()
+        .filter(|values| values.len() == vertex_count);
+    if result.colors.is_none() && (vertex_colors.is_some() || triangles.colors.is_some()) {
         result.colors = Some([0.72, 0.75, 0.78].repeat(result.positions.len() / 3));
     }
-
-    for triangle in 0..triangle_count {
-        let ids = [0, 1, 2].map(|corner| {
-            indices
-                .as_ref()
-                .map_or((triangle * 3 + corner) as u32, |values| {
-                    values[triangle * 3 + corner]
-                }) as usize
-        });
-        if ids.iter().any(|index| *index >= positions.len()) {
+    let vertex_colors = vertex_colors.filter(|values| values.len() == vertex_count);
+    let colors = triangles
+        .colors
+        .as_deref()
+        .filter(|values| values.len() == vertex_count);
+    let position = |index: usize| match &triangles.positions {
+        Positions::F32(values) => values[index].into(),
+        Positions::F64(values) => {
+            let p = values[index];
+            [p.x as f32, p.y as f32, p.z as f32]
+        }
+    };
+    for start in (0..count).step_by(3) {
+        let ids = [start, start + 1, start + 2]
+            .map(|i| indices.as_ref().map_or(i, |values| values[i] as usize));
+        if ids.iter().any(|index| *index >= vertex_count) {
             return Err("Model contains an invalid triangle index".to_owned());
         }
-        let a = positions[ids[0]];
-        let b = positions[ids[1]];
-        let c = positions[ids[2]];
-        let face_normal = normal_from_points(a, b, c);
-        for (corner, index) in ids.into_iter().enumerate() {
-            let point = transform
-                * Vec4::new(
-                    positions[index][0],
-                    positions[index][1],
-                    positions[index][2],
-                    1.0,
-                );
-            let point = [point.x, point.y, point.z];
+        let points = ids.map(position);
+        let face_normal = normal_from_points(points);
+        for (index, point) in ids.into_iter().zip(points) {
+            let point = crate::transform_point(transform, point);
             let normal = normals
-                .filter(|values| values.len() == positions.len())
-                .map(|values| {
-                    transform_normal(
-                        transform,
-                        [values[index].x, values[index].y, values[index].z],
-                    )
-                })
+                .map(|values| transform_normal(transform, values[index].into()))
                 .unwrap_or(face_normal);
             result.positions.extend_from_slice(&point);
             result.normals.extend_from_slice(&normal);
             if let Some(output) = &mut result.colors {
                 let vertex_color = vertex_colors
-                    .filter(|values| values.len() == positions.len())
                     .map(|values| values[index])
-                    .or_else(|| {
-                        colors
-                            .filter(|values| values.len() == positions.len())
-                            .map(|values| {
-                                [
-                                    f32::from(values[index].r) / 255.0,
-                                    f32::from(values[index].g) / 255.0,
-                                    f32::from(values[index].b) / 255.0,
-                                ]
-                            })
-                    })
-                    .or_else(|| (color_count == positions.len()).then_some(color))
+                    .or_else(|| colors.map(|values| rgb(values[index])))
                     .unwrap_or(color);
                 output.extend_from_slice(&vertex_color);
             }
-            let _ = corner;
         }
-    }
-    Ok(())
-}
-
-fn append_scene_nodes(
-    scene: &Scene,
-    transform: Mat4,
-    result: &mut ModelMesh,
-) -> Result<(), String> {
-    for node in &scene.children {
-        append_scene_node(scene, node, transform, result)?;
     }
     Ok(())
 }
@@ -149,13 +110,7 @@ fn append_scene_node(
         let material = node
             .material_index
             .and_then(|index| scene.materials.get(index));
-        let color = material.map_or([0.72, 0.75, 0.78], |material| {
-            [
-                f32::from(material.albedo.r) / 255.0,
-                f32::from(material.albedo.g) / 255.0,
-                f32::from(material.albedo.b) / 255.0,
-            ]
-        });
+        let color = material.map_or([0.72, 0.75, 0.78], |material| rgb(material.albedo));
         append_geometry(triangles, combined, color, None, result)?;
     }
     for child in &node.children {
@@ -164,16 +119,13 @@ fn append_scene_node(
     Ok(())
 }
 
-fn normal_from_points(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
-    let ab = Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    let ac = Vec3::new(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
-    let normal = ab.cross(ac);
-    let length = normal.magnitude();
-    if length > 0.0 {
-        [normal.x / length, normal.y / length, normal.z / length]
-    } else {
-        [0.0, 0.0, 1.0]
-    }
+fn rgb(color: three_d::Srgba) -> [f32; 3] {
+    [color.r, color.g, color.b].map(|channel| f32::from(channel) / 255.0)
+}
+
+fn normal_from_points([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
+    let a = Vec3::from(a);
+    unit_normal((Vec3::from(b) - a).cross(Vec3::from(c) - a))
 }
 
 fn transform_normal(transform: Mat4, normal: [f32; 3]) -> [f32; 3] {
@@ -181,6 +133,10 @@ fn transform_normal(transform: Mat4, normal: [f32; 3]) -> [f32; 3] {
     let value = matrix.map_or(Vec3::new(normal[0], normal[1], normal[2]), |matrix| {
         (matrix * Vec4::new(normal[0], normal[1], normal[2], 0.0)).truncate()
     });
+    unit_normal(value)
+}
+
+fn unit_normal(value: Vec3) -> [f32; 3] {
     let length = value.magnitude();
     if length > 0.0 {
         [value.x / length, value.y / length, value.z / length]
@@ -191,15 +147,14 @@ fn transform_normal(transform: Mat4, normal: [f32; 3]) -> [f32; 3] {
 
 impl ModelMesh {
     pub(crate) fn finish(mut self, format: &str) -> Result<Self, String> {
-        if self.positions.is_empty() || !self.positions.len().is_multiple_of(9) {
-            return Err(format!("{format} model has no finite triangles"));
-        }
-        if self
-            .positions
-            .iter()
-            .chain(self.normals.iter())
-            .chain(self.colors.iter().flatten())
-            .any(|value| !value.is_finite())
+        if self.positions.is_empty()
+            || !self.positions.len().is_multiple_of(9)
+            || self
+                .positions
+                .iter()
+                .chain(self.normals.iter())
+                .chain(self.colors.iter().flatten())
+                .any(|value| !value.is_finite())
         {
             return Err(format!("{format} model has no finite triangles"));
         }

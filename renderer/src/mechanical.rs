@@ -6,26 +6,17 @@ struct StackLayerInput {
     thickness: f32,
 }
 
-/// Test-only single-shot lookup; production paths precompute ranks once per
-/// scene build/patch and use `stack_index_with_ranks` instead.
-#[cfg(test)]
-fn stack_index(stack: &[StackLayerInput], id: &str) -> i32 {
-    stack_index_with_ranks(&precompute_stack_ranks(stack), id)
-}
-
 /// Height ranks for every stack layer, computed once per scene build/patch so
 /// per-object explode lookups stay O(1) instead of re-sorting heights per body.
 fn precompute_stack_ranks(stack: &[StackLayerInput]) -> std::collections::HashMap<String, i32> {
-    let mut heights = stack
-        .iter()
-        .map(|layer| layer.z + layer.thickness / 2.)
-        .collect::<Vec<_>>();
+    let center_z = |layer: &StackLayerInput| layer.z + layer.thickness / 2.;
+    let mut heights = stack.iter().map(center_z).collect::<Vec<_>>();
     heights.sort_by(|a, b| b.total_cmp(a));
     heights.dedup_by(|a, b| (*a - *b).abs() < 0.001);
     stack
         .iter()
         .map(|layer| {
-            let center = layer.z + layer.thickness / 2.;
+            let center = center_z(layer);
             let rank = heights
                 .iter()
                 .filter(|height| **height > center + 0.001)
@@ -59,13 +50,6 @@ fn explosion_group_rank(group: &str) -> Option<i32> {
     }
 }
 
-/// Test-only single-shot lookup; production paths precompute ranks once per
-/// scene build/patch and use `body_explode_offset_with_ranks` instead.
-#[cfg(test)]
-fn body_explode_offset(stack: &[StackLayerInput], id: &str, explosion_group: Option<&str>) -> f32 {
-    body_explode_offset_with_ranks(&precompute_stack_ranks(stack), id, explosion_group)
-}
-
 fn body_explode_offset_with_ranks(
     ranks: &std::collections::HashMap<String, i32>,
     id: &str,
@@ -85,6 +69,14 @@ fn body_explode_offset_with_ranks(
 mod tests {
     use super::*;
 
+    fn layer((id, z, thickness): (&str, f32, f32)) -> StackLayerInput {
+        StackLayerInput {
+            id: id.into(),
+            z,
+            thickness,
+        }
+    }
+
     #[test]
     fn exploded_stack_increases_adjacent_clearances() {
         let stack = [
@@ -95,15 +87,12 @@ mod tests {
             ("battery", -9.6, 6.0),
             ("bottom", -12.6, 3.0),
         ]
-        .map(|(id, z, thickness)| StackLayerInput {
-            id: id.into(),
-            z,
-            thickness,
-        });
+        .map(layer);
+        let ranks = precompute_stack_ranks(&stack);
 
         let offsets: Vec<_> = stack
             .iter()
-            .map(|layer| explode_offset(stack_index(&stack, &layer.id)))
+            .map(|layer| explode_offset(stack_index_with_ranks(&ranks, &layer.id)))
             .collect();
         for index in 0..stack.len() - 1 {
             let assembled = stack[index].z - (stack[index + 1].z + stack[index + 1].thickness);
@@ -127,18 +116,15 @@ mod tests {
             ("upper", 5.0, 2.0),
             ("same-height", 1.0, 2.0),
         ]
-        .map(|(id, z, thickness)| StackLayerInput {
-            id: id.into(),
-            z,
-            thickness,
-        });
+        .map(layer);
+        let ranks = precompute_stack_ranks(&stack);
 
-        assert_eq!(stack_index(&stack, "upper"), 0);
-        assert_eq!(stack_index(&stack, "same"), 1);
-        assert_eq!(stack_index(&stack, "same-height"), 1);
-        assert_eq!(stack_index(&stack, "target"), 2);
-        assert_eq!(stack_index(&stack, "lower"), 3);
-        assert_eq!(stack_index(&stack, "missing"), -1);
+        assert_eq!(stack_index_with_ranks(&ranks, "upper"), 0);
+        assert_eq!(stack_index_with_ranks(&ranks, "same"), 1);
+        assert_eq!(stack_index_with_ranks(&ranks, "same-height"), 1);
+        assert_eq!(stack_index_with_ranks(&ranks, "target"), 2);
+        assert_eq!(stack_index_with_ranks(&ranks, "lower"), 3);
+        assert_eq!(stack_index_with_ranks(&ranks, "missing"), -1);
     }
 
     #[test]
@@ -150,18 +136,16 @@ mod tests {
             ("layer:mid", -4.6, 8.1),
             ("bottom", -7.6, 3.0),
         ]
-        .map(|(id, z, thickness)| StackLayerInput {
-            id: id.into(),
-            z,
-            thickness,
-        });
+        .map(layer);
+        let ranks = precompute_stack_ranks(&stack);
 
-        let top = body_explode_offset(&stack, "layer:bezel", Some("top-shell"));
-        let upper_gasket = body_explode_offset(&stack, "gasket:0:upper", Some("upper-gasket"));
-        let plate = body_explode_offset(&stack, "plate", Some("plate"));
-        let pcb = body_explode_offset(&stack, "pcb", Some("pcb"));
-        let lower_gasket = body_explode_offset(&stack, "gasket:0:lower", Some("lower-gasket"));
-        let bottom = body_explode_offset(&stack, "bottom", Some("bottom-shell"));
+        let offset = |id, group| body_explode_offset_with_ranks(&ranks, id, Some(group));
+        let top = offset("layer:bezel", "top-shell");
+        let upper_gasket = offset("gasket:0:upper", "upper-gasket");
+        let plate = offset("plate", "plate");
+        let pcb = offset("pcb", "pcb");
+        let lower_gasket = offset("gasket:0:lower", "lower-gasket");
+        let bottom = offset("bottom", "bottom-shell");
 
         assert_eq!(top, 0.0);
         assert!(upper_gasket < top);

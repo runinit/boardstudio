@@ -428,7 +428,7 @@ pub(super) fn board_body_mesh(
             })
             .collect(),
     );
-    translate_mesh(&mut mesh, pcb_transform);
+    transform_flat_points(mesh.positions.as_flattened_mut(), pcb_transform);
     Ok((mesh, cap_index_count))
 }
 
@@ -445,7 +445,7 @@ pub(super) fn board_selection_meshes(
         else {
             continue;
         };
-        translate_mesh(&mut outline, pcb_transform);
+        transform_flat_points(outline.positions.as_flattened_mut(), pcb_transform);
         meshes.push(outline);
     }
     Ok(meshes)
@@ -480,30 +480,12 @@ fn build_scene_templates(
                 "Mesh template color buffer does not match positions",
             ));
         }
-        let positions: Vec<Vec3> = tpl
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .copied()
-            .map(Vec3::from)
-            .collect();
+        let positions: Vec<_> = vectors(&tpl.positions).collect();
         let has_explicit_normals = tpl.normals.len() == tpl.positions.len();
         let normals: Vec<Vec3> = if has_explicit_normals {
-            tpl.normals
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .copied()
-                .map(Vec3::from)
-                .collect()
+            vectors(&tpl.normals).collect()
         } else {
-            positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
-                .collect()
+            face_normals(&positions).collect()
         };
         let colors = tpl
             .colors
@@ -805,8 +787,8 @@ pub(super) fn build_scene(mut input: SceneInput) -> Result<BuiltScene, JsValue> 
             if mesh.positions.is_empty() {
                 continue;
             }
-            translate_mesh(
-                &mut mesh,
+            transform_flat_points(
+                mesh.positions.as_flattened_mut(),
                 Mat4::from_translation(Vec3::new(0.0, 0.0, body.z)),
             );
             let color = input.layer_color(&body.id, [0.28, 0.49, 0.40, 1.0]);
@@ -994,7 +976,6 @@ fn append_board_models(
                 return Err("Cannot retain a batched model".into());
             }
         } else {
-            let cols: [[f32; 4]; 4] = model_transform.into();
             let c = object.color;
             // Socket ownership (`pcb` for strips, `mcu:<part_id>` for mating
             // pins/carriers and the socketed part's own source controller
@@ -1004,7 +985,7 @@ fn append_board_models(
             // keep lift 0 and ride the PCB rank as before.
             object.model = Some(ModelPlacement {
                 row_id: loaded.id.clone(),
-                transform: cols.map(|col| col.map(f32::to_bits)),
+                transform: transform_bits(model_transform),
                 color: [c.r, c.g, c.b, c.a],
                 explosion_group: loaded.explosion_group.clone(),
                 mcu_lift: mcu_model_lift_dir(loaded.explosion_group.as_deref(), back),
@@ -1229,40 +1210,25 @@ fn build_body_object_with_ranks_and_templates(
                     "Body edgeStarts and edgeEnds must contain matching finite 3D coordinates",
                 ));
             }
-            if transform != Mat4::identity() {
-                transform_flat_points(&mut starts, transform);
-                transform_flat_points(&mut ends, transform);
-            }
-            let bounds = if starts.is_empty() {
-                None
-            } else {
-                let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-                let mut high = -low;
-                for p in starts
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .chain(ends.as_chunks::<3>().0.iter())
-                {
-                    low.x = low.x.min(p[0]);
-                    low.y = low.y.min(p[1]);
-                    low.z = low.z.min(p[2]);
-                    high.x = high.x.max(p[0]);
-                    high.y = high.y.max(p[1]);
-                    high.z = high.z.max(p[2]);
-                }
-                Some((low, high))
-            };
+            transform_flat_points(&mut starts, transform);
+            transform_flat_points(&mut ends, transform);
+            let bounds =
+                (!starts.is_empty()).then(|| bounds_of(vectors(&starts).chain(vectors(&ends))));
             Some(BoardEdges::from_flat_with_bounds(starts, ends, bounds))
         }
     };
     Ok(Some(object))
 }
 
+fn vectors(coords: &[f32]) -> impl Iterator<Item = Vec3> + '_ {
+    coords.as_chunks::<3>().0.iter().copied().map(Vec3::from)
+}
+
 fn transform_flat_points(coords: &mut [f32], transform: Mat4) {
     if transform == Mat4::identity() {
         return;
     }
+    // Pure translations (the common PCB/explode placement) move positions only.
     if is_pure_translation(transform) {
         let offset = transform.w.truncate();
         for p in coords.as_chunks_mut::<3>().0 {
@@ -1273,8 +1239,7 @@ fn transform_flat_points(coords: &mut [f32], transform: Mat4) {
         return;
     }
     for p in coords.as_chunks_mut::<3>().0 {
-        let v = (transform * Vec3::new(p[0], p[1], p[2]).extend(1.0)).truncate();
-        *p = [v.x, v.y, v.z];
+        *p = crate::transform_point(transform, *p);
     }
 }
 
@@ -1293,24 +1258,58 @@ pub(super) fn push_mesh(
     Ok(())
 }
 
-fn transform_bits(transform: Mat4) -> [[u32; 4]; 4] {
+pub(super) fn transform_bits(transform: Mat4) -> [[u32; 4]; 4] {
     let cols: [[f32; 4]; 4] = transform.into();
     cols.map(|col| col.map(f32::to_bits))
 }
 
-fn transform_points(points: &[Vec3], transform: Mat4) -> Vec<Vec3> {
-    let identity = transform == Mat4::identity();
-    if identity {
-        points.to_vec()
+pub(super) fn append_points(
+    out: &mut Vec<Vec3>,
+    points: impl Iterator<Item = Vec3>,
+    transform: Mat4,
+) {
+    if transform == Mat4::identity() {
+        out.extend(points);
     } else if is_pure_translation(transform) {
         let offset = transform.w.truncate();
-        points.iter().map(|&p| p + offset).collect()
+        out.extend(points.map(|p| p + offset));
     } else {
-        points
-            .iter()
-            .map(|&p| (transform * p.extend(1.0)).truncate())
-            .collect()
+        out.extend(points.map(|p| (transform * p.extend(1.0)).truncate()));
     }
+}
+
+fn face_normals(positions: &[Vec3]) -> impl Iterator<Item = Vec3> + '_ {
+    positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
+}
+
+pub(super) fn append_normals(
+    out: &mut Vec<Vec3>,
+    positions: &[Vec3],
+    normals: Option<impl Iterator<Item = Vec3>>,
+    transform: Mat4,
+    explicit: bool,
+) {
+    // A template already has generated normals. Keep those exact bits on translation,
+    // but recompute from the transformed faces for rotation, scale or shear.
+    if let Some(normals) = normals {
+        if is_pure_translation(transform) {
+            out.extend(normals);
+            return;
+        }
+        if explicit {
+            let normal_matrix = transform
+                .invert()
+                .unwrap_or_else(Mat4::identity)
+                .transpose();
+            out.extend(normals.map(|n| (normal_matrix * n.extend(0.0)).truncate().normalize()));
+            return;
+        }
+    }
+    out.extend(face_normals(positions));
 }
 
 fn mesh_object(
@@ -1350,53 +1349,22 @@ fn mesh_object(
         ));
     }
     let mut object = empty_object(id, color, roughness, metallic);
-    let positions = mesh
-        .positions
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .copied()
-        .map(Vec3::from);
-    let normals = mesh
-        .normals
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .copied()
-        .map(Vec3::from);
-    let identity = transform == Mat4::identity();
-    let pure_translation = !identity && is_pure_translation(transform);
-    let positions: Vec<_> = if identity {
-        positions.collect()
-    } else if pure_translation {
-        let offset = transform.w.truncate();
-        positions.map(|p| p + offset).collect()
-    } else {
-        positions
-            .map(|p| (transform * p.extend(1.0)).truncate())
-            .collect()
-    };
-    let normals = if mesh.normals.len() != mesh.positions.len() {
-        positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
-            .collect()
-    } else if identity || pure_translation {
-        normals.collect()
-    } else {
-        let normal_matrix = transform
-            .invert()
-            .unwrap_or_else(Mat4::identity)
-            .transpose();
-        normals
-            .map(|n| (normal_matrix * n.extend(0.0)).truncate().normalize())
-            .collect()
-    };
+    let mut positions = Vec::with_capacity(mesh.positions.len() / 3);
+    append_points(&mut positions, vectors(&mesh.positions), transform);
+    let mut normals = Vec::with_capacity(positions.len());
+    let explicit = mesh.normals.len() == mesh.positions.len();
+    append_normals(
+        &mut normals,
+        &positions,
+        explicit.then(|| vectors(&mesh.normals)),
+        transform,
+        explicit,
+    );
     // The forwarded hash covers the untransformed buffers; when a transform
     // is baked into the positions above it no longer identifies them.
-    object.geometry_hash = identity.then_some(mesh.geometry_hash).flatten();
+    object.geometry_hash = (transform == Mat4::identity())
+        .then_some(mesh.geometry_hash)
+        .flatten();
     *Rc::make_mut(&mut object.mesh) = CpuMesh {
         positions: Positions::F32(positions),
         indices: Indices::None,
@@ -1416,29 +1384,20 @@ impl SceneObject {
             return;
         };
         let tpl = &inst.template;
-        let identity = inst.transform == Mat4::identity();
-        let pure_translation = !identity && is_pure_translation(inst.transform);
-        let positions = transform_points(&tpl.positions, inst.transform);
-        let normals = if !tpl.has_explicit_normals && !(identity || pure_translation) {
-            positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .flat_map(|[a, b, c]| [(*b - *a).cross(*c - *a).normalize(); 3])
-                .collect()
-        } else if identity || pure_translation {
-            tpl.normals.clone()
-        } else {
-            let normal_matrix = inst
-                .transform
-                .invert()
-                .unwrap_or_else(Mat4::identity)
-                .transpose();
-            tpl.normals
-                .iter()
-                .map(|&n| (normal_matrix * n.extend(0.0)).truncate().normalize())
-                .collect()
-        };
+        let mut positions = Vec::with_capacity(tpl.positions.len());
+        append_points(
+            &mut positions,
+            tpl.positions.iter().copied(),
+            inst.transform,
+        );
+        let mut normals = Vec::with_capacity(positions.len());
+        append_normals(
+            &mut normals,
+            &positions,
+            Some(tpl.normals.iter().copied()),
+            inst.transform,
+            tpl.has_explicit_normals,
+        );
         *Rc::make_mut(&mut self.mesh) = CpuMesh {
             positions: Positions::F32(positions),
             indices: Indices::None,
@@ -1447,7 +1406,8 @@ impl SceneObject {
             ..CpuMesh::default()
         };
         if !inst.has_instance_lines && !tpl.lines.is_empty() {
-            self.lines = transform_points(&tpl.lines, inst.transform);
+            self.lines.clear();
+            append_points(&mut self.lines, tpl.lines.iter().copied(), inst.transform);
         }
     }
 }
@@ -1657,7 +1617,7 @@ pub(super) fn push_transformed_lines(
             "Source line buffer must contain finite 3D endpoint pairs",
         ));
     }
-    let points = lines.as_chunks::<3>().0.iter().copied().map(Vec3::from);
+    let points = vectors(&lines);
     if transform == Mat4::identity() {
         target.extend(points);
     } else {
@@ -1681,27 +1641,6 @@ pub(super) fn body_base_color(theme: &str, id: &str) -> [f32; 4] {
         [0.62, 0.66, 0.72, 1.0]
     } else {
         [0.68, 0.71, 0.75, 1.0]
-    }
-}
-
-fn translate_mesh(mesh: &mut MeshData, transform: Mat4) {
-    if transform == Mat4::identity() {
-        return;
-    }
-    // Pure translations (the common PCB/explode placement) move positions only.
-    if is_pure_translation(transform) {
-        let cols: [[f32; 4]; 4] = transform.into();
-        let offset = [cols[3][0], cols[3][1], cols[3][2]];
-        for point in &mut mesh.positions {
-            point[0] += offset[0];
-            point[1] += offset[1];
-            point[2] += offset[2];
-        }
-        return;
-    }
-    for point in &mut mesh.positions {
-        let output = transform * Vec4::new(point[0], point[1], point[2], 1.0);
-        *point = [output.x, output.y, output.z];
     }
 }
 

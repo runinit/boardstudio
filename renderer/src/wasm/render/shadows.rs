@@ -14,21 +14,14 @@ impl Renderer {
             self.lighting.clear_shadows();
             return;
         }
-        for batch in &mut self.scene.batches {
-            if batch.triangles_dirty {
-                batch.sync_active_triangles();
-            }
-        }
-
         // Collect casters once into scratch storage; the fingerprints, ground
         // update and directional map below used to re-walk the scene each time.
         let casters = shadow_casters(
             &self.scene.objects,
-            &self.scene.batches,
+            &mut self.scene.batches,
             self.live_preview.transient_board.as_deref(),
         );
-        let world_key = caster_fingerprint(casters.iter().copied());
-        let contact_key = contact_shadow_fingerprint(casters.iter().copied());
+        let (world_key, contact_key) = caster_fingerprints(&casters);
         // The contact-shadow raster stays synchronous (its rebuild counter is
         // pinned by renderer tests); only the 1024px directional depth pass
         // defers to the next `render()` so `patchBodies` never blocks on it.
@@ -70,14 +63,9 @@ impl Renderer {
         self.lighting.light.clear_shadow_map();
         self.lighting.directional_shadow_key = desired;
         if desired.is_some() {
-            for batch in &mut self.scene.batches {
-                if batch.triangles_dirty {
-                    batch.sync_active_triangles();
-                }
-            }
             let casters = shadow_casters(
                 &self.scene.objects,
-                &self.scene.batches,
+                &mut self.scene.batches,
                 self.live_preview.transient_board.as_deref(),
             );
             let _ = self
@@ -92,9 +80,14 @@ impl Renderer {
 /// excluding the selection stroke, batched print layers and keycap legends.
 fn shadow_casters<'a>(
     objects: &'a [RenderObject],
-    batches: &'a [MeshBatch],
+    batches: &'a mut [MeshBatch],
     transient: Option<&'a [RenderObject]>,
 ) -> Vec<&'a RenderObject> {
+    for batch in &mut *batches {
+        if batch.triangles_dirty {
+            batch.sync_active_triangles();
+        }
+    }
     visible_scene_objects(objects, batches, transient)
         .filter(|o| {
             o.id != "pcb-selection"
@@ -105,24 +98,16 @@ fn shadow_casters<'a>(
         .collect()
 }
 
-fn caster_fingerprint<'a>(casters: impl Iterator<Item = &'a RenderObject>) -> u64 {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
+/// The directional pass uses displayed transforms. Contact shadows use unexploded
+/// poses so changing `explodeAmount` never invalidates the contact raster.
+fn caster_fingerprints(casters: &[&RenderObject]) -> (u64, u64) {
+    let mut world = std::collections::hash_map::DefaultHasher::new();
+    let mut contact = std::collections::hash_map::DefaultHasher::new();
     for caster in casters {
-        caster.fingerprint.geometry.hash(&mut hash);
-        let transform: [[f32; 4]; 4] = caster.object.geometry.transformation().into();
-        transform.map(|col| col.map(f32::to_bits)).hash(&mut hash);
+        caster.fingerprint.geometry.hash(&mut world);
+        scene::transform_bits(caster.object.geometry.transformation()).hash(&mut world);
+        caster.fingerprint.geometry.hash(&mut contact);
+        scene::transform_bits(caster.world_transform()).hash(&mut contact);
     }
-    hash.finish()
-}
-
-/// Fingerprint of caster geometry and unexploded poses, invariant to `explodeAmount`
-/// Z shifts so contact-shadow rasterization does not rerun on slider ticks.
-fn contact_shadow_fingerprint<'a>(casters: impl Iterator<Item = &'a RenderObject>) -> u64 {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    for caster in casters {
-        caster.fingerprint.geometry.hash(&mut hash);
-        let pose: [[f32; 4]; 4] = caster.world_transform().into();
-        pose.map(|col| col.map(f32::to_bits)).hash(&mut hash);
-    }
-    hash.finish()
+    (world.finish(), contact.finish())
 }

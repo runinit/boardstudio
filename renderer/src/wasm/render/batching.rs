@@ -2,7 +2,7 @@ use super::super::scene::{object_explode_with_ranks, refresh_body_groups};
 use super::super::*;
 use super::materials::{
     BatchStateEnv, apply_batch_render_object_state, apply_object_state, displays_edges,
-    ensure_edges, make_world_lines, material_from_parts, member_visible, resolve_effective_albedo,
+    make_world_lines, material_from_parts, member_visible, resolve_effective_albedo,
 };
 use super::translucent::{AssemblyClass, classify_object, object_half_id, strip_half_prefix};
 use std::collections::HashMap;
@@ -150,7 +150,6 @@ pub(super) fn batch_key(
         return None;
     };
     let c = item.color;
-    let cols: [[f32; 4]; 4] = item.base_transform.into();
     let assembly_class = classify_object(&item.id, &item.groups, roles);
     Some(BatchKey {
         kind,
@@ -166,7 +165,7 @@ pub(super) fn batch_key(
         half_id: object_half_id(&item.id).map(str::to_owned),
         explode_bits: item.explode.to_bits(),
         pcb_placed: item.pcb_placed,
-        base_transform: cols.map(|col| col.map(f32::to_bits)),
+        base_transform: scene::transform_bits(item.base_transform),
     })
 }
 
@@ -296,47 +295,24 @@ impl BatchMeshData {
     fn append_template(&mut self, instance: &TemplateInstance, lines: &[Vec3], v_start: usize) {
         let tpl = &instance.template;
         let transform = instance.transform;
-        let identity = transform == Mat4::identity();
-        let pure_translation = !identity && super::super::scene::is_pure_translation(transform);
-        let append_points = |destination: &mut Vec<Vec3>, points: &[Vec3]| {
-            if identity {
-                destination.extend_from_slice(points);
-            } else if pure_translation {
-                let offset = transform.w.truncate();
-                destination.extend(points.iter().map(|&p| p + offset));
-            } else {
-                destination.extend(
-                    points
-                        .iter()
-                        .map(|&p| (transform * p.extend(1.0)).truncate()),
-                );
-            }
-        };
-        append_points(&mut self.positions, &tpl.positions);
-        if !tpl.has_explicit_normals && !(identity || pure_translation) {
-            for [a, b, c] in self.positions[v_start..].as_chunks::<3>().0 {
-                let n = (*b - *a).cross(*c - *a).normalize();
-                self.normals.extend_from_slice(&[n, n, n]);
-            }
-        } else if identity || pure_translation {
-            self.normals.extend_from_slice(&tpl.normals);
-        } else {
-            let normal_matrix = transform
-                .invert()
-                .unwrap_or_else(Mat4::identity)
-                .transpose();
-            self.normals.extend(
-                tpl.normals
-                    .iter()
-                    .map(|&n| (normal_matrix * n.extend(0.0)).truncate().normalize()),
-            );
-        }
+        scene::append_points(
+            &mut self.positions,
+            tpl.positions.iter().copied(),
+            transform,
+        );
+        scene::append_normals(
+            &mut self.normals,
+            &self.positions[v_start..],
+            Some(tpl.normals.iter().copied()),
+            transform,
+            tpl.has_explicit_normals,
+        );
         self.append_colors(tpl.colors.as_deref());
         self.append_unindexed_triangles(v_start);
         if instance.has_instance_lines {
             self.all_lines.extend_from_slice(lines);
         } else if !tpl.lines.is_empty() {
-            append_points(&mut self.all_lines, &tpl.lines);
+            scene::append_points(&mut self.all_lines, tpl.lines.iter().copied(), transform);
         }
         self.finite_shadow_vertices &= tpl.finite_vertices && transform_is_finite(transform);
     }
@@ -1017,16 +993,7 @@ impl MeshBatch {
             ov.pose = m.pose;
             ov.base_transform = *base_transform;
             ov.explode = *explode;
-            ensure_edges(env.context, env.edge_template, ov, env.state, true);
-            let highlight = env.live_highlights.get(&ov.id).copied();
-            apply_object_state(
-                ov,
-                env.state,
-                env.focused_ids,
-                env.assembly_roles,
-                env.clip,
-                highlight,
-            );
+            env.apply_with_edges(ov, true);
         }
     }
 
@@ -1092,24 +1059,8 @@ impl MeshBatch {
             self.render_object.base_transform = self.base_transform;
             self.render_object.explode = self.explode;
             self.ensure_batch_edges(env.context, env.edge_template, env.state);
-            apply_object_state(
-                &mut self.render_object,
-                env.state,
-                env.focused_ids,
-                env.assembly_roles,
-                env.clip,
-                None,
-            );
-            if !self.render_object.object.material.physical.is_transparent && self.indices_reordered
-            {
-                if self.masked_members.is_empty() {
-                    self.restore_full_geometry_buffers();
-                } else {
-                    self.rebuild_partial_geometry_buffers();
-                }
-                self.indices_reordered = false;
-            }
-            self.last_sort_camera = None;
+            apply_object_state(&mut self.render_object, env);
+            self.reset_sort_order(false);
             self.overrides.clear();
             return;
         }
@@ -1143,24 +1094,27 @@ impl MeshBatch {
                 env.state,
                 env.clip,
             );
-            if !mask_rebuilt
-                && !self.render_object.object.material.physical.is_transparent
-                && self.indices_reordered
-            {
-                if self.masked_members.is_empty() {
-                    self.restore_full_geometry_buffers();
-                } else {
-                    self.rebuild_partial_geometry_buffers();
-                }
-                self.indices_reordered = false;
-            } else if mask_rebuilt {
-                self.indices_reordered = false;
-            }
-            self.last_sort_camera = None;
+            self.reset_sort_order(mask_rebuilt);
         }
 
         // Sync per-member overrides (only for visible moved/tinted/selected members).
         self.sync_member_overrides(env);
+    }
+
+    fn reset_sort_order(&mut self, mask_rebuilt: bool) {
+        self.last_sort_camera = None;
+        if mask_rebuilt {
+            self.indices_reordered = false;
+        } else if self.indices_reordered
+            && !self.render_object.object.material.physical.is_transparent
+        {
+            if self.masked_members.is_empty() {
+                self.restore_full_geometry_buffers();
+            } else {
+                self.rebuild_partial_geometry_buffers();
+            }
+            self.indices_reordered = false;
+        }
     }
 
     fn rebuild_partial_geometry_buffers(&mut self) {

@@ -943,80 +943,52 @@ impl Renderer {
             } else {
                 GpuMesh::new(&self.gpu.context, &item.mesh)
             };
+            let pick_only = print_layer || has_precomputed_edges;
             let mut finite_shadow_vertices = true;
-            let (low, high) = if item.raw_mesh.is_some() && item.cached_fingerprint.is_some() {
-                // Cached board bodies, selection strokes, and print layers have finite
-                // generated vertices and no CAD lines; reuse the precomputed AABB.
-                let bounds = geometry.aabb();
-                (bounds.min(), bounds.max())
-            } else if let Some(raw) = &item.raw_mesh {
-                bounds_of(
-                    raw.positions
-                        .iter()
-                        .copied()
-                        .map(Vec3::from)
-                        .chain(item.lines.iter().copied())
-                        .inspect(|point| {
-                            finite_shadow_vertices &=
-                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                        }),
-                )
-            } else if (print_layer || has_precomputed_edges) && item.cached_fingerprint.is_some() {
-                // Cached PCB print layers and board bodies have finite generated
-                // vertices and no CAD lines; reuse the bounds three-d just computed.
-                let bounds = geometry.aabb();
-                (bounds.min(), bounds.max())
-            } else {
-                // AABB min/max can ignore NaN, so certify finiteness during the same walk.
-                bounds_of(
-                    mesh_positions(&item.mesh)
-                        .iter()
-                        .chain(&item.lines)
-                        .copied()
-                        .inspect(|point| {
-                            finite_shadow_vertices &=
-                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                        }),
-                )
+            // AABB min/max can ignore NaN, so certify finiteness during the same walk.
+            let check_point = |point: &Vec3| {
+                finite_shadow_vertices &=
+                    point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
             };
+            let (low, high) =
+                if item.cached_fingerprint.is_some() && (item.raw_mesh.is_some() || pick_only) {
+                    // Cached board bodies, selection strokes, and print layers have finite
+                    // generated vertices and no CAD lines; reuse the precomputed AABB.
+                    let bounds = geometry.aabb();
+                    (bounds.min(), bounds.max())
+                } else if let Some(raw) = &item.raw_mesh {
+                    bounds_of(
+                        raw.positions
+                            .iter()
+                            .copied()
+                            .map(Vec3::from)
+                            .chain(item.lines.iter().copied())
+                            .inspect(check_point),
+                    )
+                } else {
+                    bounds_of(
+                        mesh_positions(&item.mesh)
+                            .iter()
+                            .chain(&item.lines)
+                            .copied()
+                            .inspect(check_point),
+                    )
+                };
             let local_aabb = low.x.is_finite().then_some((low, high));
             // CAD lines already outline the object in every mode. Print layers
             // and keycap ink have no feature outlines. Objects with analytic
             // precomputed edges only need CPU triangles on ray-pick, not on upload.
-            let (triangles, edges_pending) = if let Some(raw) = &item.raw_mesh {
-                if print_layer {
-                    (
-                        RenderTriangles::PickOnly(
-                            PickMesh::Raw(Rc::clone(raw)),
-                            Default::default(),
-                        ),
-                        false,
-                    )
-                } else if has_precomputed_edges {
-                    (
-                        RenderTriangles::PickOnly(
-                            PickMesh::Raw(Rc::clone(raw)),
-                            Default::default(),
-                        ),
-                        item.lines.is_empty(),
-                    )
-                } else {
-                    let triangles = raw_mesh_triangles(raw);
-                    let edges_pending = !triangles.is_empty() && item.lines.is_empty();
-                    (RenderTriangles::Ready(Rc::from(triangles)), edges_pending)
-                }
-            } else if print_layer {
+            let mesh = match &item.raw_mesh {
+                Some(raw) => PickMesh::Raw(Rc::clone(raw)),
+                None => PickMesh::Cpu(Rc::clone(&item.mesh)),
+            };
+            let (triangles, edges_pending) = if pick_only {
                 (
-                    RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
-                    false,
-                )
-            } else if has_precomputed_edges {
-                (
-                    RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
-                    item.lines.is_empty(),
+                    RenderTriangles::PickOnly(mesh, Default::default()),
+                    !print_layer && item.lines.is_empty(),
                 )
             } else {
-                let triangles = mesh_triangles(&item.mesh);
+                let triangles = mesh.triangles();
                 let edges_pending = !triangles.is_empty() && item.lines.is_empty();
                 (RenderTriangles::Ready(Rc::from(triangles)), edges_pending)
             };

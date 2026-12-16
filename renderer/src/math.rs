@@ -25,24 +25,8 @@ pub fn physical_pcb_transform(
 }
 
 pub fn mat4_to_f64_cols(matrix: Mat4) -> [f64; 16] {
-    [
-        f64::from(matrix.x.x),
-        f64::from(matrix.x.y),
-        f64::from(matrix.x.z),
-        f64::from(matrix.x.w),
-        f64::from(matrix.y.x),
-        f64::from(matrix.y.y),
-        f64::from(matrix.y.z),
-        f64::from(matrix.y.w),
-        f64::from(matrix.z.x),
-        f64::from(matrix.z.y),
-        f64::from(matrix.z.z),
-        f64::from(matrix.z.w),
-        f64::from(matrix.w.x),
-        f64::from(matrix.w.y),
-        f64::from(matrix.w.z),
-        f64::from(matrix.w.w),
-    ]
+    let columns: [[f32; 4]; 4] = matrix.into();
+    std::array::from_fn(|i| f64::from(columns[i / 4][i % 4]))
 }
 
 pub fn pcb_model_transform(
@@ -435,6 +419,7 @@ mod live_preview_tests {
         moved[12] = 3.0;
         moved[13] = -2.0;
         let poses = live_pose_matrices(1, &moved).unwrap();
+        assert_eq!(mat4_to_f64_cols(poses[0]), moved.map(f64::from));
         assert_eq!(transform_point(poses[0], [1.0, 1.0, 1.0]), [4.0, -1.0, 1.0]);
         assert!(live_pose_matrices(0, &[]).unwrap().is_empty());
         assert!(live_pose_matrices(2, &moved).is_err(), "short buffer");
@@ -742,38 +727,20 @@ mod aabb_tests {
         let min = Vec3::new(-1.0, -2.0, 3.0);
         let max = Vec3::new(1.0, 2.0, 3.0); // Zero-thickness flat triangle slab at z=3.
 
-        // Straight-down parallel ray hitting flat slab.
-        assert!(ray_intersects_aabb(
-            Vec3::new(0.0, 0.0, 10.0),
-            Vec3::new(0.0, 0.0, -1.0),
-            min,
-            max,
-            f32::INFINITY,
-        ));
-        // Straight-down ray missing in X.
-        assert!(!ray_intersects_aabb(
-            Vec3::new(2.0, 0.0, 10.0),
-            Vec3::new(0.0, 0.0, -1.0),
-            min,
-            max,
-            f32::INFINITY,
-        ));
-        // Closer hit already recorded at max_t = 5.0 (slab is at t = 7.0).
-        assert!(!ray_intersects_aabb(
-            Vec3::new(0.0, 0.0, 10.0),
-            Vec3::new(0.0, 0.0, -1.0),
-            min,
-            max,
-            5.0,
-        ));
-        // Slab behind ray origin.
-        assert!(!ray_intersects_aabb(
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(0.0, 0.0, -1.0),
-            min,
-            max,
-            f32::INFINITY,
-        ));
+        let down = Vec3::new(0.0, 0.0, -1.0);
+        for (origin, max_t, hit) in [
+            ([0., 0., 10.], f32::INFINITY, true),
+            ([2., 0., 10.], f32::INFINITY, false), // Outside X.
+            ([0., 0., 10.], 5., false),            // A closer hit precedes the slab at t=7.
+            ([0., 0., 1.], f32::INFINITY, false),  // Slab behind ray origin.
+            ([1., 2., 10.], f32::INFINITY, true),  // Grazing an edge boundary.
+        ] {
+            assert_eq!(
+                ray_intersects_aabb(origin.into(), down, min, max, max_t),
+                hit,
+                "{origin:?} max_t={max_t}"
+            );
+        }
         // Ray starting inside a volumetric box.
         assert!(ray_intersects_aabb(
             Vec3::new(0.0, 0.0, 0.0),
@@ -781,14 +748,6 @@ mod aabb_tests {
             Vec3::new(-1.0, -1.0, -1.0),
             Vec3::new(1.0, 1.0, 1.0),
             0.5,
-        ));
-        // Grazing hit on an edge boundary.
-        assert!(ray_intersects_aabb(
-            Vec3::new(1.0, 2.0, 10.0),
-            Vec3::new(0.0, 0.0, -1.0),
-            min,
-            max,
-            f32::INFINITY,
         ));
     }
 }

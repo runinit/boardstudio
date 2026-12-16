@@ -14,20 +14,25 @@ pub(crate) struct BoardShadowCaps {
 }
 
 impl BoardShadowCaps {
-    fn from_parts(
-        cap_indices: usize,
-        total_indices: usize,
-        top_z: Option<f32>,
-        bottom_z: Option<f32>,
+    fn from_parts<P: Copy + Into<Vec3>, I: Copy + Into<u32>>(
+        positions: &[P],
+        indices: Option<&[I]>,
+        cap_index_count: u32,
     ) -> Option<Self> {
+        let cap_indices = cap_index_count as usize;
+        let total_indices = indices.map_or(positions.len(), <[I]>::len);
         if cap_indices == 0
             || !cap_indices.is_multiple_of(3)
             || cap_indices.checked_mul(2).is_none_or(|n| n > total_indices)
         {
             return None;
         }
-        let top_z = top_z?;
-        let bottom_z = bottom_z?;
+        let height = |i: usize| {
+            let index = indices.map_or(i, |values| values[i].into() as usize);
+            positions.get(index).map(|point| (*point).into().z)
+        };
+        let top_z = height(0)?;
+        let bottom_z = height(cap_indices)?;
         (top_z.is_finite() && bottom_z.is_finite()).then_some(Self {
             cap_indices,
             top_z,
@@ -36,34 +41,15 @@ impl BoardShadowCaps {
     }
 
     pub(crate) fn from_cpu_mesh(mesh: &CpuMesh, cap_index_count: u32) -> Option<Self> {
-        let cap_indices = cap_index_count as usize;
         let Positions::F32(positions) = &mesh.positions else {
             return None;
         };
-        let (top_idx, bot_idx, total_indices) = match &mesh.indices {
-            Indices::None => (0, cap_indices, positions.len()),
-            Indices::U8(indices) => (
-                *indices.first()? as usize,
-                *indices.get(cap_indices)? as usize,
-                indices.len(),
-            ),
-            Indices::U16(indices) => (
-                *indices.first()? as usize,
-                *indices.get(cap_indices)? as usize,
-                indices.len(),
-            ),
-            Indices::U32(indices) => (
-                *indices.first()? as usize,
-                *indices.get(cap_indices)? as usize,
-                indices.len(),
-            ),
-        };
-        Self::from_parts(
-            cap_indices,
-            total_indices,
-            positions.get(top_idx).map(|p| p.z),
-            positions.get(bot_idx).map(|p| p.z),
-        )
+        match &mesh.indices {
+            Indices::None => Self::from_parts(positions, None::<&[u32]>, cap_index_count),
+            Indices::U8(i) => Self::from_parts(positions, Some(i), cap_index_count),
+            Indices::U16(i) => Self::from_parts(positions, Some(i), cap_index_count),
+            Indices::U32(i) => Self::from_parts(positions, Some(i), cap_index_count),
+        }
     }
 
     pub(crate) fn from_raw_parts(
@@ -71,21 +57,7 @@ impl BoardShadowCaps {
         indices: Option<&[u32]>,
         cap_index_count: u32,
     ) -> Option<Self> {
-        let cap_indices = cap_index_count as usize;
-        let (top_idx, bot_idx, total_indices) = match indices {
-            None => (0, cap_indices, positions.len()),
-            Some(indices) => (
-                *indices.first()? as usize,
-                *indices.get(cap_indices)? as usize,
-                indices.len(),
-            ),
-        };
-        Self::from_parts(
-            cap_indices,
-            total_indices,
-            positions.get(top_idx).map(|p| p[2]),
-            positions.get(bot_idx).map(|p| p[2]),
-        )
+        Self::from_parts(positions, indices, cap_index_count)
     }
 }
 
@@ -1125,6 +1097,15 @@ mod tests {
         assert_eq!(fast_pixels, expected_pixels);
     }
 
+    fn circle(cx: f32, cy: f32, r: f32, n: usize) -> Vec<[f32; 2]> {
+        (0..n)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / n as f32;
+                [cx + r * a.cos(), cy + r * a.sin()]
+            })
+            .collect()
+    }
+
     #[test]
     fn accumulate_board_caps_is_bit_identical_to_full_board_mesh_rasterization() {
         use boardstudio_board_mesh::{BoardContour, board_mesh_with_cap_indices};
@@ -1185,15 +1166,6 @@ mod tests {
                 fast_pixels, expected_pixels,
                 "{label}: finish_shadow pixels must be bit-identical"
             );
-        };
-
-        let circle = |cx: f32, cy: f32, r: f32, n: usize| -> Vec<[f32; 2]> {
-            (0..n)
-                .map(|i| {
-                    let a = std::f32::consts::TAU * i as f32 / n as f32;
-                    [cx + r * a.cos(), cy + r * a.sin()]
-                })
-                .collect()
         };
 
         // 1. Rectangular + concave L-shape + multi-hole + rotated/diagonal contour boards
@@ -1368,15 +1340,6 @@ mod tests {
     #[test]
     fn masked_board_caps_match_unmasked_raster_bit_identically_with_partial_lower_casters() {
         use boardstudio_board_mesh::{BoardContour, board_mesh_with_cap_indices};
-
-        let circle = |cx: f32, cy: f32, r: f32, n: usize| -> Vec<[f32; 2]> {
-            (0..n)
-                .map(|i| {
-                    let a = std::f32::consts::TAU * i as f32 / n as f32;
-                    [cx + r * a.cos(), cy + r * a.sin()]
-                })
-                .collect()
-        };
 
         let outer = [[-10.0, -10.0], [90.0, -10.0], [90.0, 70.0], [-10.0, 70.0]];
         let mut holes = Vec::new();

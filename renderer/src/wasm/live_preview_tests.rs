@@ -19,15 +19,38 @@ fn make_canvas() -> HtmlCanvasElement {
         .unwrap()
 }
 
-fn new_renderer() -> Renderer {
+pub(super) fn new_renderer() -> Renderer {
     Renderer::new(make_canvas()).unwrap()
+}
+
+pub(super) fn test_renderer() -> Renderer {
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+    renderer
+}
+
+fn renderer_with_canvas(width: u32, height: u32) -> Renderer {
+    let canvas = make_canvas();
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let mut renderer = Renderer::new(canvas).unwrap();
+    renderer.resize(width, height);
+    renderer
+}
+
+fn set_view(renderer: &mut Renderer, view: &str, amount: f64) {
+    let state = js_obj([
+        ("view", JsValue::from_str(view)),
+        ("explodeAmount", amount.into()),
+    ]);
+    renderer.set_state(state.into()).unwrap();
 }
 
 fn js_set(target: &Object, key: &str, value: &JsValue) {
     Reflect::set(target, &key.into(), value).unwrap();
 }
 
-fn js_obj<const N: usize>(entries: [(&str, JsValue); N]) -> Object {
+pub(super) fn js_obj<const N: usize>(entries: [(&str, JsValue); N]) -> Object {
     let obj = Object::new();
     for (key, value) in entries {
         js_set(&obj, key, &value);
@@ -35,7 +58,7 @@ fn js_obj<const N: usize>(entries: [(&str, JsValue); N]) -> Object {
     obj
 }
 
-fn js_arr(items: impl IntoIterator<Item = JsValue>) -> Array {
+pub(super) fn js_arr(items: impl IntoIterator<Item = JsValue>) -> Array {
     items.into_iter().collect()
 }
 
@@ -52,7 +75,7 @@ fn js_contour(points: &[(f64, f64)]) -> JsValue {
     js_obj([("points", list.into())]).into()
 }
 
-fn js_rect_board(thickness: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Object {
+pub(super) fn js_rect_board(thickness: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Object {
     let contour = js_contour(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
     js_obj([
         ("thickness", thickness.into()),
@@ -60,7 +83,7 @@ fn js_rect_board(thickness: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Object {
     ])
 }
 
-fn js_mesh(positions: &[f32], normals: Option<&[f32]>) -> JsValue {
+pub(super) fn js_mesh(positions: &[f32], normals: Option<&[f32]>) -> JsValue {
     let mesh = js_obj([("positions", Float32Array::from(positions).into())]);
     if let Some(normals) = normals {
         js_set(&mesh, "normals", &Float32Array::from(normals).into());
@@ -293,12 +316,7 @@ fn retained_models_preserve_order_and_reject_a_missing_or_changed_base() {
             if id == retain {
                 js_obj([("id", JsValue::from_str(id)), ("retain", JsValue::TRUE)]).into()
             } else {
-                js_obj([
-                    ("id", JsValue::from_str(id)),
-                    ("mesh", js_mesh(&UNIT_TRI, Some(&UNIT_NORMALS))),
-                    ("lines", Float32Array::from(UNIT_LINE.as_slice()).into()),
-                ])
-                .into()
+                js_mesh_entry(id, &UNIT_TRI, Some(&UNIT_NORMALS), Some(&UNIT_LINE)).into()
             }
         }));
         js_obj([
@@ -415,13 +433,6 @@ fn live_proxies_follow_explosion_state_and_refresh_reused_meshes() {
             &js_arr([mount.into(), gasket.into()]).into(),
         );
         renderer.set_live_preview(packet.into()).unwrap();
-    };
-    let set_view = |renderer: &mut Renderer, view: &str, amount: f64| {
-        let state = js_obj([
-            ("view", JsValue::from_str(view)),
-            ("explodeAmount", amount.into()),
-        ]);
-        renderer.set_state(state.into()).unwrap();
     };
     let assert_lifts = |renderer: &Renderer, mount: f32, gasket: f32| {
         assert_eq!(renderer.live_preview.proxies.len(), 2);
@@ -1552,7 +1563,7 @@ fn shadow_triangles_skip_wall_quads_but_keep_every_horizontal_triangle() {
         ..CpuMesh::default()
     };
     let kept = mesh_triangles_without_walls(&mesh);
-    let full = mesh_triangles(&mesh);
+    let full = PickMesh::Cpu(Rc::new(mesh)).triangles();
     assert_eq!(full.len(), 4);
     assert_eq!(kept, full[..2]);
 }
@@ -1560,11 +1571,7 @@ fn shadow_triangles_skip_wall_quads_but_keep_every_horizontal_triangle() {
 #[wasm_bindgen_test]
 fn legend_atlas_preserves_top_down_orientation_across_atlas_rows() {
     let (width, height) = (160_u32, 160_u32);
-    let canvas = make_canvas();
-    canvas.set_width(width);
-    canvas.set_height(height);
-    let mut renderer = Renderer::new(canvas).unwrap();
-    renderer.resize(width, height);
+    let mut renderer = renderer_with_canvas(width, height);
 
     // 2x2 cells of 8x8 pixels in top-down canvas order (matching getImageData):
     // - Cell 0 (row 0, col 0; canvas y in 0..8): opaque white in TOP half (rows 1..4).
@@ -1811,11 +1818,7 @@ fn cold_mount_coalesces_empty_set_state_and_noop_updates_without_shadow_rebuilds
 #[wasm_bindgen_test]
 fn batched_keycaps_and_switches_preserve_pick_live_preview_explode_section_edges_and_legends() {
     let (width, height) = (320_u32, 240_u32);
-    let canvas = make_canvas();
-    canvas.set_width(width);
-    canvas.set_height(height);
-    let mut renderer = Renderer::new(canvas).unwrap();
-    renderer.resize(width, height);
+    let mut renderer = renderer_with_canvas(width, height);
 
     // 16 keys: 8 light keycaps + 8 dark keycaps + 16 switch housings.
     let quad_normals = [0., 0., 1.].repeat(6);
@@ -2120,12 +2123,7 @@ fn batched_loaded_models_support_retained_reuse_lines_and_pcb_z_shift() {
             if retain_all_except.is_some() && retain_all_except != Some(i) {
                 js_obj([("id", id.into()), ("retain", JsValue::TRUE)]).into()
             } else {
-                js_obj([
-                    ("id", id.into()),
-                    ("mesh", js_mesh(&UNIT_TRI, Some(&UNIT_NORMALS))),
-                    ("lines", Float32Array::from(UNIT_LINE.as_slice()).into()),
-                ])
-                .into()
+                js_mesh_entry(&id, &UNIT_TRI, Some(&UNIT_NORMALS), Some(&UNIT_LINE)).into()
             }
         }));
         js_obj([
@@ -2183,8 +2181,7 @@ fn batched_loaded_models_support_retained_reuse_lines_and_pcb_z_shift() {
 
 #[wasm_bindgen_test]
 fn batched_review_invariants_cover_section_pick_ties_reset_view_and_empty_scene() {
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
 
     let quad_normals = [0., 0., 1.].repeat(6);
     // 5 batched keycaps; cap0 and cap1 coincide at the exact same quad to test equal-depth pick ties.
@@ -2533,15 +2530,13 @@ fn template_batching_fingerprints_and_per_template_edges_match_inline_and_direct
         scene.into()
     };
 
-    let mut templated = new_renderer();
-    templated.resize(320, 240);
+    let mut templated = test_renderer();
     assert!(templated.set_scene(build_scene_pkt(true)).unwrap());
     templated
         .set_state(js_obj([("mode", "hybrid".into())]).into())
         .unwrap();
 
-    let mut inline = new_renderer();
-    inline.resize(320, 240);
+    let mut inline = test_renderer();
     assert!(inline.set_scene(build_scene_pkt(false)).unwrap());
     inline
         .set_state(js_obj([("mode", "hybrid".into())]).into())
@@ -2666,8 +2661,7 @@ fn unbatched_template_instances_share_gpu_mesh_edges_and_triangles() {
         ("meshTemplates", js_arr([tpl_js.into()]).into()),
     ]);
 
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
     assert!(renderer.set_scene(scene.into()).unwrap());
     renderer
         .set_state(js_obj([("mode", "hybrid".into())]).into())
@@ -2803,8 +2797,7 @@ fn covered_pick_only_board_stays_unexpanded_and_contact_shadow_matches_unfiltere
         ("bodies", js_arr(bodies).into()),
     ]);
 
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
     assert!(renderer.set_scene(scene.into()).unwrap());
 
     // Board body is PickOnly; because bottom covered it, its PickOnly triangles were never expanded!
@@ -2930,8 +2923,7 @@ fn warm_programs_covers_no_shadow_live_preview_section_and_wireframe_without_rec
 
 #[wasm_bindgen_test]
 fn pick_leaves_aabb_missed_and_occluded_pick_only_objects_unexpanded() {
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
 
     // PCB with silkscreen surface (PickOnly print layer) + board body (PickOnly) + foreground "top" slab
     // covering the left half [-12..0, -6..6] at z=6.0.
@@ -2988,8 +2980,7 @@ fn pick_leaves_aabb_missed_and_occluded_pick_only_objects_unexpanded() {
 
 #[wasm_bindgen_test]
 fn material_only_update_on_unbatched_vertex_colored_template_keeps_white_albedo() {
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
 
     let positions: [f32; 9] = [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 4.0, 0.0];
     let normals: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
@@ -3052,8 +3043,7 @@ fn material_only_update_on_unbatched_vertex_colored_template_keeps_white_albedo(
 
 #[wasm_bindgen_test]
 fn reset_warm_scene_clears_synthetic_ground_state() {
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
     renderer.warm_programs().unwrap();
     assert!(
         !renderer.lighting.ground.has_scene_shadow(),
@@ -3064,8 +3054,7 @@ fn reset_warm_scene_clears_synthetic_ground_state() {
 
 #[wasm_bindgen_test]
 fn body_input_precomputed_edges_skip_triangle_extraction_transform_in_exploded_and_validate() {
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
 
     let plate_tris: [f32; 18] = quad_rect(-5., -5., 5., 5., 1.);
     let plate_norms = [0., 0., 1.].repeat(6);
@@ -3398,8 +3387,7 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
         ("board", board.into()),
     ]);
 
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
     assert!(renderer.set_scene(scene.into()).unwrap());
 
     let pcb = renderer
@@ -3453,11 +3441,7 @@ fn uncovered_pcb_contact_shadow_with_caps_matches_full_raster_and_stays_unexpand
 #[wasm_bindgen_test]
 fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and_selection() {
     let (width, height) = (320_u32, 240_u32);
-    let canvas = make_canvas();
-    canvas.set_width(width);
-    canvas.set_height(height);
-    let mut renderer = Renderer::new(canvas).unwrap();
-    renderer.resize(width, height);
+    let mut renderer = renderer_with_canvas(width, height);
 
     let quad_normals = [0., 0., 1.].repeat(6);
     let center = |idx: usize| -> (f32, f32) {
@@ -3588,8 +3572,7 @@ fn empty_stack_procedural_switch_housings_batch_and_preserve_pick_visibility_and
 
 #[wasm_bindgen_test]
 fn packed_board_models_and_packed_template_bodies_and_models_interleave_and_validate() {
-    let mut renderer = new_renderer();
-    renderer.resize(320, 240);
+    let mut renderer = test_renderer();
 
     // Simple unit quad mesh template at z=0.
     let quad_pos: [f32; 18] = quad_rect(-2., -2., 2., 2., 0.);
@@ -4476,13 +4459,6 @@ fn magnetic_rail_and_pocket_proxies_have_distinct_colors_pose_updates_and_explos
         pocket_base
     );
 
-    let set_view = |renderer: &mut Renderer, view: &str, amount: f64| {
-        let state = js_obj([
-            ("view", JsValue::from_str(view)),
-            ("explodeAmount", amount.into()),
-        ]);
-        renderer.set_state(state.into()).unwrap();
-    };
     set_view(&mut renderer, "exploded", 1.0);
     assert_eq!(
         proxy_by_id(&renderer, RAIL_LOWER)
