@@ -81,12 +81,7 @@ pub(super) fn certify(doc: &Document, shape: CircularExtrusion) -> Result<Circul
                 let z = points[0][2];
                 (z, circle_turn(doc, carrier, points, shape, z)?)
             } else {
-                let arc = Arc::from_curve(doc, carrier)?;
-                if !near(points[0], arc.points[0])
-                    || !near(points[1], *arc.points.last().ok_or(Error::Geometry)?)
-                {
-                    return Err(Error::Geometry);
-                }
+                let arc = Arc::from_edge(doc, carrier, points)?;
                 let z = arc.points[0][2];
                 (z, signed_turn(&arc, shape, z)?)
             };
@@ -207,26 +202,12 @@ pub(super) fn certify(doc: &Document, shape: CircularExtrusion) -> Result<Circul
             + std::f64::consts::PI * (radius + radial_error).powi(2) * axial_error
             + 64.0 * f64::EPSILON * volume
             + 1.0e-10;
-    if !volume.is_finite() || volume <= 0.0 || !error.is_finite() {
-        return Err(Error::Geometry);
-    }
-    Ok(CircularCertificate {
-        bounds: [
-            [
-                shape.center[0] - radius,
-                shape.center[1] - radius,
-                shape.z[0],
-            ],
-            [
-                shape.center[0] + radius,
-                shape.center[1] + radius,
-                shape.z[1],
-            ],
-        ],
-        bound_error: radial_error + axial_error,
-        volume: [volume - error, volume + error],
-        topology: [vertices.len(), edges.len(), faces.len()],
+    certificate(
         shape,
-        inner_radius: None,
-    })
+        None,
+        [vertices.len(), edges.len(), faces.len()],
+        radial_error + axial_error,
+        volume,
+        error,
+    )
 }

@@ -333,26 +333,5 @@ pub(super) fn certify(doc: &Document, shape: CircularExtrusion) -> Result<Circul
     let volume = std::f64::consts::PI * shape.radius * shape.radius * height;
     let error = 16.0 * std::f64::consts::PI * shape.radius * height.max(shape.radius) * JOIN
         + 64.0 * f64::EPSILON * volume;
-    if !volume.is_finite() || volume <= 0.0 || !error.is_finite() {
-        return Err(Error::Geometry);
-    }
-    Ok(CircularCertificate {
-        bounds: [
-            [
-                shape.center[0] - shape.radius,
-                shape.center[1] - shape.radius,
-                shape.z[0],
-            ],
-            [
-                shape.center[0] + shape.radius,
-                shape.center[1] + shape.radius,
-                shape.z[1],
-            ],
-        ],
-        bound_error: 8.0 * JOIN,
-        volume: [volume - error, volume + error],
-        topology: [2, 3, 3],
-        shape,
-        inner_radius: None,
-    })
+    certificate(shape, None, [2, 3, 3], 8.0 * JOIN, volume, error)
 }

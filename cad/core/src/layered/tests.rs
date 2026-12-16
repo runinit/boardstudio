@@ -69,9 +69,7 @@ fn compiled_plate_extrude_builds_exact_and_rejects_touching_hole() {
 
     let exact =
         crate::profile::mesh_profile(&crate::layered::build_layered_case(&plate).unwrap()).unwrap();
-    let triangles = mesh_buffer_triangles(&exact);
-    assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
-    assert!(crate::profile::shell_signed_volume(triangles.iter().copied()) > 0.);
+    assert!(closed_mesh_volume(&exact) > 0.);
 
     let BodyOp::Extrude {
         id, outer, holes, ..
@@ -102,27 +100,22 @@ pub(super) fn check_solid<'a>(solid: impl std::borrow::Borrow<Solid<'a>>) {
     assert!(solid.is_geometric_consistent());
 }
 
-fn mesh_buffer_triangles(mesh: &MeshBuffers) -> Vec<[Point3; 3]> {
-    mesh.positions
+fn closed_mesh_volume(mesh: &MeshBuffers) -> f64 {
+    let triangles: Vec<_> = mesh
+        .positions
         .as_chunks::<9>()
         .0
         .iter()
         .map(|coords| {
-            std::array::from_fn(|i| {
-                Point3::new(
-                    f64::from(coords[i * 3]),
-                    f64::from(coords[i * 3 + 1]),
-                    f64::from(coords[i * 3 + 2]),
-                )
-            })
+            std::array::from_fn(|i| Point3::from(coords.as_chunks::<3>().0[i].map(f64::from)))
         })
-        .collect()
+        .collect();
+    assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
+    crate::profile::shell_signed_volume(triangles.into_iter())
 }
 
 fn assert_exact_volume(exact: &MeshBuffers, exact_volume: f64) {
-    let triangles = mesh_buffer_triangles(exact);
-    assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
-    let volume = crate::profile::shell_signed_volume(triangles.into_iter());
+    let volume = closed_mesh_volume(exact);
     assert!(volume > 0.);
     assert!(
         (volume - exact_volume).abs() <= exact_volume * 0.005,
@@ -1267,6 +1260,11 @@ fn neighboring_mount_hole_stops_at_the_body_even_with_a_tall_boss() {
     material(&mesh, [10., 8., 6.], false);
 }
 
+#[track_caller]
+fn single_shell_model(ops: Vec<BodyOp>) -> ExactModel {
+    build_layered_case(&ops_case(ops, false)).unwrap()
+}
+
 fn check_ops_model_volume(model: &ExactModel, expected_volume: f64) -> PolygonMesh {
     assert_eq!(model.test_solids().len(), 1);
     let direct = direct_analysis(model, None);
@@ -1297,11 +1295,12 @@ fn ops_ordered_csg_cavity_boss_and_bore_respects_authored_order() {
     let bore = subtract_cylinder("bore", 10., 8., 0.8, 0., 4.);
 
     // Order 1: cavity -> boss -> bore keeps the boss standing inside the cavity.
-    let model = build_layered_case(&ops_case(
-        vec![base.clone(), cavity.clone(), boss.clone(), bore.clone()],
-        false,
-    ))
-    .unwrap();
+    let model = single_shell_model(vec![
+        base.clone(),
+        cavity.clone(),
+        boss.clone(),
+        bore.clone(),
+    ]);
     let expected =
         1280. - 12. * 8. * 2. + 2. * std::f64::consts::PI * 4.0 - 4. * std::f64::consts::PI * 0.64;
     let mesh = check_ops_model_volume(&model, expected);
@@ -1315,7 +1314,7 @@ fn ops_ordered_csg_cavity_boss_and_bore_respects_authored_order() {
     );
 
     // Order 2: boss -> cavity -> bore cuts the boss away inside the cavity.
-    let cut_order = build_layered_case(&ops_case(vec![base, boss, cavity, bore], false)).unwrap();
+    let cut_order = single_shell_model(vec![base, boss, cavity, bore]);
     let expected_no_boss = 1280. - 12. * 8. * 2. - 2. * std::f64::consts::PI * 0.64;
     let mesh2 = check_ops_model_volume(&cut_order, expected_no_boss);
     material(&mesh2, [11.5, 8., 3.], false);
@@ -1332,17 +1331,13 @@ fn ops_arc_preserving_exact_ring_emits_analytic_round_faces() {
             ccw: true,
         }],
     };
-    let model = build_layered_case(&ops_case(
-        vec![extrude_holed(
-            "rounded-plate",
-            exact_rounded_rect(0., 0., 20., 16., 2.0),
-            vec![full_circle_hole],
-            0.,
-            4.,
-        )],
-        false,
-    ))
-    .unwrap();
+    let model = single_shell_model(vec![extrude_holed(
+        "rounded-plate",
+        exact_rounded_rect(0., 0., 20., 16., 2.0),
+        vec![full_circle_hole],
+        0.,
+        4.,
+    )]);
     let expected = 4. * (320. - (16. - 4. * std::f64::consts::PI) - 4. * std::f64::consts::PI);
     check_ops_model_volume(&model, expected);
     let step = step_text(&model);
@@ -1366,11 +1361,7 @@ fn ops_arc_preserving_exact_ring_emits_analytic_round_faces() {
             },
         ],
     };
-    let arc_model = build_layered_case(&ops_case(
-        vec![extrude("major-arc", pac_man, 0., 2.)],
-        false,
-    ))
-    .unwrap();
+    let arc_model = single_shell_model(vec![extrude("major-arc", pac_man, 0., 2.)]);
     let expected_arc = 2. * (0.75 * std::f64::consts::PI * 16.0);
     check_ops_model_volume(&arc_model, expected_arc);
     assert_eq!(
@@ -1421,11 +1412,10 @@ fn ops_union_prism_allow_exterior_controls_protrusions() {
     let base = extrude("base", exact_rect(0., 0., 20., 16.), 0., 4.);
     let ear = exact_rect(18., 5., 24., 11.);
 
-    let allowed = build_layered_case(&ops_case(
-        vec![base.clone(), union_prism("ear", ear.clone(), 0., 2., true)],
-        false,
-    ))
-    .unwrap();
+    let allowed = single_shell_model(vec![
+        base.clone(),
+        union_prism("ear", ear.clone(), 0., 2., true),
+    ]);
     let mesh = check_ops_model_volume(&allowed, 1280. + 4. * 6. * 2.);
     material(&mesh, [22., 8., 1.], true);
     material(&mesh, [22., 8., 3.], false);
@@ -1446,7 +1436,7 @@ fn ops_arbitrary_z_union_cylinders_support_ceiling_boss_and_mid_standoff() {
     let lid = extrude("lid", exact_rect(0., 0., 20., 16.), 6., 8.);
     let ceiling_boss = union_cylinder("ceiling-boss", 5., 8., 1.5, 3., 6.);
     let standoff = union_cylinder("standoff", 15., 8., 1.5, 2., 6.);
-    let model = build_layered_case(&ops_case(vec![lid, ceiling_boss, standoff], false)).unwrap();
+    let model = single_shell_model(vec![lid, ceiling_boss, standoff]);
     let expected = 20. * 16. * 2. + std::f64::consts::PI * 2.25 * (3. + 4.);
     let mesh = check_ops_model_volume(&model, expected);
     material(&mesh, [5., 8., 4.5], true);
@@ -1463,14 +1453,10 @@ fn ops_subtract_cone_supports_both_taper_directions() {
     let expected = 1280. - frustum_vol;
 
     for (name, r_bottom, r_top) in [("narrow-up", 3.0, 1.5), ("flare-up", 1.5, 3.0)] {
-        let model = build_layered_case(&ops_case(
-            vec![
-                base.clone(),
-                subtract_cone(name, 10., 8., r_bottom, r_top, 0., 4.),
-            ],
-            false,
-        ))
-        .unwrap();
+        let model = single_shell_model(vec![
+            base.clone(),
+            subtract_cone(name, 10., 8., r_bottom, r_top, 0., 4.),
+        ]);
         let mesh = check_ops_model_volume(&model, expected);
         material(&mesh, [10., 8., 2.], false);
         material(&mesh, [12.2, 8., 3.5], r_bottom > r_top);
@@ -1485,38 +1471,29 @@ fn ops_step_rabbet_supports_positive_inner_lip_and_negative_outer_rim() {
     let base = extrude("base", rect_outline.clone(), 0., 5.);
 
     // Positive inset -> inner alignment lip (outer 2mm annular strip removed on z=3..5).
-    let lip_model = build_layered_case(&ops_case(
-        vec![
-            base.clone(),
-            step_rabbet("inner-lip", rect_outline.clone(), 3., 5., 2.0),
-        ],
-        false,
-    ))
-    .unwrap();
+    let lip_model = single_shell_model(vec![
+        base.clone(),
+        step_rabbet("inner-lip", rect_outline.clone(), 3., 5., 2.0),
+    ]);
     let lip_mesh = check_ops_model_volume(&lip_model, 20. * 16. * 3. + 16. * 12. * 2.);
     material(&lip_mesh, [1., 1., 4.], false);
     material(&lip_mesh, [3., 3., 4.], true);
 
     // Negative inset -> outer raised rabbet rim (inner pocket removed on z=3..5).
-    let rim_model = build_layered_case(&ops_case(
-        vec![base, step_rabbet("outer-rim", rect_outline, 3., 5., -2.0)],
-        false,
-    ))
-    .unwrap();
+    let rim_model = single_shell_model(vec![
+        base,
+        step_rabbet("outer-rim", rect_outline, 3., 5., -2.0),
+    ]);
     let rim_mesh = check_ops_model_volume(&rim_model, 20. * 16. * 5. - 16. * 12. * 2.);
     material(&rim_mesh, [1., 1., 4.], true);
     material(&rim_mesh, [10., 8., 4.], false);
 
     // Arc-preserving rounded rectangle StepRabbet keeps analytic cylindrical corners.
     let rounded = exact_rounded_rect(0., 0., 20., 16., 3.0);
-    let rounded_rabbet = build_layered_case(&ops_case(
-        vec![
-            extrude("rounded-base", rounded.clone(), 0., 4.),
-            step_rabbet("rounded-lip", rounded, 2., 4., 1.5),
-        ],
-        false,
-    ))
-    .unwrap();
+    let rounded_rabbet = single_shell_model(vec![
+        extrude("rounded-base", rounded.clone(), 0., 4.),
+        step_rabbet("rounded-lip", rounded, 2., 4., 1.5),
+    ]);
     let step = step_text(&rounded_rabbet);
     assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 8);
     assert!(!step.contains("B_SPLINE_SURFACE"));
@@ -1944,8 +1921,7 @@ fn cone_clip_plane_matches_exact_trim_rejection() {
     );
     let exact =
         crate::profile::mesh_profile(&crate::layered::build_layered_case(&kept).unwrap()).unwrap();
-    let exact_volume =
-        crate::profile::shell_signed_volume(mesh_buffer_triangles(&exact).into_iter());
+    let exact_volume = closed_mesh_volume(&exact);
     assert!(exact_volume > 0.);
     assert_exact_volume(&exact, exact_volume);
 }

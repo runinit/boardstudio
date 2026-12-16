@@ -1067,14 +1067,15 @@ fn flat_floor_recessed_filleted_battery_pocket_roundtrips_stl_and_step() {
     let (_, base_faces) = base.shells().next().expect("baseline flat tray shell");
     let base_face_count = base_faces.len();
     let base_exact_vol = exact_volume(&base);
+    let is_pocket_floor = |face: &crate::layered::brep::Face| {
+        matches!(
+            face.support,
+            crate::layered::brep::Support::Plane { origin, u, v }
+                if (origin.z - 1.2).abs() < 1e-6 && u.z.abs() < 1e-9 && v.z.abs() < 1e-9
+        )
+    };
     assert!(
-        !base_faces.iter().any(|face| {
-            matches!(
-                face.support,
-                crate::layered::brep::Support::Plane { origin, u, v }
-                    if (origin.z - 1.2).abs() < 1e-6 && u.z.abs() < 1e-9 && v.z.abs() < 1e-9
-            )
-        }),
+        !base_faces.iter().any(is_pocket_floor),
         "baseline tray must have no planar face at pocket floor z=1.2"
     );
 
@@ -1105,13 +1106,7 @@ fn flat_floor_recessed_filleted_battery_pocket_roundtrips_stl_and_step() {
     assert_eq!(pocket_faces.len(), base_face_count + 9);
     let pocket_floor_faces = pocket_faces
         .iter()
-        .filter(|face| {
-            matches!(
-                face.support,
-                crate::layered::brep::Support::Plane { origin, u, v }
-                    if (origin.z - 1.2).abs() < 1e-6 && u.z.abs() < 1e-9 && v.z.abs() < 1e-9
-            )
-        })
+        .filter(|face| is_pocket_floor(face))
         .count();
     assert_eq!(
         pocket_floor_faces, 1,
@@ -1205,24 +1200,13 @@ fn cross_bore_blind_and_through_planar_wall_round_trip() {
     };
     let base = ops_model(base_ops.clone());
     let (_, base_stl) = crate::export::export_stl_with_report(&base, fine).unwrap();
-    let (base_top, base_faces) = base.shells().next().unwrap();
-    let base_exact_vol = crate::layered::brep::shell_signed_volume(base_top, base_faces).unwrap();
+    let base_exact_vol = exact_volume(&base);
 
+    let side_bore =
+        |id, y, radius, depth| cross_bore(id, [0.0, y, 10.0], [1.0, 0.0, 0.0], radius, depth);
     let mut bore_ops = base_ops;
-    bore_ops.push(cross_bore(
-        "blind-side-bore",
-        [0.0, 20.0, 10.0],
-        [1.0, 0.0, 0.0],
-        2.0,
-        3.5,
-    ));
-    bore_ops.push(cross_bore(
-        "through-side-bore",
-        [0.0, 40.0, 10.0],
-        [1.0, 0.0, 0.0],
-        1.5,
-        7.0,
-    ));
+    bore_ops.push(side_bore("blind-side-bore", 20.0, 2.0, 3.5));
+    bore_ops.push(side_bore("through-side-bore", 40.0, 1.5, 7.0));
 
     let bored = ops_model(bore_ops);
     let (bored_stl, step, _) = assert_stl_and_step_roundtrip(
@@ -1234,9 +1218,7 @@ fn cross_bore_blind_and_through_planar_wall_round_trip() {
     );
 
     let expected_removed = std::f64::consts::PI * (2.0 * 2.0 * 3.5 + 1.5 * 1.5 * 6.0);
-    let (bored_top, bored_faces) = bored.shells().next().unwrap();
-    let bored_exact_vol =
-        crate::layered::brep::shell_signed_volume(bored_top, bored_faces).unwrap();
+    let bored_exact_vol = exact_volume(&bored);
     assert!(
         ((base_exact_vol - bored_exact_vol) - expected_removed).abs() < 1e-10,
         "exact volume reduction {} != {expected_removed}",
@@ -1578,20 +1560,32 @@ fn exact_volume(model: &crate::profile::ExactModel) -> f64 {
     crate::layered::brep::shell_signed_volume(topology, faces).expect("exact shell volume")
 }
 
+fn typing_wedge(degrees: f64) -> boardstudio_contracts::BodyOp {
+    let typing = degrees.to_radians();
+    clip_plane(
+        "typing-wedge",
+        [0.0, 0.0, 0.0],
+        [0.0, typing.sin(), -typing.cos()],
+    )
+}
+
+fn ellipse_count(model: &crate::ExactModel) -> usize {
+    model
+        .shells()
+        .flat_map(|(topology, _)| topology.edges.iter())
+        .filter(|edge| matches!(edge.curve, crate::layered::brep::EdgeCurve::Ellipse { .. }))
+        .count()
+}
+
 #[test]
 fn sloped_pocket_typing_wedge_and_compound_tenting_exact_volume_round_trip() {
-    let typing = 6.0_f64.to_radians();
     let tenting = 2.5_f64.to_radians();
 
     // A linear floor removes exactly area * (z_max - floor_z(centroid)) of material.
     let cases = [
         (
             "typing",
-            vec![clip_plane(
-                "typing-wedge",
-                [0.0, 0.0, 0.0],
-                [0.0, typing.sin(), -typing.cos()],
-            )],
+            vec![typing_wedge(6.0)],
             exact_rect(20.0, 10.0, 40.0, 30.0),
             [30.0, 20.0, 10.0],
             [0.0, -0.2, -1.0],
@@ -1601,11 +1595,7 @@ fn sloped_pocket_typing_wedge_and_compound_tenting_exact_volume_round_trip() {
         (
             "compound",
             vec![
-                clip_plane(
-                    "typing-wedge",
-                    [0.0, 0.0, 0.0],
-                    [0.0, typing.sin(), -typing.cos()],
-                ),
+                typing_wedge(6.0),
                 clip_plane(
                     "tenting-tilt",
                     [0.0, 0.0, 0.0],
@@ -1661,15 +1651,10 @@ fn sloped_pocket_typing_wedge_and_compound_tenting_exact_volume_round_trip() {
 
 #[test]
 fn sloped_pocket_cuts_into_a_lower_cavity_floor_above_a_typing_wedge() {
-    let typing = 6.0_f64.to_radians();
     let base_ops = vec![
         extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
         subtract_prism("cavity", exact_rect(10.0, 10.0, 90.0, 50.0), 8.0, 20.0),
-        clip_plane(
-            "typing-wedge",
-            [0.0, 0.0, 0.0],
-            [0.0, typing.sin(), -typing.cos()],
-        ),
+        typing_wedge(6.0),
     ];
     let base = ops_model(base_ops.clone());
     let base_volume = exact_volume(&base);
@@ -1692,7 +1677,6 @@ fn sloped_pocket_cuts_into_a_lower_cavity_floor_above_a_typing_wedge() {
 
 #[test]
 fn sloped_pocket_full_circle_ring_keeps_semicircle_and_ellipse_topology() {
-    let typing = 6.0_f64.to_radians();
     let circle = boardstudio_contracts::ExactRing {
         start: Vec2 { x: 25.0, y: 20.0 },
         segments: vec![boardstudio_contracts::RingSegment::Arc {
@@ -1703,11 +1687,7 @@ fn sloped_pocket_full_circle_ring_keeps_semicircle_and_ellipse_topology() {
     };
     let base_ops = vec![
         extrude("stock", exact_rect(0.0, 0.0, 40.0, 40.0), 0.0, 10.0),
-        clip_plane(
-            "typing-wedge",
-            [0.0, 0.0, 0.0],
-            [0.0, typing.sin(), -typing.cos()],
-        ),
+        typing_wedge(6.0),
     ];
     let base_volume = exact_volume(&ops_model(base_ops.clone()));
     let mut ops = base_ops;
@@ -1725,44 +1705,29 @@ fn sloped_pocket_full_circle_ring_keeps_semicircle_and_ellipse_topology() {
         (removed - expected).abs() < 1e-4,
         "circular pocket removed {removed} != {expected}"
     );
-    let ellipse_edges = model
-        .shells()
-        .flat_map(|(topology, _)| topology.edges.iter())
-        .filter(|edge| matches!(edge.curve, crate::layered::brep::EdgeCurve::Ellipse { .. }))
-        .count();
+    let ellipse_edges = ellipse_count(&model);
     assert_eq!(ellipse_edges, 2, "full circle must split into two ellipses");
     assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 1, None, None);
 }
 
 #[test]
 fn sloped_pocket_rounded_ring_emits_exact_ellipse_and_cylinder_trims() {
-    let typing = 6.0_f64.to_radians();
     let ring = exact_rounded_rect(20.0, 10.0, 40.0, 30.0, 4.0);
     let area = 20.0 * 20.0 - (4.0 - std::f64::consts::PI) * 4.0 * 4.0;
     let depth = 10.0;
-    let model = ops_model(vec![
+    let mut ops = vec![
         extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
-        clip_plane(
-            "typing-wedge",
-            [0.0, 0.0, 0.0],
-            [0.0, typing.sin(), -typing.cos()],
-        ),
-        sloped_pocket(
-            "rounded-pocket",
-            ring,
-            20.0,
-            [30.0, 20.0, 10.0],
-            [0.0, -0.2, -1.0],
-        ),
-    ]);
-    let base = ops_model(vec![
-        extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
-        clip_plane(
-            "typing-wedge",
-            [0.0, 0.0, 0.0],
-            [0.0, typing.sin(), -typing.cos()],
-        ),
-    ]);
+        typing_wedge(6.0),
+    ];
+    let base = ops_model(ops.clone());
+    ops.push(sloped_pocket(
+        "rounded-pocket",
+        ring,
+        20.0,
+        [30.0, 20.0, 10.0],
+        [0.0, -0.2, -1.0],
+    ));
+    let model = ops_model(ops);
     let base_volume = exact_volume(&base);
     let pocket_volume = exact_volume(&model);
     let expected_removed = area * depth;
@@ -1771,11 +1736,7 @@ fn sloped_pocket_rounded_ring_emits_exact_ellipse_and_cylinder_trims() {
         "rounded pocket removed {} != {expected_removed}",
         base_volume - pocket_volume
     );
-    let ellipse_edges = model
-        .shells()
-        .flat_map(|(topology, _)| topology.edges.iter())
-        .filter(|edge| matches!(edge.curve, crate::layered::brep::EdgeCurve::Ellipse { .. }))
-        .count();
+    let ellipse_edges = ellipse_count(&model);
     assert!(
         ellipse_edges > 0,
         "sloped pocket floor arcs must use exact ellipse trims"
@@ -1794,12 +1755,7 @@ fn sloped_pocket_rounded_ring_emits_exact_ellipse_and_cylinder_trims() {
 
 #[test]
 fn sloped_pocket_rejects_piercing_outside_and_colliding_geometry() {
-    let typing = 6.0_f64.to_radians();
-    let wedge = clip_plane(
-        "typing-wedge",
-        [0.0, 0.0, 0.0],
-        [0.0, typing.sin(), -typing.cos()],
-    );
+    let wedge = typing_wedge(6.0);
     let reject = |ops: Vec<boardstudio_contracts::BodyOp>, fragment: &str, context: &str| {
         let input = ops_case(ops, false);
         crate::test_support::assert_rejected(

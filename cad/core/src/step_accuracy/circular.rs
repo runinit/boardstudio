@@ -145,6 +145,14 @@ impl Arc {
         })
     }
 
+    fn from_edge(doc: &Document, carrier: u64, [start, end]: [Point; 2]) -> Result<Self> {
+        let arc = Self::from_curve(doc, carrier)?;
+        if !near(start, arc.points[0]) || !near(end, *arc.points.last().ok_or(Error::Geometry)?) {
+            return Err(Error::Geometry);
+        }
+        Ok(arc)
+    }
+
     fn turn(&self, shape: CircularExtrusion, z: f64) -> Result<f64> {
         if self.points.iter().any(|p| p[2] != z) {
             return Err(Error::Geometry);
@@ -637,12 +645,7 @@ fn certify_rings(
             used_carriers.insert(carrier);
             let (start, end) = (doc.vertex(ends[0])?, doc.vertex(ends[1])?);
             if doc.record(carrier, "B_SPLINE_CURVE").is_ok() {
-                let arc = Arc::from_curve(&doc, carrier)?;
-                if !near(start, arc.points[0])
-                    || !near(end, *arc.points.last().ok_or(Error::Geometry)?)
-                {
-                    return Err(Error::Geometry);
-                }
+                let arc = Arc::from_edge(&doc, carrier, [start, end])?;
                 let z = arc.points[0][2];
                 if !shape.z.contains(&z) {
                     return Err(Error::Geometry);
@@ -811,6 +814,24 @@ fn certify_rings(
         error += std::f64::consts::PI * (radius * radius + band) * axial_error;
         coordinate_error = coordinate_error.max(band / radius);
     }
+    certificate(
+        shape,
+        inner_radius,
+        [vertices.len(), edges.len(), faces.len()],
+        coordinate_error + total_side_count as f64 * JOIN * 4.0 + 1.0e-10,
+        volume,
+        error,
+    )
+}
+
+fn certificate(
+    shape: CircularExtrusion,
+    inner_radius: Option<f64>,
+    topology: [usize; 3],
+    bound_error: f64,
+    volume: f64,
+    error: f64,
+) -> Result<CircularCertificate> {
     if !volume.is_finite() || volume <= 0.0 || !error.is_finite() {
         return Err(Error::Geometry);
     }
@@ -827,9 +848,9 @@ fn certify_rings(
                 shape.z[1],
             ],
         ],
-        bound_error: coordinate_error + total_side_count as f64 * JOIN * 4.0 + 1.0e-10,
+        bound_error,
         volume: [volume - error, volume + error],
-        topology: [vertices.len(), edges.len(), faces.len()],
+        topology,
         shape,
         inner_radius,
     })

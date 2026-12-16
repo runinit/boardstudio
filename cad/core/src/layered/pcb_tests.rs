@@ -2,9 +2,40 @@
 use super::tests::{Point3, PolygonMesh, Surface, TestSolids, Vector3, shell_to_polygon_strict};
 use super::tests::{check_solid, material, point_bounds};
 use crate::export_tests::{StepRecords, id, list, num, step_text};
-use boardstudio_contracts::PreparedCaseIR;
+use boardstudio_contracts::{CasePcbCircularSupport, PreparedCaseIR, Vec2};
 #[allow(unused_imports)]
 use cgmath::prelude::*;
+
+fn circle_tracer() -> PreparedCaseIR {
+    serde_json::from_str(include_str!(
+        "../../tests/fixtures/pcb-source/circle-tracer.json"
+    ))
+    .unwrap()
+}
+
+#[track_caller]
+fn pcb_mesh(model: &crate::ExactModel, faces: usize) -> PolygonMesh {
+    assert_eq!(model.test_solids().len(), 1);
+    let solid = &model.test_solids()[0];
+    check_solid(solid);
+    assert_eq!(solid.boundaries()[0].len(), faces);
+    shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap()
+}
+
+#[track_caller]
+fn assert_preview_mesh(model: &crate::ExactModel) {
+    let buffers = crate::profile::mesh_profile(model).expect("complete existing mesh path");
+    assert!(!buffers.positions.is_empty());
+    assert_eq!(buffers.positions.len(), buffers.normals.len());
+    assert_eq!(buffers.positions.len() % 9, 0);
+    assert!(
+        buffers
+            .positions
+            .iter()
+            .chain(&buffers.normals)
+            .all(|x| x.is_finite())
+    );
+}
 
 fn verify_adoption_pcb_cut(json: &str, cylinders: &[([f64; 2], f64)]) {
     let input: PreparedCaseIR = serde_json::from_str(json).unwrap();
@@ -94,10 +125,7 @@ fn adoption_pcb_cuts_preserve_the_exact_circular_boundaries() {
 
 #[test]
 fn source_circle_metadata_is_authoritative_through_public_build_case() {
-    let input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap();
+    let input = circle_tracer();
     // The compatibility projection authored as a plain Extrude of the region polygon.
     let mut polygon_only = input.clone();
     polygon_only.body.pcb_source = None;
@@ -139,17 +167,7 @@ fn source_circle_metadata_is_authoritative_through_public_build_case() {
     let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
     let expected = 8. * std::f64::consts::PI;
     assert!((mesh.volume() - expected).abs() < 0.065);
-    let buffers = crate::profile::mesh_profile(&model).expect("complete existing mesh path");
-    assert!(!buffers.positions.is_empty());
-    assert_eq!(buffers.positions.len(), buffers.normals.len());
-    assert_eq!(buffers.positions.len() % 9, 0);
-    assert!(
-        buffers
-            .positions
-            .iter()
-            .chain(&buffers.normals)
-            .all(|x| x.is_finite())
-    );
+    assert_preview_mesh(&model);
 
     native_cylinder_facts(&step, [10., 8.], 2., [0., 2.]);
     let samples = [
@@ -235,27 +253,14 @@ fn source_line_arc_loop_is_authoritative_through_public_build_case() {
     ))
     .unwrap();
     let model = crate::layered::build_layered_case(&input).expect("authored line/arc half disc");
-    assert_eq!(model.test_solids().len(), 1);
-    let solid = &model.test_solids()[0];
-    check_solid(solid);
-    assert_eq!(solid.boundaries()[0].len(), 4);
-    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
+    let mesh = pcb_mesh(&model, 4);
     assert!((mesh.volume() - 4. * std::f64::consts::PI).abs() < 0.065);
     material(&mesh, [1.5, 0.5, 1.], true);
     material(&mesh, [-0.2, 0., 1.], false);
     let step = step_text(&model);
     assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 1);
     assert_eq!(step.matches("PLANE(").count(), 3);
-    let buffers = crate::profile::mesh_profile(&model).unwrap();
-    assert!(!buffers.positions.is_empty());
-    assert_eq!(buffers.positions.len(), buffers.normals.len());
-    assert!(
-        buffers
-            .positions
-            .iter()
-            .chain(&buffers.normals)
-            .all(|x| x.is_finite())
-    );
+    assert_preview_mesh(&model);
 }
 
 #[test]
@@ -297,10 +302,7 @@ fn direct_pcb_reflex_arc_covers_the_major_segment() {
 #[test]
 fn source_body_round_drills_do_not_use_polygon_region_filtering() {
     use boardstudio_contracts::{CasePcbDrill, Vec2};
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap();
+    let mut input = circle_tracer();
     input.body.pcb_source.as_mut().unwrap().drills = vec![CasePcbDrill {
         id: "drill-outside-diamond".into(),
         at: Vec2 { x: 11.3, y: 9.3 },
@@ -308,11 +310,7 @@ fn source_body_round_drills_do_not_use_polygon_region_filtering() {
     }];
     let model =
         crate::layered::build_layered_case(&input).expect("complete authored body drill inventory");
-    assert_eq!(model.test_solids().len(), 1);
-    let solid = &model.test_solids()[0];
-    check_solid(solid);
-    assert_eq!(solid.boundaries()[0].len(), 4);
-    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
+    let mesh = pcb_mesh(&model, 4);
     assert!((mesh.volume() - 7.98 * std::f64::consts::PI).abs() < 0.065);
     material(&mesh, [11.3, 9.3, 1.], false);
     material(&mesh, [11.15, 9.3, 1.], true);
@@ -383,12 +381,8 @@ fn source_vik_splitter_public_prepare_fixture_preserves_all_authored_geometry() 
     }
     let model = crate::layered::build_layered_case(&input)
         .expect("actual Core PrepareCase VIK source fixture");
-    assert_eq!(model.test_solids().len(), 1);
-    let solid = &model.test_solids()[0];
-    check_solid(solid);
-    assert_eq!(solid.boundaries()[0].len(), 48); // 42 cylinders, four walls, two caps.
+    let mesh = pcb_mesh(&model, 48); // 42 cylinders, four walls, two caps.
     super::tests::direct_analysis(&model, None);
-    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
     assert!(
         (mesh.volume() - decimal(&oracle["volume_mm3"])).abs() < 0.02,
         "independent source volume: {}",
@@ -426,17 +420,7 @@ fn source_vik_splitter_public_prepare_fixture_preserves_all_authored_geometry() 
             "each authored support has exactly one native cylindrical face: {expected:?}"
         );
     }
-    let buffers = crate::profile::mesh_profile(&model).unwrap();
-    assert!(!buffers.positions.is_empty());
-    assert_eq!(buffers.positions.len(), buffers.normals.len());
-    assert_eq!(buffers.positions.len() % 9, 0);
-    assert!(
-        buffers
-            .positions
-            .iter()
-            .chain(&buffers.normals)
-            .all(|value| value.is_finite())
-    );
+    assert_preview_mesh(&model);
     if let Some(directory) = std::env::var_os("PCB_CONSUMER_EVIDENCE_OUTPUT") {
         let directory = std::path::Path::new(&directory);
         std::fs::create_dir_all(directory).unwrap();
@@ -471,10 +455,7 @@ fn raw_cylinders(text: &str) -> Vec<([f64; 2], f64)> {
 
 #[test]
 fn source_contour_hole_ownership_is_preserved() {
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap();
+    let mut input = circle_tracer();
     let source = input.body.pcb_source.as_mut().unwrap();
     let mut hole = source.contours[0].clone();
     hole.id = "owned-hole".into();
@@ -488,11 +469,7 @@ fn source_contour_hole_ownership_is_preserved() {
     }
     source.contours.push(hole);
     let model = crate::layered::build_layered_case(&input).expect("source-declared owned hole");
-    assert_eq!(model.test_solids().len(), 1);
-    let solid = &model.test_solids()[0];
-    check_solid(solid);
-    assert_eq!(solid.boundaries()[0].len(), 4);
-    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
+    let mesh = pcb_mesh(&model, 4);
     assert!((mesh.volume() - 7.5 * std::f64::consts::PI).abs() < 0.065);
     material(&mesh, [10., 8., 1.], false);
     material(&mesh, [11., 8., 1.], true);
@@ -536,11 +513,7 @@ fn slot_geometry(
 ) -> String {
     let model =
         crate::layered::build_layered_case(input).expect("reflected rotated authored oval slot");
-    assert_eq!(model.test_solids().len(), 1);
-    let solid = &model.test_solids()[0];
-    check_solid(solid);
-    assert_eq!(solid.boundaries()[0].len(), faces);
-    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
+    let mesh = pcb_mesh(&model, faces);
     let expected = input.body.thickness * (outer_area - (0.32 + 0.16 * std::f64::consts::PI));
     assert!((mesh.volume() - expected).abs() < 0.065);
     let center = [2.2207122724188775, -5.961787043169324];
@@ -573,25 +546,13 @@ fn slot_geometry(
             1
         );
     }
-    let buffers = crate::profile::mesh_profile(&model).unwrap();
-    assert!(!buffers.positions.is_empty());
-    assert_eq!(buffers.positions.len(), buffers.normals.len());
-    assert!(
-        buffers
-            .positions
-            .iter()
-            .chain(&buffers.normals)
-            .all(|value| value.is_finite())
-    );
+    assert_preview_mesh(&model);
     step
 }
 
 #[test]
 fn source_declared_owner_is_not_silently_reassigned_to_nested_island() {
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap();
+    let mut input = circle_tracer();
     let template = input.body.pcb_source.as_ref().unwrap().contours[0].clone();
     let make = |id: &str, owner: Option<&str>, radius: f64| {
         let mut contour = template.clone();
@@ -652,10 +613,7 @@ fn source_crossing_and_tangent_drills_are_named_refusals() {
     use boardstudio_contracts::{CasePcbDrill, Vec2};
     // Retain the registered test name; regular crossings now have positive geometry checks.
     for (x, tangent) in [(11.5, true), (11.6, false)] {
-        let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-            "../../tests/fixtures/pcb-source/circle-tracer.json"
-        ))
-        .unwrap();
+        let mut input = circle_tracer();
         input.body.pcb_source.as_mut().unwrap().drills = vec![CasePcbDrill {
             id: "boundary-drill".into(),
             at: Vec2 { x, y: 8. },
@@ -852,10 +810,7 @@ fn actual_pcb_contours_require_structural_circle_and_arc_support() {
 
 #[test]
 fn close_concentric_boundaries_refine_the_cap_and_wall_chords_together() {
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap();
+    let mut input = circle_tracer();
     let primitive = &mut input.body.pcb_source.as_mut().unwrap().contours[0].primitives[0];
     let support = primitive.curve_support.as_mut().unwrap();
     support.radius_mm = 11.70;
@@ -920,110 +875,123 @@ fn pcb_line_arc_loop_allows_only_one_ulp_of_endpoint_roundoff() {
     );
 }
 
+fn rounded_pcb(
+    id: String,
+    name: &str,
+    [w, h, r]: [f64; 3],
+    point: impl Fn([f64; 2]) -> Vec2,
+    arc: impl Fn(usize, Vec2, [f64; 2], Vec2) -> (Vec2, CasePcbCircularSupport),
+) -> PreparedCaseIR {
+    use boardstudio_contracts::{
+        CaseBody, CasePcbDrill, CasePcbSource, CasePcbSourceContour, CasePcbSourcePrimitive,
+        MechanicalShape, PreparedCaseRegion,
+    };
+    let corners = [
+        ([r, 0.0], [w - r, 0.0], [w - r, r], [w, r]),
+        ([w, r], [w, h - r], [w - r, h - r], [w - r, h]),
+        ([w - r, h], [r, h], [r, h - r], [0.0, h - r]),
+        ([0.0, h - r], [0.0, r], [r, r], [r, 0.0]),
+    ];
+    let mut primitives = Vec::new();
+    let mut outer = Vec::new();
+    for (idx, (ls, le, center, ae)) in corners.iter().enumerate() {
+        let line_start = point(*ls);
+        let line_end = point(*le);
+        let arc_end = point(*ae);
+        let (mid, support) = arc(idx, line_end, *center, arc_end);
+        primitives.push(CasePcbSourcePrimitive {
+            source_id: format!("edge-{idx}"),
+            segment_index: (idx * 2) as u32,
+            geometry: MechanicalShape::Line {
+                start: line_start,
+                end: line_end,
+                width: None,
+            },
+            curve_support: None,
+        });
+        primitives.push(CasePcbSourcePrimitive {
+            source_id: format!("corner-{idx}"),
+            segment_index: (idx * 2 + 1) as u32,
+            geometry: MechanicalShape::Arc {
+                start: line_end,
+                mid: Some(mid),
+                end: arc_end,
+                angle_degrees: None,
+                width: None,
+            },
+            curve_support: Some(support),
+        });
+        outer.push(line_start);
+        outer.push(line_end);
+    }
+    PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id,
+            name: name.into(),
+            board_id: "board".into(),
+            thickness: 1.6,
+            material_id: None,
+            z: None,
+            pcb_source: Some(CasePcbSource {
+                contours: vec![CasePcbSourceContour {
+                    id: "outer".into(),
+                    outer_id: None,
+                    primitives,
+                }],
+                slots: vec![],
+                drills: vec![CasePcbDrill {
+                    id: "edge-drill".into(),
+                    at: point([w / 2.0, 0.0]),
+                    diameter: 2.0,
+                }],
+            }),
+            ..CaseBody::default()
+        },
+        regions: vec![PreparedCaseRegion {
+            outer,
+            holes: vec![],
+        }],
+    }
+}
+
 #[test]
 fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
-    use boardstudio_contracts::{
-        CaseBody, CasePcbCircularSupport, CasePcbDrill, CasePcbSource, CasePcbSourceContour,
-        CasePcbSourcePrimitive, MechanicalShape, PreparedCaseIR, PreparedCaseRegion, Vec2,
-    };
-
     let rotate = |p: [f64; 2], s: f64, c: f64| Vec2 {
         x: p[0] * c - p[1] * s,
         y: p[0] * s + p[1] * c,
     };
     let (w, h, r) = (60.0, 40.0, 3.0);
-    let corners = [
-        ([r, 0.0], [w - r, 0.0], [w - r, r], [w, r], [w - r, r]),
-        (
-            [w, r],
-            [w, h - r],
-            [w - r, h - r],
-            [w - r, h],
-            [w - r, h - r],
-        ),
-        ([w - r, h], [r, h], [r, h - r], [0.0, h - r], [r, h - r]),
-        ([0.0, h - r], [0.0, r], [r, r], [r, 0.0], [r, r]),
-    ];
-
     for step in 0..36 {
         let angle = (step as f64) * 2.5_f64.to_radians();
         let (s, c) = angle.sin_cos();
-        let mut primitives = Vec::new();
-        let mut outer = Vec::new();
-        for (idx, (ls, le, center, ae, _)) in corners.iter().enumerate() {
-            let line_start = rotate(*ls, s, c);
-            let line_end = rotate(*le, s, c);
-            let arc_center = rotate(*center, s, c);
-            let arc_end = rotate(*ae, s, c);
-            let start_dir = Vec2 {
-                x: (line_end.x - arc_center.x) / r,
-                y: (line_end.y - arc_center.y) / r,
-            };
-            let mid_angle = angle + (idx as f64 - 0.5) * std::f64::consts::FRAC_PI_2;
-            let mid = Vec2 {
-                x: arc_center.x + r * mid_angle.cos(),
-                y: arc_center.y + r * mid_angle.sin(),
-            };
-            primitives.push(CasePcbSourcePrimitive {
-                source_id: format!("edge-{idx}"),
-                segment_index: (idx * 2) as u32,
-                geometry: MechanicalShape::Line {
-                    start: line_start,
-                    end: line_end,
-                    width: None,
-                },
-                curve_support: None,
-            });
-            primitives.push(CasePcbSourcePrimitive {
-                source_id: format!("corner-{idx}"),
-                segment_index: (idx * 2 + 1) as u32,
-                geometry: MechanicalShape::Arc {
-                    start: line_end,
-                    mid: Some(mid),
-                    end: arc_end,
-                    angle_degrees: None,
-                    width: None,
-                },
-                curve_support: Some(CasePcbCircularSupport {
-                    center: arc_center,
-                    radius_mm: r,
-                    start_direction: start_dir,
-                    sweep_radians: std::f64::consts::FRAC_PI_2,
-                }),
-            });
-            outer.push(line_start);
-            outer.push(line_end);
-        }
-        let drill = rotate([w / 2.0, 0.0], s, c);
-        let input = PreparedCaseIR {
-            revision: 1,
-            body: CaseBody {
-                id: format!("rounded-{step}"),
-                name: "Rounded".into(),
-                board_id: "board".into(),
-                thickness: 1.6,
-                material_id: None,
-                z: None,
-                pcb_source: Some(CasePcbSource {
-                    contours: vec![CasePcbSourceContour {
-                        id: "outer".into(),
-                        outer_id: None,
-                        primitives,
-                    }],
-                    slots: vec![],
-                    drills: vec![CasePcbDrill {
-                        id: "edge-drill".into(),
-                        at: drill,
-                        diameter: 2.0,
-                    }],
-                }),
-                ..CaseBody::default()
+        let input = rounded_pcb(
+            format!("rounded-{step}"),
+            "Rounded",
+            [w, h, r],
+            |p| rotate(p, s, c),
+            |idx, line_end, center, _| {
+                let arc_center = rotate(center, s, c);
+                let start_dir = Vec2 {
+                    x: (line_end.x - arc_center.x) / r,
+                    y: (line_end.y - arc_center.y) / r,
+                };
+                let mid_angle = angle + (idx as f64 - 0.5) * std::f64::consts::FRAC_PI_2;
+                let mid = Vec2 {
+                    x: arc_center.x + r * mid_angle.cos(),
+                    y: arc_center.y + r * mid_angle.sin(),
+                };
+                (
+                    mid,
+                    CasePcbCircularSupport {
+                        center: arc_center,
+                        radius_mm: r,
+                        start_direction: start_dir,
+                        sweep_radians: std::f64::consts::FRAC_PI_2,
+                    },
+                )
             },
-            regions: vec![PreparedCaseRegion {
-                outer,
-                holes: vec![],
-            }],
-        };
+        );
         let model = crate::layered::build_layered_case(&input)
             .unwrap_or_else(|e| panic!("rotation step {step} ({angle} rad) failed: {e}"));
         crate::profile::mesh_profile(&model)
@@ -1033,11 +1001,6 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
 
 #[test]
 fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
-    use boardstudio_contracts::{
-        CaseBody, CasePcbCircularSupport, CasePcbDrill, CasePcbSource, CasePcbSourceContour,
-        CasePcbSourcePrimitive, MechanicalShape, PreparedCaseIR, PreparedCaseRegion, Vec2,
-    };
-
     let round6 = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
     let pt = |x: f64, y: f64| Vec2 {
         x: round6(x),
@@ -1083,78 +1046,20 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
         (123.456789, 51.234567),
         (35.111111, 22.999999),
     ] {
-        let corners = [
-            ([r, 0.0], [w - r, 0.0], [w - r, r], [w, r]),
-            ([w, r], [w, h - r], [w - r, h - r], [w - r, h]),
-            ([w - r, h], [r, h], [r, h - r], [0.0, h - r]),
-            ([0.0, h - r], [0.0, r], [r, r], [r, 0.0]),
-        ];
-        let mut primitives = Vec::new();
-        let mut outer = Vec::new();
-        for (idx, (ls, le, center, ae)) in corners.iter().enumerate() {
-            let line_start = pt(ls[0], ls[1]);
-            let line_end = pt(le[0], le[1]);
-            let arc_end = pt(ae[0], ae[1]);
-            let mid_angle = (idx as f64 - 0.5) * std::f64::consts::FRAC_PI_2;
-            let raw_mid = pt(
-                center[0] + r * mid_angle.cos(),
-                center[1] + r * mid_angle.sin(),
-            );
-            let (mid, support) = circumcircle(line_end, raw_mid, arc_end);
-            primitives.push(CasePcbSourcePrimitive {
-                source_id: format!("edge-{idx}"),
-                segment_index: (idx * 2) as u32,
-                geometry: MechanicalShape::Line {
-                    start: line_start,
-                    end: line_end,
-                    width: None,
-                },
-                curve_support: None,
-            });
-            primitives.push(CasePcbSourcePrimitive {
-                source_id: format!("corner-{idx}"),
-                segment_index: (idx * 2 + 1) as u32,
-                geometry: MechanicalShape::Arc {
-                    start: line_end,
-                    mid: Some(mid),
-                    end: arc_end,
-                    angle_degrees: None,
-                    width: None,
-                },
-                curve_support: Some(support),
-            });
-            outer.push(line_start);
-            outer.push(line_end);
-        }
-        let input = PreparedCaseIR {
-            revision: 1,
-            body: CaseBody {
-                id: format!("kicad-{w}x{h}"),
-                name: "KiCad rounded".into(),
-                board_id: "board".into(),
-                thickness: 1.6,
-                material_id: None,
-                z: None,
-                pcb_source: Some(CasePcbSource {
-                    contours: vec![CasePcbSourceContour {
-                        id: "outer".into(),
-                        outer_id: None,
-                        primitives,
-                    }],
-                    slots: vec![],
-                    drills: vec![CasePcbDrill {
-                        id: "edge-drill".into(),
-                        at: pt(w / 2.0, 0.0),
-                        diameter: 2.0,
-                    }],
-                }),
-                ..CaseBody::default()
+        let input = rounded_pcb(
+            format!("kicad-{w}x{h}"),
+            "KiCad rounded",
+            [w, h, r],
+            |[x, y]| pt(x, y),
+            |idx, line_end, center, arc_end| {
+                let mid_angle = (idx as f64 - 0.5) * std::f64::consts::FRAC_PI_2;
+                let raw_mid = pt(
+                    center[0] + r * mid_angle.cos(),
+                    center[1] + r * mid_angle.sin(),
+                );
+                circumcircle(line_end, raw_mid, arc_end)
             },
-            regions: vec![PreparedCaseRegion {
-                outer,
-                holes: vec![],
-            }],
-        };
+        );
         let model = crate::layered::build_layered_case(&input)
             .unwrap_or_else(|e| panic!("KiCad rounded {w}x{h} failed: {e}"));
         crate::profile::mesh_profile(&model)
