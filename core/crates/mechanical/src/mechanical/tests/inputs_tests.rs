@@ -950,18 +950,27 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
     assert!(first.size.z > 0.0);
 }
 
-#[test]
-fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit() {
-    use crate::mechanical::features;
-
-    let mut local = configuration("board");
+fn rail_configuration(board_id: &str) -> MechanicalConfiguration {
+    let mut local = configuration(board_id);
     local.bottom_thickness = 3.0;
-    local.architecture = EnclosureArchitecture::plate_tab_gasket_default();
-    let EnclosureArchitecture::Gasket { tuning, .. } = &mut local.architecture else {
-        unreachable!("plate-tab default is a gasket");
+    local.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: None,
     };
-    tuning.support_count = 6;
-    tuning.auto_count = false;
+    local
+}
+
+fn linked_gasket_pair(
+    local: MechanicalConfiguration,
+    pair_id: &str,
+    mapping: Pose2,
+) -> (ProjectDoc, Vec<BoardContours>) {
     let construction = SharedEnclosureSpec::from_configuration(&local);
     let mut right = instance(
         "right",
@@ -984,20 +993,36 @@ fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit
         HardwareTransport::None,
     );
     hardware.topology = HardwareTopology::Split;
-    // The translated reflection sends some supports outside the destination half.
-    let mapping = pose(35.0, 0.0, 0.0);
     hardware.pairs.push(mirror_pair(
-        "gasket-pair",
+        pair_id,
         ["left", "right"],
         mapping,
         construction,
         vec![],
     ));
-    let mut document = document_with(board("board", vec![], 1.6), hardware);
-    let contours = [BoardContours {
+    let document = document_with(board("board", vec![], 1.6), hardware);
+    let contours = vec![BoardContours {
         board_id: "board".into(),
         contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
     }];
+    (document, contours)
+}
+
+#[test]
+fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit() {
+    use crate::mechanical::features;
+
+    let mut local = configuration("board");
+    local.bottom_thickness = 3.0;
+    local.architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    let EnclosureArchitecture::Gasket { tuning, .. } = &mut local.architecture else {
+        unreachable!("plate-tab default is a gasket");
+    };
+    tuning.support_count = 6;
+    tuning.auto_count = false;
+    // The translated reflection sends some supports outside the destination half.
+    let mapping = pose(35.0, 0.0, 0.0);
+    let (mut document, contours) = linked_gasket_pair(local, "gasket-pair", mapping);
     let generated = author_resolved_assembly(&document, &contours, "left")
         .unwrap()
         .map(|a| a.gasket_supports)
@@ -1086,53 +1111,9 @@ fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
 
     let assert_close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
     for (source, target, inverse) in [("left", "right", false), ("right", "left", true)] {
-        let mut local = configuration("board");
-        local.bottom_thickness = 3.0;
-        local.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::default_magnetic_rails(),
-            tuning: GasketTuningSpec::default(),
-            pad: GasketPadSpec::default(),
-            two_piece: None,
-        };
-        let construction = SharedEnclosureSpec::from_configuration(&local);
-        let mut right = instance(
-            "right",
-            "board",
-            MechanicalConstructionOwnership::Pair,
-            Some(local.clone()),
-        );
-        right.half = "right".into();
-        right.flipped = true;
-        let mut hardware = hardware(
-            vec![
-                instance(
-                    "left",
-                    "board",
-                    MechanicalConstructionOwnership::Pair,
-                    Some(local),
-                ),
-                right,
-            ],
-            HardwareTransport::None,
-        );
-        hardware.topology = HardwareTopology::Split;
         let mapping = pose(35.0, 0.0, 0.0);
-        hardware.pairs.push(mirror_pair(
-            "rail-pair",
-            ["left", "right"],
-            mapping,
-            construction,
-            vec![],
-        ));
-        let mut document = document_with(board("board", vec![], 1.6), hardware);
-        let contours = vec![BoardContours {
-            board_id: "board".into(),
-            contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
-        }];
+        let (mut document, contours) =
+            linked_gasket_pair(rail_configuration("board"), "rail-pair", mapping);
         let generated = author_resolved_assembly(&document, &contours, source)
             .unwrap()
             .unwrap()
@@ -1261,52 +1242,11 @@ fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_r
     use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
     use crate::mechanical::live_interference::placement_draft::PlacementDraft;
 
-    let mut local = configuration("board");
-    local.bottom_thickness = 3.0;
-    local.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
-    let construction = SharedEnclosureSpec::from_configuration(&local);
-    let mut right = instance(
-        "right",
-        "board",
-        MechanicalConstructionOwnership::Pair,
-        Some(local.clone()),
-    );
-    right.half = "right".into();
-    right.flipped = true;
-    let mut hardware = hardware(
-        vec![
-            instance(
-                "left",
-                "board",
-                MechanicalConstructionOwnership::Pair,
-                Some(local),
-            ),
-            right,
-        ],
-        HardwareTransport::None,
-    );
-    hardware.topology = HardwareTopology::Split;
-    hardware.pairs.push(mirror_pair(
+    let (mut document, contours) = linked_gasket_pair(
+        rail_configuration("board"),
         "rail-pair",
-        ["left", "right"],
         pose(0.0, 0.0, 0.0),
-        construction,
-        vec![],
-    ));
-    let mut document = document_with(board("board", vec![], 1.6), hardware);
-    let contours = vec![BoardContours {
-        board_id: "board".into(),
-        contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
-    }];
+    );
 
     // Resolve left half and pick an auto-filled rail on an asymmetric vertical side
     // (x == 120, outward normal (+1, 0)) whose mirrored counterpart on the flipped right
@@ -1482,18 +1422,7 @@ fn vanished_region_magnetic_rail_degrades_to_fit_error_and_does_not_leak_to_part
 
     // 2. Mirrored pair: when the author half fails to resolve/reflect a linked rail,
     // the derived half must not fall back to resolving the raw un-mirrored author anchor.
-    let mut local = configuration("left-board");
-    local.bottom_thickness = 3.0;
-    local.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    let local = rail_configuration("left-board");
     let construction = SharedEnclosureSpec::from_configuration(&local);
     let mut right_config = local.clone();
     right_config.board_id = "right-board".into();
@@ -1592,52 +1521,11 @@ fn linked_gasket_supports_and_magnetic_rails_share_single_author_resolve() {
         author_gasket_resolves, author_resolved_assembly, reset_author_gasket_resolves,
     };
 
-    let mut local = configuration("board");
-    local.bottom_thickness = 3.0;
-    local.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::default_magnetic_rails(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
-    let construction = SharedEnclosureSpec::from_configuration(&local);
-    let mut right = instance(
-        "right",
-        "board",
-        MechanicalConstructionOwnership::Pair,
-        Some(local.clone()),
-    );
-    right.half = "right".into();
-    right.flipped = true;
-    let mut hardware = hardware(
-        vec![
-            instance(
-                "left",
-                "board",
-                MechanicalConstructionOwnership::Pair,
-                Some(local),
-            ),
-            right,
-        ],
-        HardwareTransport::None,
-    );
-    hardware.topology = HardwareTopology::Split;
-    hardware.pairs.push(mirror_pair(
+    let (mut document, contours) = linked_gasket_pair(
+        rail_configuration("board"),
         "combined-pair",
-        ["left", "right"],
         pose(0.0, 0.0, 0.0),
-        construction,
-        vec![],
-    ));
-    let mut document = document_with(board("board", vec![], 1.6), hardware);
-    let contours = vec![BoardContours {
-        board_id: "board".into(),
-        contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
-    }];
+    );
     let author_assembly = author_resolved_assembly(&document, &contours, "left")
         .unwrap()
         .expect("author assembly");

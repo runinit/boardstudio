@@ -33,6 +33,20 @@ fn mcu_document(spec: TwoPieceSpec) -> ProjectDoc {
     document
 }
 
+#[track_caller]
+fn resolve_clear_usb(document: &ProjectDoc, scenario: &str) -> MechanicalAssembly {
+    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
+    let assembly = resolve(document, &contours);
+    assert!(
+        !assembly.diagnostics.iter().any(|finding| finding
+            .id
+            .starts_with("mechanical:usb-prepared-stock-blocked")),
+        "{scenario}: {:?}",
+        assembly.diagnostics
+    );
+    assembly
+}
+
 fn auto_usb_ports(document: &ProjectDoc) -> Vec<ports::AutoPort> {
     let config = document.mechanical.as_ref().unwrap();
     let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
@@ -62,15 +76,7 @@ fn strip_port_cuts(body: &mut CaseIR) {
 #[test]
 fn overlapping_usb_prepared_passage_verifies_clear_and_omitted_cuts_block() {
     let document = mcu_document(overlap_two_piece(4.0));
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "valid overlapping USB must clear prepared stock: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_clear_usb(&document, "valid overlapping USB must clear prepared stock");
     let usb = auto_usb_ports(&document);
     assert_eq!(usb.len(), 1, "one swept USB corridor expected");
     // Fitted corridor crosses the skirt shroud beyond the Stage 1 frame wall.
@@ -150,15 +156,7 @@ fn moving_travel_extremes_and_fixed_mounts_verify_prepared() {
         *two_piece = Some(overlap_two_piece(4.0));
     }
     document.mechanical.as_mut().unwrap().architecture = architecture;
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "moving USB must clear at both extremes: {:?}",
-        assembly.diagnostics
-    );
+    resolve_clear_usb(&document, "moving USB must clear at both extremes");
     let usb = auto_usb_ports(&document);
     assert_eq!(usb.len(), 1);
     assert!(
@@ -182,17 +180,7 @@ fn moving_travel_extremes_and_fixed_mounts_verify_prepared() {
         offset: Vec2 { x: 0.0, y: 0.0 },
     });
     fixed.mechanical = Some(config);
-    let fixed_assembly = resolve(&fixed, &contours);
-    let extra = fixed_assembly.diagnostics.iter().find(|finding| {
-        finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")
-    });
-    assert!(
-        extra.is_none(),
-        "fixed USB must verify exact: {:?}",
-        fixed_assembly.diagnostics
-    );
+    resolve_clear_usb(&fixed, "fixed USB must verify exact");
 }
 
 // Keep-height Sandwich proof: a corridor breaching the bezel top verifies as
@@ -246,15 +234,7 @@ fn sandwich_notch_vs_raise_keep_height_proof() {
     let mcu = part_at("mcu", &nano.id, 36.0, 30.0);
     let mut document = switch_document(vec![mcu], vec![nano]);
     document.mechanical = Some(config.clone());
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "keep-height notch must verify: {:?}",
-        assembly.diagnostics
-    );
+    resolve_clear_usb(&document, "keep-height notch must verify");
     // Raise: the lifted top encloses with exactly the minimum roof and verifies.
     let raised_layers = sandwich_raise_top_to_fit(&layers, &datums, required_top_z).unwrap();
     assert!((raised_layers[3].thickness - 4.0).abs() < 1e-9);
@@ -306,15 +286,7 @@ fn usb_inserts_and_recess_block_prepared() {
         .attachments
         .port_inserts
         .push(tall);
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "tall insert must verify: {:?}",
-        assembly.diagnostics
-    );
+    resolve_clear_usb(&document, "tall insert must verify");
     // Recess beyond the cable maximum blocks at Stage 1/2 with no corridor.
     let cable = CableAccessSpec::usb_c_default();
     let blocked =
@@ -365,14 +337,10 @@ fn usb_webs_bridges_and_cnc_screen_dfm() {
     );
     body.body.role = BodyRole::BottomCase;
     body.body.ops = vec![
-        BodyOp::Extrude {
-            id: "stock".into(),
-            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
-            holes: vec![],
-            z_min: 0.0,
-            z_max: 8.0,
-            semantic: None,
-        },
+        super::stock(
+            ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+            8.0,
+        ),
         BodyOp::SubtractPrism {
             id: "opening:0".into(),
             ring: ExactRing::from_polygon(&rectangle(-2.0, 10.0, 3.0, 25.0).points),
@@ -420,14 +388,10 @@ fn usb_webs_bridges_and_cnc_screen_dfm() {
     );
     usb_body.body.role = BodyRole::BottomCase;
     usb_body.body.ops = vec![
-        BodyOp::Extrude {
-            id: "stock".into(),
-            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
-            holes: vec![],
-            z_min: 0.0,
-            z_max: 8.0,
-            semantic: None,
-        },
+        super::stock(
+            ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+            8.0,
+        ),
         BodyOp::SubtractPrism {
             id: "opening:0".into(),
             ring: ExactRing::from_polygon(&rectangle(-2.0, 10.0, 3.0, 23.35).points),
@@ -588,15 +552,7 @@ fn overlap_with_seam_gasket(drop_mm: f64) -> TwoPieceSpec {
 #[test]
 fn seam_seal_omitted_cut_blocks_prepared_passage() {
     let document = mcu_document(overlap_with_seam_gasket(4.0));
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "valid seam-seal USB must clear prepared stock: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_clear_usb(&document, "valid seam-seal USB must clear prepared stock");
     let usb = auto_usb_ports(&document);
     assert_eq!(usb.len(), 1, "one swept USB corridor expected");
     let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);
@@ -639,15 +595,7 @@ fn sandwich_bezel_omitted_cut_blocks_prepared_passage() {
         layers: framed_sandwich_layers(),
     };
     document.mechanical = Some(config);
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "valid Sandwich USB must clear prepared stock: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_clear_usb(&document, "valid Sandwich USB must clear prepared stock");
     let usb = auto_usb_ports(&document);
     assert_eq!(usb.len(), 1, "one swept USB corridor expected");
     let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);
@@ -696,15 +644,7 @@ fn flush_insert_blank_blocks_prepared_passage() {
             height: 9.0,
             depth: 3.0,
         });
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "tall insert must verify: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_clear_usb(&document, "tall insert must verify");
     let usb = auto_usb_ports(&document);
     assert_eq!(usb.len(), 1, "one swept USB corridor expected");
     let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);
@@ -756,15 +696,7 @@ fn tongue_omitted_relief_blocks_prepared_passage() {
     });
     spec.parting_seam_z = Some(3.0);
     let document = mcu_document(spec);
-    let contours = [rectangle(0.0, 0.0, 73.0, 52.0)];
-    let assembly = resolve(&document, &contours);
-    assert!(
-        !assembly.diagnostics.iter().any(|finding| finding
-            .id
-            .starts_with("mechanical:usb-prepared-stock-blocked")),
-        "valid lipped USB must clear prepared stock: {:?}",
-        assembly.diagnostics
-    );
+    let assembly = resolve_clear_usb(&document, "valid lipped USB must clear prepared stock");
     let usb = auto_usb_ports(&document);
     assert_eq!(usb.len(), 1, "one swept USB corridor expected");
     let corridor = ports::fitted_corridor_opening(&assembly.case.bodies, &usb[0]);

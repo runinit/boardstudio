@@ -1,7 +1,8 @@
 use super::super::tests::test_support::{
-    apply_edits, battery_24x12, battery_cell, board_target, boss, cell, closure, draft,
-    empty_document, evaluator, fixture_gasket_layout, gasket_with, inputs_for, keepout,
-    magnets_spec, mount, placement_snapshot as snapshot, plain_hole, rail_spec, snapshot_for,
+    SQUARE_BAR, apply_edits, battery_24x12, battery_cell, board_target, boss, cell, closure,
+    compiled_battery_band, draft, empty_document, evaluator, first_rail, fixture_gasket_layout,
+    gasket_with, inputs_for, keepout, locked_search, magnets_spec, mount, pcb_magnet_gasket,
+    placement_snapshot as snapshot, plain_hole, rail_spec, right_partner, snapshot_for,
     split_pair_rigid_fixture, support_with_anchor as support, suspension, switch_mx_doc,
     switch_under_doc, test_rail, v, valid_pair_hardware,
 };
@@ -880,9 +881,7 @@ fn magnetic_ops<'a>(assembly: &'a MechanicalAssembly, part: &str) -> &'a [BodyOp
 #[test]
 fn compiled_bars_and_disc_arrays_lower_to_opposed_rail_geometry() {
     for profile in [
-        MagneticRailProfile::Bar {
-            end_cap: MagneticRailEndCap::Square,
-        },
+        SQUARE_BAR,
         MagneticRailProfile::Bar {
             end_cap: MagneticRailEndCap::Rounded,
         },
@@ -1159,12 +1158,7 @@ fn compiled_discrete_magnets_expose_two_blind_pockets_and_mirror() {
         .map(|closure| &closure.mount)
         .expect("resolved magnet");
     let item = &draft.get(&mount.id).unwrap().item;
-    let mirror = MirrorPartner {
-        instance_id: "right".into(),
-        mapping: pose(125.0, 5.0, 12.0),
-        feature_links: BTreeMap::new(),
-        local_only_features: BTreeSet::new(),
-    };
+    let mirror = right_partner(pose(125.0, 5.0, 12.0));
     evaluator = evaluator.with_mirror(Some(mirror.clone()));
     let evaluation = evaluator.evaluate_item(&draft, item);
     assert!(evaluation.is_clear(), "{:?}", evaluation.obstacles);
@@ -1216,9 +1210,7 @@ fn magnetic_snapshot(spec: CaseClosureSpec) -> LiveClearanceSnapshot {
 
 #[test]
 fn magnetic_rail_reports_obstacles_and_blind_stock_shortfalls() {
-    let profile = MagneticRailProfile::Bar {
-        end_cap: MagneticRailEndCap::Square,
-    };
+    let profile = SQUARE_BAR;
     let mut snapshot = magnetic_snapshot(rail_spec(profile));
     snapshot.keepouts.push(keepout(
         "cap-upper",
@@ -1331,12 +1323,7 @@ fn disc_array_shortfall_labels_the_circular_disc_pocket_fit() {
 #[test]
 fn projecting_a_disc_rail_reflects_the_basis_land_and_all_pockets() {
     let profile = MagneticRailProfile::DiscArray { spacing_mm: 5.0 };
-    let mirror = MirrorPartner {
-        instance_id: "right".into(),
-        mapping: pose(125.0, 5.0, 12.0),
-        feature_links: BTreeMap::new(),
-        local_only_features: BTreeSet::new(),
-    };
+    let mirror = right_partner(pose(125.0, 5.0, 12.0));
     let source = test_rail("rail", v(30.0, 5.0), profile);
     let evaluator = evaluator(magnetic_snapshot(rail_spec(profile)), &empty_document());
     let projected = mirror.project(&source);
@@ -1364,9 +1351,7 @@ fn projecting_a_disc_rail_reflects_the_basis_land_and_all_pockets() {
 
 #[test]
 fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
-    let profile = MagneticRailProfile::Bar {
-        end_cap: MagneticRailEndCap::Square,
-    };
+    let profile = SQUARE_BAR;
     let document = empty_document();
     let rails = evaluator(magnetic_snapshot(rail_spec(profile)), &document);
     let pinned = test_rail("pinned-rail", v(30.0, 4.0), profile);
@@ -1449,18 +1434,7 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
 fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_removed() {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: rail_spec(MagneticRailProfile::Bar {
-            end_cap: MagneticRailEndCap::Square,
-        }),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    config.architecture = gasket_with(rail_spec(SQUARE_BAR));
     let initial = crate::mechanical::resolve(&document, &contours);
     assert!(!initial.generation_blocked);
     let mut base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
@@ -1533,58 +1507,16 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
 
 #[test]
 fn generation_blocked_assembly_still_populates_magnetic_shell_for_drag_recovery() {
-    for closure_spec in [
-        rail_spec(MagneticRailProfile::Bar {
-            end_cap: MagneticRailEndCap::Square,
-        }),
-        magnets_spec(),
-    ] {
+    for closure_spec in [rail_spec(SQUARE_BAR), magnets_spec()] {
         let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
         let mut config = document.mechanical.clone().unwrap();
-        config.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
-            closure: match closure_spec.clone() {
-                CaseClosureSpec::MagneticRails {
-                    strip_width_mm,
-                    recess_clearance_mm,
-                    min_wall_mm,
-                    min_segment_length_mm,
-                    step_height_mm,
-                    radial_clearance_mm,
-                    profile,
-                    ..
-                } => CaseClosureSpec::MagneticRails {
-                    strip_width_mm,
-                    strip_depth_mm: 50.0,
-                    recess_clearance_mm,
-                    min_wall_mm,
-                    min_segment_length_mm,
-                    step_height_mm,
-                    radial_clearance_mm,
-                    profile,
-                },
-                CaseClosureSpec::Magnets {
-                    diameter_mm,
-                    step_height_mm,
-                    radial_clearance_mm,
-                    min_per_half,
-                    ..
-                } => CaseClosureSpec::Magnets {
-                    diameter_mm,
-                    depth_mm: 50.0,
-                    step_height_mm,
-                    radial_clearance_mm,
-                    min_per_half,
-                },
-                other => other,
-            },
-            tuning: GasketTuningSpec::default(),
-            pad: GasketPadSpec::default(),
-            two_piece: None,
-        };
+        let mut deep = closure_spec.clone();
+        match &mut deep {
+            CaseClosureSpec::MagneticRails { strip_depth_mm, .. } => *strip_depth_mm = 50.0,
+            CaseClosureSpec::Magnets { depth_mm, .. } => *depth_mm = 50.0,
+            _ => {}
+        }
+        config.architecture = gasket_with(deep);
         document.mechanical = Some(config.clone());
         let blocked_assembly = crate::mechanical::resolve(&document, &contours);
         assert!(blocked_assembly.generation_blocked);
@@ -1611,13 +1543,7 @@ fn generation_blocked_assembly_still_populates_magnetic_shell_for_drag_recovery(
         }
         let mut ev = PlacementEvaluator::new(&document, &inputs, &blocked_assembly);
         if matches!(closure_spec, CaseClosureSpec::MagneticRails { .. }) {
-            let item = test_rail(
-                "r-test",
-                v(50.0, 5.0),
-                MagneticRailProfile::Bar {
-                    end_cap: MagneticRailEndCap::Square,
-                },
-            );
+            let item = test_rail("r-test", v(50.0, 5.0), SQUARE_BAR);
             assert!(matches!(
                 ev.geometry(&item),
                 Some(PlacementGeometry::MagneticRail(_))
@@ -1636,9 +1562,7 @@ fn generation_blocked_assembly_still_populates_magnetic_shell_for_drag_recovery(
 #[test]
 fn partner_half_obstacles_surface_with_partner_attribution() {
     let document = empty_document();
-    let spec = rail_spec(MagneticRailProfile::Bar {
-        end_cap: MagneticRailEndCap::Square,
-    });
+    let spec = rail_spec(SQUARE_BAR);
     let clean_snapshot = magnetic_snapshot(spec.clone());
     let mut partner_snapshot = magnetic_snapshot(spec);
     partner_snapshot.keepouts.push(keepout(
@@ -1648,20 +1572,9 @@ fn partner_half_obstacles_surface_with_partner_attribution() {
         (-2.0, 12.0),
     ));
     let mut ev = evaluator(clean_snapshot, &document)
-        .with_mirror(Some(MirrorPartner {
-            instance_id: "right".into(),
-            mapping: pose(125.0, 0.0, 0.0),
-            feature_links: BTreeMap::new(),
-            local_only_features: BTreeSet::new(),
-        }))
+        .with_mirror(Some(right_partner(pose(125.0, 0.0, 0.0))))
         .with_mirror_snapshot(Some(partner_snapshot));
-    let item = test_rail(
-        "r-linked",
-        v(50.0, 4.0),
-        MagneticRailProfile::Bar {
-            end_cap: MagneticRailEndCap::Square,
-        },
-    );
+    let item = test_rail("r-linked", v(50.0, 4.0), SQUARE_BAR);
     let eval = ev.evaluate_item(&draft([(item.clone(), false)]), &item);
     assert!(
         eval.obstacles
@@ -1789,22 +1702,13 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
     // Now change magnet diameter, radial clearance, and wall thickness in Settings.
     let config = document.mechanical.as_mut().unwrap();
     config.wall_thickness += 1.5;
-    config.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Plate,
-        plate_mode: PlateMode::Plated,
-        compression: GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::Magnets {
-            diameter_mm: 4.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.35,
-            min_per_half: 4,
-        },
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
-        two_piece: None,
-    };
+    config.architecture = gasket_with(CaseClosureSpec::Magnets {
+        diameter_mm: 4.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.35,
+        min_per_half: 4,
+    });
     let after_dim_edit = crate::mechanical::resolve(&document, &contours);
     assert!(
         !after_dim_edit.generation_blocked,
@@ -1908,9 +1812,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
 
 #[test]
 fn o_ring_magnetic_rail_ignores_nominal_gasket_support_footprints() {
-    let profile = MagneticRailProfile::Bar {
-        end_cap: MagneticRailEndCap::Square,
-    };
+    let profile = SQUARE_BAR;
     let mut snapshot = magnetic_snapshot(rail_spec(profile));
     snapshot.gasket_style = Some(GasketStyle::ORing);
     let mut evaluator = evaluator(snapshot, &labelled_document());
@@ -1965,9 +1867,7 @@ fn o_ring_magnetic_rail_ignores_nominal_gasket_support_footprints() {
 
 #[test]
 fn mirror_partner_respects_pair_feature_membership_and_partner_feature_ids() {
-    let profile = MagneticRailProfile::Bar {
-        end_cap: MagneticRailEndCap::Square,
-    };
+    let profile = SQUARE_BAR;
     let anchor = |id: &str| MagneticRailAnchor {
         id: id.into(),
         region_id: "region-1".into(),
@@ -2074,18 +1974,9 @@ fn mirror_partner_respects_pair_feature_membership_and_partner_feature_ids() {
 
 #[test]
 fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() {
-    let spec = rail_spec(MagneticRailProfile::Bar {
-        end_cap: MagneticRailEndCap::Square,
-    });
+    let spec = rail_spec(SQUARE_BAR);
     let (mut evaluator, draft, _) = compiled_magnetic_draft(spec);
-    let rail = draft
-        .candidates
-        .iter()
-        .find_map(|c| match &c.item {
-            PlacementItem::MagneticRail { rail } => Some(rail.clone()),
-            _ => None,
-        })
-        .expect("compiled rail");
+    let rail = first_rail(&draft);
     let run =
         crate::mechanical::gasket::straight_rail_runs(&rail.region_id, &evaluator.snapshot.tracks);
     let (straight, _) =
@@ -2154,18 +2045,8 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
 
     // Sub-min_len boundary: leave a span of `min_len - 5e-7` (passes `b - a + 1e-6 >= min_len`)
     // that fails `eval_span` via a partner-half keepout; must return None without clamping panics.
-    let (mut boundary_ev, boundary_draft, _) =
-        compiled_magnetic_draft(rail_spec(MagneticRailProfile::Bar {
-            end_cap: MagneticRailEndCap::Square,
-        }));
-    let boundary_rail = boundary_draft
-        .candidates
-        .iter()
-        .find_map(|c| match &c.item {
-            PlacementItem::MagneticRail { rail } => Some(rail.clone()),
-            _ => None,
-        })
-        .expect("boundary rail");
+    let (mut boundary_ev, boundary_draft, _) = compiled_magnetic_draft(rail_spec(SQUARE_BAR));
+    let boundary_rail = first_rail(&boundary_draft);
     let runs_b = crate::mechanical::gasket::straight_rail_runs(
         &boundary_rail.region_id,
         &boundary_ev.snapshot.tracks,
@@ -2261,9 +2142,7 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
         carrier: GasketCarrier::Pcb,
         plate_mode: PlateMode::Plateless,
         compression: GasketCompressionSpec::poron_default(),
-        closure: rail_spec(MagneticRailProfile::Bar {
-            end_cap: MagneticRailEndCap::Square,
-        }),
+        closure: rail_spec(SQUARE_BAR),
         tuning: GasketTuningSpec::default(),
         pad: GasketPadSpec::default(),
         two_piece: None,
@@ -2286,14 +2165,7 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
     );
     let o_ring_draft =
         PlacementDraft::from_resolved(&o_ring_inputs.configuration, &o_ring_resolved);
-    let o_ring_rail = o_ring_draft
-        .candidates
-        .iter()
-        .find_map(|c| match &c.item {
-            PlacementItem::MagneticRail { rail } => Some(rail.clone()),
-            _ => None,
-        })
-        .expect("O-ring rail");
+    let o_ring_rail = first_rail(&o_ring_draft);
     let o_ring_filled = o_ring_eval
         .fill_rail_run(&o_ring_draft, &o_ring_rail)
         .expect("O-ring fill_rail_run succeeds");
@@ -2312,9 +2184,7 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
 
 #[test]
 fn removing_rail_keeps_it_suppressed_across_regenerate_unpinned() {
-    let spec = rail_spec(MagneticRailProfile::Bar {
-        end_cap: MagneticRailEndCap::Square,
-    });
+    let spec = rail_spec(SQUARE_BAR);
     let (evaluator, base, _) = compiled_magnetic_draft(spec);
     let suggestions: Vec<PlacementItem> = base.candidates.iter().map(|c| c.item.clone()).collect();
     let removed_id = suggestions
@@ -2885,13 +2755,7 @@ fn battery_flush_to_under_sw9_and_back_clears_sockets_pins_and_restores() {
     let mut sw9_doc = doc.clone();
     sw9_doc.mechanical.as_mut().unwrap().battery = draft.battery().cloned();
     let sw9_compiled = crate::mechanical::resolve(&sw9_doc, &contours);
-    let sw9_expected_band = sw9_compiled
-        .live_placement
-        .as_ref()
-        .unwrap()
-        .datums
-        .battery_z_band
-        .unwrap();
+    let sw9_expected_band = compiled_battery_band(&sw9_compiled);
 
     // Remove the mount at (80, 35) while testing switch clearance, then re-test with peer mount.
     draft.remove("m_deep");
@@ -2957,13 +2821,7 @@ fn battery_flush_to_under_sw9_and_back_clears_sockets_pins_and_restores() {
     let mut sw10_doc = doc.clone();
     sw10_doc.mechanical.as_mut().unwrap().battery = draft.battery().cloned();
     let sw10_compiled = crate::mechanical::resolve(&sw10_doc, &contours);
-    let sw10_expected_band = sw10_compiled
-        .live_placement
-        .as_ref()
-        .unwrap()
-        .datums
-        .battery_z_band
-        .unwrap();
+    let sw10_expected_band = compiled_battery_band(&sw10_compiled);
 
     let sw10_eval = evaluate_battery(&mut ev, &draft);
     assert!(
@@ -3118,13 +2976,7 @@ fn battery_foam_and_wedge_37deg_nonzero_origin_match_compiler_resolve() {
     let mut moved_doc_a = doc_a.clone();
     moved_doc_a.mechanical.as_mut().unwrap().battery = draft_a.battery().cloned();
     let compiled_a = crate::mechanical::resolve(&moved_doc_a, &contours_a);
-    let expected_band_a = compiled_a
-        .live_placement
-        .as_ref()
-        .unwrap()
-        .datums
-        .battery_z_band
-        .unwrap();
+    let expected_band_a = compiled_battery_band(&compiled_a);
     assert_close(geom_a.z_band.0, expected_band_a.0);
     assert_close(geom_a.z_band.1, expected_band_a.1);
     let growth_a = compiled_a.enclosure_height_mm.unwrap() - base_a.enclosure_height_mm.unwrap();
@@ -3176,13 +3028,7 @@ fn battery_foam_and_wedge_37deg_nonzero_origin_match_compiler_resolve() {
             compiled_b.diagnostics
         );
         assert_eq!(geom_b.pose, compiled_b.battery_pose);
-        let compiled_band = compiled_b
-            .live_placement
-            .as_ref()
-            .unwrap()
-            .datums
-            .battery_z_band
-            .unwrap();
+        let compiled_band = compiled_battery_band(&compiled_b);
         if let Some(p) = geom_b.pose {
             let sz = draft_b.battery().unwrap().size;
             let half_z = 0.5 * sz.x * p.x_axis.z.abs()
@@ -3217,13 +3063,7 @@ fn battery_gasket_travel_and_closure_reach_match_compiler() {
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
 
     // 1. Component sitting inside the gasket travel clearance band above the battery must trigger red hit.
-    let (bat_lo, bat_hi) = assembly
-        .live_placement
-        .as_ref()
-        .unwrap()
-        .datums
-        .battery_z_band
-        .unwrap();
+    let (bat_lo, bat_hi) = compiled_battery_band(&assembly);
     // Gasket clearance = 0.5 + 0.05 = 0.55 above bat_hi. Put a component at (bat_hi + 0.1, bat_hi + 0.45).
     ev.snapshot.keepouts.push(keepout(
         "gasket_swept_ic",
@@ -3286,7 +3126,7 @@ fn battery_sandwich_both_anchors_solid_layer_below_bottom_and_suggestion() {
     cfg1.architecture = EnclosureArchitecture::Sandwich {
         layers: framed_sandwich_layers(),
     };
-    let mut doc1 = switch_document(vec![], vec![]);
+    let mut doc1 = empty_document();
     doc1.mechanical = Some(cfg1.clone());
     let (_, mut ev, draft) = resolved_placement(&doc1, &contours);
     let eval1 = evaluate_battery(&mut ev, &draft);
@@ -3349,7 +3189,7 @@ fn battery_sandwich_both_anchors_solid_layer_below_bottom_and_suggestion() {
             },
         ],
     };
-    let mut doc2 = switch_document(vec![], vec![]);
+    let mut doc2 = empty_document();
     doc2.mechanical = Some(cfg2.clone());
     let (_, mut ev, draft) = resolved_placement(&doc2, &contours);
     let eval2 = evaluate_battery(&mut ev, &draft);
@@ -3602,29 +3442,14 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
     let mut mag_doc = switch_under_doc(rigid_configuration("board"));
     let mag_contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
     let mag_cfg = mag_doc.mechanical.as_mut().unwrap();
-    mag_cfg.architecture = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: boardstudio_model::model::GasketCompressionSpec {
-            free_thickness_mm: 3.0,
-            preload_ratio: 0.25,
-            max_compression_ratio: 0.6,
-            downward_travel_mm: 0.5,
-            tolerance_mm: 0.05,
-            ..boardstudio_model::model::GasketCompressionSpec::poron_default()
-        },
-        closure: CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        },
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    mag_cfg.architecture = pcb_magnet_gasket(GasketCompressionSpec {
+        free_thickness_mm: 3.0,
+        preload_ratio: 0.25,
+        max_compression_ratio: 0.6,
+        downward_travel_mm: 0.5,
+        tolerance_mm: 0.05,
+        ..boardstudio_model::model::GasketCompressionSpec::poron_default()
+    });
     let flush_mag_cell = battery_24x12(v(30.0, 35.0), v(44.0, 35.0));
     mag_cfg.battery = Some(flush_mag_cell.clone());
     let mag_assembly = crate::mechanical::resolve(&mag_doc, &mag_contours);
@@ -3902,22 +3727,7 @@ fn closure_boss_preview_matches_compiled_joints_for_authored_mt_proposal_and_una
 fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
 
-    let gasket_arch = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-        closure: CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        },
-        tuning: Default::default(),
-        pad: Default::default(),
-        two_piece: None,
-    };
+    let gasket_arch = pcb_magnet_gasket(GasketCompressionSpec::poron_default());
 
     let mut left_cfg = rigid_configuration("board");
     left_cfg.architecture = gasket_arch.clone();
@@ -5136,7 +4946,7 @@ fn live_battery_evaluator_unmasks_multi_hits_and_preserves_micro_height_deficit(
     use boardstudio_model::model::KicadSource;
 
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
-    let mut base_doc = switch_document(vec![], vec![]);
+    let mut base_doc = empty_document();
     let mut cfg = rigid_configuration("board");
     let mut cell = battery();
     cell.at = Vec2 { x: 50.0, y: 35.0 };
@@ -5252,7 +5062,7 @@ fn live_battery_evaluator_enforces_battery_named_opening_and_dedups_anonymous_po
     let mut cfg = rigid_configuration("board");
     cfg.battery = Some(cell.clone());
     cfg.openings = Some(vec![opening]);
-    let mut doc = switch_document(vec![], vec![]);
+    let mut doc = empty_document();
     doc.mechanical = Some(cfg.clone());
     let (_, mut ev, draft) = resolved_placement(&doc, &contours);
     let eval = ev.evaluate_item(
@@ -5349,7 +5159,6 @@ fn battery_ranking_keeps_the_controller_but_ignores_retired_hardware() {
 
 #[test]
 fn find_best_battery_placement_validates_against_draft_peers_and_respects_locked_constraints() {
-    use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
     use crate::test_support::battery;
 
     let contours = vec![rectangle(0.0, 0.0, 140.0, 90.0)];
@@ -5375,23 +5184,7 @@ fn find_best_battery_placement_validates_against_draft_peers_and_respects_locked
     doc.mechanical = Some(cfg.clone());
     let (_, mut ev, mut draft) = resolved_placement(&doc, &contours);
 
-    let options = BatterySearchOptions {
-        size: front_bat.size,
-        cable_width: front_bat.cable_width,
-        reference_pose: Some(BatteryReferencePose {
-            at: front_bat.at,
-            angle_deg: 0.0,
-            cable_exit: front_bat.cable_exit,
-        }),
-        allowed_angles_deg: Some(vec![0.0]),
-        locked_local_exit: Some(Vec2 { x: 18.0, y: 0.0 }),
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        search_margin_mm: cfg.clearance,
-        preset: None,
-        allow_dimension_swap: false,
-    };
+    let options = locked_search(&front_bat, 18.0, cfg.clearance);
     let clean = ev.find_best_battery_placement(&draft, &options, None);
     let top_spot = clean.best.expect("finds rear wedge spot").battery;
     assert!(
@@ -5534,7 +5327,6 @@ fn battery_height_map_matches_exact_evaluate_item_across_holes_unknowns_and_draf
 
 #[test]
 fn find_best_battery_placement_continues_past_draft_peer_blocked_finalists() {
-    use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
     use crate::test_support::{battery, rectangle_gasket_fixture};
 
     let (mut doc, contours) = rectangle_gasket_fixture();
@@ -5589,23 +5381,7 @@ fn find_best_battery_placement_continues_past_draft_peer_blocked_finalists() {
         draft.place(PlacementItem::GasketSupport { support: s });
     }
 
-    let options = BatterySearchOptions {
-        size: cell.size,
-        cable_width: cell.cable_width,
-        reference_pose: Some(BatteryReferencePose {
-            at: cell.at,
-            angle_deg: 0.0,
-            cable_exit: cell.cable_exit,
-        }),
-        allowed_angles_deg: Some(vec![0.0]),
-        locked_local_exit: Some(Vec2 { x: 15.0, y: 0.0 }),
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        search_margin_mm: cfg.clearance,
-        preset: None,
-        allow_dimension_swap: false,
-    };
+    let options = locked_search(&cell, 15.0, cfg.clearance);
     let outcome = ev.find_best_battery_placement(&draft, &options, None);
     let best = outcome.best.expect(
         "bounded continuation must discover clear placement after Round 1 draft-peer rejections",
@@ -5627,7 +5403,6 @@ fn find_best_battery_placement_continues_past_draft_peer_blocked_finalists() {
 #[test]
 fn find_best_battery_placement_uses_fine_grid_fallback_when_all_coarse_finalists_fail_draft_peers()
 {
-    use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
     use crate::test_support::{battery, definition, part_full};
 
     // 53 x 61 mm board keeps X inset = 6.5 so every 4 mm coarse and 1 mm refined X sample is
@@ -5730,23 +5505,7 @@ fn find_best_battery_placement_uses_fine_grid_fallback_when_all_coarse_finalists
     draft.place(make_bar("south", 0.0, 0.0, 53.0, 44.15));
     draft.place(make_bar("east", 40.50, 0.0, 53.0, 61.0));
 
-    let options = BatterySearchOptions {
-        size: cell.size,
-        cable_width: cell.cable_width,
-        reference_pose: Some(BatteryReferencePose {
-            at: cell.at,
-            angle_deg: 0.0,
-            cable_exit: cell.cable_exit,
-        }),
-        allowed_angles_deg: Some(vec![0.0]),
-        locked_local_exit: Some(Vec2 { x: 0.0, y: 0.0 }),
-        recess_in_wedge: true,
-        follow_underside: false,
-        recess_in_floor: false,
-        search_margin_mm: cfg.clearance,
-        preset: None,
-        allow_dimension_swap: false,
-    };
+    let options = locked_search(&cell, 0.0, cfg.clearance);
 
     // Confirm starting coarse point (26.5, 50.5) is base-clear yet draft-blocked against `west`,
     // and verify the off-coarse pocket (27.75, 50.80769) is clear in the full draft.
@@ -5851,7 +5610,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
     // 1. Local half: move ONLY mount into CNC annulus (inner edge 41.5: outside 41.3 keepout, inside 41.7213 pocket).
     let local_mount = mount("m_local", v(20.0, 50.0), 2.0, 4.4, Some(2.0));
     let local_cfg = cnc_cfg_with(v(50.0, 35.0), v(62.0, 35.0), local_mount.clone());
-    let mut local_doc = switch_document(vec![], vec![]);
+    let mut local_doc = empty_document();
     local_doc.mechanical = Some(local_cfg.clone());
     let (local_asm, mut ev, mut draft) = resolved_placement(&local_doc, &contours);
     assert!(!local_asm.generation_blocked, "{:?}", local_asm.diagnostics);
@@ -5894,7 +5653,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
     left_cfg.mounts = vec![m_shared_mount.clone()];
     left_cfg.closure_mounts = None;
     left_cfg.battery = None;
-    let mut left_doc = switch_document(vec![], vec![]);
+    let mut left_doc = empty_document();
     left_doc.mechanical = Some(left_cfg.clone());
     let left_asm = crate::mechanical::resolve(&left_doc, &contours);
     assert!(!left_asm.generation_blocked, "{:?}", left_asm.diagnostics);
@@ -5905,7 +5664,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
         ..m_shared_mount.clone()
     };
     let right_cfg = cnc_cfg_with(v(50.0, 35.0), v(62.0, 35.0), right_mount);
-    let mut right_doc = switch_document(vec![], vec![]);
+    let mut right_doc = empty_document();
     right_doc.mechanical = Some(right_cfg.clone());
     let right_asm = crate::mechanical::resolve(&right_doc, &contours);
     assert!(!right_asm.generation_blocked, "{:?}", right_asm.diagnostics);

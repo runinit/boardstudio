@@ -118,14 +118,10 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
             };
             let stock_top = floor_value + 4.0;
             body.body.ops = vec![
-                BodyOp::Extrude {
-                    id: "stock".into(),
-                    outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
-                    holes: vec![],
-                    z_min: 0.0,
-                    z_max: stock_top,
-                    semantic: None,
-                },
+                super::stock(
+                    ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+                    stock_top,
+                ),
                 BodyOp::UnionCylinder {
                     id: "boss:boss".into(),
                     at: mount_at,
@@ -189,14 +185,10 @@ fn process_rules_cover_heat_set_taps_powder_and_side_access() {
         body.body.thickness = 8.0;
         body.body.role = BodyRole::BottomCase;
         body.body.ops = vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 8.0,
-                semantic: None,
-            },
+            super::stock(
+                ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+                8.0,
+            ),
             BodyOp::SubtractPrism {
                 id: "opening:0".into(),
                 ring: ExactRing::from_polygon(&rectangle(-2.0, 10.0, 3.0, 20.1).points),
@@ -322,14 +314,10 @@ fn cnc_pocket_depth_and_radius_are_checked_independently() {
         ] {
             let stock_top = 3.0 + depth;
             body.body.ops = vec![
-                BodyOp::Extrude {
-                    id: "stock".into(),
-                    outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
-                    holes: vec![],
-                    z_min: 0.0,
-                    z_max: stock_top,
-                    semantic: None,
-                },
+                super::stock(
+                    ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+                    stock_top,
+                ),
                 BodyOp::SubtractPrism {
                     id: "cavity:0".into(),
                     ring: pocket_ring(5.0, 5.0, 45.0, 45.0, radius),
@@ -955,14 +943,7 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
     let bad_floor = check_ops_case(
         BodyRole::BottomCase,
         vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: rect_ring(0.0, 0.0, 40.0, 24.0),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 6.0,
-                semantic: None,
-            },
+            super::stock(rect_ring(0.0, 0.0, 40.0, 24.0), 6.0),
             BodyOp::SubtractPrism {
                 id: "cavity-0".into(),
                 ring: rect_ring(2.0, 2.0, 18.0, 14.0),
@@ -1017,14 +998,7 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
     let out_of_stock = check_ops_case(
         BodyRole::BottomCase,
         vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: rect_ring(0.0, 0.0, 40.0, 24.0),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 6.0,
-                semantic: None,
-            },
+            super::stock(rect_ring(0.0, 0.0, 40.0, 24.0), 6.0),
             BodyOp::SubtractPrism {
                 id: "magnet-rail-lower:oob".into(),
                 ring: stadium_ring(20.0, 6.0, 20.0, 3.2, false),
@@ -1082,14 +1056,7 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
     let bad_insert = check_ops_case(
         BodyRole::BottomCase,
         vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: rect_ring(0.0, 0.0, 30.0, 30.0),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 6.0,
-                semantic: None,
-            },
+            super::stock(rect_ring(0.0, 0.0, 30.0, 30.0), 6.0),
             BodyOp::SubtractCylinder {
                 id: "insert:thin".into(),
                 at: Vec2 { x: 15.0, y: 15.0 },
@@ -1109,14 +1076,7 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
     let bad_tap = check_ops_case(
         BodyRole::TopCase,
         vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: rect_ring(0.0, 0.0, 30.0, 30.0),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 6.0,
-                semantic: None,
-            },
+            super::stock(rect_ring(0.0, 0.0, 30.0, 30.0), 6.0),
             BodyOp::SubtractCylinder {
                 id: "tap:thin".into(),
                 at: Vec2 { x: 15.0, y: 15.0 },
@@ -1137,14 +1097,7 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
     let valid_bottom = check_ops_case(
         BodyRole::BottomCase,
         vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: rect_ring(0.0, 0.0, 50.0, 30.0),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 6.0,
-                semantic: None,
-            },
+            super::stock(rect_ring(0.0, 0.0, 50.0, 30.0), 6.0),
             BodyOp::SubtractCylinder {
                 id: "magnet-pocket-lower:ok".into(),
                 at: Vec2 { x: 12.0, y: 15.0 },
@@ -1202,14 +1155,7 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
         body.body.id = "top-case".into();
         body.body.role = BodyRole::TopCase;
         body.body.ops = vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: rect_ring(0.0, 0.0, 30.0, 30.0),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 6.0,
-                semantic: None,
-            },
+            super::stock(rect_ring(0.0, 0.0, 30.0, 30.0), 6.0),
             BodyOp::SubtractCylinder {
                 id: "insert:c1".into(),
                 at: Vec2 { x: 15.0, y: 15.0 },
@@ -1242,14 +1188,7 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
     let clipped_floor = check_ops_case(
         BodyRole::BottomCase,
         vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: rect_ring(0.0, 0.0, 40.0, 24.0),
-                holes: vec![],
-                z_min: 0.0,
-                z_max: 6.0,
-                semantic: None,
-            },
+            super::stock(rect_ring(0.0, 0.0, 40.0, 24.0), 6.0),
             BodyOp::SubtractCylinder {
                 id: "magnet-pocket-lower:clipped".into(),
                 at: Vec2 { x: 20.0, y: 12.0 },

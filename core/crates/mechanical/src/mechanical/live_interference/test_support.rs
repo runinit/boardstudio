@@ -1,10 +1,11 @@
 //! Shared live-interference fixtures built on [`crate::test_support`].
 
 use super::super::placement_draft::{
-    PlacementCandidate, PlacementDraft, PlacementEvaluator, PlacementItem,
+    MirrorPartner, PlacementCandidate, PlacementDraft, PlacementEvaluator, PlacementItem,
 };
 use super::super::{LiveClearanceSnapshot, MechanicalInputs, build_live_snapshot};
 use crate::geometry2d::{add, points_bounds};
+use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
 use crate::mechanical::keepouts::{Keepout, KeepoutKind};
@@ -431,4 +432,81 @@ pub fn split_pair_rigid_fixture(
     ));
     features::validate(&doc).expect("valid split rigid fixture");
     (doc, board_contours)
+}
+
+pub const SQUARE_BAR: MagneticRailProfile = MagneticRailProfile::Bar {
+    end_cap: MagneticRailEndCap::Square,
+};
+
+pub fn right_partner(mapping: Pose2) -> MirrorPartner {
+    MirrorPartner {
+        instance_id: "right".into(),
+        mapping,
+        feature_links: Default::default(),
+        local_only_features: Default::default(),
+    }
+}
+
+pub fn first_rail(draft: &PlacementDraft) -> ResolvedMagneticRail {
+    draft
+        .candidates
+        .iter()
+        .find_map(|c| match &c.item {
+            PlacementItem::MagneticRail { rail } => Some(rail.clone()),
+            _ => None,
+        })
+        .expect("compiled rail")
+}
+
+pub fn pcb_magnet_gasket(compression: GasketCompressionSpec) -> EnclosureArchitecture {
+    EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression,
+        closure: CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        },
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    }
+}
+
+pub fn compiled_battery_band(assembly: &MechanicalAssembly) -> (f64, f64) {
+    assembly
+        .live_placement
+        .as_ref()
+        .unwrap()
+        .datums
+        .battery_z_band
+        .unwrap()
+}
+
+pub fn locked_search(
+    cell: &MechanicalBattery,
+    exit_x: f64,
+    clearance: f64,
+) -> BatterySearchOptions {
+    BatterySearchOptions {
+        size: cell.size,
+        cable_width: cell.cable_width,
+        reference_pose: Some(BatteryReferencePose {
+            at: cell.at,
+            angle_deg: 0.0,
+            cable_exit: cell.cable_exit,
+        }),
+        allowed_angles_deg: Some(vec![0.0]),
+        locked_local_exit: Some(Vec2 { x: exit_x, y: 0.0 }),
+        recess_in_wedge: true,
+        follow_underside: false,
+        recess_in_floor: false,
+        search_margin_mm: clearance,
+        preset: None,
+        allow_dimension_swap: false,
+    }
 }

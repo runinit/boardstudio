@@ -182,7 +182,7 @@ fn classify(gap: f64, required: f64, amber_shortfall: bool) -> Option<(f64, bool
     }
 }
 
-fn blocker_kind(kind: KeepoutKind, is_mount_owner: bool) -> LiveBlockerKind {
+pub(super) fn blocker_kind(kind: KeepoutKind, is_mount_owner: bool) -> LiveBlockerKind {
     match kind {
         KeepoutKind::SwitchCutout | KeepoutKind::SwitchHousing | KeepoutKind::SwitchPin => {
             LiveBlockerKind::Switch

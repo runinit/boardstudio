@@ -2666,18 +2666,7 @@ impl PlacementEvaluator {
                 None,
             ),
         };
-        if let (
-            PlacementItem::Mount { mount, collection },
-            Some(PlacementGeometry::ScrewBore(bore)),
-        ) = (eval_item, &geometry)
-        {
-            if *collection == MountCollection::Closure
-                && let Some(hit) = Self::pcb_hit_on(&self.snapshot, mount, bore)
-            {
-                obstacles.push(hit);
-            }
-            Self::kernel_center_checks_on(&self.snapshot, mount, &mut obstacles);
-        }
+        Self::append_bore_checks(&self.snapshot, eval_item, geometry.as_ref(), &mut obstacles);
         // Moving any active mount onto the battery envelope must attribute the
         // blocking conflict to that moved mount regardless of boss Z span.
         if let PlacementItem::Mount { mount, .. } = eval_item
@@ -2703,26 +2692,25 @@ impl PlacementEvaluator {
         if let Some(mirror) = self.mirror.as_ref()
             && let Some(mut mirrored_item) = mirror.project_for_partner(partner_source)
         {
+            let unavailable = |reason: &str| PlacementObstacle {
+                blocker_id: "partner-clearance-unavailable".into(),
+                kind: PlacementObstacleKind::CaseWall,
+                label: partner_unavailable_label(reason),
+                deficit_mm: 1.0,
+                near: false,
+                qualitative: true,
+                marker_pose: MarkerPose {
+                    at: item.at(),
+                    z: self.snapshot.pcb_bottom,
+                },
+            };
             match &mut self.mirror_snapshot {
                 MirrorSnapshotState::Loaded(partner_snapshot)
                     if (partner_snapshot.config.is_some()
                         || materializing_linked_rigid_closure)
                         && partner_snapshot.accepted_floor_z().is_none() =>
                 {
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "partner-clearance-unavailable".into(),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: partner_unavailable_label(
-                            "partner enclosure floor datum is unavailable",
-                        ),
-                        deficit_mm: 1.0,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: item.at(),
-                            z: self.snapshot.pcb_bottom,
-                        },
-                    });
+                    obstacles.push(unavailable("partner enclosure floor datum is unavailable"));
                 }
                 MirrorSnapshotState::Loaded(partner_snapshot) => {
                     if !materializing_linked_rigid_closure {
@@ -2734,50 +2722,44 @@ impl PlacementEvaluator {
                     }
                     let partner_hits =
                         evaluate(partner_snapshot, &mirrored_item.drag_target(), &[]);
-                    let mut partner_obstacles = Vec::new();
-                    for hit in partner_hits {
-                        let mut obstacle = Self::attribute_on(
-                            &self.labels,
-                            partner_snapshot,
-                            &mirror.instance_id,
-                            &mirrored_item,
-                            hit,
-                        );
-                        obstacle.label = format!("Partner half · {}", obstacle.label);
-                        partner_obstacles.push(obstacle);
-                    }
+                    let mut partner_obstacles: Vec<_> = partner_hits
+                        .into_iter()
+                        .map(|hit| {
+                            Self::attribute_on(
+                                &self.labels,
+                                partner_snapshot,
+                                &mirror.instance_id,
+                                &mirrored_item,
+                                hit,
+                            )
+                        })
+                        .collect();
                     let geometry = Self::geometry_for_snapshot(
                         partner_snapshot,
                         &mirrored_item,
                         &mirror.instance_id,
                     );
-                    if let (
-                        PlacementItem::Mount { mount, collection },
-                        Some(PlacementGeometry::ScrewBore(bore)),
-                    ) = (&mirrored_item, &geometry)
-                    {
-                        let mut partner_extra = Vec::new();
-                        if *collection == MountCollection::Closure
-                            && let Some(hit) = Self::pcb_hit_on(partner_snapshot, mount, bore)
-                        {
-                            partner_extra.push(hit);
-                        }
-                        Self::kernel_center_checks_on(partner_snapshot, mount, &mut partner_extra);
-                        for mut obstacle in partner_extra {
-                            obstacle.label = format!("Partner half · {}", obstacle.label);
-                            partner_obstacles.push(obstacle);
-                        }
-                    }
+                    // Partner center checks add independent hits, even when the live pass hit the same wall.
+                    let mut extra = Vec::new();
+                    Self::append_bore_checks(
+                        partner_snapshot,
+                        &mirrored_item,
+                        geometry.as_ref(),
+                        &mut extra,
+                    );
+                    partner_obstacles.extend(extra);
                     if let PlacementItem::Mount { mount, .. } = &mirrored_item
-                        && let Some(mut battery_hit) = Self::mount_battery_access_obstacle(
+                        && let Some(battery_hit) = Self::mount_battery_access_obstacle(
                             partner_snapshot,
                             mount,
                             &partner_obstacles,
                             None,
                         )
                     {
-                        battery_hit.label = format!("Partner half · {}", battery_hit.label);
                         partner_obstacles.push(battery_hit);
+                    }
+                    for obstacle in &mut partner_obstacles {
+                        obstacle.label = format!("Partner half · {}", obstacle.label);
                     }
                     if materializing_linked_rigid_closure
                         && let (
@@ -2833,20 +2815,7 @@ impl PlacementEvaluator {
                     obstacles.extend(partner_obstacles);
                     partner_geometry = geometry;
                 }
-                MirrorSnapshotState::Unavailable(reason) => {
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "partner-clearance-unavailable".into(),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: partner_unavailable_label(reason),
-                        deficit_mm: 1.0,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: item.at(),
-                            z: self.snapshot.pcb_bottom,
-                        },
-                    });
-                }
+                MirrorSnapshotState::Unavailable(reason) => obstacles.push(unavailable(reason)),
                 MirrorSnapshotState::Unset => {
                     align_mirrored_item_to_snapshot(&self.snapshot, &mut mirrored_item);
                     partner_geometry = Self::geometry_for_snapshot(
@@ -2872,6 +2841,26 @@ impl PlacementEvaluator {
         }
     }
 
+    fn append_bore_checks(
+        snapshot: &LiveClearanceSnapshot,
+        item: &PlacementItem,
+        geometry: Option<&PlacementGeometry>,
+        obstacles: &mut Vec<PlacementObstacle>,
+    ) {
+        if let (
+            PlacementItem::Mount { mount, collection },
+            Some(PlacementGeometry::ScrewBore(bore)),
+        ) = (item, geometry)
+        {
+            if *collection == MountCollection::Closure
+                && let Some(hit) = Self::pcb_hit_on(snapshot, mount, bore)
+            {
+                obstacles.push(hit);
+            }
+            Self::kernel_center_checks_on(snapshot, mount, obstacles);
+        }
+    }
+
     fn append_battery_fit_obstacles(
         labels: &ObstacleLabels,
         snapshot: &LiveClearanceSnapshot,
@@ -2882,31 +2871,45 @@ impl PlacementEvaluator {
         obstacles: &mut Vec<PlacementObstacle>,
     ) {
         let z_mid = (fit.physical_z_band.0 + fit.physical_z_band.1) / 2.0;
+        let wall = |blocker_id: String, label: String, z: f64| PlacementObstacle {
+            blocker_id,
+            kind: PlacementObstacleKind::CaseWall,
+            label,
+            deficit_mm: 1.0,
+            near: false,
+            qualitative: true,
+            marker_pose: MarkerPose { at: battery.at, z },
+        };
+        let floor_stock = |id, label, required: f64, stock: Option<f64>| PlacementObstacle {
+            deficit_mm: stock.map_or_else(|| required.max(1.0), |mm| (required - mm).max(1e-3)),
+            qualitative: stock.is_none(),
+            ..wall(id, label, fit.floor_z)
+        };
+        let attributed = |owner: &str, kind, z| {
+            let interference = LiveInterference {
+                target_id: BATTERY_ITEM_ID.into(),
+                blocker_id: super::geometry::normalized_keepout_blocker_id(owner, kind),
+                kind: super::geometry::blocker_kind(kind, false),
+                deficit_mm: 1.0,
+                near: false,
+                marker_pose: MarkerPose { at: battery.at, z },
+            };
+
+            let mut obs = Self::attribute_on(labels, snapshot, board_id, item, interference);
+            obs.qualitative = true;
+            obs
+        };
         for finding in &fit.findings {
-            match &finding.reason {
+            let obstacle = match &finding.reason {
                 BatteryBlockReason::PocketFloor {
                     stock_mm,
                     required_mm,
-                } => {
-                    let measured = stock_mm.is_finite();
-                    let deficit_mm = if measured {
-                        (required_mm - stock_mm).max(1e-3)
-                    } else {
-                        required_mm.max(1.0)
-                    };
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "pocket-floor".into(),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: "pocket floor".into(),
-                        deficit_mm,
-                        near: false,
-                        qualitative: !measured,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: fit.floor_z,
-                        },
-                    });
-                }
+                } => floor_stock(
+                    "pocket-floor".into(),
+                    "pocket floor".into(),
+                    *required_mm,
+                    stock_mm.is_finite().then_some(*stock_mm),
+                ),
                 BatteryBlockReason::WeightOverlap {
                     weight_id,
                     exposed,
@@ -2918,137 +2921,69 @@ impl PlacementEvaluator {
                         && !*fastener_overlap
                         && remaining_web_mm.is_finite()
                         && *remaining_web_mm < *required_mm;
-                    let deficit_mm = if measured {
-                        (required_mm - remaining_web_mm).max(1e-3)
-                    } else {
-                        required_mm.max(1.0)
-                    };
                     let label = if *fastener_overlap {
                         format!("weight bay {weight_id} fasteners")
                     } else {
                         format!("weight bay {weight_id}")
                     };
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: format!("weight:{weight_id}"),
-                        kind: PlacementObstacleKind::CaseWall,
+
+                    floor_stock(
+                        format!("weight:{weight_id}"),
                         label,
-                        deficit_mm,
-                        near: false,
-                        qualitative: !measured,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: fit.floor_z,
-                        },
-                    });
+                        *required_mm,
+                        measured.then_some(*remaining_web_mm),
+                    )
                 }
                 BatteryBlockReason::BadgeOverlap {
                     badge_id,
                     remaining_web_mm,
                     required_mm,
-                } => {
-                    let measured = remaining_web_mm.is_finite();
-                    let deficit_mm = if measured {
-                        (required_mm - remaining_web_mm).max(1e-3)
-                    } else {
-                        required_mm.max(1.0)
-                    };
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: format!("badge:{badge_id}"),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: format!("bottom badge {badge_id}"),
-                        deficit_mm,
-                        near: false,
-                        qualitative: !measured,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: fit.floor_z,
-                        },
-                    });
-                }
+                } => floor_stock(
+                    format!("badge:{badge_id}"),
+                    format!("bottom badge {badge_id}"),
+                    *required_mm,
+                    remaining_web_mm.is_finite().then_some(*remaining_web_mm),
+                ),
                 BatteryBlockReason::ClosureReach(message) => {
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "closure-reach".into(),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: message.clone(),
-                        deficit_mm: 1.0,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: fit.floor_z,
-                        },
-                    });
+                    wall("closure-reach".into(), message.clone(), fit.floor_z)
                 }
-                BatteryBlockReason::SandwichLayer(layer_id) => {
+                BatteryBlockReason::SandwichLayer(layer_id)
+                | BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
+                    let label =
+                        if matches!(finding.reason, BatteryBlockReason::SandwichOccupiedLayer(_)) {
+                            format!("Solid layer '{layer_id}' intersects PCB or components")
+                        } else {
+                            format!("sandwich layer {layer_id}")
+                        };
                     let deficit_mm = finding
                         .suggestion
                         .as_ref()
                         .map_or(1.0, |s| s.additional_mm.max(1e-3));
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: format!("sandwich-layer:{layer_id}"),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: format!("sandwich layer {layer_id}"),
+
+                    PlacementObstacle {
                         deficit_mm,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: z_mid,
-                        },
-                    });
+                        ..wall(format!("sandwich-layer:{layer_id}"), label, z_mid)
+                    }
                 }
-                BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
-                    let deficit_mm = finding
-                        .suggestion
-                        .as_ref()
-                        .map_or(1.0, |s| s.additional_mm.max(1e-3));
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: format!("sandwich-layer:{layer_id}"),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: format!("Solid layer '{layer_id}' intersects PCB or components"),
-                        deficit_mm,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: z_mid,
-                        },
-                    });
-                }
-                BatteryBlockReason::BelowBottom => {
-                    let deficit_mm = (fit.deepest_bottom_z - fit.physical_z_band.0).max(1e-3);
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "sandwich-bottom".into(),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: "case bottom".into(),
-                        deficit_mm,
-                        near: false,
-                        qualitative: false,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: fit.deepest_bottom_z,
-                        },
-                    });
-                }
-                BatteryBlockReason::InvalidDatums => {
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "datums".into(),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: "enclosure stack datums".into(),
-                        deficit_mm: 1.0,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: fit.floor_z,
-                        },
-                    });
-                }
+                BatteryBlockReason::BelowBottom => PlacementObstacle {
+                    deficit_mm: (fit.deepest_bottom_z - fit.physical_z_band.0).max(1e-3),
+                    qualitative: false,
+                    ..wall(
+                        "sandwich-bottom".into(),
+                        "case bottom".into(),
+                        fit.deepest_bottom_z,
+                    )
+                },
+                BatteryBlockReason::InvalidDatums => wall(
+                    "datums".into(),
+                    "enclosure stack datums".into(),
+                    fit.floor_z,
+                ),
                 BatteryBlockReason::Containment
                 | BatteryBlockReason::ExitContainment
                 | BatteryBlockReason::CableContainment
                 | BatteryBlockReason::PocketContainment => {
-                    if !obstacles.iter().any(|o| {
+                    if obstacles.iter().any(|o| {
                         !o.near
                             && matches!(
                                 o.kind,
@@ -3057,97 +2992,25 @@ impl PlacementEvaluator {
                                     | PlacementObstacleKind::CutoutHole
                             )
                     }) {
-                        obstacles.push(PlacementObstacle {
-                            blocker_id: "case-wall".into(),
-                            kind: PlacementObstacleKind::CaseWall,
-                            label: "case wall".into(),
-                            deficit_mm: 1.0,
-                            near: false,
-                            qualitative: true,
-                            marker_pose: MarkerPose {
-                                at: battery.at,
-                                z: z_mid,
-                            },
-                        });
+                        continue;
                     }
+                    wall("case-wall".into(), "case wall".into(), z_mid)
                 }
-                BatteryBlockReason::InvalidDimensions => {
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "battery-dimensions".into(),
-                        kind: PlacementObstacleKind::CaseWall,
-                        label: "invalid battery dimensions".into(),
-                        deficit_mm: 1.0,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: 0.0,
-                        },
-                    });
-                }
+                BatteryBlockReason::InvalidDimensions => wall(
+                    "battery-dimensions".into(),
+                    "invalid battery dimensions".into(),
+                    0.0,
+                ),
                 BatteryBlockReason::MountOverlap(mount_id) => {
-                    if !obstacles
+                    if obstacles
                         .iter()
                         .any(|o| !o.near && o.blocker_id == *mount_id)
                     {
-                        obstacles.push(PlacementObstacle {
-                            blocker_id: mount_id.clone(),
-                            kind: PlacementObstacleKind::SiblingMount,
-                            label: "screw mount".into(),
-                            deficit_mm: 1.0,
-                            near: false,
-                            qualitative: true,
-                            marker_pose: MarkerPose {
-                                at: battery.at,
-                                z: z_mid,
-                            },
-                        });
+                        continue;
                     }
-                }
-                BatteryBlockReason::UnknownObstacle {
-                    owner_id,
-                    kind,
-                    reason,
-                } => {
-                    let blocker_id =
-                        super::geometry::normalized_keepout_blocker_id(owner_id, *kind);
-                    let interference = LiveInterference {
-                        target_id: BATTERY_ITEM_ID.into(),
-                        blocker_id,
-                        kind: match kind {
-                            KeepoutKind::SwitchCutout
-                            | KeepoutKind::SwitchHousing
-                            | KeepoutKind::SwitchPin => LiveBlockerKind::Switch,
-                            KeepoutKind::HotswapSocket => LiveBlockerKind::HotswapSocket,
-                            KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume => {
-                                LiveBlockerKind::Component
-                            }
-                            KeepoutKind::Stabilizer => LiveBlockerKind::Stabilizer,
-                            KeepoutKind::BatteryAndCable => LiveBlockerKind::Battery,
-                            KeepoutKind::PortAccessCorridor => LiveBlockerKind::Port,
-                            KeepoutKind::KeycapEnvelope => LiveBlockerKind::KeycapEnvelope,
-                            KeepoutKind::ExistingHardware => LiveBlockerKind::Component,
-                        },
-                        deficit_mm: 1.0,
-                        near: false,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: z_mid,
-                        },
-                    };
-                    let mut obs =
-                        Self::attribute_on(labels, snapshot, board_id, item, interference);
-                    obs.qualitative = true;
-                    if matches!(reason, UnknownObstacleReason::MissingGeometry) {
-                        obs.label = format!("{} (missing height)", obs.label);
-                    }
-                    if let Some(existing) = obstacles
-                        .iter_mut()
-                        .find(|o| !o.near && o.blocker_id == obs.blocker_id && o.kind == obs.kind)
-                    {
-                        *existing = obs;
-                    } else {
-                        obstacles.push(obs);
+                    PlacementObstacle {
+                        kind: PlacementObstacleKind::SiblingMount,
+                        ..wall(mount_id.clone(), "screw mount".into(), z_mid)
                     }
                 }
                 BatteryBlockReason::ExceedsMaxHeight {
@@ -3158,57 +3021,51 @@ impl PlacementEvaluator {
                     let excess = (required_mm - limit_mm).max(0.0);
                     let excess_text = format_mm_for_violation(excess, *required_mm, *limit_mm);
                     let limit_text = format_mm_for_violation(*limit_mm, *required_mm, *limit_mm);
-                    obstacles.push(PlacementObstacle {
-                        blocker_id: "max-height".into(),
+
+                    PlacementObstacle {
                         kind: PlacementObstacleKind::CaseExterior,
-                        label: format!("exceeds {limit_text} mm height limit (+{excess_text} mm)"),
                         deficit_mm: excess,
-                        near: false,
-                        qualitative: true,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: fit.deepest_bottom_z,
-                        },
-                    });
+                        ..wall(
+                            "max-height".into(),
+                            format!("exceeds {limit_text} mm height limit (+{excess_text} mm)"),
+                            fit.deepest_bottom_z,
+                        )
+                    }
+                }
+                BatteryBlockReason::UnknownObstacle {
+                    owner_id,
+                    kind,
+                    reason,
+                } => {
+                    let mut obs = attributed(owner_id, *kind, z_mid);
+                    if matches!(reason, UnknownObstacleReason::MissingGeometry) {
+                        obs.label = format!("{} (missing height)", obs.label);
+                    }
+                    if let Some(existing) = obstacles
+                        .iter_mut()
+                        .find(|o| !o.near && o.blocker_id == obs.blocker_id && o.kind == obs.kind)
+                    {
+                        *existing = obs;
+                        continue;
+                    }
+                    obs
                 }
                 BatteryBlockReason::ObstacleIntersection(hit) => {
-                    let blocker_id =
-                        super::geometry::normalized_keepout_blocker_id(&hit.owner_id, hit.kind);
-                    let interference = LiveInterference {
-                        target_id: BATTERY_ITEM_ID.into(),
-                        blocker_id,
-                        kind: match hit.kind {
-                            KeepoutKind::SwitchCutout
-                            | KeepoutKind::SwitchHousing
-                            | KeepoutKind::SwitchPin => LiveBlockerKind::Switch,
-                            KeepoutKind::HotswapSocket => LiveBlockerKind::HotswapSocket,
-                            KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume => {
-                                LiveBlockerKind::Component
-                            }
-                            KeepoutKind::Stabilizer => LiveBlockerKind::Stabilizer,
-                            KeepoutKind::BatteryAndCable => LiveBlockerKind::Battery,
-                            KeepoutKind::PortAccessCorridor => LiveBlockerKind::Port,
-                            KeepoutKind::KeycapEnvelope => LiveBlockerKind::KeycapEnvelope,
-                            KeepoutKind::ExistingHardware => LiveBlockerKind::Component,
-                        },
-                        deficit_mm: 1.0,
-                        near: false,
-                        marker_pose: MarkerPose {
-                            at: battery.at,
-                            z: (hit.z_range.0 + hit.z_range.1) / 2.0,
-                        },
-                    };
-                    let mut obs =
-                        Self::attribute_on(labels, snapshot, board_id, item, interference);
-                    obs.qualitative = true;
-                    if !obstacles
+                    let obs = attributed(
+                        &hit.owner_id,
+                        hit.kind,
+                        (hit.z_range.0 + hit.z_range.1) / 2.0,
+                    );
+                    if obstacles
                         .iter()
                         .any(|o| !o.near && o.blocker_id == obs.blocker_id && o.kind == obs.kind)
                     {
-                        obstacles.push(obs);
+                        continue;
                     }
+                    obs
                 }
-            }
+            };
+            obstacles.push(obstacle);
         }
     }
 
