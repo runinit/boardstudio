@@ -104,7 +104,7 @@ pub(crate) fn use_canvas_surface(
     mount: EventHandler<MountedEvent>,
     keyboard: impl FnMut(KeyboardEvent) + Clone + 'static,
     key_up: impl FnMut(KeyboardEvent) + Clone + 'static,
-) -> CanvasEventHandlers {
+) -> (CanvasEventHandlers, LayoutPointer) {
     let (s, ver) = (&ctx.surface, ctx.interaction_version);
     let wheel_pending: WheelCoalescerSlot =
         use_hook(|| Rc::new(RefCell::new(WheelZoomCoalescer::new())));
@@ -120,7 +120,15 @@ pub(crate) fn use_canvas_surface(
     let lost_capture = use_cancel_callback(inp, ver, true);
     let c1 = Rc::new(ctx);
     let (c2, c3) = (c1.clone(), c1.clone());
-    CanvasEventHandlers {
+    let matrix = c1.clone();
+    let part = c1.clone();
+    let outline = c1.clone();
+    let pointer = LayoutPointer {
+        matrix_pointer_down: use_callback(move |r| matrix.surface.on_down(CanvasHit::Matrix(r))),
+        part_pointer_down: use_callback(move |r| part.surface.on_down(CanvasHit::Part(r))),
+        outline_pointer_down: use_callback(move |ev| outline.surface.on_outline_down(ev)),
+    };
+    let handlers = CanvasEventHandlers {
         mount,
         start_pan: use_callback(move |e| c1.handle_start_pan(e)),
         move_pointer: use_callback(move |e| c2.handle_move(e)),
@@ -130,7 +138,8 @@ pub(crate) fn use_canvas_surface(
         keyboard: use_callback(keyboard),
         key_up: use_callback(key_up),
         wheel: use_callback(wh),
-    }
+    };
+    (handlers, pointer)
 }
 
 fn use_cancel_callback(
@@ -266,54 +275,6 @@ pub(crate) fn make_canvas_gesture_host(host: CanvasGestureHostInput) -> CanvasGe
                 }
             }
         }),
-    }
-}
-
-pub(crate) struct CanvasPointerInput {
-    pub scope: Scope,
-    pub owner: LayoutOwnerIdentity,
-    pub visible_ids: Vec<String>,
-    pub svg: SvgRef,
-    pub bounds: CanvasBounds,
-    pub tree_cell_anchor: AnchorRef,
-    pub transform_inspector: MatrixTransformController,
-    pub layout_target: Option<Signal<Option<String>>>,
-}
-
-pub(crate) fn build_canvas_pointer(input: CanvasPointerInput) -> LayoutPointer {
-    let CanvasPointerInput {
-        scope,
-        owner,
-        visible_ids,
-        svg,
-        bounds,
-        tree_cell_anchor,
-        transform_inspector,
-        layout_target,
-    } = input;
-    let store = boardstudio_web_ui_model::use_app_store();
-    let s = Rc::new(CanvasSurface {
-        runtime: store.runtime(),
-        svg,
-        adapter: use_context(),
-        interaction: use_context(),
-        scope,
-        owner,
-        workspace: store.workspace,
-        bounds,
-        tree_cell_anchor,
-        layout_state: use_context(),
-        transform_inspector: Some(transform_inspector),
-        layout_target,
-        range_ids: Rc::new(visible_ids),
-        placement_snap_guide: store.placement_snap_guide,
-    });
-    let m = s.clone();
-    let o = s.clone();
-    LayoutPointer {
-        matrix_pointer_down: use_callback(move |r| m.on_down(CanvasHit::Matrix(r))),
-        part_pointer_down: use_callback(move |r| s.on_down(CanvasHit::Part(r))),
-        outline_pointer_down: use_callback(move |ev| o.on_outline_down(ev)),
     }
 }
 

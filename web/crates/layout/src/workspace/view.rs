@@ -16,8 +16,7 @@ use crate::objects::{
 };
 use crate::part_placement::PartPlacementSession;
 use crate::workspace::canvas_adapter::{
-    CanvasAdapter, CanvasPointerInput, CanvasSurface, PlacementSessions, build_canvas_pointer,
-    use_canvas_surface,
+    CanvasAdapter, CanvasSurface, PlacementSessions, use_canvas_surface,
 };
 use crate::workspace::input::LayoutInput;
 use crate::workspace::runtime_providers::{
@@ -158,17 +157,6 @@ fn LayoutWorkspaceBody(
     let visible = board_visible_parts(&document, &render_scope.board_id);
     let visible_ids: Vec<String> = visible.iter().map(|part| part.id.clone()).collect();
     let interaction_version = use_signal(|| 0_u64);
-    let pointer = build_canvas_pointer(CanvasPointerInput {
-        scope: render_scope.clone(),
-        owner: owner.clone(),
-        visible_ids: visible_ids.clone(),
-        svg: canvas_out.svg.clone(),
-        bounds: canvas_out.scene_bounds.canvas_bounds(),
-        tree_cell_anchor: bundle.tree_cell_anchor.clone(),
-        transform_inspector: bundle.matrix_transform_inspector.clone(),
-        layout_target: Some(bundle.layout_target),
-    });
-
     let outline_editing = bundle.outline_inspector.as_ref().is_some_and(|d| {
         (d.session.ui.editing_points)() || (d.session.ui.drawing_operation)().is_some()
     });
@@ -183,7 +171,7 @@ fn LayoutWorkspaceBody(
         live_delete,
         placement_snap_guide: store.placement_snap_guide,
     });
-    let handlers = use_canvas_surface(
+    let (handlers, pointer) = use_canvas_surface(
         CanvasAdapter {
             surface: CanvasSurface {
                 runtime: runtime.clone(),
