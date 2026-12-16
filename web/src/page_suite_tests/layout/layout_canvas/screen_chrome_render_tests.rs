@@ -9,8 +9,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 /// A split pair with a detached diode part: left/right 1x1 switch
-/// matrices under a mirror link, plus `d1` placed from the left half
-/// origin so the canvas draws the dim label, the axis note, the ring
+/// matrices under a mirrored pair, plus `d1` placed from the left half
+/// origin so the canvas draws the dim label, the ring
 /// and a part name together.
 fn chrome_fixture() -> (Arc<ProjectDoc>, Arc<SceneDelta>) {
     let mut document = switch_document("chrome", "Chrome", &["matrix/left/r0c0"]);
@@ -80,7 +80,6 @@ fn chrome_badge() -> anchor_badge::AnchorBadge {
 struct ChromeCaseProps {
     document: Arc<ProjectDoc>,
     scene: Arc<SceneDelta>,
-    ghost: SpacingGhost,
     badge: anchor_badge::AnchorBadge,
     view_width: f64,
 }
@@ -97,7 +96,7 @@ fn RenderChromeCase(props: ChromeCaseProps) -> Element {
         svg { width: "800", height: "600", view_box: "{view_box}",
             Scene {
                 source: SceneSource { document: props.document, scene: props.scene, board_id: "board".into() },
-                highlights: SceneHighlights { preview_active: false, accepted_scene: None, spacing_ghost: Some(props.ghost) },
+                highlights: SceneHighlights { preview_active: false, accepted_scene: None },
                 viewport: SceneViewport { view_width_world: props.view_width, surface_width_px: 800.0, focused_half: Some(SplitHalf::Left), anchor_badge: Some(props.badge) },
                 layers: SceneLayers { keys: true, components: true, keycaps: true, footprints: false },
                 selected_ids: Vec::new(), selected_context: None,
@@ -113,18 +112,12 @@ async fn mount_chrome(view_width: f64) -> MountedRoot {
         std::borrow::Cow::Borrowed(_) => document,
         std::borrow::Cow::Owned(resolved) => Arc::new(resolved),
     };
-    let ghost = SpacingGhost {
-        scene: scene.clone(),
-        delta_mm: 10.0,
-        axis_x: 0.0,
-    };
     let root = mount(
         VirtualDom::new_with_props(
             RenderChromeCase,
             ChromeCaseProps {
                 document,
                 scene,
-                ghost,
                 badge: chrome_badge(),
                 view_width,
             },
@@ -187,11 +180,7 @@ async fn labels_hold_eleven_px_across_zooms() {
     let mut real_heights: Vec<Vec<f64>> = Vec::new();
     for view_width in [200.0, 100.0] {
         let root = mount_chrome(view_width).await;
-        for selector in [
-            "[data-focus-label='split']",
-            "[data-ghost-note='spacing']",
-            "[data-part-label]",
-        ] {
+        for selector in ["[data-focus-label='split']", "[data-part-label]"] {
             let px = on_screen(style_world_size(&root, selector), view_width);
             assert!(
                 (px - want).abs() < 0.5,
@@ -199,14 +188,10 @@ async fn labels_hold_eleven_px_across_zooms() {
             );
         }
         real_heights.push(
-            [
-                "[data-focus-label='split']",
-                "[data-ghost-note='spacing']",
-                "[data-part-label]",
-            ]
-            .iter()
-            .map(|selector| bbox_height(&root, selector))
-            .collect(),
+            ["[data-focus-label='split']", "[data-part-label]"]
+                .iter()
+                .map(|selector| bbox_height(&root, selector))
+                .collect(),
         );
         assert!(
             root.query_selector("[data-anchor-chrome='label']")

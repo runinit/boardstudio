@@ -11,9 +11,7 @@ use boardstudio_model::model::{Matrix, MatrixScene, MatrixSceneCell, ProjectDoc,
 use boardstudio_web_ui_model::tree::TreeContext;
 
 use super::matrix_relations::{aggregate_kind_text, follow_text};
-use boardstudio_core_kernel::matrix::layout::{
-    evaluated_part_pose, half_offset, layout_half_offset,
-};
+use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_web_ui_model::split_focus::{SplitHalf, part_half};
 
 /// What the selection is placed from, in world millimetres.
@@ -237,18 +235,10 @@ fn part_badge(
     }
     let selection = evaluated_part_pose(document, part).at;
     let Some(anchor) = part.anchor.as_ref() else {
-        // Detached parts hang off their half origin (the default), like
-        // unanchored matrices; ungrouped parts badge their own base.
+        // Detached parts badge their own base; the label still names the
+        // half origin (the default), like unanchored matrices.
         let half = part_half(document, part_id);
-        let origin = half
-            .and_then(|_| {
-                document
-                    .layouts
-                    .iter()
-                    .find(|layout| layout.part_ids.iter().any(|id| id == part_id))
-                    .and_then(|layout| layout_half_offset(document, &layout.id))
-            })
-            .unwrap_or(selection);
+        let origin = selection;
         let label = half.map_or_else(
             || format!("{} origin · default", part.reference),
             |half| {
@@ -345,12 +335,10 @@ fn matrix_badge(
             label,
         });
     }
-    // Unanchored matrices hang off their half origin (the default), or
-    // the matrix origin where no half frame exists.
+    // Unanchored matrices badge their own origin; the label still names
+    // the half origin (the default) where a half frame exists.
     let half = boardstudio_web_ui_model::split_focus::matrix_half(document, matrix_id);
-    let origin = half
-        .and_then(|_| half_offset(document, matrix_id))
-        .unwrap_or(selection);
+    let origin = selection;
     let label = half.map_or_else(
         || format!("{} origin · default", cx.display_name(matrix_id)),
         |half| {

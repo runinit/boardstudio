@@ -20,12 +20,6 @@ pub(super) fn build_matrix_operation(
         (Field::MatrixDetach, Value::Bool(true)) => Ok(EditOperation::DetachMatrixAnchor {
             matrix_id: matrix.id.clone(),
         }),
-        (Field::MatrixDetachConfirm, Value::Text(local_matrix_id)) => {
-            Ok(EditOperation::DetachMatrixAnchorConfirmed {
-                matrix_id: matrix.id.clone(),
-                local_matrix_id,
-            })
-        }
         (
             Field::MatrixAnchorPick
             | Field::MatrixAnchorMethod

@@ -2,12 +2,11 @@
 
 pub use crate::workspace::canvas::{
     LayoutCanvasScene, MatrixPointerDown, PartPointerDown, SceneHighlights, SceneLayers,
-    SceneSource, SceneViewport, SpacingGhost, part_content_render_count, render_count,
-    reset_render_count, snap_origins,
+    SceneSource, SceneViewport, part_content_render_count, render_count, reset_render_count,
+    snap_origins,
 };
 pub use crate::workspace::types::MatrixRelationshipEscape;
 pub use SceneSource as CanvasSource;
-pub use SpacingGhost as GhostPreview;
 
 use boardstudio_model::model::{Matrix, ProjectDoc, SceneDelta};
 use serde_json::{Value, json};

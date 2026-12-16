@@ -4,8 +4,8 @@
 //! value popup (field name, value, live delta); each committed drag raises a
 //! commit toast ("… · 1 Undo step") for 1.8 s. Both are view state only: they
 //! never reach the document, history, saves or the selection, and the canvas
-//! only renders what this reducer returns. Native-tested like
-//! `spacing_ghost.rs`; rendering and timers live in the overlay.
+//! only renders what this reducer returns. Native-tested; rendering and
+//! timers live in the overlay.
 
 /// A drag delta in display units.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +45,7 @@ impl FeedbackDelta {
 }
 
 /// "+1.00" / "−1.50": an explicit plus for zero and upward, U+2212 for
-/// downward, matching the prototype delta format and `spacing_note`.
+/// downward, matching the prototype delta format.
 fn signed_two(value: f64) -> String {
     if value < 0.0 {
         format!("−{:.2}", value.abs())

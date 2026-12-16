@@ -501,23 +501,6 @@ pub fn remove_constraint_resolver(part_id: String, constraint_id: String) -> Edi
 
 pub use super::mirrored_half_state_resolver;
 
-/// Resolve an independent part's "Mirror on both halves" toggle against the
-/// accepted Part correspondence: one Undo entry per flip via SetMirroredPart.
-pub fn part_mirror_resolver(part_id: String, mirrored: bool) -> EditResolver {
-    EditResolver::new("layout-part-mirror", move |accepted: &AcceptedSnapshot| {
-        if part_of(&accepted.document, &part_id).is_none() {
-            return Resolution::Retire("The part no longer exists.".into());
-        }
-        Resolution::submit(
-            vec![part_id.clone()],
-            EditOperation::SetMirroredPart {
-                part_id: part_id.clone(),
-                mirrored,
-            },
-        )
-    })
-}
-
 /// Ticket 13: the shared guard for part anchor edits: the part still exists
 /// and still carries an anchor (Pick also anchors a detached part, so it
 /// skips the anchor check).
@@ -869,22 +852,6 @@ mod tests {
             rotation: 0.0,
         });
         let snapshot = snapshot(document);
-
-        // The mirror toggle submits one typed flip per call and retires for a vanished part.
-        let Resolution::Submit(flip) = part_mirror_resolver("a".into(), true).resolve(&snapshot)
-        else {
-            panic!("a mirror toggle submits")
-        };
-        assert_eq!(
-            flip.operation,
-            EditOperation::SetMirroredPart {
-                part_id: "a".into(),
-                mirrored: true
-            }
-        );
-        assert!(retired(
-            part_mirror_resolver("gone".into(), true).resolve(&snapshot)
-        ));
 
         // Assigning to the layout a part already belongs to changes nothing; another layout rewrites it.
         let assign = |layout: Option<&str>| {

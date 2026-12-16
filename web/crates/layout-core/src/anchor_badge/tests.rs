@@ -56,8 +56,9 @@ fn thumb_cell() -> MatrixSceneCell {
     }
 }
 
-/// A 2x3 `main` plus a 1x1 `thumb` anchored to `main` R1C1, on a stored-gap
-/// split pair (axis 0, gap 40): the Left half origin sits at (-20, 0).
+/// A 2x3 `main` plus a 1x1 `thumb` anchored to `main` R1C1, on a
+/// same-board mirrored pair (axis 0): unanchored selections badge their own
+/// base while the label still names the half origin.
 fn document() -> ProjectDoc {
     let mut document = serde_json::to_value(ProjectDoc::empty("badge", "Badge")).unwrap();
     document["boards"] = serde_json::json!([{ "id": "board", "name": "Board", "outlineIds": [],
@@ -76,11 +77,15 @@ fn document() -> ProjectDoc {
         { "id": "left", "name": "Left half", "boardId": "board",
           "matrixIds": ["main"], "partIds": ["u1", "u2"] },
         { "id": "right", "name": "Right half", "boardId": "board",
-          "matrixIds": ["thumb"], "partIds": [],
-          "mirrorLink": { "sourceId": "left", "axisX": 0.0,
-            "splitGap": 40.0, "spacing": 40.0,
-            "correspondences": [], "exceptions": [] } }
+          "matrixIds": ["thumb"], "partIds": [] }
     ]);
+    document["mirroredPairs"] = serde_json::json!([{
+        "id": "pair",
+        "source": { "kind": "sameBoardLayout", "id": "left" },
+        "destination": { "kind": "sameBoardLayout", "id": "right" },
+        "mapping": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 },
+        "overrides": []
+    }]);
     document["matrices"] = serde_json::json!([
         { "id": "main", "name": "Main", "rows": 2, "columns": 3,
           "pitch": { "x": 19.0, "y": 19.0 }, "origin": { "x": -10.0, "y": 0.0 },
@@ -216,10 +221,10 @@ fn each_selection_kind_badges_its_anchor_highlight_tie_and_label_facts() {
         ),
         (
             matrix("main"),
-            at(-20.0, 0.0),
+            at(-30.0, 0.0),
             at(-30.0, 0.0),
             vec![],
-            true,
+            false,
             &["Left half"],
         ),
         (
@@ -264,17 +269,17 @@ fn each_selection_kind_badges_its_anchor_highlight_tie_and_label_facts() {
         (
             part_context("u1"),
             at(-30.0, 0.0),
-            at(-25.0, 2.0),
+            at(-5.0, 2.0),
             vec!["matrix/main/r0c0"],
             true,
             &["Main R1C1"],
         ),
         (
             part_context("u2"),
-            at(-20.0, 0.0),
-            at(-10.0, 5.0),
+            at(10.0, 5.0),
+            at(10.0, 5.0),
             vec![],
-            true,
+            false,
             &["Left half"],
         ),
     ];

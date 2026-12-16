@@ -347,7 +347,7 @@ fn convert_offset_builds_the_one_shot_placement_and_follows_core_availability() 
 fn fields_map_to_their_exact_typed_operations() {
     use MatrixPlacementChange as Change;
     use MatrixTransformField::*;
-    use MatrixTransformValue::{Bool, Number, Offset, OriginMode, Point, Text};
+    use MatrixTransformValue::{Bool, Number, Offset, OriginMode, Point};
     let matrix = matrix();
     let check = |fields: &MatrixTransformFields, field, value: MatrixTransformValue, expected| {
         let actual = build(&matrix, fields, field, value.clone());
@@ -437,18 +437,12 @@ fn fields_map_to_their_exact_typed_operations() {
     let swing = MatrixSplayChange::OriginSwing { world: Some(point) };
     check(&picked, SplayOriginSwingPoint, pick(), splay(1, swing));
 
-    // Detach maps to one atomic Core intent; the confirmed one names the local exception.
+    // Detach maps to one atomic Core intent.
     let unanchored = matrix_fields(false, None);
     let detach = EditOperation::DetachMatrixAnchor {
         matrix_id: "matrix-1".into(),
     };
     check(&unanchored, MatrixDetach, Bool(true), detach);
-    let confirmed = EditOperation::DetachMatrixAnchorConfirmed {
-        matrix_id: "matrix-1".into(),
-        local_matrix_id: "partner-mirror".into(),
-    };
-    let partner = Text("partner-mirror".into());
-    check(&unanchored, MatrixDetachConfirm, partner, confirmed);
 
     // Splay sends the Inspector's affect choice unchanged.
     let affect = || MatrixSplayAffect::Column;

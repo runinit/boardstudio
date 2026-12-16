@@ -8,7 +8,7 @@ use crate::objects::{
 use crate::outline::{OutlineDraftCanvasOverlay, OutlineInspectorData, OutlineRuntimeHandle};
 use crate::part_placement::PartPlacementSession;
 use crate::screen_scale::ui_px_to_world;
-use crate::workspace::canvas::{SpacingGhost, snap_origins};
+use crate::workspace::canvas::snap_origins;
 use crate::workspace::canvas_adapter::matrix_snap_parameters;
 use crate::{anchor_badge, part_rail};
 use boardstudio_application::{
@@ -21,7 +21,6 @@ use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
 use boardstudio_web_ui_model::selection::SelectionAdapter;
 use boardstudio_web_ui_model::selection::current_tree_context;
-use boardstudio_web_ui_model::spacing_ghost;
 use boardstudio_web_ui_model::split_focus;
 use boardstudio_web_ui_model::state::LayerVisibility;
 use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
@@ -679,7 +678,7 @@ pub(super) fn finding_marker_draft(
 
 pub(crate) fn use_canvas_selection_state(
     store: AppStore,
-    snapshot: &AcceptedSnapshot,
+    _snapshot: &AcceptedSnapshot,
     model: &ReadModel,
     document: &Arc<ProjectDoc>,
     scope: &Scope,
@@ -688,38 +687,6 @@ pub(crate) fn use_canvas_selection_state(
 ) -> CanvasSelectionState {
     let adapter = use_context::<SelectionAdapter>();
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let mut last_spacing_seen = use_signal(|| None::<spacing_ghost::SeenAccepted>);
-    let mut spacing_ghost_state = use_signal(|| None::<spacing_ghost::SpacingGhostState>);
-    use_effect(move || {
-        let Some(snapshot) = store.accepted_snapshot() else {
-            return;
-        };
-        let current = spacing_ghost::AcceptedView {
-            revision: snapshot.document.revision,
-            transaction: snapshot.scene.transaction_id.clone(),
-            document: snapshot.document,
-            scene: snapshot.scene,
-            selected_ids: (*store.selection.read().part_ids).clone(),
-            selected_context: (adapter.selected_context)(),
-        };
-        let seen_before = last_spacing_seen.peek().clone();
-        let ghost_before = spacing_ghost_state.peek().clone();
-        match spacing_ghost::advance_spacing_ghost(
-            seen_before.as_ref(),
-            &current,
-            ghost_before.as_ref(),
-        ) {
-            spacing_ghost::GhostAdvance::Keep => {}
-            spacing_ghost::GhostAdvance::Set { seen, ghost } => {
-                if Some(&seen) != seen_before.as_ref() {
-                    last_spacing_seen.set(Some(seen));
-                }
-                if ghost != ghost_before {
-                    spacing_ghost_state.set(ghost);
-                }
-            }
-        }
-    });
 
     let layer_visibility = store.layers;
     let layout_snap_settings = layout_state.snap_settings();
@@ -736,20 +703,6 @@ pub(crate) fn use_canvas_selection_state(
             })
         })
         .flatten();
-    let spacing_ghost_prop = spacing_ghost_state
-        .read()
-        .clone()
-        .filter(|state| {
-            state.revision == snapshot.document.revision
-                && state.selected_ids == model.selected_part_ids
-                && state.selected_context == selected_tree_context
-                && model.display_preview.is_none()
-        })
-        .map(|state| SpacingGhost {
-            scene: state.scene.clone(),
-            delta_mm: state.delta_mm,
-            axis_x: state.axis_x,
-        });
 
     let accepted_source = &camera.accepted_canvas_source;
     let canvas_source = &camera.canvas_source;
@@ -843,7 +796,6 @@ pub(crate) fn use_canvas_selection_state(
     CanvasSelectionState {
         selected_tree_context,
         canvas_anchor_badge,
-        spacing_ghost_prop,
         layout_transform_target,
         part_rail_selection,
         part_rail_snap,

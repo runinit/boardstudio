@@ -47,7 +47,6 @@ pub enum MatrixTransformField {
     KeyAddAnchoredMatrix,
     DeleteSelection,
     MatrixDetach,
-    MatrixDetachConfirm,
     MatrixAnchorPick,
     MatrixAnchorMethod,
     MatrixAnchorParts,
