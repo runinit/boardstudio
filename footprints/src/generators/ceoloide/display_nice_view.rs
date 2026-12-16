@@ -52,7 +52,9 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.local_net("4")?,
         p.local_net("5")?,
     ];
-    let dn = display_shared::display_jumper_nets(p, dst_nets, local_nets);
+    let header_x = [-5.08, -2.54, 0.0, 2.54, 5.08];
+    let jumper_pins = [0, 1, 3, 4].map(|i| (i, header_x[i]));
+    let dn = display_shared::display_jumper_nets(p, dst_nets, local_nets, jumper_pins);
     let label_vcc_off = if p.flag("invert_labels_position") {
         0.0
     } else {
@@ -180,58 +182,12 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             w.draw("B.CrtYd", "0.15", CRTYD);
         }
     }
-    if reversible {
-        let ys = [14.05 + dn.jumpers_offset, 14.95 + dn.jumpers_offset];
-        w.rot(r90);
-        display_shared::emit_jumper_row_pair(
-            &mut w,
-            &[-5.08, -2.54, 2.54, 5.08],
-            ys,
-            "\"F.Cu\" \"F.Paste\" \"F.Mask\"",
-            (["14", "15", "16", "17"], ["10", "11", "12", "13"]),
-            (
-                [
-                    &dn.jumpers_front_top[0],
-                    &dn.jumpers_front_top[1],
-                    &dn.jumpers_front_top[3],
-                    &dn.jumpers_front_top[4],
-                ],
-                [
-                    &dn.jumpers_front_bottom[0],
-                    &dn.jumpers_front_bottom[1],
-                    &dn.jumpers_front_bottom[3],
-                    &dn.jumpers_front_bottom[4],
-                ],
-            ),
-        );
-        w.rot(r270);
-        display_shared::emit_jumper_row_pair(
-            &mut w,
-            &[5.08, 2.54, -2.54, -5.08],
-            ys,
-            "\"B.Cu\" \"B.Paste\" \"B.Mask\"",
-            (["24", "25", "26", "27"], ["20", "21", "22", "23"]),
-            (
-                [
-                    &dn.jumpers_back_top[0],
-                    &dn.jumpers_back_top[1],
-                    &dn.jumpers_back_top[3],
-                    &dn.jumpers_back_top[4],
-                ],
-                [
-                    &dn.jumpers_back_bottom[0],
-                    &dn.jumpers_back_bottom[1],
-                    &dn.jumpers_back_bottom[3],
-                    &dn.jumpers_back_bottom[4],
-                ],
-            ),
-        );
-    }
+    dn.emit_jumpers(&mut w, p);
     w.model_p(p, "niceview", disp_off, disp_rot)
         .model_p(p, "pin_socket", sock_off, sock_rot)
         .model_p(p, "pin_header", hdr_off, hdr_rot)
         .rot(r270);
-    for (i, x) in [-5.08, -2.54, 0.0, 2.54, 5.08].into_iter().enumerate() {
+    for (i, x) in header_x.into_iter().enumerate() {
         w.tht(
             ["1", "2", "3", "4", "5"][i],
             if i == 4 { "circle" } else { "oval" },
@@ -244,27 +200,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     w.style(StrokeStyle::LayerStrokeBare)
         .draw("Dwgs.User", "0.15", BODY_DWGS)
         .raw("\n  )\n");
-    if p.flag("include_traces") && reversible {
-        let y_end = if p.flag("invert_jumpers_position") {
-            18.45
-        } else {
-            14.95
-        };
-        display_shared::emit_display_traces(
-            &mut w,
-            p,
-            [-5.08, -2.54, 2.54, 5.08],
-            y_end,
-            [
-                dn.socket_nets[0].index,
-                dn.socket_nets[1].index,
-                dn.socket_nets[3].index,
-                dn.socket_nets[4].index,
-            ],
-            1,
-            2,
-        );
-    }
+    dn.emit_traces(&mut w, p, [1, 2]);
     Ok(w.finish())
 }
 
