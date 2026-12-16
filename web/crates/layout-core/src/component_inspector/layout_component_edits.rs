@@ -1,9 +1,9 @@
 //! Resolver builders and logical keys for the Layout Component Inspector.
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{
-    CompanionPlacementTarget, Constraint, ConstraintEndpoint, ConstraintRelation, EditOperation,
-    Follow, MirroredCompanionMode, MirroredCompanionTweak, OffsetAxes, Part, PartAnchorValueChange,
-    PartOutline, Position, ProjectDoc, Vec2,
+    Board, CompanionPlacementTarget, Constraint, ConstraintEndpoint, ConstraintRelation,
+    EditOperation, Follow, MirroredCompanionMode, MirroredCompanionTweak, OffsetAxes, Part,
+    PartAnchorValueChange, PartOutline, Position, ProjectDoc, Vec2,
 };
 
 use crate::component_offset::LayoutConstraintValues;
@@ -28,15 +28,11 @@ fn driving_constraint<'a>(
         .map_err(|_| "The saved placement relationship could not be verified.")
 }
 
-/// `Some(Retire)` when a saved constraint drives the part: the typed value would be
-/// overwritten, so every guarded edit shares this refusal.
-fn driven_retire(document: &ProjectDoc, part_id: &str) -> Option<Resolution> {
-    match driving_constraint(document, part_id) {
-        Ok(Some(_)) => Some(Resolution::Retire(
-            "This part is driven by a relationship.".into(),
-        )),
-        Ok(None) => None,
-        Err(message) => Some(Resolution::Retire(message.into())),
+/// A saved constraint would overwrite the typed value.
+fn require_undriven(document: &ProjectDoc, part_id: &str) -> Result<(), &'static str> {
+    match driving_constraint(document, part_id)? {
+        Some(_) => Err("This part is driven by a relationship."),
+        None => Ok(()),
     }
 }
 
@@ -44,32 +40,22 @@ fn part_of<'a>(document: &'a ProjectDoc, part_id: &str) -> Option<&'a Part> {
     document.parts.iter().find(|part| part.id == part_id)
 }
 
-fn board_of<'a>(
-    document: &'a ProjectDoc,
-    board_id: &str,
-) -> Option<&'a boardstudio_model::model::Board> {
+fn board_of<'a>(document: &'a ProjectDoc, board_id: &str) -> Option<&'a Board> {
     document.boards.iter().find(|board| board.id == board_id)
 }
 
-/// A part is ineligible for direct positioning when it is locked or a saved constraint
-/// on its board drives it (the relationship would overwrite any typed value).
-fn position_ineligible_reason(
-    document: &ProjectDoc,
+fn position_target<'a>(
+    document: &'a ProjectDoc,
     board_id: &str,
     part_id: &str,
-) -> Option<&'static str> {
-    let part = part_of(document, part_id)?;
+) -> Result<(&'a Part, &'a Board), &'static str> {
+    let part = part_of(document, part_id).ok_or("The selected part no longer exists.")?;
     if part.locked == Some(true) {
-        return Some("This part is locked.");
+        return Err("This part is locked.");
     }
-    if board_of(document, board_id).is_none() {
-        return Some("The board is unavailable.");
-    }
-    match driving_constraint(document, part_id) {
-        Ok(Some(_)) => Some("This part is driven by a relationship."),
-        Ok(None) => None,
-        Err(message) => Some(message),
-    }
+    let board = board_of(document, board_id).ok_or("The board is unavailable.")?;
+    require_undriven(document, part_id)?;
+    Ok((part, board))
 }
 
 /// Resolve a position edit: set one axis of the anchor part and translate the rest of
@@ -85,21 +71,16 @@ pub fn position_resolver(
         "layout-inspector-position",
         move |accepted: &AcceptedSnapshot| {
             let document = &accepted.document;
-            let Some(part) = part_of(document, &part_id) else {
-                return Resolution::Retire("The selected part no longer exists.".into());
+            let (part, board) = match position_target(document, &board_id, &part_id) {
+                Ok(target) => target,
+                Err(reason) => return Resolution::Retire(reason.into()),
             };
-            if let Some(reason) = position_ineligible_reason(document, &board_id, &part_id) {
-                return Resolution::Retire(reason.into());
-            }
             if selected_part_ids.first() != Some(&part_id) {
                 return Resolution::Retire(
                     "The selection changed before this edit ran; the position was not changed."
                         .into(),
                 );
             }
-            let Some(board) = board_of(document, &board_id) else {
-                return Resolution::Retire("The board no longer exists.".into());
-            };
             let Some(selected_parts) = selected_part_ids
                 .iter()
                 .filter(|selected_id| board.part_ids.contains(selected_id))
@@ -463,8 +444,10 @@ fn anchor_resolver(
         if needs_anchor && part.anchor.is_none() {
             return Resolution::Retire("The part is no longer anchored.".into());
         }
-        driven_retire(document, &part_id)
-            .unwrap_or_else(|| commit(operation(part_id.clone()), vec![part_id.clone()]))
+        if let Err(reason) = require_undriven(document, &part_id) {
+            return Resolution::Retire(reason.into());
+        }
+        commit(operation(part_id.clone()), vec![part_id.clone()])
     })
 }
 
@@ -572,12 +555,10 @@ pub fn nudge_resolver(part_ids: Vec<String>, board_id: String, delta: Vec2) -> E
         let document = &accepted.document;
         let mut positions = Vec::with_capacity(part_ids.len());
         for part_id in &part_ids {
-            let Some(part) = part_of(document, part_id) else {
-                return Resolution::Retire("The selected part no longer exists.".into());
+            let (part, _) = match position_target(document, &board_id, part_id) {
+                Ok(target) => target,
+                Err(reason) => return Resolution::Retire(reason.into()),
             };
-            if let Some(reason) = position_ineligible_reason(document, &board_id, part_id) {
-                return Resolution::Retire(reason.into());
-            }
             positions.push(Position {
                 id: part.id.clone(),
                 at: Vec2 {
