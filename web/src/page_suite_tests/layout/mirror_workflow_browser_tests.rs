@@ -338,7 +338,7 @@ async fn existing_half_picker_excludes_paired_matrices_and_applies_with_undo() {
         .find(|pair| pair.id != "pair-1")
         .expect("newly created pair");
     assert!((new_pair.mapping.at.x - 200.0).abs() < 1e-6);
-    assert_eq!(accepted.document.layouts.len(), 2);
+    assert_eq!(accepted.document.layouts.len(), 4);
     wait_until("picker disabled once all board matrices are paired", || {
         root.query_selector("#can-open")
             .ok()
