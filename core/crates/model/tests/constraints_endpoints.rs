@@ -7,13 +7,6 @@ use crate::common::{assert_close, pair_map, pose_at};
 
 const TOLERANCE: f64 = 1e-9;
 
-fn visible_part_id(endpoint: &ConstraintEndpoint) -> &str {
-    match endpoint {
-        ConstraintEndpoint::Part { part_id } => part_id,
-        ConstraintEndpoint::LinkedMirror { mirror_part_id, .. } => mirror_part_id,
-    }
-}
-
 fn authoritative_part_id(endpoint: &ConstraintEndpoint) -> &str {
     match endpoint {
         ConstraintEndpoint::Part { part_id } => part_id,
@@ -29,7 +22,7 @@ fn linked_mirror_address_keeps_visible_identity_separate_from_authority() {
         mirror_part_id: "beta/T".into(),
     };
 
-    assert_eq!(visible_part_id(&endpoint), "beta/T");
+    assert_eq!(endpoint.visible_part_id(), "beta/T");
     assert_eq!(authoritative_part_id(&endpoint), "alpha/T");
     assert_eq!(
         serde_json::to_value(endpoint).unwrap(),
@@ -48,7 +41,7 @@ fn part_endpoint_uses_one_identity_for_visible_and_authoritative_address() {
         part_id: "local/P".into(),
     };
 
-    assert_eq!(visible_part_id(&endpoint), "local/P");
+    assert_eq!(endpoint.visible_part_id(), "local/P");
     assert_eq!(authoritative_part_id(&endpoint), "local/P");
     assert_eq!(
         serde_json::to_value(endpoint).unwrap(),

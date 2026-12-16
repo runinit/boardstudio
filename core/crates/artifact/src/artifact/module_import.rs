@@ -24,26 +24,25 @@ fn number(node: &Node, index: usize) -> Option<f64> {
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite())
 }
-fn property(node: &Node, key: &str) -> Option<String> {
-    sexpr::children(node, "property")
+fn text_value(node: &Node, tag: &str, key: &str) -> Option<String> {
+    sexpr::children(node, tag)
         .find(|p| values(p).get(1).and_then(sexpr::atom) == Some(key))
         .and_then(|p| values(p).get(2))
         .and_then(sexpr::atom)
         .map(str::to_owned)
-        .or_else(|| {
-            sexpr::children(node, "fp_text")
-                .find(|p| {
-                    values(p).get(1).and_then(sexpr::atom)
-                        == Some(if key == "Reference" {
-                            "reference"
-                        } else {
-                            "value"
-                        })
-                })
-                .and_then(|p| values(p).get(2))
-                .and_then(sexpr::atom)
-                .map(str::to_owned)
-        })
+}
+fn property(node: &Node, key: &str) -> Option<String> {
+    text_value(node, "property", key).or_else(|| {
+        text_value(
+            node,
+            "fp_text",
+            if key == "Reference" {
+                "reference"
+            } else {
+                "value"
+            },
+        )
+    })
 }
 fn reference(node: &Node, index: usize) -> String {
     property(node, "Reference")

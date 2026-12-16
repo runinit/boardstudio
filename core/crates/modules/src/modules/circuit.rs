@@ -164,11 +164,7 @@ pub fn embed(
                 },
         };
         if side == Side::Back {
-            part.side = if part.side == Side::Back {
-                Side::Front
-            } else {
-                Side::Back
-            };
+            part.side = super::placement::opposite_side(part.side.clone());
         }
         doc.parts.push(part);
     }

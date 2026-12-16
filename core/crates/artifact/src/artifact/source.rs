@@ -815,6 +815,17 @@ mod tests {
         }
     }
 
+    /// The first quoted value after the `nth` occurrence of `marker`.
+    fn quoted_after<'a>(output: &'a str, marker: &str, nth: usize) -> &'a str {
+        output
+            .split(marker)
+            .nth(nth)
+            .unwrap()
+            .split('"')
+            .nth(1)
+            .unwrap()
+    }
+
     #[test]
     fn import_preserves_source_and_projects_duplicate_physical_pads() {
         let compiled = import_footprint(SOURCE, "definition").expect("footprint imports");
@@ -1039,27 +1050,9 @@ mod tests {
         let mut other = patch(Side::Front);
         other.uuid_scope = "board:part:other".into();
         let second = patch_footprint(source, &other).unwrap();
-        let first_pad = first
-            .split("(uuid ")
-            .nth(2)
-            .unwrap()
-            .split('"')
-            .nth(1)
-            .unwrap();
-        let first_member = first
-            .split("(members ")
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .nth(1)
-            .unwrap();
-        let second_pad = second
-            .split("(uuid ")
-            .nth(2)
-            .unwrap()
-            .split('"')
-            .nth(1)
-            .unwrap();
+        let first_pad = quoted_after(&first, "(uuid ", 2);
+        let first_member = quoted_after(&first, "(members ", 1);
+        let second_pad = quoted_after(&second, "(uuid ", 2);
         assert_eq!(first_pad, first_member);
         assert_ne!(first_pad, second_pad);
     }

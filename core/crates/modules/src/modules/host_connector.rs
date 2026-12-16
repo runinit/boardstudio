@@ -172,7 +172,7 @@ impl Bounds {
 }
 
 fn module_world_bounds(instance: &MountedModule, definition: &ModuleDefinition) -> Option<Bounds> {
-    let side = if (instance.host_face == Side::Front) == (instance.facing_face == Side::Front) {
+    let side = if instance.host_face == instance.facing_face {
         Side::Back
     } else {
         Side::Front

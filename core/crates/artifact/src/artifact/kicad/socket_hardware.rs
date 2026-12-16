@@ -738,8 +738,11 @@ mod tests {
         }]
     }
 
-    fn export_board(document: &ProjectDoc, model_paths: BTreeMap<String, String>) -> String {
-        crate::artifact::export_pcb(PrepareExportRequest {
+    fn export_request(
+        document: &ProjectDoc,
+        model_paths: BTreeMap<String, String>,
+    ) -> PrepareExportRequest {
+        PrepareExportRequest {
             snapshot_token: "socket-test".into(),
             expected_revision: document.revision,
             document: document.clone(),
@@ -748,27 +751,21 @@ mod tests {
             },
             contours: contours(),
             model_paths,
-        })
-        .expect("export")
-        .files
-        .into_iter()
-        .next()
-        .expect("board file")
-        .content
+        }
+    }
+
+    fn export_board(document: &ProjectDoc, model_paths: BTreeMap<String, String>) -> String {
+        crate::artifact::export_pcb(export_request(document, model_paths))
+            .expect("export")
+            .files
+            .into_iter()
+            .next()
+            .expect("board file")
+            .content
     }
 
     fn preview_board(document: &ProjectDoc) -> PcbPreview {
-        crate::artifact::preview_pcb(PrepareExportRequest {
-            snapshot_token: "socket-test".into(),
-            expected_revision: document.revision,
-            document: document.clone(),
-            target: ExportTarget::Board {
-                board_id: "board".into(),
-            },
-            contours: contours(),
-            model_paths: BTreeMap::new(),
-        })
-        .expect("preview")
+        crate::artifact::preview_pcb(export_request(document, BTreeMap::new())).expect("preview")
     }
 
     fn definitions_map(document: &ProjectDoc) -> HashMap<&str, &PartDefinition> {
@@ -808,6 +805,26 @@ mod tests {
         let mut part = placed_part("mcu-def");
         part.set_socket_kind(Some(socket));
         part
+    }
+
+    fn contact_group(
+        id: &str,
+        positions: Vec<Vec2>,
+        orientation_deg: f64,
+        populated_count: u32,
+        requirement: SocketRequirement,
+    ) -> SocketContactGroup {
+        SocketContactGroup {
+            id: id.into(),
+            pad_ids: vec![],
+            positions,
+            pitch_mm: 2.54,
+            orientation_deg,
+            spacing_mm: None,
+            populated_count,
+            construction: SocketConstruction::Strip,
+            requirement,
+        }
     }
 
     #[test]
@@ -957,30 +974,27 @@ mod tests {
     fn nonstandard_layouts_split_strips_and_gate_optional_groups() {
         // Asymmetric 10+12 rows plus an optional 3-pin extra: splits follow
         // contact gaps, and a depopulated optional group emits nothing.
-        let row = |x: f64, id: &str, start: f64, count: usize| SocketContactGroup {
-            id: id.into(),
-            pad_ids: vec![],
-            positions: (0..count)
-                .map(|i| Vec2 {
-                    x,
-                    y: start + i as f64 * 2.54,
-                })
-                .collect(),
-            pitch_mm: 2.54,
-            orientation_deg: 90.0,
-            spacing_mm: None,
-            populated_count: count as u32,
-            construction: SocketConstruction::Strip,
-            requirement: SocketRequirement::Required,
+        let row = |x: f64, id: &str, start: f64, count: usize| {
+            contact_group(
+                id,
+                (0..count)
+                    .map(|i| Vec2 {
+                        x,
+                        y: start + i as f64 * 2.54,
+                    })
+                    .collect(),
+                90.0,
+                count as u32,
+                SocketRequirement::Required,
+            )
         };
         let layout = SocketLayout {
             groups: vec![
                 row(-7.62, "left", -11.43, 10),
                 row(7.62, "right", -12.7, 12),
-                SocketContactGroup {
-                    id: "extra".into(),
-                    pad_ids: vec![],
-                    positions: vec![
+                contact_group(
+                    "extra",
+                    vec![
                         Vec2 {
                             x: -5.08,
                             y: -10.16,
@@ -991,13 +1005,10 @@ mod tests {
                         },
                         Vec2 { x: 0.0, y: -10.16 },
                     ],
-                    pitch_mm: 2.54,
-                    orientation_deg: 0.0,
-                    spacing_mm: None,
-                    populated_count: 0,
-                    construction: SocketConstruction::Strip,
-                    requirement: SocketRequirement::Optional,
-                },
+                    0.0,
+                    0,
+                    SocketRequirement::Optional,
+                ),
             ],
         };
         layout.validate().expect("layout");
@@ -1083,36 +1094,28 @@ mod tests {
                     y: oy + sin * along,
                 });
             }
-            SocketContactGroup {
-                id: id.into(),
-                pad_ids: vec![],
+            contact_group(
+                id,
                 positions,
-                pitch_mm: 2.54,
-                orientation_deg: 30.0,
-                spacing_mm: None,
-                populated_count: count as u32,
-                construction: SocketConstruction::Strip,
-                requirement: SocketRequirement::Required,
-            }
+                30.0,
+                count as u32,
+                SocketRequirement::Required,
+            )
         };
         let axis = |id: &str, ox: f64, oy: f64, orientation_deg: f64| {
             let (sin, cos) = orientation_deg.to_radians().sin_cos();
-            SocketContactGroup {
-                id: id.into(),
-                pad_ids: vec![],
-                positions: (0..3)
+            contact_group(
+                id,
+                (0..3)
                     .map(|i| Vec2 {
                         x: ox + cos * i as f64 * 2.54,
                         y: oy + sin * i as f64 * 2.54,
                     })
                     .collect(),
-                pitch_mm: 2.54,
                 orientation_deg,
-                spacing_mm: None,
-                populated_count: 3,
-                construction: SocketConstruction::Strip,
-                requirement: SocketRequirement::Required,
-            }
+                3,
+                SocketRequirement::Required,
+            )
         };
         let layout = SocketLayout {
             groups: vec![
@@ -1516,17 +1519,13 @@ mod tests {
     #[test]
     fn invalid_layouts_fail_closed_without_partial_hardware() {
         let layout = SocketLayout {
-            groups: vec![SocketContactGroup {
-                id: "left".into(),
-                pad_ids: vec![],
-                positions: vec![Vec2 { x: 0.0, y: 0.0 }],
-                pitch_mm: 2.54,
-                orientation_deg: 90.0,
-                spacing_mm: None,
-                populated_count: 7,
-                construction: SocketConstruction::Strip,
-                requirement: SocketRequirement::Required,
-            }],
+            groups: vec![contact_group(
+                "left",
+                vec![Vec2 { x: 0.0, y: 0.0 }],
+                90.0,
+                7,
+                SocketRequirement::Required,
+            )],
         };
         let part = socketed_part(ASSEMBLY);
         let document = board_document(controller_definition(None, Some(layout)), part);
@@ -1595,17 +1594,13 @@ mod tests {
             })
             .collect();
         let layout = SocketLayout {
-            groups: vec![SocketContactGroup {
-                id: "diag37".into(),
-                pad_ids: vec![],
+            groups: vec![contact_group(
+                "diag37",
                 positions,
-                pitch_mm: 2.54,
-                orientation_deg: 37.0,
-                spacing_mm: None,
-                populated_count: 4,
-                construction: SocketConstruction::Strip,
-                requirement: SocketRequirement::Required,
-            }],
+                37.0,
+                4,
+                SocketRequirement::Required,
+            )],
         };
         layout.validate().expect("layout");
         let mut part = placed_part("mcu-def");

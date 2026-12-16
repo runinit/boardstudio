@@ -551,7 +551,7 @@ fn resolved_footprints(
         .collect()
 }
 
-fn opposite_side(side: Side) -> Side {
+pub(super) fn opposite_side(side: Side) -> Side {
     match side {
         Side::Front => Side::Back,
         Side::Back => Side::Front,

@@ -39,6 +39,22 @@ fn prepare(document: ProjectDoc, target: ExportTarget) -> ExportPlan {
     .expect("prepare")
 }
 
+fn test_part(id: &str, definition_id: &str, reference: &str, at: Vec2, rotation: f64) -> Part {
+    Part {
+        anchor: None,
+        id: id.into(),
+        definition_id: definition_id.into(),
+        reference: reference.into(),
+        pose: Pose2 { at, rotation },
+        side: Side::Front,
+        keycap: None,
+        outline: None,
+        locked: None,
+        properties: None,
+        generator_parameters: None,
+    }
+}
+
 fn generated_document() -> ProjectDoc {
     let mut document = board_document();
     document.definitions = ["d1", "d2"]
@@ -74,25 +90,16 @@ fn generated_document() -> ProjectDoc {
         })
         .collect();
     for (index, id) in ["p1", "p2"].into_iter().enumerate() {
-        document.parts.push(Part {
-            anchor: None,
-            id: id.into(),
-            definition_id: format!("d{}", index + 1),
-            reference: format!("U{}", index + 1),
-            pose: Pose2 {
-                at: Vec2 {
-                    x: index as f64,
-                    y: 0.0,
-                },
-                rotation: 0.0,
+        document.parts.push(test_part(
+            id,
+            &format!("d{}", index + 1),
+            &format!("U{}", index + 1),
+            Vec2 {
+                x: index as f64,
+                y: 0.0,
             },
-            side: Side::Front,
-            keycap: None,
-            outline: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        });
+            0.0,
+        ));
         document.boards[0].part_ids.push(id.into());
     }
     document
@@ -168,22 +175,13 @@ fn unicode_uuid_is_stable_and_matches_javascript_codepoints() {
 #[test]
 fn rotated_oblong_uses_absolute_angle_and_back_side_canonical_mirror() {
     let definition = asymmetric_definition();
-    let part = Part {
-        anchor: None,
-        id: "placed".into(),
-        definition_id: definition.id.clone(),
-        reference: "U1".into(),
-        pose: Pose2 {
-            at: Vec2 { x: 11.0, y: 13.0 },
-            rotation: 37.0,
-        },
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        locked: None,
-        properties: None,
-        generator_parameters: None,
-    };
+    let part = test_part(
+        "placed",
+        &definition.id,
+        "U1",
+        Vec2 { x: 11.0, y: 13.0 },
+        37.0,
+    );
     let front = native_footprint(
         &definition,
         &compile::authored_geometry(&definition, part.side.clone(), part.keycap).unwrap(),
@@ -291,22 +289,13 @@ fn imported_source_rejects_nets_bound_to_removed_pad_ids() {
     let imported = source::import_footprint(source_text, "imported").unwrap();
     let mut document = board_document();
     document.definitions.push(imported.definition);
-    document.parts.push(Part {
-        anchor: None,
-        id: "imported-part".into(),
-        definition_id: "imported".into(),
-        reference: "U1".into(),
-        pose: Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        },
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        locked: None,
-        properties: None,
-        generator_parameters: None,
-    });
+    document.parts.push(test_part(
+        "imported-part",
+        "imported",
+        "U1",
+        Vec2::default(),
+        0.0,
+    ));
     document.boards[0].part_ids.push("imported-part".into());
     document.nets.push(Net {
         id: "net".into(),
@@ -584,27 +573,19 @@ fn courtyard_document() -> ProjectDoc {
     .into_iter()
     .enumerate()
     {
-        document.parts.push(Part {
-            anchor: None,
-            id: id.into(),
-            definition_id: definition_id.into(),
-            reference: format!("U{}", index + 1),
-            pose: Pose2 {
-                at: Vec2 {
-                    x: 2.0 + index as f64 * 3.0,
-                    y: 1.0,
-                },
-                rotation: 0.0,
+        let mut part = test_part(
+            id,
+            definition_id,
+            &format!("U{}", index + 1),
+            Vec2 {
+                x: 2.0 + index as f64 * 3.0,
+                y: 1.0,
             },
-            side: Side::Front,
-            keycap: None,
-            outline: None,
-            locked: None,
-            properties: visual_only.then(|| {
-                BTreeMap::from([("visualOnly".to_owned(), serde_json::Value::Bool(true))])
-            }),
-            generator_parameters: None,
-        });
+            0.0,
+        );
+        part.properties = visual_only
+            .then(|| BTreeMap::from([("visualOnly".to_owned(), serde_json::Value::Bool(true))]));
+        document.parts.push(part);
         document.boards[0].part_ids.push(id.into());
     }
     document
