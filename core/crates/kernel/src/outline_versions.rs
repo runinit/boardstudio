@@ -146,23 +146,11 @@ pub fn expected_regions(doc: &ProjectDoc, board_id: &str) -> usize {
     } else if let Some(snapshot) = active_snapshot(doc, board_id) {
         return snapshot.expected_regions as usize;
     }
-    let has_same_board_mirror_pair = doc.mirrored_pairs.iter().any(|pair| {
-        matches!(
-            (&pair.source, &pair.destination),
-            (
-                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(source),
-                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(destination),
-            ) if doc
-                .layouts
-                .iter()
-                .any(|layout| layout.id == *source && layout.board_id == board_id)
-                && doc
-                    .layouts
-                    .iter()
-                    .any(|layout| layout.id == *destination && layout.board_id == board_id)
-        )
-    });
-    if has_same_board_mirror_pair { 2 } else { 1 }
+    if same_board_mirror_pair(doc, board_id).is_some() {
+        2
+    } else {
+        1
+    }
 }
 
 pub fn features(doc: &ProjectDoc, board: &Board) -> Vec<OutlineFeature> {
@@ -190,7 +178,11 @@ pub fn settings<'a>(doc: &'a ProjectDoc, board_id: &str) -> Option<&'a OutlineSe
     active_snapshot(doc, board_id).map(|snapshot| &snapshot.settings)
 }
 
-fn state_mut<'a>(doc: &'a mut ProjectDoc, board_id: &str) -> Result<&'a mut BoardOutline, String> {
+/// The board's outline state, creating the empty state when the board has none yet.
+pub(super) fn state_mut<'a>(
+    doc: &'a mut ProjectDoc,
+    board_id: &str,
+) -> Result<&'a mut BoardOutline, String> {
     if !doc.boards.iter().any(|board| board.id == board_id) {
         return Err(format!("Unknown board {board_id}"));
     }
@@ -629,21 +621,27 @@ pub fn is_inactive_version_finding(doc: &ProjectDoc, id: &str) -> bool {
         .is_none_or(|state| state.active_version_id.as_deref() != Some(version_id.as_str()))
 }
 
-pub fn refresh_recovery(doc: &mut ProjectDoc, cache: &geometry::OutlineCache) {
-    for board in doc.boards.clone() {
+/// Returns whether any retained generated snapshot changed.
+pub fn refresh_recovery(doc: &mut ProjectDoc, cache: &geometry::OutlineCache) -> bool {
+    let mut changed = false;
+    for index in 0..doc.boards.len() {
+        let board = &doc.boards[index];
         let has_protection = board.outline_ids.iter().filter_map(|id| doc.outline.iter().find(|feature| feature.id() == id))
             .any(|feature| matches!(feature, OutlineFeature::PartEnvelope { settings, .. } if settings.repair.as_ref().is_some_and(|repair| !repair.keep_gaps.is_empty())));
         if !has_protection || protection_problem(doc, &board.id).is_some() {
             continue;
         }
+        let board_id = board.id.clone();
         if let Ok(snapshot) = generated_snapshot(
             doc,
             cache,
-            &board,
-            &format!("board:{}:generated:last-valid", board.id),
-        ) && let Ok(state) = state_mut(doc, &board.id)
+            board,
+            &format!("board:{board_id}:generated:last-valid"),
+        ) && let Ok(state) = state_mut(doc, &board_id)
         {
+            changed |= state.generated_last_valid.as_ref() != Some(&snapshot);
             state.generated_last_valid = Some(snapshot);
         }
     }
+    changed
 }

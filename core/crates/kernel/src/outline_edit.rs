@@ -15,7 +15,7 @@
 //! untouched.
 use crate::geometry;
 use crate::model::*;
-use crate::outline_versions;
+use crate::outline_versions::{self, state_mut};
 pub use boardstudio_model::outline_edit::*;
 /// The settlement disposition of a submitted outline edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,31 +210,6 @@ fn version_mut<'a>(
         .find(|state| state.board_id == board_id)
         .and_then(|state| state.versions.iter_mut().find(|v| v.id == version_id))
         .ok_or_else(|| format!("Outline version {version_id} is missing"))
-}
-
-/// The board's outline state, creating the empty state when the board has none yet.
-fn state_mut<'a>(doc: &'a mut ProjectDoc, board_id: &str) -> Result<&'a mut BoardOutline, String> {
-    if !doc.boards.iter().any(|board| board.id == board_id) {
-        return Err(format!("Unknown board {board_id}"));
-    }
-    let index = match doc
-        .board_outlines
-        .iter()
-        .position(|state| state.board_id == board_id)
-    {
-        Some(index) => index,
-        None => {
-            doc.board_outlines.push(BoardOutline {
-                board_id: board_id.to_owned(),
-                active_version_id: None,
-                versions: vec![],
-                generated_last_valid: None,
-                retired_version_ids: vec![],
-            });
-            doc.board_outlines.len() - 1
-        }
-    };
-    Ok(&mut doc.board_outlines[index])
 }
 
 /// The board's generated envelope feature (the permanent Generated outline source).

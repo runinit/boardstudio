@@ -981,9 +981,7 @@ impl CoreEngine {
         // `refresh_recovery` only writes per-board recovery snapshots. The
         // mirrored projection above already reflects `self.document`, so
         // re-project only when the snapshots actually changed.
-        let outlines_before = self.document.board_outlines.clone();
-        outline_versions::refresh_recovery(&mut self.document, &self.outline_cache);
-        if self.document.board_outlines != outlines_before {
+        if outline_versions::refresh_recovery(&mut self.document, &self.outline_cache) {
             self.refresh_resolved();
         }
     }
