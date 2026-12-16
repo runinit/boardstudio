@@ -272,10 +272,8 @@ impl LayoutPreviewSnapshot {
             return matching_parts.next().is_none().then(|| part.id.clone());
         }
         crate::case_preview::part_for_native_preview_reference(
-            &self.resolved_document,
-            &self.transforms,
-            &scope.board_id,
             &self.preview,
+            &self.model_parts,
             model_reference,
         )
     }

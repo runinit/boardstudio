@@ -257,26 +257,23 @@ pub fn preview_model_part_ids(
 /// Resolve a renderer pick to the unique Part on the preview's board. Case picks
 /// carry the model reference; Layout renames delivered models to their mapped
 /// Part ID (see [`preview_model_part_ids`]), so either form resolves here.
-pub fn part_for_native_preview_reference(
-    document: &ProjectDoc,
-    transforms: &[Transform],
-    board_id: &str,
+pub(crate) fn part_for_native_preview_reference(
     preview: &PcbPreview,
+    parts: &BTreeMap<String, String>,
     pick: &str,
 ) -> Option<String> {
-    let parts = preview_model_part_ids(document, transforms, board_id, preview);
-    let mut matches = preview
-        .models
-        .iter()
-        .filter_map(|model| {
-            let part = parts.get(&model.id);
-            (model.reference == pick || part.is_some_and(|part| part == pick)).then_some(part)
-        })
-        .peekable();
-    matches.peek()?;
-    let mut parts = matches.collect::<Option<BTreeSet<&String>>>()?.into_iter();
-    let part = parts.next()?;
-    parts.next().is_none().then(|| part.clone())
+    let mut selected = None;
+    for model in &preview.models {
+        let part = parts.get(&model.id);
+        if model.reference == pick || part.is_some_and(|id| id == pick) {
+            let id = part?;
+            if selected.is_some_and(|previous| previous != id) {
+                return None;
+            }
+            selected = Some(id);
+        }
+    }
+    selected.cloned()
 }
 
 /// Validate the producer-owned source/renderer identity before resolving a
@@ -295,13 +292,14 @@ pub fn native_preview_pick_part_id(
     {
         return None;
     }
-    part_for_native_preview_reference(
+    let pcb = preview.pcb.preview();
+    let parts = preview_model_part_ids(
         &preview.inputs.0,
         &preview.inputs.1.transforms,
         &owner.scope.board_id,
-        preview.pcb.preview(),
-        model_reference,
-    )
+        pcb,
+    );
+    part_for_native_preview_reference(pcb, &parts, model_reference)
 }
 
 impl_preview_snapshot!(NativePreviewSnapshot, CasePreviewOwnerIdentity);
@@ -490,13 +488,13 @@ mod native_preview_pick_tests {
     #[test]
     fn picked_renderer_reference_resolves_to_board_part_and_not_asset_or_mesh_id() {
         let (document, preview) = source();
+        let parts = preview_model_part_ids(&document, &[], "left", &preview);
         assert_eq!(
-            part_for_native_preview_reference(&document, &[], "left", &preview, "left-U1"),
+            part_for_native_preview_reference(&preview, &parts, "left-U1"),
             Some("left/U1".into())
         );
         assert!(
-            part_for_native_preview_reference(&document, &[], "left", &preview, "left-U1:0")
-                .is_none(),
+            part_for_native_preview_reference(&preview, &parts, "left-U1:0").is_none(),
             "renderer picks carry references, not model IDs or asset IDs"
         );
         let mut repeated_model_reference = preview.clone();
@@ -506,10 +504,8 @@ mod native_preview_pick_tests {
         });
         assert_eq!(
             part_for_native_preview_reference(
-                &document,
-                &[],
-                "left",
                 &repeated_model_reference,
+                &preview_model_part_ids(&document, &[], "left", &repeated_model_reference),
                 "left-U1"
             ),
             Some("left/U1".into()),
@@ -526,10 +522,8 @@ mod native_preview_pick_tests {
             .push("left/other".into());
         assert!(
             part_for_native_preview_reference(
-                &duplicate_reference,
-                &[],
-                "left",
                 &preview,
+                &preview_model_part_ids(&duplicate_reference, &[], "left", &preview),
                 "left-U1"
             )
             .is_none(),
@@ -557,27 +551,21 @@ mod native_preview_pick_tests {
         second.id = "left-U1:1".into();
         second.pose.at = Vec2 { x: -42.0, y: 6.0 };
         preview.models.push(second);
+        let parts = preview_model_part_ids(&document, &transforms, "left", &preview);
         assert_eq!(
-            preview_model_part_ids(&document, &transforms, "left", &preview),
+            parts,
             BTreeMap::from([
                 ("left-U1:0".to_owned(), "left/U1".to_owned()),
                 ("left-U1:1".to_owned(), "mirror/left/U1".to_owned()),
             ])
         );
         assert_eq!(
-            part_for_native_preview_reference(
-                &document,
-                &transforms,
-                "left",
-                &preview,
-                "mirror/left/U1"
-            ),
+            part_for_native_preview_reference(&preview, &parts, "mirror/left/U1"),
             Some("mirror/left/U1".into()),
             "a renamed mirrored-half model picks its own half"
         );
         assert!(
-            part_for_native_preview_reference(&document, &transforms, "left", &preview, "left-U1")
-                .is_none(),
+            part_for_native_preview_reference(&preview, &parts, "left-U1").is_none(),
             "a bare shared reference never picks either half"
         );
     }
