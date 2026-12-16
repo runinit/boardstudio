@@ -30,7 +30,7 @@ use super::types::{
 use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds, scale};
 use crate::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitResult, BatteryObstacleQuery, ObstaclePurposeVisitor,
-    format_mm_for_violation, obstacle_horizontal_clearance_mm, recessed_cnc_pocket_for_fit,
+    format_mm_for_violation, min_keepout_clearance_mm, recessed_cnc_pocket_for_fit,
     solve_battery_fit,
 };
 use crate::mechanical::battery_height_map::{
@@ -1680,6 +1680,12 @@ struct SnapshotQueryIgnoringRetired<'a> {
     retired: &'a [String],
 }
 
+impl SnapshotQueryIgnoringRetired<'_> {
+    fn is_retired(&self, owner: &str) -> bool {
+        self.retired.iter().any(|id| id == owner)
+    }
+}
+
 impl BatteryObstacleQuery for SnapshotQueryIgnoringRetired<'_> {
     fn pcb_bottom(&self) -> f64 {
         self.snapshot.pcb_bottom()
@@ -1695,7 +1701,7 @@ impl BatteryObstacleQuery for SnapshotQueryIgnoringRetired<'_> {
             points,
             bounds,
             &mut |owner, kind, purpose, z_range| {
-                if !self.retired.iter().any(|id| id == owner) {
+                if !self.is_retired(owner) {
                     visit(owner, kind, purpose, z_range);
                 }
             },
@@ -1708,31 +1714,16 @@ impl BatteryObstacleQuery for SnapshotQueryIgnoringRetired<'_> {
         bounds: (Vec2, Vec2),
         z_range: (f64, f64),
     ) -> f64 {
-        let mut best = f64::INFINITY;
-        for entry in &self.snapshot.keepouts {
-            if self.retired.iter().any(|id| id == &entry.owner) {
-                continue;
-            }
-            if let Some(d) = obstacle_horizontal_clearance_mm(
-                entry.kind,
-                entry.purpose,
-                &entry.points,
-                entry.bounds,
-                entry.circle,
-                entry.z_range,
-                points,
-                bounds,
-                self.snapshot.pcb_bottom,
-                z_range,
-                best,
-            ) {
-                best = best.min(d);
-                if best <= 0.0 {
-                    return 0.0;
-                }
-            }
-        }
-        best
+        min_keepout_clearance_mm(
+            self.snapshot
+                .keepouts
+                .iter()
+                .filter(|entry| !self.is_retired(&entry.owner)),
+            points,
+            bounds,
+            self.snapshot.pcb_bottom,
+            z_range,
+        )
     }
 }
 

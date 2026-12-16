@@ -1,14 +1,13 @@
 //! Shared live-interference fixtures built on [`crate::test_support`].
 
 use super::super::LiveClearanceSnapshot;
-use super::super::SnapshotKeepout;
 use super::super::placement_draft::{
     PlacementCandidate, PlacementDraft, PlacementEvaluator, PlacementItem,
 };
 use crate::geometry2d::{add, points_bounds};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
-use crate::mechanical::keepouts::KeepoutKind;
+use crate::mechanical::keepouts::{Keepout, KeepoutKind};
 use crate::model::*;
 use crate::test_support::{
     edit_configuration, generator_definition, hardware, mirror_pair, pose, rectangle,
@@ -21,13 +20,8 @@ pub fn v(x: f64, y: f64) -> Vec2 {
     Vec2 { x, y }
 }
 
-pub fn keepout(
-    owner: &str,
-    kind: KeepoutKind,
-    points: Vec<Vec2>,
-    z: (f64, f64),
-) -> SnapshotKeepout {
-    SnapshotKeepout {
+pub fn keepout(owner: &str, kind: KeepoutKind, points: Vec<Vec2>, z: (f64, f64)) -> Keepout {
+    Keepout {
         bounds: points_bounds(&points),
         owner: owner.into(),
         kind,

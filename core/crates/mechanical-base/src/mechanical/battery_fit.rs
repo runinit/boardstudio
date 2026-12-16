@@ -3,7 +3,7 @@ use super::{
     battery::*,
     datums::{DatumSolveInput, EnclosureDatums, gasket_bottom_thickness},
     dfm,
-    keepouts::{KeepoutKind, KeepoutMap},
+    keepouts::{Keepout, KeepoutKind, KeepoutMap},
     rules::{GasketFoam, GasketSettings, GasketSpec},
     tilt::{ResolvedUnderside, SlopedUnderside, supports_solid_battery_pocket},
 };
@@ -174,48 +174,53 @@ pub trait BatteryObstacleQuery {
     }
 }
 
-/// Shared single-obstacle horizontal clearance helper used by [`KeepoutMap`]
-/// and `LiveClearanceSnapshot`. Returns `None` when the entry is excluded,
-/// Z-disjoint, or already beyond `best_so_far`.
-#[allow(clippy::too_many_arguments)]
-pub fn obstacle_horizontal_clearance_mm(
-    kind: KeepoutKind,
-    purpose: ObstaclePurpose,
-    entry_points: &[Vec2],
-    entry_bounds: (Vec2, Vec2),
-    entry_circle: Option<(Vec2, f64)>,
-    entry_z_range: (f64, f64),
+/// Scan in input order so each nearer obstacle tightens the bounds check.
+/// Callers filter retired hardware, but retain controller volumes for ranking.
+pub fn min_keepout_clearance_mm<'a>(
+    entries: impl IntoIterator<Item = &'a Keepout>,
     points: &[Vec2],
     bounds: (Vec2, Vec2),
     pcb_bottom: f64,
     z_range: (f64, f64),
-    best_so_far: f64,
-) -> Option<f64> {
-    if kind == KeepoutKind::BatteryAndCable
-        || (kind == KeepoutKind::ExistingHardware && entry_circle.is_some())
-        || points.is_empty()
-    {
-        return None;
+) -> f64 {
+    let mut best = f64::INFINITY;
+    if points.is_empty() {
+        return best;
     }
-    let relevant = (entry_z_range.0 < z_range.1 - 1e-6 && entry_z_range.1 > z_range.0 + 1e-6)
-        || is_protected_underside_access(kind, purpose, entry_z_range, pcb_bottom, z_range.0);
-    if !relevant {
-        return None;
-    }
-    if best_so_far.is_finite() && bounds_min_distance(bounds, entry_bounds) >= best_so_far {
-        return None;
-    }
-    if let Some((at, radius)) = entry_circle {
-        if polygon_contains(points, at) {
-            Some(0.0)
-        } else {
-            Some((point_ring_distance(at, points) - radius).max(0.0))
+    for entry in entries {
+        if entry.kind == KeepoutKind::BatteryAndCable || entry.is_mount_circle() {
+            continue;
         }
-    } else if entry_points.is_empty() {
-        None
-    } else {
-        Some(polygon_distance(points, entry_points))
+        if !entry.intersects_z_range(z_range.0, z_range.1)
+            && !is_protected_underside_access(
+                entry.kind,
+                entry.purpose,
+                entry.z_range,
+                pcb_bottom,
+                z_range.0,
+            )
+        {
+            continue;
+        }
+        if best.is_finite() && bounds_min_distance(bounds, entry.bounds) >= best {
+            continue;
+        }
+        let distance = if let Some((at, radius)) = entry.circle {
+            if polygon_contains(points, at) {
+                return 0.0;
+            }
+            (point_ring_distance(at, points) - radius).max(0.0)
+        } else if entry.points.is_empty() {
+            continue;
+        } else {
+            polygon_distance(points, &entry.points)
+        };
+        best = best.min(distance);
+        if best == 0.0 {
+            return 0.0;
+        }
     }
+    best
 }
 
 /// Returns true when a protected underside obstacle or access corridor lies
@@ -314,9 +319,7 @@ impl BatteryObstacleQuery for KeepoutMap {
         visit: &mut ObstaclePurposeVisitor<'_>,
     ) {
         self.for_each_candidate(bounds.0, bounds.1, |e| {
-            if !(e.kind == KeepoutKind::ExistingHardware && e.circle.is_some())
-                && e.overlaps(points, bounds)
-            {
+            if !e.is_mount_circle() && e.overlaps(points, bounds) {
                 visit(&e.owner, e.kind, e.purpose, e.z_range);
             }
             true
@@ -328,29 +331,7 @@ impl BatteryObstacleQuery for KeepoutMap {
         bounds: (Vec2, Vec2),
         z_range: (f64, f64),
     ) -> f64 {
-        let pcb_bottom = self.pcb_bottom();
-        let mut best = f64::INFINITY;
-        for entry in self.entries() {
-            if let Some(d) = obstacle_horizontal_clearance_mm(
-                entry.kind,
-                entry.purpose,
-                &entry.points,
-                entry.bounds,
-                entry.circle,
-                entry.z_range,
-                points,
-                bounds,
-                pcb_bottom,
-                z_range,
-                best,
-            ) {
-                best = best.min(d);
-                if best == 0.0 {
-                    return 0.0;
-                }
-            }
-        }
-        best
+        min_keepout_clearance_mm(self.entries(), points, bounds, self.pcb_bottom(), z_range)
     }
 }
 

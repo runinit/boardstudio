@@ -68,7 +68,7 @@ impl KeepoutKind {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Keepout {
     pub owner: String,
     pub kind: KeepoutKind,
@@ -809,6 +809,10 @@ pub fn compiled_mount_z_band_with_closure_mode(
 }
 
 impl Keepout {
+    pub fn is_mount_circle(&self) -> bool {
+        self.kind == KeepoutKind::ExistingHardware && self.circle.is_some()
+    }
+
     pub fn intersects_z_range(&self, z_min: f64, z_max: f64) -> bool {
         self.z_range.0 < z_max - 1e-6 && self.z_range.1 > z_min + 1e-6
     }

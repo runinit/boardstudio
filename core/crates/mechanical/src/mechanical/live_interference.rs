@@ -28,8 +28,6 @@ pub use battery_section::{
 #[cfg(test)]
 use boardstudio_model::mechanical::change::MountCollection;
 use geometry::evaluate;
-#[cfg(test)]
-use types::SnapshotKeepout;
 pub use types::{
     BLOCKER_CASE_HOLE, BLOCKER_CLOSURE_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF,
     BLOCKER_RAIL_DISCS, BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, DragTarget, LiveBlockerKind,

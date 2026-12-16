@@ -1,24 +1,13 @@
 use super::super::battery_fit::{
     BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstaclePurposeVisitor,
-    obstacle_horizontal_clearance_mm, solve_battery_fit,
+    min_keepout_clearance_mm, solve_battery_fit,
 };
-use super::super::keepouts::{KeepoutKind, compiled_mount_z_band_with_closure_mode, mount_z_band};
+use super::super::keepouts::{
+    Keepout, KeepoutKind, compiled_mount_z_band_with_closure_mode, mount_z_band,
+};
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MountCollection;
-
-/// One retained keepout in a snapshot.
-#[derive(Clone, Debug)]
-pub(super) struct SnapshotKeepout {
-    pub(super) owner: String,
-    pub(super) kind: KeepoutKind,
-    pub(super) purpose: ObstaclePurpose,
-    pub(super) points: Vec<Vec2>,
-    pub(super) bounds: (Vec2, Vec2),
-    pub(super) circle: Option<(Vec2, f64)>,
-    pub(super) z_range: (f64, f64),
-    pub(super) courtyard_only: bool,
-}
 
 /// Maximum number of interference hits returned per `evaluate_drag` call,
 /// sorted worst-first by `deficit_mm`.
@@ -61,7 +50,7 @@ pub(super) const SUPPORT_END_GAP_MM: f64 = 0.5;
 /// Built once at gesture Start (or first hover) and reused for every frame.
 #[derive(Clone, Debug, Default)]
 pub struct LiveClearanceSnapshot {
-    pub(super) keepouts: Vec<SnapshotKeepout>,
+    pub(super) keepouts: Vec<Keepout>,
     pub(super) base_rings: Vec<Contour>,
     pub(super) outer: Vec<Contour>,
     /// Structural skeleton (mounts/lands/battery boundary, excluding the
@@ -127,22 +116,8 @@ impl BatteryObstacleQuery for LiveClearanceSnapshot {
         bounds: (Vec2, Vec2),
         visit: &mut ObstaclePurposeVisitor<'_>,
     ) {
-        let (min, max) = bounds;
         for entry in &self.keepouts {
-            if entry.kind == KeepoutKind::ExistingHardware && entry.circle.is_some() {
-                continue;
-            }
-            let (lo, hi) = entry.bounds;
-            if lo.x > max.x || hi.x < min.x || lo.y > max.y || hi.y < min.y {
-                continue;
-            }
-            let hit = if let Some((at, radius)) = entry.circle {
-                boardstudio_contracts::polygon_contains(points, at)
-                    || crate::geometry2d::point_ring_distance(at, points) < radius
-            } else {
-                crate::geometry2d::overlaps(points, &entry.points)
-            };
-            if hit {
+            if !entry.is_mount_circle() && entry.overlaps(points, bounds) {
                 visit(&entry.owner, entry.kind, entry.purpose, entry.z_range);
             }
         }
@@ -154,28 +129,7 @@ impl BatteryObstacleQuery for LiveClearanceSnapshot {
         bounds: (Vec2, Vec2),
         z_range: (f64, f64),
     ) -> f64 {
-        let mut best = f64::INFINITY;
-        for entry in &self.keepouts {
-            if let Some(d) = obstacle_horizontal_clearance_mm(
-                entry.kind,
-                entry.purpose,
-                &entry.points,
-                entry.bounds,
-                entry.circle,
-                entry.z_range,
-                points,
-                bounds,
-                self.pcb_bottom,
-                z_range,
-                best,
-            ) {
-                best = best.min(d);
-                if best <= 0.0 {
-                    return 0.0;
-                }
-            }
-        }
-        best
+        min_keepout_clearance_mm(&self.keepouts, points, bounds, self.pcb_bottom, z_range)
     }
 }
 
@@ -301,34 +255,20 @@ pub(super) struct GasketTower {
     pub(super) z_band: (f64, f64),
 }
 
-impl SnapshotKeepout {
-    pub(super) fn from_live(e: &LiveKeepout) -> Self {
-        Self {
-            owner: e.owner.clone(),
-            kind: map_live_kind(e.kind),
-            purpose: e.purpose,
-            points: e.points.clone(),
-            bounds: e.bounds,
-            circle: e.circle,
-            z_range: e.z_range,
-            courtyard_only: e.courtyard_only,
-        }
-    }
-    pub(super) fn from_entry(e: &crate::mechanical::keepouts::Keepout) -> Self {
-        Self {
-            owner: e.owner.clone(),
-            kind: e.kind,
-            purpose: e.purpose,
-            points: e.points.clone(),
-            bounds: e.bounds,
-            circle: e.circle,
-            z_range: e.z_range,
-            courtyard_only: e.courtyard_only,
-        }
+pub(super) fn keepout_from_live(e: &LiveKeepout) -> Keepout {
+    Keepout {
+        owner: e.owner.clone(),
+        kind: map_live_kind(e.kind),
+        purpose: e.purpose,
+        points: e.points.clone(),
+        bounds: e.bounds,
+        circle: e.circle,
+        z_range: e.z_range,
+        courtyard_only: e.courtyard_only,
     }
 }
 
-pub(super) fn map_live_kind(kind: LiveKeepoutKind) -> KeepoutKind {
+fn map_live_kind(kind: LiveKeepoutKind) -> KeepoutKind {
     match kind {
         LiveKeepoutKind::SwitchCutout => KeepoutKind::SwitchCutout,
         LiveKeepoutKind::SwitchPin => KeepoutKind::SwitchPin,

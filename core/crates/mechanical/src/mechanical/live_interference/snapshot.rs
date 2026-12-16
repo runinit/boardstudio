@@ -1,5 +1,5 @@
 use super::types::{
-    LiveClearanceSnapshot, MagneticShell, SnapshotDatums, SnapshotKeepout, sanitized,
+    LiveClearanceSnapshot, MagneticShell, SnapshotDatums, keepout_from_live, sanitized,
 };
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::tilt::SlopedUnderside;
@@ -41,15 +41,13 @@ pub(super) fn build_live_snapshot_impl(
             }
         },
     );
-    let keepouts: Vec<SnapshotKeepout> = live.map_or_else(
+    let keepouts = live.map_or_else(
         || {
             crate::mechanical::keepouts::KeepoutMap::from_configuration(config)
                 .entries()
-                .iter()
-                .map(SnapshotKeepout::from_entry)
-                .collect()
+                .to_vec()
         },
-        |c| c.keepouts.iter().map(SnapshotKeepout::from_live).collect(),
+        |c| c.keepouts.iter().map(keepout_from_live).collect(),
     );
     let mut holes: Vec<Vec<Vec2>> = Vec::new();
     for contour in base_rings
