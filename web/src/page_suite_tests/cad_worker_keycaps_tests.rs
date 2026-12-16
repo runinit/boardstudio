@@ -220,8 +220,27 @@ async fn keycaps_worker_failure_late_reply_stale_revision_and_retry_are_correlat
 
 #[wasm_bindgen_test]
 async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replies() {
-    let source = WorkerSource::new(
-        r#"
+    let sha_a = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../cad/wasm/tests/fixtures/generated-analysis-contract.json"
+    )))
+    .unwrap();
+    let descriptor: qualification::AnalysisMesh = serde_json::from_value(
+        fixture["qualificationV2"]["activation"]["descriptors"]["vendor"].clone(),
+    )
+    .unwrap();
+    let mut reference: qualification::AnalysisRef = serde_json::from_value(
+        fixture["qualificationV2"]["activation"]["workerReferences"]["vendor"].clone(),
+    )
+    .unwrap();
+    reference.source = qualification::Source::VendorStep {
+        source_sha256: sha_a.into(),
+        import_options: CadStepImportOptions::default().into(),
+    };
+    reference.derivation_identity =
+        qualification::derivation_identity(&reference.source, &descriptor);
+    let source_js = r#"
         self.postMessage({ kind: "ready" });
         self.onmessage = (event) => {
           const input = JSON.parse(event.data.frame);
@@ -292,9 +311,12 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
                   fallbackMeshedFaces: 0,
                   discardedDisplayTriangles: 0,
                 },
-                analysisMesh: null,
-                sourceQualification: null,
-                analysisRef: null,
+                analysisMesh: __ANALYSIS_MESH__,
+                sourceQualification: {
+                  state: "unknown",
+                  reasons: ["controlled-vendor-source-unavailable"],
+                },
+                analysisRef: __ANALYSIS_REF__,
               },
             };
             self.postMessage({ kind: "reply", frame, result });
@@ -342,8 +364,16 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
             self.postMessage({ kind: "reply", frame, result });
           }
         };
-        "#,
+        "#
+    .replace(
+        "__ANALYSIS_MESH__",
+        &serde_json::to_string(&descriptor).unwrap(),
+    )
+    .replace(
+        "__ANALYSIS_REF__",
+        &serde_json::to_string(&reference).unwrap(),
     );
+    let source = WorkerSource::new(&source_js);
     let worker = CadWorker::new(&source.0).unwrap();
     let identity = CadSnapshotIdentity {
         token: 1,
@@ -353,7 +383,6 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
         instance_id: None,
         revision: 3,
     };
-    let sha_a = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a";
     let step_req = CadRequest {
         request_id: "step-1".into(),
         job_id: "step-job-1".into(),
@@ -382,25 +411,6 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
     let id_mat = [
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ];
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../cad/wasm/tests/fixtures/generated-analysis-contract.json"
-    )))
-    .unwrap();
-    let descriptor: qualification::AnalysisMesh = serde_json::from_value(
-        fixture["qualificationV2"]["activation"]["descriptors"]["vendor"].clone(),
-    )
-    .unwrap();
-    let mut reference: qualification::AnalysisRef = serde_json::from_value(
-        fixture["qualificationV2"]["activation"]["workerReferences"]["vendor"].clone(),
-    )
-    .unwrap();
-    reference.source = qualification::Source::VendorStep {
-        source_sha256: sha_a.into(),
-        import_options: CadStepImportOptions::default().into(),
-    };
-    reference.derivation_identity =
-        qualification::derivation_identity(&reference.source, &descriptor);
     let collision_req = CadRequest {
         request_id: "col-1".into(),
         job_id: "col-job-1".into(),

@@ -46,6 +46,7 @@ fn macros_waits_and_encoder_actions_are_in_generated_source() {
     map["layers"][0]["sensors"] = json!({"encoder":{"clockwise":{"kind":"key-press","keycode":"C_VOL_UP"},"counterclockwise":{"kind":"key-press","keycode":"C_VOL_DN"}}});
     let mut request = serde_json::to_value(firmware_request(map)).unwrap();
     request["encoder_ids"] = json!(["encoder"]);
+    request["encoders"] = json!([{"id":"encoder","profile":{"a":"A","b":"C","common":"B","steps":24,"triggersPerRotation":12,"driver":"ec11"},"aGpio":"P0.02","bGpio":"P1.15"}]);
     let Ok(package) = CoreEngine::generate_firmware(&serde_json::from_value(request).unwrap())
     else {
         panic!("keymap export")
