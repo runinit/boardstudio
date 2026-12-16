@@ -102,17 +102,12 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                 );
             }
             GasketStyle::GasketSock => {
-                assert!(gasket_bodies.iter().any(|b| b.body.id.ends_with(":sock")));
-                assert!(
-                    gasket_bodies
-                        .iter()
-                        .any(|b| b.body.id.ends_with(":sock-upper"))
-                );
-                assert!(
-                    gasket_bodies
-                        .iter()
-                        .any(|b| b.body.id.ends_with(":sock-cap"))
-                );
+                for suffix in [":sock", ":sock-upper", ":sock-cap"] {
+                    assert!(
+                        gasket_bodies.iter().any(|b| b.body.id.ends_with(suffix)),
+                        "{suffix}"
+                    );
+                }
                 assert!(
                     assembly
                         .generated_materials
@@ -121,21 +116,12 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                 );
             }
             GasketStyle::Tadpole => {
-                assert!(
-                    gasket_bodies
-                        .iter()
-                        .any(|b| b.body.id.ends_with(":tadpole"))
-                );
-                assert!(
-                    gasket_bodies
-                        .iter()
-                        .any(|b| b.body.id.ends_with(":tadpole-stem"))
-                );
-                assert!(
-                    gasket_bodies
-                        .iter()
-                        .any(|b| b.body.id.ends_with(":tadpole-upper"))
-                );
+                for suffix in [":tadpole", ":tadpole-stem", ":tadpole-upper"] {
+                    assert!(
+                        gasket_bodies.iter().any(|b| b.body.id.ends_with(suffix)),
+                        "{suffix}"
+                    );
+                }
                 assert!(
                     assembly
                         .generated_materials
