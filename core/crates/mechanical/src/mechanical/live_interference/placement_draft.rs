@@ -9,10 +9,9 @@
 //! ("lies inside a cutout hole" / "lies outside the case exterior") are
 //! classified with the same wording via [`PlacementEvaluation::kernel_rejection`].
 //!
-//! Applying a draft lowers it to one ordered `MechanicalEdit` batch
-//! ([`PlacementDraft::commit_edits`]) committed atomically by
-//! [`commit_placement_draft`] or the engine's single
-//! `EditOperation::ApplyMechanicalEdits` operation: one revision, one Undo.
+//! [`PlacementDraft::commit_edits_with_floor`] lowers the draft to an ordered
+//! batch of mechanical edits. The engine applies it atomically with one
+//! `EditOperation::ApplyMechanicalEdits` for a single revision and Undo step.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -40,7 +39,6 @@ use crate::mechanical::battery_search::{
     BatterySearchOptions, BatterySearchOutcome, BatterySearchStats, CandidateKey,
     battery_candidate_key, search_best_battery_placement_excluding,
 };
-use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
 use crate::mechanical::gasket::{
     apply_rail_pose, clip_polygon_to_band, current_straight_rail_run, rail_channel_offset,
@@ -1473,25 +1471,6 @@ impl PlacementDraft {
                 }
             })
     }
-}
-
-/// Commits an Apply batch atomically at `expected_revision`: every edit lands
-/// or none does. The engine's `EditOperation::ApplyMechanicalEdits` wraps the
-/// same call, so the session records it as one revision and one Undo step.
-pub fn commit_placement_draft(
-    document: &mut ProjectDoc,
-    board_contours: &[BoardContours],
-    expected_revision: u64,
-    edits: &[MechanicalEdit],
-    identities: &MechanicalIdentityLedger,
-) -> Result<Vec<String>, String> {
-    if document.revision != expected_revision {
-        return Err(format!(
-            "Document revision {} does not match expected revision {expected_revision}.",
-            document.revision
-        ));
-    }
-    apply_batch_with_ledger(document, board_contours, edits, identities)
 }
 
 /// Human labels for keepout owners in one board scope.

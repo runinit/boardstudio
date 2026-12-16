@@ -8,7 +8,7 @@ use crate::test_support::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::test_support::{SettingsBag, mount_settings_bag, mount_toolbar_dom, settle_dom};
-use boardstudio_application::Resolution;
+use boardstudio_application::{EditResolver, Resolution};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
@@ -355,6 +355,89 @@ fn session_pins_and_nudges_do_not_mutate_project_doc_and_apply_is_single_undo() 
         .unwrap();
     assert!((undone_m1.at.x - 20.0).abs() < 1e-6);
     assert!((undone_m1.at.y - 20.0).abs() < 1e-6);
+}
+
+#[test]
+fn mount_apply_rejects_an_unrelated_revision() {
+    assert_rename_blocks_apply(placement_test_doc(), |controller| {
+        controller
+            .set_item_position("m1", Vec2 { x: 24.0, y: 22.0 })
+            .unwrap();
+    });
+}
+
+#[test]
+fn rail_apply_rejects_an_unrelated_revision() {
+    assert_rename_blocks_apply(magnetic_rails_test_doc(), |controller| {
+        let rail = controller
+            .candidates()
+            .into_iter()
+            .filter_map(|c| match c.item {
+                PlacementItem::MagneticRail { rail } => Some(rail),
+                _ => None,
+            })
+            .max_by(|a, b| a.length.total_cmp(&b.length))
+            .unwrap();
+        // Leave room to slide without hitting a gasket support.
+        let (min, _, _) = controller.rail_length_bounds(&rail.id).unwrap();
+        controller.set_rail_length(&rail.id, min).unwrap();
+        controller.select_item(Some(rail.id));
+        controller
+            .nudge_selected(2.0 * rail.tangent.x, 2.0 * rail.tangent.y)
+            .unwrap();
+    });
+}
+
+fn assert_rename_blocks_apply(doc: ProjectDoc, stage: fn(PlacementDraftController)) {
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let before = runtime.model().accepted.unwrap();
+    let (_dom, controller, _) = mount_controller_dom();
+    let hole = load_mounting_hole();
+    controller.set_mounting_hole(Some(hole.clone()));
+    controller
+        .enter_from_snapshot(&before, &scope, 1, None)
+        .unwrap();
+    stage(controller);
+    let mut session = controller.with_session(Clone::clone).unwrap();
+    assert_eq!(session.commit_block_reason(), None);
+    let edits = session
+        .draft
+        .commit_edits(&session.base_draft, &session.target, Some(&hole))
+        .unwrap();
+    assert!(!edits.is_empty());
+
+    let renamed = runtime
+        .commit(
+            "rename",
+            EditResolver::rename_project("rename", "renamed".into()),
+        )
+        .unwrap();
+    assert_eq!(renamed.document.revision, before.document.revision + 1);
+    assert_eq!(renamed.document.mechanical, before.document.mechanical);
+
+    // Apply itself must detect the change, even before the view checks freshness.
+    let error = controller.apply(&runtime, None, None, None).unwrap_err();
+    let open = controller
+        .with_session(Clone::clone)
+        .expect("draft stays open");
+    let stale = open.stale.expect("Apply must mark the draft stale");
+    assert_eq!(error, stale.message);
+    assert!(!stale.construction_changed);
+    assert_eq!(stale.base_revision, before.document.revision);
+    assert_eq!(stale.current_revision, renamed.document.revision);
+    assert_eq!(open.draft, session.draft);
+    assert_eq!(runtime.model().accepted.unwrap(), renamed);
+
+    // Isolate revision and token invalidation. A rename normally changes both.
+    session.base_token = renamed.token;
+    assert!(evaluate_freshness(&session, &before, &scope).is_some());
+    assert_eq!(evaluate_freshness(&session, &renamed, &scope), Some(stale));
+
+    // A draft validated before the rename must still retire at commit time.
+    commit_validated_session(&runtime, &session, Some(&hole)).unwrap_err();
+    assert_eq!(runtime.model().accepted.unwrap(), renamed);
 }
 
 #[test]
@@ -758,6 +841,17 @@ fn rail_drag_nudge_resize_fill_remove_and_single_undo_apply() {
     let after_apply = runtime.model().accepted.clone().unwrap();
     assert_eq!(after_apply.document.revision, initial_rev + 1);
     let (resolved_after, _) = resolved_mechanical_cached(&after_apply, &scope).unwrap();
+    fn anchors(snapshot: &AcceptedSnapshot) -> Option<&[MagneticRailAnchor]> {
+        snapshot
+            .document
+            .mechanical
+            .as_ref()?
+            .magnetic_rails
+            .as_deref()
+    }
+    let stored = anchors(&after_apply).expect("rail anchors stored");
+    assert!(stored.iter().any(|r| r.id == active_id && !r.suppressed));
+    assert!(stored.iter().any(|r| r.id == removed_id && r.suppressed));
     assert!(
         !resolved_after
             .magnetic_rails
@@ -776,6 +870,7 @@ fn rail_drag_nudge_resize_fill_remove_and_single_undo_apply() {
     );
 
     let undone = runtime.undo().expect("single undo succeeds");
+    assert_eq!(anchors(&undone), anchors(&accepted));
     let (resolved_undone, _) = resolved_mechanical_cached(&undone, &scope).unwrap();
     assert!(
         resolved_undone

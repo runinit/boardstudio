@@ -8,6 +8,7 @@ use super::super::tests::test_support::{
 use super::super::types::BLOCKER_CLOSURE_SITE;
 use super::*;
 use crate::geometry2d::{add, points_bounds, scale};
+use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::{build_live_snapshot, effective_battery_keepout};
 use crate::test_support::{
     assert_close, assert_point, configuration, edit_configuration, framed_sandwich_layers,
@@ -788,23 +789,9 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
         .commit_edits(&base, &board_target(), Some(&template))
         .expect("placement edits");
     assert_eq!(edits.len(), 2);
-    let revision = document.revision;
 
-    // A stale revision is refused without mutation.
+    // A failing final edit must not publish either valid collection change.
     let untouched = document.clone();
-    assert!(
-        commit_placement_draft(
-            &mut document,
-            &[],
-            revision + 1,
-            &edits,
-            &MechanicalIdentityLedger::default()
-        )
-        .is_err()
-    );
-    assert_eq!(document, untouched);
-
-    // One failing edit rolls back the whole batch.
     let mut failing = edits.clone();
     failing.push(MechanicalEdit {
         target: board_target(),
@@ -815,26 +802,12 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
         }),
         mounting_hole: None,
     });
-    assert!(
-        commit_placement_draft(
-            &mut document,
-            &[],
-            revision,
-            &failing,
-            &MechanicalIdentityLedger::default()
-        )
-        .is_err()
-    );
+    let ledger = MechanicalIdentityLedger::default();
+    assert!(apply_batch_with_ledger(&mut document, &[], &failing, &ledger).is_err());
     assert_eq!(document, untouched);
 
-    let changed = commit_placement_draft(
-        &mut document,
-        &[],
-        revision,
-        &edits,
-        &MechanicalIdentityLedger::default(),
-    )
-    .expect("draft applies");
+    let changed =
+        apply_batch_with_ledger(&mut document, &[], &edits, &ledger).expect("draft applies");
     assert!(!changed.is_empty());
     let stored = document.mechanical.as_ref().unwrap();
     assert_eq!(
@@ -854,12 +827,6 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
             .collect::<Vec<_>>(),
         ["c1"]
     );
-    // The same batch through one engine operation: a single Undo step.
-    let operation = EditOperation::ApplyMechanicalEdits { edits };
-    assert!(matches!(
-        operation,
-        EditOperation::ApplyMechanicalEdits { ref edits } if edits.len() == 2
-    ));
 }
 
 fn magnetic_document(spec: CaseClosureSpec) -> (ProjectDoc, Vec<Contour>) {

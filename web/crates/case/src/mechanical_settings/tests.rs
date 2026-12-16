@@ -2280,9 +2280,8 @@ fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> Placem
 mod placement_draft_case {
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
-    use boardstudio_core_mechanical::mechanical::edit::MechanicalIdentityLedger;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-        PlacementDraft, PlacementItem, commit_placement_draft,
+        PlacementDraft, PlacementItem,
     };
     use boardstudio_model::model::{ClosureMount, ClosureMountKind, Mount, MountKind, Vec2};
     use boardstudio_web_runtime::test_support::default_mech_config;
@@ -2371,37 +2370,6 @@ mod placement_draft_case {
             revision,
             "pinning and regenerating never write the document"
         );
-    }
-
-    #[test]
-    fn apply_is_blocked_once_the_accepted_snapshot_moves() {
-        let (runtime, configuration, assembly) =
-            placement_case_fixture("placement-stale", authored_mount_config());
-        let accepted = runtime.model().accepted.unwrap();
-        let base = PlacementDraft::from_accepted(&configuration, &assembly);
-        let mut next = base.clone();
-        next.place(suspension_item("s1", 24.0, 22.0));
-        let edits = next
-            .commit_edits(&base, &board_target(), None)
-            .expect("placement edits");
-        assert!(!edits.is_empty());
-
-        // A stale expected revision refuses without mutating the document.
-        let mut document = accepted.document.as_ref().clone();
-        let snapshot_before = document.clone();
-        let error = commit_placement_draft(
-            &mut document,
-            &accepted.scene.board_contours,
-            accepted.document.revision + 1,
-            &edits,
-            &MechanicalIdentityLedger::default(),
-        )
-        .expect_err("a moved revision must block the Apply");
-        assert!(
-            error.contains("does not match expected revision"),
-            "{error}"
-        );
-        assert_eq!(document, snapshot_before);
     }
 
     #[test]
@@ -2506,14 +2474,13 @@ mod magnetic_rail_placement_case {
     use super::sections::hardware_placement::placement_blocker_rows;
     use super::*;
     use crate::test_support::gasket_architecture;
-    use boardstudio_application::{EditResolver, Resolution};
     use boardstudio_core_mechanical::mechanical::change::{
         MagneticRailChange, MechanicalChange, MountChange,
     };
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         PlacementDraft, PlacementEvaluation, PlacementItem, PlacementObstacle,
-        PlacementObstacleKind, commit_placement_draft,
+        PlacementObstacleKind,
     };
     use boardstudio_model::model::{
         CaseClosureSpec, GasketCarrier, GasketPlacement, GasketStyle, Mount, PlateMode,
@@ -2660,79 +2627,6 @@ mod magnetic_rail_placement_case {
                 MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }) if rail_id == &seed.id
             )),
             "unpin lowers removal: {edits:?}"
-        );
-    }
-
-    #[test]
-    fn rail_apply_is_single_revision_single_undo_and_stale_is_blocked() {
-        let (runtime, configuration, assembly) =
-            rail_case_fixture("rail-apply", CaseClosureSpec::default_magnetic_rails());
-        let accepted = runtime.model().accepted.unwrap();
-        let base = PlacementDraft::from_accepted(&configuration, &assembly);
-        let seed = assembly.magnetic_rails[0].clone();
-        let mut draft = base.clone();
-        draft.place(slid_bar(&seed, 2.0));
-        let edits = draft
-            .commit_edits(&base, &board_target(), None)
-            .expect("placement edits");
-        assert!(!edits.is_empty());
-
-        // Stale expected revision refuses without mutating the document.
-        let mut document = accepted.document.as_ref().clone();
-        let before = document.clone();
-        let error = commit_placement_draft(
-            &mut document,
-            &accepted.scene.board_contours,
-            accepted.document.revision + 1,
-            &edits,
-            &boardstudio_core_mechanical::mechanical::edit::MechanicalIdentityLedger::default(),
-        )
-        .expect_err("stale Apply is blocked");
-        assert!(
-            error.contains("does not match expected revision"),
-            "{error}"
-        );
-        assert_eq!(document, before);
-
-        let revision = accepted.document.revision;
-        let board_id = "board".to_string();
-        let applied = runtime
-            .commit(
-                "rail-apply",
-                EditResolver::new("rail-apply", move |_| {
-                    Resolution::submit(
-                        vec![board_id.clone()],
-                        EditOperation::ApplyMechanicalEdits {
-                            edits: edits.clone(),
-                        },
-                    )
-                }),
-            )
-            .expect("rail batch applies");
-        assert_eq!(applied.document.revision, revision + 1, "single revision");
-        let stored = applied
-            .document
-            .mechanical
-            .as_ref()
-            .and_then(|config| config.magnetic_rails.as_ref())
-            .expect("rail anchors stored");
-        assert!(
-            stored.iter().any(|rail| rail.id == seed.id),
-            "applied rail anchor stored: {stored:?}"
-        );
-        let undone = runtime.undo().expect("single Undo");
-        assert_eq!(
-            undone
-                .document
-                .mechanical
-                .as_ref()
-                .and_then(|config| config.magnetic_rails.as_ref()),
-            accepted
-                .document
-                .mechanical
-                .as_ref()
-                .and_then(|config| config.magnetic_rails.as_ref()),
-            "one Undo restores the pre-Apply anchors"
         );
     }
 
