@@ -12,14 +12,14 @@ use boardstudio_application::{EditResolver, Resolution};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use boardstudio_model::model::MechanicalConfiguration;
 use boardstudio_model::model::{
     CaseClosureSpec, ClosureMount, ClosureMountKind, EditOperation, EnclosureArchitecture,
-    HardwareConfiguration, MagneticRailAnchor, MechanicalAssembly, MechanicalBottomStyle,
+    HardwareConfiguration, MagneticRailAnchor, MechanicalBottomStyle, MechanicalConfiguration,
     MechanicalFeature, MechanicalGasketSupport, MechanicalGasketTrack, MechanicalMirrorPair, Mount,
-    MountKind, PhysicalBoardInstance, Pose2, ProjectDoc, SharedEnclosureSpec, Vec3,
+    MountKind, PhysicalBoardInstance, Pose2, ProjectDoc, SharedEnclosureSpec,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_model::model::{MechanicalAssembly, Vec3};
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 #[cfg(not(target_arch = "wasm32"))]
@@ -3639,6 +3639,7 @@ fn accepted_revision(runtime: &Rc<Runtime>) -> u64 {
 }
 
 /// Assert the projected placement view's `can_apply` with a scenario message.
+#[cfg(not(target_arch = "wasm32"))]
 fn assert_can_apply(
     placement_view: &crate::mechanical_settings::PlacementView,
     expected: bool,
@@ -3676,6 +3677,7 @@ fn split_pair_shell(
 }
 
 /// Right-half config whose mounts fail validation, so partner clearance is unavailable.
+#[cfg(not(target_arch = "wasm32"))]
 fn missing_clearance_partner(left: &MechanicalConfiguration) -> MechanicalConfiguration {
     let mut right = left.clone();
     right.board_id = "board-right".into();
@@ -3691,6 +3693,7 @@ fn missing_clearance_partner(left: &MechanicalConfiguration) -> MechanicalConfig
 }
 
 /// Partner-half boss mount that blocks mirrored placement of a linked item.
+#[cfg(not(target_arch = "wasm32"))]
 fn partner_blocker(at: Vec2) -> Mount {
     Mount {
         id: "partner-blocker".into(),
@@ -3703,6 +3706,7 @@ fn partner_blocker(at: Vec2) -> Mount {
 }
 
 /// Manually placed `w × h × t` battery cell with a 2 mm cable.
+#[cfg(not(target_arch = "wasm32"))]
 fn manual_cell(w: f64, h: f64, t: f64, at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
     crate::test_support::manual_battery(Some(2.0), Vec3 { x: w, y: h, z: t }, at, cable_exit)
 }
@@ -3721,6 +3725,7 @@ fn rigid_shell_mech(board_id: &str) -> MechanicalConfiguration {
 }
 
 /// Resolve `mech` on a fresh single-board project and return its accepted assembly.
+#[cfg(not(target_arch = "wasm32"))]
 fn baseline_assembly(
     id: &str,
     mech: &MechanicalConfiguration,

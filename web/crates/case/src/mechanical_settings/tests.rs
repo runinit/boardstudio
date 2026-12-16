@@ -4068,14 +4068,20 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
     let profile_cap = |doc: &ProjectDoc| {
         doc.mechanical
             .as_ref()
-            .and_then(|m| m.exterior_profile.max_height_mm)
+            .expect("mechanical configuration")
+            .exterior_profile
+            .max_height_mm
     };
     let pair_cap = |doc: &ProjectDoc| {
-        doc.hardware.as_ref().and_then(|h| {
-            h.pairs
-                .first()
-                .and_then(|p| p.construction.exterior_profile.max_height_mm)
-        })
+        doc.hardware
+            .as_ref()
+            .expect("hardware configuration")
+            .pairs
+            .first()
+            .expect("mirror pair")
+            .construction
+            .exterior_profile
+            .max_height_mm
     };
     let capped = |cap: Option<f64>| ExteriorProfileSpec {
         max_height_mm: cap,
@@ -4112,7 +4118,16 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
         Some(cap + 2.0)
     );
     assert_eq!(profile_cap(&single_rt.undo().unwrap().document), Some(cap));
-    assert_eq!(profile_cap(&single_rt.undo().unwrap().document), None);
+    assert_eq!(
+        single_rt
+            .undo()
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .and_then(|m| m.exterior_profile.max_height_mm),
+        None
+    );
 
     // 3x Redo -> Some(cap) -> Some(cap + 2.0) -> None.
     assert_eq!(profile_cap(&single_rt.redo().unwrap().document), Some(cap));

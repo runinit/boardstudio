@@ -451,9 +451,11 @@ fn obstacle_headline(
     let part_ref = part_references
         .get(obstacle.blocker_id.trim())
         .map(String::as_str);
-    let part_name = part_ref
-        .map(str::to_owned)
-        .unwrap_or_else(|| capitalize_first(&obstacle.label));
+    let part_name = || {
+        part_ref
+            .map(str::to_owned)
+            .unwrap_or_else(|| capitalize_first(&obstacle.label))
+    };
     match obstacle.kind {
         PlacementObstacleKind::SiblingMount => {
             let name = part_ref.unwrap_or_else(|| obstacle.blocker_id.trim());
@@ -465,10 +467,11 @@ fn obstacle_headline(
         }
         PlacementObstacleKind::PortOpening => "Cable corridor blocked".to_owned(),
         PlacementObstacleKind::Component | PlacementObstacleKind::Controller => {
-            if part_name.is_empty() {
+            let name = part_name();
+            if name.is_empty() {
                 "Component intersects cell".to_owned()
             } else {
-                format!("{part_name} intersects cell")
+                format!("{name} intersects cell")
             }
         }
         PlacementObstacleKind::Switch
@@ -476,7 +479,7 @@ fn obstacle_headline(
         | PlacementObstacleKind::Stabilizer
         | PlacementObstacleKind::PlateCutout
         | PlacementObstacleKind::KeycapEnvelope => {
-            format!("{part_name} intersects cell")
+            format!("{} intersects cell", part_name())
         }
         PlacementObstacleKind::CaseExterior
         | PlacementObstacleKind::CutoutHole
