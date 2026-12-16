@@ -4,69 +4,23 @@ use crate::model::{AggregateMethod, AnchorPart, Matrix, Pose2, ProjectDoc, Vec2}
 pub use boardstudio_model::matrix::{
     cell_orientation_offset, is_north_preset_variant, parse_matrix_key_id,
 };
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-/// Switch-orientation offset (±180°) applied to `part_id` by a North-facing preset,
-/// resolving omitted/derived mirrored matrices via [`logical_matrix`].
+/// Switch-orientation offset (±180°) applied to `part_id` by a North-facing preset.
 pub fn part_orientation_offset(doc: &ProjectDoc, part_id: &str) -> f64 {
     let Some((matrix_id, row, column)) = parse_matrix_key_id(part_id) else {
         return 0.0;
     };
     logical_matrix(matrix_id, doc)
-        .map(|matrix| cell_orientation_offset(&matrix, row, column))
+        .map(|matrix| cell_orientation_offset(matrix, row, column))
         .unwrap_or(0.0)
 }
 
-/// Omitted owners have a live logical matrix, but never recreate persisted parts.
-pub fn logical_matrix<'a>(id: &str, doc: &'a ProjectDoc) -> Result<Cow<'a, Matrix>, String> {
-    if let Some(matrix) = doc.matrices.iter().find(|matrix| matrix.id == id) {
-        return Ok(Cow::Borrowed(matrix));
-    }
-    let derived = boardstudio_model::mirrored_half::derived_matrix(doc, id).and_then(
-        |(pair, source, state)| {
-            let mapping = doc
-                .hardware
-                .iter()
-                .flat_map(|hardware| &hardware.pairs)
-                .find(|candidate| candidate.id == pair.id)
-                .map(|candidate| candidate.mapping)
-                .unwrap_or(pair.mapping);
-            (state == Some(&boardstudio_model::mirrored_half::MirrorOverride::Omitted))
-                .then_some((pair, source, mapping))
-        },
-    );
-    // A derived mirror resolves from its source while omitted: the
-    // derived anchor target follows the source's anchor through the same
-    // deterministic naming, and the pair map orients the reflection.
-    if let Some((pair, source_id, mapping)) = derived {
-        let source = doc
-            .matrices
-            .iter()
-            .find(|matrix| matrix.id == source_id)
-            .ok_or("Omitted matrix source is missing")?;
-        let mut target = source.clone();
-        target.id = id.to_owned();
-        target.board_id = doc
-            .layouts
-            .iter()
-            .find(|layout| layout.matrix_ids.iter().any(|member| member == id))
-            .map(|layout| layout.board_id.clone());
-        if let Some(anchor) = &mut target.anchor {
-            let source_anchor = anchor.matrix_id.clone();
-            let owned = doc.matrices.iter().any(|matrix| {
-                matrix.id == source_anchor
-                    && boardstudio_model::mirrored_half::owns_matrix(doc, &pair.source, matrix)
-            });
-            if !owned {
-                return Err("Omitted matrix anchor correspondence is missing".into());
-            }
-            anchor.matrix_id =
-                boardstudio_model::mirrored_half::mirrored_matrix_id(&pair.id, &source_anchor);
-        }
-        return super::layout::reflected(source, &target, mapping, false).map(Cow::Owned);
-    }
-    Err(format!("Logical matrix {id} is missing"))
+pub fn logical_matrix<'a>(id: &str, doc: &'a ProjectDoc) -> Result<&'a Matrix, String> {
+    doc.matrices
+        .iter()
+        .find(|matrix| matrix.id == id)
+        .ok_or_else(|| format!("Logical matrix {id} is missing"))
 }
 
 pub fn order(doc: &ProjectDoc) -> Result<Vec<usize>, String> {
@@ -177,7 +131,7 @@ fn resolve_part(
             matrix.id, key_id
         ));
     }
-    let target_layout = resolve(&target, doc, visiting)?;
+    let target_layout = resolve(target, doc, visiting)?;
     let logical = target_layout
         .cells
         .iter()
@@ -188,7 +142,7 @@ fn resolve_part(
         .iter()
         .find(|part| part.id == key_id)
         .map_or(logical.pose, |part| part.pose);
-    pose.rotation -= cell_orientation_offset(&target, part.row, part.column);
+    pose.rotation -= cell_orientation_offset(target, part.row, part.column);
     Ok(pose)
 }
 

@@ -252,9 +252,9 @@ pub fn matrix_counterparts(doc: &ProjectDoc, matrix_id: &str) -> Vec<String> {
     counterparts
 }
 
-/// The overlay state covering a derived part or matrix id: the sparse
-/// override a pair stores for its source, or `None` while fully linked. A
-/// `CompanionPose` override stays linked, so it reports no overlay.
+/// The overlay state covering a derived part id: the sparse override a pair
+/// stores for its source, or `None` while fully linked. A `CompanionPose`
+/// override stays linked, so it reports no overlay.
 pub fn derived_override_state(
     doc: &ProjectDoc,
     kind: MirroredItemKind,
@@ -262,7 +262,6 @@ pub fn derived_override_state(
 ) -> Option<MirroredExceptionState> {
     let state = match kind {
         MirroredItemKind::Part => derived_part(doc, id).map(|(_, _, state)| state)?,
-        MirroredItemKind::Matrix => derived_matrix(doc, id).map(|(_, _, state)| state)?,
         _ => return None,
     };
     match state {

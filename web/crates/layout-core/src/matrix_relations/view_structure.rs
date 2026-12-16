@@ -50,16 +50,6 @@ impl View<'_> {
         boardstudio_model::mirrored_half::derived_override_state(self.document, kind, id)
     }
 
-    /// Whether Core's `sync` would copy this matrix's edits to its partner:
-    /// a Local/Omitted matrix never authors its partner, and a Local
-    /// partner never takes the copy. Mirrors the sync gate, read-only.
-    pub(super) fn matrix_linked(&self, matrix_id: &str) -> bool {
-        !matches!(
-            self.exception(MirroredItemKind::Matrix, matrix_id),
-            Some(MirroredExceptionState::Local | MirroredExceptionState::Omitted)
-        )
-    }
-
     pub(super) fn key_overlay(&self, row: u32, column: u32) -> Option<MirroredExceptionState> {
         let member = self
             .member(row, column)
@@ -478,7 +468,7 @@ impl View<'_> {
         let all = self.members(|_, _| true);
         let mut structure = self.matrix_frame_structure(&keys, &all);
         self.push_matrix_anchor_items(&mut structure, &all);
-        self.push_matrix_dependants_and_overlay(&mut structure, &all);
+        self.push_matrix_dependants(&mut structure);
         self.push_matrix_layout_structure(&mut structure, &keys, &all);
         MatrixRelations {
             structure,
@@ -593,11 +583,7 @@ impl View<'_> {
         structure.push(item("Follows", follows, None, members));
     }
 
-    fn push_matrix_dependants_and_overlay(
-        &self,
-        structure: &mut Vec<RelationItem>,
-        all: &[String],
-    ) {
+    fn push_matrix_dependants(&self, structure: &mut Vec<RelationItem>) {
         for dependant in self.dependants() {
             structure.push(item(
                 "Followed by",
@@ -607,21 +593,6 @@ impl View<'_> {
                 }),
                 self.scene_members(&dependant.id),
             ));
-        }
-        match self.exception(MirroredItemKind::Matrix, &self.matrix.id) {
-            Some(MirroredExceptionState::Local) => structure.push(item(
-                "Local matrix",
-                "keeps its own dimensions and layout; its anchor stays detached".into(),
-                None,
-                all.to_vec(),
-            )),
-            Some(MirroredExceptionState::Omitted) => structure.push(item(
-                "Omitted matrix",
-                "live logical poses only; inherited parts stay suppressed".into(),
-                None,
-                Vec::new(),
-            )),
-            None => {}
         }
     }
 

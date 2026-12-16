@@ -54,7 +54,7 @@ pub fn matrix_drag_anchor_pose(
         boardstudio_core_kernel::matrix::evaluation::logical_matrix(&anchor.matrix_id, document)
     {
         pose.rotation -=
-            boardstudio_model::matrix::cell_orientation_offset(&target, anchor.row, anchor.column);
+            boardstudio_model::matrix::cell_orientation_offset(target, anchor.row, anchor.column);
     }
     Some(pose)
 }

@@ -402,16 +402,8 @@ fn rigid_translation_available(
 ) -> Result<(), String> {
     let derived = boardstudio_model::mirrored_half::matrix_counterparts(doc, &matrix.id);
     let mut matrices = vec![matrix.id.as_str()];
-    // A derived counterpart follows the source unless the pair stores an overlay.
     for counterpart in &derived {
-        if boardstudio_model::mirrored_half::derived_override_state(
-            doc,
-            MirroredItemKind::Matrix,
-            counterpart,
-        )
-        .is_none()
-            && !matrices.contains(&counterpart.as_str())
-        {
+        if !matrices.contains(&counterpart.as_str()) {
             matrices.push(counterpart);
         }
     }

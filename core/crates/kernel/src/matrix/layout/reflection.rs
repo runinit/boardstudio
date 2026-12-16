@@ -2,16 +2,7 @@
 
 use super::helpers::{companion_mode, validate};
 use crate::{matrix, model::*};
-use boardstudio_model::mechanical::pair;
 use std::collections::BTreeMap;
-
-/// A companion's offset and turn are relative to its part, so the reflection only flips their
-/// handedness. The pair rotation is carried once, by the part's own heading.
-pub(super) fn reflected_companion(mut assembly: MatrixAssembly) -> MatrixAssembly {
-    assembly.offset.x = -assembly.offset.x;
-    assembly.rotation = assembly.rotation.map(|rotation| -rotation);
-    assembly
-}
 
 pub(super) fn reflected_mirror(source: &Matrix) -> Result<Mirror, String> {
     // The pair uses a vertical reflection of the local None/X frames.
@@ -22,122 +13,6 @@ pub(super) fn reflected_mirror(source: &Matrix) -> Result<Mirror, String> {
         Some(Mirror::X) => Ok(Mirror::None),
         _ => Ok(Mirror::X),
     }
-}
-
-/// Reflects `source` through a pair's `mapping` onto `target`, which keeps its identity, board and
-/// part ids. Layout records and all key values copy unchanged; the kernel's local mirror
-/// reflects the whole local heading once. Companions retain their separate part-local
-/// placement rule. Anchored Origin/Rotation are relative, not reflected world points.
-pub fn reflected(
-    source: &Matrix,
-    target: &Matrix,
-    mapping: Pose2,
-    local_companions: bool,
-) -> Result<Matrix, String> {
-    let mirror = reflected_mirror(source)?;
-    let mut result = target.clone();
-    result.rows = source.rows;
-    result.columns = source.columns;
-    result.pitch = source.pitch;
-    result.edge_gap = source.edge_gap;
-    result.mirror = Some(mirror);
-    result.diode_direction = source.diode_direction;
-    result.row_layout = source.row_layout.clone();
-    result.column_layout = source.column_layout.clone();
-    result.anchor = source.anchor.clone();
-    if let Some(anchor) = &mut result.anchor {
-        // Relative Origin X and Rotation negate; Y stays. When the receiver
-        // already carries a mapped anchor (Omitted logical matrices), keep
-        // it so evaluation follows the target half.
-        if let Some(mapped) = target.anchor.as_ref().map(|a| a.matrix_id.clone()) {
-            anchor.matrix_id = mapped;
-        }
-        result.origin = Vec2 {
-            x: -source.origin.x,
-            y: source.origin.y,
-        };
-        result.rotation = source.rotation.map(|r| -r);
-    } else {
-        result.origin = pair::forward(mapping, source.origin);
-        result.rotation = if source.rotation.is_some() || mapping.rotation != 0.0 {
-            Some(pair::forward_angle(mapping, source.rotation.unwrap_or(0.0)))
-        } else {
-            None
-        };
-    }
-    let source_cells: BTreeMap<_, _> = source
-        .cells
-        .iter()
-        .map(|cell| ((cell.row, cell.column), cell))
-        .collect();
-    let mut cells: BTreeMap<_, _> = target
-        .cells
-        .iter()
-        .filter(|cell| cell.row < source.rows && cell.column < source.columns)
-        .map(|cell| ((cell.row, cell.column), cell.clone()))
-        .collect();
-    let local_preset = target.cells.iter().find(|cell| {
-        cell.assemblies_local == Some(true)
-            && cell.definition_id.as_deref() == Some(target.definition_id.as_str())
-            && cell
-                .variant
-                .as_deref()
-                .is_some_and(|variant| variant.starts_with("preset/"))
-    });
-    for (coordinate, source_cell) in &source_cells {
-        cells.entry(*coordinate).or_insert_with(|| {
-            // New keys inherit this half's saved hardware, not the other half's
-            // local companion assignments. Existing per-key overrides stay intact.
-            if (source_cell.row >= target.rows || source_cell.column >= target.columns)
-                && let Some(template) = local_preset
-            {
-                return MatrixCell {
-                    row: source_cell.row,
-                    column: source_cell.column,
-                    enabled: true,
-                    offset: None,
-                    rotation: None,
-                    ..template.clone()
-                };
-            }
-            matrix::default_cell(source_cell.row, source_cell.column)
-        });
-    }
-    for (coordinate, cell) in &mut cells {
-        let source_cell = source_cells.get(coordinate);
-        cell.enabled = source_cell.is_none_or(|cell| cell.enabled);
-        cell.deleted = source_cell.is_some_and(|cell| cell.deleted);
-        cell.offset = source_cell.and_then(|cell| cell.offset);
-        // Cell turns and companion offsets are relative to the matrix frame and to the part, which
-        // already carry the pair rotation, so only their handedness flips here.
-        cell.rotation = source_cell.and_then(|cell| cell.rotation);
-        cell.shift = source_cell.and_then(|cell| cell.shift);
-        cell.bend = source_cell.and_then(|cell| cell.bend);
-        // Preserve target-local companions. Copy source-local ones only when requested.
-        if cell.assemblies_local != Some(true)
-            && (local_companions
-                || !source_cell.is_some_and(|cell| cell.assemblies_local == Some(true)))
-        {
-            cell.definition_id = source_cell.and_then(|cell| cell.definition_id.clone());
-            cell.variant = source_cell.and_then(|cell| cell.variant.clone());
-            cell.assemblies = source_cell
-                .map(|cell| {
-                    cell.assemblies
-                        .iter()
-                        .cloned()
-                        .map(reflected_companion)
-                        .collect()
-                })
-                .unwrap_or_default();
-            cell.assemblies_local = if local_companions {
-                source_cell.and_then(|cell| cell.assemblies_local)
-            } else {
-                None
-            };
-        }
-    }
-    result.cells = cells.into_values().collect();
-    Ok(result)
 }
 
 pub fn resolve(doc: &mut ProjectDoc) -> Result<(), String> {

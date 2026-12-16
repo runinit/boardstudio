@@ -852,3 +852,78 @@ fn edge_anchor_projects_onto_the_mirrored_ring() {
     assert!((edge.fraction - 0.75).abs() < 1e-12, "{edge:?}");
     assert_eq!(edge.edge_length, 60.0);
 }
+
+#[test]
+fn rotated_pair_projects_matrix_rotation_and_companion_reflection() {
+    use crate::model::{Matrix, MatrixAssembly, MatrixCell, Mirror};
+
+    let mut doc = same_board_fixture();
+    doc.boards[0].part_ids.clear();
+    doc.parts.clear();
+    let mapping = Pose2 {
+        at: Vec2 { x: 100.0, y: 20.0 },
+        rotation: 30.0,
+    };
+    doc.mirrored_pairs[0].mapping = mapping;
+    doc.matrices.push(Matrix {
+        id: "m-src".into(),
+        name: None,
+        rows: 1,
+        columns: 1,
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        origin: Vec2 { x: 10.0, y: 5.0 },
+        definition_id: "switch".into(),
+        part_ids: vec![],
+        board_id: Some("source".into()),
+        mirror: None,
+        rotation: Some(37.0),
+        edge_gap: None,
+        diode_direction: None,
+        column_layout: vec![],
+        row_layout: vec![],
+        anchor: None,
+        cells: vec![MatrixCell {
+            shift: None,
+            bend: None,
+            deleted: false,
+            row: 0,
+            column: 0,
+            enabled: true,
+            definition_id: None,
+            variant: None,
+            offset: None,
+            rotation: None,
+            assemblies: vec![MatrixAssembly {
+                id: "led".into(),
+                definition_id: "led-def".into(),
+                offset: Vec2 { x: 3.5, y: -2.0 },
+                rotation: Some(25.0),
+                side: Some(Side::Back),
+            }],
+            assemblies_local: None,
+        }],
+    });
+    doc.layouts[0].part_ids.clear();
+    doc.layouts[0].matrix_ids = vec!["m-src".into()];
+
+    let projected = project_document(&doc);
+    assert_eq!(project_document(projected.geometry()), projected);
+
+    let derived_id =
+        boardstudio_model::mirrored_half::mirrored_matrix_id(&doc.mirrored_pairs[0].id, "m-src");
+    let derived = projected
+        .geometry()
+        .matrices
+        .iter()
+        .find(|m| m.id == derived_id)
+        .expect("derived mirrored matrix");
+    let expected_origin =
+        boardstudio_model::mechanical::pair::forward(mapping, Vec2 { x: 10.0, y: 5.0 });
+    assert!((derived.origin.x - expected_origin.x).abs() < 1e-9);
+    assert!((derived.origin.y - expected_origin.y).abs() < 1e-9);
+    assert!((derived.rotation.unwrap() - (-7.0)).abs() < 1e-9);
+    assert_eq!(derived.mirror, Some(Mirror::X));
+    let companion = &derived.cells[0].assemblies[0];
+    assert_eq!(companion.offset, Vec2 { x: -3.5, y: -2.0 });
+    assert_eq!(companion.rotation, Some(-25.0));
+}

@@ -1,5 +1,5 @@
 //! Deletion retains disabled slots but removes tombstones from generated geometry.
-use super::{cell_mut, layout, member_id, set_matrix};
+use super::{cell_mut, member_id, set_matrix};
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -315,7 +315,6 @@ pub fn remove_cells(
     matrix_id: &str,
     cells: &[(u32, u32)],
 ) -> Result<Vec<String>, String> {
-    layout::refuse_omitted_storage_edit(doc, matrix_id)?;
     let mut matrix = authored_matrix(doc, matrix_id)?;
     if cells
         .iter()
@@ -361,9 +360,6 @@ pub fn remove_axis(
     if index >= dimension {
         return Err("Matrix axis index is invalid".into());
     }
-    // Ticket 21: an absent matrix has no independent storage state; its
-    // record follows the source. Omitted keys ride structural compaction.
-    layout::refuse_omitted_storage_edit(doc, matrix_id)?;
     if dimension == 1 {
         let mut changes = PartChanges::new();
         for row in 0..matrix.rows {
@@ -442,9 +438,6 @@ pub fn edit_selected_cells(
     selected: &BTreeMap<String, Vec<(u32, u32)>>,
     enabled: Option<bool>,
 ) -> Result<Vec<String>, String> {
-    for matrix_id in selected.keys() {
-        layout::refuse_omitted_storage_edit(doc, matrix_id)?;
-    }
     for (matrix_id, cells) in selected {
         let matrix = doc
             .matrices

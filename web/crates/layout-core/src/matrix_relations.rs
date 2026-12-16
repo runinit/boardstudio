@@ -248,8 +248,6 @@ pub fn field_preview(
     let mut parts = view.members(kept);
     let own = parts.len();
     if let Some((_, partner)) = view.partner()
-        && view.matrix_linked(&view.matrix.id)
-        && view.matrix_linked(&partner.id)
         && let Some(partner_scene) = crate::scene_by_id(scenes, &partner.id)
     {
         let partner_view = View {

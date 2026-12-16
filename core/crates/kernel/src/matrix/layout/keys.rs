@@ -264,20 +264,3 @@ pub fn reconcile_constraint_keys(
     }
     Ok(changed)
 }
-
-/// Ticket 21: an Omitted matrix has no independent storage state — it
-/// follows its source live and rejoins to adopt it. Refuse direct storage
-/// edits that would diverge from the live record or be lost on rejoining.
-pub fn refuse_omitted_storage_edit(doc: &ProjectDoc, matrix_id: &str) -> Result<(), String> {
-    if boardstudio_model::mirrored_half::derived_override_state(
-        doc,
-        MirroredItemKind::Matrix,
-        matrix_id,
-    ) == Some(MirroredExceptionState::Omitted)
-    {
-        return Err(format!(
-            "Matrix {matrix_id} is Omitted and follows its source; Rejoin it to edit"
-        ));
-    }
-    Ok(())
-}

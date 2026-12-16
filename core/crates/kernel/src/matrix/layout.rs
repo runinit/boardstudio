@@ -10,9 +10,8 @@ pub use adoption::{evaluated_part, evaluated_part_pose, is_member_or_companion};
 pub use helpers::{axis_mapping, companion_mode, implied_gap, retune_driven_constraint, validate};
 pub use keys::{
     AssemblyPlacement, assembly_placements, is_matrix_key, move_keys, reconcile_constraint_keys,
-    refuse_omitted_storage_edit,
 };
-pub use reflection::{reflected, refresh_existing, resolve};
+pub use reflection::{refresh_existing, resolve};
 pub use spacing::{DEFAULT_CREATION_GAP_MM, DEFAULT_SPACING_MARGIN_MM, proposed_creation_gap};
 
 pub fn set_detached_part_rotation(
@@ -61,62 +60,6 @@ pub fn remove_matrix(doc: &mut ProjectDoc, matrix_id: &str) {
 #[cfg(test)]
 mod reflection_tests {
     use super::*;
-    use boardstudio_model::mechanical::pair;
-
-    fn matrix_with_companion() -> Matrix {
-        serde_json::from_value(serde_json::json!({
-            "id": "source", "rows": 1, "columns": 1, "pitch": {"x": 19, "y": 19},
-            "origin": {"x": 10, "y": 5}, "rotation": 20, "definitionId": "key", "partIds": [],
-            "cells": [{"row": 0, "column": 0, "enabled": true, "rotation": 15,
-                "assemblies": [{"id": "diode", "definitionId": "d", "offset": {"x": 3, "y": 4}, "rotation": 30}]}]
-        }))
-        .unwrap()
-    }
-
-    fn empty_target() -> Matrix {
-        let mut target = matrix_with_companion();
-        target.id = "target".into();
-        target.cells.clear();
-        target
-    }
-
-    #[test]
-    fn a_vertical_axis_reflects_the_origin_turns_and_companions() {
-        let reflected = reflected(
-            &matrix_with_companion(),
-            &empty_target(),
-            axis_mapping(50.0),
-            true,
-        )
-        .unwrap();
-        assert_eq!(reflected.origin, Vec2 { x: 90.0, y: 5.0 });
-        assert_eq!(reflected.rotation, Some(-20.0));
-        assert_eq!(reflected.mirror, Some(Mirror::X));
-        let cell = &reflected.cells[0];
-        assert_eq!(cell.rotation, Some(15.0));
-        assert_eq!(cell.assemblies[0].offset, Vec2 { x: -3.0, y: 4.0 });
-        assert_eq!(cell.assemblies[0].rotation, Some(-30.0));
-    }
-
-    #[test]
-    fn a_rotated_map_turns_the_matrix_heading_once_and_leaves_relative_values_alone() {
-        let mapping = Pose2 {
-            at: Vec2 { x: 100.0, y: 10.0 },
-            rotation: 40.0,
-        };
-        let reflected =
-            reflected(&matrix_with_companion(), &empty_target(), mapping, true).unwrap();
-        // The origin goes through the map and the heading is `rotation - angle`.
-        let expected = pair::forward(mapping, Vec2 { x: 10.0, y: 5.0 });
-        assert_eq!(reflected.origin, expected);
-        assert_eq!(reflected.rotation, Some(20.0));
-        // The cell turn and the companion are relative to that frame and to the part, which
-        // already carry the pair rotation: only their handedness flips.
-        let cell = &reflected.cells[0];
-        assert_eq!(cell.rotation, Some(15.0));
-        assert_eq!(cell.assemblies[0].offset, Vec2 { x: -3.0, y: 4.0 });
-        assert_eq!(cell.assemblies[0].rotation, Some(-30.0));
-    }
 
     fn part(id: &str, anchored: bool, locked: Option<bool>) -> Part {
         Part {
