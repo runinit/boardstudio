@@ -89,9 +89,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         0.0,
         180.0,
     ]);
-    for name in ["led_3dmodel_xyz_offset", "led_3dmodel_xyz_scale"] {
-        p.vec3(name)?;
-    }
+    p.vec3_all(&["led_3dmodel_xyz_offset", "led_3dmodel_xyz_scale"])?;
 
     let (side, reversible, reverse_mount, rot) = (
         p.side(),

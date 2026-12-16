@@ -59,6 +59,14 @@ pub fn children<'a>(node: &'a [Expr], name: &'a str) -> impl Iterator<Item = &'a
         .filter_map(Expr::as_list)
 }
 
+/// A `footprint` (or legacy `module`) form's items, for the geometry, model
+/// and definition readers that all walk the same forms.
+pub(crate) fn footprint_items(form: &Expr) -> Option<&[Expr]> {
+    let items = form.as_list()?;
+    matches!(items.first(), Some(Expr::Atom(head)) if head == "footprint" || head == "module")
+        .then_some(items)
+}
+
 /// JavaScript `.` does not match line terminators.
 fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')

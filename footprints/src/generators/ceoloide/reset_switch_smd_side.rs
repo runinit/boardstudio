@@ -66,12 +66,10 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         0.0,
         if side == "B" { 180.0 } else { 0.0 },
     ]);
-    for name in [
+    p.vec3_all(&[
         "reset_switch_3dmodel_xyz_offset",
         "reset_switch_3dmodel_xyz_scale",
-    ] {
-        p.vec3(name)?;
-    }
+    ])?;
 
     let (r180, mut w) = (180.0 + rot, SexprWriter::kicad7(4096, rot));
     w.fp_head("ceoloide:reset_switch_smd_side", side_layer(side, "Cu"), p)

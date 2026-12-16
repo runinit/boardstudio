@@ -55,13 +55,11 @@ const CRTYD_F: &str = "1.795 4.4 -2.755 4.4; 1.795 1.65 1.795 4.4; 3.095 1.65 1.
 const CRTYD_B: &str = "-2.755 -4.4 -2.755 4.4; 3.095 1.65 3.095 -1.65; 1.795 1.65 3.095 1.65; 1.795 -4.4 -2.755 -4.4; 1.795 -1.65 1.795 -4.4; 3.095 -1.65 1.795 -1.65; 1.795 4.4 1.795 1.65; -2.755 4.4 1.795 4.4";
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    for name in [
+    p.vec3_all(&[
         "switch_3dmodel_xyz_offset",
         "switch_3dmodel_xyz_scale",
         "switch_3dmodel_xyz_rotation",
-    ] {
-        p.vec3(name)?;
-    }
+    ])?;
     let (side, reversible, invert, rot) = (
         p.side(),
         p.flag("reversible"),

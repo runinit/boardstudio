@@ -1,4 +1,4 @@
-use crate::support::fixture;
+use crate::support::fixture::{self, snapshot};
 use boardstudio_core::CommittedScene;
 use boardstudio_core::CoreEngine;
 use boardstudio_core::model::*;
@@ -48,13 +48,6 @@ fn case_ir(assembly_revision: u64, body_revision: u64) -> CaseAssemblyIR {
                 hole: false,
             }],
         }],
-    }
-}
-
-fn snapshot(engine: &mut CoreEngine) -> ProjectDoc {
-    match engine.snapshot() {
-        Ok(committed) => committed.document,
-        Err(message) => panic!("expected scene snapshot, got {message}"),
     }
 }
 

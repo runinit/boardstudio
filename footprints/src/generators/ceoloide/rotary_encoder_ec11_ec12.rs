@@ -43,13 +43,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             "Encoder signal hole dimensions must be positive numbers",
         ));
     }
-    for name in [
+    p.vec3_all(&[
         "encoder_3dmodel_xyz_offset",
         "encoder_3dmodel_xyz_rotation",
         "encoder_3dmodel_xyz_scale",
-    ] {
-        p.vec3(name)?;
-    }
+    ])?;
 
     let (side, rot) = (p.side(), p.rotation());
     let text_sfx = if p.flag("include_silkscreen") {

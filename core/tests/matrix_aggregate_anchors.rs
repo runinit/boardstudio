@@ -3,7 +3,7 @@
 //! pose before the matrix Origin/Rotation and Follow apply, exactly as
 //! upstream Ergogen resolves `aggregate` before `affect`.
 use crate::support::fixture::{
-    self, key_part as typed_key, part_at as at, scene_and_document as typed_scene,
+    self, key_part as typed_key, member, part_at as at, scene_and_document as typed_scene,
     wire_open as open,
 };
 use crate::support::session::{Session, builders::assert_typed_cell, error, wire_snapshot_doc};
@@ -86,10 +86,6 @@ fn all() -> Follow {
     }
 }
 
-fn member(matrix: &str, row: u32, column: u32) -> String {
-    format!("matrix/{matrix}/r{row}c{column}")
-}
-
 fn typed_main(cells: Vec<MatrixCell>) -> Matrix {
     Matrix {
         part_ids: vec![
@@ -105,10 +101,7 @@ fn typed_main(cells: Vec<MatrixCell>) -> Matrix {
 
 fn typed_doc(main: Matrix, extra: Vec<Matrix>, order: Vec<&str>) -> ProjectDoc {
     let mut doc = ProjectDoc::empty("aggregate-anchors", "Aggregate anchors");
-    doc.definitions = serde_json::from_value(serde_json::json!([
-        {"id":"switch","name":"Switch","kind":"switch","courtyard":[],"pads":[]}
-    ]))
-    .unwrap();
+    doc.definitions = fixture::switch_definitions();
     doc.parts = vec![
         typed_key(&member("main", 0, 0), 0.0, 0.0),
         typed_key(&member("main", 0, 1), 19.0, 0.0),

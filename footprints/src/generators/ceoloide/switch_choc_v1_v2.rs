@@ -381,13 +381,11 @@ impl<'a> Models<'a> {
             "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Hotswap.step";
         const DEFAULT_KEYCAP: &str =
             "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Keycap_MBK_Black_1u.step";
-        for name in [
+        p.vec3_all(&[
             "switch_3dmodel_xyz_scale",
             "hotswap_3dmodel_xyz_scale",
             "keycap_3dmodel_xyz_scale",
-        ] {
-            p.vec3(name)?;
-        }
+        ])?;
         let mut switch = p.text("switch_3dmodel_filename");
         let mut hotswap = p.text("hotswap_3dmodel_filename");
         let mut keycap = p.text("keycap_3dmodel_filename");

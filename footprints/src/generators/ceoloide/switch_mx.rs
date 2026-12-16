@@ -42,15 +42,13 @@ const HOTSWAP_SILK: &str = "PS -3.6 -6.5 -3.8 -6.5 -4.1 -6.45 -4.4 -6.35 -4.6 -6
 const MASK_NPTH: &str = "\"F&B.Cu\" \"*.Mask\"";
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    for name in [
+    p.vec3_all(&[
         "switch_3dmodel_xyz_scale",
         "hotswap_3dmodel_xyz_scale",
         "keycap_3dmodel_xyz_offset",
         "keycap_3dmodel_xyz_scale",
         "keycap_3dmodel_xyz_rotation",
-    ] {
-        p.vec3(name)?;
-    }
+    ])?;
     // Socket side is opposite the switch; correct the downloaded housing datum.
     const SW_XY: f64 = 0.00709;
     let (side, reversible, hotswap) = (p.side(), p.flag("reversible"), p.flag("hotswap"));

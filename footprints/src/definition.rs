@@ -12,7 +12,7 @@ use crate::geometry::geometry;
 use crate::nets::{ConstantNet, NoNets};
 use crate::params::ParamKind;
 use crate::registry::{GENERATOR_VERSION, GeneratorSpec, Registry};
-use crate::sexpr::{Expr, child, children, scalar_error};
+use crate::sexpr::{child, children, footprint_items, scalar_error};
 use crate::types::{
     EnvelopeOrigin, EnvelopeSource, GeneratorRef, MatrixTerminals, Pad, PartKind, Vec2,
 };
@@ -209,13 +209,9 @@ impl Registry {
                 .parameters
                 .insert(param.name.to_owned(), Value::String(marker.clone()));
             for form in self.render(definition_id, &draft, None, &mut ConstantNet(1))? {
-                let Some(items) = form.as_list() else {
+                let Some(items) = footprint_items(&form) else {
                     continue;
                 };
-                if !matches!(items.first(), Some(Expr::Atom(head)) if head == "footprint" || head == "module")
-                {
-                    continue;
-                }
                 for (index, pad) in children(items, "pad").enumerate() {
                     if let Some(net) = child(pad, "net")
                         && net.get(2).ok_or_else(scalar_error)?.value()? == marker

@@ -3,7 +3,7 @@
 //! reopen, carrying an anchored matrix inside a same-board mirrored group.
 //! Every step runs through the real routes (CoreEngine Open/Edit/Undo and the
 //! real archive pack/unpack), never test doubles.
-use crate::support::fixture::{self, key_part, part_pose, scene_and_document as scene};
+use crate::support::fixture::{self, key_part, member, part_pose, snapshot};
 use crate::support::session::{commit_edit, open_engine};
 use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome, archive, model::*};
 
@@ -20,26 +20,11 @@ fn preview(engine: &mut CoreEngine, doc: &ProjectDoc, operation: EditOperation) 
     }
 }
 
-fn snapshot(engine: &mut CoreEngine) -> ProjectDoc {
-    scene(engine.snapshot()).1
-}
-
 fn undone(engine: &mut CoreEngine) -> ProjectDoc {
     match engine.undo() {
         Ok(CommittedScene { document, .. }) => document,
         other => panic!("expected scene: {other:?}"),
     }
-}
-
-fn definitions() -> Vec<PartDefinition> {
-    serde_json::from_value(serde_json::json!([
-        {"id":"switch","name":"Switch","kind":"switch","courtyard":[],"pads":[]}
-    ]))
-    .unwrap()
-}
-
-fn member(matrix: &str, row: u32, column: u32) -> String {
-    format!("matrix/{matrix}/r{row}c{column}")
 }
 
 fn main_matrix() -> Matrix {
@@ -63,7 +48,7 @@ fn anchored_mirrored_doc() -> ProjectDoc {
         rotation: true,
     };
     let mut doc = ProjectDoc::empty("end-to-end", "End to end");
-    doc.definitions = definitions();
+    doc.definitions = fixture::switch_definitions();
     let mut thumb = main_matrix();
     thumb.id = "thumb".into();
     thumb.origin = Vec2 { x: 0.0, y: -19.0 };

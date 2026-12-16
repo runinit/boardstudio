@@ -141,6 +141,17 @@ fn rejected(parameter: &str, message: String) -> GeneratorError {
     GeneratorError::rejected(SPEC.source, Some(parameter), message)
 }
 
+/// A dimension rejection spelling the parameter, its rule and its value once.
+fn reject_dim(parameter: &'static str, rule: &str, value: f64) -> GeneratorError {
+    rejected(
+        parameter,
+        format!(
+            "Parameter {parameter} must {rule}. Current value: {}mm",
+            js_number(value)
+        ),
+    )
+}
+
 fn point(x: f64, y: f64) -> Vec2 {
     Vec2 { x, y }
 }
@@ -165,48 +176,34 @@ fn resolve_interface(dims: &Dims) -> Result<MountingTabInterface> {
                 dims.root_fillet,
             );
             if !w.is_finite() || w <= 4.0 {
-                return Err(rejected(
+                return Err(reject_dim(
                     "width",
-                    format!(
-                        "Parameter width must be greater than 4mm so the contact zone fits. Current value: {}mm",
-                        js_number(w)
-                    ),
+                    "be greater than 4mm so the contact zone fits",
+                    w,
                 ));
             }
             if !p.is_finite() || p <= 1.5 {
-                return Err(rejected(
+                return Err(reject_dim(
                     "protrusion",
-                    format!(
-                        "Parameter protrusion must be greater than 1.5mm so the contact zone fits. Current value: {}mm",
-                        js_number(p)
-                    ),
+                    "be greater than 1.5mm so the contact zone fits",
+                    p,
                 ));
             }
             if !rt.is_finite() || rt < 0.0 {
-                return Err(rejected(
-                    "tip_radius",
-                    format!(
-                        "Parameter tip_radius must not be negative. Current value: {}mm",
-                        js_number(rt)
-                    ),
-                ));
+                return Err(reject_dim("tip_radius", "not be negative", rt));
             }
             if rt >= w / 2.0 || rt > p {
-                return Err(rejected(
+                return Err(reject_dim(
                     "tip_radius",
-                    format!(
-                        "Parameter tip_radius must be less than half the width and at most the protrusion. Current value: {}mm",
-                        js_number(rt)
-                    ),
+                    "be less than half the width and at most the protrusion",
+                    rt,
                 ));
             }
             if !rf.is_finite() || rf < 0.0 || rf > w / 2.0 || rf > p {
-                return Err(rejected(
+                return Err(reject_dim(
                     "root_fillet",
-                    format!(
-                        "Parameter root_fillet must be within 0 and the tab extents. Current value: {}mm",
-                        js_number(rf)
-                    ),
+                    "be within 0 and the tab extents",
+                    rf,
                 ));
             }
             let hw = w / 2.0;
@@ -237,67 +234,33 @@ fn resolve_interface(dims: &Dims) -> Result<MountingTabInterface> {
                 dims.wing_pad_length,
             );
             if !n.is_finite() || n <= 0.0 {
-                return Err(rejected(
-                    "neck_width",
-                    format!(
-                        "Parameter neck_width must be positive. Current value: {}mm",
-                        js_number(n)
-                    ),
-                ));
+                return Err(reject_dim("neck_width", "be positive", n));
             }
             if !t.is_finite() || t <= n {
-                return Err(rejected(
-                    "total_width",
-                    format!(
-                        "Parameter total_width must be greater than neck_width. Current value: {}mm",
-                        js_number(t)
-                    ),
-                ));
+                return Err(reject_dim("total_width", "be greater than neck_width", t));
             }
             if !s.is_finite() || s <= 0.0 {
-                return Err(rejected(
-                    "root_relief",
-                    format!(
-                        "Parameter root_relief must be positive. Current value: {}mm",
-                        js_number(s)
-                    ),
-                ));
+                return Err(reject_dim("root_relief", "be positive", s));
             }
             if !p.is_finite() || p - s < 1.0 {
-                return Err(rejected(
+                return Err(reject_dim(
                     "protrusion",
-                    format!(
-                        "Parameter protrusion must exceed root_relief by at least 1mm so the wing bar fits its contact zones. Current value: {}mm",
-                        js_number(p)
-                    ),
+                    "exceed root_relief by at least 1mm so the wing bar fits its contact zones",
+                    p,
                 ));
             }
             if !rt.is_finite() || rt < 0.0 {
-                return Err(rejected(
-                    "wing_tip_radius",
-                    format!(
-                        "Parameter wing_tip_radius must not be negative. Current value: {}mm",
-                        js_number(rt)
-                    ),
-                ));
+                return Err(reject_dim("wing_tip_radius", "not be negative", rt));
             }
             if rt >= t / 2.0 || rt > p {
-                return Err(rejected(
+                return Err(reject_dim(
                     "wing_tip_radius",
-                    format!(
-                        "Parameter wing_tip_radius must be less than half the total width and at most the protrusion. Current value: {}mm",
-                        js_number(rt)
-                    ),
+                    "be less than half the total width and at most the protrusion",
+                    rt,
                 ));
             }
             if !lp.is_finite() || lp <= 0.0 || lp > (t - n) / 2.0 {
-                return Err(rejected(
-                    "wing_pad_length",
-                    format!(
-                        "Parameter wing_pad_length must fit on one wing. Current value: {}mm",
-                        js_number(lp)
-                    ),
-                ));
+                return Err(reject_dim("wing_pad_length", "fit on one wing", lp));
             }
             let (hw, nw) = (t / 2.0, n / 2.0);
             let wing_center = (nw + hw) / 2.0;
@@ -488,6 +451,24 @@ fn corner_mid(center: (f64, f64), radius: f64, dx: f64, dy: f64) -> (f64, f64) {
     (center.0 + dx * offset, center.1 + dy * offset)
 }
 
+/// The tab crown: tip-radius outer corners (or square shoulders) from `base`
+/// up to `protrusion`, shared by both profiles.
+fn sketch_crown(sketch: &mut Sketch, hw: f64, base: f64, protrusion: f64, tip: f64) {
+    if tip > 0.0 {
+        sketch.line(-hw, base, -hw, protrusion - tip);
+        let mid = corner_mid((-hw + tip, protrusion - tip), tip, -1.0, 1.0);
+        sketch.arc(-hw, protrusion - tip, mid.0, mid.1, -hw + tip, protrusion);
+        sketch.line(-hw + tip, protrusion, hw - tip, protrusion);
+        let mid = corner_mid((hw - tip, protrusion - tip), tip, 1.0, 1.0);
+        sketch.arc(hw - tip, protrusion, mid.0, mid.1, hw, protrusion - tip);
+        sketch.line(hw, protrusion - tip, hw, base);
+    } else {
+        sketch.line(-hw, base, -hw, protrusion);
+        sketch.line(-hw, protrusion, hw, protrusion);
+        sketch.line(hw, protrusion, hw, base);
+    }
+}
+
 fn sketch_simple(sketch: &mut Sketch, dims: &Dims) {
     let (hw, p, rt, rf) = (
         dims.width / 2.0,
@@ -495,19 +476,7 @@ fn sketch_simple(sketch: &mut Sketch, dims: &Dims) {
         dims.tip_radius,
         dims.root_fillet,
     );
-    if rt > 0.0 {
-        sketch.line(-hw, -ROOT_OVERLAP, -hw, p - rt);
-        let mid = corner_mid((-hw + rt, p - rt), rt, -1.0, 1.0);
-        sketch.arc(-hw, p - rt, mid.0, mid.1, -hw + rt, p);
-        sketch.line(-hw + rt, p, hw - rt, p);
-        let mid = corner_mid((hw - rt, p - rt), rt, 1.0, 1.0);
-        sketch.arc(hw - rt, p, mid.0, mid.1, hw, p - rt);
-        sketch.line(hw, p - rt, hw, -ROOT_OVERLAP);
-    } else {
-        sketch.line(-hw, -ROOT_OVERLAP, -hw, p);
-        sketch.line(-hw, p, hw, p);
-        sketch.line(hw, p, hw, -ROOT_OVERLAP);
-    }
+    sketch_crown(sketch, hw, -ROOT_OVERLAP, p, rt);
     sketch.line(hw, -ROOT_OVERLAP, -hw, -ROOT_OVERLAP);
     if rf > 0.0 {
         let mid = corner_mid((-hw - rf, rf), rf, 1.0, -1.0);
@@ -529,19 +498,7 @@ fn sketch_double_wing(sketch: &mut Sketch, dims: &Dims) {
         dims.root_relief,
         dims.wing_tip_radius,
     );
-    if rt > 0.0 {
-        sketch.line(-hw, s, -hw, p - rt);
-        let mid = corner_mid((-hw + rt, p - rt), rt, -1.0, 1.0);
-        sketch.arc(-hw, p - rt, mid.0, mid.1, -hw + rt, p);
-        sketch.line(-hw + rt, p, hw - rt, p);
-        let mid = corner_mid((hw - rt, p - rt), rt, 1.0, 1.0);
-        sketch.arc(hw - rt, p, mid.0, mid.1, hw, p - rt);
-        sketch.line(hw, p - rt, hw, s);
-    } else {
-        sketch.line(-hw, s, -hw, p);
-        sketch.line(-hw, p, hw, p);
-        sketch.line(hw, p, hw, s);
-    }
+    sketch_crown(sketch, hw, s, p, rt);
     sketch.line(hw, s, -hw, s);
     sketch.line(-nw, 0.0, -nw, -ROOT_OVERLAP);
     sketch.line(-nw, -ROOT_OVERLAP, nw, -ROOT_OVERLAP);
