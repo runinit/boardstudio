@@ -758,6 +758,67 @@ fn replacement_keeps_scene_checks_signed_zero_in_geometry() {
     assert_eq!(accepted.parts[0].pose.rotation, next.parts[0].pose.rotation);
     assert!(!replacement_keeps_scene(&accepted, &mut next));
     assert_eq!(next.name, "Renamed");
+
+    let mut base = accepted.clone();
+    base.parts.truncate(1);
+    base.parts[0].anchor = None;
+    base.parts[0].pose = Pose2 {
+        at: Vec2::default(),
+        rotation: 0.0,
+    };
+    base.board_outlines.clear();
+    let op = stagger(0, 1.0);
+    assert_eq!(settled_outline_changes(&base, &base, &op), Some(vec![]));
+    for flip in [
+        |pose: &mut Pose2| pose.at.x = -0.0,
+        |pose: &mut Pose2| pose.at.y = -0.0,
+        |pose: &mut Pose2| pose.rotation = -0.0,
+    ] {
+        let mut mutated = base.clone();
+        flip(&mut mutated.parts[0].pose);
+        assert_eq!(base.parts[0], mutated.parts[0]);
+        assert_eq!(
+            settled_outline_changes(&base, &mutated, &op),
+            Some(vec![base.parts[0].id.clone()])
+        );
+    }
+
+    let mut preview_doc = accepted;
+    preview_doc.matrices[0].origin = Vec2::default();
+    let (mut engine, _) = open_preview_fixture(preview_doc);
+    let _ = apply_op(&mut engine, &preview_op(0, stagger(1, 1.25))).unwrap();
+    let mut draft = engine.document.clone();
+    let _ = engine
+        .apply_layout_edit(&mut draft, &[], &stagger(1, 1.25))
+        .unwrap();
+    assert_eq!(draft.parts[0].pose.at.x.to_bits(), 0);
+    assert_eq!(draft.parts[0].pose.at.y.to_bits(), 0);
+    assert_eq!(draft.parts[0].pose.rotation.to_bits(), 0);
+    let preview = engine.stagger_preview.as_ref().unwrap();
+    assert!(preview.matches(&draft));
+    for (bump, flip_zero) in [
+        (
+            (|pose: &mut Pose2| pose.at.x = 1.0) as fn(&mut Pose2),
+            (|pose: &mut Pose2| pose.at.x = -0.0) as fn(&mut Pose2),
+        ),
+        (
+            |pose: &mut Pose2| pose.at.y = 1.0,
+            |pose: &mut Pose2| pose.at.y = -0.0,
+        ),
+        (
+            |pose: &mut Pose2| pose.rotation = 1.0,
+            |pose: &mut Pose2| pose.rotation = -0.0,
+        ),
+    ] {
+        let mut moved = draft.clone();
+        bump(&mut moved.parts[0].pose);
+        assert!(!preview.matches(&moved));
+
+        let mut signed_zero = draft.clone();
+        flip_zero(&mut signed_zero.parts[0].pose);
+        assert_eq!(signed_zero.parts[0], draft.parts[0]);
+        assert!(!preview.matches(&signed_zero));
+    }
 }
 
 fn rename(name: &str) -> EditOperation {

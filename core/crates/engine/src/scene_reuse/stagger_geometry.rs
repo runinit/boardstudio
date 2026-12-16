@@ -167,4 +167,35 @@ fn stagger_reuses_only_matching_settled_preview_geometry_and_validation() {
         let _ = compare(&mut engine, &mut cold, ReuseOp::Redo);
         assert!(engine.stagger_preview.is_none());
     }
+
+    // A 90°-rotated matrix shifts part X on column stagger and exercises X-driven cache invalidation.
+    let mut rotated = fixture();
+    rotated.matrices[0].rotation = Some(90.0);
+    let (mut engine, mut cold) = open_preview_fixture(rotated);
+    let accepted = engine.document.clone();
+    let preview = |revision, column, value| preview_op(revision, stagger(column, value));
+    let mut runs = engine.stagger_outline_projections.get();
+    for (value, projected) in [(1.25, true), (2.75, true), (2.75, false)] {
+        let Ok(EditOutcome::Preview(scene)) = compare(&mut engine, &mut cold, preview(0, 0, value))
+        else {
+            panic!("expected a rotated stagger preview");
+        };
+        assert!(!scene.contours.is_empty());
+        for part in &accepted.parts {
+            let transform = scene
+                .transforms
+                .iter()
+                .find(|pose| pose.id == part.id)
+                .unwrap();
+            let mut expected = part.pose;
+            if accepted.matrices[0].part_ids.contains(&part.id) {
+                expected.at.x -= value;
+            }
+            assert!((transform.pose.at.x - expected.at.x).abs() < 1e-12);
+            assert!((transform.pose.at.y - expected.at.y).abs() < 1e-12);
+            assert_eq!(transform.pose.rotation, expected.rotation);
+        }
+        runs += usize::from(projected);
+        assert_eq!(engine.stagger_outline_projections.get(), runs);
+    }
 }

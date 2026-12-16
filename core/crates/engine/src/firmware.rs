@@ -518,11 +518,11 @@ fn overlay(
     )
 }
 
-fn nrf_psel(gpio: &str) -> (String, String) {
+fn nrf_psel(gpio: &str) -> (&str, u32) {
     let mut parts = gpio.split('.');
     let port = parts.next().and_then(|p| p.strip_prefix('P'));
     let pin = parts.next().and_then(|pin| pin.parse::<u32>().ok());
-    (port.unwrap_or("0").into(), pin.unwrap_or(0).to_string())
+    (port.unwrap_or("0"), pin.unwrap_or(0))
 }
 
 fn gpio_node(gpio: &str, suffix: &str) -> String {

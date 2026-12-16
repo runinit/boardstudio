@@ -399,6 +399,9 @@ pub fn merge_project_overrides(
     project: &[PartDefinition],
 ) -> Vec<CatalogEntry> {
     let mut entries = bundled.to_vec();
+    if project.is_empty() {
+        return entries;
+    }
     let mut positions = HashMap::with_capacity(entries.len() + project.len());
     for (index, entry) in bundled.iter().enumerate() {
         positions.insert(entry.definition.id.as_str(), index);
