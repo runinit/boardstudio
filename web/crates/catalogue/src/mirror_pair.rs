@@ -8,37 +8,56 @@ use boardstudio_model::model::ProjectDoc;
 /// pair whose mirror half is `board_id`, distinct source/mirror boards, and exactly one
 /// board entry for each side.
 pub fn has_unique_mirror_board_pair(document: &ProjectDoc, board_id: &str) -> bool {
+    has_unique_native_pair(document, board_id, true).unwrap_or(false)
+}
+
+/// Both the catalog and the eventual commit recheck ownership. The catalog
+/// hides ineligible actions while the planner reports an invalid saved pair.
+pub fn has_unique_native_pair(
+    document: &ProjectDoc,
+    board_id: &str,
+    mirror_only: bool,
+) -> Result<bool, String> {
     let Some(hardware) = document.hardware.as_ref() else {
-        return false;
+        return Ok(false);
     };
-    let mut matches = hardware.pairs.iter().filter(|pair| {
-        pair.halves
-            .as_ref()
-            .is_some_and(|halves| halves.mirror_board_id == board_id)
+    let mut matching_pairs = hardware.pairs.iter().filter(|pair| {
+        pair.halves.as_ref().is_some_and(|halves| {
+            if mirror_only {
+                halves.mirror_board_id == board_id
+            } else {
+                halves.source_board_id == board_id || halves.mirror_board_id == board_id
+            }
+        })
     });
-    let Some(pair) = matches.next() else {
-        return false;
+    let Some(pair) = matching_pairs.next() else {
+        return Ok(false);
     };
-    if matches.next().is_some() {
-        return false;
+    if matching_pairs.next().is_some() {
+        return Err("The selected board has ambiguous mirrored-half ownership.".into());
     }
     let Some(halves) = pair.halves.as_ref() else {
-        return false;
+        return Ok(false);
     };
-    halves.source_board_id != halves.mirror_board_id
-        && [
-            halves.source_board_id.as_str(),
-            halves.mirror_board_id.as_str(),
-        ]
-        .into_iter()
-        .all(|id| {
-            document
-                .boards
-                .iter()
-                .filter(|board| board.id == id)
-                .count()
-                == 1
-        })
+    if halves.source_board_id == halves.mirror_board_id {
+        return Err("The mirrored halves do not identify distinct boards.".into());
+    }
+    if [
+        halves.source_board_id.as_str(),
+        halves.mirror_board_id.as_str(),
+    ]
+    .into_iter()
+    .any(|id| {
+        document
+            .boards
+            .iter()
+            .filter(|board| board.id == id)
+            .count()
+            != 1
+    }) {
+        return Err("The selected pair no longer owns unique board records.".into());
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

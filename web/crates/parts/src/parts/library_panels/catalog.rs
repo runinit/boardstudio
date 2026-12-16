@@ -271,3 +271,46 @@ pub(super) fn category_sprites(sprite_prefix: &str) -> Element {
         }
     }
 }
+
+#[test]
+fn catalog_search_only_offers_available_matching_parts() {
+    use boardstudio_web_runtime::test_support::TestDoc;
+    let template = TestDoc::new("catalog")
+        .switch_definition()
+        .build()
+        .definitions
+        .remove(0);
+    let entries = [
+        ("battery", "Battery connector"),
+        ("button", "Reset button"),
+        (
+            "assembly-keyboard/definition/battery",
+            "Battery assembly snapshot",
+        ),
+        ("retired", "Battery legacy controller"),
+    ]
+    .map(|(id, name)| {
+        let mut definition = template.clone();
+        definition.id = id.into();
+        definition.name = name.into();
+        definition.generator = (id == "retired").then(|| boardstudio_model::model::PartGenerator {
+            source: "infused-kim/nice_nano_pretty".into(),
+            version: "legacy".into(),
+            parameters: Default::default(),
+        });
+        CatalogEntry {
+            definition: Rc::new(definition),
+            source: catalogue::CatalogueSource::Project,
+        }
+    });
+    let rows = CatalogRows::build(&entries, CatalogFilter::All, "battery");
+    assert_eq!(rows.default_id.as_deref(), Some("battery"));
+    assert_eq!(rows.by_id.len(), 2);
+    assert!(rows.by_id.contains_key("button"));
+    let visible: Vec<&str> = rows
+        .groups
+        .iter()
+        .flat_map(|(_, _, group)| group.iter().map(|(id, _, _)| id.as_ref()))
+        .collect();
+    assert_eq!(visible, ["battery"]);
+}

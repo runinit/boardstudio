@@ -1,8 +1,6 @@
 //! Parts catalogue, selected-definition editing and placement presentation.
-mod add_object_logic;
 mod assembly_editor;
 pub(crate) mod cable_access;
-use add_object_logic::{add_object_choices, add_object_groups, add_object_search_results};
 pub use boardstudio_web_catalogue::bundled::{
     generator_parameter_schema, is_generator_source, load_all_catalogue_definitions,
     load_component_definition, load_matrix_templates, normalize_matrix_definition,
@@ -10,16 +8,12 @@ pub use boardstudio_web_catalogue::bundled::{
 };
 use boardstudio_web_catalogue::catalogue;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
-use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
     callout::Callout,
-    field::Field,
     input::InputType,
     input_group::{InputGroup, InputGroupInput},
-    item::{Item, ItemGroup, ItemSize},
-    label::Label,
     spinner::Spinner,
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
@@ -140,150 +134,7 @@ thread_local! {
     static PROJECT_CATALOGUE_CACHE: RefCell<Vec<CachedProjectCatalogue>> = const { RefCell::new(Vec::new()) };
 }
 
-pub use boardstudio_web_catalogue::mirror_pair::has_unique_mirror_board_pair;
-
-#[component]
-fn AddObjectChoice(
-    definition_id: String,
-    kind: boardstudio_model::model::PartKind,
-    label: String,
-    mirror_only_available: bool,
-    on_place: EventHandler<super::part_placement::ComponentPlacementAction>,
-) -> Element {
-    let linked_definition_id = definition_id.clone();
-    let mirror_definition_id = definition_id.clone();
-    rsx! {
-        Item { size: ItemSize::Xs, class: "p-0",
-        div { role: "group", "aria-label": "Add {label}", class: "w-full",
-            Button {
-                key: "{definition_id}", variant: ButtonVariant::Ghost,
-                class: "w-full justify-start whitespace-normal text-left {TOUCH_CLS}",
-                aria_label: "Add {label}",
-                onclick: move |_| on_place.call(
-                    super::part_placement::ComponentPlacementAction::AddObject {
-                        definition_id: linked_definition_id.clone(),
-                        kind,
-                    }
-                ),
-                "{label}"
-            }
-            if mirror_only_available {
-                Button { variant: ButtonVariant::Ghost,
-                    class: "w-full justify-start whitespace-normal text-left {TOUCH_CLS}",
-                    aria_label: "Add {label} to this half only",
-                    onclick: move |_| on_place.call(
-                        super::part_placement::ComponentPlacementAction::AddMirrorOnlyObject {
-                            definition_id: mirror_definition_id.clone(),
-                            kind,
-                        }
-                    ),
-                    "Only this half"
-                }
-            }
-        }
-        }
-    }
-}
-
-#[component]
-pub fn AddObjectComponentChooser(
-    snapshot: AcceptedSnapshot,
-    scope: Option<Scope>,
-    layout_target: Signal<Option<String>>,
-    mut query: PartsQuery,
-    on_browse: EventHandler<()>,
-    on_place: EventHandler<super::part_placement::ComponentPlacementAction>,
-) -> Element {
-    let catalogue = use_catalogue(&snapshot, &scope);
-    let mut selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let board_id = scope.as_ref().map(|scope| scope.board_id.as_str());
-    let mirror_only_available =
-        board_id.is_some_and(|board_id| has_unique_mirror_board_pair(&snapshot.document, board_id));
-    let search = query().trim().to_lowercase();
-    let content = if let Some(entries) = catalogue.entries {
-        let choices = add_object_choices(&entries);
-        if choices.is_empty() {
-            rsx! { div { role: "status", Callout { "No component definitions are available." } } }
-        } else if search.is_empty() {
-            let groups = add_object_groups(&choices);
-            rsx! {
-                for (label, items) in groups {
-                    PanelAccordion { key: "{label}", title: label.to_owned(), badge: items.len().to_string(), default_open: label == "Components", lazy: true,
-                        ItemGroup { class: "gap-px",
-                            for entry in items {
-                                { let definition_id = entry.definition.id.clone();
-                                  let kind = entry.definition.kind;
-                                  let label = preferred_label(&entry.definition);
-                                  rsx! { AddObjectChoice {
-                                      definition_id,
-                                      kind,
-                                      label: label.to_string(),
-                                      mirror_only_available,
-                                      on_place,
-                                  } }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            let results = add_object_search_results(&entries, &search);
-            if results.is_empty() {
-                rsx! { div { role: "status", Callout { "No parts match this search." } } }
-            } else {
-                rsx! {
-                    ItemGroup { class: "gap-px",
-                        for entry in results {
-                            { let definition_id = entry.definition.id.clone();
-                              let kind = entry.definition.kind;
-                              let label = preferred_label(&entry.definition);
-                              rsx! { AddObjectChoice {
-                                  definition_id,
-                                  kind,
-                                  label: label.to_string(),
-                                  mirror_only_available,
-                                  on_place,
-                              } }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        catalogue_status(
-            catalogue.error,
-            "Component catalogue",
-            "Loading component catalogue…",
-        )
-    };
-    rsx! {
-        div { class: "grid gap-2 min-w-0",
-            {placement_layout_select(&snapshot, &scope, layout_target(), move |value| {
-                let mut layout_target = layout_target;
-                layout_target.set(value);
-            })}
-            Field {
-                Label { html_for: format!("parts-add-search-{}", dioxus::core::current_scope_id().0), "Parts" }
-                InputGroup { class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch", InputGroupInput { class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
-                    id: format!("parts-add-search-{}", dioxus::core::current_scope_id().0),
-                    r#type: InputType::Search, aria_label: "Search parts", placeholder: "Find a part…", value: query(),
-                    oninput: move |event: FormEvent| {
-                        query.set(event.value());
-                        selection_generation.with_mut(|value| *value = value.wrapping_add(1));
-                    },
-                } }
-            }
-            {content}
-            Button { variant: ButtonVariant::Secondary,
-                class: "mt-1 {TOUCH_CLS}",
-                onclick: move |_| on_browse.call(()),
-                "Browse all parts"
-            }
-        }
-    }
-}
+use boardstudio_web_catalogue::mirror_pair::has_unique_mirror_board_pair;
 
 /// Shared "Place in" layout picker (the explicit destination override);
 /// renders nothing without board layouts.

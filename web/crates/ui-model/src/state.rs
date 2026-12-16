@@ -370,14 +370,6 @@ pub struct SetupGuideRequest {
 /// A catalogue choice the Parts browser hands to the Layout placement owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComponentPlacementAction {
-    AddObject {
-        definition_id: String,
-        kind: boardstudio_model::model::PartKind,
-    },
-    AddMirrorOnlyObject {
-        definition_id: String,
-        kind: boardstudio_model::model::PartKind,
-    },
     AddSourceObject {
         module_definition_id: String,
         definition: boardstudio_model::model::PartDefinition,

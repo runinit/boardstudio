@@ -651,7 +651,6 @@ mod browser {
                         id,
                         PartKind::Controller,
                         wf,
-                        false,
                         None,
                         PlacementIntent::LinkedCatalogueDefault,
                     );
@@ -792,46 +791,14 @@ mod browser {
     }
 
     fn place_component(c: &Ctx, guard: Option<&RenderGuard>, action: ComponentPlacementAction) {
-        let expected = match &action {
-            ComponentPlacementAction::PartsInspector { .. } => Workspace::Parts,
-            _ => match guard
-                .filter(|(_, _, _, w, _)| matches!(w, Workspace::Layout | Workspace::Pcb))
-            {
-                Some((_, _, _, w, _)) => *w,
-                None => return,
-            },
-        };
-        if !guard_live(guard, &c.host, expected) {
-            return;
-        }
-        let (def_id, kind, apply_to_key, src_def, intent) = match action {
-            ComponentPlacementAction::AddObject {
-                definition_id,
-                kind,
-            } => (
-                definition_id,
-                kind,
-                false,
-                None,
-                PlacementIntent::LinkedCatalogueDefault,
-            ),
-            ComponentPlacementAction::AddMirrorOnlyObject {
-                definition_id,
-                kind,
-            } => (
-                definition_id,
-                kind,
-                false,
-                None,
-                PlacementIntent::MirrorOnly,
-            ),
+        let (workspace, definition_id, kind, source, intent) = match action {
             ComponentPlacementAction::AddSourceObject {
                 module_definition_id,
                 definition,
             } => (
+                Workspace::Pcb,
                 definition.id.clone(),
                 definition.kind,
-                false,
                 Some((module_definition_id, definition)),
                 PlacementIntent::Existing,
             ),
@@ -840,9 +807,9 @@ mod browser {
                 kind,
                 mirror_only,
             } => (
+                Workspace::Parts,
                 definition_id,
                 kind,
-                !mirror_only,
                 None,
                 if mirror_only {
                     PlacementIntent::MirrorOnly
@@ -851,15 +818,16 @@ mod browser {
                 },
             ),
         };
-        start_placement(
-            c,
-            def_id,
-            kind,
-            PlacementWorkflow::GeneralComponent,
-            apply_to_key,
-            src_def,
-            intent,
-        );
+        if guard_live(guard, &c.host, workspace) {
+            start_placement(
+                c,
+                definition_id,
+                kind,
+                PlacementWorkflow::GeneralComponent,
+                source,
+                intent,
+            );
+        }
     }
 
     fn cancel_placement(c: &Ctx) {
@@ -992,7 +960,6 @@ mod browser {
         def_id: String,
         kind: PartKind,
         workflow: PlacementWorkflow,
-        apply_to_key: bool,
         source_definition: Option<(String, PartDefinition)>,
         intent: PlacementIntent,
     ) {
@@ -1011,10 +978,9 @@ mod browser {
                             .is_some_and(|p| p.open && p.current_stage == SetupGuideStage::Wiring))
             }
             PlacementWorkflow::PcbController => source_ws == Workspace::Parts,
-            PlacementWorkflow::GeneralComponent => matches!(
-                source_ws,
-                Workspace::Parts | Workspace::Layout | Workspace::Pcb
-            ),
+            PlacementWorkflow::GeneralComponent => {
+                matches!(source_ws, Workspace::Parts | Workspace::Pcb)
+            }
         };
         if !ws_ok {
             return;
@@ -1030,11 +996,6 @@ mod browser {
         let (Some(snap), Some(scope)) = (model.accepted.as_ref(), c.host.runtime.scope()) else {
             return;
         };
-        if apply_to_key && source_definition.is_some() {
-            ui.write().error =
-                Some("A module source component cannot be applied to a matrix key.".into());
-            return;
-        }
         let src_def =
             source_definition.map(|(m, d)| placement_source_definition(&snap.document, &m, d));
         let def_id = src_def.as_ref().map(|d| d.id.clone()).unwrap_or(def_id);
@@ -1064,7 +1025,8 @@ mod browser {
             s.request_id = s.request_id.saturating_add(1);
             s.request_id
         };
-        if apply_to_key
+        if workflow == PlacementWorkflow::GeneralComponent
+            && intent == PlacementIntent::LinkedCatalogueDefault
             && let Some(selected) = (c.host.adapter.selected_context)()
                 .filter(|s| matches!(s.context, TreeContext::Key { .. }))
         {

@@ -158,12 +158,6 @@ pub struct CatalogEntry {
     pub source: CatalogueSource,
 }
 
-#[derive(Debug)]
-pub struct CatalogGroup<'a> {
-    pub label: &'static str,
-    pub entries: Vec<&'a CatalogEntry>,
-}
-
 impl CatalogEntry {
     pub fn matches_library_search(&self, query: &str) -> bool {
         query.is_empty() || self.library_search_text().to_lowercase().contains(query)
@@ -543,24 +537,6 @@ pub fn catalog_category(definition: &PartDefinition) -> CatalogCategory {
             }
         }
     }
-}
-
-pub fn group_choices(entries: &[CatalogEntry]) -> Vec<CatalogGroup<'_>> {
-    let choices = catalogue_choices(entries);
-    CatalogCategory::ALL
-        .iter()
-        .filter_map(|&category| {
-            let entries = choices
-                .iter()
-                .copied()
-                .filter(|entry| catalog_category(&entry.definition) == category)
-                .collect::<Vec<_>>();
-            (!entries.is_empty()).then_some(CatalogGroup {
-                label: category.label(),
-                entries,
-            })
-        })
-        .collect()
 }
 
 pub fn preferred_label(definition: &PartDefinition) -> &str {
@@ -1142,10 +1118,9 @@ mod tests {
                 source: CatalogueSource::Project,
             })
             .collect::<Vec<_>>();
-        let choices = group_choices(&entries);
+        let choices = catalogue_choices(&entries);
         let visible = choices
             .iter()
-            .flat_map(|group| &group.entries)
             .map(|entry| entry.definition.id.as_str())
             .collect::<Vec<_>>();
         assert!(visible.contains(&"assembly-parent\nchild/definition/switch"));
@@ -1159,18 +1134,13 @@ mod tests {
                     | "A1B2C3D4-E5F6-A1B2-C3D4-E5F6A1B2C3D4/DEFINITION/switch"
             )
         }));
-        assert!(
-            choices
-                .iter()
-                .flat_map(|group| &group.entries)
-                .all(|entry| {
-                    entry
-                        .definition
-                        .generator
-                        .as_ref()
-                        .is_none_or(|generator| generator.source != "infused-kim/nice_nano_pretty")
-                })
-        );
+        assert!(choices.iter().all(|entry| {
+            entry
+                .definition
+                .generator
+                .as_ref()
+                .is_none_or(|generator| generator.source != "infused-kim/nice_nano_pretty")
+        }));
     }
 
     #[test]
@@ -1192,8 +1162,16 @@ mod tests {
                     source: CatalogueSource::Imported,
                 }),
         );
-        let groups = group_choices(&entries);
-        let labels = groups.iter().map(|group| group.label).collect::<Vec<_>>();
+        let choices = catalogue_choices(&entries);
+        let labels = CatalogCategory::ALL
+            .iter()
+            .filter(|&&category| {
+                choices
+                    .iter()
+                    .any(|entry| catalog_category(&entry.definition) == category)
+            })
+            .map(|category| category.label())
+            .collect::<Vec<_>>();
         assert_eq!(
             labels,
             vec![
@@ -1209,7 +1187,7 @@ mod tests {
             ]
         );
         let category_of = |id: &str| {
-            entries
+            choices
                 .iter()
                 .find(|entry| entry.definition.id == id)
                 .map(|entry| catalog_category(&entry.definition))

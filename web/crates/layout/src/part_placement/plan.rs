@@ -8,6 +8,7 @@ use boardstudio_model::model::{
     Contour, EditOperation, OutlineFeature, Part, PartDefinition, PartKind, Pose2, ProjectDoc,
     Side, Vec2,
 };
+use boardstudio_web_catalogue::mirror_pair::has_unique_native_pair;
 use boardstudio_web_ui_model::state::LayoutSnapSettings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -327,53 +328,6 @@ pub fn placement_operation(
     })
 }
 
-fn unique_native_pair_for_board<'a>(
-    document: &'a ProjectDoc,
-    board_id: &str,
-    mirror_only: bool,
-) -> Result<Option<&'a boardstudio_model::model::MechanicalMirrorPair>, String> {
-    let Some(hardware) = document.hardware.as_ref() else {
-        return Ok(None);
-    };
-    let mut matching_pairs = hardware.pairs.iter().filter(|pair| {
-        pair.halves.as_ref().is_some_and(|halves| {
-            if mirror_only {
-                halves.mirror_board_id == board_id
-            } else {
-                halves.source_board_id == board_id || halves.mirror_board_id == board_id
-            }
-        })
-    });
-    let Some(pair) = matching_pairs.next() else {
-        return Ok(None);
-    };
-    if matching_pairs.next().is_some() {
-        return Err("The selected board has ambiguous mirrored-half ownership.".into());
-    }
-    let Some(halves) = pair.halves.as_ref() else {
-        return Ok(None);
-    };
-    if halves.source_board_id == halves.mirror_board_id {
-        return Err("The mirrored halves do not identify distinct boards.".into());
-    }
-    if [
-        halves.source_board_id.as_str(),
-        halves.mirror_board_id.as_str(),
-    ]
-    .into_iter()
-    .any(|id| {
-        document
-            .boards
-            .iter()
-            .filter(|board| board.id == id)
-            .count()
-            != 1
-    }) {
-        return Err("The selected pair no longer owns unique board records.".into());
-    }
-    Ok(Some(pair))
-}
-
 pub(crate) fn same_board_mirror_pair_for_board<'a>(
     document: &'a ProjectDoc,
     board_id: &str,
@@ -526,7 +480,7 @@ pub(crate) fn placement_operation_for_intent(
                     layout_id: resolved_layout_id,
                 });
             }
-            if unique_native_pair_for_board(accepted, board_id, false)?.is_some() {
+            if has_unique_native_pair(accepted, board_id, false)? {
                 return Ok(EditOperation::AddPart {
                     part: part.clone(),
                     board_id: Some(board_id.to_owned()),
@@ -537,7 +491,7 @@ pub(crate) fn placement_operation_for_intent(
             placement_operation(accepted, board_id, definition, part, layout_id)
         }
         PlacementIntent::MirrorOnly => {
-            if unique_native_pair_for_board(accepted, board_id, true)?.is_none() {
+            if !has_unique_native_pair(accepted, board_id, true)? {
                 return Err("The selected board is no longer the unique mirror half.".into());
             }
             Ok(EditOperation::AddMirrorOnlyPart {
