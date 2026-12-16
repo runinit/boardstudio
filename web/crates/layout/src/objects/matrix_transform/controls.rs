@@ -4,7 +4,7 @@ use crate::matrix_relations::field_preview;
 use crate::matrix_transform_operation::{
     MatrixTransformField as Field, MatrixTransformFields, MatrixTransformValue as Value,
 };
-use boardstudio_web_ui_model::state::{FieldPreview, FieldPreviewSourceSlot};
+use boardstudio_web_ui_model::{AppStore, state::FieldPreview};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField, format_numeric};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -32,22 +32,24 @@ fn TransformNumber(
     mut error: Signal<Option<String>>,
 ) -> Element {
     let preview = try_use_context::<FieldPreview>();
-    let source_slot = try_use_context::<FieldPreviewSourceSlot>();
+    let store = try_use_context::<AppStore>();
     let shown = use_signal(Vec::<String>::new);
     let show = {
         let controller = controller.clone();
         move || {
             let mut shown = shown;
-            let source = source_slot
-                .as_ref()
-                .and_then(FieldPreviewSourceSlot::current);
-            let (Some(p), Some(s), Some((_, ctx, _))) = (preview, source, controller.parts())
+            let (Some(p), Some(store), Some((_, ctx, _))) = (preview, store, controller.parts())
             else {
                 return;
             };
+            let document = store.resolved_document.peek();
+            let scene = store.scene.peek();
+            let (Some(document), Some(scene)) = (document.as_ref(), scene.as_ref()) else {
+                return;
+            };
             if let Some(f) = field_preview(
-                &s.document,
-                &s.scene.matrix_scenes,
+                document,
+                &scene.matrix_scenes,
                 &ctx,
                 field,
                 (controller.splay_affect)(),

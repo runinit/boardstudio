@@ -77,27 +77,6 @@ impl FieldPreview {
     }
 }
 
-/// The accepted document and scene one field preview resolves against.
-/// Provided per render by the Editor root; the hovered field computes its
-/// own affected set from these instead of the Inspector plumbing carrying
-/// the document to every number field.
-#[derive(Clone)]
-pub struct FieldPreviewSource {
-    pub document: std::sync::Arc<boardstudio_model::model::ProjectDoc>,
-    pub scene: std::sync::Arc<boardstudio_model::model::SceneDelta>,
-}
-
-/// Live `Rc<RefCell<_>>` context slot for [`FieldPreviewSource`] so long-lived
-/// `try_use_context` consumers always read the latest document/scene.
-#[derive(Clone)]
-pub struct FieldPreviewSourceSlot(pub Rc<RefCell<Option<FieldPreviewSource>>>);
-
-impl FieldPreviewSourceSlot {
-    pub fn current(&self) -> Option<FieldPreviewSource> {
-        self.0.borrow().clone()
-    }
-}
-
 /// Render-updated context slot that notifies subscribers after commit without
 /// writing any reactive signal during render.
 pub struct ReactiveSlot<T: 'static> {

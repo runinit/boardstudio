@@ -207,13 +207,7 @@ pub(super) fn use_placement_and_bridge(
         }
     });
 
-    use_layout_transient_highlights(
-        adapter,
-        layout_state,
-        &model,
-        host.active_workspace,
-        resolved_document,
-    );
+    use_layout_transient_highlights(adapter, layout_state, &model, host.active_workspace);
 
     let on_place_matrix_assembly = {
         let on_place = matrices.matrix_placement.on_place;

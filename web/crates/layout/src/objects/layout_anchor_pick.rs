@@ -12,7 +12,6 @@ use crate::canvas_interaction::{CanvasMode, LayoutInteraction};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{Matrix, MatrixScene, Pose2, ProjectDoc, Vec2};
-use boardstudio_web_ui_model::state::FieldPreviewSourceSlot;
 use boardstudio_web_ui_model::transform_feedback::{FeedbackDelta, FeedbackEvent, FeedbackState};
 use dioxus::prelude::*;
 use std::{collections::HashMap, rc::Rc};
@@ -134,7 +133,6 @@ pub fn LayoutAnchorPickOverlay(
         }
     });
 
-    let source = try_use_context::<FieldPreviewSourceSlot>().and_then(|slot| slot.current());
     // Subscribe narrowly to live camera updates while pick mode is armed so 2D
     // anchor-pick targets follow pan/zoom without re-rendering the workspace body.
     if let Some(store) = try_use_context::<boardstudio_web_ui_model::AppStore>()
@@ -145,10 +143,8 @@ pub fn LayoutAnchorPickOverlay(
     let Some(accepted) = runtime.model().accepted else {
         return rsx! {};
     };
-    let document = accepted.document.clone();
-    let scenes = source
-        .as_ref()
-        .map_or(&[][..], |source| source.scene.matrix_scenes.as_slice());
+    let document = accepted.document;
+    let scenes = accepted.scene.matrix_scenes.as_slice();
     let Some(projected) = anchor_pick_candidates(&document, &context) else {
         return projected_rail.map_or_else(|| rsx! {}, |rail| (rail.0)(None));
     };

@@ -21,7 +21,7 @@ impl LayoutRuntimeHandle {
 pub(crate) use boardstudio_web_ui_model::tree::{board_visible_parts, visible_positions};
 
 /// Provide all session-scoped Layout contexts (`LayoutInput`, `LayoutInteraction`,
-/// `LayoutWorkspaceState`, `RelationHighlight`, `FieldPreview`, `FieldPreviewSource`,
+/// `LayoutWorkspaceState`, `RelationHighlight`, `FieldPreview`,
 /// `LayoutPlacementBridge`, `CanvasGestureHost`, and `LayoutRuntimeBundle`).
 pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
     let host = contexts::use_layout_host_contexts();

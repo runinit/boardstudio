@@ -5,7 +5,6 @@ use crate::objects::{self, LayoutWorkspaceState};
 use crate::workspace::canvas_adapter::AnchorRef;
 use crate::workspace::input::LayoutInput;
 use boardstudio_application::{ReadModel, Scope};
-use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     handoffs::SwitchOrientation,
@@ -13,8 +12,7 @@ use boardstudio_web_ui_model::{
     selection::SelectionAdapter,
     setup_guide::{SetupGuidePreferences, SetupGuidePreferencesSignal},
     state::{
-        ActiveSvgSurface, FieldPreview, FieldPreviewSource, FieldPreviewSourceSlot,
-        FieldPreviewState, RelationHighlight, TreeCellAnchorSlot,
+        ActiveSvgSurface, FieldPreview, FieldPreviewState, RelationHighlight, TreeCellAnchorSlot,
     },
     tree::OwnedTreeCellAnchor,
     use_app_store,
@@ -23,7 +21,7 @@ use boardstudio_web_ui_shared::canvas_navigation::{
     CanvasNavigationState, use_canvas_navigation_state,
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc};
 
 pub(super) struct HostContexts {
     pub store: AppStore,
@@ -107,24 +105,11 @@ pub(super) fn use_layout_transient_highlights(
     layout_state: LayoutWorkspaceState,
     model: &ReadModel,
     active_workspace: Workspace,
-    resolved_document: Option<Arc<ProjectDoc>>,
 ) {
     let relation_highlight = use_signal(|| None::<Vec<String>>);
     use_context_provider(|| RelationHighlight(relation_highlight));
     let field_preview = use_signal(|| None::<FieldPreviewState>);
     use_context_provider(|| FieldPreview(field_preview));
-    let field_preview_source =
-        model
-            .accepted
-            .as_ref()
-            .zip(resolved_document.as_ref())
-            .map(|(snapshot, document)| FieldPreviewSource {
-                document: document.clone(),
-                scene: snapshot.scene.clone(),
-            });
-    let preview_slot = use_context_provider(|| FieldPreviewSourceSlot(Rc::new(RefCell::new(None))));
-    *preview_slot.0.borrow_mut() = field_preview_source;
-
     let interaction = use_context::<LayoutInteraction>();
     let selected_context = adapter.selected_context;
     let highlight_context = (
