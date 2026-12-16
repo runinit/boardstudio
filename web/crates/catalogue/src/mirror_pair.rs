@@ -1,63 +1,42 @@
-//! Host-compatible mirror-board predicate shared by every presentation crate.
-//!
-//! The Parts library owns the presentation call sites; this module is the single
-//! production implementation used on both targets and in native tests.
+//! The same document relationship drives Parts eligibility and placement.
+use boardstudio_model::mirrored_half::MirrorDestination::SecondBoard;
+use boardstudio_model::mirrored_half::MirroredPair;
 use boardstudio_model::model::ProjectDoc;
 
-/// Whether `board_id` is the unique mirror half of a split pair. Requires exactly one
-/// pair whose mirror half is `board_id`, distinct source/mirror boards, and exactly one
-/// board entry for each side.
 pub fn has_unique_mirror_board_pair(document: &ProjectDoc, board_id: &str) -> bool {
-    has_unique_native_pair(document, board_id, true).unwrap_or(false)
+    matches!(board_pair_source(document, board_id), Ok(Some((source, _))) if source != board_id)
 }
 
-/// Both the catalog and the eventual commit recheck ownership. The catalog
-/// hides ineligible actions while the planner reports an invalid saved pair.
-pub fn has_unique_native_pair(
-    document: &ProjectDoc,
+/// Only a projected pair links parts. Mechanical construction alone does not.
+pub fn board_pair_source<'a>(
+    document: &'a ProjectDoc,
     board_id: &str,
-    mirror_only: bool,
-) -> Result<bool, String> {
-    let Some(hardware) = document.hardware.as_ref() else {
-        return Ok(false);
-    };
-    let mut matching_pairs = hardware.pairs.iter().filter(|pair| {
-        pair.halves.as_ref().is_some_and(|halves| {
-            if mirror_only {
-                halves.mirror_board_id == board_id
-            } else {
-                halves.source_board_id == board_id || halves.mirror_board_id == board_id
-            }
-        })
+) -> Result<Option<(&'a str, &'a MirroredPair)>, String> {
+    let mut pairs = document.mirrored_pairs.iter().filter_map(|pair| {
+        let (SecondBoard(source), SecondBoard(dest)) = (&pair.source, &pair.destination) else {
+            return None;
+        };
+        (source == board_id || dest == board_id).then_some((source, dest, pair))
     });
-    let Some(pair) = matching_pairs.next() else {
-        return Ok(false);
+    let Some((source, dest, pair)) = pairs.next() else {
+        return Ok(None);
     };
-    if matching_pairs.next().is_some() {
+    if pairs.next().is_some() {
         return Err("The selected board has ambiguous mirrored-half ownership.".into());
     }
-    let Some(halves) = pair.halves.as_ref() else {
-        return Ok(false);
-    };
-    if halves.source_board_id == halves.mirror_board_id {
-        return Err("The mirrored halves do not identify distinct boards.".into());
+    if source == dest
+        || [source, dest].into_iter().any(|id| {
+            document
+                .boards
+                .iter()
+                .filter(|board| &board.id == id)
+                .count()
+                != 1
+        })
+    {
+        return Err("The selected pair no longer owns two distinct, unique boards.".into());
     }
-    if [
-        halves.source_board_id.as_str(),
-        halves.mirror_board_id.as_str(),
-    ]
-    .into_iter()
-    .any(|id| {
-        document
-            .boards
-            .iter()
-            .filter(|board| board.id == id)
-            .count()
-            != 1
-    }) {
-        return Err("The selected pair no longer owns unique board records.".into());
-    }
-    Ok(true)
+    Ok(Some((source, pair)))
 }
 
 #[cfg(test)]
@@ -77,36 +56,19 @@ mod tests {
                 traces: vec![],
                 vias: vec![],
             });
-            document.layouts.push(boardstudio_model::model::Layout {
-                id: format!("layout-{id}"),
-                name: format!("{name} layout"),
-                board_id: id.into(),
-                matrix_ids: vec![format!("matrix-{id}")],
-                part_ids: vec![],
-                mirror_link: None,
-            });
         }
-        document.hardware = Some(
-            serde_json::from_value(serde_json::json!({
-                "topology": "split", "transport": "wired", "instances": [], "boards": [],
-                "pairs": [{
-                    "id": "pair-main-mirror", "members": ["instance-main", "instance-mirror"],
-                    "mapping": {"at": {"x": 200.0, "y": 0.0}, "rotation": 0.0},
-                    "construction": {
-                        "method": "printed",
-                        "architecture": {
-                            "kind": "rigid", "integratedPlateFrame": false,
-                            "bottomStyle": "shell", "middleFrame": false
-                        },
-                        "plateThickness": 1.5, "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
-                        "bottomThickness": 2.0, "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.2
-                    },
-                    "constructionSource": "instance-main",
-                    "halves": {"sourceBoardId": "board-main", "mirrorBoardId": "board-mirror"}
-                }]
-            }))
-            .unwrap(),
-        );
+        document
+            .mirrored_pairs
+            .push(boardstudio_model::mirrored_half::MirroredPair {
+                id: "pair".into(),
+                source: SecondBoard("board-main".into()),
+                destination: SecondBoard("board-mirror".into()),
+                mapping: boardstudio_model::model::Pose2 {
+                    at: boardstudio_model::model::Vec2 { x: 200.0, y: 0.0 },
+                    rotation: 0.0,
+                },
+                overrides: vec![],
+            });
         document
     }
 
@@ -117,13 +79,8 @@ mod tests {
         assert!(!has_unique_mirror_board_pair(&document, "board-main"));
 
         let mut ambiguous = document.clone();
-        let duplicate_pair = ambiguous.hardware.as_ref().unwrap().pairs[0].clone();
-        ambiguous
-            .hardware
-            .as_mut()
-            .unwrap()
-            .pairs
-            .push(duplicate_pair);
+        let duplicate_pair = ambiguous.mirrored_pairs[0].clone();
+        ambiguous.mirrored_pairs.push(duplicate_pair);
         assert!(!has_unique_mirror_board_pair(&ambiguous, "board-mirror"));
 
         let mut duplicate_board = document.clone();
@@ -136,7 +93,7 @@ mod tests {
         ));
 
         let mut unpaired = document.clone();
-        unpaired.hardware = None;
+        unpaired.mirrored_pairs.clear();
         assert!(!has_unique_mirror_board_pair(&unpaired, "board-mirror"));
     }
 }

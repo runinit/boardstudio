@@ -8,7 +8,7 @@ use boardstudio_model::model::{
     Contour, EditOperation, OutlineFeature, Part, PartDefinition, PartKind, Pose2, ProjectDoc,
     Side, Vec2,
 };
-use boardstudio_web_catalogue::mirror_pair::has_unique_native_pair;
+use boardstudio_web_catalogue::mirror_pair::{board_pair_source, has_unique_mirror_board_pair};
 use boardstudio_web_ui_model::state::LayoutSnapSettings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -432,29 +432,16 @@ pub(crate) fn mirrored_preview_pose(
     }
 }
 
-fn normalize_same_board_mirror_drop(
-    document: &ProjectDoc,
-    board_id: &str,
-    layout_id: Option<&str>,
-    part: &Part,
-) -> (Option<String>, Part) {
-    let Some((pair, source_id, dest_id)) = same_board_mirror_pair_for_board(document, board_id)
-    else {
-        return (layout_id.map(str::to_owned), part.clone());
-    };
-    let effective = layout_id.unwrap_or(source_id);
-    if effective != source_id && effective != dest_id {
-        return (Some(effective.to_owned()), part.clone());
+/// The inspector must follow the derived part on the board where the user dropped it.
+pub(super) fn landed_part_id(document: &ProjectDoc, board_id: &str, id: String) -> String {
+    if let Ok(Some((source, pair))) = board_pair_source(document, board_id)
+        && source != board_id
+        && boardstudio_model::mirrored_half::owns_part(document, &pair.source, &id)
+    {
+        boardstudio_model::mirrored_half::mirrored_part_id(document, pair, &id)
+    } else {
+        id
     }
-    let mut normalized = part.clone();
-    let dropped_on_mirror_side =
-        effective == dest_id || is_on_mirror_side(document, source_id, pair.mapping, part.pose.at);
-    if dropped_on_mirror_side {
-        normalized.pose.at = mirror_pair_math::inverse(pair.mapping, normalized.pose.at);
-        normalized.pose.rotation =
-            mirror_pair_math::forward_angle(pair.mapping, normalized.pose.rotation);
-    }
-    (Some(source_id.to_owned()), normalized)
 }
 
 pub(crate) fn placement_operation_for_intent(
@@ -470,28 +457,43 @@ pub(crate) fn placement_operation_for_intent(
             placement_operation(accepted, board_id, definition, part, layout_id)
         }
         PlacementIntent::LinkedCatalogueDefault => {
-            if same_board_mirror_pair_for_board(accepted, board_id).is_some() {
-                let (resolved_layout_id, resolved_part) =
-                    normalize_same_board_mirror_drop(accepted, board_id, layout_id, part);
-                return Ok(EditOperation::AddPart {
-                    part: resolved_part,
-                    board_id: Some(board_id.to_owned()),
-                    definition: Some(definition.clone()),
-                    layout_id: resolved_layout_id,
-                });
+            let mut board = board_id;
+            let mut layout = layout_id;
+            let mut placed = part.clone();
+            let inverse = if let Some((pair, source, dest)) =
+                same_board_mirror_pair_for_board(accepted, board_id)
+            {
+                let target = layout_id.unwrap_or(source);
+                if target == source || target == dest {
+                    layout = Some(source);
+                    (target == dest
+                        || is_on_mirror_side(accepted, source, pair.mapping, part.pose.at))
+                    .then_some(pair.mapping)
+                } else {
+                    None
+                }
+            } else if let Some((source, pair)) = board_pair_source(accepted, board_id)? {
+                if board_id != source && layout_id.is_some() {
+                    return Err("Choose Board / ungrouped for a linked part or Only this half for a local layout.".into());
+                }
+                board = source;
+                (board_id != source).then_some(pair.mapping)
+            } else {
+                return placement_operation(accepted, board_id, definition, part, layout_id);
+            };
+            if let Some(mapping) = inverse {
+                placed.pose.at = mirror_pair_math::inverse(mapping, part.pose.at);
+                placed.pose.rotation = mirror_pair_math::forward_angle(mapping, part.pose.rotation);
             }
-            if has_unique_native_pair(accepted, board_id, false)? {
-                return Ok(EditOperation::AddPart {
-                    part: part.clone(),
-                    board_id: Some(board_id.to_owned()),
-                    definition: Some(definition.clone()),
-                    layout_id: layout_id.map(str::to_owned),
-                });
-            }
-            placement_operation(accepted, board_id, definition, part, layout_id)
+            Ok(EditOperation::AddPart {
+                part: placed,
+                board_id: Some(board.to_owned()),
+                definition: Some(definition.clone()),
+                layout_id: layout.map(str::to_owned),
+            })
         }
         PlacementIntent::MirrorOnly => {
-            if !has_unique_native_pair(accepted, board_id, true)? {
+            if !has_unique_mirror_board_pair(accepted, board_id) {
                 return Err("The selected board is no longer the unique mirror half.".into());
             }
             Ok(EditOperation::AddMirrorOnlyPart {

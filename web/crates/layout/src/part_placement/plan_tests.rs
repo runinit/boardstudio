@@ -69,7 +69,73 @@ fn standalone_placement_accepts_a_non_controller_and_updates_memberships_atomica
 
 #[test]
 fn catalogue_placement_emits_typed_linked_and_mirror_only_operations_only_for_pair_intents() {
+    use boardstudio_application::{CoreEngine, resolved_document};
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+    use boardstudio_model::model::{EditCommand, EditPhase, Pose2};
+
     let mut accepted = mirrored_fixture();
+    accepted.mirrored_pairs.push(MirroredPair {
+        id: "split".into(),
+        source: MirrorDestination::SecondBoard("board-main".into()),
+        destination: MirrorDestination::SecondBoard("board-mirror".into()),
+        mapping: Pose2 {
+            at: Vec2 { x: 200.0, y: 6.0 },
+            rotation: 90.0,
+        },
+        overrides: vec![],
+    });
+    let definition = passive_definition("catalog:linked-part");
+    let placed = part(&definition.id, "part-new", "J1");
+    for intent in [
+        PlacementIntent::LinkedCatalogueDefault,
+        PlacementIntent::MirrorOnly,
+    ] {
+        let mut engine = CoreEngine::new();
+        let original = engine.open(accepted.clone()).unwrap().document;
+        let operation = placement_operation_for_intent(
+            &original,
+            "board-mirror",
+            &definition,
+            &placed,
+            None,
+            intent,
+        )
+        .unwrap();
+        let added = engine
+            .commit_edit(EditCommand {
+                base_revision: original.revision,
+                transaction_id: "place".into(),
+                phase: EditPhase::Commit,
+                target_ids: vec![],
+                operation,
+            })
+            .unwrap()
+            .document;
+        let resolved = resolved_document(&added);
+        let mirror = resolved
+            .parts
+            .iter()
+            .filter(|p| {
+                p.definition_id == definition.id && resolved.boards[1].part_ids.contains(&p.id)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(mirror.len(), 1);
+        assert_eq!(
+            landed_part_id(&added, "board-mirror", placed.id.clone()),
+            mirror[0].id
+        );
+        assert!((mirror[0].pose.at.x - placed.pose.at.x).abs() < 1e-9);
+        assert!((mirror[0].pose.at.y - placed.pose.at.y).abs() < 1e-9);
+        assert_eq!(mirror[0].pose.rotation, placed.pose.rotation);
+        if intent == PlacementIntent::MirrorOnly {
+            assert_eq!(added.boards[0], original.boards[0]);
+            assert_eq!(mirror[0].id, placed.id);
+        } else {
+            assert!(added.boards[0].part_ids.contains(&placed.id));
+            assert_eq!(added.boards[1], original.boards[1]);
+        }
+        assert_eq!(engine.undo().unwrap().document.parts, original.parts);
+    }
     accepted.layouts = vec![
         test_layout("layout-main", "matrix-main"),
         // The mirror layout belongs to the mirror board, not the main board.
@@ -78,32 +144,34 @@ fn catalogue_placement_emits_typed_linked_and_mirror_only_operations_only_for_pa
             ..test_layout("layout-mirror", "matrix-mirror")
         },
     ];
-    let definition = passive_definition("catalog:linked-part");
-    let placed = part(&definition.id, "part-new", "J1");
-
-    for (board_id, layout_id) in [
-        ("board-main", "layout-main"),
-        ("board-mirror", "layout-mirror"),
-    ] {
-        let operation = placement_operation_for_intent(
+    assert_eq!(
+        placement_operation_for_intent(
             &accepted,
-            board_id,
+            "board-main",
             &definition,
             &placed,
-            Some(layout_id),
-            PlacementIntent::LinkedCatalogueDefault,
+            Some("layout-main"),
+            PlacementIntent::LinkedCatalogueDefault
         )
-        .unwrap();
-        assert_eq!(
-            operation,
-            EditOperation::AddPart {
-                part: placed.clone(),
-                board_id: Some(board_id.into()),
-                definition: Some(definition.clone()),
-                layout_id: Some(layout_id.into()),
-            }
-        );
-    }
+        .unwrap(),
+        EditOperation::AddPart {
+            part: placed.clone(),
+            board_id: Some("board-main".into()),
+            definition: Some(definition.clone()),
+            layout_id: Some("layout-main".into())
+        }
+    );
+    assert!(
+        placement_operation_for_intent(
+            &accepted,
+            "board-mirror",
+            &definition,
+            &placed,
+            Some("layout-mirror"),
+            PlacementIntent::LinkedCatalogueDefault
+        )
+        .is_err()
+    );
 
     assert_eq!(
         placement_operation_for_intent(
@@ -146,13 +214,8 @@ fn catalogue_placement_emits_typed_linked_and_mirror_only_operations_only_for_pa
         .is_err()
     );
     let mut ambiguous = accepted.clone();
-    let duplicate_pair = ambiguous.hardware.as_ref().unwrap().pairs[0].clone();
-    ambiguous
-        .hardware
-        .as_mut()
-        .unwrap()
-        .pairs
-        .push(duplicate_pair);
+    let duplicate_pair = ambiguous.mirrored_pairs[0].clone();
+    ambiguous.mirrored_pairs.push(duplicate_pair);
     assert!(
         placement_operation_for_intent(
             &ambiguous,

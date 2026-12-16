@@ -80,43 +80,6 @@ pub(crate) fn mirrored_fixture() -> ProjectDoc {
         traces: vec![],
         vias: vec![],
     });
-    document.hardware = Some(
-        serde_json::from_value(serde_json::json!({
-            "topology": "split",
-            "transport": "wired",
-            "instances": [
-                {
-                    "id": "instance-main", "name": "Main", "boardId": "board-main",
-                    "half": "left", "role": "central", "flipped": false,
-                    "controllerPartId": null, "mechanical": null
-                },
-                {
-                    "id": "instance-mirror", "name": "Mirror", "boardId": "board-mirror",
-                    "half": "right", "role": "central", "flipped": false,
-                    "controllerPartId": null, "mechanical": null
-                }
-            ],
-            "boards": [],
-            "pairs": [{
-                "id": "pair-main-mirror",
-                "members": ["instance-main", "instance-mirror"],
-                "constructionSource": "instance-main",
-                "mapping": {"at": {"x": 200.0, "y": 0.0}, "rotation": 0.0},
-                "construction": {
-                    "method": "printed", "architecture": {"kind": "rigid"},
-                    "plateThickness": 1.5,
-                    "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
-                    "bottomThickness": 2.0, "plateToPcb": 3.5,
-                    "wallThickness": 2.0, "clearance": 0.2
-                },
-                "halves": {
-                    "sourceBoardId": "board-main",
-                    "mirrorBoardId": "board-mirror"
-                }
-            }]
-        }))
-        .unwrap(),
-    );
     document
 }
 

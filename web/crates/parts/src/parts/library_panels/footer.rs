@@ -325,6 +325,7 @@ impl CatalogFooter<'_> {
         let target_layout = self
             .handoff
             .and_then(|handoff| handoff.layout_target().map(str::to_owned));
+        let local_layout = target_layout.is_some();
         let mut layout_target = self.layout_target;
         // Placement reads the bridge target: align it with the handoff first.
         let mut sync_destination = move || {
@@ -403,10 +404,12 @@ impl CatalogFooter<'_> {
                         variant: ButtonVariant::Default,
                         class: TOUCH_CLS,
                         disabled: placement_busy || quick_options_pending() || apply_unavailable,
-                        onclick: move |_| place(false),
-                        if apply_to_key { "Apply to selected key" } else { "+ Place on board" }
+                        onclick: move |_| place(offer_mirror_only && local_layout),
+                        if apply_to_key { "Apply to selected key" }
+                        else if offer_mirror_only && local_layout { "Only this half" }
+                        else { "+ Place on board" }
                     }
-                    if offer_mirror_only {
+                    if offer_mirror_only && !local_layout {
                         Button {
                             variant: ButtonVariant::Secondary,
                             class: TOUCH_CLS,

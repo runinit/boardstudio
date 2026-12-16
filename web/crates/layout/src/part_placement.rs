@@ -923,9 +923,11 @@ mod browser {
                 // Select from the accepted document at landing; nothing when the placed part is no longer there.
                 let general = owner.workflow == PlacementWorkflow::GeneralComponent;
                 let placed = snap.document.parts.iter().any(|p| p.id == owner.part_id);
+                let selected =
+                    super::plan::landed_part_id(&snap.document, &owner.board_id, owner.part_id);
                 let updated = c.host.runtime.model();
                 let ctx = (general && placed)
-                    .then(|| objects::context_for_part(&updated, &owner.part_id))
+                    .then(|| objects::context_for_part(&updated, &selected))
                     .flatten()
                     .map(|context| ScopedTreeContext {
                         scope: owner.scope.clone(),
@@ -942,7 +944,7 @@ mod browser {
                     },
                     ctx,
                     if general && placed {
-                        vec![owner.part_id]
+                        vec![selected]
                     } else {
                         vec![]
                     },
