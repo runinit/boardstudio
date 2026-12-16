@@ -236,43 +236,35 @@ struct VendorStepMeta {
 
 fn vendor_metadata<T: serde::de::DeserializeOwned + Serialize>(
     value: JsValue,
-    v2: bool,
 ) -> Result<T, String> {
-    if v2 {
-        strict_metadata(value)
-    } else {
-        decode_loose(value)
-    }
+    strict_metadata(value)
 }
 
 pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String> {
-    let v2 = Reflect::has(&value, &"analysisMesh".into()).map_err(js_message)?;
-    if v2 {
-        exact_fields(
-            &value,
-            &[
-                "sourceSha256",
-                "importOptions",
-                "sourceFaces",
-                "faceOccurrences",
-                "precision",
-                "accuracy",
-                "surfacePositionsMmF64",
-                "triangleFaceOccurrenceIndices",
-                "lineSegmentsMmF64",
-                "lineRenderPositions",
-                "lineOccurrences",
-                "segmentLineOccurrenceIndices",
-                "analysisMesh",
-                "sourceQualification",
-                "analysisRef",
-            ],
-        )?;
-        validate_analysis_buffers(
-            &js_get(&value, "surfacePositionsMmF64")?,
-            &js_get(&value, "triangleFaceOccurrenceIndices")?,
-        )?;
-    }
+    exact_fields(
+        &value,
+        &[
+            "sourceSha256",
+            "importOptions",
+            "sourceFaces",
+            "faceOccurrences",
+            "precision",
+            "accuracy",
+            "surfacePositionsMmF64",
+            "triangleFaceOccurrenceIndices",
+            "lineSegmentsMmF64",
+            "lineRenderPositions",
+            "lineOccurrences",
+            "segmentLineOccurrenceIndices",
+            "analysisMesh",
+            "sourceQualification",
+            "analysisRef",
+        ],
+    )?;
+    validate_analysis_buffers(
+        &js_get(&value, "surfacePositionsMmF64")?,
+        &js_get(&value, "triangleFaceOccurrenceIndices")?,
+    )?;
     let meta_js = shallow_without_keys(
         &value,
         &[
@@ -289,11 +281,9 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
             "analysisRef",
         ],
     )?;
-    let meta: VendorStepMeta = vendor_metadata(meta_js, v2)?;
+    let meta: VendorStepMeta = vendor_metadata(meta_js)?;
     let import_options = nullable_field(&value, "importOptions", |options| {
-        if v2 {
-            allowed_fields(&options, &["previewRepairBudgetMm", "targetDeflectionMm"])?;
-        }
+        allowed_fields(&options, &["previewRepairBudgetMm", "targetDeflectionMm"])?;
         decode_loose(options)
     })?
     .unwrap_or_default();
@@ -310,7 +300,7 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
     let mut line_occurrences = Vec::with_capacity(line_occurrences_array.length() as usize);
     for item in line_occurrences_array.iter() {
         let meta_js = shallow_without_keys(&item, &["placementF64"])?;
-        let meta: LineOccurrenceMeta = vendor_metadata(meta_js, v2)?;
+        let meta: LineOccurrenceMeta = vendor_metadata(meta_js)?;
         let placement_vec = read_f64_buffer(js_get(&item, "placementF64")?)?;
         let placement_f64: [f64; 16] = placement_vec
             .try_into()
@@ -329,11 +319,7 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
     let segment_line_occurrence_indices =
         read_u32_buffer(js_get(&value, "segmentLineOccurrenceIndices")?)?;
     let accuracy = js_get(&value, "accuracy")?;
-    let accuracy = if v2 {
-        strict_step_accuracy(accuracy)?
-    } else {
-        decode_loose(accuracy)?
-    };
+    let accuracy = strict_step_accuracy(accuracy)?;
     Ok(CadVendorStep {
         analysis_ref: optional_strict_field(&value, "analysisRef")?,
         analysis_mesh: optional_strict_field(&value, "analysisMesh")?,
@@ -354,17 +340,7 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
 }
 
 pub fn strict_step_accuracy(value: JsValue) -> Result<CadStepAccuracy, String> {
-    // This pre-v2 field is omitted by the producer when no repair was requested.
-    // Normalize only that established omission; v2 nullable fields stay required.
-    let object = value
-        .dyn_ref::<Object>()
-        .ok_or("accuracy object required")?;
-    let normalized = Object::assign(&Object::new(), object);
-    let key = JsValue::from_str("selectedRepairBudgetMm");
-    if !Object::has_own(&normalized, &key) {
-        Reflect::set(&normalized, &key, &JsValue::NULL).map_err(js_message)?;
-    }
-    strict_metadata(normalized.into())
+    strict_metadata(value)
 }
 
 pub fn strict_metadata<T: serde::de::DeserializeOwned + Serialize>(
@@ -513,7 +489,7 @@ macro_rules! buffer_reader {
                 }
                 Ok(array.to_vec())
             } else {
-                decode_loose(value)
+                Err("CAD result buffers require a typed array".into())
             }
         }
     };

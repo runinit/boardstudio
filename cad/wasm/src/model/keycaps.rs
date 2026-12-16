@@ -148,7 +148,6 @@ fn clear_keycap_caches_native() {
 }
 
 fn build(request: Request) -> Result<CaseResultData, String> {
-    request.validate()?;
     let bodies = if request.printable {
         adapter::build_printable(&request.specs)?
     } else {

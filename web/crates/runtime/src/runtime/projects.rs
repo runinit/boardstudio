@@ -360,7 +360,7 @@ impl Runtime {
         let task = this.clone();
         this.scheduler.spawn(async move {
             let result = match task.store.raw_project(&key).await {
-                Ok(Some((json, _))) => task.files.download(
+                Ok(Some(json)) => task.files.download(
                     "boardstudio-unreadable-project.json",
                     json.as_bytes(),
                     Some("application/json"),

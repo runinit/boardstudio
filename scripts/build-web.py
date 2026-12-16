@@ -40,8 +40,8 @@ PAGE_CARGO = ["cargo", "build", "--locked", "--target", "wasm32-unknown-unknown"
               "-p", "boardstudio-web", "--bin", "boardstudio-web", "--no-default-features",
               "--features", "page", "--message-format=json"]
 # Synchronous pre-paint theme bootstrap (P2.3). Mirrors the runtime contract in
-# web/crates/ui-shared/src/panels.rs (appearance falls back to the legacy
-# `boardstudio:v2:theme` key; theme defaults to `original`) and
+# web/crates/ui-shared/src/panels.rs (`boardstudio:v2:appearance`;
+# theme defaults to `original`) and
 # web/src/presentation/workbench.rs (`data-appearance`/`data-theme` on
 # <html>; Original is the value before either attribute is set). The <style>
 # rules match `--canvas` across all six Theme x Appearance matrices so first
@@ -52,7 +52,6 @@ FIRST_PAINT_THEME_HEAD = (
     "<script>"
     "try{var d=document.documentElement,a=null,t=null;"
     'try{a=localStorage.getItem("boardstudio:v2:appearance");'
-    'if(a===null)a=localStorage.getItem("boardstudio:v2:theme");'
     't=localStorage.getItem("boardstudio:v2:workbench-theme")}catch(e){}'
     'if(a!=="light"&&a!=="dark"){a=(window.matchMedia'
     '&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light"}'

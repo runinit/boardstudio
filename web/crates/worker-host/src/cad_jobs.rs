@@ -693,17 +693,22 @@ mod tests {
             serde_json::from_str::<CadBodyMesh>(&encoded).unwrap(),
             with_edges
         );
-        // Serialized payloads from before edges existed still deserialize.
-        let legacy = serde_json::from_str::<CadBodyMesh>(
-            r#"{"id":"tray","name":"Tray","positions":[0.0,0.0,0.0],"normals":[0.0,0.0,1.0]}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.edge_starts, None);
-        assert_eq!(legacy.edge_ends, None);
-        assert!(
-            !serde_json::to_string(&legacy)
-                .unwrap()
-                .contains("edgeStarts")
+        // Current keycap-shaped bodies omit edge halves; they still round-trip
+        // with `None` edges and never serialize `edgeStarts`/`edgeEnds`.
+        let keycap = CadBodyMesh {
+            id: "keycap:print-cap".into(),
+            name: "Print cap".into(),
+            positions: vec![0., 0., 0., 1., 0., 0., 0., 1., 0.].into(),
+            normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.].into(),
+            edge_starts: None,
+            edge_ends: None,
+        };
+        let encoded = serde_json::to_string(&keycap).unwrap();
+        assert!(!encoded.contains("edgeStarts"));
+        assert!(!encoded.contains("edgeEnds"));
+        assert_eq!(
+            serde_json::from_str::<CadBodyMesh>(&encoded).unwrap(),
+            keycap
         );
     }
 

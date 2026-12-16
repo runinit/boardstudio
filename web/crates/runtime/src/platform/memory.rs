@@ -336,7 +336,7 @@ impl DocumentStore {
     pub async fn raw_project(
         &self,
         _key: &boardstudio_web_host::project_listing::RawProjectKey,
-    ) -> Result<Option<(String, StorageToken)>, PersistError> {
+    ) -> Result<Option<String>, PersistError> {
         Ok(None)
     }
 

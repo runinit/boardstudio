@@ -120,7 +120,8 @@ Active identities: `m1/generated-analysis-v2/` uses the existing prepared-body
 digest ownership; `vendor-step-analysis-v2/` binds the authenticated STEP SHA and
 selected import options through existing derived-cache identity machinery.
 Source proof versions are `planar-final-v2` and `analytic-generated-v1`; query
-algorithm is `aabb-interval-exact-v1`. Active v1 identities remain unchanged.
+algorithm is `aabb-interval-exact-v1`. Pre-v2 payloads without `analysisMesh`
+are rejected by the strict decoder; only the v2 exact keys below are accepted.
 
 ### Exact types and units
 
@@ -209,8 +210,9 @@ unvalidated JSON assertion cannot produce qualified containment.
 
 ### Producer values, worker-owned references and transport
 
-The following are the **active** executable shapes. v1 producers/consumers retain
-their existing exact keys.
+The following are the **active** executable shapes. Pre-v2 shapes without
+`analysisMesh` are retired: producers must emit, and consumers only accept,
+the v2 exact keys below.
 `AnalysisHandle` is an opaque WASM class with private Rust-owned immutable
 buffers/provenance and proof data; no public constructor, JSON deserializer,
 mutation method or caller-supplied bound can construct one.
