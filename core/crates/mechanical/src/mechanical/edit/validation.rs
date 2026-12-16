@@ -102,14 +102,14 @@ pub(super) fn validate_gasket_anchor_selection(
 /// Shared identity, region, anchor, and length checks for gasket supports
 /// (`is_rail = false`) and magnetic rails (`is_rail = true`). Error prose
 /// matches the previous per-kind validators.
-pub(super) fn validate_anchored_placement(
+fn validate_anchored_placement<'a>(
     is_rail: bool,
-    id: &str,
+    id: &'a str,
     region_id: &str,
     outline_key: &str,
     anchor: f64,
     length: Option<f64>,
-    ids: &mut std::collections::HashSet<String>,
+    ids: &mut std::collections::HashSet<&'a str>,
 ) -> Result<(), String> {
     let (display, lower) = if is_rail {
         ("Magnetic rail", "magnetic rail")
@@ -119,7 +119,7 @@ pub(super) fn validate_anchored_placement(
     if id.is_empty() {
         return Err(format!("The {lower} id must not be empty."));
     }
-    if !ids.insert(id.to_owned()) {
+    if !ids.insert(id) {
         return Err(format!("Duplicate {lower} id {id:?}."));
     }
     for (value, association) in [(region_id, "region"), (outline_key, "outline")] {
@@ -181,6 +181,27 @@ pub(super) fn validate_gasket_support_anchors(
                 anchor.id
             ));
         }
+    }
+    Ok(())
+}
+
+/// Rejects empty or duplicate identities, a missing outline association, a
+/// perimeter anchor outside `[0, 1]` and a non-positive or non-finite length.
+pub(super) fn validate_rail_anchors(rails: &[MagneticRailAnchor]) -> Result<(), String> {
+    if rails.is_empty() {
+        return Err("At least one magnetic rail placement is required.".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    for rail in rails {
+        validate_anchored_placement(
+            true,
+            &rail.id,
+            &rail.region_id,
+            &rail.outline_key,
+            rail.anchor,
+            rail.length,
+            &mut ids,
+        )?;
     }
     Ok(())
 }

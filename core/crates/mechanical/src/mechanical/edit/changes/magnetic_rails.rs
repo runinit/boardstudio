@@ -1,5 +1,5 @@
 //! Continuous magnetic rail placement and reset changes.
-use super::super::validation::{upsert_item, validate_anchored_placement};
+use super::super::validation::{upsert_item, validate_rail_anchors};
 use crate::model::*;
 use boardstudio_model::mechanical::change::{MagneticRailChange, MechanicalChange};
 
@@ -13,27 +13,6 @@ fn has_magnetic_rail_closure(configuration: &MechanicalConfiguration) -> bool {
             ..
         }
     )
-}
-
-/// Rejects empty or duplicate identities, a missing outline association, a
-/// perimeter anchor outside `[0, 1]` and a non-positive or non-finite length.
-fn validate_rail_anchors(rails: &[MagneticRailAnchor]) -> Result<(), String> {
-    if rails.is_empty() {
-        return Err("At least one magnetic rail placement is required.".into());
-    }
-    let mut ids = std::collections::HashSet::new();
-    for rail in rails {
-        validate_anchored_placement(
-            true,
-            &rail.id,
-            &rail.region_id,
-            &rail.outline_key,
-            rail.anchor,
-            rail.length,
-            &mut ids,
-        )?;
-    }
-    Ok(())
 }
 
 /// Applies one change in this domain, or `None` when another domain owns it.
