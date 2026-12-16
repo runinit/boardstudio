@@ -12,7 +12,14 @@ fn label(id: &str) -> String {
 fn is_source_vik_rotary_id(request: &FirmwareRequest, id: &str) -> bool {
     super::halves(request)
         .filter_map(|half| half.hardware.as_ref())
-        .flat_map(|hardware| &hardware.modules)
+        .flat_map(|hardware| {
+            hardware.modules.iter().filter(|module| {
+                module
+                    .host_instance_id
+                    .as_ref()
+                    .is_none_or(|host| hardware.physical_instance_id.as_ref() == Some(host))
+            })
+        })
         .any(|module| module.id == id && super::is_source_vik_rotary(module))
 }
 
