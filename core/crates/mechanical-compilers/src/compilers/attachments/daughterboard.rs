@@ -1,6 +1,5 @@
 use super::{
-    FASTENER_CORNERS, FASTENER_HOLE_DIAMETER, FrameGeometry, body_index_by_role, finite_offset,
-    positive_finite,
+    FASTENER_CORNERS, FASTENER_HOLE_DIAMETER, FrameGeometry, body_index_by_role, valid_dimensions,
 };
 use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
 use crate::geometry2d::inside_outline;
@@ -27,11 +26,7 @@ pub(super) fn compile_daughterboard(
     let Some(spec) = ctx.config.attachments.daughterboard.as_ref() else {
         return;
     };
-    if ![spec.width, spec.depth, spec.thickness]
-        .iter()
-        .all(|v| positive_finite(*v))
-        || !finite_offset(spec.offset)
-    {
+    if !valid_dimensions([spec.width, spec.depth, spec.thickness], spec.offset) {
         super::warn_invalid_spec(out, "daughterboard-invalid", "Daughterboard bay", &spec.id);
         return;
     }

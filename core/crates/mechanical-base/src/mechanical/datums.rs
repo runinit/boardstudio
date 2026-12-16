@@ -1227,11 +1227,11 @@ mod tests {
         assert!(!datums.battery_sloped);
     }
 
-    // Wave 2 (Lane C): one unified Sandwich top across the anchored stack
-    // elevations, the datum-derived enclosure top, and port validation —
-    // the framed fixture tops out at plate 5.0 + bezel 3.0 = 8.0 on every path.
-    #[test]
-    fn sandwich_top_is_unified_across_datums_wall_and_elevations() {
+    fn framed_sandwich() -> (
+        Vec<StackLayerSpec>,
+        MechanicalConfiguration,
+        EnclosureDatums,
+    ) {
         use crate::test_support::framed_sandwich_layers;
         let layers = framed_sandwich_layers();
         let mut config = rigid_configuration("board");
@@ -1239,6 +1239,15 @@ mod tests {
             layers: layers.clone(),
         };
         let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        (layers, config, datums)
+    }
+
+    // Wave 2 (Lane C): one unified Sandwich top across the anchored stack
+    // elevations, the datum-derived enclosure top, and port validation —
+    // the framed fixture tops out at plate 5.0 + bezel 3.0 = 8.0 on every path.
+    #[test]
+    fn sandwich_top_is_unified_across_datums_wall_and_elevations() {
+        let (layers, config, datums) = framed_sandwich();
         assert!(datums.is_valid());
         let elevated = sandwich_resolved_top_z(&layers, datums.bottom_z, datums.plate_bottom);
         assert_eq!(elevated, Some(8.0));
@@ -1258,13 +1267,7 @@ mod tests {
     // every elevation at and below the plate anchor is bit-identical.
     #[test]
     fn sandwich_upper_geometry_edits_move_only_the_stack_top() {
-        use crate::test_support::framed_sandwich_layers;
-        let layers = framed_sandwich_layers();
-        let mut config = rigid_configuration("board");
-        config.architecture = EnclosureArchitecture::Sandwich {
-            layers: layers.clone(),
-        };
-        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        let (layers, _, datums) = framed_sandwich();
         assert_eq!(sandwich_anchor_index(&layers), Some(2));
         assert_eq!(sandwich_upper_layer_index(&layers), Some(3));
         assert_eq!(
@@ -1314,13 +1317,7 @@ mod tests {
     // with an exact raised thickness, or a feasible top-edge notch.
     #[test]
     fn sandwich_usb_resolution_covers_fits_raise_and_notch() {
-        use crate::test_support::framed_sandwich_layers;
-        let layers = framed_sandwich_layers();
-        let mut config = rigid_configuration("board");
-        config.architecture = EnclosureArchitecture::Sandwich {
-            layers: layers.clone(),
-        };
-        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        let (layers, _, datums) = framed_sandwich();
         assert_eq!(
             sandwich_resolve_usb(&layers, &datums, 0.0, 6.0, SANDWICH_USB_MIN_ROOF_MM),
             Some(SandwichUsbResolution::FitsEnclosed {
@@ -1369,13 +1366,7 @@ mod tests {
     // envelope, leaves fitting stacks untouched, and validates bolt spans.
     #[test]
     fn sandwich_fit_raise_and_bolt_span() {
-        use crate::test_support::framed_sandwich_layers;
-        let layers = framed_sandwich_layers();
-        let mut config = rigid_configuration("board");
-        config.architecture = EnclosureArchitecture::Sandwich {
-            layers: layers.clone(),
-        };
-        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        let (layers, _, datums) = framed_sandwich();
         let raised = sandwich_fit_to_components(&layers, &datums, 9.0, 0.5).unwrap();
         assert_eq!(raised[3].thickness, 4.5);
         assert_eq!(
@@ -1425,13 +1416,7 @@ mod tests {
     // bolt validation, and the minimum recommended top in one call.
     #[test]
     fn sandwich_fit_report_bundles_geometry_headroom_and_bolt_validation() {
-        use crate::test_support::framed_sandwich_layers;
-        let layers = framed_sandwich_layers();
-        let mut config = rigid_configuration("board");
-        config.architecture = EnclosureArchitecture::Sandwich {
-            layers: layers.clone(),
-        };
-        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        let (layers, _, datums) = framed_sandwich();
         // Fitting USB corridor (top 6.0 + 1.5 roof = 7.5 under the 8.0 top).
         let fitting = sandwich_fit_report(&layers, &datums, Some((4.0, 6.0)), 5.0, None, 0.5, None);
         assert_eq!(
@@ -1491,13 +1476,7 @@ mod tests {
     // (7.5 required + 0.5 clearance), matching Case. Repeated Fit is idempotent.
     #[test]
     fn sandwich_fit_report_uses_actual_usb_roof_and_repeated_fit_is_idempotent() {
-        use crate::test_support::framed_sandwich_layers;
-        let layers = framed_sandwich_layers();
-        let mut config = rigid_configuration("board");
-        config.architecture = EnclosureArchitecture::Sandwich {
-            layers: layers.clone(),
-        };
-        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        let (layers, _, datums) = framed_sandwich();
         // Fitting USB (6.0 + 1.5 = 7.5 under the 8.0 top), low switch access
         // so USB dominates (unlike the switch-dominated fixture above).
         let report = sandwich_fit_report(&layers, &datums, Some((4.0, 6.0)), 0.0, None, 0.5, None);

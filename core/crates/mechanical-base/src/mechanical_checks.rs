@@ -545,17 +545,13 @@ pub fn check_specifications(
 mod tests {
     use super::*;
     use crate::mechanical::dfm::sharp_corner;
+    use crate::model::{BodyOp, CaseIR, ExactRing};
+    use crate::test_support::{config, rect_points, rectangle};
+
     fn square(x: f64, y: f64, size: f64) -> Vec<Vec2> {
-        vec![
-            Vec2 { x, y },
-            Vec2 { x: x + size, y },
-            Vec2 {
-                x: x + size,
-                y: y + size,
-            },
-            Vec2 { x, y: y + size },
-        ]
+        rect_points(x, y, x + size, y + size)
     }
+
     #[test]
     fn detects_crossings_and_remaining_web() {
         assert_eq!(
@@ -735,8 +731,7 @@ mod tests {
     #[test]
     fn hardware_targets_accept_lowered_mount_drills() {
         use crate::mechanical::plate_case_ir;
-        use crate::model::{BodyOp, CaseAssemblyIR, MechanicalHardwareSpecification};
-        use crate::test_support::config;
+        use crate::model::{CaseAssemblyIR, MechanicalHardwareSpecification};
 
         let mut bottom = plate_case_ir(0, "bottom", "bottom", "board", None, 0.0, vec![]);
         bottom.body.ops.push(BodyOp::SubtractCylinder {
@@ -779,23 +774,27 @@ mod tests {
         );
     }
 
+    fn plate_with_opening() -> Vec<Contour> {
+        vec![
+            rectangle(0.0, 0.0, 60.0, 40.0),
+            Contour {
+                points: square(20.0, 20.0, 10.0),
+                hole: true,
+            },
+        ]
+    }
+
+    fn adjusted_plate(plate: CaseIR, allowance: f64) -> MechanicalAssembly {
+        let mut assembly = crate::mechanical::profiles::empty_assembly(0, &plate.contours);
+        assembly.case.bodies.push(plate);
+        let mut cfg = config();
+        cfg.opening_allowance = Some(allowance);
+        apply_allowance(&cfg, &mut assembly);
+        assembly
+    }
+
     #[test]
     fn opening_allowance_rebuilds_plate_extrusions() {
-        use crate::mechanical::profiles::empty_assembly;
-        use crate::mechanical::shell_builder::ShellBuilder;
-        use crate::model::{BodyOp, BodyRole, Contour};
-        use crate::test_support::{config, rectangle};
-
-        let outer = rectangle(0.0, 0.0, 60.0, 40.0);
-        let hole = Contour {
-            points: vec![
-                Vec2 { x: 20.0, y: 20.0 },
-                Vec2 { x: 30.0, y: 20.0 },
-                Vec2 { x: 30.0, y: 30.0 },
-                Vec2 { x: 20.0, y: 30.0 },
-            ],
-            hole: true,
-        };
         let plate = ShellBuilder::flat_plate(
             0,
             "plate",
@@ -804,15 +803,11 @@ mod tests {
             BodyRole::Plate,
             3.5,
             1.5,
-            vec![outer, hole],
+            plate_with_opening(),
         )
         .expect("plate shell builds")
         .build();
-        let mut assembly = empty_assembly(0, &plate.contours);
-        assembly.case.bodies.push(plate);
-        let mut cfg = config();
-        cfg.opening_allowance = Some(0.2);
-        apply_allowance(&cfg, &mut assembly);
+        let assembly = adjusted_plate(plate, 0.2);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
         // The adjusted hole grows by the allowance in both the plate contours
         // and the rebuilt extrusion ops.
@@ -839,21 +834,7 @@ mod tests {
 
     #[test]
     fn opening_allowance_preserves_integrated_lid_plate_shell_ops() {
-        use crate::mechanical::profiles::empty_assembly;
-        use crate::mechanical::shell_builder::ShellBuilder;
-        use crate::model::{BodyOp, BodyRole, Contour, ExactRing};
-        use crate::test_support::{config, rectangle};
-
-        let outer = rectangle(0.0, 0.0, 60.0, 40.0);
-        let hole = Contour {
-            points: vec![
-                Vec2 { x: 20.0, y: 20.0 },
-                Vec2 { x: 30.0, y: 20.0 },
-                Vec2 { x: 30.0, y: 30.0 },
-                Vec2 { x: 20.0, y: 30.0 },
-            ],
-            hole: true,
-        };
+        let contours = plate_with_opening();
         let mut builder = ShellBuilder::multi_band_shell(
             0,
             "plate",
@@ -862,10 +843,10 @@ mod tests {
             BodyRole::Plate,
             -4.6,
             1.5,
-            vec![outer.clone(), hole.clone()],
+            contours.clone(),
         );
         builder
-            .extrude_band("shell-stock", &[outer, hole], -4.6, 5.0)
+            .extrude_band("shell-stock", &contours, -4.6, 5.0)
             .expect("shell stock extrudes");
         builder.subtract_prism(
             "cavity:0:0",
@@ -875,11 +856,7 @@ mod tests {
             None,
         );
         let plate = builder.build();
-        let mut assembly = empty_assembly(0, &plate.contours);
-        assembly.case.bodies.push(plate);
-        let mut cfg = config();
-        cfg.opening_allowance = Some(0.25);
-        apply_allowance(&cfg, &mut assembly);
+        let assembly = adjusted_plate(plate, 0.25);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
         let body = &assembly.case.bodies[0].body;
         assert!(body.ops.iter().any(|op| matches!(

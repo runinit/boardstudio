@@ -120,44 +120,9 @@ impl InternalGasket<'_> {
         chosen: &[(String, Candidate, f64, f64)],
         out: &mut CompiledEnclosure,
     ) {
-        // PCB-carried layouts guide rather than block: synthesis guarantees
-        // tabs exist, so sparse or single-sided user tab sets warn instead of
-        // failing the build.
-        if self.carrier == GasketCarrier::Pcb {
-            let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
-            for id in &region_ids {
-                let normals: Vec<Vec2> = out
-                    .gasket_outputs
-                    .as_ref()
-                    .map_or(&[][..], |g| g.supports.as_slice())
-                    .iter()
-                    .filter(|support| support.region_id == *id)
-                    .map(|support| support.normal)
-                    .collect();
-                if normals.len() < 2 {
-                    out.diagnostics.push(case_finding(
-                        format!("gasket-tab-coverage:{id}"),
-                        Severity::Warning,
-                        "A floating PCB gasket region floats best on at least two tabs; add another BoardStudio:GasketTab or reset to the canonical placements.",
-                        vec![],
-                    ));
-                    continue;
-                }
-                if !has_opposing_normals(&normals) {
-                    out.diagnostics.push(case_finding(
-                        format!("gasket-tab-coverage:{id}"),
-                        Severity::Warning,
-                        "Gasket tabs should oppose across the PCB; single-sided tabs let the board rock under typing load.",
-                        vec![],
-                    ));
-                }
-            }
-            record_support_fit_errors(out);
-            self.validate_magnetic_rail_layout(out);
-            return;
-        }
+        let pcb = self.carrier == GasketCarrier::Pcb;
         // Validate final reflected positions together, not against a follower's temporary placement.
-        {
+        if !pcb {
             let supports = &mut out
                 .gasket_outputs
                 .get_or_insert_with(Default::default)
@@ -171,17 +136,34 @@ impl InternalGasket<'_> {
                 }
             }
         }
-        let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
-        for id in &region_ids {
-            let normals: Vec<Vec2> = out
-                .gasket_outputs
-                .as_ref()
-                .map_or(&[][..], |g| g.supports.as_slice())
+        let supports = out
+            .gasket_outputs
+            .as_ref()
+            .map_or(&[][..], |g| g.supports.as_slice());
+        for id in region_ids_for_rings(self.document, &self.config.board_id, self.rings) {
+            let normals: Vec<Vec2> = supports
                 .iter()
-                .filter(|support| support.region_id == *id)
+                .filter(|support| support.region_id == id)
                 .map(|support| support.normal)
                 .collect();
-            if !has_balanced_perimeter_coverage(&normals) {
+            // PCB-carried layouts guide rather than block: synthesis guarantees
+            // tabs exist, so sparse or single-sided user tab sets warn instead of
+            // failing the build.
+            if pcb {
+                let message = if normals.len() < 2 {
+                    "A floating PCB gasket region floats best on at least two tabs; add another BoardStudio:GasketTab or reset to the canonical placements."
+                } else if !has_opposing_normals(&normals) {
+                    "Gasket tabs should oppose across the PCB; single-sided tabs let the board rock under typing load."
+                } else {
+                    continue;
+                };
+                out.diagnostics.push(case_finding(
+                    format!("gasket-tab-coverage:{id}"),
+                    Severity::Warning,
+                    message,
+                    vec![],
+                ));
+            } else if !has_balanced_perimeter_coverage(&normals) {
                 out.diagnostics.push(case_finding(
                     format!("gasket-coverage:{id}"),
                     Severity::Error,

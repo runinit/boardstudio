@@ -1,5 +1,5 @@
-use super::{FrameGeometry, body_index_by_role, finite_offset, positive_finite, wall_frame};
-use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
+use super::{FrameGeometry, body_index_by_role, valid_dimensions, wall_frame};
+use crate::compilers::shared::{CompileContext, CompiledEnclosure, flat_body, push_issue};
 use crate::geometry2d::{add, centered_rect};
 use crate::mechanical::datums::body_z_span;
 use crate::mechanical::types::push_subtract_prism;
@@ -7,7 +7,6 @@ use crate::model::{
     AttachmentSide, BadgeSpec, BodyRole, Contour, ExactRing, FeatureSemantic, Pose3, Severity,
     Vec2, Vec3,
 };
-use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 pub(super) fn compile_badges(
     ctx: &CompileContext<'_>,
@@ -15,11 +14,7 @@ pub(super) fn compile_badges(
     frame: &FrameGeometry,
 ) {
     for spec in &ctx.config.attachments.badges {
-        if ![spec.width, spec.height, spec.thickness]
-            .iter()
-            .all(|v| positive_finite(*v))
-            || !finite_offset(spec.offset)
-        {
+        if !valid_dimensions([spec.width, spec.height, spec.thickness], spec.offset) {
             super::warn_invalid_spec(out, "badge-invalid", "Badge", &spec.id);
             continue;
         }
@@ -53,26 +48,24 @@ fn compile_flat_badge(
     // badge on a single-shell case) the badge sits proud of the enclosure
     // top instead of hiding inside the plate.
     let host = body_index_by_role(&out.bodies, host_role)
-        .filter(|index| body_z_span(&out.bodies[*index]).is_some());
-    let z = match host
-        .and_then(|index| body_z_span(&out.bodies[index]).map(|(lo, top)| (index, lo, top)))
-    {
-        Some((_, lo, _)) if spec.side == AttachmentSide::Bottom => lo,
-        Some((_, _, top)) => top - spec.thickness,
-        None => ctx.datums.enclosure_top_for_config(ctx.config),
+        .and_then(|index| body_z_span(&out.bodies[index]).map(|span| (index, span)));
+    let z = match host {
+        Some((_, (lo, _))) if spec.side == AttachmentSide::Bottom => lo,
+        Some((_, (_, top))) => top - spec.thickness,
+        None => {
+            push_issue(
+                out,
+                "badge-no-host",
+                Severity::Warning,
+                &format!(
+                    "Badge {} has no host body; it sits on the enclosure surface without a pocket.",
+                    spec.id
+                ),
+                vec![body_id.to_owned()],
+            );
+            ctx.datums.enclosure_top_for_config(ctx.config)
+        }
     };
-    if host.is_none() {
-        push_issue(
-            out,
-            "badge-no-host",
-            Severity::Warning,
-            &format!(
-                "Badge {} has no host body; it sits on the enclosure surface without a pocket.",
-                spec.id
-            ),
-            vec![body_id.to_owned()],
-        );
-    }
     let points: Vec<Vec2> = centered_rect(Vec2 {
         x: spec.width,
         y: spec.height,
@@ -83,12 +76,12 @@ fn compile_flat_badge(
     if !push_badge_body(ctx, out, spec, body_id, z, points.clone(), None) {
         return;
     }
-    if let Some(host) = host {
+    if let Some((host, _)) = host {
         // `FeatureSemantic` has no badge-pocket variant (contracts are owned by
         // another lane), so the recess reuses the generic milled-relief tag.
         push_subtract_prism(
             &mut out.bodies[host].body,
-            &format!("badge:{}", spec.id),
+            body_id,
             ExactRing::from_polygon(&points),
             z,
             z + spec.thickness,
@@ -160,11 +153,10 @@ fn push_badge_body(
     points: Vec<Vec2>,
     pose: Option<Pose3>,
 ) -> bool {
-    match ShellBuilder::flat_plate(
-        ctx.document.revision,
-        body_id.to_owned(),
-        spec.name.clone(),
-        ctx.config.board_id.clone(),
+    let body = flat_body(
+        ctx,
+        body_id,
+        &spec.name,
         BodyRole::Badge,
         z,
         spec.thickness,
@@ -172,27 +164,14 @@ fn push_badge_body(
             points,
             hole: false,
         }],
-    ) {
-        Ok(shell) => {
-            let shell = match pose {
-                Some(pose) => shell.with_pose(pose),
-                None => shell,
-            };
-            out.bodies.push(shell.build());
-            true
-        }
-        Err(error) => {
-            push_issue(
-                out,
-                "badge-geometry",
-                Severity::Warning,
-                &format!(
-                    "Badge {} has invalid geometry ({error}); it was skipped.",
-                    spec.id
-                ),
-                vec![body_id.to_owned()],
-            );
-            false
-        }
-    }
+    );
+    super::push_attachment(
+        out,
+        body,
+        pose,
+        "badge-geometry",
+        "Badge",
+        &spec.id,
+        body_id,
+    )
 }

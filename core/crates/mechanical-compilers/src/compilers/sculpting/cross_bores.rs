@@ -4,22 +4,10 @@ use crate::mechanical::rules::effective_wall_thickness;
 /// Cross-bore pilot radius (M2.2 clearance) shared by every side-panel fastener.
 const CROSS_BORE_RADIUS: f64 = 1.1;
 
-/// Find straight exterior contour segments orthogonal to `side` lying on the
-/// shell's outer face (`lo.y`/`hi.y` for Front/Rear, `lo.x`/`hi.x` for Left/Right).
-fn orthogonal_side_segments(
-    contours: &[Contour],
-    side: AttachmentSide,
-    lo: Vec2,
-    hi: Vec2,
-) -> Vec<(f64, f64)> {
+/// Find straight exterior segments on the selected wall face, running
+/// along X for Front/Rear and along Y for Left/Right.
+fn orthogonal_side_segments(contours: &[Contour], face: f64, along_x: bool) -> Vec<(f64, f64)> {
     const FACE_TOL: f64 = 1e-3;
-    let (face, along_x) = match side {
-        AttachmentSide::Front => (lo.y, true),
-        AttachmentSide::Rear => (hi.y, true),
-        AttachmentSide::Left => (lo.x, false),
-        AttachmentSide::Right => (hi.x, false),
-        AttachmentSide::Top | AttachmentSide::Bottom => return Vec::new(),
-    };
     let project = |p: Vec2| if along_x { (p.y, p.x) } else { (p.x, p.y) };
     let mut segs = Vec::new();
     for contour in contours.iter().filter(|c| !c.hole && c.points.len() >= 2) {
@@ -88,6 +76,14 @@ fn cross_bore_is_clear(body: &CaseBody, origin: Vec3, axis: Vec3, radius: f64, d
     let by_hi = p0.y.max(p1.y) + y_pad;
     let bz_lo = origin.z - pad;
     let bz_hi = origin.z + pad;
+    let overlaps_z = |lo: f64, hi: f64| hi >= bz_lo && lo <= bz_hi;
+    let overlaps_round = |at: Vec2, r: f64, lo, hi| {
+        overlaps_z(lo, hi)
+            && at.x + r >= bx_lo
+            && at.x - r <= bx_hi
+            && at.y + r >= by_lo
+            && at.y - r <= by_hi
+    };
 
     for op in &body.ops {
         match op {
@@ -120,13 +116,7 @@ fn cross_bore_is_clear(body: &CaseBody, origin: Vec3, axis: Vec3, radius: f64, d
                 z_max,
                 ..
             } => {
-                if *z_max >= bz_lo
-                    && *z_min <= bz_hi
-                    && at.x + r >= bx_lo
-                    && at.x - r <= bx_hi
-                    && at.y + r >= by_lo
-                    && at.y - r <= by_hi
-                {
+                if overlaps_round(*at, *r, *z_min, *z_max) {
                     return false;
                 }
             }
@@ -138,21 +128,14 @@ fn cross_bore_is_clear(body: &CaseBody, origin: Vec3, axis: Vec3, radius: f64, d
                 z_max,
                 ..
             } => {
-                let r = r_bottom.max(*r_top);
-                if *z_max >= bz_lo
-                    && *z_min <= bz_hi
-                    && at.x + r >= bx_lo
-                    && at.x - r <= bx_hi
-                    && at.y + r >= by_lo
-                    && at.y - r <= by_hi
-                {
+                if overlaps_round(*at, r_bottom.max(*r_top), *z_min, *z_max) {
                     return false;
                 }
             }
             BodyOp::SubtractPrism {
                 ring, z_min, z_max, ..
             } => {
-                if *z_max >= bz_lo && *z_min <= bz_hi {
+                if overlaps_z(*z_min, *z_max) {
                     let (rlo, rhi) = exact_ring_bounds(ring);
                     if rhi.x >= bx_lo && rlo.x <= bx_hi && rhi.y >= by_lo && rlo.y <= by_hi {
                         return false;
@@ -363,7 +346,7 @@ pub(super) fn apply_side_panel_cross_bores(
             };
             (face, lo.y + inset, hi.y - inset)
         };
-        let segments = orthogonal_side_segments(&shell.contours, spec.side, lo, hi);
+        let segments = orthogonal_side_segments(&shell.contours, face, horizontal);
         let make_origin = |along| {
             let (x, y) = if horizontal {
                 (along, face)

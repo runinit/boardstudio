@@ -721,7 +721,7 @@ pub fn under_mcu_corridor(mount: &ResolvedPartMount, part: &Part) -> Option<Unde
         return None;
     }
     // Footprint-frame bounds per group from populated positions.
-    let mut bounds: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let mut bounds = Vec::new();
     for group in &mount.groups {
         if group.positions_footprint.is_empty() {
             continue;
@@ -734,100 +734,58 @@ pub fn under_mcu_corridor(mount: &ResolvedPartMount, part: &Part) -> Option<Unde
             max_x = max_x.max(at.x);
             max_y = max_y.max(at.y);
         }
-        bounds.push((min_x, min_y, max_x, max_y));
+        bounds.push([min_x..max_x, min_y..max_y]);
     }
     if bounds.len() < 2 {
         return None;
     }
-    // Pick the pair with the widest X separation and Y overlap (vertical
-    // rows); fall back to Y separation with X overlap (horizontal rows).
+    // Prefer vertical rows (X gap) over horizontal rows (Y gap), then
+    // maximize free area within that orientation. Keep the first equal pair.
     let half_w = HOUSING_WIDTH_MM / 2.0;
-    let mut best: Option<(Vec<Vec2>, f64)> = None;
-    for (i, a) in bounds.iter().enumerate() {
-        for b in bounds.iter().skip(i + 1) {
-            let (x_gap, y_overlap) = if a.2 + half_w < b.0 - half_w {
-                (b.0 - half_w - (a.2 + half_w), a.1.max(b.1)..a.3.min(b.3))
-            } else if b.2 + half_w < a.0 - half_w {
-                (a.0 - half_w - (b.2 + half_w), a.1.max(b.1)..a.3.min(b.3))
-            } else {
-                continue;
-            };
-            if x_gap < 2.0 || y_overlap.start >= y_overlap.end {
-                continue;
-            }
-            let (lo_x, hi_x) = if a.2 < b.0 {
-                (a.2 + half_w, b.0 - half_w)
-            } else {
-                (b.2 + half_w, a.0 - half_w)
-            };
-            let rect = vec![
-                Vec2 {
-                    x: lo_x,
-                    y: y_overlap.start,
-                },
-                Vec2 {
-                    x: hi_x,
-                    y: y_overlap.start,
-                },
-                Vec2 {
-                    x: hi_x,
-                    y: y_overlap.end,
-                },
-                Vec2 {
-                    x: lo_x,
-                    y: y_overlap.end,
-                },
-            ];
-            let area = x_gap * (y_overlap.end - y_overlap.start);
-            if best.as_ref().is_none_or(|(_, best_area)| area > *best_area) {
-                best = Some((rect, area));
-            }
-        }
-    }
-    if best.is_none() {
+    let mut best = None;
+    for (across, along) in [(0, 1), (1, 0)] {
         for (i, a) in bounds.iter().enumerate() {
-            for b in bounds.iter().skip(i + 1) {
-                let (y_gap, x_overlap) = if a.3 + half_w < b.1 - half_w {
-                    (b.1 - half_w - (a.3 + half_w), a.0.max(b.0)..a.2.min(b.2))
-                } else if b.3 + half_w < a.1 - half_w {
-                    (a.1 - half_w - (b.3 + half_w), a.0.max(b.0)..a.2.min(b.2))
+            for b in &bounds[i + 1..] {
+                let (left, right) = (&a[across], &b[across]);
+                let gap = if left.end + half_w < right.start - half_w {
+                    left.end + half_w..right.start - half_w
+                } else if right.end + half_w < left.start - half_w {
+                    right.end + half_w..left.start - half_w
                 } else {
                     continue;
                 };
-                if y_gap < 2.0 || x_overlap.start >= x_overlap.end {
+                let overlap = a[along].start.max(b[along].start)..a[along].end.min(b[along].end);
+                let width = gap.end - gap.start;
+                if width < 2.0 || overlap.start >= overlap.end {
                     continue;
                 }
-                let (lo_y, hi_y) = if a.3 < b.1 {
-                    (a.3 + half_w, b.1 - half_w)
-                } else {
-                    (b.3 + half_w, a.1 - half_w)
-                };
-                let rect = vec![
-                    Vec2 {
-                        x: x_overlap.start,
-                        y: lo_y,
-                    },
-                    Vec2 {
-                        x: x_overlap.end,
-                        y: lo_y,
-                    },
-                    Vec2 {
-                        x: x_overlap.end,
-                        y: hi_y,
-                    },
-                    Vec2 {
-                        x: x_overlap.start,
-                        y: hi_y,
-                    },
-                ];
-                let area = y_gap * (x_overlap.end - x_overlap.start);
-                if best.as_ref().is_none_or(|(_, best_area)| area > *best_area) {
-                    best = Some((rect, area));
+                let area = width * (overlap.end - overlap.start);
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, _, best_area)| area > *best_area)
+                {
+                    let (x, y) = if across == 0 {
+                        (gap, overlap)
+                    } else {
+                        (overlap, gap)
+                    };
+                    best = Some((x, y, area));
                 }
             }
         }
+        if best.is_some() {
+            break;
+        }
     }
-    let (polygon_footprint, _) = best?;
+    let (x, y, _) = best?;
+    let polygon_footprint = rect_corners(
+        Vec2 {
+            x: x.start,
+            y: y.start,
+        },
+        Vec2 { x: x.end, y: y.end },
+    )
+    .to_vec();
     let polygon_board = polygon_footprint
         .iter()
         .map(|at| crate::geometry::part_to_world(*at, &part.pose, part.side.clone()))
