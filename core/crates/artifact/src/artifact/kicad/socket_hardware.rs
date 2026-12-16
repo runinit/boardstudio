@@ -216,7 +216,18 @@ fn mounting_bom_from_mount(
     mount: &part_mount::ResolvedPartMount,
 ) -> Result<Vec<MountingBomItem>, ArtifactError> {
     let pieces = pieces_from_mount(&part.id, mount)?;
-    let mut items: Vec<MountingBomItem> = Vec::new();
+    let mut items = Vec::new();
+    let bom_item = |piece: &SocketHardwarePiece| MountingBomItem {
+        part_id: piece.part_id.clone(),
+        reference: part.reference.clone(),
+        group_id: piece.group_id.clone(),
+        owner: piece.owner,
+        kind: piece.kind,
+        count: piece.count,
+        pitch_mm: piece.pitch_mm,
+        length_mm: None,
+        description: piece.description.clone(),
+    };
     let mut strips: BTreeMap<(String, SocketHardwareKind), Vec<&SocketHardwarePiece>> =
         BTreeMap::new();
     for piece in &pieces {
@@ -230,71 +241,42 @@ fn mounting_bom_from_mount(
             SocketHardwareKind::FemaleContact
             | SocketHardwareKind::SolderTail
             | SocketHardwareKind::McuPin => {
-                items.push(MountingBomItem {
-                    part_id: piece.part_id.clone(),
-                    reference: part.reference.clone(),
-                    group_id: piece.group_id.clone(),
-                    owner: piece.owner,
-                    kind: piece.kind,
-                    count: piece.count,
-                    pitch_mm: piece.pitch_mm,
-                    length_mm: None,
-                    description: piece.description.clone(),
-                });
+                items.push(bom_item(piece));
             }
         }
     }
-    for ((group_id, kind), segments) in &strips {
+    for segments in strips.values() {
+        let Some(first) = segments.first() else {
+            continue;
+        };
+        let mut item = bom_item(first);
         let total: f64 = segments
             .iter()
             .filter_map(|piece| piece.housing_length_mm())
             .sum();
         #[allow(clippy::cast_possible_truncation)]
         let count = segments.len() as u32;
-        let pitch_mm = segments.first().and_then(|piece| piece.pitch_mm);
-        let owner = kind.owner();
-        let description = if segments.len() > 1 {
-            format!(
-                "{} · {} segments · {:.2} mm total",
-                segments
-                    .first()
-                    .map(|piece| piece.description.clone())
-                    .unwrap_or_default()
-                    .split(" · strip ")
-                    .next()
-                    .unwrap_or_default(),
-                segments.len(),
-                total,
-            )
-        } else {
-            segments
-                .first()
-                .map(|piece| piece.description.clone())
-                .unwrap_or_default()
-        };
-        items.push(MountingBomItem {
-            part_id: part.id.clone(),
-            reference: part.reference.clone(),
-            group_id: group_id.clone(),
-            owner,
-            kind: *kind,
-            count,
-            pitch_mm,
-            length_mm: Some(total),
-            description,
-        });
+        item.count = count;
+        item.length_mm = Some(total);
+        if segments.len() > 1 {
+            let prefix = first
+                .description
+                .split(" · strip ")
+                .next()
+                .unwrap_or_default();
+            item.description = format!(
+                "{prefix} · {} segments · {total:.2} mm total",
+                segments.len()
+            );
+        }
+        items.push(item);
     }
     items.sort_by(|left, right| {
-        (
-            left.part_id.clone(),
-            left.group_id.clone(),
-            left.kind.as_str(),
-        )
-            .cmp(&(
-                right.part_id.clone(),
-                right.group_id.clone(),
-                right.kind.as_str(),
-            ))
+        (&left.part_id, &left.group_id, left.kind.as_str()).cmp(&(
+            &right.part_id,
+            &right.group_id,
+            right.kind.as_str(),
+        ))
     });
     for item in &items {
         item.validate().map_err(validation)?;
@@ -373,6 +355,14 @@ fn model_emissions_from_mount(
         if contacts.is_empty() {
             continue;
         }
+        let mut emit = |spec: DecodedSocketSpec, error: &str| -> Result<(), ArtifactError> {
+            let owner = spec.owner;
+            let encoded = spec.encode_spec().ok_or_else(|| validation(error))?;
+            if seen.insert(encoded.clone()) {
+                emissions.push(render_emission(part, group, owner, &encoded)?);
+            }
+            Ok(())
+        };
         let (quads, quad_spans) = span_for(outlines, 0.0, housing_h);
         let tails = if pins {
             (
@@ -386,52 +376,38 @@ fn model_emissions_from_mount(
             (0.0, 0.0)
         };
         if !quads.is_empty() || tails.1 > 0.0 {
-            let spec = DecodedSocketSpec {
-                owner: SocketHardwareOwner::Pcb,
-                pin_style: None,
-                rects: Vec::new(),
-                rect_spans: Vec::new(),
-                quads,
-                quad_spans,
-                contacts: contacts.clone(),
-                contact_size_mm: FEMALE_CONTACT_MM,
-                pin_span: Some(tails),
-            }
-            .encode_spec()
-            .ok_or_else(|| validation("Parametric socket housing spec is out of range"))?;
-            if seen.insert(spec.clone()) {
-                emissions.push(render_emission(
-                    part,
-                    group,
-                    SocketHardwareOwner::Pcb,
-                    &spec,
-                )?);
-            }
+            emit(
+                DecodedSocketSpec {
+                    owner: SocketHardwareOwner::Pcb,
+                    pin_style: None,
+                    rects: Vec::new(),
+                    rect_spans: Vec::new(),
+                    quads,
+                    quad_spans,
+                    contacts: contacts.clone(),
+                    contact_size_mm: FEMALE_CONTACT_MM,
+                    pin_span: Some(tails),
+                },
+                "Parametric socket housing spec is out of range",
+            )?;
         }
         if pins {
             let (quads, quad_spans) = span_for(outlines, standoff_mm - carrier_h, carrier_h);
             let pin_start = lower(0.0, pin_top);
-            let spec = DecodedSocketSpec {
-                owner: SocketHardwareOwner::Mcu,
-                pin_style: Some(mcu_pin),
-                rects: Vec::new(),
-                rect_spans: Vec::new(),
-                quads,
-                quad_spans,
-                contacts: contacts.clone(),
-                contact_size_mm: 0.0,
-                pin_span: Some((pin_start, pin_start + pin_top)),
-            }
-            .encode_spec()
-            .ok_or_else(|| validation("Parametric socket pin spec is out of range"))?;
-            if seen.insert(spec.clone()) {
-                emissions.push(render_emission(
-                    part,
-                    group,
-                    SocketHardwareOwner::Mcu,
-                    &spec,
-                )?);
-            }
+            emit(
+                DecodedSocketSpec {
+                    owner: SocketHardwareOwner::Mcu,
+                    pin_style: Some(mcu_pin),
+                    rects: Vec::new(),
+                    rect_spans: Vec::new(),
+                    quads,
+                    quad_spans,
+                    contacts: contacts.clone(),
+                    contact_size_mm: 0.0,
+                    pin_span: Some((pin_start, pin_start + pin_top)),
+                },
+                "Parametric socket pin spec is out of range",
+            )?;
         }
     }
     Ok(emissions)
@@ -812,17 +788,35 @@ mod tests {
             .collect()
     }
 
+    fn first_placement(
+        document: &ProjectDoc,
+    ) -> (
+        &Board,
+        &Part,
+        &PartDefinition,
+        HashMap<&str, &PartDefinition>,
+    ) {
+        (
+            &document.boards[0],
+            &document.parts[0],
+            &document.definitions[0],
+            definitions_map(document),
+        )
+    }
+
+    fn socketed_part(socket: SocketKind) -> Part {
+        let mut part = placed_part("mcu-def");
+        part.set_socket_kind(Some(socket));
+        part
+    }
+
     #[test]
     fn auto_grouped_rows_emit_strips_pins_and_typed_bom() {
         // Standard 2x12 with no authored layout: through-hole auto-grouping
         // supplies the contact groups.
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(ASSEMBLY));
+        let part = socketed_part(ASSEMBLY);
         let document = board_document(controller_definition(None, None), part);
-        let definitions = definitions_map(&document);
-        let board = &document.boards[0];
-        let part = &document.parts[0];
-        let definition = &document.definitions[0];
+        let (board, part, definition, definitions) = first_placement(&document);
 
         let pieces = socket_hardware_pieces(&document, board, part, definition, &definitions)
             .expect("pieces");
@@ -1007,15 +1001,9 @@ mod tests {
             ],
         };
         layout.validate().expect("layout");
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(ASSEMBLY));
+        let part = socketed_part(ASSEMBLY);
         let document = board_document(controller_definition(None, Some(layout)), part);
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
 
         let pieces = socket_hardware_pieces(&document, board, part, definition, &definitions)
             .expect("pieces");
@@ -1046,12 +1034,7 @@ mod tests {
         layout.groups[2].populated_count = 3;
         layout.groups[0].positions[5].y += 5.08;
         layout.validate().expect("edited layout");
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
         let pieces = socket_hardware_pieces(&document, board, part, definition, &definitions)
             .expect("pieces");
         assert!(
@@ -1140,15 +1123,9 @@ mod tests {
             ],
         };
         layout.validate().expect("layout");
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(OBLIQUE));
+        let part = socketed_part(OBLIQUE);
         let document = board_document(controller_definition(None, Some(layout)), part);
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
 
         let pieces = socket_hardware_pieces(&document, board, part, definition, &definitions)
             .expect("pieces");
@@ -1279,12 +1256,7 @@ mod tests {
         back.side = Side::Back;
         back.set_socket_kind(Some(ASSEMBLY));
         let document = board_document(controller_definition(None, None), back);
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
         let pieces = socket_hardware_pieces(&document, board, part, definition, &definitions)
             .expect("pieces");
         assert_eq!(pieces.len(), 8);
@@ -1396,12 +1368,7 @@ mod tests {
                 controller_definition(Some(socket), None),
                 placed_part("mcu-def"),
             );
-            let definitions = definitions_map(&document);
-            let (board, part, definition) = (
-                &document.boards[0],
-                &document.parts[0],
-                &document.definitions[0],
-            );
+            let (board, part, definition, definitions) = first_placement(&document);
             assert!(
                 socket_hardware_pieces(&document, board, part, definition, &definitions)
                     .expect("pieces")
@@ -1421,15 +1388,9 @@ mod tests {
         // Explicitly disabled models stay disabled even when socketed.
         let mut definition = controller_definition(None, None);
         definition.models = Some(vec![]);
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(ASSEMBLY));
+        let part = socketed_part(ASSEMBLY);
         let document = board_document(definition, part);
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
         assert!(
             socket_hardware_pieces(&document, board, part, definition, &definitions)
                 .expect("pieces")
@@ -1456,15 +1417,9 @@ mod tests {
         assert_eq!(evaluated.bom.expect("board bom"), bom);
 
         // Explicit Direct overrides a socketed definition default to zero.
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(SocketKind::Direct));
+        let part = socketed_part(SocketKind::Direct);
         let document = board_document(controller_definition(Some(ASSEMBLY), None), part);
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
         assert!(
             socket_model_emissions(&document, board, part, definition, &definitions)
                 .expect("emissions")
@@ -1493,8 +1448,7 @@ mod tests {
                 z: 1.0,
             },
         }]);
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(ASSEMBLY));
+        let part = socketed_part(ASSEMBLY);
         let document = board_document(definition, part);
         let board = export_board(
             &document,
@@ -1520,13 +1474,9 @@ mod tests {
             version: "1".into(),
             parameters: BTreeMap::new(),
         });
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(ASSEMBLY));
+        let part = socketed_part(ASSEMBLY);
         let document = board_document(definition, part);
-        let definitions = definitions_map(&document);
-        let board = &document.boards[0];
-        let part = &document.parts[0];
-        let definition = &document.definitions[0];
+        let (board, part, definition, definitions) = first_placement(&document);
         let emissions = socket_model_emissions(&document, board, part, definition, &definitions)
             .expect("emissions");
         assert_eq!(emissions.len(), 4, "declared 2x12 groups resolve");
@@ -1578,15 +1528,9 @@ mod tests {
                 requirement: SocketRequirement::Required,
             }],
         };
-        let mut part = placed_part("mcu-def");
-        part.set_socket_kind(Some(ASSEMBLY));
+        let part = socketed_part(ASSEMBLY);
         let document = board_document(controller_definition(None, Some(layout)), part);
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
         assert!(socket_hardware_pieces(&document, board, part, definition, &definitions).is_err());
         assert!(socket_model_emissions(&document, board, part, definition, &definitions).is_err());
         assert!(
@@ -1671,12 +1615,7 @@ mod tests {
         };
         part.set_socket_kind(Some(OBLIQUE));
         let document = board_document(controller_definition(None, Some(layout)), part);
-        let definitions = definitions_map(&document);
-        let (board, part, definition) = (
-            &document.boards[0],
-            &document.parts[0],
-            &document.definitions[0],
-        );
+        let (board, part, definition, definitions) = first_placement(&document);
 
         let pieces = socket_hardware_pieces(&document, board, part, definition, &definitions)
             .expect("pieces");

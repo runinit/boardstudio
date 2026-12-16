@@ -2,7 +2,7 @@ use boardstudio_model::courtyard::{CourtyardSource, ResolvedCourtyard};
 use boardstudio_model::model::{Part, PartDefinition, Vec2};
 use std::borrow::Cow;
 
-fn definition(kind: &str, courtyard: &[(f64, f64)], pads: serde_json::Value) -> PartDefinition {
+fn definition(kind: &str, courtyard: &[(f64, f64)], pads: &[serde_json::Value]) -> PartDefinition {
     serde_json::from_value(serde_json::json!({
         "id": "def", "name": "Def", "kind": kind,
         "courtyard": courtyard.iter().map(|(x, y)| serde_json::json!({"x": x, "y": y})).collect::<Vec<_>>(),
@@ -53,47 +53,39 @@ type Case = (
 #[test]
 fn effective_courtyard_resolves_every_source() {
     let square = [(-3.0, -1.5), (3.0, -1.5), (3.0, 1.5), (-3.0, 1.5)];
-    let one_pad = serde_json::json!([pad((-1.5, 0.0), (1.0, 1.0), None)]);
+    let one_pad = &[pad((-1.5, 0.0), (1.0, 1.0), None)];
     let cases: Vec<Case> = vec![
         (
             "authored polygon is preserved",
-            definition("passive", &square, one_pad.clone()),
+            definition("passive", &square, one_pad),
             Some(Vec2 { x: 40.0, y: 40.0 }),
             CourtyardSource::Authored,
             rect(-3.0, -1.5, 3.0, 1.5),
         ),
         (
             "utility never infers",
-            definition("utility", &[], one_pad.clone()),
+            definition("utility", &[], one_pad),
             None,
             CourtyardSource::Missing,
             vec![],
         ),
         (
             "switch with a small pad keeps its 14 mm housing",
-            definition("switch", &[], one_pad.clone()),
+            definition("switch", &[], one_pad),
             None,
             CourtyardSource::Inferred,
             rect(-7.0, -7.0, 7.0, 7.0),
         ),
         (
             "switch pad beyond the housing widens it by pad + 0.25",
-            definition(
-                "switch",
-                &[],
-                serde_json::json!([pad((-7.0, 0.0), (1.0, 1.0), None)]),
-            ),
+            definition("switch", &[], &[pad((-7.0, 0.0), (1.0, 1.0), None)]),
             None,
             CourtyardSource::Inferred,
             rect(-7.75, -7.0, 7.0, 7.0),
         ),
         (
             "switch keycap unions rotated pads + 0.25",
-            definition(
-                "switch",
-                &[],
-                serde_json::json!([pad((-9.5, 0.0), (2.0, 1.0), Some(90.0))]),
-            ),
+            definition("switch", &[], &[pad((-9.5, 0.0), (2.0, 1.0), Some(90.0))]),
             Some(Vec2 { x: 18.0, y: 18.0 }),
             CourtyardSource::Inferred,
             rect(-10.25, -9.0, 9.0, 9.0),
@@ -103,10 +95,10 @@ fn effective_courtyard_resolves_every_source() {
             definition(
                 "passive",
                 &[],
-                serde_json::json!([
+                &[
                     pad((-2.0, 0.0), (2.0, 1.0), Some(90.0)),
                     pad((2.0, 0.0), (2.0, 1.0), None),
-                ]),
+                ],
             ),
             None,
             CourtyardSource::Inferred,
@@ -114,7 +106,7 @@ fn effective_courtyard_resolves_every_source() {
         ),
         (
             "bare part is missing",
-            definition("passive", &[], serde_json::json!([])),
+            definition("passive", &[], &[]),
             None,
             CourtyardSource::Missing,
             vec![],
@@ -130,13 +122,13 @@ fn effective_courtyard_resolves_every_source() {
 #[test]
 fn authored_courtyard_is_borrowed_and_part_keycap_overrides_definition() {
     let square = [(-3.0, -1.5), (3.0, -1.5), (3.0, 1.5), (-3.0, 1.5)];
-    let authored = definition("passive", &square, serde_json::json!([]));
+    let authored = definition("passive", &square, &[]);
     let resolved = authored.effective_courtyard(None);
     assert!(
         matches!(resolved.points, Cow::Borrowed(points) if std::ptr::eq(points, authored.courtyard.as_slice()))
     );
 
-    let mut keyed = definition("custom", &[], serde_json::json!([]));
+    let mut keyed = definition("custom", &[], &[]);
     keyed.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
     assert_rect(
         &keyed.effective_courtyard(Some(Vec2 { x: 36.0, y: 18.0 })),
@@ -171,7 +163,7 @@ fn visual_only_reads_the_part_property() {
 
 #[test]
 fn effective_courtyard_handles_degenerate_and_non_finite_inputs() {
-    let one_pad = serde_json::json!([pad((0.0, 0.0), (2.0, 2.0), None)]);
+    let one_pad = &[pad((0.0, 0.0), (2.0, 2.0), None)];
     // 1–2 point authored courtyard falls back to inferred.
     let two_pts = definition("passive", &[(0.0, 0.0), (1.0, 0.0)], one_pad);
     let resolved = two_pts.effective_courtyard(None);
@@ -179,11 +171,7 @@ fn effective_courtyard_handles_degenerate_and_non_finite_inputs() {
     assert_rect(&resolved, &rect(-1.25, -1.25, 1.25, 1.25), "2-pt fallback");
 
     // Negative / non-finite pad sizes and non-finite rotation are skipped.
-    let mut bad_pads = definition(
-        "passive",
-        &[],
-        serde_json::json!([pad((0.0, 0.0), (-2.0, 2.0), None)]),
-    );
+    let mut bad_pads = definition("passive", &[], &[pad((0.0, 0.0), (-2.0, 2.0), None)]);
     bad_pads.pads[0].rotation = Some(f64::NAN);
     assert_eq!(
         bad_pads.effective_courtyard(None).source,
@@ -191,18 +179,14 @@ fn effective_courtyard_handles_degenerate_and_non_finite_inputs() {
     );
 
     // Overflowing pad coordinates do not produce infinite corners.
-    let overflow = definition(
-        "passive",
-        &[],
-        serde_json::json!([pad((1.5e308, 0.0), (1e308, 2.0), None)]),
-    );
+    let overflow = definition("passive", &[], &[pad((1.5e308, 0.0), (1e308, 2.0), None)]);
     assert_eq!(
         overflow.effective_courtyard(None).source,
         CourtyardSource::Missing
     );
 
     // Negative switch keycap falls back to 14 mm housing.
-    let sw = definition("switch", &[], serde_json::json!([]));
+    let sw = definition("switch", &[], &[]);
     assert_rect(
         &sw.effective_courtyard(Some(Vec2 { x: -18.0, y: 18.0 })),
         &rect(-7.0, -7.0, 7.0, 7.0),

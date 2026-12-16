@@ -344,15 +344,9 @@ pub fn remove(doc: &mut ProjectDoc, id: &str) -> Result<Vec<String>, String> {
 }
 
 pub fn placed(mut board: ModuleBoard, placement: Pose2, flipped: bool) -> ModuleBoard {
-    for contour in &mut board.contours {
-        for p in &mut contour.points {
-            *p = placed_point(placement, flipped, *p);
-        }
-    }
-    for hole in &mut board.holes {
-        for p in hole {
-            *p = placed_point(placement, flipped, *p);
-        }
+    let contours = board.contours.iter_mut().map(|contour| &mut contour.points);
+    for point in contours.chain(&mut board.holes).flatten() {
+        *point = placed_point(placement, flipped, *point);
     }
     board.pcb_source = board
         .pcb_source
@@ -777,12 +771,7 @@ fn build_resolved_module(
     } else {
         -1.0
     };
-    let face_sign = if instance.facing_face == Side::Front {
-        1.0
-    } else {
-        -1.0
-    };
-    let flipped = host_sign * face_sign > 0.0;
+    let flipped = instance.host_face == instance.facing_face;
     let midplane_z = host_sign * (host.thickness / 2.0 + instance.gap + thickness / 2.0);
     let top_zero_center = midplane_z - host.thickness / 2.0;
     let board = def
@@ -995,7 +984,7 @@ fn append_module_marker_contours(
         .iter()
         .filter(|m| finding.target_ids.contains(&m.id))
     {
-        let specific: Vec<_> = module
+        let specific = module
             .volumes
             .iter()
             .chain(&module.openings)
@@ -1004,17 +993,15 @@ fn append_module_marker_contours(
                     .target_ids
                     .contains(&format!("{}/{}", module.id, v.id))
             })
-            .collect();
-        if specific.is_empty() {
-            contours.extend(module.board.iter().map(|v| Contour {
-                points: v.points.clone(),
-                hole: false,
-            }));
-        } else {
-            contours.extend(specific.into_iter().map(|v| Contour {
-                points: v.geometry.points.clone(),
-                hole: false,
-            }));
+            .map(|v| &v.geometry);
+        let contour = |v: &CaseOpening| Contour {
+            points: v.points.clone(),
+            hole: false,
+        };
+        let before = contours.len();
+        contours.extend(specific.map(contour));
+        if contours.len() == before {
+            contours.extend(module.board.iter().map(contour));
         }
     }
 }

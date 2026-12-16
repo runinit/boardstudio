@@ -60,6 +60,26 @@ impl<'a> Findings<'a> {
     }
 }
 
+fn gasket_travel(doc: &ProjectDoc, board_id: &str) -> f64 {
+    doc.mechanical
+        .as_ref()
+        .filter(|config| config.board_id == board_id)
+        .and_then(|config| config.architecture.gasket_compression())
+        .map_or(0.0, |compression| compression.downward_travel_mm)
+}
+
+fn module_solids(module: &ResolvedModule, clearance: f64) -> Result<Vec<Solid>, String> {
+    let board = module
+        .board
+        .iter()
+        .map(|volume| occupied(volume, &module.board_holes, clearance));
+    let volumes = module
+        .volumes
+        .iter()
+        .map(|volume| occupied(&volume.geometry, &[], clearance));
+    board.chain(volumes).collect()
+}
+
 // Inspect the same prepared plate and shell contours consumed by exact CAD.
 // Slice at every aperture elevation so a shallow cut never clears deeper material.
 pub fn case_findings(
@@ -78,12 +98,7 @@ pub fn case_findings(
         .filter(|body| body.body.pose.is_identity())
         .map(|body| (&body.body, BodyDetails::new(body)))
         .collect::<Vec<_>>();
-    let travel = doc
-        .mechanical
-        .as_ref()
-        .filter(|config| config.board_id == board_id)
-        .and_then(|config| config.architecture.gasket_compression())
-        .map_or(0.0, |compression| compression.downward_travel_mm);
+    let travel = gasket_travel(doc, board_id);
     for module in modules {
         let Some(instance) =
             active_instances(doc, board_id).find(|instance| instance.id == module.id)
@@ -95,18 +110,9 @@ pub fn case_findings(
         } else {
             0.0
         };
-        let solids = module
-            .board
-            .iter()
-            .map(|volume| occupied(volume, &module.board_holes, instance.service_clearance))
-            .chain(
-                module
-                    .volumes
-                    .iter()
-                    .map(|volume| occupied(&volume.geometry, &[], instance.service_clearance)),
-            )
-            .collect::<Result<Vec<_>, _>>();
-        let Ok(solids) = solids else { continue }; // Resolution already reports invalid service envelopes.
+        let Ok(solids) = module_solids(module, instance.service_clearance) else {
+            continue; // Resolution already reports invalid service envelopes.
+        };
         for (body, details) in &bodies {
             let collisions = case_overlaps(details, &solids, relative_travel);
             if !collisions.is_empty() {
@@ -335,13 +341,8 @@ pub fn attach_case_supports(
                     && body.body.thickness > 0.0
                     && support_contacts_body(body, support)
             };
-            let candidates = bodies
-                .iter()
-                .enumerate()
-                .filter(|(_, body)| fits(body))
-                .map(|(i, _)| i)
-                .collect::<Vec<_>>();
-            if candidates.len() != 1 {
+            let mut candidates = bodies.iter_mut().filter(|body| fits(body));
+            let (Some(entry), None) = (candidates.next(), candidates.next()) else {
                 let contours = module
                     .mounts
                     .iter()
@@ -356,8 +357,7 @@ pub fn attach_case_supports(
                     contours,
                 );
                 continue;
-            }
-            let entry = &mut bodies[candidates[0]];
+            };
             let base = entry.body.z.unwrap_or(0.0);
             let stock = match entry.body.extrude_z_span() {
                 Some((lo, hi)) => (base.min(lo), (base + entry.body.thickness).max(hi)),
@@ -441,27 +441,28 @@ pub fn attach_board_supports(
         let Some(module_board) = module_board_material(doc.revision, board_id, module) else {
             continue;
         };
-        for support in &module.mount_supports {
-            let module_contact_z = if instance.host_face == Side::Front {
+        let (module_contact_z, host_contact_z) = if instance.host_face == Side::Front {
+            (
                 module
                     .board
                     .iter()
                     .map(|board| board.z)
-                    .fold(f64::INFINITY, f64::min)
-            } else {
+                    .fold(f64::INFINITY, f64::min),
+                0.0,
+            )
+        } else {
+            (
                 module
                     .board
                     .iter()
                     .map(|board| board.z + board.height)
-                    .fold(f64::NEG_INFINITY, f64::max)
-            };
-            let host_contact_z = if instance.host_face == Side::Front {
-                0.0
-            } else {
-                -host.thickness
-            };
-            let low = module_contact_z.min(host_contact_z);
-            let high = module_contact_z.max(host_contact_z);
+                    .fold(f64::NEG_INFINITY, f64::max),
+                -host.thickness,
+            )
+        };
+        let low = module_contact_z.min(host_contact_z);
+        let high = module_contact_z.max(host_contact_z);
+        for support in &module.mount_supports {
             let id = format!("module/{}/board-support/{}", module.id, support.mount_id);
             if (support.z - low).abs() > 1e-6
                 || (support.z + support.height - high).abs() > 1e-6
@@ -478,9 +479,7 @@ pub fn attach_board_supports(
                 continue;
             }
             let daughter_contact = support_contact_area(&module_board, support);
-            let annulus_area = std::f64::consts::PI
-                * (support.outer_diameter.powi(2) - support.hole_diameter.powi(2))
-                / 4.0;
+            let annulus_area = annulus_area(support);
             if daughter_contact <= annulus_area * 0.01 {
                 out.push(
                     id,
@@ -505,10 +504,8 @@ pub fn attach_board_supports(
                     Some(circle_contour(support.at, support.outer_diameter)),
                 );
             }
-            pcb_reference.contours.push(Contour {
-                points: circle(support.at, support.hole_diameter, false),
-                hole: true,
-            });
+            let [outer, drill] = support_annulus(support);
+            pcb_reference.contours.push(drill.clone());
             rebuild_pcb_reference_ops(pcb_reference);
             let mut standoff = crate::case::plate_case_ir(
                 doc.revision,
@@ -517,16 +514,7 @@ pub fn attach_board_supports(
                 board_id,
                 Some(support.z),
                 support.height,
-                vec![
-                    Contour {
-                        points: circle(support.at, support.outer_diameter, true),
-                        hole: false,
-                    },
-                    Contour {
-                        points: circle(support.at, support.hole_diameter, false),
-                        hole: true,
-                    },
-                ],
+                vec![outer, drill],
             );
             standoff.body.role = BodyRole::Spacer;
             // Standoffs are preparable BodyOp solids: carry the annulus as an
@@ -572,11 +560,12 @@ fn module_board_material(revision: u64, board_id: &str, module: &ResolvedModule)
     ))
 }
 
+fn annulus_area(support: &ModuleSupportGeometry) -> f64 {
+    std::f64::consts::PI * (support.outer_diameter.powi(2) - support.hole_diameter.powi(2)) / 4.0
+}
+
 fn support_contacts_body(body: &CaseIR, support: &ModuleSupportGeometry) -> bool {
-    let annulus_area = std::f64::consts::PI
-        * (support.outer_diameter.powi(2) - support.hole_diameter.powi(2))
-        / 4.0;
-    support_contact_area(body, support) >= annulus_area * (1.0 - 1e-6)
+    support_contact_area(body, support) >= annulus_area(support) * (1.0 - 1e-6)
 }
 
 fn support_contact_area(body: &CaseIR, support: &ModuleSupportGeometry) -> f64 {
@@ -631,11 +620,8 @@ fn rebuild_pcb_reference_ops(pcb_reference: &mut CaseIR) {
     }
 }
 
-fn contact_area_from_regions<'a>(
-    regions: impl Iterator<Item = (&'a [Vec2], Vec<&'a [Vec2]>)>,
-    support: &ModuleSupportGeometry,
-) -> f64 {
-    let annulus = vec![
+fn support_annulus(support: &ModuleSupportGeometry) -> [Contour; 2] {
+    [
         Contour {
             points: circle(support.at, support.outer_diameter, true),
             hole: false,
@@ -644,7 +630,14 @@ fn contact_area_from_regions<'a>(
             points: circle(support.at, support.hole_diameter, false),
             hole: true,
         },
-    ];
+    ]
+}
+
+fn contact_area_from_regions<'a>(
+    regions: impl Iterator<Item = (&'a [Vec2], Vec<&'a [Vec2]>)>,
+    support: &ModuleSupportGeometry,
+) -> f64 {
+    let annulus = support_annulus(support);
     let mut contact_area = 0.0;
     for (outer, holes) in regions {
         let mut material = vec![Contour {
@@ -845,29 +838,13 @@ pub(super) fn collisions(doc: &ProjectDoc, board_id: &str, result: &mut ModuleRe
         z: -host.thickness,
         height: host.thickness,
     };
-    let travel = doc
-        .mechanical
-        .as_ref()
-        .filter(|config| config.board_id == board_id)
-        .and_then(|config| config.architecture.gasket_compression())
-        .map_or(0.0, |compression| compression.downward_travel_mm);
+    let travel = gasket_travel(doc, board_id);
     let mut modules = Vec::new();
     for module in &result.modules {
         let Some(instance) = doc.modules.iter().find(|instance| instance.id == module.id) else {
             continue;
         };
-        let solids: Result<Vec<_>, _> = module
-            .board
-            .iter()
-            .map(|volume| occupied(volume, &module.board_holes, instance.service_clearance))
-            .chain(
-                module
-                    .volumes
-                    .iter()
-                    .map(|volume| occupied(&volume.geometry, &[], instance.service_clearance)),
-            )
-            .collect();
-        match solids {
+        match module_solids(module, instance.service_clearance) {
             Ok(solids) => modules.push((module.id.clone(), instance.attachment, solids)),
             Err(message) => result.findings.push(Finding {
                 id: format!("module/{}/service-envelope", module.id),
@@ -1050,35 +1027,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn attach_case_supports_emits_boss_and_drill_ops() {
-        use crate::case::plate_case_ir;
-
+    fn support_ops(mut body: CaseIR, z_min: f64, z_max: f64, boss_z: f64) -> Vec<BodyOp> {
         let at = Vec2 { x: 10., y: 10. };
-        let mut body = plate_case_ir(
-            0,
-            "bottom",
-            "bottom",
-            "board",
-            Some(-6.0),
-            2.0,
-            vec![rectangle(0., 0., 30., 30.)],
-        );
-        body.body.role = BodyRole::BottomCase;
-        body.body.pcb_source = Some(crate::model::CasePcbSource {
-            contours: vec![],
-            slots: vec![],
-            drills: vec![],
-        });
         body.body.ops.push(BodyOp::Extrude {
             id: "shell-stock:0".into(),
             outer: ExactRing::from_polygon(&rectangle(0., 0., 30., 30.).points),
             holes: vec![],
-            z_min: -6.0,
-            z_max: 2.0,
+            z_min,
+            z_max,
             semantic: None,
         });
-        let mut bodies = vec![body];
+        let mut bodies = [body];
         let module = ResolvedModule {
             id: "mod".into(),
             definition_id: "def".into(),
@@ -1102,7 +1061,7 @@ mod tests {
                 at,
                 outer_diameter: 6.0,
                 hole_diameter: 2.2,
-                z: -4.0,
+                z: boss_z,
                 height: 3.0,
             }],
             footprints: vec![],
@@ -1128,7 +1087,30 @@ mod tests {
         });
         let (findings, _) = attach_case_supports(&doc, "board", &[module], &mut bodies);
         assert!(findings.is_empty(), "{findings:?}");
-        let ops = &bodies[0].body.ops;
+        let [body] = bodies;
+        body.body.ops
+    }
+
+    #[test]
+    fn attach_case_supports_emits_boss_and_drill_ops() {
+        use crate::case::plate_case_ir;
+
+        let mut body = plate_case_ir(
+            0,
+            "bottom",
+            "bottom",
+            "board",
+            Some(-6.0),
+            2.0,
+            vec![rectangle(0., 0., 30., 30.)],
+        );
+        body.body.role = BodyRole::BottomCase;
+        body.body.pcb_source = Some(crate::model::CasePcbSource {
+            contours: vec![],
+            slots: vec![],
+            drills: vec![],
+        });
+        let ops = support_ops(body, -6., 2., -4.);
         assert!(
             matches!(
                 ops.iter().find(|op| op.id() == "boss:module:mod:m1"),
@@ -1159,8 +1141,7 @@ mod tests {
     fn attach_case_supports_hangs_boss_from_lid_shell_roof() {
         use crate::case::plate_case_ir;
 
-        let at = Vec2 { x: 10., y: 10. };
-        let mut body = plate_case_ir(
+        let body = plate_case_ir(
             0,
             "plate",
             "plate",
@@ -1171,65 +1152,7 @@ mod tests {
         );
         // Integrated plate lid: wall height = 6.0, roof slab = [2.0, 4.0].
         // Boss hangs from roof underside z = -4.0 + 6.0 - 3.0 = -1.0.
-        body.body.ops.push(BodyOp::Extrude {
-            id: "shell-stock:0".into(),
-            outer: ExactRing::from_polygon(&rectangle(0., 0., 30., 30.).points),
-            holes: vec![],
-            z_min: -4.0,
-            z_max: 4.0,
-            semantic: None,
-        });
-        let mut bodies = vec![body];
-        let module = ResolvedModule {
-            id: "mod".into(),
-            definition_id: "def".into(),
-            at,
-            rotation: 0.0,
-            midplane_z: 0.0,
-            flipped: false,
-            board: vec![],
-            board_holes: vec![],
-            pcb_source: None,
-            round_drills: vec![],
-            volumes: vec![],
-            openings: vec![],
-            mounts: vec![MechanicalPcbHole {
-                source_id: "m1".into(),
-                at,
-                diameter: 2.2,
-            }],
-            mount_supports: vec![ModuleSupportGeometry {
-                mount_id: "m1".into(),
-                at,
-                outer_diameter: 6.0,
-                hole_diameter: 2.2,
-                z: -1.0,
-                height: 3.0,
-            }],
-            footprints: vec![],
-            models: vec![],
-            gates: vec![],
-        };
-        let mut doc = switch_document(vec![], vec![]);
-        doc.modules.push(MountedModule {
-            id: "mod".into(),
-            definition_id: "def".into(),
-            host_board_id: "board".into(),
-            host_instance_id: None,
-            host_face: Side::Front,
-            facing_face: Side::Front,
-            at,
-            rotation: 0.0,
-            gap: 0.0,
-            attachment: ModuleAttachment::Case,
-            detached: false,
-            connection: None,
-            service_clearance: 0.0,
-            mount_supports: vec![],
-        });
-        let (findings, _) = attach_case_supports(&doc, "board", &[module], &mut bodies);
-        assert!(findings.is_empty(), "{findings:?}");
-        let ops = &bodies[0].body.ops;
+        let ops = support_ops(body, -4., 4., -1.);
         assert!(
             matches!(
                 ops.iter().find(|op| op.id() == "boss:module:mod:m1"),

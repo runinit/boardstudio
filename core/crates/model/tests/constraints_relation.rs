@@ -1,3 +1,4 @@
+use crate::common::pose_at;
 use boardstudio_model::constraints::relation::*;
 use boardstudio_model::model::{Constraint, MirrorAxis, Pose2, Vec2};
 use serde_json::json;
@@ -17,20 +18,9 @@ fn slanted_reflection_matches_independent_literal_oracle() {
         angle: 53.13010235415598,
     };
 
-    let result = relation
-        .apply(Pose2 {
-            at: Vec2 { x: 2.0, y: 5.0 },
-            rotation: 25.0,
-        })
-        .unwrap();
+    let result = relation.apply(pose_at(2.0, 5.0, 25.0)).unwrap();
 
-    assert_pose_close(
-        result,
-        Pose2 {
-            at: Vec2 { x: 7.44, y: 0.92 },
-            rotation: 81.26020470831196,
-        },
-    );
+    assert_pose_close(result, pose_at(7.44, 0.92, 81.26020470831196));
 }
 
 #[test]
@@ -41,12 +31,7 @@ fn persisted_slanted_reflection_keeps_the_reviewed_position_and_heading_bits() {
         at: Vec2 { x: 1.0, y: -2.0 },
         angle: 53.13010235415598,
     };
-    let result = relation
-        .apply(Pose2 {
-            at: Vec2 { x: 2.0, y: 5.0 },
-            rotation: 25.0,
-        })
-        .unwrap();
+    let result = relation.apply(pose_at(2.0, 5.0, 25.0)).unwrap();
 
     assert_eq!(
         (
@@ -68,18 +53,9 @@ fn offset_relation_is_world_translation_and_full_heading_addition() {
         offset: Vec2 { x: 5.0, y: -2.0 },
         rotation: 15.0,
     };
-    let source = Pose2 {
-        at: Vec2 { x: 3.0, y: 4.0 },
-        rotation: 350.0,
-    };
+    let source = pose_at(3.0, 4.0, 350.0);
 
-    assert_pose_close(
-        relation.apply(source).unwrap(),
-        Pose2 {
-            at: Vec2 { x: 8.0, y: 2.0 },
-            rotation: 365.0,
-        },
-    );
+    assert_pose_close(relation.apply(source).unwrap(), pose_at(8.0, 2.0, 365.0));
     assert_pose_close(
         relation.inverse(relation.apply(source).unwrap()).unwrap(),
         source,
@@ -96,32 +72,17 @@ fn transported_slanted_line_keeps_authored_values_and_commutes_with_pair_map() {
         at: Vec2 { x: 20.4, y: -9.2 },
         angle: 163.73979529168804,
     };
-    let source = Pose2 {
-        at: Vec2 { x: 2.0, y: 5.0 },
-        rotation: 25.0,
-    };
+    let source = pose_at(2.0, 5.0, 25.0);
 
-    let reflected_source = Pose2 {
-        at: Vec2 { x: 15.4, y: -4.2 },
-        rotation: 191.86989764584402,
-    };
-    let reflected_result = Pose2 {
-        at: Vec2 {
-            x: 13.496,
-            y: -10.728,
-        },
-        rotation: 135.60969293753207,
-    };
+    let reflected_source = pose_at(15.4, -4.2, 191.86989764584402);
+    let reflected_result = pose_at(13.496, -10.728, 135.60969293753207);
     assert_pose_close(
         equivalent.apply(reflected_source).unwrap(),
         reflected_result,
     );
     assert_pose_close(
         original
-            .inverse(Pose2 {
-                at: Vec2 { x: 7.44, y: 0.92 },
-                rotation: 81.26020470831196,
-            })
+            .inverse(pose_at(7.44, 0.92, 81.26020470831196))
             .unwrap(),
         source,
     );
@@ -159,10 +120,7 @@ fn non_finite_relation_or_pose_is_rejected_before_projection() {
         },
         rotation: 0.0,
     };
-    let source = Pose2 {
-        at: Vec2 { x: 1.0, y: 2.0 },
-        rotation: 3.0,
-    };
+    let source = pose_at(1.0, 2.0, 3.0);
 
     assert!(non_finite_line.apply(source).is_err());
     assert!(valid_line.apply(source).is_err());
@@ -188,44 +146,20 @@ fn part_offset_turns_the_offset_by_the_source_heading_before_adding_it() {
         rotation: 15.0,
     };
     // Heading 90: (5, -2) turns to (2, 5).
-    let quarter = Pose2 {
-        at: Vec2 { x: 3.0, y: 4.0 },
-        rotation: 90.0,
-    };
-    assert_pose_close(
-        relation.apply(quarter).unwrap(),
-        Pose2 {
-            at: Vec2 { x: 5.0, y: 9.0 },
-            rotation: 105.0,
-        },
-    );
+    let quarter = pose_at(3.0, 4.0, 90.0);
+    assert_pose_close(relation.apply(quarter).unwrap(), pose_at(5.0, 9.0, 105.0));
     // Heading 30: x = 5cos30 + 2sin30, y = 5sin30 - 2cos30.
-    let thirty = Pose2 {
-        at: Vec2 { x: 3.0, y: 4.0 },
-        rotation: 30.0,
-    };
+    let thirty = pose_at(3.0, 4.0, 30.0);
     assert_pose_close(
         relation.apply(thirty).unwrap(),
-        Pose2 {
-            at: Vec2 {
-                x: 8.330127018922193,
-                y: 4.767949192431122,
-            },
-            rotation: 45.0,
-        },
+        pose_at(8.330127018922193, 4.767949192431122, 45.0),
     );
     // The same numbers as a board-axes offset do not turn with the source.
     let board = ConstraintRelation::Offset {
         offset: Vec2 { x: 5.0, y: -2.0 },
         rotation: 15.0,
     };
-    assert_pose_close(
-        board.apply(quarter).unwrap(),
-        Pose2 {
-            at: Vec2 { x: 8.0, y: 2.0 },
-            rotation: 105.0,
-        },
-    );
+    assert_pose_close(board.apply(quarter).unwrap(), pose_at(8.0, 2.0, 105.0));
     for source in [quarter, thirty] {
         assert_pose_close(
             relation.inverse(relation.apply(source).unwrap()).unwrap(),
@@ -236,10 +170,7 @@ fn part_offset_turns_the_offset_by_the_source_heading_before_adding_it() {
 
 #[test]
 fn legacy_records_compile_to_relations_with_literal_results() {
-    let source = Pose2 {
-        at: Vec2 { x: 2.0, y: 5.0 },
-        rotation: 25.0,
-    };
+    let source = pose_at(2.0, 5.0, 25.0);
     let cases = [
         (
             Constraint::Offset {
@@ -249,10 +180,7 @@ fn legacy_records_compile_to_relations_with_literal_results() {
                 offset: Vec2 { x: 10.0, y: 2.0 },
                 rotation: 5.0,
             },
-            Pose2 {
-                at: Vec2 { x: 12.0, y: 7.0 },
-                rotation: 30.0,
-            },
+            pose_at(12.0, 7.0, 30.0),
         ),
         (
             // Heading 25 turns (10, 2) to (10cos25 - 2sin25, 10sin25 + 2cos25).
@@ -263,13 +191,7 @@ fn legacy_records_compile_to_relations_with_literal_results() {
                 offset: Vec2 { x: 10.0, y: 2.0 },
                 rotation: 5.0,
             },
-            Pose2 {
-                at: Vec2 {
-                    x: 10.2178413468851,
-                    y: 11.038798191480295,
-                },
-                rotation: 30.0,
-            },
+            pose_at(10.2178413468851, 11.038798191480295, 30.0),
         ),
         (
             Constraint::Mirror {
@@ -279,10 +201,7 @@ fn legacy_records_compile_to_relations_with_literal_results() {
                 axis: MirrorAxis::Vertical,
                 coordinate: 10.0,
             },
-            Pose2 {
-                at: Vec2 { x: 18.0, y: 5.0 },
-                rotation: 155.0,
-            },
+            pose_at(18.0, 5.0, 155.0),
         ),
         (
             Constraint::Mirror {
@@ -292,10 +211,7 @@ fn legacy_records_compile_to_relations_with_literal_results() {
                 axis: MirrorAxis::Horizontal,
                 coordinate: 3.0,
             },
-            Pose2 {
-                at: Vec2 { x: 2.0, y: 1.0 },
-                rotation: -25.0,
-            },
+            pose_at(2.0, 1.0, -25.0),
         ),
     ];
     for (constraint, expected) in cases {
@@ -360,15 +276,7 @@ fn a_slanted_mirror_is_equal_to_its_literal_reflection_within_rounding() {
         at: Vec2 { x: 0.0, y: 0.0 },
         angle: 45.0,
     };
-    let result = relation
-        .apply(Pose2 {
-            at: Vec2 {
-                x: -73.127,
-                y: 69.487,
-            },
-            rotation: 35.0,
-        })
-        .unwrap();
+    let result = relation.apply(pose_at(-73.127, 69.487, 35.0)).unwrap();
     assert!((result.at.x - 69.487).abs() < 1e-12);
     assert!((result.at.y + 73.127).abs() < 1e-12);
     assert_eq!(result.rotation, 55.0);

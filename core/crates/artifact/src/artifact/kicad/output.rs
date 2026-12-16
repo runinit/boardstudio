@@ -432,15 +432,12 @@ fn standalone_footprint_names(definitions: &[&PartDefinition]) -> Vec<String> {
 }
 
 fn rename_standalone_footprint(form: &str, name: &str) -> Result<String, ArtifactError> {
-    let document = kiutils_sexpr::parse_one(form)
-        .map_err(|error| err(ArtifactErrorCode::ParseError, error.to_string()))?;
+    let document = source::parse_source(form)?;
     let root = document
         .nodes
         .first()
+        .filter(|root| matches!(sexpr::head(root), Some("footprint" | "module")))
         .ok_or_else(|| validation("Expected standalone footprint"))?;
-    if !matches!(sexpr::head(root), Some("footprint" | "module")) {
-        return Err(validation("Expected standalone footprint"));
-    }
     let source_name = sexpr::items(root)
         .and_then(|items| items.get(1))
         .ok_or_else(|| validation("Standalone footprint has no name"))?;
@@ -588,6 +585,30 @@ struct BoardNetLookup<'a> {
     board_index: HashMap<&'a str, u32>,
 }
 
+impl BoardNetLookup<'_> {
+    fn pad_net(
+        &self,
+        doc: &ProjectDoc,
+        part: &Part,
+        pad: &Pad,
+        net_id: &str,
+        missing: &str,
+    ) -> Result<ReservedNet, ArtifactError> {
+        let error =
+            |reason: &str| validation(format!("Pad {}/{} references {reason}", part.id, pad.id));
+        let index = self
+            .board_index
+            .get(net_id)
+            .copied()
+            .ok_or_else(|| error("a net outside board"))?;
+        let net = net_by_id(&doc.nets, net_id).ok_or_else(|| error(missing))?;
+        Ok(ReservedNet {
+            index,
+            name: net.name.clone(),
+        })
+    }
+}
+
 pub(super) struct BoardPartOutputs {
     pub(super) footprints: Vec<String>,
     pub(super) generated_objects: Vec<String>,
@@ -603,6 +624,22 @@ pub(super) struct PartEmitContext<'a> {
     pub(super) board: &'a Board,
     pub(super) definitions: &'a HashMap<&'a str, &'a PartDefinition>,
     pub(super) model_paths: &'a BTreeMap<String, String>,
+}
+
+impl PartEmitContext<'_> {
+    fn socket_models(
+        &self,
+        part: &Part,
+        definition: &PartDefinition,
+    ) -> Result<Vec<SocketModelEmission>, ArtifactError> {
+        socket_model_emissions(
+            self.document,
+            self.board,
+            part,
+            definition,
+            self.definitions,
+        )
+    }
 }
 
 fn finish_board(
@@ -740,13 +777,7 @@ pub(super) fn emit_generated_part(
     context: &PartEmitContext<'_>,
     out: &mut BoardPartOutputs,
 ) -> Result<(), ArtifactError> {
-    let sockets = socket_hardware::socket_model_emissions(
-        context.document,
-        context.board,
-        part,
-        definition,
-        context.definitions,
-    )?;
+    let sockets = context.socket_models(part, definition)?;
     let mut board_objects_here = Vec::new();
     let mut socketed = false;
     for form in forms {
@@ -795,25 +826,9 @@ fn emit_imported_part(
     let imported = source::import_footprint(kicad_source, &definition.id)?;
     let mut pad_nets = BTreeMap::new();
     for pad in &imported.definition.pads {
-        let net_id = nets.pin_map.get(&format!("{}\0{}", part.id, pad.id));
-        if let Some(net_id) = net_id {
-            let index = nets
-                .board_index
-                .get(net_id.as_str())
-                .copied()
-                .ok_or_else(|| {
-                    validation(format!(
-                        "Pad {}/{} references a net outside board",
-                        part.id, pad.id
-                    ))
-                })?;
-            let net = net_by_id(&doc.nets, net_id).ok_or_else(|| {
-                validation(format!(
-                    "Pad {}/{} references an unknown net",
-                    part.id, pad.id
-                ))
-            })?;
-            pad_nets.insert(pad.id.clone(), (index, net.name.clone()));
+        if let Some(net_id) = nets.pin_map.get(&format!("{}\0{}", part.id, pad.id)) {
+            let net = nets.pad_net(doc, part, pad, net_id, "an unknown net")?;
+            pad_nets.insert(pad.id.clone(), (net.index, net.name));
         }
     }
     validate_part_pin_pads(&part.id, &nets.pin_map, &imported.definition.pads)?;
@@ -834,13 +849,7 @@ fn emit_imported_part(
         definition,
         context.model_paths,
     )?;
-    let sockets = socket_hardware::socket_model_emissions(
-        context.document,
-        context.board,
-        part,
-        definition,
-        context.definitions,
-    )?;
+    let sockets = context.socket_models(part, definition)?;
     socket_hardware::append_socket_models(footprint, &sockets, context.model_paths)
 }
 
@@ -867,13 +876,7 @@ fn emit_authored_part(
         &pad_net_map,
         context.model_paths,
     )?;
-    let sockets = socket_hardware::socket_model_emissions(
-        context.document,
-        context.board,
-        part,
-        definition,
-        context.definitions,
-    )?;
+    let sockets = context.socket_models(part, definition)?;
     out.footprints.push(socket_hardware::append_socket_models(
         footprint,
         &sockets,
@@ -913,22 +916,8 @@ fn authored_pad_nets(
         }
         let selected = pin_net.map(String::as_str).or(authored);
         if let Some(net_id) = selected {
-            let index = nets.board_index.get(net_id).copied().ok_or_else(|| {
-                validation(format!(
-                    "Pad {}/{} references a net outside board",
-                    part.id, pad.id
-                ))
-            })?;
-            let name = net_by_id(&doc.nets, net_id)
-                .ok_or_else(|| {
-                    validation(format!(
-                        "Pad {}/{} references a missing net",
-                        part.id, pad.id
-                    ))
-                })?
-                .name
-                .clone();
-            pad_net_map.insert(pad.id.clone(), ReservedNet { name, index });
+            let net = nets.pad_net(doc, part, pad, net_id, "a missing net")?;
+            pad_net_map.insert(pad.id.clone(), net);
         }
     }
     Ok(pad_net_map)

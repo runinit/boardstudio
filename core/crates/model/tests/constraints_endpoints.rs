@@ -3,8 +3,7 @@ use boardstudio_model::constraints::relation::ConstraintRelation;
 use boardstudio_model::model::{Pose2, Vec2};
 use serde_json::json;
 
-use crate::common;
-use common::{assert_close, pair_map};
+use crate::common::{assert_close, pair_map, pose_at};
 
 const TOLERANCE: f64 = 1e-9;
 
@@ -101,14 +100,8 @@ fn framed_record_retains_global_id_and_source_to_target_direction() {
 
 #[test]
 fn identity_source_and_live_linked_target_solve_in_the_authored_direction() {
-    let mapping = Pose2 {
-        at: Vec2 { x: 20.0, y: -7.0 },
-        rotation: 36.86989764584402,
-    };
-    let source = Pose2 {
-        at: Vec2 { x: 3.0, y: 4.0 },
-        rotation: 40.0,
-    };
+    let mapping = pair_map();
+    let source = pose_at(3.0, 4.0, 40.0);
     let relation = ConstraintRelation::Offset {
         offset: Vec2 { x: 5.0, y: -2.0 },
         rotation: 15.0,
@@ -119,10 +112,7 @@ fn identity_source_and_live_linked_target_solve_in_the_authored_direction() {
         EndpointFrame::Identity,
         EndpointFrame::LinkedMirror { mapping },
         &relation,
-        Pose2 {
-            at: Vec2 { x: 0.0, y: 0.0 },
-            rotation: 0.0,
-        },
+        pose_at(0.0, 0.0, 0.0),
     )
     .unwrap();
 
@@ -139,14 +129,8 @@ fn identity_source_and_live_linked_target_solve_in_the_authored_direction() {
 
 #[test]
 fn live_linked_source_drives_an_identity_local_target() {
-    let mapping = Pose2 {
-        at: Vec2 { x: 20.0, y: -7.0 },
-        rotation: 36.86989764584402,
-    };
-    let source_authority = Pose2 {
-        at: Vec2 { x: 2.0, y: 5.0 },
-        rotation: 25.0,
-    };
+    let mapping = pair_map();
+    let source_authority = pose_at(2.0, 5.0, 25.0);
     let relation = ConstraintRelation::Offset {
         offset: Vec2 { x: 5.0, y: -2.0 },
         rotation: 15.0,
@@ -157,10 +141,7 @@ fn live_linked_source_drives_an_identity_local_target() {
         EndpointFrame::LinkedMirror { mapping },
         EndpointFrame::Identity,
         &relation,
-        Pose2 {
-            at: Vec2 { x: 0.0, y: 0.0 },
-            rotation: 0.0,
-        },
+        pose_at(0.0, 0.0, 0.0),
     )
     .unwrap();
 
@@ -180,10 +161,7 @@ fn frame_projection_rejects_non_finite_pair_or_pose_values() {
             rotation: 0.0,
         },
     };
-    let pose = Pose2 {
-        at: Vec2 { x: 0.0, y: 0.0 },
-        rotation: 0.0,
-    };
+    let pose = pose_at(0.0, 0.0, 0.0);
 
     assert!(frame.project(pose).is_err());
     assert!(
@@ -202,24 +180,12 @@ fn frame_projection_rejects_non_finite_pair_or_pose_values() {
 #[test]
 fn inverse_linked_heading_chooses_the_equivalent_nearest_previous_heading() {
     let frame = EndpointFrame::LinkedMirror {
-        mapping: Pose2 {
-            at: Vec2 { x: 20.0, y: -7.0 },
-            rotation: 36.86989764584402,
-        },
+        mapping: pair_map(),
     };
-    let viewed = Pose2 {
-        at: Vec2 { x: 8.0, y: 2.0 },
-        rotation: 55.0,
-    };
+    let viewed = pose_at(8.0, 2.0, 55.0);
 
     let unwrapped = frame
-        .unproject(
-            viewed,
-            Pose2 {
-                at: Vec2 { x: 4.2, y: 14.4 },
-                rotation: 521.869897645844,
-            },
-        )
+        .unproject(viewed, pose_at(4.2, 14.4, 521.869897645844))
         .unwrap();
 
     assert!((unwrapped.rotation - 521.869897645844).abs() < TOLERANCE);
@@ -230,10 +196,7 @@ fn a_mirrored_key_turns_its_heading_without_the_independent_half_turn() {
     let frame = EndpointFrame::LinkedKey {
         mapping: pair_map(),
     };
-    let source = Pose2 {
-        at: Vec2 { x: 2.0, y: 5.0 },
-        rotation: 25.0,
-    };
+    let source = pose_at(2.0, 5.0, 25.0);
     let visible = frame.project(source).unwrap();
     assert_close(visible, 15.4, -4.2, 11.86989764584402);
     // The independent rule differs by exactly half a turn.
@@ -248,10 +211,7 @@ fn a_mirrored_key_turns_its_heading_without_the_independent_half_turn() {
 
 #[test]
 fn companion_rules_project_and_invert_to_the_design_oracles() {
-    let companion = Pose2 {
-        at: Vec2 { x: 4.0, y: 8.0 },
-        rotation: 30.0,
-    };
+    let companion = pose_at(4.0, 8.0, 30.0);
     let key_at = |rotation: f64| Pose2 {
         at: Vec2 { x: 2.0, y: 5.0 },
         rotation,
@@ -306,10 +266,7 @@ fn companion_rules_project_and_invert_to_the_design_oracles() {
 /// A rule that reads the key must not run against an origin it was never given.
 #[test]
 fn a_companion_rule_that_needs_its_key_refuses_to_run_without_one() {
-    let pose = Pose2 {
-        at: Vec2 { x: 4.0, y: 8.0 },
-        rotation: 30.0,
-    };
+    let pose = pose_at(4.0, 8.0, 30.0);
     for rule in [
         CompanionRule::Duplicate,
         CompanionRule::Tweaked {
@@ -589,11 +546,7 @@ fn companion_rules_are_bit_pinned_to_the_arithmetic_that_was_reviewed() {
         (0x0000000000000000, 0x0000000000000000, 0x0000000000000000),
         (0x8000000000000000, 0x0000000000000000, 0x0000000000000000),
     ];
-    let p = |x: f64, y: f64, rotation: f64| Pose2 {
-        at: Vec2 { x, y },
-        rotation,
-    };
-    let mappings = [p(20.0, -7.0, 36.86989764584402), p(-0.0, -0.0, 0.0)];
+    let mappings = [pair_map(), pose_at(-0.0, -0.0, 0.0)];
     let rules = [
         CompanionRule::Literal,
         CompanionRule::Stabiliser,
@@ -615,14 +568,14 @@ fn companion_rules_are_bit_pinned_to_the_arithmetic_that_was_reviewed() {
         },
     ];
     let poses = [
-        p(4.0, 8.0, 30.0),
-        p(-0.0, -0.0, -0.0),
-        p(0.1, 0.7, 123.456),
-        p(-3.3, 2.2, -45.5),
-        p(0.0, 0.0, 0.0),
+        pose_at(4.0, 8.0, 30.0),
+        pose_at(-0.0, -0.0, -0.0),
+        pose_at(0.1, 0.7, 123.456),
+        pose_at(-3.3, 2.2, -45.5),
+        pose_at(0.0, 0.0, 0.0),
     ];
-    let keys = [p(0.3, 0.1, 17.77), p(-0.0, -0.0, -0.0)];
-    let previous = p(4.0, 8.0, 30.0);
+    let keys = [pose_at(0.3, 0.1, 17.77), pose_at(-0.0, -0.0, -0.0)];
+    let previous = pose_at(4.0, 8.0, 30.0);
     let mut pinned = PINNED.iter();
     for mapping in mappings {
         for rule in rules {

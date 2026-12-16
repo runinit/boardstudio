@@ -204,22 +204,24 @@ impl HardwareConfiguration {
 
     /// The stored per-board electrical configuration, if any.
     pub fn board(&self, board_id: &str) -> Option<&ElectricalBoardConfiguration> {
-        self.boards.iter().find(|entry| entry.board_id == board_id)
+        self.board_index(board_id).map(|index| &self.boards[index])
+    }
+
+    fn board_index(&self, board_id: &str) -> Option<usize> {
+        self.boards
+            .iter()
+            .position(|entry| entry.board_id == board_id)
     }
 
     /// The stored per-board electrical configuration, inserting a default entry.
     pub fn board_mut_or_insert(&mut self, board_id: &str) -> &mut ElectricalBoardConfiguration {
-        let index = self
-            .boards
-            .iter()
-            .position(|entry| entry.board_id == board_id)
-            .unwrap_or_else(|| {
-                self.boards.push(ElectricalBoardConfiguration {
-                    board_id: board_id.into(),
-                    ..Default::default()
-                });
-                self.boards.len() - 1
+        let index = self.board_index(board_id).unwrap_or_else(|| {
+            self.boards.push(ElectricalBoardConfiguration {
+                board_id: board_id.into(),
+                ..Default::default()
             });
+            self.boards.len() - 1
+        });
         &mut self.boards[index]
     }
 }

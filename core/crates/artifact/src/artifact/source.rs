@@ -15,33 +15,42 @@ use crate::model::{
 use kiutils_sexpr::{Node, Span};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SourceError(String);
+fn parse_error(message: impl Into<String>) -> ArtifactError {
+    ArtifactError::new(ArtifactErrorCode::ParseError, message)
+}
 
-impl SourceError {
-    fn artifact(self, code: ArtifactErrorCode) -> ArtifactError {
-        ArtifactError::new(code, self.0)
+fn unsupported(message: impl Into<String>) -> ArtifactError {
+    ArtifactError::new(ArtifactErrorCode::Unsupported, message)
+}
+
+pub(super) fn parse_source(source: &str) -> Result<kiutils_sexpr::CstDocument, ArtifactError> {
+    kiutils_sexpr::parse_one(source).map_err(|error| parse_error(error.to_string()))
+}
+
+fn insertion(offset: usize) -> Span {
+    Span {
+        start: offset,
+        end: offset,
     }
+}
+
+fn append_child(parent: &Node, text: String) -> (Span, String) {
+    (insertion(sexpr::span(parent).end - 1), text)
 }
 
 /// Imports the footprint and retains the complete original source.
 pub(super) fn import_footprint(source: &str, id: &str) -> Result<CompiledFootprint, ArtifactError> {
-    let parse_error = |message: String| ArtifactError::new(ArtifactErrorCode::ParseError, message);
-    let doc = kiutils_sexpr::parse_one(source).map_err(|error| parse_error(error.to_string()))?;
+    let doc = parse_source(source)?;
     let root = doc
         .nodes
         .first()
-        .ok_or_else(|| parse_error("Expected a KiCad footprint".into()))?;
-    if !matches!(sexpr::head(root), Some("footprint" | "module")) {
-        return Err(parse_error("Expected a KiCad footprint".into()));
-    }
-    let root_items =
-        sexpr::items(root).ok_or_else(|| parse_error("Footprint root is a list".into()))?;
-    let name_node = root_items
+        .filter(|root| matches!(sexpr::head(root), Some("footprint" | "module")))
+        .ok_or_else(|| parse_error("Expected a KiCad footprint"))?;
+    let name = sexpr::items(root)
+        .ok_or_else(|| parse_error("Footprint root is a list"))?
         .get(1)
-        .ok_or_else(|| parse_error("Footprint needs a name".into()))?;
-    let name = sexpr::decoded_text(source, name_node)
-        .ok_or_else(|| parse_error("Footprint needs a name".into()))?;
+        .and_then(|node| sexpr::decoded_text(source, node))
+        .ok_or_else(|| parse_error("Footprint needs a name"))?;
 
     let mut diagnostics = Vec::new();
     for model in sexpr::children(root, "model") {
@@ -118,8 +127,7 @@ pub(super) fn import_footprint(source: &str, id: &str) -> Result<CompiledFootpri
 }
 
 pub(super) fn render_form(form: &str) -> Result<String, ArtifactError> {
-    let doc = kiutils_sexpr::parse_one(form)
-        .map_err(|error| SourceError(error.to_string()).artifact(ArtifactErrorCode::ParseError))?;
+    let doc = parse_source(form)?;
     let rendered = doc.to_canonical_string();
     Ok(rendered.trim_end().to_owned())
 }
@@ -128,12 +136,11 @@ pub(super) fn patch_footprint(
     source: &str,
     patch: &FootprintPatch,
 ) -> Result<String, ArtifactError> {
-    let doc = kiutils_sexpr::parse_one(source)
-        .map_err(|error| ArtifactError::new(ArtifactErrorCode::ParseError, error.to_string()))?;
+    let doc = parse_source(source)?;
     let root = doc
         .nodes
         .first()
-        .ok_or_else(|| ArtifactError::new(ArtifactErrorCode::ParseError, "Expected footprint"))?;
+        .ok_or_else(|| parse_error("Expected footprint"))?;
     let source_back = is_back_layer(root);
     let target_back = matches!(patch.side, Side::Back);
     let normalized = if patch.placement.is_some() || source_back != target_back {
@@ -143,36 +150,38 @@ pub(super) fn patch_footprint(
     };
     let normalized = remove_text_render_caches(&normalized)?;
     patch_footprint_inner(&normalized, patch)
-        .map_err(|error| error.artifact(ArtifactErrorCode::Unsupported))
+}
+
+fn rewrite_source(
+    source: &str,
+    overlap_error: &str,
+    visit: impl Fn(&Node, &mut Vec<(Span, String)>) -> Result<(), ArtifactError>,
+) -> Result<String, ArtifactError> {
+    let doc = parse_source(source)?;
+    let mut edits = Vec::new();
+    for node in &doc.nodes {
+        visit(node, &mut edits)?;
+    }
+    if edits.is_empty() {
+        return Ok(source.to_owned());
+    }
+    sexpr::replace_spans(source, edits).ok_or_else(|| parse_error(overlap_error))
 }
 
 // Cached glyph polygons depend on the old text and pose. KiCad regenerates
 // them from the retained text/effects; transforming stale caches is unsafe.
 fn remove_text_render_caches(source: &str) -> Result<String, ArtifactError> {
-    fn visit(node: &Node, edits: &mut Vec<(Span, String)>) {
+    fn visit(node: &Node, edits: &mut Vec<(Span, String)>) -> Result<(), ArtifactError> {
         if sexpr::head(node) == Some("render_cache") {
             edits.push((sexpr::span(node), String::new()));
         } else if let Some(items) = sexpr::items(node) {
             for child in items {
-                visit(child, edits);
+                visit(child, edits)?;
             }
         }
+        Ok(())
     }
-    let document = kiutils_sexpr::parse_one(source)
-        .map_err(|error| ArtifactError::new(ArtifactErrorCode::ParseError, error.to_string()))?;
-    let mut edits = Vec::new();
-    for node in &document.nodes {
-        visit(node, &mut edits);
-    }
-    if edits.is_empty() {
-        return Ok(source.to_owned());
-    }
-    sexpr::replace_spans(source, edits).ok_or_else(|| {
-        ArtifactError::new(
-            ArtifactErrorCode::ParseError,
-            "Overlapping text render caches",
-        )
-    })
+    rewrite_source(source, "Overlapping text render caches", visit)
 }
 
 pub fn upgrade_legacy_arcs(source: &str) -> Result<String, ArtifactError> {
@@ -190,30 +199,18 @@ pub fn upgrade_legacy_arcs(source: &str) -> Result<String, ArtifactError> {
         {
             let center = raw_point(center_node)?;
             let endpoint = raw_point(endpoint_node)?;
-            let angle = sexpr::items(angle_node)
-                .and_then(|parts| parts.get(1))
-                .and_then(sexpr::atom)
-                .ok_or_else(|| {
-                    ArtifactError::new(ArtifactErrorCode::ParseError, "Legacy arc needs angle")
-                })?
+            let angle = sexpr::atom_at(angle_node, 1)
+                .ok_or_else(|| parse_error("Legacy arc needs angle"))?
                 .parse::<f64>()
-                .map_err(|_| {
-                    ArtifactError::new(ArtifactErrorCode::ParseError, "Invalid legacy arc angle")
-                })?;
+                .map_err(|_| parse_error("Invalid legacy arc angle"))?;
             if !angle.is_finite() {
-                return Err(ArtifactError::new(
-                    ArtifactErrorCode::ParseError,
-                    "Invalid non-finite legacy arc angle",
-                ));
+                return Err(parse_error("Invalid non-finite legacy arc angle"));
             }
             let dx = endpoint.x - center.x;
             let dy = endpoint.y - center.y;
             let radius = dx.hypot(dy);
             if radius <= 0.0 {
-                return Err(ArtifactError::new(
-                    ArtifactErrorCode::ParseError,
-                    "Degenerate legacy arc",
-                ));
+                return Err(parse_error("Degenerate legacy arc"));
             }
             let start_angle = dy.atan2(dx);
             let sweep = angle.to_radians();
@@ -226,16 +223,14 @@ pub fn upgrade_legacy_arcs(source: &str) -> Result<String, ArtifactError> {
             };
             let start_span = sexpr::span(center_node);
             let end_span = sexpr::span(endpoint_node);
+            let mid = at_angle(0.5);
             edits.push((
                 start_span,
                 format!("(start {} {})", num(endpoint.x), num(endpoint.y)),
             ));
             edits.push((
-                Span {
-                    start: start_span.end,
-                    end: start_span.end,
-                },
-                format!(" (mid {} {})", num(at_angle(0.5).x), num(at_angle(0.5).y)),
+                insertion(start_span.end),
+                format!(" (mid {} {})", num(mid.x), num(mid.y)),
             ));
             let end = at_angle(1.0);
             edits.push((end_span, format!("(end {} {})", num(end.x), num(end.y))));
@@ -251,9 +246,7 @@ pub fn upgrade_legacy_arcs(source: &str) -> Result<String, ArtifactError> {
         let parse = |index| {
             sexpr::atom_at(node, index)
                 .and_then(|value| sexpr::parse_finite(value).ok())
-                .ok_or_else(|| {
-                    ArtifactError::new(ArtifactErrorCode::ParseError, "Invalid legacy arc point")
-                })
+                .ok_or_else(|| parse_error("Invalid legacy arc point"))
         };
         Ok(Vec2 {
             x: parse(1)?,
@@ -261,32 +254,16 @@ pub fn upgrade_legacy_arcs(source: &str) -> Result<String, ArtifactError> {
         })
     }
 
-    let doc = kiutils_sexpr::parse_one(source)
-        .map_err(|error| ArtifactError::new(ArtifactErrorCode::ParseError, error.to_string()))?;
-    let mut edits = Vec::new();
-    for node in &doc.nodes {
-        visit(node, &mut edits)?;
-    }
-    if edits.is_empty() {
-        return Ok(source.to_owned());
-    }
-    sexpr::replace_spans(source, edits).ok_or_else(|| {
-        ArtifactError::new(
-            ArtifactErrorCode::ParseError,
-            "Overlapping legacy arc source spans",
-        )
-    })
+    rewrite_source(source, "Overlapping legacy arc source spans", visit)
 }
 
-fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String, SourceError> {
-    let doc = kiutils_sexpr::parse_one(source).map_err(|error| SourceError(error.to_string()))?;
+fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String, ArtifactError> {
+    let doc = kiutils_sexpr::parse_one(source).map_err(|error| unsupported(error.to_string()))?;
     let root = doc
         .nodes
         .first()
-        .ok_or_else(|| SourceError("Expected footprint".into()))?;
-    if !matches!(sexpr::head(root), Some("footprint" | "module")) {
-        return Err(SourceError("Expected footprint".into()));
-    }
+        .filter(|root| matches!(sexpr::head(root), Some("footprint" | "module")))
+        .ok_or_else(|| unsupported("Expected footprint"))?;
     let source_back = is_back_layer(root);
     let target_back = matches!(patch.side, Side::Back);
     let needs_side_flip = source_back != target_back;
@@ -296,7 +273,7 @@ fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String,
         .unwrap_or(0.0);
     let mut edits: Vec<(Span, String)> = Vec::new();
     let children =
-        sexpr::items(root).ok_or_else(|| SourceError("Footprint patch root is a list".into()))?;
+        sexpr::items(root).ok_or_else(|| unsupported("Footprint patch root is a list"))?;
     if let (Some(name), Some(source_name)) = (patch.footprint_name.as_deref(), children.get(1)) {
         edits.push((sexpr::span(source_name), sexpr::quote(name)));
     }
@@ -307,8 +284,8 @@ fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String,
             || placement.at.x.abs() > boardstudio_contracts::MAX_COORDINATE_MM
             || placement.at.y.abs() > boardstudio_contracts::MAX_COORDINATE_MM)
     {
-        return Err(SourceError(
-            "Footprint placement is outside the supported coordinate range".into(),
+        return Err(unsupported(
+            "Footprint placement is outside the supported coordinate range",
         ));
     }
     let theta = patch
@@ -327,15 +304,8 @@ fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String,
         } else {
             let name = children
                 .get(1)
-                .ok_or_else(|| SourceError("Footprint needs a name".into()))?;
-            let name_span = sexpr::span(name);
-            edits.push((
-                Span {
-                    start: name_span.end,
-                    end: name_span.end,
-                },
-                format!(" {at_text}"),
-            ));
+                .ok_or_else(|| unsupported("Footprint needs a name"))?;
+            edits.push((insertion(sexpr::span(name).end), format!(" {at_text}")));
         }
     }
     let mut patched_reference = false;
@@ -352,7 +322,7 @@ fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String,
         let (replacement, patched) = match key.as_str() {
             "Reference" | "reference" => (patch.reference.as_deref(), &mut patched_reference),
             "Value" | "value" => (patch.value.as_deref(), &mut patched_value),
-            _ => (None, &mut patched_reference),
+            _ => continue,
         };
         if let (Some(value), Some(node)) = (replacement, p.get(2)) {
             edits.push((sexpr::span(node), sexpr::quote(value)));
@@ -369,51 +339,41 @@ fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String,
         ("Value", patch.value.as_deref(), patched_value, "F.Fab"),
     ] {
         if let Some(value) = value.filter(|_| !patched) {
-            let end = sexpr::span(root).end - 1;
-            edits.push((Span { start: end, end }, format!(" (property \"{name}\" {} (at 0 0 0) (layer \"{layer}\") (effects (font (size 1 1) (thickness 0.15))))", sexpr::quote(value))));
+            edits.push(append_child(root, format!(" (property \"{name}\" {} (at 0 0 0) (layer \"{layer}\") (effects (font (size 1 1) (thickness 0.15))))", sexpr::quote(value))));
         }
     }
-    let source_pads: Vec<_> = sexpr::children(root, "pad").collect();
-    let mut ids = BTreeMap::new();
-    let mut numbers = BTreeMap::<String, Option<(u32, String)>>::new();
-    for (index, pad) in source_pads.iter().enumerate() {
-        let id = format!("pad-{index}");
-        ids.insert(id.clone(), true);
-        let number_node = sexpr::items(pad).and_then(|items| items.get(1));
-        let number = number_node
+    // Physical IDs are unique by enumeration. Count matched assignments so
+    // unknown IDs cannot silently disappear, even when pad numbers repeat.
+    let mut assigned = 0;
+    let mut numbers = BTreeMap::new();
+    for (index, pad) in sexpr::children(root, "pad").enumerate() {
+        let number = sexpr::items(pad)
+            .and_then(|items| items.get(1))
             .and_then(|node| sexpr::decoded_text(source, node))
             .unwrap_or_default();
-        let net = patch.pad_nets.get(&id).cloned();
-        if let Some(previous) = numbers.insert(number.clone(), net.clone())
+        let net = patch.pad_nets.get(&format!("pad-{index}"));
+        if let Some(previous) = numbers.insert(number.clone(), net)
             && previous != net
         {
-            return Err(SourceError(format!(
+            return Err(unsupported(format!(
                 "Repeated logical pad number {number} has conflicting net assignments"
             )));
         }
-        if let Some(old_net) = sexpr::child(pad, "net") {
-            if let Some((code, name)) = net {
-                edits.push((
-                    sexpr::span(old_net),
-                    format!("(net {code} {})", sexpr::quote(&name)),
-                ));
-            } else {
-                edits.push((sexpr::span(old_net), String::new()));
-            }
-        } else if let Some((code, name)) = net {
-            let span = sexpr::span(pad);
-            edits.push((
-                Span {
-                    start: span.end - 1,
-                    end: span.end - 1,
-                },
-                format!(" (net {code} {})", sexpr::quote(&name)),
-            ));
+        let old_net = sexpr::child(pad, "net");
+        if let Some((code, name)) = net {
+            assigned += 1;
+            let text = format!("(net {code} {})", sexpr::quote(name));
+            edits.push(match old_net {
+                Some(node) => (sexpr::span(node), text),
+                None => append_child(pad, format!(" {text}")),
+            });
+        } else if let Some(node) = old_net {
+            edits.push((sexpr::span(node), String::new()));
         }
     }
-    if patch.pad_nets.keys().any(|id| !ids.contains_key(id)) {
-        return Err(SourceError(
-            "Net assignment references an unknown physical pad id".into(),
+    if assigned != patch.pad_nets.len() {
+        return Err(unsupported(
+            "Net assignment references an unknown physical pad id",
         ));
     }
     if patch.placement.is_some() || needs_side_flip {
@@ -432,45 +392,32 @@ fn patch_footprint_inner(source: &str, patch: &FootprintPatch) -> Result<String,
     }
     remap_uuids(root, &patch.uuid_scope, &mut edits);
     let mut patched = sexpr::replace_spans(source, edits).ok_or_else(|| {
-        SourceError("Overlapping or invalid source spans while patching footprint".into())
+        unsupported("Overlapping or invalid source spans while patching footprint")
     })?;
     if !patch.model_forms.is_empty() {
-        let rendered = patch
-            .model_forms
-            .iter()
-            .map(|form| render_form(form).map_err(|error| SourceError(error.message)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut insertion = String::new();
+        for form in &patch.model_forms {
+            insertion.push_str("\n  ");
+            insertion.push_str(&render_form(form).map_err(|error| unsupported(error.message))?);
+        }
         let insert_at = patched
             .rfind(')')
-            .ok_or_else(|| SourceError("Footprint has no closing parenthesis".into()))?;
-        let insertion = rendered
-            .iter()
-            .map(|form| format!("\n  {form}"))
-            .collect::<String>();
+            .ok_or_else(|| unsupported("Footprint has no closing parenthesis"))?;
         patched.insert_str(insert_at, &insertion);
     }
     Ok(patched)
 }
 
-fn reject_unknown_spatial(root: &Node) -> Result<(), SourceError> {
+fn reject_unknown_spatial(root: &Node) -> Result<(), ArtifactError> {
     let known = [
         "footprint",
         "module",
-        "property",
-        "fp_text",
-        "fp_line",
-        "fp_arc",
-        "fp_circle",
-        "fp_rect",
-        "fp_poly",
-        "fp_curve",
         "gr_line",
         "gr_arc",
         "gr_circle",
         "gr_rect",
         "gr_poly",
         "gr_curve",
-        "pad",
         "model",
         "at",
         "layer",
@@ -526,13 +473,15 @@ fn reject_unknown_spatial(root: &Node) -> Result<(), SourceError> {
         "chamfer",
         "ki_locked",
     ];
-    fn visit(node: &Node, known: &[&str]) -> Result<(), SourceError> {
+    fn visit(node: &Node, known: &[&str]) -> Result<(), ArtifactError> {
         if let Some(items) = sexpr::items(node) {
             if let Some(head) = items.first().and_then(sexpr::atom)
+                && !has_absolute_angle(head)
+                && !footprint_graphic(head)
                 && !known.contains(&head)
-                && (spatial_form(head) || contains_spatial_coordinates(node))
+                && (head.starts_with("fp_") || contains_spatial_coordinates(node))
             {
-                return Err(SourceError(format!(
+                return Err(unsupported(format!(
                     "Cannot transform unsupported spatial form: {head}"
                 )));
             }
@@ -545,14 +494,15 @@ fn reject_unknown_spatial(root: &Node) -> Result<(), SourceError> {
     visit(root, &known)
 }
 
-fn spatial_form(name: &str) -> bool {
-    [
-        "at", "start", "end", "mid", "center", "xy", "pts", "offset", "rotate", "scale", "xyz",
-        "size", "drill",
-    ]
-    .contains(&name)
-        || name.starts_with("fp_")
-        || name == "pad"
+fn footprint_graphic(name: &str) -> bool {
+    matches!(
+        name,
+        "fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_curve"
+    )
+}
+
+fn has_absolute_angle(name: &str) -> bool {
+    matches!(name, "pad" | "fp_text" | "property")
 }
 
 fn contains_spatial_coordinates(node: &Node) -> bool {
@@ -599,8 +549,7 @@ fn patch_layers(root: &Node, edits: &mut Vec<(Span, String)>) {
                 }
             }
             if sexpr::head(node) == Some("effects") {
-                let justifies: Vec<_> = sexpr::children(node, "justify").collect();
-                if let Some(justify) = justifies.first() {
+                if let Some(justify) = sexpr::child(node, "justify") {
                     if let Some(mirror) = sexpr::items(justify).and_then(|parts| {
                         parts
                             .iter()
@@ -609,24 +558,10 @@ fn patch_layers(root: &Node, edits: &mut Vec<(Span, String)>) {
                     }) {
                         edits.push((sexpr::span(mirror), String::new()));
                     } else {
-                        let span = sexpr::span(justify);
-                        edits.push((
-                            Span {
-                                start: span.end - 1,
-                                end: span.end - 1,
-                            },
-                            " mirror".into(),
-                        ));
+                        edits.push(append_child(justify, " mirror".into()));
                     }
                 } else {
-                    let span = sexpr::span(node);
-                    edits.push((
-                        Span {
-                            start: span.end - 1,
-                            end: span.end - 1,
-                        },
-                        " (justify mirror)".into(),
-                    ));
+                    edits.push(append_child(node, " (justify mirror)".into()));
                 }
             }
             if sexpr::head(node) == Some("chamfer") {
@@ -679,14 +614,7 @@ fn patch_at_angle(
     if let Some(angle) = parts.get(3) {
         edits.push((sexpr::span(angle), num(absolute)));
     } else if let Some(y) = parts.get(2) {
-        let span = sexpr::span(y);
-        edits.push((
-            Span {
-                start: span.end,
-                end: span.end,
-            },
-            format!(" {}", num(absolute)),
-        ));
+        edits.push((insertion(sexpr::span(y).end), format!(" {}", num(absolute))));
     }
 }
 
@@ -711,30 +639,23 @@ fn patch_placement(
         if name == "model" {
             return;
         }
-        let absolute_at = matches!(name, "pad" | "fp_text" | "property");
+        let absolute_at = has_absolute_angle(name);
         if reflect
-            && matches!(
-                name,
-                "pad"
-                    | "fp_line"
-                    | "fp_arc"
-                    | "fp_circle"
-                    | "fp_rect"
-                    | "fp_poly"
-                    | "fp_curve"
-                    | "fp_text"
-                    | "property"
-                    | "gr_line"
-                    | "gr_arc"
-                    | "gr_circle"
-                    | "gr_rect"
-                    | "gr_poly"
-                    | "gr_curve"
-                    | "drill"
-                    | "primitives"
-                    | "pts"
-                    | "xy"
-            )
+            && (absolute_at
+                || footprint_graphic(name)
+                || matches!(
+                    name,
+                    "gr_line"
+                        | "gr_arc"
+                        | "gr_circle"
+                        | "gr_rect"
+                        | "gr_poly"
+                        | "gr_curve"
+                        | "drill"
+                        | "primitives"
+                        | "pts"
+                        | "xy"
+                ))
         {
             for child in items.iter().skip(1) {
                 let form = sexpr::head(child);
@@ -824,33 +745,17 @@ fn remap_uuids(root: &Node, scope: &str, edits: &mut Vec<(Span, String)>) {
                 mapping.insert(value.to_owned(), mapped.clone());
                 edits.push((sexpr::span(&items[1]), sexpr::quote(&mapped)));
             }
-            let is_object = matches!(
-                name,
-                "footprint"
-                    | "module"
-                    | "pad"
-                    | "fp_line"
-                    | "fp_arc"
-                    | "fp_circle"
-                    | "fp_rect"
-                    | "fp_poly"
-                    | "fp_curve"
-                    | "fp_text"
-                    | "property"
-                    | "group"
-            );
+            let is_object = has_absolute_angle(name)
+                || footprint_graphic(name)
+                || matches!(name, "footprint" | "module" | "group");
             if is_object
                 && sexpr::child(node, "uuid").is_none()
                 && sexpr::child(node, "tstamp").is_none()
                 && !(group && sexpr::child(node, "id").is_some())
             {
                 let generated = deterministic_uuid(&format!("{scope}:object:{path}:{name}"));
-                let span = sexpr::span(node);
-                edits.push((
-                    Span {
-                        start: span.end - 1,
-                        end: span.end - 1,
-                    },
+                edits.push(append_child(
+                    node,
                     format!(" (uuid {})", sexpr::quote(&generated)),
                 ));
             }
@@ -946,14 +851,20 @@ mod tests {
         );
     }
 
+    fn oblique_patch(side: Side) -> FootprintPatch {
+        FootprintPatch {
+            placement: Some(crate::model::Pose2 {
+                at: Vec2 { x: 11.0, y: 13.0 },
+                rotation: 37.0,
+            }),
+            ..patch(side)
+        }
+    }
+
     #[test]
     fn placed_front_and_canonical_back_match_kicad_rotation_oracle() {
         let source = "(footprint \"Asymmetric\" (layer \"F.Cu\") (pad \"1\" smd rect (at 2 3 30) (size 1 2) (layers \"F.Cu\" \"F.Mask\")))";
-        let mut front = patch(Side::Front);
-        front.placement = Some(crate::model::Pose2 {
-            at: Vec2 { x: 11.0, y: 13.0 },
-            rotation: 37.0,
-        });
+        let front = oblique_patch(Side::Front);
         let front_output = patch_footprint(source, &front).unwrap();
         assert!(front_output.contains("(at 11 -13 37)"));
         assert!(front_output.contains("(at 2 3 67)"));
@@ -968,11 +879,7 @@ mod tests {
     #[test]
     fn absolute_source_angles_are_normalized_from_existing_root_rotation() {
         let source = "(footprint \"Asymmetric\" (layer \"F.Cu\") (at 0 0 20) (pad \"1\" smd rect (at 2 3 50) (size 1 2) (layers \"F.Cu\" \"F.Mask\")))";
-        let mut front = patch(Side::Front);
-        front.placement = Some(crate::model::Pose2 {
-            at: Vec2 { x: 11.0, y: 13.0 },
-            rotation: 37.0,
-        });
+        let front = oblique_patch(Side::Front);
         let output = patch_footprint(source, &front).unwrap();
         assert!(output.contains("(at 11 -13 37)"));
         assert!(output.contains("(at 2 3 67)"));
@@ -1032,11 +939,7 @@ mod tests {
     #[test]
     fn flips_are_based_on_root_side_and_include_mixed_layer_geometry() {
         let back_source = "(footprint \"BackPart\" (layer \"B.Cu\") (at 0 0 20) (pad \"1\" smd rect (at 2 3 50) (size 1 2) (layers \"B.Cu\" \"B.Mask\")) (property \"Reference\" \"U1\" (at 0 1 20) (layer \"B.SilkS\") (effects (font (size 1 1)) (justify mirror))))";
-        let mut front = patch(Side::Front);
-        front.placement = Some(crate::model::Pose2 {
-            at: Vec2 { x: 11.0, y: 13.0 },
-            rotation: 37.0,
-        });
+        let front = oblique_patch(Side::Front);
         let output = patch_footprint(back_source, &front).unwrap();
         assert!(output.contains("(layer \"F.Cu\")"));
         assert!(output.contains("(at 2 -3 7)"));
@@ -1044,11 +947,7 @@ mod tests {
         assert!(!output.contains("mirror"));
 
         let mixed = "(footprint \"Mixed\" (layer \"F.Cu\") (pad \"1\" smd rect (at 2 3 30) (size 1 2) (layers \"B.Cu\" \"B.Mask\")))";
-        let mut back = patch(Side::Back);
-        back.placement = Some(crate::model::Pose2 {
-            at: Vec2 { x: 11.0, y: 13.0 },
-            rotation: 37.0,
-        });
+        let back = oblique_patch(Side::Back);
         let output = patch_footprint(mixed, &back).unwrap();
         assert!(output.contains("(at 2 -3 187)"));
         assert!(output.contains("(layers \"F.Cu\" \"F.Mask\")"));
@@ -1083,7 +982,14 @@ mod tests {
         options.pad_nets.insert("pad-1".into(), (3, "GND".into()));
         let output = patch_footprint(SOURCE, &options).expect("backside patch");
         assert!(output.contains("(layers \"B.Cu\" \"B.Paste\" \"B.Mask\")"));
-        assert!(output.contains("(net 3 \"GND\")"));
+        assert_eq!(output.matches("(net 3 \"GND\")").count(), 2);
+        options.pad_nets.insert("pad-2".into(), (3, "GND".into()));
+        let error = patch_footprint(SOURCE, &options).unwrap_err();
+        assert_eq!(error.code, ArtifactErrorCode::Unsupported);
+        assert_eq!(
+            error.message,
+            "Net assignment references an unknown physical pad id"
+        );
         assert!(output.contains("(justify mirror)"));
         assert!(output.contains("(at 1 -2 240)"));
         assert!(output.contains("(at 3 -4 270)"));
