@@ -1,7 +1,7 @@
 //! Shared selection/tree types and helpers used across `objects` and `workspace`.
 use crate::runtime::Runtime;
 use boardstudio_application::Scope;
-use boardstudio_web_layout_core::mirror_links;
+use boardstudio_model::mirrored_half::layout_for_matrix;
 use boardstudio_web_ui_shared::dom;
 use dioxus::prelude::*;
 
@@ -41,7 +41,7 @@ pub fn publish_layout_target(
     }
     let next = matrix_id_for_context(context).and_then(|matrix_id| {
         model.accepted.as_ref().and_then(|snapshot| {
-            mirror_links::layout_for_matrix(
+            layout_for_matrix(
                 &snapshot.document.layouts,
                 &model.active_board_id,
                 matrix_id,

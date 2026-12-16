@@ -595,14 +595,8 @@ fn layout_is_linked(document: &ProjectDoc, layout: &Layout) -> bool {
 }
 
 fn same_board_pair_axis(document: &ProjectDoc, layout: &Layout) -> Option<f64> {
-    use boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout;
-
-    document.mirrored_pairs.iter().find_map(|pair| {
-        [&pair.source, &pair.destination]
-            .iter()
-            .any(|end| matches!(end, SameBoardLayout(id) if id == &layout.id))
-            .then_some(pair.mapping.at.x / 2.0)
-    })
+    boardstudio_model::mirrored_half::same_board_layout_pair(document, &layout.id)
+        .map(|(pair, _)| pair.mapping.at.x / 2.0)
 }
 
 struct LayoutTree<'a> {

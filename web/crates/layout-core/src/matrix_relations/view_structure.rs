@@ -279,43 +279,27 @@ impl View<'_> {
         &self,
         owner_id: &str,
     ) -> Option<(&boardstudio_model::model::Layout, &Matrix)> {
-        for pair in &self.document.mirrored_pairs {
-            let (
-                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(source_id),
-                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(dest_id),
-            ) = (&pair.source, &pair.destination)
-            else {
-                continue;
-            };
-            let prefix = boardstudio_model::mirrored_half::mirrored_matrix_id_prefix(&pair.id);
-            let (partner_layout_id, partner_matrix_id) = if owner_id == *source_id {
-                (dest_id.as_str(), format!("{prefix}{}", self.matrix.id))
-            } else if owner_id == *dest_id {
-                let Some(source_matrix_id) = self.matrix.id.strip_prefix(&prefix) else {
-                    continue;
-                };
-                (source_id.as_str(), source_matrix_id.to_owned())
-            } else {
-                continue;
-            };
-            let Some(partner_layout) = self
-                .document
-                .layouts
-                .iter()
-                .find(|layout| layout.id == partner_layout_id)
-            else {
-                continue;
-            };
-            if let Some(partner_matrix) = self
-                .document
-                .matrices
-                .iter()
-                .find(|matrix| matrix.id == partner_matrix_id)
-            {
-                return Some((partner_layout, partner_matrix));
-            }
-        }
-        None
+        use boardstudio_model::mirrored_half::{
+            MirrorDestination, mirrored_matrix_id, mirrored_matrix_id_prefix,
+            same_board_layout_pair,
+        };
+
+        let (pair, partner_layout) = same_board_layout_pair(self.document, owner_id)?;
+        let partner_matrix_id = if matches!(&pair.source, MirrorDestination::SameBoardLayout(id) if id == owner_id)
+        {
+            mirrored_matrix_id(&pair.id, &self.matrix.id)
+        } else {
+            self.matrix
+                .id
+                .strip_prefix(&mirrored_matrix_id_prefix(&pair.id))?
+                .to_owned()
+        };
+        let partner_matrix = self
+            .document
+            .matrices
+            .iter()
+            .find(|matrix| matrix.id == partner_matrix_id)?;
+        Some((partner_layout, partner_matrix))
     }
 
     pub(super) fn column_context(&self, column: u32) -> TreeContext {
