@@ -248,14 +248,12 @@ fn ExistingHalfHost(runtime: RuntimeHandle) -> Element {
 }
 
 #[component]
-fn MatrixTransformHost(runtime: RuntimeHandle) -> Element {
+fn MatrixTransformHost(runtime: RuntimeHandle, matrix_id: String) -> Element {
     let _store = use_app_store_test_provider(runtime.0.clone());
     let selected = use_signal(|| {
         runtime.0.scope().map(|scope| ScopedTreeContext {
             scope,
-            context: TreeContext::Matrix {
-                matrix_id: "m-left".into(),
-            },
+            context: TreeContext::Matrix { matrix_id },
         })
     });
     let splay_affect = use_signal(|| MatrixSplayAffect::Column);
@@ -388,6 +386,7 @@ async fn matrix_transform_locks_mirror_y_and_unlinks_canonical_pair_with_undo() 
             MatrixTransformHost,
             MatrixTransformHostProps {
                 runtime: RuntimeHandle(runtime.clone()),
+                matrix_id: "m-left".into(),
             },
         ),
         None,
@@ -443,4 +442,98 @@ async fn matrix_transform_locks_mirror_y_and_unlinks_canonical_pair_with_undo() 
         read_select_options(&root, "Mirror").await,
         vec!["None", "X"]
     );
+
+    runtime.redo().expect("redo unlink");
+    wait_until("redo re-unlinks pair", || {
+        runtime
+            .model()
+            .accepted
+            .is_some_and(|snap| snap.document.mirrored_pairs.is_empty())
+            && button_by_text(&root, "Unlink").is_none()
+    })
+    .await;
+}
+
+#[wasm_bindgen_test]
+async fn derived_partner_transform_inspector_shows_link_and_unlinks_with_undo_redo() {
+    let runtime = support::new_runtime();
+    let (doc, partner_matrix_id) = paired_and_free_document();
+    support::open_document(&runtime, doc).await;
+
+    let root = test_mount_helpers::mount(
+        VirtualDom::new_with_props(
+            MatrixTransformHost,
+            MatrixTransformHostProps {
+                runtime: RuntimeHandle(runtime.clone()),
+                matrix_id: partner_matrix_id.clone(),
+            },
+        ),
+        None,
+    );
+
+    wait_until("derived-side mirror link row rendered", || {
+        button_by_text(&root, "Unlink").is_some()
+    })
+    .await;
+
+    let text = root.text_content().unwrap_or_default();
+    assert!(
+        text.contains("Mirror link"),
+        "missing Mirror link row: {text}"
+    );
+    assert!(
+        text.contains("Linked to Left"),
+        "missing Left partner name: {text}"
+    );
+    assert_eq!(
+        read_select_options(&root, "Mirror").await,
+        vec!["None", "X"]
+    );
+
+    button_by_text(&root, "Unlink")
+        .expect("unlink button")
+        .click();
+
+    wait_until(
+        "derived-side unlink materializes independent partner",
+        || {
+            runtime.model().accepted.is_some_and(|snap| {
+                snap.document.mirrored_pairs.is_empty()
+                    && snap
+                        .document
+                        .matrices
+                        .iter()
+                        .any(|m| m.id == partner_matrix_id)
+            }) && button_by_text(&root, "Unlink").is_none()
+        },
+    )
+    .await;
+    assert_eq!(
+        read_select_options(&root, "Mirror").await,
+        vec!["None", "X", "Y"]
+    );
+
+    runtime.undo().expect("undo derived-side unlink");
+    wait_until("undo restores derived-side mirror link", || {
+        runtime
+            .model()
+            .accepted
+            .is_some_and(|snap| snap.document.mirrored_pairs.len() == 1)
+            && button_by_text(&root, "Unlink").is_some()
+    })
+    .await;
+    assert_eq!(
+        read_select_options(&root, "Mirror").await,
+        vec!["None", "X"]
+    );
+
+    runtime.redo().expect("redo derived-side unlink");
+    wait_until("redo re-applies derived-side unlink", || {
+        runtime
+            .model()
+            .accepted
+            .is_some_and(|snap| snap.document.mirrored_pairs.is_empty())
+            && button_by_text(&root, "Unlink").is_none()
+    })
+    .await;
 }

@@ -581,7 +581,6 @@ impl CadWorkerPool {
     }
 
     pub(super) fn cancel_export(&self, operation_id: OperationId) {
-        self.exports.borrow_mut().remove(&operation_id);
         let mut slot = self.export_slot.borrow_mut();
         if slot.active == Some(operation_id) {
             slot.close_and_fail_waiters(EXPORT_CANCELLED_RETRY_MESSAGE);

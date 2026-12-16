@@ -100,7 +100,7 @@ struct ActivePair {
 const STALE_BOARD_ERROR: &str =
     "The accepted board changed. Cancel this setup and reopen it before placing a pair.";
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct PairUi {
     open: Option<MirroredPairOwner>,
     form_values: MirroredPairFormValues,
@@ -108,19 +108,6 @@ struct PairUi {
     placement: Option<ActivePair>,
     error: Option<String>,
     status: Option<String>,
-}
-
-impl Default for PairUi {
-    fn default() -> Self {
-        Self {
-            open: None,
-            form_values: MirroredPairFormValues::default(),
-            preparing: None,
-            placement: None,
-            error: None,
-            status: None,
-        }
-    }
 }
 
 impl PairUi {
@@ -179,6 +166,7 @@ pub fn use_mirrored_pair(
     let inter = use_context::<LayoutInteraction>();
     let mut ui = use_signal(PairUi::default);
     let alive = use_hook(|| Rc::new(Cell::new(true)));
+    let next_opening = use_hook(|| Rc::new(Cell::new(0u64)));
     let on_created_cell = use_hook(|| Rc::new(Cell::new(on_created)));
     on_created_cell.set(on_created);
     use_drop({
@@ -210,6 +198,8 @@ pub fn use_mirrored_pair(
             if !inter.begin(CanvasMode::PlacingMirroredPair) {
                 return;
             }
+            let opening_id = next_opening.get().wrapping_add(1);
+            next_opening.set(opening_id);
             let mut s = ui.write();
             s.form_values = MirroredPairFormValues::default();
             s.error = None;
@@ -219,6 +209,7 @@ pub fn use_mirrored_pair(
                 board_id,
                 snapshot_token: snap.token,
                 revision: snap.document.revision,
+                opening_id,
             });
         }
     });
@@ -496,7 +487,9 @@ fn start_preview(
     spawn(async move {
         let cur = || {
             alive.get()
-                && ui.with(|s| s.open.as_ref() == Some(&owner))
+                && ui.with(|s| {
+                    s.open.as_ref() == Some(&owner) && s.preparing.as_ref() == Some(&owner)
+                })
                 && owner_live(&rt, &owner, ws())
         };
         let prep = prepare_matrix_definitions(

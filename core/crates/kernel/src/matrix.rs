@@ -33,7 +33,7 @@ pub mod splay;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_MATRIX_PARTS: u32 = 4096;
-pub const OVERRIDE: &str = "layoutOverride";
+pub const OVERRIDE: &str = boardstudio_model::matrix::LAYOUT_OVERRIDE;
 const DEFAULT_EDGE_GAP_MM: f64 = 1.0;
 const DEFAULT_EDGE_GAP: Vec2 = Vec2 {
     x: DEFAULT_EDGE_GAP_MM,
@@ -486,9 +486,7 @@ pub fn scene_companions(
 }
 
 pub fn mark_override(part: &mut Part) {
-    part.properties
-        .get_or_insert_with(BTreeMap::new)
-        .insert(OVERRIDE.into(), json!(1));
+    boardstudio_model::matrix::mark_layout_override(part);
 }
 
 fn overridden(part: &Part) -> bool {

@@ -892,7 +892,7 @@ fn rotated_pair_projects_matrix_rotation_and_companion_reflection() {
             definition_id: None,
             variant: None,
             offset: None,
-            rotation: None,
+            rotation: Some(15.0),
             assemblies: vec![MatrixAssembly {
                 id: "led".into(),
                 definition_id: "led-def".into(),
@@ -919,9 +919,9 @@ fn rotated_pair_projects_matrix_rotation_and_companion_reflection() {
         .expect("derived mirrored matrix");
     let expected_origin =
         boardstudio_model::mechanical::pair::forward(mapping, Vec2 { x: 10.0, y: 5.0 });
-    assert!((derived.origin.x - expected_origin.x).abs() < 1e-9);
-    assert!((derived.origin.y - expected_origin.y).abs() < 1e-9);
-    assert!((derived.rotation.unwrap() - (-7.0)).abs() < 1e-9);
+    assert_eq!(derived.origin, expected_origin);
+    assert_eq!(derived.rotation, Some(-7.0));
+    assert_eq!(derived.cells[0].rotation, Some(15.0));
     assert_eq!(derived.mirror, Some(Mirror::X));
     let companion = &derived.cells[0].assemblies[0];
     assert_eq!(companion.offset, Vec2 { x: -3.5, y: -2.0 });

@@ -11,13 +11,7 @@ pub fn unlinked_board_matrices(document: &ProjectDoc, board_id: &str) -> Vec<(St
         .into_iter()
         .filter(|matrix| !matrix_in_same_board_pair(document, board_id, &matrix.id))
         .map(|matrix| {
-            let label = matrix
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&matrix.id)
-                .to_owned();
+            let label = boardstudio_web_ui_model::tree::matrix_display_name(document, matrix);
             (matrix.id.clone(), label)
         })
         .collect()
@@ -266,7 +260,7 @@ mod tests {
             },
             boardstudio_model::model::Matrix {
                 id: "unlinked".into(),
-                name: Some("Standalone Layout".into()),
+                name: None,
                 ..matrix_fixture()
             },
             boardstudio_model::model::Matrix {
@@ -287,7 +281,7 @@ mod tests {
 
         let expected = vec![
             ("no-layout".into(), "Free Matrix".into()),
-            ("unlinked".into(), "Standalone Layout".into()),
+            ("unlinked".into(), "Matrix 3".into()),
         ];
         assert_eq!(unlinked_board_matrices(&mixed, "board"), expected);
 

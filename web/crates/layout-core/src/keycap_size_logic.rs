@@ -80,6 +80,17 @@ pub fn order_placements_by_document_parts(
     });
 }
 
+/// Canonical key id for a selected part: authored keys return themselves,
+/// linked derived mirror keys resolve to their authored source key, and Local
+/// or Omitted mirror keys yield `None` so editing never leaks across halves.
+pub fn authored_keycap_id<'a>(document: &'a ProjectDoc, id: &'a str) -> Option<&'a str> {
+    match boardstudio_model::mirrored_half::derived_part(document, id) {
+        Some((_, source_id, None)) => Some(source_id),
+        Some(_) => None,
+        None => Some(id),
+    }
+}
+
 pub fn selected_keycap_ids(
     selected_part_ids: &[String],
     placements: &[KeycapPlacement],
@@ -93,6 +104,18 @@ pub fn selected_keycap_ids(
         .filter(|id| visible.contains(id.as_str()))
         .cloned()
         .collect()
+}
+
+pub fn resolved_selected_keycap_ids(
+    document: &ProjectDoc,
+    selected_part_ids: &[String],
+    placements: &[KeycapPlacement],
+) -> BTreeSet<String> {
+    let resolved: Vec<String> = selected_part_ids
+        .iter()
+        .filter_map(|id| authored_keycap_id(document, id).map(str::to_owned))
+        .collect();
+    selected_keycap_ids(&resolved, placements)
 }
 
 pub fn quarter(value: f64) -> f64 {
@@ -135,13 +158,21 @@ pub fn resize_resolver(
     EditResolver::new("layout-key-size", move |accepted: &AcceptedSnapshot| {
         let document = &accepted.document;
         let placements = placements(document, &accepted.scene.matrix_scenes, &board_id);
-        if selected_ids
-            .iter()
-            .any(|id| !placements.iter().any(|placement| placement.id == *id))
-        {
-            return Resolution::Retire("A selected key no longer exists.".into());
+        let mut selected = BTreeSet::new();
+        for id in &selected_ids {
+            let Some(authored_id) = authored_keycap_id(document, id) else {
+                return Resolution::Retire(
+                    "Local mirror keys cannot resize the linked source key.".into(),
+                );
+            };
+            if !placements
+                .iter()
+                .any(|placement| placement.id == authored_id)
+            {
+                return Resolution::Retire("A selected key no longer exists.".into());
+            }
+            selected.insert(authored_id.to_owned());
         }
-        let selected = selected_ids.iter().cloned().collect::<BTreeSet<_>>();
         let Some(plan) = keycap_resize::plan_resize(KeycapResizeInput {
             document,
             matrices: &document.matrices,
@@ -172,10 +203,18 @@ pub fn resize_resolver_for(
     units: Vec2,
     axis: Option<ResizeAxis>,
 ) -> EditResolver {
+    let authored_selected: Vec<_> = selected_ids
+        .iter()
+        .filter_map(|id| authored_keycap_id(captured, id))
+        .collect();
     let topology: Vec<_> = captured
         .matrices
         .iter()
-        .filter(|matrix| selected_ids.iter().any(|id| matrix.part_ids.contains(id)))
+        .filter(|matrix| {
+            authored_selected
+                .iter()
+                .any(|id| matrix.part_ids.iter().any(|member| member == *id))
+        })
         .map(|matrix| (matrix.id.clone(), matrix.rows, matrix.columns))
         .collect();
     let resolver = resize_resolver(board_id, selected_ids, units, axis);

@@ -915,3 +915,37 @@ fn get_or_create_export_workers_falls_back_when_helper_creation_fails() {
     assert!(!primary.is_closed());
     assert_eq!(runtime.workers.retained_export_helper_count(), 1);
 }
+
+#[test]
+fn cancelled_export_after_board_navigation_settles_without_cancelled_status() {
+    let mut doc = keycap_doc("keycaps-nav-cancel", 1, 2, false);
+    let mut second_board = doc.boards[0].clone();
+    second_board.id = "other".into();
+    second_board.name = "Other".into();
+    second_board.part_ids.clear();
+    doc.boards.push(second_board);
+
+    let runtime = Runtime::new().unwrap();
+    runtime.open_project(doc).unwrap();
+    let (primary, gate_tx) = gated_keycaps_worker(Rc::default());
+    install_export_pool(&runtime, primary.clone(), &[]);
+
+    runtime.export_keycaps_stl();
+    assert!(!runtime.workers.exports.borrow().is_empty());
+
+    // Navigating away cancels the in-flight export via Effect::CancelExport while
+    // keeping lease metadata until Effect::Settled suppresses stale "Cancelled.".
+    runtime.navigate("other".into(), None).unwrap();
+    assert!(primary.is_closed());
+
+    let _ = gate_tx.send(());
+    runtime.scheduler.pump();
+
+    assert!(runtime.workers.exports.borrow().is_empty());
+    assert!(runtime.files.take_downloads().is_empty());
+    assert!(
+        !runtime.status().contains("Cancelled"),
+        "navigation cancellation must not publish Cancelled status: {}",
+        runtime.status()
+    );
+}

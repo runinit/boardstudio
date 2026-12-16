@@ -12,8 +12,8 @@ use crate::objects::{
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::mirrored_half::{derived_matrix, matrix_in_same_board_pair};
 use boardstudio_model::model::{
-    EditOperation, Follow, Matrix, MatrixAnchor, MatrixSplayAffect, PartDefinition, Vec2,
-    convert_offset_available,
+    EditOperation, Follow, Matrix, MatrixAnchor, MatrixScene, MatrixSplayAffect, PartDefinition,
+    ProjectDoc, Vec2, convert_offset_available,
 };
 use boardstudio_web_catalogue::bundled::reversible_layout;
 use boardstudio_web_layout_core::{matrix_by_id, scene_by_id, scene_cell_in};
@@ -49,6 +49,12 @@ pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
     resolver(move |accepted| {
         let doc = &accepted.document;
         let Some(matrix) = matrix_by_id(doc, &matrix_id) else {
+            if derived_matrix(doc, &matrix_id).is_some() {
+                return Resolution::Retire(
+                    "This matrix follows its linked source half. Edit the source half or unlink the pair."
+                        .into(),
+                );
+            }
             return Resolution::Retire("The selected matrix no longer exists.".into());
         };
         if let (Field::KeyEnabled, Value::Bool(en), TreeContext::Key { .. }) =
@@ -92,7 +98,14 @@ pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
             };
             return Resolution::submit(vec![matrix_id.clone(), id], op);
         }
-        let Some(fields) = transform_fields(accepted, &board_id, &context, matrix, &[]) else {
+        let Some(fields) = transform_fields(
+            &accepted.document,
+            &accepted.scene.matrix_scenes,
+            &board_id,
+            &context,
+            matrix,
+            &[],
+        ) else {
             return Resolution::Retire("The selected row, column or key no longer exists.".into());
         };
         let mut op = match build_operation(matrix, &fields, field, value.clone(), affect.clone()) {
@@ -128,14 +141,15 @@ pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
 
 /// The field projection of the selected matrix, row, column or key.
 pub(super) fn transform_fields(
-    snapshot: &AcceptedSnapshot,
+    doc: &ProjectDoc,
+    scenes: &[MatrixScene],
     board_id: &str,
     context: &TreeContext,
     matrix: &Matrix,
     catalogue: &[PartDefinition],
 ) -> Option<MatrixTransformFields> {
-    let (z, doc) = (Vec2::default(), &snapshot.document);
-    let scene = || scene_by_id(&snapshot.scene.matrix_scenes, &matrix.id);
+    let z = Vec2::default();
+    let scene = || scene_by_id(scenes, &matrix.id);
     use MatrixTransformFields as F;
     Some(match context {
         TreeContext::Matrix { .. } => F::Matrix {
@@ -355,7 +369,8 @@ mod tests {
 
         let m_left = matrix_by_id(&accepted.document, "m-left").unwrap();
         let fields_left = transform_fields(
-            &accepted,
+            &accepted.document,
+            &accepted.scene.matrix_scenes,
             "board",
             &TreeContext::Matrix {
                 matrix_id: "m-left".into(),
@@ -384,7 +399,8 @@ mod tests {
 
         let m_free = matrix_by_id(&accepted.document, "m-free").unwrap();
         let fields_free = transform_fields(
-            &accepted,
+            &accepted.document,
+            &accepted.scene.matrix_scenes,
             "board",
             &TreeContext::Matrix {
                 matrix_id: "m-free".into(),
@@ -413,10 +429,28 @@ mod tests {
 
         let resolved = boardstudio_application::resolved_document(&reopened.document);
         let derived_id = mirrored_matrix_id("pair-1", "m-left");
-        let resolved_snap = snap(resolved.into_owned(), reopened.scene.clone());
-        let derived_m = matrix_by_id(&resolved_snap.document, &derived_id).unwrap();
+        let derived_m = matrix_by_id(&resolved, &derived_id).unwrap();
+        let derived_matrix_fields = transform_fields(
+            &resolved,
+            &reopened.scene.matrix_scenes,
+            "board",
+            &TreeContext::Matrix {
+                matrix_id: derived_id.clone(),
+            },
+            derived_m,
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            derived_matrix_fields,
+            MatrixTransformFields::Matrix {
+                mirror_y_locked: true,
+                ..
+            }
+        ));
         let derived_key = transform_fields(
-            &resolved_snap,
+            &resolved,
+            &reopened.scene.matrix_scenes,
             "board",
             &TreeContext::Key {
                 matrix_id: derived_id.clone(),
@@ -435,7 +469,8 @@ mod tests {
             }
         ));
         let source_key = transform_fields(
-            &resolved_snap,
+            &resolved,
+            &reopened.scene.matrix_scenes,
             "board",
             &TreeContext::Key {
                 matrix_id: "m-left".into(),
@@ -468,7 +503,8 @@ mod tests {
         let unlinked_snap = snap(unlinked.document, unlinked.scene);
         let m_left_after = matrix_by_id(&unlinked_snap.document, "m-left").unwrap();
         let fields_after = transform_fields(
-            &unlinked_snap,
+            &unlinked_snap.document,
+            &unlinked_snap.scene.matrix_scenes,
             "board",
             &TreeContext::Matrix {
                 matrix_id: "m-left".into(),

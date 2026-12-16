@@ -812,4 +812,92 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
     );
     let redone = engine.redo().expect("redo");
     assert_eq!(redone.document.parts, saved.document.parts);
+
+    // Exercise derived-key selection directly through the real resolver (`resize_resolver_for`).
+    use boardstudio_application::{AcceptedSnapshot, Resolution, SessionEpoch, SnapshotToken};
+    use std::sync::Arc;
+
+    let before_resolver = engine.undo().expect("undo back to baseline paired size");
+    let accepted_snap = AcceptedSnapshot {
+        token: SnapshotToken(2),
+        session_epoch: SessionEpoch(1),
+        document: Arc::new(before_resolver.document.clone()),
+        scene: Arc::new(before_resolver.scene.clone()),
+    };
+    let resolved_selected = crate::keycap_size_logic::resolved_selected_keycap_ids(
+        &accepted_snap.document,
+        std::slice::from_ref(&partner_key_id),
+        &crate::keycap_size_logic::placements(
+            &accepted_snap.document,
+            &accepted_snap.scene.matrix_scenes,
+            "board",
+        ),
+    );
+    assert_eq!(resolved_selected, BTreeSet::from([source_key_id.clone()]));
+    let Resolution::Submit(edit) = crate::keycap_size_logic::resize_resolver_for(
+        &before_resolver.document,
+        "board".into(),
+        vec![partner_key_id.clone()],
+        point(2.25, 1.0),
+        Some(ResizeAxis::X),
+    )
+    .resolve(&accepted_snap) else {
+        panic!("expected derived partner selection to submit resize on authored source");
+    };
+    let via_partner = engine
+        .commit_edit(EditCommand {
+            base_revision: before_resolver.document.revision,
+            transaction_id: "resize-via-partner".into(),
+            phase: EditPhase::Commit,
+            target_ids: edit.target_ids,
+            operation: edit.operation,
+        })
+        .expect("Core accepts resolver edit triggered by partner key selection");
+    let resolved_via_partner = boardstudio_application::resolved_document(&via_partner.document);
+    assert_eq!(
+        resolved_via_partner
+            .parts
+            .iter()
+            .find(|p| p.id == partner_key_id)
+            .unwrap()
+            .keycap,
+        Some(point(41.75, 18.0))
+    );
+
+    // Local derived key must NOT map to or resize the authored source key.
+    let local_doc = engine
+        .commit_edit(EditCommand {
+            base_revision: via_partner.document.revision,
+            transaction_id: "make-local".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![partner_key_id.clone()],
+            operation: EditOperation::SetHalfException {
+                pair_id: "pair-1".into(),
+                kind: boardstudio_model::model::MirroredItemKind::Part,
+                mirror_id: partner_key_id.clone(),
+                state: boardstudio_model::model::HalfExceptionState::Local,
+            },
+        })
+        .expect("make partner key local");
+    assert_eq!(
+        crate::keycap_size_logic::authored_keycap_id(&local_doc.document, &partner_key_id),
+        None
+    );
+    let local_snap = AcceptedSnapshot {
+        token: SnapshotToken(3),
+        session_epoch: SessionEpoch(1),
+        document: Arc::new(local_doc.document.clone()),
+        scene: Arc::new(local_doc.scene.clone()),
+    };
+    assert!(matches!(
+        crate::keycap_size_logic::resize_resolver_for(
+            &local_doc.document,
+            "board".into(),
+            vec![partner_key_id],
+            point(1.5, 1.0),
+            Some(ResizeAxis::X),
+        )
+        .resolve(&local_snap),
+        Resolution::Retire(_)
+    ));
 }

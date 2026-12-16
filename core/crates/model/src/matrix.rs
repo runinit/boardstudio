@@ -1,5 +1,14 @@
 pub mod kernel;
 pub mod splay;
+pub const OVERRIDE_PROPERTY: &str = "layoutOverride";
+pub const LAYOUT_OVERRIDE: &str = "layoutOverride";
+
+pub fn mark_layout_override(part: &mut crate::model::Part) {
+    part.properties
+        .get_or_insert_with(Default::default)
+        .insert(LAYOUT_OVERRIDE.into(), serde_json::json!(1));
+}
+
 pub fn member_id(matrix: &str, row: u32, column: u32) -> String {
     format!("matrix/{matrix}/r{row}c{column}")
 }

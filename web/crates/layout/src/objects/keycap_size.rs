@@ -5,7 +5,7 @@ use boardstudio_application::{Durability, Lifecycle, ReadModel};
 use boardstudio_model::model::Vec2;
 use boardstudio_web_layout_core::keycap_resize::ResizeAxis;
 use boardstudio_web_layout_core::keycap_size_logic::{
-    overlap_references, placements, quarter, resize_resolver_for, selected_keycap_ids,
+    overlap_references, placements, quarter, resize_resolver_for, resolved_selected_keycap_ids,
 };
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
@@ -171,7 +171,11 @@ fn project(
     // The tree context identifies the current Inspector section, but Ctrl/Shift canvas
     // selection can contain parts that are not members of the last hit context. Use the
     // accepted selected IDs as the authority, matching React's selectedKeycaps projection.
-    let selected_set = selected_keycap_ids(&model.selected_part_ids, &placement_list);
+    let selected_set = resolved_selected_keycap_ids(
+        &snapshot.document,
+        &model.selected_part_ids,
+        &placement_list,
+    );
     let overlap_references =
         overlap_references(&snapshot.document.parts, &placement_list, &selected_set);
     let items: Vec<_> = placement_list

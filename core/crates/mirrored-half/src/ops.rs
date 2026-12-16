@@ -252,8 +252,21 @@ pub fn unlink_pair(doc: &mut ProjectDoc, pair_id: &str) -> Result<Vec<String>, S
         .iter()
         .position(|pair| pair.id == pair_id)
         .ok_or("Unknown mirror pair")?;
+    let pair = &doc.mirrored_pairs[index];
+    let mut overridden_targets = std::collections::BTreeSet::new();
+    for item in &pair.overrides {
+        match &item.state {
+            MirrorOverride::Local(part) => {
+                overridden_targets.insert(part.id.clone());
+            }
+            MirrorOverride::CompanionPose(_) => {
+                overridden_targets.insert(mirrored_part_id(doc, pair, &item.source_id));
+            }
+            MirrorOverride::Omitted => {}
+        }
+    }
     let mut isolated = doc.clone();
-    isolated.mirrored_pairs = vec![doc.mirrored_pairs[index].clone()];
+    isolated.mirrored_pairs = vec![pair.clone()];
     let resolved = project_document(&isolated);
     let projected = resolved.geometry();
     doc.parts.clone_from(&projected.parts);
@@ -266,6 +279,23 @@ pub fn unlink_pair(doc: &mut ProjectDoc, pair_id: &str) -> Result<Vec<String>, S
     doc.hardware.clone_from(&projected.hardware);
     doc.boards.clone_from(&projected.boards);
     doc.layouts.clone_from(&projected.layouts);
+    if !overridden_targets.is_empty() {
+        let matrix_member = |part_id: &str| {
+            doc.matrices.iter().any(|matrix| {
+                matrix.part_ids.iter().any(|key_id| {
+                    key_id == part_id
+                        || part_id
+                            .strip_prefix(key_id)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+            })
+        };
+        for part in &mut doc.parts {
+            if overridden_targets.contains(&part.id) && matrix_member(&part.id) {
+                boardstudio_model::matrix::mark_layout_override(part);
+            }
+        }
+    }
     doc.mirrored_pairs.remove(index);
     Ok(vec![pair_id.into()])
 }

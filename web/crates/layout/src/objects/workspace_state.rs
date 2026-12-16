@@ -100,6 +100,7 @@ pub struct MirroredPairOwner {
     pub board_id: String,
     pub snapshot_token: SnapshotToken,
     pub revision: u64,
+    pub opening_id: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

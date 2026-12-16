@@ -134,9 +134,11 @@ impl MatrixTransformController {
         let scope = self.runtime.0.scope().filter(|s| s == &selected.scope)?;
         let snapshot = self.runtime.0.model().accepted?;
         let matrix_id = selected_matrix_id(selected)?;
-        let matrix = matrix_by_id(&snapshot.document, matrix_id)?;
+        let resolved = boardstudio_application::resolved_document(&snapshot.document);
+        let matrix = matrix_by_id(&resolved, matrix_id)?;
         let fields = transform_fields(
-            &snapshot,
+            &resolved,
+            &snapshot.scene.matrix_scenes,
             &scope.board_id,
             &selected.context,
             matrix,
@@ -314,7 +316,15 @@ impl MatrixTransformController {
         let affect = (self.splay_affect)();
         let cat = self.catalogue.read().clone();
         let resolver = match (field, &value, &context) {
-            (Field::DeleteSelection, _, TreeContext::Key { .. }) => resolver(move |_| {
+            (Field::DeleteSelection, _, TreeContext::Key { .. }) => resolver(move |accepted| {
+                if boardstudio_model::mirrored_half::derived_matrix(&accepted.document, &matrix_id)
+                    .is_some()
+                {
+                    return Resolution::Retire(
+                        "This matrix follows its linked source half. Edit the source half or unlink the pair."
+                            .into(),
+                    );
+                }
                 let op = EditOperation::RemoveMatrixCells {
                     matrix_id: matrix_id.clone(),
                     cells: cells.clone(),

@@ -529,3 +529,220 @@ fn keymap_and_keycap_edits_address_linked_mirror_keys_without_unlocking_geometry
     );
     assert!(matches!(unknown, Err(message) if message.contains("Unknown key")));
 }
+
+#[test]
+fn unlink_preserves_local_matrix_key_pose_across_settlement_undo_and_redo() {
+    use boardstudio_core_engine::model::{Layout, Matrix, MatrixCell, MirroredItemKind, Pose2};
+    use boardstudio_core_mirrored_half::{MirrorDestination, MirroredPair};
+
+    let mut doc = ProjectDoc::empty("mirror-matrix", "Mirror Matrix");
+    let mut v = serde_json::to_value(doc).unwrap();
+    v["boards"] = json!([{
+        "id": "board", "name": "Board", "partIds": [], "outlineIds": [], "netIds": [], "thickness": 1.6
+    }]);
+    v["definitions"] = json!([
+        {"id":"switch","name":"Switch","kind":"switch","courtyard":[],"pads":[]}
+    ]);
+    doc = serde_json::from_value(v).unwrap();
+    let mut engine = CoreEngine::new();
+    engine.open(doc).expect("open empty doc");
+    let created = engine
+        .commit_edit(EditCommand {
+            base_revision: 0,
+            transaction_id: "create-matrix".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec!["m-left".into()],
+            operation: EditOperation::SetMatrix {
+                matrix: Matrix {
+                    id: "m-left".into(),
+                    name: None,
+                    rows: 1,
+                    columns: 1,
+                    pitch: Vec2 { x: 19.0, y: 19.0 },
+                    origin: Vec2 { x: -40.0, y: 0.0 },
+                    definition_id: "switch".into(),
+                    part_ids: vec![],
+                    board_id: Some("board".into()),
+                    mirror: None,
+                    rotation: None,
+                    edge_gap: None,
+                    diode_direction: None,
+                    column_layout: vec![],
+                    row_layout: vec![],
+                    anchor: None,
+                    cells: vec![MatrixCell {
+                        shift: None,
+                        bend: None,
+                        deleted: false,
+                        row: 0,
+                        column: 0,
+                        enabled: true,
+                        definition_id: None,
+                        variant: None,
+                        offset: None,
+                        rotation: None,
+                        assemblies: vec![],
+                        assemblies_local: None,
+                    }],
+                },
+                definitions: None,
+            },
+        })
+        .expect("create matrix");
+    let mut paired = created.document;
+    paired.layouts = vec![
+        Layout {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["m-left".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+        Layout {
+            id: "right".into(),
+            name: "Right".into(),
+            board_id: "board".into(),
+            matrix_ids: vec![],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+    ];
+    paired.mirrored_pairs.push(MirroredPair {
+        id: "pair-1".into(),
+        source: MirrorDestination::SameBoardLayout("left".into()),
+        destination: MirrorDestination::SameBoardLayout("right".into()),
+        mapping: Pose2 {
+            at: Vec2 { x: 100.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        overrides: vec![],
+    });
+    let reopened = engine.open(paired).expect("reopen paired matrix");
+    let source_key = reopened.document.matrices[0].part_ids[0].clone();
+    let local_key = reopened
+        .scene
+        .transforms
+        .iter()
+        .find(|p| p.id != source_key)
+        .expect("mirrored matrix key transform")
+        .id
+        .clone();
+    let rev = engine
+        .commit_edit(EditCommand {
+            base_revision: reopened.document.revision,
+            transaction_id: "make-local".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![local_key.clone()],
+            operation: EditOperation::SetHalfException {
+                pair_id: "pair-1".into(),
+                kind: MirroredItemKind::Part,
+                mirror_id: local_key.clone(),
+                state: boardstudio_core_engine::model::HalfExceptionState::Local,
+            },
+        })
+        .expect("make mirror key local")
+        .document
+        .revision;
+    let rev = engine
+        .commit_edit(EditCommand {
+            base_revision: rev,
+            transaction_id: "move-local".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![local_key.clone()],
+            operation: EditOperation::MoveParts {
+                positions: vec![Position {
+                    id: local_key.clone(),
+                    at: Vec2 { x: 155.5, y: 23.25 },
+                }],
+            },
+        })
+        .expect("move local key")
+        .document
+        .revision;
+    let moved_rotated = engine
+        .commit_edit(EditCommand {
+            base_revision: rev,
+            transaction_id: "rotate-local".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![local_key.clone()],
+            operation: EditOperation::SetPartRotation {
+                part_id: local_key.clone(),
+                rotation: 37.5,
+            },
+        })
+        .expect("rotate local key");
+    let expected_pose = Pose2 {
+        at: Vec2 { x: 155.5, y: 23.25 },
+        rotation: 37.5,
+    };
+
+    let unlinked = engine
+        .commit_edit(EditCommand {
+            base_revision: moved_rotated.document.revision,
+            transaction_id: "unlink".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec!["pair-1".into()],
+            operation: EditOperation::UnlinkHalves {
+                pair_id: "pair-1".into(),
+            },
+        })
+        .expect("unlink halves with local key");
+    assert!(unlinked.document.mirrored_pairs.is_empty());
+    assert_eq!(
+        unlinked
+            .document
+            .parts
+            .iter()
+            .find(|p| p.id == local_key)
+            .unwrap()
+            .pose,
+        expected_pose
+    );
+    assert_eq!(
+        unlinked
+            .scene
+            .transforms
+            .iter()
+            .find(|p| p.id == local_key)
+            .unwrap()
+            .pose,
+        expected_pose
+    );
+
+    let undone = engine.undo().expect("undo unlink");
+    assert_eq!(undone.document.mirrored_pairs.len(), 1);
+    assert_eq!(
+        undone
+            .scene
+            .transforms
+            .iter()
+            .find(|p| p.id == local_key)
+            .unwrap()
+            .pose,
+        expected_pose
+    );
+
+    let redone = engine.redo().expect("redo unlink");
+    assert!(redone.document.mirrored_pairs.is_empty());
+    assert_eq!(
+        redone
+            .document
+            .parts
+            .iter()
+            .find(|p| p.id == local_key)
+            .unwrap()
+            .pose,
+        expected_pose
+    );
+    assert_eq!(
+        redone
+            .scene
+            .transforms
+            .iter()
+            .find(|p| p.id == local_key)
+            .unwrap()
+            .pose,
+        expected_pose
+    );
+}
