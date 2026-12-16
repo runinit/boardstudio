@@ -662,12 +662,81 @@ fn collect_board_edges(contours: Option<&[Contour]>) -> Vec<BoardEdgeSeg> {
     edges
 }
 
-fn update_axis(best: &mut Option<AxisCandidate>, candidate: AxisCandidate) {
-    if best
-        .as_ref()
-        .is_none_or(|current| candidate.better_than(current))
-    {
-        *best = Some(candidate);
+#[derive(Clone, Copy)]
+enum SnapAxis {
+    X,
+    Y,
+}
+
+impl SnapAxis {
+    // Work in (snap coordinate, transverse coordinate). Swapping twice returns world XY.
+    fn orient(self, point: Vec2) -> Vec2 {
+        match self {
+            Self::X => point,
+            Self::Y => Vec2 {
+                x: point.y,
+                y: point.x,
+            },
+        }
+    }
+
+    fn spans(self, bounds: Bounds) -> ([f64; 2], [f64; 2]) {
+        let x = [bounds.min_x, bounds.max_x];
+        let y = [bounds.min_y, bounds.max_y];
+        match self {
+            Self::X => (x, y),
+            Self::Y => (y, x),
+        }
+    }
+}
+
+impl BoardEdgeSeg {
+    fn normal_axis(&self) -> Option<SnapAxis> {
+        if self.normal.x.abs() > 0.9999 {
+            Some(SnapAxis::X)
+        } else if self.normal.y.abs() > 0.9999 {
+            Some(SnapAxis::Y)
+        } else {
+            None
+        }
+    }
+
+    fn at(&self, distance: f64) -> Vec2 {
+        Vec2 {
+            x: self.a.x + self.tangent.x * distance,
+            y: self.a.y + self.tangent.y * distance,
+        }
+    }
+}
+
+impl SnapPlan {
+    fn consider_axis(
+        &mut self,
+        axis: SnapAxis,
+        priority: AxisPriority,
+        delta: f64,
+        tolerance: f64,
+        line: impl FnOnce() -> SnapGuideLine,
+    ) {
+        let dist = delta.abs();
+        if dist <= tolerance {
+            let best = match axis {
+                SnapAxis::X => &mut self.best_x,
+                SnapAxis::Y => &mut self.best_y,
+            };
+            let candidate = AxisCandidate {
+                priority,
+                delta,
+                dist,
+                line: line(),
+            };
+            if best
+                .as_ref()
+                .is_none_or(|current| candidate.better_than(current))
+            {
+                *best = Some(candidate);
+            }
+        }
     }
 }
 
@@ -710,11 +779,7 @@ fn plan_port_and_board_edges(
                 let rel_x = port.at.x - edge.a.x;
                 let rel_y = port.at.y - edge.a.y;
                 let s = rel_x * edge.tangent.x + rel_y * edge.tangent.y;
-                let clamped_s = s.clamp(0.0, edge.len);
-                let closest = Vec2 {
-                    x: edge.a.x + edge.tangent.x * clamped_s,
-                    y: edge.a.y + edge.tangent.y * clamped_s,
-                };
+                let closest = edge.at(s.clamp(0.0, edge.len));
                 if (port.at.x - closest.x).hypot(port.at.y - closest.y) > tolerance {
                     continue;
                 }
@@ -723,46 +788,15 @@ fn plan_port_and_board_edges(
                 if signed_perp.abs() > tolerance {
                     continue;
                 }
-                let t0 = s.min(0.0);
-                let t1 = s.max(edge.len);
-                let line = SnapGuideLine {
-                    from: Vec2 {
-                        x: edge.a.x + edge.tangent.x * t0,
-                        y: edge.a.y + edge.tangent.y * t0,
-                    },
-                    to: Vec2 {
-                        x: edge.a.x + edge.tangent.x * t1,
-                        y: edge.a.y + edge.tangent.y * t1,
-                    },
+                let line = || SnapGuideLine {
+                    from: edge.at(s.min(0.0)),
+                    to: edge.at(s.max(edge.len)),
                     kind: SnapGuideKind::PortFlush,
                     label: format!("{} flush with board edge", port.label),
                 };
-                if edge.normal.x.abs() > 0.9999 {
-                    let delta = edge.a.x - port.at.x;
-                    if delta.abs() <= tolerance {
-                        update_axis(
-                            &mut plan.best_x,
-                            AxisCandidate {
-                                priority: AxisPriority::PortFlush,
-                                delta,
-                                dist: delta.abs(),
-                                line,
-                            },
-                        );
-                    }
-                } else if edge.normal.y.abs() > 0.9999 {
-                    let delta = edge.a.y - port.at.y;
-                    if delta.abs() <= tolerance {
-                        update_axis(
-                            &mut plan.best_y,
-                            AxisCandidate {
-                                priority: AxisPriority::PortFlush,
-                                delta,
-                                dist: delta.abs(),
-                                line,
-                            },
-                        );
-                    }
+                if let Some(axis) = edge.normal_axis() {
+                    let delta = axis.orient(edge.a).x - axis.orient(port.at).x;
+                    plan.consider_axis(axis, AxisPriority::PortFlush, delta, tolerance, line);
                 } else {
                     update_angled(
                         &mut plan.angled,
@@ -774,7 +808,7 @@ fn plan_port_and_board_edges(
                                 y: edge.normal.y * signed_perp,
                             },
                             dist: signed_perp.abs(),
-                            line,
+                            line: line(),
                         },
                     );
                 }
@@ -785,72 +819,32 @@ fn plan_port_and_board_edges(
 
     // Non-port parts: allow bounding edges flush/parallel to straight board-outline edges.
     for edge in board_edges {
-        if edge.normal.x.abs() > 0.9999 {
-            let edge_min_y = edge.a.y.min(edge.b.y);
-            let edge_max_y = edge.a.y.max(edge.b.y);
-            if moving_bounds.max_y + tolerance >= edge_min_y
-                && moving_bounds.min_y - tolerance <= edge_max_y
-            {
-                let ex = edge.a.x;
-                let line = SnapGuideLine {
-                    from: Vec2 {
-                        x: ex,
-                        y: edge_min_y.min(moving_bounds.min_y),
-                    },
-                    to: Vec2 {
-                        x: ex,
-                        y: edge_max_y.max(moving_bounds.max_y),
-                    },
-                    kind: SnapGuideKind::BoardEdge,
-                    label: "Board edge".into(),
-                };
-                for edge_x in [moving_bounds.min_x, moving_bounds.max_x] {
-                    let delta = ex - edge_x;
-                    if delta.abs() <= tolerance {
-                        update_axis(
-                            &mut plan.best_x,
-                            AxisCandidate {
-                                priority: AxisPriority::BoardEdge,
-                                delta,
-                                dist: delta.abs(),
-                                line: line.clone(),
-                            },
-                        );
-                    }
-                }
-            }
-        } else if edge.normal.y.abs() > 0.9999 {
-            let edge_min_x = edge.a.x.min(edge.b.x);
-            let edge_max_x = edge.a.x.max(edge.b.x);
-            if moving_bounds.max_x + tolerance >= edge_min_x
-                && moving_bounds.min_x - tolerance <= edge_max_x
-            {
-                let ey = edge.a.y;
-                let line = SnapGuideLine {
-                    from: Vec2 {
-                        x: edge_min_x.min(moving_bounds.min_x),
-                        y: ey,
-                    },
-                    to: Vec2 {
-                        x: edge_max_x.max(moving_bounds.max_x),
-                        y: ey,
-                    },
-                    kind: SnapGuideKind::BoardEdge,
-                    label: "Board edge".into(),
-                };
-                for edge_y in [moving_bounds.min_y, moving_bounds.max_y] {
-                    let delta = ey - edge_y;
-                    if delta.abs() <= tolerance {
-                        update_axis(
-                            &mut plan.best_y,
-                            AxisCandidate {
-                                priority: AxisPriority::BoardEdge,
-                                delta,
-                                dist: delta.abs(),
-                                line: line.clone(),
-                            },
-                        );
-                    }
+        if let Some(axis) = edge.normal_axis() {
+            let a = axis.orient(edge.a);
+            let b = axis.orient(edge.b);
+            let (sides, [low, high]) = axis.spans(moving_bounds);
+            let edge_min = a.y.min(b.y);
+            let edge_max = a.y.max(b.y);
+            if high + tolerance >= edge_min && low - tolerance <= edge_max {
+                for side in sides {
+                    plan.consider_axis(
+                        axis,
+                        AxisPriority::BoardEdge,
+                        a.x - side,
+                        tolerance,
+                        || SnapGuideLine {
+                            from: axis.orient(Vec2 {
+                                x: a.x,
+                                y: edge_min.min(low),
+                            }),
+                            to: axis.orient(Vec2 {
+                                x: a.x,
+                                y: edge_max.max(high),
+                            }),
+                            kind: SnapGuideKind::BoardEdge,
+                            label: "Board edge".into(),
+                        },
+                    );
                 }
             }
         } else if moving_poly.len() >= 2 {
@@ -894,14 +888,8 @@ fn plan_port_and_board_edges(
                         },
                         dist: signed_perp.abs(),
                         line: SnapGuideLine {
-                            from: Vec2 {
-                                x: edge.a.x + edge.tangent.x * t0,
-                                y: edge.a.y + edge.tangent.y * t0,
-                            },
-                            to: Vec2 {
-                                x: edge.a.x + edge.tangent.x * t1,
-                                y: edge.a.y + edge.tangent.y * t1,
-                            },
+                            from: edge.at(t0),
+                            to: edge.at(t1),
                             kind: SnapGuideKind::BoardEdge,
                             label: "Board edge".into(),
                         },
@@ -927,194 +915,58 @@ fn plan_alignment_and_gap(
     gap: Option<f64>,
     plan: &mut SnapPlan,
 ) {
-    let moving_bounds = moving.bounds;
-    let span_y_min = moving_bounds.min_y.min(target_bounds.min_y);
-    let span_y_max = moving_bounds.max_y.max(target_bounds.max_y);
-    let span_x_min = moving_bounds.min_x.min(target_bounds.min_x);
-    let span_x_max = moving_bounds.max_x.max(target_bounds.max_x);
-
-    // 1D X bounding edge alignments (left/right to left/right) and center-to-center.
-    for mx in [moving_bounds.min_x, moving_bounds.max_x] {
-        for tx in [target_bounds.min_x, target_bounds.max_x] {
-            let delta = tx - mx;
-            if delta.abs() <= tolerance {
-                update_axis(
-                    &mut plan.best_x,
-                    AxisCandidate {
-                        priority: AxisPriority::Alignment,
-                        delta,
-                        dist: delta.abs(),
-                        line: SnapGuideLine {
-                            from: Vec2 {
-                                x: tx,
-                                y: span_y_min,
-                            },
-                            to: Vec2 {
-                                x: tx,
-                                y: span_y_max,
-                            },
-                            kind: SnapGuideKind::AlignmentX,
-                            label: format!("{} · align X", target.reference),
-                        },
-                    },
-                );
+    let gap = gap.filter(|_| moving.axis_aligned && axis_aligned(target_poly));
+    for (axis, kind, name) in [
+        (SnapAxis::X, SnapGuideKind::AlignmentX, "X"),
+        (SnapAxis::Y, SnapGuideKind::AlignmentY, "Y"),
+    ] {
+        let (sides, [low, high]) = axis.spans(moving.bounds);
+        let (targets, [target_low, target_high]) = axis.spans(target_bounds);
+        let point = |x, y| axis.orient(Vec2 { x, y });
+        let mut align = |from: f64, to: f64, label: &str| {
+            plan.consider_axis(axis, AxisPriority::Alignment, to - from, tolerance, || {
+                SnapGuideLine {
+                    from: point(to, low.min(target_low)),
+                    to: point(to, high.max(target_high)),
+                    kind,
+                    label: format!("{} · {label} {name}", target.reference),
+                }
+            });
+        };
+        // Equal-distance ties go to the last candidate, so consider centers last.
+        for side in sides {
+            for target_side in targets {
+                align(side, target_side, "align");
             }
         }
-    }
-    let center_dx = target.pose.at.x - moving.part.pose.at.x;
-    if center_dx.abs() <= tolerance {
-        update_axis(
-            &mut plan.best_x,
-            AxisCandidate {
-                priority: AxisPriority::Alignment,
-                delta: center_dx,
-                dist: center_dx.abs(),
-                line: SnapGuideLine {
-                    from: Vec2 {
-                        x: target.pose.at.x,
-                        y: span_y_min,
-                    },
-                    to: Vec2 {
-                        x: target.pose.at.x,
-                        y: span_y_max,
-                    },
-                    kind: SnapGuideKind::AlignmentX,
-                    label: format!("{} · center X", target.reference),
-                },
-            },
+        align(
+            axis.orient(moving.part.pose.at).x,
+            axis.orient(target.pose.at).x,
+            "center",
         );
-    }
 
-    // 1D Y bounding edge alignments (bottom/top to bottom/top) and center-to-center.
-    for my in [moving_bounds.min_y, moving_bounds.max_y] {
-        for ty in [target_bounds.min_y, target_bounds.max_y] {
-            let delta = ty - my;
-            if delta.abs() <= tolerance {
-                update_axis(
-                    &mut plan.best_y,
-                    AxisCandidate {
-                        priority: AxisPriority::Alignment,
-                        delta,
-                        dist: delta.abs(),
-                        line: SnapGuideLine {
-                            from: Vec2 {
-                                x: span_x_min,
-                                y: ty,
-                            },
-                            to: Vec2 {
-                                x: span_x_max,
-                                y: ty,
-                            },
-                            kind: SnapGuideKind::AlignmentY,
-                            label: format!("{} · align Y", target.reference),
-                        },
-                    },
-                );
-            }
-        }
-    }
-    let center_dy = target.pose.at.y - moving.part.pose.at.y;
-    if center_dy.abs() <= tolerance {
-        update_axis(
-            &mut plan.best_y,
-            AxisCandidate {
-                priority: AxisPriority::Alignment,
-                delta: center_dy,
-                dist: center_dy.abs(),
-                line: SnapGuideLine {
-                    from: Vec2 {
-                        x: span_x_min,
-                        y: target.pose.at.y,
-                    },
-                    to: Vec2 {
-                        x: span_x_max,
-                        y: target.pose.at.y,
-                    },
-                    kind: SnapGuideKind::AlignmentY,
-                    label: format!("{} · center Y", target.reference),
-                },
-            },
-        );
-    }
-
-    // Envelope gap snapping (axis-aligned envelopes).
-    let Some(gap) = gap else {
-        return;
-    };
-    if !moving.axis_aligned || !axis_aligned(target_poly) {
-        return;
-    }
-    if moving_bounds.max_y.min(target_bounds.max_y) > moving_bounds.min_y.max(target_bounds.min_y) {
-        let y = (moving_bounds.min_y.max(target_bounds.min_y)
-            + moving_bounds.max_y.min(target_bounds.max_y))
-            / 2.0;
-        for (from_x, to_x, gap_from_x, gap_to_x) in [
-            (
-                moving_bounds.min_x,
-                target_bounds.max_x + gap,
-                target_bounds.max_x,
-                target_bounds.max_x + gap,
-            ),
-            (
-                moving_bounds.max_x,
-                target_bounds.min_x - gap,
-                target_bounds.min_x - gap,
-                target_bounds.min_x,
-            ),
-        ] {
-            let delta = to_x - from_x;
-            if delta.abs() <= tolerance {
-                update_axis(
-                    &mut plan.best_x,
-                    AxisCandidate {
-                        priority: AxisPriority::EnvelopeGap,
-                        delta,
-                        dist: delta.abs(),
-                        line: SnapGuideLine {
-                            from: Vec2 { x: gap_from_x, y },
-                            to: Vec2 { x: gap_to_x, y },
-                            kind: SnapGuideKind::EnvelopeGap,
-                            label: format!("{} · envelope gap {gap:.2} mm", target.reference),
-                        },
-                    },
-                );
-            }
-        }
-    }
-    if moving_bounds.max_x.min(target_bounds.max_x) > moving_bounds.min_x.max(target_bounds.min_x) {
-        let x = (moving_bounds.min_x.max(target_bounds.min_x)
-            + moving_bounds.max_x.min(target_bounds.max_x))
-            / 2.0;
-        for (from_y, to_y, gap_from_y, gap_to_y) in [
-            (
-                moving_bounds.min_y,
-                target_bounds.max_y + gap,
-                target_bounds.max_y,
-                target_bounds.max_y + gap,
-            ),
-            (
-                moving_bounds.max_y,
-                target_bounds.min_y - gap,
-                target_bounds.min_y - gap,
-                target_bounds.min_y,
-            ),
-        ] {
-            let delta = to_y - from_y;
-            if delta.abs() <= tolerance {
-                update_axis(
-                    &mut plan.best_y,
-                    AxisCandidate {
-                        priority: AxisPriority::EnvelopeGap,
-                        delta,
-                        dist: delta.abs(),
-                        line: SnapGuideLine {
-                            from: Vec2 { x, y: gap_from_y },
-                            to: Vec2 { x, y: gap_to_y },
-                            kind: SnapGuideKind::EnvelopeGap,
-                            label: format!("{} · envelope gap {gap:.2} mm", target.reference),
-                        },
-                    },
-                );
+        // Envelope gaps require positive overlap transverse to the snap axis.
+        let overlap_min = low.max(target_low);
+        let overlap_max = high.min(target_high);
+        if let Some(gap) = gap
+            && overlap_max > overlap_min
+        {
+            let mid = (overlap_min + overlap_max) / 2.0;
+            let [left, right] = targets;
+            let after = right + gap;
+            let before = left - gap;
+            for (delta, start, end) in [
+                (after - sides[0], right, after),
+                (before - sides[1], before, left),
+            ] {
+                plan.consider_axis(axis, AxisPriority::EnvelopeGap, delta, tolerance, || {
+                    SnapGuideLine {
+                        from: point(start, mid),
+                        to: point(end, mid),
+                        kind: SnapGuideKind::EnvelopeGap,
+                        label: format!("{} · envelope gap {gap:.2} mm", target.reference),
+                    }
+                });
             }
         }
     }
@@ -1389,13 +1241,16 @@ fn resolve_single_shot_plan(
     plan: SnapPlan,
     is_non_axis_rotated: bool,
 ) -> Option<SnapGuide> {
+    let single_guide = |delta: Vec2, line| {
+        let at = Vec2 {
+            x: origin_at.x + delta.x,
+            y: origin_at.y + delta.y,
+        };
+        make_snap_guide(at, vec![line])
+    };
     if let Some(priority) = plan.priority() {
         if let SnapPriority::AngledPort(angled) = priority {
-            let at = Vec2 {
-                x: origin_at.x + angled.delta.x,
-                y: origin_at.y + angled.delta.y,
-            };
-            return Some(make_snap_guide(at, vec![angled.line.clone()]));
+            return Some(single_guide(angled.delta, angled.line.clone()));
         }
         return combine_axes_within_tolerance(origin_at, tolerance, plan.best_x, plan.best_y);
     }
@@ -1411,49 +1266,21 @@ fn resolve_single_shot_plan(
         }
     }
 
-    if let Some(angled) = &plan.angled {
-        let axes_guide = combine_axes_within_tolerance(
-            origin_at,
-            tolerance,
-            plan.best_x.clone(),
-            plan.best_y.clone(),
-        );
-        let axes_dist = axes_guide
-            .as_ref()
-            .map(|g| (g.at.x - origin_at.x).hypot(g.at.y - origin_at.y));
-        if axes_dist.is_none_or(|d| angled.dist < d) {
-            let at = Vec2 {
-                x: origin_at.x + angled.delta.x,
-                y: origin_at.y + angled.delta.y,
-            };
-            return Some(make_snap_guide(at, vec![angled.line.clone()]));
-        }
+    let axes = combine_axes_within_tolerance(origin_at, tolerance, plan.best_x, plan.best_y);
+    let axes_dist = axes
+        .as_ref()
+        .map(|g| (g.at.x - origin_at.x).hypot(g.at.y - origin_at.y));
+    if let Some(angled) = plan.angled
+        && axes_dist.is_none_or(|d| angled.dist < d)
+    {
+        return Some(single_guide(angled.delta, angled.line));
     }
-
-    let axes_guide = combine_axes_within_tolerance(origin_at, tolerance, plan.best_x, plan.best_y);
-    match (&plan.point, axes_guide) {
-        (Some(point), Some(axes)) => {
-            let axes_dist = (axes.at.x - origin_at.x).hypot(axes.at.y - origin_at.y);
-            if point.dist < axes_dist - 1e-6 {
-                let at = Vec2 {
-                    x: origin_at.x + point.delta.x,
-                    y: origin_at.y + point.delta.y,
-                };
-                Some(make_snap_guide(at, vec![point.line.clone()]))
-            } else {
-                Some(axes)
-            }
-        }
-        (Some(point), None) => {
-            let at = Vec2 {
-                x: origin_at.x + point.delta.x,
-                y: origin_at.y + point.delta.y,
-            };
-            Some(make_snap_guide(at, vec![point.line.clone()]))
-        }
-        (None, Some(axes)) => Some(axes),
-        (None, None) => None,
+    if let Some(point) = plan.point
+        && axes_dist.is_none_or(|d| point.dist < d - 1e-6)
+    {
+        return Some(single_guide(point.delta, point.line));
     }
+    axes
 }
 
 fn resolve_collinear_delta(
@@ -1500,46 +1327,24 @@ fn combine_axes_within_tolerance(
     best_x: Option<AxisCandidate>,
     best_y: Option<AxisCandidate>,
 ) -> Option<SnapGuide> {
-    match (best_x, best_y) {
-        (Some(cx), Some(cy)) => {
-            if cx.delta.hypot(cy.delta) <= tolerance {
-                let at = Vec2 {
-                    x: origin_at.x + cx.delta,
-                    y: origin_at.y + cy.delta,
-                };
-                Some(make_snap_guide(at, vec![cx.line, cy.line]))
-            } else if cx.priority < cy.priority
-                || (cx.priority == cy.priority && cx.dist <= cy.dist)
-            {
-                let at = Vec2 {
-                    x: origin_at.x + cx.delta,
-                    y: origin_at.y,
-                };
-                Some(make_snap_guide(at, vec![cx.line]))
-            } else {
-                let at = Vec2 {
-                    x: origin_at.x,
-                    y: origin_at.y + cy.delta,
-                };
-                Some(make_snap_guide(at, vec![cy.line]))
-            }
+    let mut at = origin_at;
+    let lines = match (best_x, best_y) {
+        (Some(cx), Some(cy)) if cx.delta.hypot(cy.delta) <= tolerance => {
+            at.x += cx.delta;
+            at.y += cy.delta;
+            vec![cx.line, cy.line]
         }
-        (Some(cx), None) => {
-            let at = Vec2 {
-                x: origin_at.x + cx.delta,
-                y: origin_at.y,
-            };
-            Some(make_snap_guide(at, vec![cx.line]))
+        (Some(cx), cy) if cy.as_ref().is_none_or(|y| cx.better_than(y)) => {
+            at.x += cx.delta;
+            vec![cx.line]
         }
-        (None, Some(cy)) => {
-            let at = Vec2 {
-                x: origin_at.x,
-                y: origin_at.y + cy.delta,
-            };
-            Some(make_snap_guide(at, vec![cy.line]))
+        (_, Some(cy)) => {
+            at.y += cy.delta;
+            vec![cy.line]
         }
-        (None, None) => None,
-    }
+        _ => return None,
+    };
+    Some(make_snap_guide(at, lines))
 }
 
 /// Options captured at gesture start and updated only for the live Alt modifier.
@@ -2111,24 +1916,21 @@ mod tests {
         doc
     }
 
-    fn drag_sample(
+    fn drag_first_part(
         doc: &ProjectDoc,
-        id: &str,
-        start_at: Vec2,
         raw_at: Vec2,
         alt: bool,
         state: &mut MagneticSnapState,
         contours: Option<&[Contour]>,
     ) -> (Vec2, Option<SnapGuide>) {
-        let start = vec![Position {
-            id: id.into(),
-            at: start_at,
-        }];
-        let raw = vec![Position {
-            id: id.into(),
-            at: raw_at,
-        }];
-        let targets = [id.to_string()];
+        let moving = &doc.parts[0];
+        let position = |at| Position {
+            id: moving.id.clone(),
+            at,
+        };
+        let start = [position(moving.pose.at)];
+        let raw = vec![position(raw_at)];
+        let targets = [moving.id.clone()];
         let (positions, guide) = normalize_drag_with_contours(
             doc,
             &start,
@@ -2149,6 +1951,27 @@ mod tests {
         (positions[0].at, guide)
     }
 
+    fn power_switch_def() -> PartDefinition {
+        serde_json::from_value(json!({
+            "id": "pwr",
+            "name": "Power Switch",
+            "kind": "passive",
+            "courtyard": rect_courtyard(6.0, 8.8),
+            "pads": [],
+            "portInterfaces": [{
+                "id": "power-switch",
+                "label": "Power switch",
+                "at": { "x": 2.845, "y": 0.0 },
+                "out": { "x": 1.0, "y": 0.0 },
+                "width": 7.0,
+                "zBottom": 0.0,
+                "height": 2.5,
+                "cornerRadius": 0.5
+            }]
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn independent_x_and_y_collinear_snapping_allows_sliding_along_guide() {
         let doc = make_doc(
@@ -2161,15 +1984,7 @@ mod tests {
         let mut state = MagneticSnapState::default();
 
         // X aligns to anchor center (30.0) while Y slides freely far away (-40.0 -> -60.0).
-        let (p1, g1) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 28.0, y: -40.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p1, g1) = drag_first_part(&doc, Vec2 { x: 28.0, y: -40.0 }, false, &mut state, None);
         assert_eq!(p1, Vec2 { x: 30.0, y: -40.0 });
         let g1 = g1.expect("X guide should be emitted");
         assert_eq!(g1.lines.len(), 1);
@@ -2177,15 +1992,7 @@ mod tests {
         assert_eq!(g1.lines[0].from.x, 30.0);
         assert_eq!(g1.lines[0].to.x, 30.0);
 
-        let (p2, g2) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 31.0, y: -65.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p2, g2) = drag_first_part(&doc, Vec2 { x: 31.0, y: -65.0 }, false, &mut state, None);
         assert_eq!(p2, Vec2 { x: 30.0, y: -65.0 });
         let g2 = g2.expect("X guide should stay latched while sliding in Y");
         assert_eq!(g2.lines[0].kind, SnapGuideKind::AlignmentX);
@@ -2193,15 +2000,7 @@ mod tests {
 
         // Now test Y-only alignment while sliding freely in X.
         state.clear();
-        let (p3, g3) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: -45.0, y: 41.5 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p3, g3) = drag_first_part(&doc, Vec2 { x: -45.0, y: 41.5 }, false, &mut state, None);
         assert_eq!(p3, Vec2 { x: -45.0, y: 40.0 });
         let g3 = g3.expect("Y guide should be emitted");
         assert_eq!(g3.lines.len(), 1);
@@ -2209,15 +2008,7 @@ mod tests {
         assert_eq!(g3.lines[0].from.y, 40.0);
         assert_eq!(g3.lines[0].to.y, 40.0);
 
-        let (p4, _) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: -80.0, y: 39.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p4, _) = drag_first_part(&doc, Vec2 { x: -80.0, y: 39.0 }, false, &mut state, None);
         assert_eq!(p4, Vec2 { x: -80.0, y: 40.0 });
     }
 
@@ -2232,15 +2023,8 @@ mod tests {
             ],
         );
         let mut state = MagneticSnapState::default();
-        let (pos, guide) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 28.5, y: 41.2 },
-            false,
-            &mut state,
-            None,
-        );
+        let (pos, guide) =
+            drag_first_part(&doc, Vec2 { x: 28.5, y: 41.2 }, false, &mut state, None);
         assert_eq!(pos, Vec2 { x: 30.0, y: 40.0 });
         let guide = guide.expect("dual-axis guide should be emitted");
         assert_eq!(guide.lines.len(), 2);
@@ -2275,15 +2059,7 @@ mod tests {
             x: dir.x * 40.0 + normal.x * 1.5,
             y: dir.y * 40.0 + normal.y * 1.5,
         };
-        let (p1, g1) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            raw_1,
-            false,
-            &mut state,
-            None,
-        );
+        let (p1, g1) = drag_first_part(&doc, raw_1, false, &mut state, None);
         assert!((p1.x - dir.x * 40.0).abs() < 1e-9);
         assert!((p1.y - dir.y * 40.0).abs() < 1e-9);
         let g1 = g1.expect("collinear guide expected");
@@ -2294,15 +2070,7 @@ mod tests {
             x: dir.x * 60.0 + normal.x * 2.0,
             y: dir.y * 60.0 + normal.y * 2.0,
         };
-        let (p2, g2) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            raw_2,
-            false,
-            &mut state,
-            None,
-        );
+        let (p2, g2) = drag_first_part(&doc, raw_2, false, &mut state, None);
         assert!((p2.x - dir.x * 60.0).abs() < 1e-9);
         assert!((p2.y - dir.y * 60.0).abs() < 1e-9);
         assert!(g2.is_some());
@@ -2323,34 +2091,9 @@ mod tests {
             }
         }))
         .unwrap();
-        let switch_def: PartDefinition = serde_json::from_value(json!({
-            "id": "pwr",
-            "name": "Power Switch",
-            "kind": "passive",
-            "courtyard": rect_courtyard(6.0, 8.8),
-            "pads": [],
-            "portInterfaces": [{
-                "id": "power-switch",
-                "label": "Power switch",
-                "at": { "x": 2.845, "y": 0.0 },
-                "out": { "x": 1.0, "y": 0.0 },
-                "width": 7.0,
-                "zBottom": 0.0,
-                "height": 2.5,
-                "cornerRadius": 0.5
-            }]
-        }))
-        .unwrap();
+        let switch_def = power_switch_def();
 
-        let board_contours = vec![Contour {
-            hole: false,
-            points: vec![
-                Vec2 { x: 0.0, y: 0.0 },
-                Vec2 { x: 100.0, y: 0.0 },
-                Vec2 { x: 100.0, y: 60.0 },
-                Vec2 { x: 0.0, y: 60.0 },
-            ],
-        }];
+        let board_contours = rect_board(100.0, 60.0);
 
         let doc = make_doc(
             vec![mcu_def, switch_def],
@@ -2420,15 +2163,7 @@ mod tests {
             vec![make_switch_def("sw", 18.0, 18.0)],
             vec![make_part("moving", "sw", 11.0, 30.0, 0.0, Side::Front)],
         );
-        let board_contours = vec![Contour {
-            hole: false,
-            points: vec![
-                Vec2 { x: 0.0, y: 0.0 },
-                Vec2 { x: 100.0, y: 0.0 },
-                Vec2 { x: 100.0, y: 60.0 },
-                Vec2 { x: 0.0, y: 60.0 },
-            ],
-        }];
+        let board_contours = rect_board(100.0, 60.0);
         let mut moving = doc.parts[0].clone();
         moving.pose.at = Vec2 { x: 11.0, y: 30.0 };
         let snap = snap_part_in_board_with_contours(
@@ -2456,78 +2191,36 @@ mod tests {
         let mut state = MagneticSnapState::default();
 
         // Capture within SNAP_CAPTURE_RADIUS_PX (3px -> 3mm at ppw = 1.0).
-        let (p_cap, g_cap) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 29.5, y: 0.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p_cap, g_cap) =
+            drag_first_part(&doc, Vec2 { x: 29.5, y: 0.0 }, false, &mut state, None);
         assert_eq!(p_cap.x, 30.0);
         assert!(g_cap.is_some());
 
         // Hold latch up to SNAP_RELEASE_RADIUS_PX (14px -> 14mm at ppw = 1.0).
-        let (p_hold, g_hold) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 43.0, y: 0.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p_hold, g_hold) =
+            drag_first_part(&doc, Vec2 { x: 43.0, y: 0.0 }, false, &mut state, None);
         assert_eq!(p_hold.x, 30.0);
         assert!(g_hold.is_some());
 
         // Release beyond 14px (and outside any edge alignment pull radius).
-        let (p_rel, g_rel) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 45.0, y: 0.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p_rel, g_rel) =
+            drag_first_part(&doc, Vec2 { x: 45.0, y: 0.0 }, false, &mut state, None);
         assert_eq!(p_rel.x, 45.0);
         assert!(g_rel.is_none());
 
         // Re-latch then verify Alt bypass clears state and returns raw.
-        let (p_relatch, _) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 29.5, y: 0.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p_relatch, _) =
+            drag_first_part(&doc, Vec2 { x: 29.5, y: 0.0 }, false, &mut state, None);
         assert_eq!(p_relatch.x, 30.0);
 
-        let (p_alt, g_alt) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 35.0, y: 0.0 },
-            true,
-            &mut state,
-            None,
-        );
+        let (p_alt, g_alt) =
+            drag_first_part(&doc, Vec2 { x: 35.0, y: 0.0 }, true, &mut state, None);
         assert_eq!(p_alt.x, 35.0);
         assert!(g_alt.is_none());
 
         // After Alt cleared state, x = 42.0 (12px from 30.0, > 8px from 32.0) stays unlatched.
-        let (p_after, g_after) = drag_sample(
-            &doc,
-            "moving",
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 42.0, y: 0.0 },
-            false,
-            &mut state,
-            None,
-        );
+        let (p_after, g_after) =
+            drag_first_part(&doc, Vec2 { x: 42.0, y: 0.0 }, false, &mut state, None);
         assert_eq!(p_after.x, 42.0);
         assert!(g_after.is_none());
     }
@@ -2545,24 +2238,7 @@ mod tests {
 
     #[test]
     fn rotated_port_flush_latches_and_slides_along_the_angled_edge() {
-        let switch_def: PartDefinition = serde_json::from_value(json!({
-            "id": "pwr",
-            "name": "Power Switch",
-            "kind": "passive",
-            "courtyard": rect_courtyard(6.0, 8.8),
-            "pads": [],
-            "portInterfaces": [{
-                "id": "power-switch",
-                "label": "Power switch",
-                "at": { "x": 2.845, "y": 0.0 },
-                "out": { "x": 1.0, "y": 0.0 },
-                "width": 7.0,
-                "zBottom": 0.0,
-                "height": 2.5,
-                "cornerRadius": 0.5
-            }]
-        }))
-        .unwrap();
+        let switch_def = power_switch_def();
         // Edge B -> C has outward normal n = (cos 30°, sin 30°), matching the rotated port.
         let theta = 30.0_f64.to_radians();
         let n = Vec2 {
@@ -2610,15 +2286,7 @@ mod tests {
         let mut state = MagneticSnapState::default();
 
         // Capture 2 mm inside the edge (2 px <= 3 px capture radius at 1 px/mm).
-        let (p1, g1) = drag_sample(
-            &doc,
-            "pwr1",
-            start,
-            at(0.0, 2.0),
-            false,
-            &mut state,
-            Some(&contours),
-        );
+        let (p1, g1) = drag_first_part(&doc, at(0.0, 2.0), false, &mut state, Some(&contours));
         assert!((p1.x - flush.x).abs() < 1e-9 && (p1.y - flush.y).abs() < 1e-9);
         assert_eq!(
             g1.expect("port-flush guide").lines[0].kind,
@@ -2627,15 +2295,7 @@ mod tests {
 
         // 10 mm inside and 10 mm along: beyond the 8 px pull radius but inside the 14 px
         // release radius, so the latch holds flush while the part slides along the edge.
-        let (p2, g2) = drag_sample(
-            &doc,
-            "pwr1",
-            start,
-            at(10.0, 10.0),
-            false,
-            &mut state,
-            Some(&contours),
-        );
+        let (p2, g2) = drag_first_part(&doc, at(10.0, 10.0), false, &mut state, Some(&contours));
         let slid = at(10.0, 0.0);
         assert!((p2.x - slid.x).abs() < 1e-9 && (p2.y - slid.y).abs() < 1e-9);
         assert_eq!(
@@ -2645,7 +2305,7 @@ mod tests {
 
         // 15 mm inside releases the latch.
         let raw = at(10.0, 15.0);
-        let (p3, g3) = drag_sample(&doc, "pwr1", start, raw, false, &mut state, Some(&contours));
+        let (p3, g3) = drag_first_part(&doc, raw, false, &mut state, Some(&contours));
         assert!((p3.x - raw.x).abs() < 1e-9 && (p3.y - raw.y).abs() < 1e-9);
         assert!(g3.is_none());
     }

@@ -243,14 +243,26 @@ impl CoreEngine {
         electrical::resolve(request)
     }
 
+    fn require_base_revision(&self, base_revision: u64) -> Result<(), String> {
+        if base_revision != self.document.revision {
+            return Err("Stale base revision".into());
+        }
+        Ok(())
+    }
+
+    fn next_revision(&self) -> Result<u64, String> {
+        self.document
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| "Document revision is exhausted".into())
+    }
+
     pub fn project_matrices(
         &self,
         base_revision: u64,
         matrices: Vec<Matrix>,
     ) -> Result<(u64, Vec<MatrixScene>), String> {
-        if base_revision != self.document.revision {
-            return Err("Stale base revision".into());
-        }
+        self.require_base_revision(base_revision)?;
         let mut projection_doc = self.document.clone();
         let mut seen = BTreeSet::new();
         for matrix in &matrices {
@@ -298,9 +310,7 @@ impl CoreEngine {
         plan: electrical::ElectricalPlan,
         draft: bool,
     ) -> Result<CommittedScene, String> {
-        if base_revision != self.document.revision {
-            return Err("Stale base revision".into());
-        }
+        self.require_base_revision(base_revision)?;
         let reviewed = self.review_wiring(&plan);
         if reviewed.fingerprint != plan.fingerprint {
             return Err("The wiring inputs changed; resolve again before applying".into());
@@ -324,12 +334,8 @@ impl CoreEngine {
         board_id: String,
         expected_fingerprint: String,
     ) -> Result<CommittedScene, String> {
-        if base_revision != self.document.revision {
-            return Err("Stale base revision".into());
-        }
-        let Some(revision) = self.document.revision.checked_add(1) else {
-            return Err("Document revision is exhausted".into());
-        };
+        self.require_base_revision(base_revision)?;
+        let revision = self.next_revision()?;
         let Some(config) = self.document.hardware.as_mut().and_then(|hardware| {
             hardware
                 .boards
@@ -347,13 +353,8 @@ impl CoreEngine {
             return Err("The PCB handoff changed; review it again".into());
         }
         config.protected_handoff = None;
-        self.reusable_scene = None;
-        self.stagger_preview = None;
-        self.move_preview = None;
         self.document.revision = revision;
-        self.refresh_resolved();
-        let scene = self.scene_with_unchanged_geometry("review-remap", vec![])?;
-        Ok(self.committed(scene))
+        self.publish_handoff("review-remap")
     }
 
     pub fn protect_electrical_handoff(
@@ -362,9 +363,7 @@ impl CoreEngine {
         board_id: String,
         plan: electrical::ElectricalPlan,
     ) -> Result<CommittedScene, String> {
-        if base_revision != self.document.revision {
-            return Err("Stale base revision".into());
-        }
+        self.require_base_revision(base_revision)?;
         if plan.revision != self.document.revision {
             return Err("Wiring plan is stale".into());
         }
@@ -382,16 +381,20 @@ impl CoreEngine {
             .map(|baseline| baseline.assignments.clone())
             .unwrap_or_default();
         assignments.extend(electrical::handoff_assignments(&plan));
-        self.reusable_scene = None;
-        self.stagger_preview = None;
-        self.move_preview = None;
         board.protected_handoff = Some(ElectricalHandoffBaseline {
             fingerprint: plan.fingerprint.clone(),
             revision: self.document.revision,
             assignments,
         });
+        self.publish_handoff("protect-handoff")
+    }
+
+    fn publish_handoff(&mut self, transaction: &str) -> Result<CommittedScene, String> {
+        self.reusable_scene = None;
+        self.stagger_preview = None;
+        self.move_preview = None;
         self.refresh_resolved();
-        let scene = self.scene_with_unchanged_geometry("protect-handoff", vec![])?;
+        let scene = self.scene_with_unchanged_geometry(transaction, vec![])?;
         Ok(self.committed(scene))
     }
 
@@ -422,9 +425,7 @@ impl CoreEngine {
             .move_preview
             .take()
             .filter(|preview| command.phase == EditPhase::Commit && preview.matches(&command));
-        if command.base_revision != self.document.revision {
-            return Err("Stale base revision".into());
-        }
+        self.require_base_revision(command.base_revision)?;
         if let EditOperation::RenameProject { name } = command.operation {
             return self.rename_project(command.transaction_id, command.phase, name);
         }
@@ -584,11 +585,7 @@ impl CoreEngine {
             vec![]
         };
         if phase == EditPhase::Commit && name_changed {
-            let revision = self
-                .document
-                .revision
-                .checked_add(1)
-                .ok_or("Document revision is exhausted")?;
+            let revision = self.next_revision()?;
             self.record_undo(self.document.clone());
             self.document.name = name;
             self.document.revision = revision;
@@ -663,9 +660,7 @@ impl CoreEngine {
         if let Some(message) = validate::duplicate_top_level_identity(&next) {
             return Err(message);
         }
-        let Some(revision) = self.document.revision.checked_add(1) else {
-            return Err("Document revision is exhausted".into());
-        };
+        let revision = self.next_revision()?;
         next.revision = revision;
         if !reuse_scene {
             let cache = outline
@@ -927,9 +922,7 @@ impl CoreEngine {
 
     fn history(&mut self, direction: History) -> Result<CommittedScene, String> {
         self.move_preview = None;
-        let Some(revision) = self.document.revision.checked_add(1) else {
-            return Err("Document revision is exhausted".into());
-        };
+        let revision = self.next_revision()?;
         let (from, to, transaction) = match direction {
             History::Undo => (&mut self.undo, &mut self.redo, "undo"),
             History::Redo => (&mut self.redo, &mut self.undo, "redo"),

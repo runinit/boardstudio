@@ -640,16 +640,30 @@ mod tests {
         assert_eq!(geometry.primitives[6].purpose, None);
     }
 
-    #[test]
-    fn reviewed_marbastlib_switch_fixture_keeps_cut_layer_separate_from_npth_drills() {
-        let source = include_str!("../../../tests/fixtures/mechanical/SW_MX_1u.kicad_mod");
-        let mapping = PurposeMapping {
+    const MARBASTLIB_MX: &str =
+        include_str!("../../../tests/fixtures/mechanical/SW_MX_1u.kicad_mod");
+
+    fn switch_cut(kind: GeometryKind) -> PurposeMapping {
+        PurposeMapping {
             source_id: None,
-            kind: Some(GeometryKind::Line),
+            kind: Some(kind),
             layer: Some("Eco2.User".into()),
             purpose: MechanicalPurpose::PlateCutout,
-        };
-        let geometry = extract(source, &[mapping]).unwrap();
+        }
+    }
+
+    fn by_id(id: &str, purpose: MechanicalPurpose) -> PurposeMapping {
+        PurposeMapping {
+            source_id: Some(id.into()),
+            kind: None,
+            layer: None,
+            purpose,
+        }
+    }
+
+    #[test]
+    fn reviewed_marbastlib_switch_fixture_keeps_cut_layer_separate_from_npth_drills() {
+        let geometry = extract(MARBASTLIB_MX, &[switch_cut(GeometryKind::Line)]).unwrap();
         assert_eq!(geometry.source_name.as_deref(), Some("SW_MX_1u"));
         assert!(geometry.primitives.iter().any(|primitive| {
             primitive.layer.as_deref() == Some("Eco2.User")
@@ -690,19 +704,18 @@ mod tests {
 
     #[test]
     fn retains_source_hash_and_only_extracts_explicit_pcb_mounting_holes() {
-        let source = include_str!("../../../tests/fixtures/mechanical/SW_MX_1u.kicad_mod");
         let mappings = (0..3)
-            .map(|index| PurposeMapping {
-                source_id: Some(format!("pad-{index}-drill")),
-                kind: None,
-                layer: None,
-                purpose: MechanicalPurpose::ElectricalPcbMountingHole,
+            .map(|index| {
+                by_id(
+                    &format!("pad-{index}-drill"),
+                    MechanicalPurpose::ElectricalPcbMountingHole,
+                )
             })
             .collect::<Vec<_>>();
-        let geometry = extract(source, &mappings).unwrap();
-        let provenance = profile_source(source, &mappings).unwrap();
+        let geometry = extract(MARBASTLIB_MX, &mappings).unwrap();
+        let provenance = profile_source(MARBASTLIB_MX, &mappings).unwrap();
         let holes = pcb_mounting_holes(&geometry).unwrap();
-        assert_eq!(provenance.text, source);
+        assert_eq!(provenance.text, MARBASTLIB_MX);
         assert_eq!(
             provenance.sha256,
             "29c925516d79215884d1a89fc53250cd6c4899131e405af94966a74169fe4f19"
@@ -720,25 +733,8 @@ mod tests {
 
     #[test]
     fn explicit_marbastlib_switch_cut_mapping_builds_one_bounded_contour() {
-        let source = include_str!("../../../tests/fixtures/mechanical/SW_MX_1u.kicad_mod");
-        let geometry = extract(
-            source,
-            &[
-                PurposeMapping {
-                    source_id: None,
-                    kind: Some(GeometryKind::Line),
-                    layer: Some("Eco2.User".into()),
-                    purpose: MechanicalPurpose::PlateCutout,
-                },
-                PurposeMapping {
-                    source_id: None,
-                    kind: Some(GeometryKind::Arc),
-                    layer: Some("Eco2.User".into()),
-                    purpose: MechanicalPurpose::PlateCutout,
-                },
-            ],
-        )
-        .unwrap();
+        let mappings = [GeometryKind::Line, GeometryKind::Arc].map(switch_cut);
+        let geometry = extract(MARBASTLIB_MX, &mappings).unwrap();
         let contours = plate_cutout_contours(&geometry, 0.01).unwrap();
         assert_eq!(contours.len(), 1);
         assert!(contours[0].len() > 8);
@@ -748,13 +744,8 @@ mod tests {
 
     #[test]
     fn maps_purpose_only_when_explicitly_selected_by_id_or_layer_and_kind() {
-        let by_id = PurposeMapping {
-            source_id: Some("geometry-0".into()),
-            kind: None,
-            layer: None,
-            purpose: MechanicalPurpose::PlateCutout,
-        };
-        let mapped = extract(MX_FIXTURE, &[by_id]).unwrap();
+        let mapping = by_id("geometry-0", MechanicalPurpose::PlateCutout);
+        let mapped = extract(MX_FIXTURE, &[mapping]).unwrap();
         assert_eq!(
             mapped.primitives[0].purpose,
             Some(MechanicalPurpose::PlateCutout)
@@ -778,18 +769,8 @@ mod tests {
     #[test]
     fn drawing_guides_do_not_become_clearance_envelopes() {
         let mappings = [
-            PurposeMapping {
-                source_id: Some("geometry-1".into()),
-                kind: None,
-                layer: None,
-                purpose: MechanicalPurpose::DrawingGuide,
-            },
-            PurposeMapping {
-                source_id: Some("geometry-2".into()),
-                kind: None,
-                layer: None,
-                purpose: MechanicalPurpose::ClearanceEnvelope,
-            },
+            by_id("geometry-1", MechanicalPurpose::DrawingGuide),
+            by_id("geometry-2", MechanicalPurpose::ClearanceEnvelope),
         ];
         let geometry = extract(MX_FIXTURE, &mappings).unwrap();
         assert!(plate_cutout_contours(&geometry, 0.01).unwrap().is_empty());
@@ -823,12 +804,7 @@ mod tests {
         ));
         let slot = extract(
             source,
-            &[PurposeMapping {
-                source_id: Some("pad-0-drill".into()),
-                kind: None,
-                layer: None,
-                purpose: MechanicalPurpose::PlateCutout,
-            }],
+            &[by_id("pad-0-drill", MechanicalPurpose::PlateCutout)],
         )
         .unwrap();
         let contour = plate_cutout_contours(&slot, 0.01).unwrap().remove(0);
@@ -856,18 +832,8 @@ mod tests {
         };
         assert!(extract(MX_FIXTURE, &[ambiguous]).is_err());
         let conflict = [
-            PurposeMapping {
-                source_id: Some("geometry-0".into()),
-                kind: None,
-                layer: None,
-                purpose: MechanicalPurpose::PlateCutout,
-            },
-            PurposeMapping {
-                source_id: Some("geometry-0".into()),
-                kind: None,
-                layer: None,
-                purpose: MechanicalPurpose::ClearanceEnvelope,
-            },
+            by_id("geometry-0", MechanicalPurpose::PlateCutout),
+            by_id("geometry-0", MechanicalPurpose::ClearanceEnvelope),
         ];
         assert!(extract(MX_FIXTURE, &conflict).is_err());
         assert!(

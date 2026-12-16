@@ -55,7 +55,7 @@ pub fn project_source_geometry(
     let conservative_bounds = if unknown_custom_geometry {
         Vec::new()
     } else {
-        bounds_from_pads_and_graphics(&pads, root)?.unwrap_or_default()
+        bounds_from_pads_and_graphics(&pads, root)?
     };
     if courtyard.is_empty() {
         diagnostics.push(notice(if conservative_bounds.is_empty() {
@@ -536,7 +536,21 @@ fn primitive_extent(node: &Node) -> Result<Option<Vec2>, ArtifactError> {
     max.y += stroke_radius;
     Ok(found.then_some(max))
 }
-fn bounds_from_pads(pads: &[Pad]) -> Option<Vec<Vec2>> {
+
+fn expanded_rect(min: Vec2, max: Vec2, margin: f64) -> [Vec2; 4] {
+    sexpr::rect_corners(
+        Vec2 {
+            x: min.x - margin,
+            y: min.y - margin,
+        },
+        Vec2 {
+            x: max.x + margin,
+            y: max.y + margin,
+        },
+    )
+}
+
+fn bounds_from_pads(pads: &[Pad]) -> Option<[Vec2; 4]> {
     if pads.is_empty() {
         return None;
     }
@@ -555,29 +569,18 @@ fn bounds_from_pads(pads: &[Pad]) -> Option<Vec<Vec2>> {
         miny = miny.min(p.at.y - hy);
         maxy = maxy.max(p.at.y + hy);
     }
-    Some(
-        sexpr::rect_corners(
-            Vec2 {
-                x: minx - 0.5,
-                y: miny - 0.5,
-            },
-            Vec2 {
-                x: maxx + 0.5,
-                y: maxy + 0.5,
-            },
-        )
-        .to_vec(),
-    )
+    // Pads get their own clearance before the final footprint margin.
+    Some(expanded_rect(
+        Vec2 { x: minx, y: miny },
+        Vec2 { x: maxx, y: maxy },
+        0.5,
+    ))
 }
 
-fn bounds_from_pads_and_graphics(
-    pads: &[Pad],
-    root: &Node,
-) -> Result<Option<Vec<Vec2>>, ArtifactError> {
-    let mut points = Vec::new();
-    if let Some(pad_bounds) = bounds_from_pads(pads) {
-        points.extend(pad_bounds);
-    }
+fn bounds_from_pads_and_graphics(pads: &[Pad], root: &Node) -> Result<Vec<Vec2>, ArtifactError> {
+    let mut points = bounds_from_pads(pads).map(Vec::from).unwrap_or_default();
+    let back = root_is_back(root);
+    let convert = |point| root_local_point(point, back);
     for node in sexpr::items(root).into_iter().flatten() {
         if !matches!(
             sexpr::head(node),
@@ -590,31 +593,25 @@ fn bounds_from_pads_and_graphics(
             continue;
         }
         let point_start = points.len();
-        let convert = |point| Ok(root_local_point(point, root_is_back(root)));
         match sexpr::head(node) {
             Some("fp_line") => {
                 for key in ["start", "end"] {
                     if let Some(p) = sexpr::child(node, key) {
-                        points.push(convert(point(p, "graphic")?)?);
+                        points.push(convert(point(p, "graphic")?));
                     }
                 }
             }
-            Some("fp_arc") => points.extend(
-                flatten_arc(node)?
-                    .into_iter()
-                    .map(convert)
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
+            Some("fp_arc") => points.extend(flatten_arc(node)?.into_iter().map(convert)),
             Some("fp_circle") => {
                 let c = convert(point(
                     sexpr::child(node, "center")
                         .ok_or_else(|| error("Graphic circle needs center"))?,
                     "graphic",
-                )?)?;
+                )?);
                 let e = convert(point(
                     sexpr::child(node, "end").ok_or_else(|| error("Graphic circle needs end"))?,
                     "graphic",
-                )?)?;
+                )?);
                 let r = distance(e, c);
                 points.extend([
                     Vec2 {
@@ -638,20 +635,18 @@ fn bounds_from_pads_and_graphics(
                         .ok_or_else(|| error("Graphic rectangle needs end"))?,
                     "graphic",
                 )?;
-                for corner in sexpr::rect_corners(a, b) {
-                    points.push(convert(corner)?);
-                }
+                points.extend(sexpr::rect_corners(a, b).map(convert));
             }
             Some("fp_poly") => {
                 if let Some(pts) = sexpr::child(node, "pts") {
                     for xy in sexpr::children(pts, "xy") {
-                        points.push(convert(point(xy, "graphic polygon")?)?);
+                        points.push(convert(point(xy, "graphic polygon")?));
                     }
                 }
             }
             Some("fp_text") => {
                 if let Some(at) = sexpr::child(node, "at") {
-                    let c = convert(point(at, "text position")?)?;
+                    let c = convert(point(at, "text position")?);
                     let size = sexpr::child(node, "effects")
                         .and_then(|e| sexpr::child(e, "font"))
                         .and_then(|f| sexpr::child(f, "size"))
@@ -678,35 +673,14 @@ fn bounds_from_pads_and_graphics(
             .unwrap_or(0.05);
         if point_start < points.len() {
             let (min, max) = points_bounds(&points[point_start..]);
-            points.extend(sexpr::rect_corners(
-                Vec2 {
-                    x: min.x - width / 2.0,
-                    y: min.y - width / 2.0,
-                },
-                Vec2 {
-                    x: max.x + width / 2.0,
-                    y: max.y + width / 2.0,
-                },
-            ));
+            points.extend(expanded_rect(min, max, width / 2.0));
         }
     }
     if points.is_empty() {
-        return Ok(None);
+        return Ok(points);
     }
     let (min, max) = points_bounds(&points);
-    Ok(Some(
-        sexpr::rect_corners(
-            Vec2 {
-                x: min.x - 0.5,
-                y: min.y - 0.5,
-            },
-            Vec2 {
-                x: max.x + 0.5,
-                y: max.y + 0.5,
-            },
-        )
-        .to_vec(),
-    ))
+    Ok(expanded_rect(min, max, 0.5).to_vec())
 }
 
 #[cfg(test)]

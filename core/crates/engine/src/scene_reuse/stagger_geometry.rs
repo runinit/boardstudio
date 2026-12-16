@@ -131,7 +131,7 @@ fn stagger_reuses_only_matching_settled_preview_geometry_and_validation() {
             panic!("expected a generated perimeter");
         };
         *margin += 1.0;
-        let _ = compare(&mut engine, &mut cold, open_req(reopened));
+        let _ = compare(&mut engine, &mut cold, ReuseOp::Open(reopened));
         assert!(engine.stagger_preview.is_none());
         assert!(matches!(
             compare(&mut engine, &mut cold, preview(0, column, 4.0)),
