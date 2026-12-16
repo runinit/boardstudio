@@ -183,3 +183,9 @@ All 530 active IDs passed before and after, plus the tree regression after, with
 Publish Left for three live pairs and revisit the first pair. Both halves still hit. Inserting the same six inputs in pair order into the direct FIFO loses both. Four paired assemblies and four other direct reads kept 12 locations warm. In a separate run across five live snapshots, the fifth assembly evicted the oldest Right while a separately computed Left survived. Evicting a direct input can also reveal an equal worker value with a different `Rc`.
 
 Removing the assembly scan would require tracking independent eviction and publication order to preserve these hits and identities. No simpler owner met the reduction gate. All 441 selected native IDs passed before and after the temporary probe was removed. See `controls.log` and `retention-final.log` in `.evidence/reduction-11eae8aed/case-input-faadc8b15/`.
+
+## D1 CAD exact-model cache from `a115b6abe`
+
+`16c6249fb` covered cold analysis followed by preview in the empty scope. Only tessellation runs, the same model survives and the warm hit shares the mesh. `eaf73a69d` made `Rc<ExactModel>` mandatory, replacing model-presence checks and mesh-only promotion. Real WASM checks the cold and warm `exact` flags. Manufacturing prefers shared models and keeps cold exports in its own cache. Net code was −106 production, 0 Rust tests and support, +4 browser script lines, −102 total.
+
+All 125 active provider IDs remained and the new one passed. Four mutations before and six after failed as intended, restored byte for byte and passed on rerun. Scoped quick passed 439 CAD tests with three skips. The 39 focused export tests, 365 binding checks, packaged provider suites, 24 native and 16 browser worker tests and CAD worker WASM check passed. Logs are in `.evidence/reduction-11eae8aed/d1-a115b6abe/`.
