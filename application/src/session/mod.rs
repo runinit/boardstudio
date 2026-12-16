@@ -21,7 +21,6 @@ pub use types::*;
 pub struct Session {
     model: ReadModel,
     core: CoreEngine,
-    display_preview_transaction_id: Option<String>,
     pending_save: Option<PendingSave>,
     pending_open: Option<PendingOpen>,
     next_save: u64,
@@ -47,7 +46,6 @@ impl Session {
         Self {
             model: ReadModel::default(),
             core: CoreEngine::new(),
-            display_preview_transaction_id: None,
             pending_save: None,
             pending_open: None,
             next_save: 1,
@@ -433,10 +431,14 @@ impl Session {
                 && accepted.document.revision == revision
                 && self.model.active_board_id == board_id
         });
-        if current && self.display_preview_transaction_id.as_deref() == Some(transaction_id) {
-            self.model.display_preview = None;
+        if current
+            && self
+                .model
+                .display_preview
+                .take_if(|scene| scene.transaction_id == transaction_id)
+                .is_some()
+        {
             self.model.snap_guide = None;
-            self.display_preview_transaction_id = None;
         }
         self.finish_command(&before, Ok(current), Vec::new())
     }
@@ -549,7 +551,6 @@ impl Session {
         }
         match apply(&mut self.core) {
             Ok(EditOutcome::Preview(scene)) => {
-                self.display_preview_transaction_id = Some(scene.transaction_id.clone());
                 self.model.display_preview = Some(Arc::new(scene));
                 MutateResult::Preview
             }
@@ -574,7 +575,6 @@ impl Session {
                     retained.2 = token;
                 }
                 self.model.display_preview = None;
-                self.display_preview_transaction_id = None;
                 self.model.durability = Durability::Saving { revision };
                 self.model.last_error = None;
                 self.reconcile_selection_and_board();

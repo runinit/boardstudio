@@ -288,10 +288,9 @@ impl Session {
             pointer_id: gesture.pointer_id,
         });
         self.model.gesture = None;
-        if self.display_preview_transaction_id.as_deref() == Some(&gesture.transaction_id) {
-            self.model.display_preview = None;
-            self.display_preview_transaction_id = None;
-        }
+        self.model
+            .display_preview
+            .take_if(|scene| scene.transaction_id == gesture.transaction_id);
         self.model.snap_guide = None;
     }
 }

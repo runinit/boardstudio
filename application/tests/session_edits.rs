@@ -370,6 +370,8 @@ fn sync_commands_report_exact_dirty_slices() {
     assert_eq!(preview.result, Ok(()));
     assert_eq!(preview.dirty, DirtySlices::SCENE);
 
+    let unrelated = session.clear_preview(token, 0, "main", "preview-0");
+    assert!(unrelated.dirty.is_empty());
     let cleared = session.clear_preview(token, 0, "main", "preview-1");
     assert_no_settled(&cleared);
     assert_eq!(cleared.result, Ok(true));

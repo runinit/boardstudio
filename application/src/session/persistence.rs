@@ -63,7 +63,6 @@ impl Session {
     pub(super) fn finish_close(&mut self, operation_id: OperationId, effects: &mut Vec<Effect>) {
         self.model.lifecycle = Lifecycle::Closed;
         self.model.display_preview = None;
-        self.display_preview_transaction_id = None;
         self.active_job = None;
         self.settle(operation_id, TerminalOutcome::Completed, effects);
     }
@@ -174,7 +173,6 @@ impl Session {
                         scene: pending.scene,
                     });
                     self.model.display_preview = None;
-                    self.display_preview_transaction_id = None;
                     self.model.selected_part_ids.clear();
                     self.model.active_instance_id = None;
                     self.model.last_error = None;
