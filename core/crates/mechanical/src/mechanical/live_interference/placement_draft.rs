@@ -30,8 +30,8 @@ use super::types::{
 use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds, scale};
 use crate::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitResult, BatteryObstacleQuery, ObstaclePurposeVisitor,
-    ObstacleVisitor, format_mm_for_violation, obstacle_horizontal_clearance_mm,
-    recessed_cnc_pocket_for_fit, solve_battery_fit,
+    format_mm_for_violation, obstacle_horizontal_clearance_mm, recessed_cnc_pocket_for_fit,
+    solve_battery_fit,
 };
 use crate::mechanical::battery_height_map::{
     BatteryHeightMapJob, HeightMapResolution, HeightMapSampleKind, classify_fit,
@@ -1683,23 +1683,6 @@ struct SnapshotQueryIgnoringRetired<'a> {
 impl BatteryObstacleQuery for SnapshotQueryIgnoringRetired<'_> {
     fn pcb_bottom(&self) -> f64 {
         self.snapshot.pcb_bottom()
-    }
-
-    fn visit_overlaps(
-        &self,
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        visit: &mut ObstacleVisitor<'_>,
-    ) {
-        self.snapshot.visit_overlaps_with_purpose(
-            points,
-            bounds,
-            &mut |owner, kind, _, z_range| {
-                if !self.retired.iter().any(|id| id == owner) {
-                    visit(owner, kind, z_range);
-                }
-            },
-        );
     }
 
     fn visit_overlaps_with_purpose(

@@ -1,6 +1,6 @@
 use super::super::battery_fit::{
     BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstaclePurposeVisitor,
-    ObstacleVisitor, obstacle_horizontal_clearance_mm, solve_battery_fit,
+    obstacle_horizontal_clearance_mm, solve_battery_fit,
 };
 use super::super::keepouts::{KeepoutKind, compiled_mount_z_band_with_closure_mode, mount_z_band};
 use crate::mechanical::tilt::SlopedUnderside;
@@ -119,17 +119,6 @@ pub struct LiveClearanceSnapshot {
 impl BatteryObstacleQuery for LiveClearanceSnapshot {
     fn pcb_bottom(&self) -> f64 {
         self.pcb_bottom
-    }
-
-    fn visit_overlaps(
-        &self,
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        visit: &mut ObstacleVisitor<'_>,
-    ) {
-        self.visit_overlaps_with_purpose(points, bounds, &mut |owner, kind, _, z_range| {
-            visit(owner, kind, z_range);
-        });
     }
 
     fn visit_overlaps_with_purpose(

@@ -49,7 +49,6 @@ pub struct BatteryObstacleHit {
     pub z_range: (f64, f64),
 }
 
-pub type ObstacleVisitor<'a> = dyn FnMut(&str, KeepoutKind, (f64, f64)) + 'a;
 pub type ObstaclePurposeVisitor<'a> =
     dyn FnMut(&str, KeepoutKind, ObstaclePurpose, (f64, f64)) + 'a;
 
@@ -57,22 +56,12 @@ pub type ObstaclePurposeVisitor<'a> =
 /// because the caller supplies the current draft mounts separately.
 pub trait BatteryObstacleQuery {
     fn pcb_bottom(&self) -> f64;
-    fn visit_overlaps(
-        &self,
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        visit: &mut ObstacleVisitor<'_>,
-    );
     fn visit_overlaps_with_purpose(
         &self,
         points: &[Vec2],
         bounds: (Vec2, Vec2),
         visit: &mut ObstaclePurposeVisitor<'_>,
-    ) {
-        self.visit_overlaps(points, bounds, &mut |owner, kind, z_range| {
-            visit(owner, kind, kind.default_purpose(), z_range);
-        });
-    }
+    );
     fn battery_ceiling_z(
         &self,
         points: &[Vec2],
@@ -318,21 +307,6 @@ impl BatteryObstacleQuery for KeepoutMap {
     fn pcb_bottom(&self) -> f64 {
         self.pcb_bottom()
     }
-    fn visit_overlaps(
-        &self,
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        visit: &mut ObstacleVisitor<'_>,
-    ) {
-        self.for_each_candidate(bounds.0, bounds.1, |e| {
-            if !(e.kind == KeepoutKind::ExistingHardware && e.circle.is_some())
-                && e.overlaps(points, bounds)
-            {
-                visit(&e.owner, e.kind, e.z_range);
-            }
-            true
-        });
-    }
     fn visit_overlaps_with_purpose(
         &self,
         points: &[Vec2],
@@ -405,19 +379,6 @@ impl<Q: BatteryObstacleQuery + ?Sized> OwnerExcludingQuery<'_, Q> {
 impl<Q: BatteryObstacleQuery + ?Sized> BatteryObstacleQuery for OwnerExcludingQuery<'_, Q> {
     fn pcb_bottom(&self) -> f64 {
         self.query.pcb_bottom()
-    }
-    fn visit_overlaps(
-        &self,
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        visit: &mut ObstacleVisitor<'_>,
-    ) {
-        self.query
-            .visit_overlaps(points, bounds, &mut |owner, kind, z_range| {
-                if !self.excluded(owner) {
-                    visit(owner, kind, z_range);
-                }
-            });
     }
     fn visit_overlaps_with_purpose(
         &self,
@@ -2625,19 +2586,19 @@ mod tests {
             owner_id: "mcu",
         };
         let mut seen = Vec::new();
-        filtered.visit_overlaps(&area, points_bounds(&area), &mut |owner, _, _| {
+        let bounds = points_bounds(&area);
+        filtered.visit_overlaps_with_purpose(&area, bounds, &mut |owner, _, _, _| {
             seen.push(owner.to_owned());
         });
         seen.sort();
         seen.dedup();
         // `mcu2` shares a prefix but no colon boundary, so it survives.
         assert_eq!(seen, ["mcu2", "other"]);
-        let (ceiling, limits) =
-            filtered.battery_ceiling_z(&area, points_bounds(&area), c.clearance);
+        let (ceiling, limits) = filtered.battery_ceiling_z(&area, bounds, c.clearance);
         assert_eq!(ceiling, map.pcb_bottom());
         assert!(limits.is_empty());
         let (plain_ceiling, _) =
-            BatteryObstacleQuery::battery_ceiling_z(&map, &area, points_bounds(&area), c.clearance);
+            BatteryObstacleQuery::battery_ceiling_z(&map, &area, bounds, c.clearance);
         assert!(plain_ceiling < map.pcb_bottom());
     }
 }
