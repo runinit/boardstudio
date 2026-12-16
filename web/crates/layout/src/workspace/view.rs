@@ -633,8 +633,6 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
         tree_cell_anchor: bundle.tree_cell_anchor.clone(),
         owner,
         accepted_source: scene_bounds.accepted_canvas_source.clone(),
-        snapshot,
-        model,
         selected_tree_context: selected_tree_context.clone(),
         properties_available,
         expected_workspace: Workspace::Layout,
@@ -724,8 +722,7 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
             });
     let transform = LayoutTransformActions {
         properties_available,
-        column_available: toolbar.column_available,
-        row_available: toolbar.row_available,
+        cell_available: toolbar.cell_available,
         pointer_tools_visible: true,
         pointer_tools_available: selection_state.layout_transform_target.is_some(),
         active_tool: layout_transform_tool(),

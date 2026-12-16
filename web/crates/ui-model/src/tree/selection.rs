@@ -56,13 +56,22 @@ impl<'a> SelectionSource<'a> {
     pub fn new(model: &'a boardstudio_application::ReadModel) -> Option<Self> {
         let snapshot = model.accepted.as_ref()?;
         let document = boardstudio_application::resolved_document(&snapshot.document);
+        Self::from_geometry(document, &snapshot.scene, &model.active_board_id)
+    }
+
+    /// Use already resolved geometry with its matching accepted scene.
+    pub fn from_geometry(
+        document: std::borrow::Cow<'a, ProjectDoc>,
+        scene: &'a SceneDelta,
+        board_id: &str,
+    ) -> Option<Self> {
         let board_index = document
             .boards
             .iter()
-            .position(|board| board.id == model.active_board_id)?;
+            .position(|board| board.id == board_id)?;
         Some(Self {
             document,
-            scene: &snapshot.scene,
+            scene,
             board_index,
         })
     }

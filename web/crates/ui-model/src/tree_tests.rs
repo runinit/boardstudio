@@ -386,6 +386,10 @@ fn matrix_context_validation_skips_member_projection_and_preserves_empty_context
                 expected,
                 "{context:?}"
             );
+            // Every in-bounds cell is present in this fixture, including disabled column 2.
+            let toolbar_cell = super::SelectionSource::new(&model)
+                .and_then(|source| source.selection_cell(&context, None));
+            assert_eq!(toolbar_cell.is_some(), expected, "{context:?}");
             assert_eq!(
                 super::CELL_CONFIG_VISITS.get(),
                 0,

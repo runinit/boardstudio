@@ -4,9 +4,7 @@ use crate::objects::{
 };
 use crate::runtime::Runtime;
 use crate::workspace::canvas::SceneSource;
-use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, ReadModel, Resolution, SelectionMode,
-};
+use boardstudio_application::{EditResolver, ReadModel, Resolution, SelectionMode};
 use boardstudio_web_layout_core::layout_delete::plan_layout_delete;
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
 use boardstudio_web_ui_model::{
@@ -14,7 +12,7 @@ use boardstudio_web_ui_model::{
     selection::{self, SelectionAdapter},
     state::LayoutOwnerIdentity,
     tree::{
-        LayoutSelectionKind, OwnedTreeCellAnchor, context_for_selection_kind,
+        LayoutSelectionKind, OwnedTreeCellAnchor, SelectionSource, context_for_selection_kind,
         tree_cell_anchor_for_owner, update_tree_cell_anchor,
     },
 };
@@ -26,8 +24,7 @@ pub(crate) struct CommandToolbarSetup {
     pub align: LayoutAlignState,
     pub on_selection_kind: EventHandler<LayoutSelectionKind>,
     pub on_snap_intent: EventHandler<LayoutSnapIntent>,
-    pub column_available: bool,
-    pub row_available: bool,
+    pub cell_available: bool,
     pub on_show_properties: EventHandler<()>,
 }
 
@@ -100,8 +97,6 @@ pub(crate) struct CommandToolbarInputs<'a> {
     pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     pub owner: &'a LayoutOwnerIdentity,
     pub accepted_source: SceneSource,
-    pub snapshot: &'a AcceptedSnapshot,
-    pub model: &'a ReadModel,
     pub selected_tree_context: Option<objects::ScopedTreeContext>,
     pub properties_available: bool,
     pub expected_workspace: Workspace,
@@ -115,8 +110,6 @@ pub(crate) fn use_command_toolbar_setup(input: CommandToolbarInputs<'_>) -> Comm
         tree_cell_anchor,
         owner,
         accepted_source,
-        snapshot,
-        model,
         selected_tree_context,
         properties_available,
         expected_workspace,
@@ -166,37 +159,22 @@ pub(crate) fn use_command_toolbar_setup(input: CommandToolbarInputs<'_>) -> Comm
         })
     };
     let retained_toolbar_cell = tree_cell_anchor_for_owner(&tree_cell_anchor, owner);
-    let (column_available, row_available) = use_memo(use_reactive(
+    let cell_available = use_memo(use_reactive(
         (
             &accepted_source,
-            &snapshot.token,
-            &snapshot.session_epoch,
-            &model.active_instance_id,
             &selected_tree_context,
             &retained_toolbar_cell,
         ),
-        |(source, token, session_epoch, active_instance_id, selected, retained)| {
-            let model = ReadModel {
-                accepted: Some(AcceptedSnapshot {
-                    token,
-                    session_epoch,
-                    document: source.document,
-                    scene: source.scene,
-                }),
-                active_board_id: source.board_id,
-                active_instance_id,
-                ..ReadModel::default()
-            };
-            let supports = |kind| {
-                selected.as_ref().is_some_and(|selected| {
-                    context_for_selection_kind(&model, &selected.context, kind, retained.as_ref())
-                        .is_some()
-                })
-            };
-            (
-                supports(LayoutSelectionKind::Column),
-                supports(LayoutSelectionKind::Row),
-            )
+        |(source, selected, retained)| {
+            selected.is_some_and(|selected| {
+                SelectionSource::from_geometry(
+                    std::borrow::Cow::Borrowed(&source.document),
+                    &source.scene,
+                    &source.board_id,
+                )
+                .and_then(|board| board.selection_cell(&selected.context, retained.as_ref()))
+                .is_some()
+            })
         },
     ))();
     let on_show_properties = {
@@ -219,8 +197,7 @@ pub(crate) fn use_command_toolbar_setup(input: CommandToolbarInputs<'_>) -> Comm
         align,
         on_selection_kind,
         on_snap_intent,
-        column_available,
-        row_available,
+        cell_available,
         on_show_properties,
     }
 }

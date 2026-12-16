@@ -8,8 +8,7 @@ use dioxus::prelude::*;
 #[derive(Clone, PartialEq)]
 pub struct LayoutTransformActions {
     pub properties_available: bool,
-    pub column_available: bool,
-    pub row_available: bool,
+    pub cell_available: bool,
     pub pointer_tools_visible: bool,
     pub pointer_tools_available: bool,
     pub active_tool: Option<LayoutTransformTool>,
@@ -41,14 +40,14 @@ fn context_tools(
         };
         tools.push((Tool::Rotate, label, rotate));
     }
-    if kind == Kind::Row && actions.row_available {
+    if kind == Kind::Row && actions.cell_available {
         tools.push((Tool::Offset, "Activate Offset for the selected row", true));
     }
     if matches!(kind, Kind::Row | Kind::Key) {
         tools.push((Tool::Shift, "Activate Shift for the selection", true));
         tools.push((Tool::Bend, "Activate Bend for the selection", true));
     }
-    if actions.column_available {
+    if actions.cell_available {
         let column = kind == Kind::Column;
         let label = |direct, retarget| if column { direct } else { retarget };
         tools.push((
@@ -93,7 +92,7 @@ pub fn LayoutTransformToolbar(
 ) -> Element {
     let tools = context_tools(selection_kind, &actions);
     let position_available = actions.properties_available
-        && (selection_kind != LayoutSelectionKind::Row || actions.row_available);
+        && (selection_kind != LayoutSelectionKind::Row || actions.cell_available);
     let position_label = if selection_kind == LayoutSelectionKind::Row {
         "Row offsets"
     } else {

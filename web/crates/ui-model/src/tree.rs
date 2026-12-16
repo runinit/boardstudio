@@ -1274,30 +1274,35 @@ pub struct LayoutSelectionProjection {
     pub part_ids: Vec<String>,
 }
 
-pub fn retained_coordinates(
-    current: &TreeContext,
-    anchor: &crate::state::TreeCellAnchor,
-) -> Option<(String, u32, u32)> {
-    let matches = match current {
-        TreeContext::Matrix { matrix_id } => matrix_id == &anchor.matrix_id,
-        TreeContext::Row { matrix_id, row } => matrix_id == &anchor.matrix_id && *row == anchor.row,
-        TreeContext::Column { matrix_id, column } => {
-            matrix_id == &anchor.matrix_id && *column == anchor.column
-        }
+fn matrix_coordinates(context: &TreeContext) -> Option<(&str, Option<u32>, Option<u32>)> {
+    match context {
+        TreeContext::Matrix { matrix_id } => Some((matrix_id, None, None)),
+        TreeContext::Row { matrix_id, row } => Some((matrix_id, Some(*row), None)),
+        TreeContext::Column { matrix_id, column } => Some((matrix_id, None, Some(*column))),
         TreeContext::Key {
             matrix_id,
             row,
             column,
-        } => matrix_id == &anchor.matrix_id && *row == anchor.row && *column == anchor.column,
-        TreeContext::Component {
+        }
+        | TreeContext::Component {
             matrix_id: Some(matrix_id),
             row: Some(row),
             column: Some(column),
             ..
-        } => matrix_id == &anchor.matrix_id && *row == anchor.row && *column == anchor.column,
-        _ => false,
-    };
-    matches.then(|| (anchor.matrix_id.clone(), anchor.row, anchor.column))
+        } => Some((matrix_id, Some(*row), Some(*column))),
+        _ => None,
+    }
+}
+
+pub fn retained_coordinates(
+    current: &TreeContext,
+    anchor: &crate::state::TreeCellAnchor,
+) -> Option<(String, u32, u32)> {
+    let (matrix, row, column) = matrix_coordinates(current)?;
+    (matrix == anchor.matrix_id
+        && row.is_none_or(|r| r == anchor.row)
+        && column.is_none_or(|c| c == anchor.column))
+    .then(|| (anchor.matrix_id.clone(), anchor.row, anchor.column))
 }
 
 fn explicit_part(part_id: &str) -> TreeContext {
@@ -1315,6 +1320,33 @@ pub fn part_context(cell_context: TreeContext, part_ids: &[String]) -> Option<Tr
         [] => Some(cell_context),
         [part_id] => Some(explicit_part(part_id)),
         _ => None,
+    }
+}
+
+impl SelectionSource<'_> {
+    /// Row and column tools share the same valid cell, even when it is disabled.
+    pub fn selection_cell(
+        &self,
+        current: &TreeContext,
+        retained: Option<&crate::state::TreeCellAnchor>,
+    ) -> Option<TreeContext> {
+        if let TreeContext::Component {
+            part_id: Some(id),
+            matrix_id: None,
+            ..
+        } = current
+        {
+            let anchor = retained?;
+            let key = self.cell(&anchor.matrix_id, anchor.row, anchor.column)?;
+            return (self.resolve(&key)?.as_slice() == std::slice::from_ref(id)).then_some(key);
+        }
+        if let Some((matrix, row, column)) =
+            retained.and_then(|anchor| retained_coordinates(current, anchor))
+        {
+            return self.cell(&matrix, row, column);
+        }
+        let (matrix, row, column) = matrix_coordinates(current)?;
+        self.cell(matrix, row.unwrap_or_default(), column.unwrap_or_default())
     }
 }
 
@@ -1345,56 +1377,21 @@ pub fn context_for_selection_kind(
         });
     }
 
-    let current_cell = match current {
-        TreeContext::Matrix { matrix_id } => Some((matrix_id.clone(), 0, 0)),
-        TreeContext::Row { matrix_id, row } => Some((matrix_id.clone(), *row, 0)),
-        TreeContext::Column { matrix_id, column } => Some((matrix_id.clone(), 0, *column)),
-        TreeContext::Key {
-            matrix_id,
-            row,
-            column,
-        } => Some((matrix_id.clone(), *row, *column)),
-        TreeContext::Component {
-            matrix_id: Some(matrix_id),
-            row: Some(row),
-            column: Some(column),
-            ..
-        } => Some((matrix_id.clone(), *row, *column)),
-        TreeContext::Component {
-            part_id: Some(part_id),
-            matrix_id: None,
-            ..
-        } => {
-            let anchor = retained_cell?;
-            let key = source.cell(&anchor.matrix_id, anchor.row, anchor.column)?;
-            let members = source.resolve(&key)?;
-            (members.len() == 1 && members[0] == *part_id).then_some((
-                anchor.matrix_id.clone(),
-                anchor.row,
-                anchor.column,
-            ))
+    let cell = source.selection_cell(current, retained_cell)?;
+    let context = match (kind, cell) {
+        (LayoutSelectionKind::Matrix, TreeContext::Key { matrix_id, .. }) => {
+            TreeContext::Matrix { matrix_id }
         }
-        TreeContext::Outline { .. }
-        | TreeContext::OutlineVersion { .. }
-        | TreeContext::Bridge { .. }
-        | TreeContext::MountedModule { .. }
-        | TreeContext::Board { .. }
-        | TreeContext::LayoutGroup { .. }
-        | TreeContext::Component { .. } => None,
-    }?;
-
-    let (matrix_id, base_row, base_column) = current_cell;
-    let (row, column) = retained_cell
-        .and_then(|anchor| retained_coordinates(current, anchor))
-        .filter(|(anchor_matrix, _, _)| anchor_matrix == &matrix_id)
-        .map(|(_, row, column)| (row, column))
-        .unwrap_or((base_row, base_column));
-    let cell_context = source.cell(&matrix_id, row, column)?;
-    let context = match kind {
-        LayoutSelectionKind::Matrix => TreeContext::Matrix { matrix_id },
-        LayoutSelectionKind::Row => TreeContext::Row { matrix_id, row },
-        LayoutSelectionKind::Column => TreeContext::Column { matrix_id, column },
-        LayoutSelectionKind::Key | LayoutSelectionKind::Part => cell_context,
+        (LayoutSelectionKind::Row, TreeContext::Key { matrix_id, row, .. }) => {
+            TreeContext::Row { matrix_id, row }
+        }
+        (
+            LayoutSelectionKind::Column,
+            TreeContext::Key {
+                matrix_id, column, ..
+            },
+        ) => TreeContext::Column { matrix_id, column },
+        (_, key) => key,
     };
     let part_ids = source.resolve(&context)?;
     let context = if kind == LayoutSelectionKind::Part {
@@ -1446,21 +1443,11 @@ pub fn update_tree_cell_anchor(
         anchor.borrow_mut().take();
         return;
     }
-    let exact_cell = match context {
-        TreeContext::Key {
-            matrix_id,
+    let exact_cell = match matrix_coordinates(context) {
+        Some((matrix_id, Some(row), Some(column))) => Some(crate::state::TreeCellAnchor {
+            matrix_id: matrix_id.to_owned(),
             row,
             column,
-        }
-        | TreeContext::Component {
-            matrix_id: Some(matrix_id),
-            row: Some(row),
-            column: Some(column),
-            ..
-        } => Some(crate::state::TreeCellAnchor {
-            matrix_id: matrix_id.clone(),
-            row: *row,
-            column: *column,
         }),
         _ => None,
     };
@@ -1477,7 +1464,9 @@ pub fn update_tree_cell_anchor(
     }
     let retained = tree_cell_anchor_for_owner(anchor, owner);
     let compatible = retained.as_ref().is_some_and(|cell| {
-        context_for_selection_kind(model, context, LayoutSelectionKind::Key, Some(cell)).is_some()
+        SelectionSource::new(model)
+            .and_then(|source| source.selection_cell(context, Some(cell)))
+            .is_some()
     });
     if !compatible {
         anchor.borrow_mut().take();
