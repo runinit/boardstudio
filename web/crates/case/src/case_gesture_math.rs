@@ -52,6 +52,26 @@ pub fn validate_gasket_support_length(length_mm: f64) -> Result<f64, String> {
     Ok((length_mm / GASKET_SUPPORT_LENGTH_STEP_MM).round() * GASKET_SUPPORT_LENGTH_STEP_MM)
 }
 
+/// Resize one support to a validated length, clearing its stale fit error.
+fn with_length(mut support: MechanicalGasketSupport, valid_len: f64) -> MechanicalGasketSupport {
+    if (support.length - valid_len).abs() > 1e-9 {
+        support.length = valid_len;
+        support.fit_error = None;
+    }
+    support
+}
+
+/// Rebuild the support list with `replacements` swapped in by id.
+fn apply_replacements(
+    supports: &[MechanicalGasketSupport],
+    replacements: &BTreeMap<String, MechanicalGasketSupport>,
+) -> Vec<MechanicalGasketSupport> {
+    supports
+        .iter()
+        .map(|support| replacements.get(&support.id).unwrap_or(support).clone())
+        .collect()
+}
+
 /// Resize one gasket support to `length_mm`, updating its linked pair when linked.
 pub fn resize_gasket_support(
     length_mm: f64,
@@ -63,12 +83,8 @@ pub fn resize_gasket_support(
         .iter()
         .find(|support| support.id == id)
         .ok_or_else(|| "The selected gasket support is no longer available.".to_owned())?;
-    let mut resized = original.clone();
-    if (resized.length - valid_len).abs() > 1e-9 {
-        resized.length = valid_len;
-        resized.fit_error = None;
-    }
-    let mut replacements = BTreeMap::from([(id.to_owned(), resized)]);
+    let mut replacements =
+        BTreeMap::from([(id.to_owned(), with_length(original.clone(), valid_len))]);
     if !original.unlinked {
         for sibling in supports {
             if sibling.id != original.id
@@ -76,19 +92,12 @@ pub fn resize_gasket_support(
                 && (original.pair_id.as_deref() == Some(sibling.id.as_str())
                     || sibling.pair_id.as_deref() == Some(original.id.as_str()))
             {
-                let mut pair_resized = sibling.clone();
-                if (pair_resized.length - valid_len).abs() > 1e-9 {
-                    pair_resized.length = valid_len;
-                    pair_resized.fit_error = None;
-                }
+                let pair_resized = with_length(sibling.clone(), valid_len);
                 replacements.insert(pair_resized.id.clone(), pair_resized);
             }
         }
     }
-    Ok(supports
-        .iter()
-        .map(|support| replacements.get(&support.id).unwrap_or(support).clone())
-        .collect())
+    Ok(apply_replacements(supports, &replacements))
 }
 
 /// Move one gasket support along its track, mirroring its pair when linked.
@@ -137,10 +146,7 @@ pub fn move_gasket_support(
             replacements.insert(pair.id.clone(), reflected);
         }
     }
-    Ok(supports
-        .iter()
-        .map(|support| replacements.get(&support.id).unwrap_or(support).clone())
-        .collect())
+    Ok(apply_replacements(supports, &replacements))
 }
 
 /// Project one support onto its closest track segment.
@@ -575,22 +581,10 @@ mod tests {
     }
 
     fn battery() -> MechanicalBattery {
-        MechanicalBattery {
-            cable_width: Some(2.0),
-            size: boardstudio_model::model::Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            at: Vec2 { x: 30.0, y: 30.0 },
-            cable_exit: Vec2 { x: 47.0, y: 30.0 },
-            angle_deg: 0.0,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_model::model::BatteryPlacement::Manual,
-        }
+        crate::test_support::standard_test_battery(
+            Vec2 { x: 30.0, y: 30.0 },
+            Vec2 { x: 47.0, y: 30.0 },
+        )
     }
 
     #[test]
@@ -627,22 +621,10 @@ mod tests {
     }
 
     fn free_battery() -> MechanicalBattery {
-        MechanicalBattery {
-            cable_width: Some(2.0),
-            size: boardstudio_model::model::Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            at: Vec2 { x: 50.0, y: 50.0 },
-            cable_exit: Vec2 { x: 67.0, y: 50.0 },
-            angle_deg: 0.0,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_model::model::BatteryPlacement::Manual,
-        }
+        crate::test_support::standard_test_battery(
+            Vec2 { x: 50.0, y: 50.0 },
+            Vec2 { x: 67.0, y: 50.0 },
+        )
     }
 
     fn point_at(battery: &MechanicalBattery, angle_deg: f64) -> Vec2 {
@@ -756,17 +738,22 @@ mod tests {
         assert!(move_battery_with_plane(target, &cell, Some(&sloped), &constraints()).is_none());
     }
 
-    #[test]
-    fn gasket_projection_snaps_to_its_region_track() {
-        let support = MechanicalGasketSupport {
-            id: "gasket-1".into(),
-            region_id: "region-1".into(),
+    fn gasket_support(
+        id: &str,
+        region: &str,
+        at: Vec2,
+        anchor: f64,
+        length: f64,
+    ) -> MechanicalGasketSupport {
+        MechanicalGasketSupport {
+            id: id.into(),
+            region_id: region.into(),
             outline_key: "outline-1".into(),
-            at: Vec2 { x: 0.0, y: 0.0 },
+            at,
             tangent: Vec2 { x: 1.0, y: 0.0 },
             normal: Vec2 { x: 0.0, y: 1.0 },
-            anchor: 0.0,
-            length: 10.0,
+            anchor,
+            length,
             width: 3.0,
             z: 0.0,
             thickness: 2.0,
@@ -775,7 +762,12 @@ mod tests {
             pair_id: None,
             mirror_axis: None,
             unlinked: false,
-        };
+        }
+    }
+
+    #[test]
+    fn gasket_projection_snaps_to_its_region_track() {
+        let support = gasket_support("gasket-1", "region-1", Vec2 { x: 0.0, y: 0.0 }, 0.0, 10.0);
         let tracks = vec![MechanicalGasketTrack {
             region_id: "region-1".into(),
             start: Vec2 { x: 0.0, y: 0.0 },
@@ -929,22 +921,10 @@ mod tests {
     #[test]
     fn resize_gasket_support_validates_increments_and_preserves_mirror_link() {
         let s1 = MechanicalGasketSupport {
-            id: "left:0".into(),
-            region_id: "region-1".into(),
-            outline_key: "outline-1".into(),
-            at: Vec2 { x: 25.0, y: 0.0 },
-            tangent: Vec2 { x: 1.0, y: 0.0 },
-            normal: Vec2 { x: 0.0, y: 1.0 },
-            anchor: 0.25,
-            length: 30.0,
-            width: 3.0,
-            z: 0.0,
-            thickness: 2.0,
-            placement: None,
             fit_error: Some("old error".into()),
             pair_id: Some("right:0".into()),
             mirror_axis: Some(50.0),
-            unlinked: false,
+            ..gasket_support("left:0", "region-1", Vec2 { x: 25.0, y: 0.0 }, 0.25, 30.0)
         };
         let s2 = MechanicalGasketSupport {
             id: "right:0".into(),
@@ -981,22 +961,15 @@ mod tests {
     #[test]
     fn move_gasket_support_reports_mirror_track_mismatch_and_allows_unlinked_move() {
         let mut left = MechanicalGasketSupport {
-            id: "left:0".into(),
-            region_id: "left-region".into(),
-            outline_key: "outline-1".into(),
-            at: Vec2 { x: 25.0, y: 0.0 },
-            tangent: Vec2 { x: 1.0, y: 0.0 },
-            normal: Vec2 { x: 0.0, y: 1.0 },
-            anchor: 0.25,
-            length: 20.0,
-            width: 3.0,
-            z: 0.0,
-            thickness: 2.0,
-            placement: None,
-            fit_error: None,
             pair_id: Some("right:0".into()),
             mirror_axis: Some(50.0),
-            unlinked: false,
+            ..gasket_support(
+                "left:0",
+                "left-region",
+                Vec2 { x: 25.0, y: 0.0 },
+                0.25,
+                20.0,
+            )
         };
         let mut right = MechanicalGasketSupport {
             id: "right:0".into(),

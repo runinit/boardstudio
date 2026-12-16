@@ -410,6 +410,12 @@ pub(crate) fn testid(value: &'static str) -> Vec<Attribute> {
     vec![Attribute::new("data-testid", value, None, false)]
 }
 
+/// Forward a click as the selected item id through `handler`.
+fn on_id_click(handler: EventHandler<String>, id: &str) -> impl FnMut(MouseEvent) + use<> {
+    let id = id.to_owned();
+    move |_| handler.call(id.clone())
+}
+
 fn focus_by_id(id: &'static str) {
     dom::request_frame(move || {
         if let Some(element) = dom::get_element_by_id(id) {
@@ -635,10 +641,7 @@ pub fn HardwarePlacementPanel(
                                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
                                     id: "placement-toggle-pin",
                                     attributes: testid("placement-toggle-pin"),
-                                    onclick: {
-                                        let id = selection.item_id.clone();
-                                        move |_| on_toggle_pin.call(id.clone())
-                                    },
+                                    onclick: on_id_click(on_toggle_pin, &selection.item_id),
                                     if selection.pinned { "Unpin" } else { "Pin" }
                                 }
                             }
@@ -682,10 +685,7 @@ pub fn HardwarePlacementPanel(
                             if gasket.has_pair && !gasket.unlinked {
                                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm,
                                     attributes: testid("placement-gasket-unlink"),
-                                    onclick: {
-                                        let id = selection.item_id.clone();
-                                        move |_| on_unlink_gasket.call(id.clone())
-                                    },
+                                    onclick: on_id_click(on_unlink_gasket, &selection.item_id),
                                     "Unlink from pair"
                                 }
                             }
@@ -714,18 +714,12 @@ pub fn HardwarePlacementPanel(
                             div { class: "flex min-w-0 flex-wrap items-center gap-1.5",
                                 Button { variant: ButtonVariant::Outline, size: ButtonSize::Sm,
                                     attributes: testid("placement-rail-fill-run"),
-                                    onclick: {
-                                        let id = selection.item_id.clone();
-                                        move |_| on_fill_rail_run.call(id.clone())
-                                    },
+                                    onclick: on_id_click(on_fill_rail_run, &selection.item_id),
                                     "Fill run"
                                 }
                                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
                                     attributes: testid("placement-rail-remove"),
-                                    onclick: {
-                                        let id = selection.item_id.clone();
-                                        move |_| on_remove_rail.call(id.clone())
-                                    },
+                                    onclick: on_id_click(on_remove_rail, &selection.item_id),
                                     "Remove"
                                 }
                             }
@@ -748,7 +742,9 @@ mod tests {
     use crate::cad_presentation::test_support::{
         attribute_values, contains_rendered_text, has_rendered_attr,
     };
-    use crate::test_support::{manual_battery, mount_placement_panel};
+    use crate::test_support::{
+        battery_fit_fixture, battery_section_fixture, manual_battery, mount_placement_panel,
+    };
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::MagnetPocketGeometry;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
@@ -1358,14 +1354,10 @@ mod tests {
         use crate::placement_types::{
             BatteryHeightMapLegendView, BatteryPlacementCandidatePreview,
         };
-        use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
         use boardstudio_core_mechanical::mechanical::battery_height_map::{
             HeightMapResolution, HeightMapScaleSummary,
         };
-        use boardstudio_core_mechanical::mechanical::datums::EnclosureDatums;
-        use boardstudio_core_mechanical::mechanical::live_interference::battery_section::{
-            BatteryVerticalSection, SectionCutLine,
-        };
+        use boardstudio_core_mechanical::mechanical::live_interference::battery_section::BatteryVerticalSection;
         use boardstudio_model::model::{MechanicalBattery, Vec3};
 
         let battery = MechanicalBattery {
@@ -1383,48 +1375,7 @@ mod tests {
         };
         let preview = BatteryPlacementCandidatePreview {
             battery,
-            fit: BatteryFitResult {
-                datums: EnclosureDatums {
-                    pcb_top: 0.0,
-                    pcb_bottom: -1.6,
-                    plate_bottom: 1.5,
-                    plate_top: 3.0,
-                    plate_foam_z: 0.0,
-                    plate_foam_thickness: 1.5,
-                    bottom_foam_z: -8.0,
-                    bottom_foam_thickness: 0.0,
-                    battery_z: -7.8,
-                    battery_height: 6.0,
-                    battery_recessed: false,
-                    battery_sloped: false,
-                    battery_gasket_clearance: 0.0,
-                    floor_z: -8.0,
-                    bottom_z: -10.0,
-                    bottom_thickness: 2.0,
-                    parting_seam_z: 3.0,
-                    gasket_travel: 0.0,
-                },
-                underside_tilt: None,
-                pose: None,
-                physical_z_band: (-7.8, -1.8),
-                collision_z_band: (-8.0, -1.6),
-                envelope_polygon: vec![],
-                keepout_polygon: vec![],
-                battery_ceiling_z: -1.6,
-                floor_z: -8.0,
-                bottom_z: -10.0,
-                deepest_bottom_z: -10.0,
-                enclosure_top_z: 8.0,
-                enclosure_height_mm: 18.0,
-                recessed_in_wedge: false,
-                recessed_in_floor: false,
-                sloped: false,
-                gasket_clearance_mm: 0.0,
-                limiting_obstacles: vec![],
-                findings: vec![],
-                pocket_floor_stock_mm: None,
-                resolved_underside_plane: None,
-            },
+            fit: battery_fit_fixture(),
             enclosure_height_mm: 18.0,
             accepted_height_mm: Some(20.0),
             current_height_mm: Some(20.5),
@@ -1441,35 +1392,12 @@ mod tests {
             evaluated_count: 18,
         };
         let section = BatteryVerticalSection {
-            cut_line: SectionCutLine {
-                origin: Vec2 { x: 35.0, y: 25.0 },
-                direction: Vec2 { x: 1.0, y: 0.0 },
-                start_s_mm: -15.0,
-                end_s_mm: 15.0,
-                target_label: Some("SW9".to_owned()),
-            },
-            is_schematic: false,
-            schematic_reason: None,
-            pcb_spans: vec![(-20.0, 20.0)],
-            pcb_z_band: (-1.6, 0.0),
-            battery_outline_sz: vec![],
-            battery_z_band: (-7.8, -1.8),
-            cable_spans_sz: vec![],
             clearance_gap_mm: Some(0.4),
-            inner_floor_z: -8.0,
             accepted_floor_z: Some(-7.0),
-            deepest_bottom_z: -10.0,
-            outer_bottom_profile_sz: vec![(-20.0, -10.0), (20.0, -10.0)],
-            pocket_floor_profile_sz: None,
-            sandwich_layers: vec![],
-            enclosure_top_z: 8.0,
-            enclosure_height_mm: 18.0,
             accepted_enclosure_height_mm: Some(20.0),
             height_delta_mm: Some(-2.0),
-            max_height_mm: None,
-            obstacles: vec![],
-            off_cut_obstacles: vec![],
             text_summary: vec![("Total height".to_owned(), "18.0 mm (-2.0 mm)".to_owned())],
+            ..battery_section_fixture()
         };
         let render = |open: bool| {
             let view = HardwarePlacementView {

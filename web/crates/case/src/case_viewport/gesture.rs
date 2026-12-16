@@ -294,7 +294,7 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, handle_id: &str, start_point: O
     *ctx.gesture.borrow_mut() = Some(drag);
     placement.set_height_map_drag_paused(true);
     ctx.preview.set(None);
-    ctx.message.set(Some(prompt.to_owned()));
+    ctx.message.set(Some(prompt));
 }
 
 fn start_drag(
@@ -303,20 +303,14 @@ fn start_drag(
     item_id: &str,
     start_point: Option<Vec2>,
     instant: bool,
-) -> Option<(CaseGestureDraft, &'static str)> {
+) -> Option<(CaseGestureDraft, String)> {
     let placement = ctx.placement;
     let before = placement_drag_snapshot(placement, item_id)?;
-    let (motion, instant_prompt, session_prompt) = match target {
-        ViewerHandleTarget::Gasket { .. } => (
-            DragMotion::Run,
-            "Drag the gasket support; release to save its position.",
-            "Drag the gasket support; release to update draft.",
-        ),
-        ViewerHandleTarget::MagneticRail { .. } => (
-            DragMotion::Run,
-            "Drag the magnetic rail; release to save its position.",
-            "Drag the magnetic rail; release to update draft.",
-        ),
+    let (motion, noun, save_ending) = match target {
+        ViewerHandleTarget::Gasket { .. } => (DragMotion::Run, "gasket support", "its position"),
+        ViewerHandleTarget::MagneticRail { .. } => {
+            (DragMotion::Run, "magnetic rail", "its position")
+        }
         ViewerHandleTarget::Mount { owner, .. } => {
             let limits = if instant {
                 let (body, _) =
@@ -343,8 +337,8 @@ fn start_drag(
                     collection: *owner,
                     limits,
                 },
-                "Drag the mount; release to save its case position.",
-                "Drag the mount; release to update draft.",
+                "mount",
+                "its case position",
             )
         }
         ViewerHandleTarget::Battery | ViewerHandleTarget::BatteryRotate => {
@@ -354,34 +348,27 @@ fn start_drag(
             let battery = battery.clone();
             let sloped = placement
                 .with_target(|session| sloped_plane_for_battery(&session.config, &battery))?;
-            let (mode, instant_prompt, session_prompt) =
-                if matches!(target, ViewerHandleTarget::Battery) {
-                    (
-                        BatteryDragMode::Move,
-                        "Drag the battery; release to save its position.",
-                        "Drag the battery; release to update draft.",
-                    )
-                } else {
-                    let start_angle_offset_deg = start_point
-                        .filter(|point| {
-                            (point.y - battery.at.y).hypot(point.x - battery.at.x) > 1e-6
-                        })
-                        .map_or(0.0, |point| {
-                            normalize_battery_angle_deg(
-                                (point.y - battery.at.y)
-                                    .atan2(point.x - battery.at.x)
-                                    .to_degrees()
-                                    - battery.angle_deg,
-                            )
-                        });
-                    (
-                        BatteryDragMode::Rotate {
-                            start_angle_offset_deg,
-                        },
-                        "Drag the rotation handle; release to save the battery angle.",
-                        "Drag the rotation handle; release to update draft.",
-                    )
-                };
+            let (mode, noun, save_ending) = if matches!(target, ViewerHandleTarget::Battery) {
+                (BatteryDragMode::Move, "battery", "its position")
+            } else {
+                let start_angle_offset_deg = start_point
+                    .filter(|point| (point.y - battery.at.y).hypot(point.x - battery.at.x) > 1e-6)
+                    .map_or(0.0, |point| {
+                        normalize_battery_angle_deg(
+                            (point.y - battery.at.y)
+                                .atan2(point.x - battery.at.x)
+                                .to_degrees()
+                                - battery.angle_deg,
+                        )
+                    });
+                (
+                    BatteryDragMode::Rotate {
+                        start_angle_offset_deg,
+                    },
+                    "rotation handle",
+                    "the battery angle",
+                )
+            };
             (
                 DragMotion::Battery {
                     mode,
@@ -393,8 +380,8 @@ fn start_drag(
                         None
                     },
                 },
-                instant_prompt,
-                session_prompt,
+                noun,
+                save_ending,
             )
         }
     };
@@ -406,14 +393,12 @@ fn start_drag(
         has_moved: false,
         instant,
     };
-    Some((
-        drag,
-        if instant {
-            instant_prompt
-        } else {
-            session_prompt
-        },
-    ))
+    let prompt = if instant {
+        format!("Drag the {noun}; release to save {save_ending}.")
+    } else {
+        format!("Drag the {noun}; release to update draft.")
+    };
+    Some((drag, prompt))
 }
 
 /// Accepted handles with the dragged item (and its linked pair) reposed from
@@ -709,28 +694,12 @@ mod tests {
         }
     }
 
-    fn rotate_test_battery() -> MechanicalBattery {
-        MechanicalBattery {
-            cable_width: Some(2.0),
-            size: boardstudio_model::model::Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            at: Vec2 { x: 50.0, y: 50.0 },
-            cable_exit: Vec2 { x: 67.0, y: 50.0 },
-            angle_deg: 0.0,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_model::model::BatteryPlacement::Manual,
-        }
-    }
-
     #[test]
     fn battery_rotation_turns_the_cell_without_translating_it() {
-        let before = rotate_test_battery();
+        let before = crate::test_support::standard_test_battery(
+            Vec2 { x: 50.0, y: 50.0 },
+            Vec2 { x: 67.0, y: 50.0 },
+        );
         let constraints = MountMoveConstraints {
             outer: vec![vec![
                 Vec2 { x: 0.0, y: 0.0 },

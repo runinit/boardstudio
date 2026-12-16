@@ -1,9 +1,35 @@
 use super::*;
+use crate::placement_types::BatteryPlacementSummary;
 use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
 use boardstudio_core_mechanical::mechanical::effective_inputs;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementDraft, PlacementEvaluation, PlacementEvaluator,
 };
+
+/// Assert one battery-summary detail line satisfies `matches`, naming the scenario.
+fn assert_summary_detail(
+    summary: &BatteryPlacementSummary,
+    message: &str,
+    matches: impl Fn(&str) -> bool,
+) {
+    assert!(
+        summary.detail_lines.iter().any(|line| matches(line)),
+        "{message} in {:?}",
+        summary.detail_lines
+    );
+}
+
+/// Assert no battery-summary detail line mentions `needle`.
+fn assert_no_summary_detail(summary: &BatteryPlacementSummary, needle: &str) {
+    assert!(
+        summary
+            .detail_lines
+            .iter()
+            .all(|line| !line.contains(needle)),
+        "unexpected {needle:?} in {:?}",
+        summary.detail_lines
+    );
+}
 
 #[test]
 fn gasket_layers_are_the_group_or_a_known_support_side() {
@@ -581,10 +607,7 @@ mod render_tests {
                 document.mechanical = Some(configuration);
             })
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime
-            .open_project(document)
-            .expect("the settings fixture opens");
+        let runtime = open_test_runtime(document);
         let (assembly, _) = runtime
             .resolve_accepted_mechanical_settings(
                 runtime.model().accepted.unwrap(),
@@ -3487,26 +3510,14 @@ fn battery_summary_fixture(
     let base_config = default_mech_config("board");
     let base_fit = BatteryFitResult {
         datums: EnclosureDatums::solve(DatumSolveInput::new(&base_config, -2.0)),
-        underside_tilt: None,
-        pose: None,
         physical_z_band: (-7.6, -1.6),
         collision_z_band,
-        envelope_polygon: Vec::new(),
-        keepout_polygon: Vec::new(),
-        battery_ceiling_z: -1.6,
-        floor_z: -8.0,
         bottom_z: -9.5,
         deepest_bottom_z: -9.5,
         enclosure_top_z: 8.9,
         enclosure_height_mm: 18.4,
-        recessed_in_wedge: false,
-        recessed_in_floor: false,
-        sloped: false,
         gasket_clearance_mm,
-        limiting_obstacles: Vec::new(),
-        findings: Vec::new(),
-        pocket_floor_stock_mm: None,
-        resolved_underside_plane: None,
+        ..crate::test_support::battery_fit_fixture()
     };
     (draft, base_fit)
 }
@@ -3526,7 +3537,7 @@ fn battery_evaluation(fit: Option<BatteryFitResult>) -> PlacementEvaluation {
 #[test]
 fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich_layers() {
     use super::architecture::{ArchitectureKind, default_architecture};
-    use crate::placement_types::{BatteryPlacementSummary, PlacementStaleReason};
+    use crate::placement_types::PlacementStaleReason;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
         BatteryBlockReason, BatteryFitFinding, BatteryObstacleHit, LimitingObstacle,
         SandwichSpacerSuggestion,
@@ -3596,14 +3607,9 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         floor_summary.status_label,
         "Fits · fits in floor pocket · 18.4 mm"
     );
-    assert!(
-        floor_summary
-            .detail_lines
-            .iter()
-            .any(|l| l == "Remaining solid pocket floor: 1.20 mm (flat outer bottom)."),
-        "{:?}",
-        floor_summary.detail_lines
-    );
+    assert_summary_detail(&floor_summary, "floor stock", |line| {
+        line == "Remaining solid pocket floor: 1.20 mm (flat outer bottom)."
+    });
 
     // 3. Taller, thinner, and sub-0.05 mm extra-precision delta
     let mut taller_fit = base_fit.clone();
@@ -3749,12 +3755,9 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         sandwich_summary.status_label,
         "Bottom plate intersects cell · review spacer"
     );
-    assert!(
-        sandwich_summary
-            .detail_lines
-            .iter()
-            .any(|l| { l == "Increase spacer 'Mid frame' by +2.0 mm (to 10.1 mm)" })
-    );
+    assert_summary_detail(&sandwich_summary, "spacer suggestion", |line| {
+        line == "Increase spacer 'Mid frame' by +2.0 mm (to 10.1 mm)"
+    });
     assert!(sandwich_summary.blocked);
     assert_eq!(sandwich, sandwich_before);
     let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
@@ -3781,7 +3784,6 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
 #[test]
 fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     use super::architecture::{ArchitectureKind, default_architecture};
-    use crate::placement_types::BatteryPlacementSummary;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
         BatteryBlockReason, BatteryFitFinding, SandwichSpacerSuggestion,
     };
@@ -3816,13 +3818,10 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
             BatteryBlockReason::SandwichLayer("bottom".into()),
             raw_add,
         );
-        assert!(
-            summary
-                .detail_lines
-                .iter()
-                .any(|line| line.contains(expected_add) && !line.contains(unexpected_add)),
-            "expected {expected_add} without {unexpected_add} for {raw_add} in {:?}",
-            summary.detail_lines
+        assert_summary_detail(
+            &summary,
+            &format!("expected {expected_add} without {unexpected_add} for {raw_add}"),
+            |line| line.contains(expected_add) && !line.contains(unexpected_add),
         );
     }
 
@@ -3844,14 +3843,9 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
         "{}",
         occ_summary.status_label
     );
-    assert!(
-        occ_summary
-            .detail_lines
-            .iter()
-            .any(|l| l.contains("to 11.14 mm")),
-        "{:?}",
-        occ_summary.detail_lines
-    );
+    assert_summary_detail(&occ_summary, "L1 target precision", |line| {
+        line.contains("to 11.14 mm")
+    });
 
     let below_summary = project(&precision_sandwich, BatteryBlockReason::BelowBottom, 0.5);
     assert_eq!(
@@ -3871,18 +3865,10 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     };
     layers[1].thickness = 11.05;
     let midpoint_summary = project(&midpoint_sandwich, BatteryBlockReason::BelowBottom, 0.2);
-    assert!(
-        midpoint_summary
-            .detail_lines
-            .iter()
-            .any(|l| l.contains("to 11.25 mm"))
-            && midpoint_summary
-                .detail_lines
-                .iter()
-                .all(|l| !l.contains("to 11.2 mm")),
-        "{:?}",
-        midpoint_summary.detail_lines
-    );
+    assert_summary_detail(&midpoint_summary, "L1 midpoint tie", |line| {
+        line.contains("to 11.25 mm")
+    });
+    assert_no_summary_detail(&midpoint_summary, "to 11.2 mm");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

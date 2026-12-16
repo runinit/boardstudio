@@ -1,5 +1,79 @@
 use super::*;
 
+fn open_auto_case_project(id: &str) -> Rc<Runtime> {
+    let runtime = new_native_runtime();
+    let document = TestDoc::new(id)
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+        .build();
+    runtime.open_project(document).unwrap();
+    runtime
+}
+
+fn case_owner(runtime: &Rc<Runtime>) -> CaseGenerationOwner {
+    let snapshot = runtime.model().accepted.unwrap();
+    CaseGenerationOwner {
+        scope: runtime.scope().unwrap(),
+        token: snapshot.token,
+        revision: snapshot.document.revision,
+    }
+}
+
+fn commit_wall_thickness(
+    runtime: &Rc<Runtime>,
+    scope: &Scope,
+    transaction_id: &str,
+    value: f64,
+) -> AcceptedSnapshot {
+    use boardstudio_application::Resolution;
+    use boardstudio_model::{
+        mechanical::change::{
+            MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+        },
+        model::{EditCommand, EditOperation, EditPhase},
+    };
+
+    runtime
+        .commit_with("Wall thickness", |snapshot| {
+            Resolution::Submit(EditCommand {
+                base_revision: snapshot.document.revision,
+                transaction_id: transaction_id.into(),
+                phase: EditPhase::Commit,
+                target_ids: vec![scope.board_id.clone()],
+                operation: EditOperation::ApplyMechanicalEdit {
+                    edit: Box::new(MechanicalEdit {
+                        target: MechanicalTarget::Board {
+                            board_id: scope.board_id.clone(),
+                        },
+                        change: MechanicalChange::SetDimension {
+                            field: MechanicalDimension::WallThickness,
+                            value,
+                        },
+                        mounting_hole: None,
+                    }),
+                },
+            })
+        })
+        .unwrap()
+}
+
+fn open_reactivity_doc(runtime: &Rc<Runtime>, id: &str, opening_allowance: Option<f64>) {
+    use boardstudio_web_runtime::test_support::default_mech_config;
+    let mut config = default_mech_config("board");
+    config.closure_mounts = Some(vec![]);
+    config.opening_allowance = opening_allowance;
+    let document = TestDoc::new(id)
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 40., y: 30. })
+        .with(|doc| doc.mechanical = Some(config))
+        .build();
+    boardstudio_web_runtime::test_support::block_on(
+        boardstudio_web_runtime::test_support::project_name_test_support::open_document(
+            runtime, document,
+        ),
+    );
+}
+
 #[component]
 fn AutomaticGenerationObserver(
     automatic_generation: Signal<AutomaticCaseGeneration>,
@@ -17,13 +91,7 @@ fn ObserveGuardHost(
 ) -> Element {
     use_panel_host_contexts();
     let runtime = use_context::<Rc<Runtime>>();
-    let snapshot = runtime.model().accepted.unwrap();
-    let scope = runtime.scope().unwrap();
-    let owner = CaseGenerationOwner {
-        scope,
-        token: snapshot.token,
-        revision: snapshot.document.revision,
-    };
+    let owner = case_owner(&runtime);
     // Live preview off: the automatic-generation effect must early-return
     // so toggling `busy` exercises only the no-op observe path.
     let automatic_generation = use_signal(|| {
@@ -48,12 +116,7 @@ fn ObserveGuardHost(
 
 #[test]
 fn noop_automatic_generation_observe_does_not_dirty_subscribers() {
-    let runtime = new_native_runtime();
-    let document = TestDoc::new("case-auto-guard")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
-        .build();
-    runtime.open_project(document).unwrap();
+    let runtime = open_auto_case_project("case-auto-guard");
 
     let busy_cell = PtrRc(Rc::new(Cell::new(None)));
     let observer_renders = PtrRc(Rc::new(Cell::new(0)));
@@ -99,18 +162,8 @@ fn AutomaticGenerationHost(
 
 #[test]
 fn automatic_generation_waits_for_the_pending_board_preview() {
-    let runtime = new_native_runtime();
-    let document = TestDoc::new("case-auto-waits-for-preview")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
-        .build();
-    runtime.open_project(document).unwrap();
-    let snapshot = runtime.model().accepted.unwrap();
-    let owner = CaseGenerationOwner {
-        scope: runtime.scope().unwrap(),
-        token: snapshot.token,
-        revision: snapshot.document.revision,
-    };
+    let runtime = open_auto_case_project("case-auto-waits-for-preview");
+    let owner = case_owner(&runtime);
     let slices = PtrRc(Rc::new(Cell::new(None)));
     let mut dom = mount_with_props(
         AutomaticGenerationHost,
@@ -170,20 +223,11 @@ fn exact_first_skips_settle_only_on_fresh_unmounted_entry() {
 fn automatic_generation_with_prior_scene_keeps_the_debounce_branch() {
     use boardstudio_model::model::PreparedCaseAssemblyIR;
 
-    let runtime = new_native_runtime();
-    let document = TestDoc::new("case-auto-debounce-branch")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
-        .build();
-    runtime.open_project(document).unwrap();
+    let runtime = open_auto_case_project("case-auto-debounce-branch");
     let snapshot = runtime.model().accepted.unwrap();
     let scope = runtime.scope().unwrap();
     let revision = snapshot.document.revision;
-    let owner = CaseGenerationOwner {
-        scope: scope.clone(),
-        token: snapshot.token,
-        revision,
-    };
+    let owner = case_owner(&runtime);
     // A retained exact scene for this scope routes the effect through the
     // debounce branch (`delay_ms != 0`), never the exact-first skip. Its
     // prepared IR is stale (previous revision), so the scene counts as a
@@ -255,12 +299,7 @@ fn GenerationNarrowingHost(
 fn generation_progress_rerenders_the_workspace_only_when_busy_flips() {
     use boardstudio_application::JobId;
 
-    let runtime = new_native_runtime();
-    let document = TestDoc::new("case-generation-narrowing")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
-        .build();
-    runtime.open_project(document).unwrap();
+    let runtime = open_auto_case_project("case-generation-narrowing");
     let renders = PtrRc(Rc::new(Cell::new(0)));
     let generation = PtrRc(Rc::new(Cell::new(None)));
     let mut dom = mount_with_props(
@@ -311,21 +350,8 @@ fn DebounceActionsHost(actions: PtrRc<Cell<Option<DebounceActions>>>) -> Element
 
 #[test]
 fn rapid_edits_dispatch_only_the_final_preview_and_manual_update_runs_immediately() {
-    use boardstudio_application::Resolution;
-    use boardstudio_model::{
-        mechanical::change::{
-            MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
-        },
-        model::{EditCommand, EditOperation, EditPhase},
-    };
-
     for manual in [false, true] {
-        let runtime = new_native_runtime();
-        let document = TestDoc::new("case-debounce")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
-            .build();
-        runtime.open_project(document).unwrap();
+        let runtime = open_auto_case_project("case-debounce");
         let scope = runtime.scope().unwrap();
         let actions = PtrRc(Rc::new(Cell::new(None)));
         let dom = mount_with_props(
@@ -337,28 +363,7 @@ fn rapid_edits_dispatch_only_the_final_preview_and_manual_update_runs_immediatel
         );
         let (automatic, manual_update) = actions.0.get().unwrap();
         let nudge = |value| {
-            let accepted = runtime
-                .commit_with("Wall thickness", |snapshot| {
-                    Resolution::Submit(EditCommand {
-                        base_revision: snapshot.document.revision,
-                        transaction_id: format!("wall-{value}"),
-                        phase: EditPhase::Commit,
-                        target_ids: vec![scope.board_id.clone()],
-                        operation: EditOperation::ApplyMechanicalEdit {
-                            edit: Box::new(MechanicalEdit {
-                                target: MechanicalTarget::Board {
-                                    board_id: scope.board_id.clone(),
-                                },
-                                change: MechanicalChange::SetDimension {
-                                    field: MechanicalDimension::WallThickness,
-                                    value,
-                                },
-                                mounting_hole: None,
-                            }),
-                        },
-                    })
-                })
-                .unwrap();
+            let accepted = commit_wall_thickness(&runtime, &scope, &format!("wall-{value}"), value);
             CaseGenerationOwner {
                 scope: scope.clone(),
                 token: accepted.token,
@@ -389,27 +394,10 @@ fn rapid_edits_dispatch_only_the_final_preview_and_manual_update_runs_immediatel
 
 #[test]
 fn mounted_case_keeps_saving_geometry_and_reacts_to_terminal_generation() {
-    use boardstudio_application::{JobId, Resolution};
-    use boardstudio_model::{
-        mechanical::change::{
-            MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
-        },
-        model::{EditCommand, EditOperation, EditPhase},
-    };
+    use boardstudio_application::JobId;
 
     let runtime = new_native_runtime();
-    let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
-    config.closure_mounts = Some(vec![]);
-    let document = TestDoc::new("case-scene-reactivity")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 40., y: 30. })
-        .with(|doc| doc.mechanical = Some(config))
-        .build();
-    boardstudio_web_runtime::test_support::block_on(
-        boardstudio_web_runtime::test_support::project_name_test_support::open_document(
-            &runtime, document,
-        ),
-    );
+    open_reactivity_doc(&runtime, "case-scene-reactivity", None);
     let scope = runtime.scope().unwrap();
     let snapshot = runtime.model().accepted.unwrap();
     let (
@@ -424,28 +412,7 @@ fn mounted_case_keeps_saving_geometry_and_reacts_to_terminal_generation() {
     runtime.set_cad_scene_test(Some(exact_test_scene(snapshot, scope.clone())));
     flush_case(&mut dom);
     assert_eq!(preview_mode(&dom), "exact");
-    runtime
-        .commit_with("Wall thickness", |snapshot| {
-            Resolution::Submit(EditCommand {
-                base_revision: snapshot.document.revision,
-                transaction_id: "case-scene-wall".into(),
-                phase: EditPhase::Commit,
-                target_ids: vec![scope.board_id.clone()],
-                operation: EditOperation::ApplyMechanicalEdit {
-                    edit: Box::new(MechanicalEdit {
-                        target: MechanicalTarget::Board {
-                            board_id: scope.board_id.clone(),
-                        },
-                        change: MechanicalChange::SetDimension {
-                            field: MechanicalDimension::WallThickness,
-                            value: 2.5,
-                        },
-                        mounting_hole: None,
-                    }),
-                },
-            })
-        })
-        .unwrap();
+    commit_wall_thickness(&runtime, &scope, "case-scene-wall", 2.5);
     assert!(matches!(
         runtime.model().durability,
         Durability::Saving { .. }
@@ -499,13 +466,7 @@ fn SavingStaleRetentionHost(
     let on_finding = use_callback(|_: String| {});
     let state = crate::mechanical_settings::use_mechanical_settings(case_state, on_finding);
     let runtime = use_context::<Rc<Runtime>>();
-    let snapshot = runtime.model().accepted.unwrap();
-    let scope = runtime.scope().unwrap();
-    let owner = CaseGenerationOwner {
-        scope,
-        token: snapshot.token,
-        revision: snapshot.document.revision,
-    };
+    let owner = case_owner(&runtime);
     let allow = should_allow_draft_over_stale(false, Some(&owner), blocked_settings_owner(&state));
     settled_blocked.0.set(Some((allow, owner, state)));
     rsx! {}
@@ -513,29 +474,8 @@ fn SavingStaleRetentionHost(
 
 #[test]
 fn saving_edit_keeps_holding_retained_scene_while_blocked_edit_allows_draft() {
-    use boardstudio_application::Resolution;
-    use boardstudio_model::{
-        mechanical::change::{
-            MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
-        },
-        model::{EditCommand, EditOperation, EditPhase},
-    };
-
     let runtime = new_native_runtime();
-    let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
-    config.closure_mounts = Some(vec![]);
-    let document = TestDoc::new("saving-stale-retention")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 40., y: 30. })
-        .with(|doc| {
-            doc.mechanical = Some(config);
-        })
-        .build();
-    boardstudio_web_runtime::test_support::block_on(
-        boardstudio_web_runtime::test_support::project_name_test_support::open_document(
-            &runtime, document,
-        ),
-    );
+    open_reactivity_doc(&runtime, "saving-stale-retention", None);
 
     let captured = PtrRc(Rc::new(Cell::new(None)));
     let mut dom = mount_with_props(
@@ -547,28 +487,7 @@ fn saving_edit_keeps_holding_retained_scene_while_blocked_edit_allows_draft() {
     );
 
     let scope = runtime.scope().unwrap();
-    runtime
-        .commit_with("Wall thickness", |snapshot| {
-            Resolution::Submit(EditCommand {
-                base_revision: snapshot.document.revision,
-                transaction_id: "wall-saving".into(),
-                phase: EditPhase::Commit,
-                target_ids: vec![scope.board_id.clone()],
-                operation: EditOperation::ApplyMechanicalEdit {
-                    edit: Box::new(MechanicalEdit {
-                        target: MechanicalTarget::Board {
-                            board_id: scope.board_id.clone(),
-                        },
-                        change: MechanicalChange::SetDimension {
-                            field: MechanicalDimension::WallThickness,
-                            value: 2.5,
-                        },
-                        mounting_hole: None,
-                    }),
-                },
-            })
-        })
-        .unwrap();
+    commit_wall_thickness(&runtime, &scope, "wall-saving", 2.5);
     assert!(matches!(
         runtime.model().durability,
         Durability::Saving { .. }
@@ -583,22 +502,7 @@ fn saving_edit_keeps_holding_retained_scene_while_blocked_edit_allows_draft() {
     );
 
     // Blocking state once settled for the current owner must allow draft fallback.
-    let mut blocked_config = boardstudio_web_runtime::test_support::default_mech_config("board");
-    blocked_config.closure_mounts = Some(vec![]);
-    blocked_config.opening_allowance = Some(2.0);
-    let blocked_doc = TestDoc::new("saving-stale-retention")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 40., y: 30. })
-        .with(|doc| {
-            doc.mechanical = Some(blocked_config);
-        })
-        .build();
-    boardstudio_web_runtime::test_support::block_on(
-        boardstudio_web_runtime::test_support::project_name_test_support::open_document(
-            &runtime,
-            blocked_doc,
-        ),
-    );
+    open_reactivity_doc(&runtime, "saving-stale-retention", Some(2.0));
     dom.render_immediate_to_vec();
     let (allow_when_blocked, owner_blocked, state_blocked) = captured.0.take().unwrap();
     assert!(state_blocked.resolution_settled());
