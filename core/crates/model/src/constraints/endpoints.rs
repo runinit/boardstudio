@@ -1,49 +1,24 @@
 use crate::mechanical::pair;
 use crate::mirrored_half::{self, MirrorOverride};
+pub use crate::model::ConstraintEndpoint;
 use crate::model::{
     ConstraintRelation, MechanicalMirrorPair, MirroredCompanionMode, MirroredExceptionState,
     PartKind, Pose2, ProjectDoc, Vec2,
 };
-use serde::{Deserialize, Serialize};
-
-pub use crate::model::ConstraintEndpoint;
-
-/// Private wire-shape candidate; the existing global constraint ID stays attached to the record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum FramedConstraint {
-    Framed {
-        id: String,
-        source: ConstraintEndpoint,
-        target: ConstraintEndpoint,
-        relation: ConstraintRelation,
-    },
-}
 
 /// Compiles a legacy record's literal endpoint IDs into live endpoint views. Legacy records
 /// keep their wire shape; this is the private solver/adapter representation for the same ID.
 pub fn compile_legacy(
     document: &ProjectDoc,
     constraint: &crate::model::Constraint,
-) -> Result<FramedConstraint, String> {
-    if let crate::model::Constraint::Framed {
-        id,
-        source,
-        target,
-        relation,
-    } = constraint
-    {
-        return Ok(FramedConstraint::Framed {
-            id: id.clone(),
-            source: source.clone(),
-            target: target.clone(),
-            relation: relation.clone(),
-        });
+) -> Result<crate::model::Constraint, String> {
+    if let crate::model::Constraint::Framed { .. } = constraint {
+        return Ok(constraint.clone());
     }
 
     let source = legacy_endpoint(document, constraint.id(), Side::Source, constraint.source())?;
     let target = legacy_endpoint(document, constraint.id(), Side::Target, constraint.target())?;
-    Ok(FramedConstraint::Framed {
+    Ok(crate::model::Constraint::Framed {
         id: constraint.id().to_owned(),
         source,
         target,

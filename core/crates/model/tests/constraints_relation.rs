@@ -56,35 +56,20 @@ fn offset_relation_is_world_translation_and_full_heading_addition() {
     let source = pose_at(3.0, 4.0, 350.0);
 
     assert_pose_close(relation.apply(source).unwrap(), pose_at(8.0, 2.0, 365.0));
-    assert_pose_close(
-        relation.inverse(relation.apply(source).unwrap()).unwrap(),
-        source,
-    );
 }
 
 #[test]
 fn transported_slanted_line_keeps_authored_values_and_commutes_with_pair_map() {
-    let original = ConstraintRelation::MirrorLine {
-        at: Vec2 { x: 1.0, y: -2.0 },
-        angle: 53.13010235415598,
-    };
     let equivalent = ConstraintRelation::MirrorLine {
         at: Vec2 { x: 20.4, y: -9.2 },
         angle: 163.73979529168804,
     };
-    let source = pose_at(2.0, 5.0, 25.0);
 
     let reflected_source = pose_at(15.4, -4.2, 191.86989764584402);
     let reflected_result = pose_at(13.496, -10.728, 135.60969293753207);
     assert_pose_close(
         equivalent.apply(reflected_source).unwrap(),
         reflected_result,
-    );
-    assert_pose_close(
-        original
-            .inverse(pose_at(7.44, 0.92, 81.26020470831196))
-            .unwrap(),
-        source,
     );
     assert_eq!(
         serde_json::to_value(equivalent).unwrap(),
@@ -160,12 +145,6 @@ fn part_offset_turns_the_offset_by_the_source_heading_before_adding_it() {
         rotation: 15.0,
     };
     assert_pose_close(board.apply(quarter).unwrap(), pose_at(8.0, 2.0, 105.0));
-    for source in [quarter, thirty] {
-        assert_pose_close(
-            relation.inverse(relation.apply(source).unwrap()).unwrap(),
-            source,
-        );
-    }
 }
 
 #[test]

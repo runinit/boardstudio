@@ -19,7 +19,7 @@ use boardstudio_model::constraints::relation;
 // The mirrored-half preparation seam carries only these private compiler records across the
 // crate; no public document or operation API is widened.
 pub use endpoints::ConstraintEndpoint;
-pub use endpoints::{FramedConstraint, compile_legacy};
+pub use endpoints::compile_legacy;
 pub use relation::ConstraintRelation;
 
 /// Conservative bound on concurrently active constraint dependencies.
@@ -45,20 +45,8 @@ pub fn resolve_edit(
     resolve_with_positions(doc, positions)
 }
 
-fn resolve_with_positions(
-    doc: &mut ProjectDoc,
-    positions: &[Position],
-) -> Result<Vec<String>, String> {
-    resolve_prepared(doc, positions, &[])
-}
-
-/// A record the solver evaluates for one authoritative target part.
-enum Driver<'a> {
-    /// A stored or prepared relation bound to the live document.
-    Framed(Framed<'a>),
-}
-
-struct Framed<'a> {
+/// A stored relation bound to the live document, evaluated for one authoritative target part.
+struct Driver<'a> {
     id: &'a str,
     source_authority: String,
     source_frame: EndpointFrame,
@@ -70,9 +58,7 @@ struct Framed<'a> {
 
 impl Driver<'_> {
     fn source_authority(&self) -> &str {
-        match self {
-            Self::Framed(framed) => &framed.source_authority,
-        }
+        &self.source_authority
     }
 
     /// The target authority's pose given the resolved source authority's pose. `current` is the
@@ -83,16 +69,14 @@ impl Driver<'_> {
         owners: [Option<Pose2>; 2],
         current: Pose2,
     ) -> Result<Pose2, String> {
-        match self {
-            Self::Framed(framed) => endpoints::solve_target(
-                source,
-                framed.source_frame.with_key(owners[0]),
-                framed.target_frame.with_key(owners[1]),
-                framed.relation,
-                current,
-            )
-            .map_err(|message| format!("Constraint {}: {message}", framed.id)),
-        }
+        endpoints::solve_target(
+            source,
+            self.source_frame.with_key(owners[0]),
+            self.target_frame.with_key(owners[1]),
+            self.relation,
+            current,
+        )
+        .map_err(|message| format!("Constraint {}: {message}", self.id))
     }
 }
 
@@ -115,12 +99,9 @@ fn claim_target<'a>(
     Ok(())
 }
 
-/// Resolves stored and prepared relations in one source-first graph. Prepared records replace
-/// stored records with the same ID for this solve only.
-pub fn resolve_prepared(
+fn resolve_with_positions(
     doc: &mut ProjectDoc,
     positions: &[Position],
-    framed: &[FramedConstraint],
 ) -> Result<Vec<String>, String> {
     let parts: BTreeMap<_, _> = doc
         .parts
@@ -142,33 +123,32 @@ pub fn resolve_prepared(
         .collect();
     let mut by_target: BTreeMap<String, Driver> = BTreeMap::new();
     let mut ids = BTreeSet::new();
-    let replaced_ids: BTreeSet<_> = framed
-        .iter()
-        .map(|record| match record {
-            FramedConstraint::Framed { id, .. } => id.as_str(),
-        })
-        .collect();
-    let stored: Vec<_> = doc
+    let compiled: Vec<Constraint> = doc
         .constraints
         .iter()
-        .filter(|constraint| !replaced_ids.contains(constraint.id()))
         .map(|constraint| endpoints::compile_legacy(doc, constraint))
         .collect::<Result<_, _>>()?;
-    for record in stored.iter().chain(framed) {
-        let FramedConstraint::Framed {
+    for record in &compiled {
+        let Constraint::Framed {
             id,
             source,
             target,
             relation,
-        } = record;
+        } = record
+        else {
+            return Err(format!(
+                "Constraint {} did not compile to a framed record",
+                record.id()
+            ));
+        };
         claim_id(&mut ids, id)?;
         let source = endpoints::resolve_endpoint(doc, id, Side::Source, source)?;
         let target = endpoints::resolve_endpoint(doc, id, Side::Target, target)?;
         relation
             .validate()
             .map_err(|_| format!("Constraint {id} has a non-finite value"))?;
-        // Legacy and framed records share the same ownership compiler and authority graph.
-        let driver = Driver::Framed(Framed {
+        // Stored records share the same ownership compiler and authority graph.
+        let driver = Driver {
             id,
             source_authority: source.authoritative_id,
             source_frame: source.frame,
@@ -176,20 +156,11 @@ pub fn resolve_prepared(
             source_owner: source.owner,
             target_owner: target.owner,
             relation,
-        });
+        };
         claim_target(&mut by_target, &target.authoritative_id, driver)?;
     }
 
-    // Matrix companion classification reads stored constraints, so give it the same
-    // replacement view used to build the explicit graph.
-    let persisted = std::mem::take(&mut doc.constraints);
-    doc.constraints = persisted
-        .iter()
-        .filter(|constraint| !replaced_ids.contains(constraint.id()))
-        .cloned()
-        .collect();
     let assemblies = crate::matrix::layout::assembly_placements(doc, positions);
-    doc.constraints = persisted;
     // Assemblies are implicit local placements; explicit constraints take priority.
     // Resolve the combined graph source-first instead of relying on repeated passes.
     let mut resolved = BTreeMap::new();
@@ -470,8 +441,7 @@ fn drive(
         visiting,
     )?;
     let mut owners = [None, None];
-    let Driver::Framed(framed) = driver;
-    for (slot, owner) in [&framed.source_owner, &framed.target_owner]
+    for (slot, owner) in [&driver.source_owner, &driver.target_owner]
         .into_iter()
         .enumerate()
     {
@@ -517,9 +487,7 @@ fn pose(
     // "explicit constraints ... current precedence over following-assembly placement", and
     // `companion_mode` in matrix/layout.rs documents the stored rule.
     let driver = constraints.get(id);
-    let assembly = assemblies
-        .get(id)
-        .filter(|_| !matches!(driver, Some(Driver::Framed(_))));
+    let assembly = assemblies.get(id).filter(|_| driver.is_none());
     let next = if let Some(assembly) = assembly
         && !matches!(assembly.mode, MatrixCompanionMode::Constrained { .. })
     {
@@ -764,7 +732,7 @@ mod tests {
             .map(|index| {
                 (
                     chain_id(index),
-                    Driver::Framed(Framed {
+                    Driver {
                         id: "linear",
                         source_authority: chain_id(index + 1),
                         source_frame: EndpointFrame::Identity,
@@ -772,7 +740,7 @@ mod tests {
                         source_owner: None,
                         target_owner: None,
                         relation,
-                    }),
+                    },
                 )
             })
             .collect()
@@ -831,7 +799,7 @@ mod tests {
             for index in 0..count - 1 {
                 constraints.insert(
                     chain_id(index),
-                    Driver::Framed(Framed {
+                    Driver {
                         id: "owner-chain",
                         source_authority: chain_id(index + 1),
                         source_frame: EndpointFrame::Identity,
@@ -839,12 +807,12 @@ mod tests {
                         source_owner: None,
                         target_owner: None,
                         relation: &relation,
-                    }),
+                    },
                 );
             }
             constraints.insert(
                 "target".into(),
-                Driver::Framed(Framed {
+                Driver {
                     id: "owner-edge",
                     source_authority: "source".into(),
                     source_frame: EndpointFrame::Identity,
@@ -852,7 +820,7 @@ mod tests {
                     source_owner: source_side.then(|| chain_id(0)),
                     target_owner: (!source_side).then(|| chain_id(0)),
                     relation: &relation,
-                }),
+                },
             );
             let mut owner_parts = parts;
             owner_parts.insert(
@@ -933,7 +901,7 @@ mod tests {
         let mut constraints = linear_drivers(count, &relation);
         constraints.insert(
             chain_id(count - 1),
-            Driver::Framed(Framed {
+            Driver {
                 id: "cycle",
                 source_authority: chain_id(0),
                 source_frame: EndpointFrame::Identity,
@@ -941,7 +909,7 @@ mod tests {
                 source_owner: None,
                 target_owner: None,
                 relation: &relation,
-            }),
+            },
         );
         let mut resolved = BTreeMap::new();
         let mut visiting = BTreeSet::new();

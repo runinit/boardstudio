@@ -4,9 +4,8 @@
 //! t = (20, -7), so its independent position map is
 //! `F(x, y) = (20 - 0.8x - 0.6y, -7 - 0.6x + 0.8y)`.
 
-use super::endpoints::{ConstraintEndpoint, FramedConstraint};
+use super::endpoints::ConstraintEndpoint;
 use super::relation::ConstraintRelation;
-use super::resolve_prepared;
 use crate::model::{Constraint, Pose2, ProjectDoc, Vec2};
 use serde_json::json;
 
@@ -124,12 +123,15 @@ fn compiling_legacy_mirror_endpoints_retains_authored_views_and_literal_offset()
     };
 
     let compiled = super::endpoints::compile_legacy(&doc, &legacy).unwrap();
-    let FramedConstraint::Framed {
+    let Constraint::Framed {
         id,
         source,
         target,
         relation,
-    } = compiled;
+    } = compiled
+    else {
+        panic!("compile_legacy did not return a framed record");
+    };
 
     assert_eq!(id, "durable/constraint-7");
     assert_eq!(source, linked("alpha/S", MIRROR_S));
@@ -157,7 +159,7 @@ fn compile_legacy_preserves_a_stored_framed_binding_verbatim() {
 
     assert_eq!(
         compiled,
-        FramedConstraint::Framed {
+        Constraint::Framed {
             id: "durable/stale-binding".into(),
             source: part_endpoint("local/P"),
             target: linked("alpha/S", "beta/T"),
@@ -171,8 +173,8 @@ fn framed(
     source: ConstraintEndpoint,
     target: ConstraintEndpoint,
     relation: ConstraintRelation,
-) -> FramedConstraint {
-    FramedConstraint::Framed {
+) -> Constraint {
+    Constraint::Framed {
         id: id.into(),
         source,
         target,
@@ -222,13 +224,13 @@ fn a_slanted_axis_reflects_an_ordinary_part_to_the_literal_oracle() {
         at: Vec2 { x: 1.0, y: -2.0 },
         angle: 53.13010235415598,
     };
-    let record = framed(
+    doc.constraints.push(framed(
         "c/slant",
         part_endpoint("alpha/S"),
         part_endpoint("free/Q"),
         relation,
-    );
-    let changed = resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    ));
+    let changed = super::resolve(&mut doc).unwrap();
     assert_eq!(changed, vec!["free/Q"]);
     assert_pose(&doc, "free/Q", 7.44, 0.92, 81.26020470831196);
 }
@@ -237,32 +239,32 @@ fn a_slanted_axis_reflects_an_ordinary_part_to_the_literal_oracle() {
 fn a_local_source_drives_the_authority_of_a_linked_target_in_its_authored_direction() {
     let mut doc = document((20.0, -7.0));
     set_at(&mut doc, "alpha/T", 0.0, 0.0);
-    let record = framed(
+    doc.constraints.push(framed(
         "c/mixed",
         part_endpoint("local/P"),
         linked("alpha/T", MIRROR_T),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], std::slice::from_ref(&record)).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     // The visible target is (8, 2) heading 55; its authority is F^-1 of that.
     assert_pose(&doc, "alpha/T", 4.2, 14.4, 161.86989764584402);
 
     // One fixed canonical offset cannot hold: moving L moves T by a different vector.
     set_at(&mut doc, "local/P", 4.0, 6.0);
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    super::resolve(&mut doc).unwrap();
     assert_pose(&doc, "alpha/T", 2.2, 15.4, 161.86989764584402);
 }
 
 #[test]
 fn the_pair_translation_is_read_live_not_frozen_in_the_endpoint() {
     let mut doc = document((22.0, -8.0));
-    let record = framed(
+    doc.constraints.push(framed(
         "c/mixed",
         part_endpoint("local/P"),
         linked("alpha/T", MIRROR_T),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     // The visible target stays at (8, 2); its authority moves with the translation.
     assert_pose(&doc, "alpha/T", 5.2, 16.4, 161.86989764584402);
 }
@@ -270,16 +272,16 @@ fn the_pair_translation_is_read_live_not_frozen_in_the_endpoint() {
 #[test]
 fn a_linked_source_drives_a_local_target() {
     let mut doc = document((20.0, -7.0));
-    let record = framed(
+    doc.constraints.push(framed(
         "c/out",
         linked("alpha/S", MIRROR_S),
         part_endpoint("local/P"),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], std::slice::from_ref(&record)).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     assert_pose(&doc, "local/P", 20.4, -6.2, 206.86989764584402);
     set_at(&mut doc, "alpha/S", 3.0, 7.0);
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    super::resolve(&mut doc).unwrap();
     assert_pose(&doc, "local/P", 18.4, -5.2, 206.86989764584402);
 }
 
@@ -289,70 +291,21 @@ fn legacy_records_and_framed_records_share_one_graph() {
     // free/R follows the framed result of free/Q through a legacy offset.
     doc.constraints
         .push(legacy_offset("legacy", "free/Q", "free/R", 1.0, 2.0));
-    let record = framed(
+    doc.constraints.push(framed(
         "c/mixed",
         part_endpoint("local/P"),
         part_endpoint("free/Q"),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
-    assert_pose(&doc, "free/Q", 8.0, 2.0, 55.0);
-    assert_pose(&doc, "free/R", 9.0, 4.0, 55.0);
-}
-
-fn replacement_fixture(target: &str) -> (ProjectDoc, FramedConstraint) {
-    let mut doc = document((20.0, -7.0));
-    doc.constraints.push(legacy_offset(
-        "c/replaced",
-        "local/P",
-        "free/Q",
-        100.0,
-        200.0,
     ));
-    let replacement = framed(
-        "c/replaced",
-        part_endpoint("local/P"),
-        part_endpoint(target),
-        offset_5_neg2(),
-    );
-    (doc, replacement)
-}
-
-#[test]
-fn prepared_record_replaces_only_its_stored_id_for_the_solve() {
-    let (mut doc, replacement) = replacement_fixture("free/Q");
-    doc.constraints
-        .push(legacy_offset("c/unrelated", "free/Q", "free/R", 1.0, 2.0));
-    let stored = doc.constraints.clone();
-    resolve_prepared(&mut doc, &[], &[replacement]).unwrap();
-
+    super::resolve(&mut doc).unwrap();
     assert_pose(&doc, "free/Q", 8.0, 2.0, 55.0);
     assert_pose(&doc, "free/R", 9.0, 4.0, 55.0);
-    assert_eq!(
-        doc.constraints, stored,
-        "solving must not persist replacements"
-    );
 }
 
-#[test]
-fn duplicate_prepared_ids_are_refused_without_changing_stored_records() {
-    let (mut doc, replacement) = replacement_fixture("free/Q");
-    refuses(
-        &mut doc,
-        &[replacement.clone(), replacement],
-        "Duplicate or empty constraint ID",
-    );
-}
-
-#[test]
-fn invalid_replacement_is_refused_without_changing_its_stored_record() {
-    let (mut doc, replacement) = replacement_fixture("missing/part");
-    refuses(&mut doc, &[replacement], "missing");
-}
-
-fn refuses(doc: &mut ProjectDoc, records: &[FramedConstraint], needle: &str) {
+fn refuses(doc: &mut ProjectDoc, records: &[Constraint], needle: &str) {
+    doc.constraints.extend(records.iter().cloned());
     let before = doc.clone();
-    let message = resolve_prepared(doc, &[], records).unwrap_err();
+    let message = super::resolve(doc).unwrap_err();
     assert!(message.contains(needle), "{message:?} lacks {needle:?}");
     assert_eq!(*doc, before, "a refusal changed the document");
 }
@@ -453,13 +406,13 @@ fn local_and_omitted_mirrors_cannot_be_addressed_as_linked() {
 #[test]
 fn a_local_mirror_is_an_ordinary_part_endpoint() {
     let mut doc = with_override("local");
-    let record = framed(
+    doc.constraints.push(framed(
         "c",
         part_endpoint("local/P"),
         part_endpoint(MIRROR_T),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     assert_pose(&doc, MIRROR_T, 8.0, 2.0, 55.0);
 }
 
@@ -552,13 +505,13 @@ fn non_finite_and_duplicate_records_are_refused() {
 fn an_unrelated_part_is_left_alone() {
     let mut doc = document((20.0, -7.0));
     let before = pose_of(&doc, "free/R");
-    let record = framed(
+    doc.constraints.push(framed(
         "c",
         part_endpoint("local/P"),
         linked("alpha/T", MIRROR_T),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     assert_eq!(pose_of(&doc, "free/R"), before);
 }
 
@@ -610,13 +563,13 @@ fn stored_records_and_their_compiled_relations_keep_exact_target_bits() {
             by_store.constraints.push(stored(kind));
             super::resolve(&mut by_store).unwrap();
 
-            let record = framed(
+            by_relation.constraints.push(framed(
                 "c",
                 part_endpoint("alpha/S"),
                 part_endpoint("free/Q"),
                 ConstraintRelation::from_legacy(&stored(kind)),
-            );
-            resolve_prepared(&mut by_relation, &[], &[record]).unwrap();
+            ));
+            super::resolve(&mut by_relation).unwrap();
 
             let expected = pose_of(&by_store, "free/Q");
             let actual = pose_of(&by_relation, "free/Q");
@@ -701,13 +654,13 @@ fn a_pair_whose_construction_source_is_its_second_member_uses_the_inverse_map() 
     }]))
     .unwrap();
     set_at(&mut doc, "beta/T", 0.0, 0.0);
-    let record = framed(
+    doc.constraints.push(framed(
         "c/inverse",
         part_endpoint("local/P"),
         linked("beta/T", INVERSE_MIRROR_T),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     // The visible target is (8, 2) heading 55 in the mirror frame; its authority is the
     // stored map applied forward: F(8, 2) = (12.4, -10.2).
     assert_pose(&doc, "beta/T", 12.4, -10.2, 161.86989764584402);
@@ -774,13 +727,13 @@ fn matrix_document(definition: &str, mode: &str, tweak: Option<(f64, f64, f64)>)
 #[test]
 fn a_local_part_drives_a_linked_key_through_the_key_projection() {
     let mut doc = matrix_document("diode", "literal-mirror", None);
-    let record = framed(
+    doc.constraints.push(framed(
         "c/key",
         part_endpoint("local/P"),
         linked(KEY, MIRROR_KEY),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     // The visible key is (8, 2) heading 55: its authority is F^-1(8, 2) with heading
     // theta - 55, with no independent half turn.
     assert_pose(&doc, KEY, 4.2, 14.4, -18.13010235415598);
@@ -790,13 +743,13 @@ fn a_local_part_drives_a_linked_key_through_the_key_projection() {
 fn a_linked_key_drives_a_local_part() {
     let mut doc = matrix_document("diode", "literal-mirror", None);
     set_heading(&mut doc, KEY, 25.0);
-    let record = framed(
+    doc.constraints.push(framed(
         "c/out",
         linked(KEY, MIRROR_KEY),
         part_endpoint("free/Q"),
         offset_5_neg2(),
-    );
-    resolve_prepared(&mut doc, &[], &[record]).unwrap();
+    ));
+    super::resolve(&mut doc).unwrap();
     // The visible key is (15.4, -4.2) heading theta - 25 = 11.8699.
     assert_pose(&doc, "free/Q", 20.4, -6.2, 26.86989764584402);
 }
@@ -826,13 +779,13 @@ fn a_local_part_drives_a_linked_companion_by_each_placement_rule() {
     ];
     for (definition, mode, tweak, x, y, heading) in cases {
         let mut doc = matrix_document(definition, mode, tweak);
-        let record = framed(
+        doc.constraints.push(framed(
             "c/companion",
             part_endpoint("local/P"),
             linked(COMPANION, MIRROR_COMPANION),
             offset_5_neg2(),
-        );
-        resolve_prepared(&mut doc, &[], &[record]).unwrap();
+        ));
+        super::resolve(&mut doc).unwrap();
         // The explicit relation outranks the companion's implicit placement on its key.
         assert_pose(&doc, COMPANION, x, y, heading);
     }
@@ -848,12 +801,14 @@ fn a_linked_companion_drives_a_local_part_under_tweak_and_stabiliser_rules() {
         part_endpoint("free/Q"),
         offset_5_neg2(),
     );
-    resolve_prepared(&mut tweaked, &[], std::slice::from_ref(&record)).unwrap();
+    tweaked.constraints.push(record.clone());
+    super::resolve(&mut tweaked).unwrap();
     assert_pose(&tweaked, "free/Q", 19.0, -6.0, 28.86989764584402);
 
     // A stabiliser keeps its world heading 30: visible (12, -3) heading 30.
     let mut stabiliser = matrix_document("kicad:marbastlib/STAB_MX_2u", "duplicate-position", None);
-    resolve_prepared(&mut stabiliser, &[], &[record]).unwrap();
+    stabiliser.constraints.push(record);
+    super::resolve(&mut stabiliser).unwrap();
     assert_pose(&stabiliser, "free/Q", 17.0, -5.0, 45.0);
 }
 

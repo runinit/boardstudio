@@ -50,48 +50,6 @@ fn part_endpoint_uses_one_identity_for_visible_and_authoritative_address() {
 }
 
 #[test]
-fn framed_record_retains_global_id_and_source_to_target_direction() {
-    let framed = FramedConstraint::Framed {
-        id: "constraint/mixed-7".into(),
-        source: ConstraintEndpoint::Part {
-            part_id: "local/P".into(),
-        },
-        target: ConstraintEndpoint::LinkedMirror {
-            pair_id: "pair/A".into(),
-            source_part_id: "alpha/T".into(),
-            mirror_part_id: "beta/T".into(),
-        },
-        relation: ConstraintRelation::Offset {
-            offset: boardstudio_model::model::Vec2 { x: 5.0, y: -2.0 },
-            rotation: 15.0,
-        },
-    };
-
-    assert_eq!(
-        serde_json::to_value(framed.clone()).unwrap(),
-        json!({
-            "kind": "framed",
-            "id": "constraint/mixed-7",
-            "source": {"kind": "part", "partId": "local/P"},
-            "target": {
-                "kind": "linked-mirror",
-                "pairId": "pair/A",
-                "sourcePartId": "alpha/T",
-                "mirrorPartId": "beta/T"
-            },
-            "relation": {
-                "kind": "offset",
-                "offset": {"x": 5.0, "y": -2.0},
-                "rotation": 15.0
-            }
-        })
-    );
-    let round_trip: FramedConstraint =
-        serde_json::from_value(serde_json::to_value(framed.clone()).unwrap()).unwrap();
-    assert_eq!(round_trip, framed);
-}
-
-#[test]
 fn identity_source_and_live_linked_target_solve_in_the_authored_direction() {
     let mapping = pair_map();
     let source = pose_at(3.0, 4.0, 40.0);

@@ -13,7 +13,7 @@ impl ConstraintRelation {
     /// (`x` untouched, `2c - y`, heading `-r`, keeping a zero heading's sign), which is every
     /// line this compiles. Any other angle uses the general reflection, which is equal to the
     /// literal reflection only within rounding, and is never produced from a stored record.
-    // `from_legacy` and `inverse` have no production caller yet: the compile-all-records pass and the drag seam land with 114/115.
+    // `from_legacy` has no production caller yet: the compile-all-records pass and the drag seam land with 114/115.
     pub fn from_legacy(constraint: &Constraint) -> Self {
         match constraint {
             Constraint::Offset {
@@ -100,39 +100,6 @@ impl ConstraintRelation {
                     rotation: 2.0 * angle - source.rotation,
                 }
             }
-        };
-
-        validate_pose(result)?;
-        Ok(result)
-    }
-
-    pub fn inverse(&self, target: Pose2) -> Result<Pose2, String> {
-        self.validate()?;
-        validate_pose(target)?;
-
-        let result = match self {
-            Self::Offset { offset, rotation } => Pose2 {
-                at: Vec2 {
-                    x: target.at.x - offset.x,
-                    y: target.at.y - offset.y,
-                },
-                rotation: target.rotation - rotation,
-            },
-            Self::PartOffset { offset, rotation } => {
-                // The source heading is the target's minus the stored turn, so the turned
-                // offset can be taken back out without the source pose.
-                let source_rotation = target.rotation - rotation;
-                let turned =
-                    crate::matrix::splay::rotate(*offset, source_rotation, Vec2::default());
-                Pose2 {
-                    at: Vec2 {
-                        x: target.at.x - turned.x,
-                        y: target.at.y - turned.y,
-                    },
-                    rotation: source_rotation,
-                }
-            }
-            Self::MirrorLine { .. } => self.apply(target)?,
         };
 
         validate_pose(result)?;
