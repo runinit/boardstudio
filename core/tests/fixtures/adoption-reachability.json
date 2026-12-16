@@ -878,8 +878,7 @@
             "outline": [],
             "parameters": {},
             "parts": [],
-            "revision": 1,
-            "scripts": []
+            "revision": 1
           },
           "id": "reachability-cone-axis-on-wall",
           "kind": "resolve-mechanical"
@@ -1721,8 +1720,7 @@
           "outline": [],
           "parameters": {},
           "parts": [],
-          "revision": 1,
-          "scripts": []
+          "revision": 1
         },
         "id": "reachability-cone-wall",
         "kind": "resolve-mechanical"
@@ -2099,8 +2097,7 @@
           "outline": [],
           "parameters": {},
           "parts": [],
-          "revision": 1,
-          "scripts": []
+          "revision": 1
         },
         "id": "reachability-sealed-round-seat",
         "kind": "resolve-mechanical"
@@ -3017,8 +3014,7 @@
           "outline": [],
           "parameters": {},
           "parts": [],
-          "revision": 1,
-          "scripts": []
+          "revision": 1
         },
         "id": "reachability-sealed-opening",
         "kind": "resolve-mechanical"
@@ -4108,8 +4104,7 @@
           "outline": [],
           "parameters": {},
           "parts": [],
-          "revision": 1,
-          "scripts": []
+          "revision": 1
         },
         "id": "reachability-opening-ring-island",
         "kind": "resolve-mechanical"

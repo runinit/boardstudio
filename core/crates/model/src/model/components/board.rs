@@ -67,14 +67,6 @@ pub struct Asset {
     pub source: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Script {
-    pub id: String,
-    pub name: String,
-    pub source: String,
-    pub enabled: bool,
-}
-
 /// A named key layout and its independent, board-owned components.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

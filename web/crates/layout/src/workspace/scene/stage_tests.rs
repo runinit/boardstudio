@@ -164,7 +164,6 @@ fn scene_with_transforms(transforms: Vec<boardstudio_model::model::Transform>) -
         changed_ids: vec![],
         transforms,
         matrix_scenes: vec![],
-        contours: vec![],
         board_contours: vec![],
         board_readiness: vec![],
         board_outline_scenes: vec![],

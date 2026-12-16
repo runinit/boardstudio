@@ -33,7 +33,6 @@ pub struct SceneDelta {
     pub transforms: Vec<Transform>,
     #[serde(rename = "matrixScenes")]
     pub matrix_scenes: Vec<MatrixScene>,
-    pub contours: Vec<Contour>,
     #[serde(rename = "boardContours")]
     pub board_contours: Vec<BoardContours>,
     #[serde(rename = "boardReadiness")]

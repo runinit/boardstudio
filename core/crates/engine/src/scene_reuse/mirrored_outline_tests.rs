@@ -111,7 +111,7 @@ fn mirrored_wall_commit_matches_forced_full_scene_and_history() {
     assert_eq!(warm.erosion_cache.get_mut().unwrap().hits - erosion_hits, 2);
     assert!(warm.reusable_scene.is_some());
     assert_eq!(after.document.revision, rev + 1);
-    assert_eq!(after.scene.contours, opened.scene.contours);
+    assert_eq!(after.scene.board_contours, opened.scene.board_contours);
     assert_eq!(
         after.scene.board_outline_scenes,
         opened.scene.board_outline_scenes
@@ -151,7 +151,7 @@ fn mirrored_companion_placement_recomposes_even_without_outline_classification()
         &mut full,
         command(opened.document.revision, operation),
     );
-    assert_ne!(after.scene.contours, opened.scene.contours);
+    assert_ne!(after.scene.board_contours, opened.scene.board_contours);
     assert_ne!(
         after.scene.board_contours[1],
         opened.scene.board_contours[1]

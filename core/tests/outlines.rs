@@ -10,7 +10,7 @@ use serde_json::json;
 
 fn document() -> ProjectDoc {
     serde_json::from_value(json!({
-        "id":"outline-test", "name":"Outline test", "format":"boardstudio/v2", "formatVersion":boardstudio_core::document_format::CURRENT_VERSION, "revision":0, "parameters":{}, "scripts":[],
+        "id":"outline-test", "name":"Outline test", "format":"boardstudio/v2", "formatVersion":boardstudio_core::document_format::CURRENT_VERSION, "revision":0, "parameters":{},
         "definitions":[{"id":"switch", "name":"Switch", "kind":"switch",
             "courtyard":[{"x":-9,"y":-9},{"x":9,"y":-9},{"x":9,"y":9},{"x":-9,"y":9}],"pads":[]}],
         "parts":(0..9).map(|i|json!({"id":format!("k{i}"),"definitionId":"switch","reference":format!("SW{i}"),
@@ -42,7 +42,11 @@ fn scene(result: Result<CommittedScene, String>) -> SceneDelta {
 fn deleting_corner_creates_notch_and_retains_neighbors() {
     let mut core = Session::default();
     let before = scene(core.open(document()));
-    assert!(query::contains(&before.contours, 0.0, 0.0));
+    assert!(query::contains(
+        &before.board_contours[0].contours,
+        0.0,
+        0.0
+    ));
     let after = scene(core.commit(
         0,
         EditOperation::RemoveParts {
@@ -50,11 +54,19 @@ fn deleting_corner_creates_notch_and_retains_neighbors() {
         },
     ));
     assert!(
-        !query::contains(&after.contours, 0.0, 0.0),
+        !query::contains(&after.board_contours[0].contours, 0.0, 0.0),
         "deleted corner must be outside the contour"
     );
-    assert!(query::contains(&after.contours, 19.05, 0.0));
-    assert!(query::contains(&after.contours, 0.0, 19.05));
+    assert!(query::contains(
+        &after.board_contours[0].contours,
+        19.05,
+        0.0
+    ));
+    assert!(query::contains(
+        &after.board_contours[0].contours,
+        0.0,
+        19.05
+    ));
 }
 
 #[test]
@@ -82,8 +94,16 @@ fn automatic_part_envelopes_exclude_nonphysical_utilities() {
     }
     let mut core = Session::default();
     let resolved = scene(core.open(doc));
-    assert!(query::contains(&resolved.contours, 19.05, 0.0));
-    assert!(!query::contains(&resolved.contours, 100.0, 0.0));
+    assert!(query::contains(
+        &resolved.board_contours[0].contours,
+        19.05,
+        0.0
+    ));
+    assert!(!query::contains(
+        &resolved.board_contours[0].contours,
+        100.0,
+        0.0
+    ));
 }
 
 #[test]
@@ -125,8 +145,16 @@ fn automatic_envelope_reflects_asymmetric_back_side_footprints() {
 
     let mut core = Session::default();
     let resolved = scene(core.open(doc));
-    assert!(query::contains(&resolved.contours, -3.0, 1.0));
-    assert!(!query::contains(&resolved.contours, 3.0, 1.0));
+    assert!(query::contains(
+        &resolved.board_contours[0].contours,
+        -3.0,
+        1.0
+    ));
+    assert!(!query::contains(
+        &resolved.board_contours[0].contours,
+        3.0,
+        1.0
+    ));
 }
 
 #[test]
@@ -176,11 +204,18 @@ fn finishing_modes_and_holes_are_shared_with_board_contours() {
             "{:?}",
             result.findings
         );
-        assert!(!query::contains(&result.contours, 19.05, 19.05));
-        assert_eq!(result.board_contours[0].contours, result.contours);
-        assert!(query::contains(&result.contours, 0.0, 0.0));
+        assert!(!query::contains(
+            &result.board_contours[0].contours,
+            19.05,
+            19.05
+        ));
+        assert!(query::contains(
+            &result.board_contours[0].contours,
+            0.0,
+            0.0
+        ));
         if corners != "sharp" {
-            assert!(result.contours[0].points.len() > 4);
+            assert!(result.board_contours[0].contours[0].points.len() > 4);
         }
     }
 }
@@ -210,8 +245,16 @@ fn components_can_use_zero_margin_or_be_excluded() {
     });
     let mut core = Session::default();
     let result = scene(core.open(doc.clone()));
-    assert!(!query::contains(&result.contours, 10.0, 0.0));
-    assert!(query::contains(&result.contours, 8.0, 0.0));
+    assert!(!query::contains(
+        &result.board_contours[0].contours,
+        10.0,
+        0.0
+    ));
+    assert!(query::contains(
+        &result.board_contours[0].contours,
+        8.0,
+        0.0
+    ));
     doc.parts[0].outline.as_mut().unwrap().excluded = true;
     let result = scene(core.open(doc));
     assert!(!result.readiness.outline);
@@ -227,8 +270,16 @@ fn keycap_dimensions_rotation_and_settings_roundtrip() {
     let restored: ProjectDoc = serde_json::from_str(&saved).unwrap();
     assert_eq!(restored, doc);
     let result = scene(Session::default().open(restored));
-    assert!(query::contains(&result.contours, 0.0, 22.0));
-    assert!(!query::contains(&result.contours, 22.0, 0.0));
+    assert!(query::contains(
+        &result.board_contours[0].contours,
+        0.0,
+        22.0
+    ));
+    assert!(!query::contains(
+        &result.board_contours[0].contours,
+        22.0,
+        0.0
+    ));
 }
 #[test]
 fn islands_bridge_interior_gaps_fill_and_undo_restores_corner() {
@@ -236,19 +287,37 @@ fn islands_bridge_interior_gaps_fill_and_undo_restores_corner() {
     doc.parts.retain(|p| p.id != "k4");
     let mut core = Session::default();
     let before = scene(core.open(doc));
-    assert!(query::contains(&before.contours, 19.05, 19.05));
+    assert!(query::contains(
+        &before.board_contours[0].contours,
+        19.05,
+        19.05
+    ));
     let after = scene(core.commit(0, remove_parts(&["k0"])));
-    assert!(!query::contains(&after.contours, 0.0, 0.0));
+    assert!(!query::contains(
+        &after.board_contours[0].contours,
+        0.0,
+        0.0
+    ));
     let undone = scene(core.undo());
-    assert_eq!(undone.contours, before.contours);
+    assert_eq!(
+        undone.board_contours[0].contours,
+        before.board_contours[0].contours
+    );
     let redone = scene(core.redo());
-    assert_eq!(redone.contours, after.contours);
+    assert_eq!(
+        redone.board_contours[0].contours,
+        after.board_contours[0].contours
+    );
     let mut doc = document();
     doc.parts.truncate(2);
     doc.parts[1].pose.at.x = 80.0;
     let result = scene(core.open(doc));
-    assert_eq!(result.contours.len(), 1);
-    assert!(query::contains(&result.contours, 40.0, 0.0));
+    assert_eq!(result.board_contours[0].contours.len(), 1);
+    assert!(query::contains(
+        &result.board_contours[0].contours,
+        40.0,
+        0.0
+    ));
 }
 
 #[test]
@@ -291,7 +360,12 @@ fn separate_boards_are_not_bridged_and_mixed_membership_is_rejected() {
         serde_json::from_value(json!({"id":"right-edge","kind":"part-envelope","partIds":["k1"],"margin":4,"operation":"add"})).unwrap()];
     let result = scene(Session::default().open(doc.clone()));
     assert_eq!(result.board_contours.len(), 2);
-    assert!(!query::contains(&result.contours, 50.0, 0.0));
+    assert!(
+        result
+            .board_contours
+            .iter()
+            .all(|b| !query::contains(&b.contours, 50.0, 0.0))
+    );
     if let OutlineFeature::PartEnvelope { part_ids, .. } = &mut doc.outline[0] {
         part_ids.push("k1".into());
     }
@@ -312,12 +386,23 @@ fn definition_edits_invalidate_geometry_and_preserve_manual_additions() {
     doc.boards[0].outline_ids.push("tab".into());
     let mut core = Session::default();
     let before = scene(core.open(doc.clone()));
-    assert!(query::contains(&before.contours, 19.0, 0.0));
+    assert!(query::contains(
+        &before.board_contours[0].contours,
+        19.0,
+        0.0
+    ));
     doc.definitions[0].keycap = Some(Vec2 { x: 50.0, y: 18.0 });
     let after = scene(core.commit(0, replace_document(doc)));
-    assert!(query::contains(&after.contours, 28.0, 0.0));
+    assert!(query::contains(
+        &after.board_contours[0].contours,
+        28.0,
+        0.0
+    ));
     let undone = scene(core.undo());
-    assert_eq!(undone.contours, before.contours);
+    assert_eq!(
+        undone.board_contours[0].contours,
+        before.board_contours[0].contours
+    );
 }
 
 #[test]
@@ -350,7 +435,11 @@ fn grid_aligned_matrix_does_not_report_spurious_corner_reductions() {
         "{:?}",
         result.findings
     );
-    for point in result.contours.iter().flat_map(|c| &c.points) {
+    for point in result.board_contours[0]
+        .contours
+        .iter()
+        .flat_map(|c| &c.points)
+    {
         assert!((point.x * 1000.0 - (point.x * 1000.0).round()).abs() < 1e-6);
         assert!((point.y * 1000.0 - (point.y * 1000.0).round()).abs() < 1e-6);
     }
@@ -369,9 +458,21 @@ fn edge_notch_is_preserved_and_interior_deletion_is_filled() {
     }
     let result = scene(Session::default().open(doc));
     // This void reaches the perimeter, so it is not an incidental enclosed gap.
-    assert!(!query::contains(&result.contours, 19.05, 0.0));
-    assert!(!query::contains(&result.contours, 19.05, 19.05));
-    assert!(query::contains(&result.contours, 0.0, 19.05));
+    assert!(!query::contains(
+        &result.board_contours[0].contours,
+        19.05,
+        0.0
+    ));
+    assert!(!query::contains(
+        &result.board_contours[0].contours,
+        19.05,
+        19.05
+    ));
+    assert!(query::contains(
+        &result.board_contours[0].contours,
+        0.0,
+        19.05
+    ));
 }
 
 #[test]
@@ -384,20 +485,28 @@ fn matrices_follow_stagger_rotation_growth_and_shrink() {
     let mut matrix: Matrix = serde_json::from_value(json!({"id":"keys","boardId":"board","rows":3,"columns":3,"pitch":{"x":19.05,"y":19.05},"origin":{"x":0,"y":0},"definitionId":"switch","partIds":[],"rotation":30,"rowLayout": [{"offset": {"x": 0, "y": 0}}, {"offset": {"x": 5, "y": 0}}, {"offset": {"x": 10, "y": 0}}],
 "cells":[{"row":0,"column":0,"enabled":false}]})).unwrap();
     let rotated = scene(core.commit(0, fixture::set_matrix(matrix.clone())));
-    assert!(!query::contains(&rotated.contours, 0.0, 0.0));
+    assert!(!query::contains(
+        &rotated.board_contours[0].contours,
+        0.0,
+        0.0
+    ));
     assert!(query::contains(
-        &rotated.contours,
+        &rotated.board_contours[0].contours,
         19.05 * 30f64.to_radians().cos(),
         19.05 * 30f64.to_radians().sin()
     ));
     matrix.rows = 4;
     matrix.columns = 4;
     let grown = scene(core.commit(1, fixture::set_matrix(matrix.clone())));
-    assert!(!query::contains(&grown.contours, 0.0, 0.0));
+    assert!(!query::contains(
+        &grown.board_contours[0].contours,
+        0.0,
+        0.0
+    ));
     let p = 57.15;
     let (sin, cos) = 30f64.to_radians().sin_cos();
     assert!(query::contains(
-        &grown.contours,
+        &grown.board_contours[0].contours,
         p * cos - p * sin,
         p * sin + p * cos
     ));
@@ -405,14 +514,18 @@ fn matrices_follow_stagger_rotation_growth_and_shrink() {
     matrix.columns = 2;
     let shrunk = scene(core.commit(2, fixture::set_matrix(matrix.clone())));
     assert!(!query::contains(
-        &shrunk.contours,
+        &shrunk.board_contours[0].contours,
         p * cos - p * sin,
         p * sin + p * cos
     ));
     let second: Matrix = serde_json::from_value(json!({"id":"right","boardId":"board","rows":1,"columns":1,"pitch":{"x":19.05,"y":19.05},"origin":{"x":120,"y":0},"definitionId":"switch","partIds":[]})).unwrap();
     let joined = scene(core.commit(3, fixture::set_matrix(second)));
     assert_eq!(joined.board_contours[0].contours.len(), 1);
-    assert!(query::contains(&joined.contours, 120.0, 0.0));
+    assert!(query::contains(
+        &joined.board_contours[0].contours,
+        120.0,
+        0.0
+    ));
 }
 
 #[test]
@@ -425,8 +538,12 @@ fn touching_islands_get_a_finite_width_bridge() {
     }
     let result = scene(Session::default().open(doc));
     assert!(result.board_readiness[0].outline, "{:?}", result.findings);
-    assert_eq!(result.contours.len(), 1);
-    assert!(query::contains(&result.contours, 8.0, 10.0));
+    assert_eq!(result.board_contours[0].contours.len(), 1);
+    assert!(query::contains(
+        &result.board_contours[0].contours,
+        8.0,
+        10.0
+    ));
 }
 
 #[test]
@@ -480,8 +597,16 @@ fn current_matrix_deletions_record_disabled_cells_before_resizing() {
     let mut matrix = doc.matrices[0].clone();
     matrix.columns = 4;
     let grown = scene(core.commit(2, fixture::set_matrix(matrix)));
-    assert!(!query::contains(&grown.contours, 0.0, 0.0));
-    assert!(!query::contains(&grown.contours, 19.05, 0.0));
+    assert!(!query::contains(
+        &grown.board_contours[0].contours,
+        0.0,
+        0.0
+    ));
+    assert!(!query::contains(
+        &grown.board_contours[0].contours,
+        19.05,
+        0.0
+    ));
 }
 
 #[test]
@@ -561,8 +686,16 @@ fn manual_connection_precedes_automatic_bridging() {
     .unwrap();
     let result = scene(Session::default().open(doc));
     assert!(result.readiness.outline, "{:?}", result.findings);
-    assert!(query::contains(&result.contours, 40.0, 40.0));
-    assert!(!query::contains(&result.contours, 40.0, 0.0));
+    assert!(query::contains(
+        &result.board_contours[0].contours,
+        40.0,
+        40.0
+    ));
+    assert!(!query::contains(
+        &result.board_contours[0].contours,
+        40.0,
+        0.0
+    ));
 }
 
 #[test]
@@ -578,7 +711,11 @@ fn attached_addition_moves_and_detaches_on_anchor_deletion() {
     ));
     doc.boards[0].outline_ids.push("tab".into());
     let opened = scene(core.open(doc));
-    assert!(query::contains(&opened.contours, 125.0, 0.0));
+    assert!(query::contains(
+        &opened.board_contours[0].contours,
+        125.0,
+        0.0
+    ));
     let moved = scene(core.commit(
         0,
         EditOperation::MoveParts {
@@ -588,7 +725,11 @@ fn attached_addition_moves_and_detaches_on_anchor_deletion() {
             }],
         },
     ));
-    assert!(query::contains(&moved.contours, 145.0, 0.0));
+    assert!(query::contains(
+        &moved.board_contours[0].contours,
+        145.0,
+        0.0
+    ));
     let (scene, document) = fixture::committed_outcome(core.apply(EditCommand {
         base_revision: 1,
         transaction_id: "remove".into(),
@@ -598,7 +739,11 @@ fn attached_addition_moves_and_detaches_on_anchor_deletion() {
             ids: vec!["k0".into()],
         },
     }));
-    assert!(query::contains(&scene.contours, 145.0, 0.0));
+    assert!(query::contains(
+        &scene.board_contours[0].contours,
+        145.0,
+        0.0
+    ));
     let tab =
         serde_json::to_value(document.outline.iter().find(|f| f.id() == "tab").unwrap()).unwrap();
     assert!(tab.get("anchorPartId").is_none());
@@ -678,18 +823,35 @@ fn rotated_back_side_rectangle_detaches_with_radius_and_roundtrips_history() {
     for x in 70..110 {
         for y in 80..110 {
             assert_eq!(
-                query::contains(&before.contours, x as f64 + 0.123, y as f64 + 0.123),
-                query::contains(&after.contours, x as f64 + 0.123, y as f64 + 0.123)
+                query::contains(
+                    &before.board_contours[0].contours,
+                    x as f64 + 0.123,
+                    y as f64 + 0.123
+                ),
+                query::contains(
+                    &after.board_contours[0].contours,
+                    x as f64 + 0.123,
+                    y as f64 + 0.123
+                )
             );
         }
     }
     let undone = scene(core.undo());
-    assert_eq!(undone.contours, before.contours);
+    assert_eq!(
+        undone.board_contours[0].contours,
+        before.board_contours[0].contours
+    );
     let redone = scene(core.redo());
-    assert_eq!(redone.contours, after.contours);
+    assert_eq!(
+        redone.board_contours[0].contours,
+        after.board_contours[0].contours
+    );
     let serialized = serde_json::to_string(&document).unwrap();
     let reopened = Session::projected(serde_json::from_str(&serialized).unwrap());
-    assert_eq!(reopened.contours, after.contours);
+    assert_eq!(
+        reopened.board_contours[0].contours,
+        after.board_contours[0].contours
+    );
 }
 
 #[test]
@@ -708,9 +870,16 @@ fn shrinking_matrix_preview_and_commit_detach_outline_at_the_same_position() {
     let mut core = Session::default();
     scene(core.open(doc));
     let preview = fixture::preview_scene(core.preview(0, fixture::set_matrix(matrix.clone())));
-    assert!(query::contains(&preview.contours, 63.0, 38.1));
+    assert!(query::contains(
+        &preview.board_contours[0].contours,
+        63.0,
+        38.1
+    ));
     let committed = scene(core.commit(0, fixture::set_matrix(matrix)));
-    assert_eq!(preview.contours, committed.contours);
+    assert_eq!(
+        preview.board_contours[0].contours,
+        committed.board_contours[0].contours
+    );
 }
 
 #[test]
@@ -733,7 +902,11 @@ fn connection_endpoints_follow_moves_and_detach_atomically() {
     let mut core = Session::default();
     scene(core.open(doc));
     let moved = scene(core.commit(0, move_key("k0", -20.0, 0.0)));
-    assert!(query::contains(&moved.contours, -10.0, 22.5));
+    assert!(query::contains(
+        &moved.board_contours[0].contours,
+        -10.0,
+        22.5
+    ));
     let removed = core.commit(
         1,
         EditOperation::RemoveParts {
@@ -755,9 +928,16 @@ fn connection_endpoints_follow_moves_and_detach_atomically() {
     assert!(point.part_id.is_none());
     assert!((point.at.x + 20.0).abs() < 1e-8);
     assert!((point.at.y - 5.0).abs() < 1e-8);
-    assert!(query::contains(&after.contours, -10.0, 22.5));
+    assert!(query::contains(
+        &after.board_contours[0].contours,
+        -10.0,
+        22.5
+    ));
     let undone = scene(core.undo());
-    assert_eq!(undone.contours, moved.contours);
+    assert_eq!(
+        undone.board_contours[0].contours,
+        moved.board_contours[0].contours
+    );
 }
 
 #[test]
@@ -781,7 +961,7 @@ fn drawing_addition_closes_recess_without_creating_an_incidental_hole() {
     ];
     let legacy = scene(Session::default().open(doc.clone()));
     assert!(
-        !query::contains(&legacy.contours, 25.0, 30.0),
+        !query::contains(&legacy.board_contours[0].contours, 25.0, 30.0),
         "Legacy script composition retains its explicit union topology"
     );
     // Exercise the fixed-copy ownership used by Draw addition; leave legacy
@@ -812,12 +992,19 @@ fn drawing_addition_closes_recess_without_creating_an_incidental_hole() {
     }];
     let result = scene(Session::default().open(doc));
     assert!(
-        query::contains(&result.contours, 25.0, 30.0),
+        query::contains(&result.board_contours[0].contours, 25.0, 30.0),
         "Addition must fill a newly enclosed recess, not turn it into a cutout"
     );
     assert!(
-        !query::contains(&result.contours, 10.0, 10.0),
+        !query::contains(&result.board_contours[0].contours, 10.0, 10.0),
         "Existing authored cutouts must remain"
     );
-    assert_eq!(result.contours.iter().filter(|c| c.hole).count(), 1);
+    assert_eq!(
+        result.board_contours[0]
+            .contours
+            .iter()
+            .filter(|c| c.hole)
+            .count(),
+        1
+    );
 }

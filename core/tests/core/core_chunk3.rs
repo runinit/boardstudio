@@ -57,7 +57,7 @@ fn empty_board_subset_blocks_pcb() {
         ..fixture::board("board", "Board")
     });
     let (scene, _) = scene(engine.open(doc));
-    assert!(!scene.contours.is_empty());
+    assert_eq!(scene.board_contours.len(), 1);
     assert!(scene.board_contours[0].contours.is_empty());
     assert!(!scene.readiness.pcb);
     assert!(

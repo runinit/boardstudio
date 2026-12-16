@@ -119,7 +119,6 @@ pub(super) fn fixture() -> (ReadModel, boardstudio_web_ui_model::tree::ScopedTre
             changed_ids: vec![],
             transforms: vec![],
             matrix_scenes: vec![],
-            contours: vec![],
             board_contours: vec![],
             board_readiness: vec![],
             board_outline_scenes: vec![],

@@ -94,15 +94,20 @@ fn part_envelope_tracks_committed_move() {
     doc.parts.push(fixture::part("k1", "switch", "SW1"));
     doc.outline
         .push(envelope("boundary", vec!["k1".into()], 1.0));
+    doc.boards.push(Board {
+        outline_ids: vec!["boundary".into()],
+        part_ids: vec!["k1".into()],
+        ..fixture::board("board", "Board")
+    });
     let (before, _) = scene(engine.open(doc));
     let op = move_key("k1", 10.0, 0.0);
     let (after, _) = commit(&mut engine, 0, op);
-    let before_min = before.contours[0]
+    let before_min = before.board_contours[0].contours[0]
         .points
         .iter()
         .map(|p| p.x)
         .fold(f64::INFINITY, f64::min);
-    let after_min = after.contours[0]
+    let after_min = after.board_contours[0].contours[0]
         .points
         .iter()
         .map(|p| p.x)

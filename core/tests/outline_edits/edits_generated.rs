@@ -22,7 +22,7 @@ fn create_generated_registers_the_envelope_and_board_membership() {
     );
     assert_eq!(committed.changed_ids, vec!["board", feature_id]);
     assert!(
-        !committed.contours.is_empty(),
+        !committed.board_contours[0].contours.is_empty(),
         "the created generated envelope renders a boundary"
     );
 

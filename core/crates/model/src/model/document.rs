@@ -82,8 +82,6 @@ pub struct ProjectDoc {
     pub materials: Vec<Material>,
     pub assets: Vec<Asset>,
     #[serde(default)]
-    pub scripts: Vec<Script>,
-    #[serde(default)]
     pub constraints: Vec<Constraint>,
 }
 
@@ -125,7 +123,6 @@ impl Clone for ProjectDoc {
             boards: self.boards.clone(),
             materials: self.materials.clone(),
             assets: self.assets.clone(),
-            scripts: self.scripts.clone(),
             constraints: self.constraints.clone(),
         }
     }
@@ -172,7 +169,6 @@ impl ProjectDoc {
             boards: vec![],
             materials: vec![],
             assets: vec![],
-            scripts: vec![],
             constraints: vec![],
         }
     }

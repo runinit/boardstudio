@@ -687,7 +687,6 @@ mod tests {
             changed_ids: vec![],
             transforms: vec![],
             matrix_scenes: vec![],
-            contours: vec![],
             board_contours: vec![BoardContours {
                 board_id: "left".into(),
                 contours: vec![],
