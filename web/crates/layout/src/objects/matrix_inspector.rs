@@ -367,8 +367,10 @@ pub fn MatrixInspector(
                             move |_| {
                                 let (runtime, matrix_id, Some(scope)) = (runtime.clone(), matrix_id.clone(), scope.clone()) else { return };
                                 busy.set(true);
-                                spawn(async move {
-                                    let result = duplicate_variant(runtime.clone(), &scope, &matrix_id, *preset_draft.peek(), *orientation_draft.peek()).await;
+                                // Opening the copy unmounts this inspector before preset preparation finishes.
+                                let (preset, orientation) = (*preset_draft.peek(), *orientation_draft.peek());
+                                boardstudio_web_runtime::platform::spawn_detached(async move {
+                                    let result = duplicate_variant(runtime.clone(), &scope, &matrix_id, preset, orientation).await;
                                     let _ = busy.try_write().map(|mut slot| *slot = false);
                                     if let Err(message) = result { runtime.report(message); }
                                 });

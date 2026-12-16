@@ -76,7 +76,11 @@ pub async fn apply_preset(
         .find(|matrix| matrix.id == matrix_id)
         .ok_or("The selected matrix no longer exists.")?
         .clone();
+    let epoch = runtime.scope_epoch();
     let prepared = prepare(&snapshot.document, &matrix, board_id, preset, orientation).await?;
+    if runtime.scope_epoch() != epoch {
+        return Err("The matrix is no longer active.".into());
+    }
     let id = matrix_id.to_owned();
     runtime
         .commit(
@@ -107,6 +111,9 @@ pub async fn duplicate_variant(
     preset: MatrixPreset,
     orientation: SwitchOrientation,
 ) -> Result<(), String> {
+    if runtime.scope().as_ref() != Some(source) {
+        return Err("The source keyboard is no longer active.".into());
+    }
     let mut document = (*runtime
         .model()
         .accepted
@@ -179,5 +186,7 @@ fn variant_recovery_only_reopens_the_original_for_its_own_copy() {
     let newer = runtime.scope().unwrap();
     runtime.release_save();
     assert!(block_on(pending).is_err());
+    assert_eq!(runtime.scope().unwrap(), newer);
+    assert!(block_on(duplicate(&reopened)).is_err());
     assert_eq!(runtime.scope().unwrap(), newer);
 }
