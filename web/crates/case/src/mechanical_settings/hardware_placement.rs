@@ -7,12 +7,13 @@ use super::super::battery_section::BatterySectionCard;
 use crate::battery_height_map_overlay::BatteryHeightMapLegend;
 use crate::placement_types::{
     BatteryHeightMapLegendView, BatteryPlacementSummary, BatteryProposalState, PlacementBlockerRow,
-    PlacementDiffSummary, PlacementHalf, PlacementStaleReason,
+    PlacementHalf, PlacementStaleReason,
 };
 use boardstudio_core_mechanical::mechanical::change::MountCollection;
 use boardstudio_core_mechanical::mechanical::live_interference::battery_section::BatteryVerticalSection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
+    BATTERY_ITEM_ID, PlacementDiffSummary, PlacementDraft, PlacementEvaluation, PlacementGeometry,
+    PlacementItem,
 };
 use boardstudio_core_mechanical::mechanical::rules::{
     GASKET_SUPPORT_LENGTH_STEP_MM, MIN_GASKET_SUPPORT_LENGTH_MM,
@@ -849,7 +850,7 @@ mod tests {
             mount("b", 1.1, 1.0),
             mount("new", 2.0, 2.0),
         ]);
-        let diff = PlacementDiffSummary::between(&base, &next);
+        let diff = next.changes_since(&base).summary;
         assert_eq!(
             diff,
             PlacementDiffSummary {
@@ -861,7 +862,7 @@ mod tests {
             }
         );
         assert!(diff.has_changes());
-        assert!(!PlacementDiffSummary::between(&base, &base).has_changes());
+        assert!(!base.changes_since(&base).summary.has_changes());
     }
 
     #[test]
@@ -1011,8 +1012,8 @@ mod tests {
     fn rail_length_edits_count_as_moved() {
         let base = draft(vec![rail("r1", 10.0, 30.0)]);
         let longer = draft(vec![rail("r1", 10.0, 36.0)]);
-        assert_eq!(PlacementDiffSummary::between(&base, &longer).moved.len(), 1);
-        assert_eq!(PlacementDiffSummary::between(&base, &base).kept.len(), 1);
+        assert_eq!(longer.changes_since(&base).summary.moved.len(), 1);
+        assert_eq!(base.changes_since(&base).summary.kept.len(), 1);
     }
 
     #[test]
@@ -1100,15 +1101,9 @@ mod tests {
         let base = draft(vec![gasket_support("g1", 30.0, false)]);
         let resized = draft(vec![gasket_support("g1", 40.0, false)]);
         let unlinked = draft(vec![gasket_support("g1", 30.0, true)]);
-        assert_eq!(
-            PlacementDiffSummary::between(&base, &resized).moved.len(),
-            1
-        );
-        assert_eq!(
-            PlacementDiffSummary::between(&base, &unlinked).moved.len(),
-            1
-        );
-        assert_eq!(PlacementDiffSummary::between(&base, &base).kept.len(), 1);
+        assert_eq!(resized.changes_since(&base).summary.moved.len(), 1);
+        assert_eq!(unlinked.changes_since(&base).summary.moved.len(), 1);
+        assert_eq!(base.changes_since(&base).summary.kept.len(), 1);
     }
 
     #[test]

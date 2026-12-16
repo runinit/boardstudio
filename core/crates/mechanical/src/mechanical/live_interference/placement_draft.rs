@@ -9,7 +9,7 @@
 //! ("lies inside a cutout hole" / "lies outside the case exterior") are
 //! classified with the same wording via [`PlacementEvaluation::kernel_rejection`].
 //!
-//! [`PlacementDraft::commit_edits_with_floor`] lowers the draft to an ordered
+//! [`PlacementDiff::commit_edits`] lowers the draft to an ordered
 //! batch of mechanical edits. The engine applies it atomically with one
 //! `EditOperation::ApplyMechanicalEdits` for a single revision and Undo step.
 
@@ -623,6 +623,48 @@ pub struct PlacementDraft {
     closure_mount_top_z: Option<f64>,
 }
 
+/// Draft-versus-accepted item ids shown before Apply.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlacementDiffSummary {
+    pub added: Vec<String>,
+    pub moved: Vec<String>,
+    pub kept: Vec<String>,
+    pub removed: Vec<String>,
+    /// Unchanged candidate items persisted on Apply (newly materialized
+    /// unauthored closures, newly pinned discrete magnets, or newly pinned
+    /// magnetic rails).
+    pub materialized: Vec<String>,
+}
+
+impl PlacementDiffSummary {
+    /// True when `id` is added, moved, or newly materialized by committing the draft.
+    #[must_use]
+    pub fn affects(&self, id: &str) -> bool {
+        self.added.iter().any(|item| item == id)
+            || self.moved.iter().any(|item| item == id)
+            || self.materialized.iter().any(|item| item == id)
+    }
+
+    #[must_use]
+    pub fn has_changes(&self) -> bool {
+        !self.added.is_empty() || !self.moved.is_empty() || !self.removed.is_empty()
+    }
+}
+
+/// One comparison against the accepted draft. Borrow geometry until Apply:
+/// a view refresh needs the item IDs and partner effects, never an edit batch.
+pub struct PlacementDiff<'a> {
+    draft: &'a PlacementDraft,
+    base: &'a PlacementDraft,
+    pub summary: PlacementDiffSummary,
+    pair_items: Vec<&'a PlacementItem>,
+    mounts: Vec<(MountCollection, MountChanges<'a>)>,
+    reset_supports: bool,
+    supports: Vec<&'a MechanicalGasketSupport>,
+    unpinned: Vec<&'a str>,
+    rail_writes: Vec<MagneticRailAnchor>,
+}
+
 /// The two committed collections for one edit, borrowed only for this comparison.
 struct MountChanges<'a> {
     current: Vec<&'a Mount>,
@@ -633,6 +675,19 @@ struct MountChanges<'a> {
 impl MountChanges<'_> {
     fn writes(&self, mount: &Mount) -> bool {
         self.current.contains(&mount) && (self.materialize_all || !self.previous.contains(&mount))
+    }
+}
+
+fn rail_anchor(rail: &ResolvedMagneticRail, suppressed: bool) -> MagneticRailAnchor {
+    MagneticRailAnchor {
+        id: rail.id.clone(),
+        region_id: rail.region_id.clone(),
+        outline_key: rail.outline_key.clone(),
+        anchor: rail.anchor,
+        length: Some(rail.length),
+        placement: Some(GasketPlacement::User),
+        unlinked: rail.unlinked,
+        suppressed,
     }
 }
 
@@ -860,16 +915,7 @@ impl PlacementDraft {
         };
         let removed = self.candidates.remove(index);
         if let PlacementItem::MagneticRail { rail } = removed.item {
-            let anchor = MagneticRailAnchor {
-                id: rail.id,
-                region_id: rail.region_id,
-                outline_key: rail.outline_key,
-                anchor: rail.anchor,
-                length: Some(rail.length),
-                placement: Some(GasketPlacement::User),
-                unlinked: rail.unlinked,
-                suppressed: true,
-            };
+            let anchor = rail_anchor(&rail, true);
             match self
                 .removed_rails
                 .iter_mut()
@@ -928,9 +974,11 @@ impl PlacementDraft {
         }
     }
 
-    pub(super) fn mount_collections(&self) -> Vec<MountCollection> {
+    fn mount_collections<'a>(
+        candidates: impl Iterator<Item = &'a PlacementCandidate>,
+    ) -> Vec<MountCollection> {
         let mut collections = Vec::new();
-        for candidate in &self.candidates {
+        for candidate in candidates {
             if let PlacementItem::Mount { collection, .. } = &candidate.item
                 && !collections.contains(collection)
             {
@@ -955,10 +1003,45 @@ impl PlacementDraft {
             })
     }
 
-    pub(super) fn mounts(&self, collection: MountCollection) -> Vec<Mount> {
-        self.mount_candidates(collection)
-            .map(|(_, mount)| mount.clone())
-            .collect()
+    // A draft replaces entire collections. Keep the sources separate so snapping
+    // can visit the draft first while the evaluator preserves snapshot order.
+    fn mount_sources<'a>(
+        &'a self,
+        snapshot: &'a LiveClearanceSnapshot,
+    ) -> (
+        impl Iterator<Item = (&'a Mount, MountCollection)>,
+        impl Iterator<Item = (&'a Mount, MountCollection)>,
+    ) {
+        let collections = Self::mount_collections(self.candidates.iter());
+        let draft = collections.clone().into_iter().flat_map(move |col| {
+            self.mount_candidates(col)
+                .map(move |(_, mount)| (mount, col))
+        });
+        let kept = snapshot
+            .mounts
+            .iter()
+            .filter(move |(_, col)| !collections.contains(col))
+            .map(|(mount, col)| (mount, *col));
+        (draft, kept)
+    }
+
+    pub(super) fn active_mounts(
+        &self,
+        snapshot: &LiveClearanceSnapshot,
+    ) -> (Vec<(Mount, MountCollection)>, Vec<String>) {
+        let (draft, kept) = self.mount_sources(snapshot);
+        let mounts: Vec<_> = kept
+            .chain(draft)
+            .map(|(mount, col)| (mount.clone(), col))
+            .collect();
+        // Ignore stale ExistingHardware keepouts for mounts removed by the draft.
+        let retired = snapshot
+            .mounts
+            .iter()
+            .filter(|(old, _)| !mounts.iter().any(|(mount, _)| mount.id == old.id))
+            .map(|(mount, _)| mount.id.clone())
+            .collect();
+        (mounts, retired)
     }
 
     fn committed_mounts(&self, collection: MountCollection) -> Vec<&Mount> {
@@ -1007,134 +1090,123 @@ impl PlacementDraft {
         })
     }
 
-    /// True when applying this draft against `base` will emit `SetClosureMounts`
-    /// for previously unauthored closure mounts (including order-insensitive
-    /// edits such as additions, moves, or removal-only changes).
-    pub fn will_materialize_unauthored_closures(&self, base: &PlacementDraft) -> bool {
-        self.mount_changes(base, MountCollection::Closure)
-            .is_some_and(|changes| changes.materialize_all)
-    }
-
-    /// Unchanged candidate IDs in `self` that lowering against `base` will
-    /// persist on Apply (newly materialized unauthored closures, newly pinned
-    /// discrete magnets, or newly pinned magnetic rails).
-    pub fn materialized_item_ids(&self, base: &PlacementDraft) -> Vec<String> {
-        let closures = self.mount_changes(base, MountCollection::Closure);
-        let current_pinned_rails = self.pinned_rails();
-        let base_pinned_rails = base.pinned_rails();
-        let mut ids = Vec::new();
-        for candidate in &self.candidates {
-            let id = candidate.item.id();
-            if !base.get(id).is_some_and(|prev| prev.item == candidate.item) {
-                continue;
-            }
-            let persisted = match &candidate.item {
-                PlacementItem::Mount {
-                    mount,
-                    collection: MountCollection::Closure,
-                } => closures
-                    .as_ref()
-                    .is_some_and(|changes| changes.writes(mount)),
-                PlacementItem::MagneticRail { rail } => current_pinned_rails
-                    .get(rail.id.as_str())
-                    .is_some_and(|anchor| base_pinned_rails.get(rail.id.as_str()) != Some(anchor)),
-                _ => false,
-            };
-            if persisted {
-                ids.push(id.to_owned());
-            }
-        }
-        ids
-    }
-
-    /// Every candidate item from `self` or `base` that lowering against `base`
-    /// will submit as a pair-syncable edit (`SetSuspensionMounts`,
-    /// `SetClosureMounts`, `SetGasketSupportPlacement`/`Reset`, or
-    /// `MagneticRail` pin/remove/upsert).
-    pub fn pair_affected_items<'a>(&'a self, base: &'a PlacementDraft) -> Vec<&'a PlacementItem> {
-        let mut items = Vec::new();
-        for collection in [MountCollection::Suspension, MountCollection::Closure] {
-            let Some(changes) = self.mount_changes(base, collection) else {
-                continue;
-            };
-            for (candidate, mount) in self.mount_candidates(collection) {
-                if changes.writes(mount) {
-                    items.push(&candidate.item);
-                }
-            }
-            for (candidate, mount) in base.mount_candidates(collection) {
-                if changes.previous.contains(&mount)
-                    && !changes.current.iter().any(|current| current.id == mount.id)
-                {
-                    items.push(&candidate.item);
-                }
-            }
-        }
-        let dropped_any_support = base
+    /// Classify visible changes and persistence together. Pin-only edits keep
+    /// their geometry but still require validation when applied explicitly.
+    pub fn changes_since<'a>(&'a self, base: &'a Self) -> PlacementDiff<'a> {
+        let collections = Self::mount_collections(base.candidates.iter().chain(&self.candidates));
+        let mounts: Vec<_> = collections
+            .into_iter()
+            .filter_map(|kind| {
+                self.mount_changes(base, kind)
+                    .map(|changes| (kind, changes))
+            })
+            .collect();
+        let changed = |kind| mounts.iter().find(|(k, _)| *k == kind).map(|(_, m)| m);
+        let reset_supports = base
             .supports()
-            .any(|known| !self.supports().any(|current| current.id == known.id));
-        if dropped_any_support {
-            for candidate in self.candidates.iter().chain(base.candidates.iter()) {
-                if matches!(candidate.item, PlacementItem::GasketSupport { .. }) {
-                    items.push(&candidate.item);
-                }
-            }
-        } else {
-            for candidate in &self.candidates {
-                if let PlacementItem::GasketSupport { support } = &candidate.item
-                    && !base.supports().any(|known| known == support)
-                {
-                    items.push(&candidate.item);
-                }
-            }
-        }
-        let current_pinned = self.pinned_rails();
-        let base_pinned = base.pinned_rails();
+            .any(|old| !self.supports().any(|s| s.id == old.id));
+        let mut supports = Vec::new();
+
+        let mut pinned = self.pinned_rails();
+        let previous = base.pinned_rails();
+        let suppressed: Vec<_> = self
+            .removed_rails
+            .iter()
+            .filter(|a| !pinned.contains_key(a.id.as_str()) && !base.removed_rails.contains(a))
+            .cloned()
+            .collect();
+        // Resolved geometry may change without changing the saved rail anchor.
+        pinned.retain(|id, current| {
+            previous.get(id).is_none_or(|old| {
+                old != current && rail_anchor(old, false) != rail_anchor(current, false)
+            })
+        });
+        let mut unpinned = Vec::new();
+        let mut summary = PlacementDiffSummary::default();
+        let mut pair_items = Vec::new();
         for candidate in &self.candidates {
-            if let PlacementItem::MagneticRail { rail } = &candidate.item {
-                let unpinned_now = !candidate.pinned && base_pinned.contains_key(rail.id.as_str());
-                let anchor_changed =
-                    current_pinned.get(rail.id.as_str()) != base_pinned.get(rail.id.as_str());
-                let item_changed = base.get(&rail.id).is_none_or(|b| b.item != candidate.item);
-                if unpinned_now || anchor_changed || item_changed {
-                    items.push(&candidate.item);
+            let item = &candidate.item;
+            let id = item.id();
+            let old = base.get(id);
+            let same = old.is_some_and(|c| c.item == *item);
+            let affects_pair = match item {
+                PlacementItem::Mount { mount, collection } => {
+                    let writes = changed(*collection).is_some_and(|m| m.writes(mount));
+                    if writes && same && *collection == MountCollection::Closure {
+                        summary.materialized.push(id.to_owned());
+                    }
+                    writes
                 }
+                PlacementItem::GasketSupport { support } => {
+                    let writes =
+                        reset_supports || (!same && !base.supports().any(|s| s == support));
+                    if writes {
+                        supports.push(support);
+                    }
+                    writes
+                }
+                PlacementItem::MagneticRail { .. } => {
+                    let unpin = !candidate.pinned && previous.contains_key(id);
+                    if unpin {
+                        unpinned.push(id);
+                    }
+                    let writes = pinned.contains_key(id);
+                    if writes && same {
+                        summary.materialized.push(id.to_owned());
+                    }
+                    unpin || writes || !same
+                }
+                PlacementItem::Battery { .. } => false,
+            };
+            if affects_pair {
+                pair_items.push(item);
+            }
+            if same {
+                summary.kept.push(id.to_owned());
+            } else if old.is_some() {
+                summary.moved.push(id.to_owned());
+            } else {
+                summary.added.push(id.to_owned());
             }
         }
         for candidate in &base.candidates {
-            if let PlacementItem::MagneticRail { rail } = &candidate.item
-                && self.get(&rail.id).is_none()
-            {
-                items.push(&candidate.item);
+            let item = &candidate.item;
+            let removed = self.get(item.id()).is_none();
+            if removed {
+                summary.removed.push(item.id().to_owned());
+            }
+            let affects_pair = match item {
+                PlacementItem::Mount { mount, collection } => {
+                    changed(*collection).is_some_and(|m| {
+                        m.previous.contains(&mount) && !m.current.iter().any(|c| c.id == mount.id)
+                    })
+                }
+                PlacementItem::GasketSupport { .. } => reset_supports,
+                PlacementItem::MagneticRail { .. } => removed,
+                PlacementItem::Battery { .. } => false,
+            };
+            if affects_pair {
+                pair_items.push(item);
             }
         }
-        items
-    }
-
-    /// True when any pair-syncable change against `base` (including a newly
-    /// removed magnetic rail anchor recorded in `removed_rails`) projects onto
-    /// the partner half via `mirror`.
-    pub fn pair_affects_partner(&self, base: &PlacementDraft, mirror: &MirrorPartner) -> bool {
-        if self
-            .pair_affected_items(base)
-            .into_iter()
-            .any(|item| mirror.project_for_partner(item).is_some())
-        {
-            return true;
+        unpinned.sort_unstable();
+        unpinned.dedup();
+        let rail_writes = pinned
+            .into_values()
+            .map(|rail| rail_anchor(rail, false))
+            .chain(suppressed)
+            .collect();
+        PlacementDiff {
+            draft: self,
+            base,
+            summary,
+            pair_items,
+            mounts,
+            reset_supports,
+            supports,
+            unpinned,
+            rail_writes,
         }
-        let current_pinned = self.pinned_rails();
-        self.removed_rails.iter().any(|anchor| {
-            !current_pinned.contains_key(anchor.id.as_str())
-                && !base.removed_rails.contains(anchor)
-                && !anchor.unlinked
-                && !mirror
-                    .local_only_features
-                    .contains(&(MechanicalFeatureKind::MagneticRail, anchor.id.clone()))
-                && mirror
-                    .feature_links
-                    .get(&(MechanicalFeatureKind::MagneticRail, anchor.id.clone()))
-                    .is_none_or(|link| link.linked)
-        })
     }
 
     fn pinned_closure_ids(&self) -> Vec<String> {
@@ -1150,24 +1222,10 @@ impl PlacementDraft {
             .collect()
     }
 
-    fn pinned_rails(&self) -> BTreeMap<&str, MagneticRailAnchor> {
+    fn pinned_rails(&self) -> BTreeMap<&str, &ResolvedMagneticRail> {
         self.rails()
             .filter(|(_, pinned)| *pinned)
-            .map(|(rail, _)| {
-                (
-                    rail.id.as_str(),
-                    MagneticRailAnchor {
-                        id: rail.id.clone(),
-                        region_id: rail.region_id.clone(),
-                        outline_key: rail.outline_key.clone(),
-                        anchor: rail.anchor,
-                        length: Some(rail.length),
-                        placement: Some(GasketPlacement::User),
-                        unlinked: rail.unlinked,
-                        suppressed: false,
-                    },
-                )
-            })
+            .map(|(rail, _)| (rail.id.as_str(), rail))
             .collect()
     }
 
@@ -1259,6 +1317,31 @@ impl PlacementDraft {
             closure_mount_top_z: self.closure_mount_top_z,
         }
     }
+}
+
+impl PlacementDiff<'_> {
+    /// Even removing the last automatic closure writes an explicit empty collection.
+    pub fn materializes_unauthored_closures(&self) -> bool {
+        self.mounts
+            .iter()
+            .any(|(_, changes)| changes.materialize_all)
+    }
+
+    pub fn affects_partner(&self, mirror: &MirrorPartner) -> bool {
+        self.pair_items
+            .iter()
+            .any(|item| mirror.project_for_partner(item).is_some())
+            || self.rail_writes.iter().any(|anchor| {
+                let key = (MechanicalFeatureKind::MagneticRail, anchor.id.clone());
+                anchor.suppressed
+                    && !anchor.unlinked
+                    && !mirror.local_only_features.contains(&key)
+                    && mirror
+                        .feature_links
+                        .get(&key)
+                        .is_none_or(|link| link.linked)
+            })
+    }
 
     /// Lowers the difference from `base` (the draft the tool opened with) to an
     /// ordered edit batch: one `SetSuspensionMounts` / `SetClosureMounts` per
@@ -1272,43 +1355,23 @@ impl PlacementDraft {
     /// Errors when a closure item has no recorded identity and the architecture
     /// has no closure kind to give it (magnetic rails).
     pub fn commit_edits(
-        &self,
-        base: &PlacementDraft,
-        target: &MechanicalTarget,
-        mounting_hole: Option<&PartDefinition>,
-    ) -> Result<Vec<MechanicalEdit>, String> {
-        self.commit_edits_with_floor(base, target, mounting_hole, None)
-    }
-
-    /// Lower the difference from `base` into an atomic edit batch while sizing
-    /// newly materialized unauthored closure boss heights to `candidate_floor_z`.
-    pub fn commit_edits_with_floor(
-        &self,
-        base: &PlacementDraft,
+        self,
         target: &MechanicalTarget,
         mounting_hole: Option<&PartDefinition>,
         candidate_floor_z: Option<f64>,
     ) -> Result<Vec<MechanicalEdit>, String> {
+        let (draft, base) = (self.draft, self.base);
         let edit = |change| MechanicalEdit {
             target: target.clone(),
             change,
             mounting_hole: mounting_hole.map(|definition| Box::new(definition.clone())),
         };
         let mut edits = Vec::new();
-        let mut collections = base.mount_collections();
-        for collection in self.mount_collections() {
-            if !collections.contains(&collection) {
-                collections.push(collection);
-            }
-        }
-        for collection in collections {
-            let Some(changes) = self.mount_changes(base, collection) else {
-                continue;
-            };
+        for (collection, changes) in self.mounts {
             let mut mounts: Vec<_> = changes.current.into_iter().cloned().collect();
             if changes.materialize_all
                 && let (Some(floor_z), Some(plate_bottom)) =
-                    (candidate_floor_z, self.closure_mount_top_z)
+                    (candidate_floor_z, draft.closure_mount_top_z)
             {
                 for mount in &mut mounts {
                     adjust_unauthored_closure_mount_for_floor(mount, plate_bottom, floor_z);
@@ -1319,14 +1382,14 @@ impl PlacementDraft {
                 MountCollection::Closure => MountChange::SetClosureMounts(
                     mounts
                         .into_iter()
-                        .map(|mount| self.typed_closure(mount))
+                        .map(|mount| draft.typed_closure(mount))
                         .collect::<Result<_, _>>()?,
                 ),
             };
             edits.push(edit(MechanicalChange::Mount(change)));
         }
-        if self.track_closure_pins || base.track_closure_pins {
-            let pinned_ids = self.pinned_closure_ids();
+        if draft.track_closure_pins || base.track_closure_pins {
+            let pinned_ids = draft.pinned_closure_ids();
             if pinned_ids != base.pinned_closure_ids() {
                 edits.push(edit(MechanicalChange::Mount(MountChange::SetClosurePins(
                     pinned_ids,
@@ -1343,19 +1406,14 @@ impl PlacementDraft {
             anchor: support.anchor,
             unlinked: support.unlinked,
         };
-        let dropped_any_support = base
-            .supports()
-            .any(|known| !self.supports().any(|current| current.id == known.id));
-        if dropped_any_support {
+        if self.reset_supports {
             edits.push(edit(MechanicalChange::GasketSupport(
                 GasketSupportChange::Reset,
             )));
         }
         let mut emitted: Vec<&str> = Vec::new();
-        for support in self.supports() {
-            if emitted.contains(&support.id.as_str())
-                || (!dropped_any_support && base.supports().any(|known| known == support))
-            {
+        for support in self.supports {
+            if emitted.contains(&support.id.as_str()) {
                 continue;
             }
             // Physical pairs own their linked anchors outside the local
@@ -1378,7 +1436,8 @@ impl PlacementDraft {
             emitted.push(&support.id);
             if !support.unlinked
                 && let Some(partner) = support.pair_id.as_deref().and_then(|id| {
-                    self.supports()
+                    draft
+                        .supports()
                         .find(|other| other.id == id && other.id != support.id)
                 })
             {
@@ -1392,35 +1451,21 @@ impl PlacementDraft {
                 },
             )));
         }
-        let current_pinned = self.pinned_rails();
-        let base_pinned = base.pinned_rails();
-        for id in base_pinned.keys() {
-            if self.rails().any(|(rail, pinned)| rail.id == *id && !pinned) {
-                edits.push(edit(MechanicalChange::MagneticRail(
-                    MagneticRailChange::Remove {
-                        rail_id: (*id).to_owned(),
-                    },
-                )));
-            }
-        }
-        let mut upserts: Vec<MagneticRailAnchor> = current_pinned
-            .iter()
-            .filter(|(id, anchor)| base_pinned.get(*id) != Some(*anchor))
-            .map(|(_, anchor)| anchor.clone())
-            .collect();
-        for anchor in &self.removed_rails {
-            if !current_pinned.contains_key(anchor.id.as_str())
-                && !base.removed_rails.contains(anchor)
-            {
-                upserts.push(anchor.clone());
-            }
-        }
-        if !upserts.is_empty() {
+        for id in self.unpinned {
             edits.push(edit(MechanicalChange::MagneticRail(
-                MagneticRailChange::SetPlacement { rails: upserts },
+                MagneticRailChange::Remove {
+                    rail_id: id.to_owned(),
+                },
             )));
         }
-        if let (Some(battery), Some(known)) = (self.battery(), base.battery())
+        if !self.rail_writes.is_empty() {
+            edits.push(edit(MechanicalChange::MagneticRail(
+                MagneticRailChange::SetPlacement {
+                    rails: self.rail_writes,
+                },
+            )));
+        }
+        if let (Some(battery), Some(known)) = (draft.battery(), base.battery())
             && (battery.at, battery.cable_exit, battery.angle_deg)
                 != (known.at, known.cable_exit, known.angle_deg)
         {
@@ -1434,7 +1479,9 @@ impl PlacementDraft {
         }
         Ok(edits)
     }
+}
 
+impl PlacementDraft {
     fn rail_is_suppressed(
         &self,
         snapshot: &LiveClearanceSnapshot,
@@ -1951,27 +1998,15 @@ impl PlacementEvaluator {
                 }
             }
         }
-        let collections = draft.mount_collections();
-        let draft_mounts = collections.iter().flat_map(|collection| {
-            draft
-                .mounts(*collection)
-                .into_iter()
-                .map(move |mount| (mount, *collection))
-        });
-        let kept_snapshot_mounts = self
-            .snapshot
-            .mounts
-            .iter()
-            .filter(|(_, collection)| !collections.contains(collection))
-            .cloned();
-        for (mount, collection) in draft_mounts.chain(kept_snapshot_mounts) {
+        let (draft_mounts, kept) = draft.mount_sources(&self.snapshot);
+        for (mount, collection) in draft_mounts.chain(kept) {
             let magnet = is_magnet_mount(&self.snapshot, collection);
             let r = if magnet {
-                magnet_pocket_geometry(&self.snapshot, &mount, "")
+                magnet_pocket_geometry(&self.snapshot, mount, "")
                     .map(|p| p.land_radius)
                     .unwrap_or(0.0)
             } else {
-                mount_radius(&mount).unwrap_or(0.0)
+                mount_radius(mount).unwrap_or(0.0)
             };
             if r > 0.0 {
                 add_circle(
@@ -2267,32 +2302,8 @@ impl PlacementEvaluator {
     }
 
     fn swap_draft_peers(&mut self, draft: &PlacementDraft) -> SavedDraftPeerSwap {
-        let collections = draft.mount_collections();
-        let mut mounts: Vec<(Mount, MountCollection)> = self
-            .snapshot
-            .mounts
-            .iter()
-            .filter(|(_, collection)| !collections.contains(collection))
-            .cloned()
-            .collect();
-        for collection in &collections {
-            mounts.extend(
-                draft
-                    .mounts(*collection)
-                    .into_iter()
-                    .map(|mount| (mount, *collection)),
-            );
-        }
+        let (mounts, retired_mounts) = draft.active_mounts(&self.snapshot);
         let draft_supports: Vec<MechanicalGasketSupport> = draft.supports().cloned().collect();
-        // Mounts the draft removed or re-collected keep their old
-        // `ExistingHardware` keepouts; those are no longer obstacles.
-        let retired_mounts: Vec<String> = self
-            .snapshot
-            .mounts
-            .iter()
-            .map(|(mount, _)| mount.id.clone())
-            .filter(|id| !mounts.iter().any(|(mount, _)| mount.id == *id))
-            .collect();
         let saved_mounts = std::mem::replace(&mut self.snapshot.mounts, mounts);
         let saved_supports = (!draft_supports.is_empty())
             .then(|| std::mem::replace(&mut self.snapshot.supports, draft_supports));

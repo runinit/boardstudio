@@ -596,7 +596,8 @@ fn committed_closures_keep_their_recorded_kind_and_region() {
     let mut next = base.clone();
     next.place(closure("hand-added", v(20.0, 5.0)));
     let edits = next
-        .commit_edits(&base, &board_target(), None)
+        .changes_since(&base)
+        .commit_edits(&board_target(), None, None)
         .expect("placement edits");
     let PlacementItem::Mount {
         mount: hand_added, ..
@@ -625,14 +626,16 @@ fn a_closure_with_no_identity_under_magnetic_rails_refuses_to_commit() {
     let mut next = base.clone();
     next.place(closure("stray", v(20.0, 5.0)));
     let error = next
-        .commit_edits(&base, &board_target(), None)
+        .changes_since(&base)
+        .commit_edits(&board_target(), None, None)
         .expect_err("rails take no discrete closures");
     assert!(error.contains("no discrete closure mounts"), "{error}");
     next.place(suspension("s1", v(10.0, 10.0)));
     assert!(next.remove("stray"));
     assert!(matches!(
         &next
-            .commit_edits(&base, &board_target(), None)
+            .changes_since(&base)
+            .commit_edits(&board_target(), None, None)
             .expect("suspension edits stay available")[..],
         [MechanicalEdit {
             change: MechanicalChange::Mount(MountChange::SetSuspensionMounts(_)),
@@ -666,19 +669,18 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
         ),
     ]);
     assert!(
-        base.commit_edits(&base, &board_target(), None)
+        base.changes_since(&base)
+            .commit_edits(&board_target(), None, None)
             .expect("placement edits")
             .is_empty()
     );
 
     let mut cleared = base.clone();
     assert!(cleared.remove("c1"));
-    assert_eq!(
-        cleared.pair_affected_items(&base),
-        [&base.get("c1").unwrap().item]
-    );
-    assert!(cleared.materialized_item_ids(&base).is_empty());
-    let edits = cleared.commit_edits(&base, &board_target(), None).unwrap();
+    let diff = cleared.changes_since(&base);
+    assert_eq!(diff.pair_items, [&base.get("c1").unwrap().item]);
+    assert!(diff.summary.materialized.is_empty());
+    let edits = diff.commit_edits(&board_target(), None, None).unwrap();
     assert_eq!(edits.len(), 1);
     assert_eq!(
         edits[0].change,
@@ -695,7 +697,8 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
     });
     let template = mounting_hole_template();
     let edits = next
-        .commit_edits(&base, &board_target(), Some(&template))
+        .changes_since(&base)
+        .commit_edits(&board_target(), Some(&template), None)
         .expect("placement edits");
     assert_eq!(edits.len(), 2, "{edits:?}");
     assert!(
@@ -757,13 +760,14 @@ fn unlinking_a_physical_gasket_materializes_the_selected_half_before_resizing_it
         support: gasket.clone(),
     });
     assert!(
-        matches!(&edited.commit_edits(&base, &target, None).expect("placement edits")[..],
+        matches!(&edited.changes_since(&base).commit_edits(&target, None, None).expect("placement edits")[..],
         [MechanicalEdit { change: MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { anchors, .. }), .. }] if anchors.len() == 1)
     );
     gasket.unlinked = true;
     edited.place(PlacementItem::GasketSupport { support: gasket });
     let edits = edited
-        .commit_edits(&base, &target, None)
+        .changes_since(&base)
+        .commit_edits(&target, None, None)
         .expect("placement edits");
     assert!(matches!(&edits[..], [
         MechanicalEdit { change: MechanicalChange::Pair(PairChange::MakeFeatureLocal { feature_id, instance_id }), .. },
@@ -785,7 +789,8 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
     next.place(closure("c1", v(3.0, 3.0)));
     let template = mounting_hole_template();
     let edits = next
-        .commit_edits(&base, &board_target(), Some(&template))
+        .changes_since(&base)
+        .commit_edits(&board_target(), Some(&template), None)
         .expect("placement edits");
     assert_eq!(edits.len(), 2);
 
@@ -984,7 +989,8 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         "the seeded closure is in the draft"
     );
     let edits = removed
-        .commit_edits(&base, &board_target(), Some(&mounting_hole_template()))
+        .changes_since(&base)
+        .commit_edits(&board_target(), Some(&mounting_hole_template()), None)
         .expect("placement edits");
     let closures = edits
         .iter()
@@ -1390,7 +1396,8 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
         support: support("pinned-gasket", v(61.0, 7.0), 0.51),
     });
     let edits = next
-        .commit_edits(&base, &board_target(), None)
+        .changes_since(&base)
+        .commit_edits(&board_target(), None, None)
         .expect("placement edits");
     assert_eq!(edits.len(), 3);
     assert!(matches!(
@@ -1414,7 +1421,7 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
     let before_unpin = next.clone();
     assert!(next.set_pinned("pinned-rail", false));
     assert!(matches!(
-        next.commit_edits(&before_unpin, &board_target(), None).expect("placement edits")
+        next.changes_since(&before_unpin).commit_edits(&board_target(), None, None).expect("placement edits")
             .as_slice(),
         [MechanicalEdit {
             change: MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }),
@@ -1477,7 +1484,8 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
         board_id: document.boards[0].id.clone(),
     };
     let edits = next
-        .commit_edits(&base, &target, None)
+        .changes_since(&base)
+        .commit_edits(&target, None, None)
         .expect("placement edits");
     apply_edits(&mut document, &contours, &edits).unwrap();
     let after_apply = crate::mechanical::resolve(&document, &contours);
@@ -1503,7 +1511,8 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
     let mut unpinned = base.clone();
     assert!(unpinned.set_pinned(&pinned_id, false));
     let edits = unpinned
-        .commit_edits(&base, &target, None)
+        .changes_since(&base)
+        .commit_edits(&target, None, None)
         .expect("placement edits");
     assert!(matches!(
         edits.as_slice(),
@@ -1700,7 +1709,8 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
         board_id: document.boards[0].id.clone(),
     };
     let edits = next
-        .commit_edits(&base, &target, Some(&mounting_hole_template()))
+        .changes_since(&base)
+        .commit_edits(&target, Some(&mounting_hole_template()), None)
         .expect("placement edits");
     assert!(edits.iter().any(|edit| matches!(
         &edit.change,
@@ -1762,7 +1772,8 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         collection: MountCollection::Closure,
     });
     let edits = next
-        .commit_edits(&base, &target, Some(&mounting_hole_template()))
+        .changes_since(&base)
+        .commit_edits(&target, Some(&mounting_hole_template()), None)
         .expect("placement edits");
     apply_edits(&mut document, &contours, &edits).unwrap();
     // Commit should persist only the dragged/pinned magnet, not freeze the unpinned ones.
@@ -2328,11 +2339,12 @@ fn removing_rail_keeps_it_suppressed_across_regenerate_unpinned() {
         "regenerate_unpinned must not resurrect removed rail {removed_id}"
     );
     let edits = regenerated
+        .changes_since(&base)
         .commit_edits(
-            &base,
             &MechanicalTarget::Board {
                 board_id: "board".into(),
             },
+            None,
             None,
         )
         .expect("placement edits");
@@ -2582,7 +2594,8 @@ fn battery_pose_moves_the_cell_rigidly_and_lowers_to_one_set_placement() {
     ]);
     assert_eq!(base.get(BATTERY_ITEM_ID).map(|c| c.pinned), Some(true));
     assert!(
-        base.commit_edits(&base, &board_target(), None)
+        base.changes_since(&base)
+            .commit_edits(&board_target(), None, None)
             .expect("placement edits")
             .is_empty()
     );
@@ -2601,7 +2614,8 @@ fn battery_pose_moves_the_cell_rigidly_and_lowers_to_one_set_placement() {
     assert_eq!(next.get("s1"), base.get("s1"));
 
     let changes: Vec<_> = next
-        .commit_edits(&base, &board_target(), None)
+        .changes_since(&base)
+        .commit_edits(&board_target(), None, None)
         .expect("placement edits")
         .into_iter()
         .map(|edit| edit.change)
@@ -2728,11 +2742,12 @@ fn resolved_battery_edits_round_trip_without_disturbing_other_hardware() {
     let mut next = base.clone();
     assert!(next.set_battery_pose(v(62.0, 38.0), -15.0));
     let edits = next
+        .changes_since(&base)
         .commit_edits(
-            &base,
             &MechanicalTarget::Board {
                 board_id: board_id.clone(),
             },
+            None,
             None,
         )
         .expect("placement edits");
@@ -2749,7 +2764,8 @@ fn resolved_battery_edits_round_trip_without_disturbing_other_hardware() {
         PlacementDraft::from_resolved(applied, &crate::mechanical::resolve(&document, &contours));
     assert_eq!(reopened.battery(), next.battery());
     assert!(
-        next.commit_edits(&reopened, &board_target(), None)
+        next.changes_since(&reopened)
+            .commit_edits(&board_target(), None, None)
             .expect("placement edits")
             .iter()
             .all(|edit| !matches!(edit.change, MechanicalChange::Battery(_)))
@@ -4033,8 +4049,8 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
     let orig_floor = ev.accepted_floor_z().expect("original floor");
     assert!(battery_only_floor < orig_floor - 1.0);
     let battery_only_edits = battery_only_draft
-        .commit_edits_with_floor(
-            &base,
+        .changes_since(&base)
+        .commit_edits(
             &board_target(),
             Some(&mounting_hole_template()),
             Some(battery_only_floor),
@@ -4071,8 +4087,8 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
     let mut restore_draft = deeper_base.clone();
     assert!(restore_draft.set_battery_pose(flush_cell.at, flush_cell.angle_deg));
     let restore_edits = restore_draft
-        .commit_edits_with_floor(
-            &deeper_base,
+        .changes_since(&deeper_base)
+        .commit_edits(
             &board_target(),
             Some(&mounting_hole_template()),
             deeper_ev.candidate_floor_z(&restore_draft),
@@ -4116,8 +4132,8 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         panic!("expected ScrewBore preview geometry");
     };
     let combined_edits = combined_draft
-        .commit_edits_with_floor(
-            &base,
+        .changes_since(&base)
+        .commit_edits(
             &board_target(),
             Some(&mounting_hole_template()),
             Some(candidate_floor),
@@ -4178,8 +4194,8 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         panic!("expected ScrewBore preview for authored mount");
     };
     let authored_edits = authored_draft
-        .commit_edits_with_floor(
-            &authored_base,
+        .changes_since(&authored_base)
+        .commit_edits(
             &board_target(),
             Some(&mounting_hole_template()),
             Some(authored_floor),
@@ -4323,8 +4339,8 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
         untouched_closure_eval.obstacles
     );
     let bat_only_edits = bat_only_a
-        .commit_edits_with_floor(
-            &base_a,
+        .changes_since(&base_a)
+        .commit_edits(
             &left_target,
             Some(&mounting_hole_template()),
             ev_left_a.candidate_floor_z(&bat_only_a),
@@ -4392,8 +4408,8 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
     );
 
     let edits_a = combined_a
-        .commit_edits_with_floor(
-            &base_a,
+        .changes_since(&base_a)
+        .commit_edits(
             &left_target,
             Some(&mounting_hole_template()),
             Some(floor_left_a),
@@ -4494,12 +4510,8 @@ fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withhol
         panic!("expected left and mirrored ScrewBore geometry");
     };
     let edits_c = draft_c
-        .commit_edits_with_floor(
-            &base_c,
-            &left_target,
-            Some(&mounting_hole_template()),
-            Some(floor_c),
-        )
+        .changes_since(&base_c)
+        .commit_edits(&left_target, Some(&mounting_hole_template()), Some(floor_c))
         .expect("equal-floor edits");
     for edit in &edits_c {
         crate::mechanical::edit::apply(&mut doc_c, &board_contours, edit)
@@ -4739,8 +4751,8 @@ fn suspension_plus_deeper_battery_edit_does_not_initialize_unauthored_closures()
     });
     assert!(draft.set_battery_pose(deeper_left.at, deeper_left.angle_deg));
     let edits = draft
-        .commit_edits_with_floor(
-            &base,
+        .changes_since(&base)
+        .commit_edits(
             &left_target,
             Some(&mounting_hole_template()),
             ev.candidate_floor_z(&draft),
@@ -4812,19 +4824,19 @@ fn reordered_unauthored_closures_after_pin_and_regenerate_do_not_materialize() {
         .collect();
     let regenerated = draft.regenerate_unpinned(&ev, suggestions);
     assert_eq!(regenerated.candidates[0].item.id(), second_id);
-    assert!(!regenerated.will_materialize_unauthored_closures(&base));
+    let diff = regenerated.changes_since(&base);
+    assert!(!diff.materializes_unauthored_closures());
     assert!(!ev.draft_materializes_unauthored_closures(&regenerated, None));
-    assert!(regenerated.materialized_item_ids(&base).is_empty());
-    assert!(regenerated.pair_affected_items(&base).is_empty());
+    assert!(diff.summary.materialized.is_empty());
+    assert!(diff.pair_items.is_empty());
     let mut moved = regenerated.candidates[0].item.clone();
     let PlacementItem::Mount { mount, .. } = &mut moved else {
         unreachable!()
     };
     mount.at.x += 1.0;
     assert!(ev.draft_materializes_unauthored_closures(&regenerated, Some(&moved)));
-    let edits = regenerated
-        .commit_edits_with_floor(
-            &base,
+    let edits = diff
+        .commit_edits(
             &board_target(),
             Some(&mounting_hole_template()),
             ev.candidate_floor_z(&regenerated),
@@ -4944,7 +4956,7 @@ fn materialized_item_ids_tracks_pinned_rails_and_only_pinned_discrete_magnets() 
     let mut pin_one = mag_base.clone();
     assert!(pin_one.set_pinned(&m0_id, true));
     assert_eq!(
-        pin_one.materialized_item_ids(&mag_base),
+        pin_one.changes_since(&mag_base).summary.materialized,
         vec![m0_id.clone()]
     );
 
@@ -4955,10 +4967,10 @@ fn materialized_item_ids_tracks_pinned_rails_and_only_pinned_discrete_magnets() 
         mount: moved_m0,
         collection: MountCollection::Closure,
     });
+    let materialized = move_one.changes_since(&mag_base).summary.materialized;
     assert!(
-        move_one.materialized_item_ids(&mag_base).is_empty(),
-        "moving one magnet must not mark unpinned magnets materialized: {:?}",
-        move_one.materialized_item_ids(&mag_base)
+        materialized.is_empty(),
+        "moving one magnet must not mark unpinned magnets materialized: {materialized:?}"
     );
 
     // 2. Already-authored closure_mounts: Some([m0]) -> pinning generated m1 materializes only m1.
@@ -4982,7 +4994,10 @@ fn materialized_item_ids_tracks_pinned_rails_and_only_pinned_discrete_magnets() 
     let mut pin_second = authored_base.clone();
     assert!(pin_second.set_pinned(&m1_id, true));
     assert_eq!(
-        pin_second.materialized_item_ids(&authored_base),
+        pin_second
+            .changes_since(&authored_base)
+            .summary
+            .materialized,
         vec![m1_id]
     );
 
@@ -5004,14 +5019,19 @@ fn materialized_item_ids_tracks_pinned_rails_and_only_pinned_discrete_magnets() 
         .expect("unpinned generated magnetic rail");
     let mut pin_rail = rail_base.clone();
     assert!(pin_rail.set_pinned(&r0_id, true));
-    assert_eq!(
-        pin_rail.materialized_item_ids(&rail_base),
-        vec![r0_id.clone()]
-    );
+    let diff = pin_rail.changes_since(&rail_base);
+    assert_eq!(diff.summary.materialized, vec![r0_id.clone()]);
+    assert_eq!(diff.pair_items, [&pin_rail.get(&r0_id).unwrap().item]);
 
     let mut unpin_rail = pin_rail.clone();
     assert!(unpin_rail.set_pinned(&r0_id, false));
-    assert!(unpin_rail.materialized_item_ids(&pin_rail).is_empty());
+    assert!(
+        unpin_rail
+            .changes_since(&pin_rail)
+            .summary
+            .materialized
+            .is_empty()
+    );
 }
 
 #[test]
@@ -5049,8 +5069,8 @@ fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after
         .candidate_floor_z(&regenerated)
         .expect("new candidate floor_z");
     let edits = regenerated
-        .commit_edits_with_floor(
-            &new_base,
+        .changes_since(&new_base)
+        .commit_edits(
             &board_target(),
             Some(&mounting_hole_template()),
             Some(new_floor_z),
@@ -5075,7 +5095,11 @@ fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after
     let authored_base = PlacementDraft::from_accepted(&authored_cfg, &authored_asm);
     let mut synced_authored = old_draft.regenerate_unpinned(&new_ev, []);
     synced_authored.sync_closure_metadata_from(&authored_base);
-    assert!(!synced_authored.will_materialize_unauthored_closures(&authored_base));
+    assert!(
+        !synced_authored
+            .changes_since(&authored_base)
+            .materializes_unauthored_closures()
+    );
 
     // Magnets baseline must enable track_closure_pins so pinning one magnet emits only pinned + SetClosurePins.
     let (mag_doc, mag_contours) = four_magnet_document();
@@ -5097,7 +5121,8 @@ fn sync_closure_metadata_from_refreshes_stale_unauthored_and_height_policy_after
     let mag_id = mag_asm.suggested_mounts[0].mount.id.clone();
     assert!(mag_regen.set_pinned(&mag_id, true));
     let mag_edits = mag_regen
-        .commit_edits(&mag_base, &board_target(), Some(&mounting_hole_template()))
+        .changes_since(&mag_base)
+        .commit_edits(&board_target(), Some(&mounting_hole_template()), None)
         .expect("magnet edits after regenerate");
     assert!(mag_edits.iter().any(|edit| matches!(
         &edit.change,

@@ -572,6 +572,46 @@ pub(crate) fn split_pair_instances(
     ]
 }
 
+pub(crate) fn sw9_battery_doc(
+    id: &str,
+    mut mech: MechanicalConfiguration,
+    at: Vec2,
+    cable_exit: Vec2,
+) -> ProjectDoc {
+    use boardstudio_model::model::PartGenerator;
+    mech.battery = Some(manual_battery(
+        Some(2.0),
+        boardstudio_model::model::Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at,
+        cable_exit,
+    ));
+    TestDoc::new(id)
+        .board("board", &["sw9"])
+        .rect_outline(
+            "board",
+            Vec2 { x: 70.0, y: 35.0 },
+            Vec2 { x: 140.0, y: 70.0 },
+        )
+        .part("sw9", 95.0, 35.0)
+        .with(|d| {
+            d.definitions[0].generator = Some(PartGenerator {
+                source: "ceoloide/switch_mx".into(),
+                version: "1".into(),
+                parameters: Default::default(),
+            });
+            d.parts[0].generator_parameters = Some(std::collections::BTreeMap::from([(
+                "hotswap".to_owned(),
+                serde_json::json!(true),
+            )]));
+            d.mechanical = Some(mech);
+        })
+        .build()
+}
+
 /// A manually placed, unrotated battery cell; tests override recess flags with
 /// struct-update syntax when they parametrize them.
 pub(crate) fn manual_battery(

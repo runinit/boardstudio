@@ -1,6 +1,9 @@
 use super::*;
+use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
 use boardstudio_core_mechanical::mechanical::effective_inputs;
-use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementEvaluator;
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+    PlacementDraft, PlacementEvaluation, PlacementEvaluator,
+};
 
 #[test]
 fn gasket_layers_are_the_group_or_a_known_support_side() {
@@ -2391,7 +2394,8 @@ mod placement_draft_case {
         )
         .expect("the bundled mounting-hole template loads");
         let edits = next
-            .commit_edits(&base, &board_target(), Some(&template))
+            .changes_since(&base)
+            .commit_edits(&board_target(), Some(&template), None)
             .expect("placement edits");
         assert_eq!(
             edits.len(),
@@ -2538,7 +2542,7 @@ mod magnetic_rail_placement_case {
             panic!("rail item kind");
         };
         assert_eq!(rail.at.x, seed.at.x + seed.tangent.x * 2.0);
-        let diff = PlacementDiffSummary::between(&base, &draft);
+        let diff = draft.changes_since(&base).summary;
         assert_eq!(
             diff.moved.len(),
             1,
@@ -2564,7 +2568,8 @@ mod magnetic_rail_placement_case {
         let mut draft = base.clone();
         draft.place(rail_item(&longer));
         let edits = draft
-            .commit_edits(&base, &board_target(), None)
+            .changes_since(&base)
+            .commit_edits(&board_target(), None, None)
             .expect("placement edits");
         assert_eq!(edits.len(), 1, "one rail batch: {edits:?}");
         let MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) =
@@ -2583,7 +2588,8 @@ mod magnetic_rail_placement_case {
         assert!(removed.get(&seed.id).is_none());
         assert!(!removed.remove("missing-rail"));
         let edits = removed
-            .commit_edits(&base, &board_target(), None)
+            .changes_since(&base)
+            .commit_edits(&board_target(), None, None)
             .expect("placement edits");
         assert!(
             edits.iter().any(|edit| matches!(
@@ -2619,7 +2625,8 @@ mod magnetic_rail_placement_case {
         let mut unpinned = base.clone();
         assert!(unpinned.set_pinned(&seed.id, false));
         let edits = unpinned
-            .commit_edits(&base, &board_target(), None)
+            .changes_since(&base)
+            .commit_edits(&board_target(), None, None)
             .expect("placement edits");
         assert!(
             edits.iter().any(|edit| matches!(
@@ -2679,7 +2686,8 @@ mod magnetic_rail_placement_case {
         });
         assert!(draft.get(&target).unwrap().pinned);
         let edits = draft
-            .commit_edits(&base, &board_target(), None)
+            .changes_since(&base)
+            .commit_edits(&board_target(), None, None)
             .expect("placement edits");
         assert!(
             edits.iter().any(|edit| matches!(
@@ -3487,27 +3495,17 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
     ));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich_layers() {
-    use super::architecture::{ArchitectureKind, default_architecture};
-    use crate::placement_types::{BatteryPlacementSummary, PlacementStaleReason};
+fn battery_summary_fixture(
+    collision_z_band: (f64, f64),
+    gasket_clearance_mm: f64,
+) -> (PlacementDraft, BatteryFitResult) {
     use crate::test_support::manual_battery;
-    use boardstudio_core_mechanical::mechanical::battery_fit::{
-        BatteryBlockReason, BatteryFitFinding, BatteryFitResult, BatteryObstacleHit,
-        LimitingObstacle, SandwichSpacerSuggestion,
-    };
     use boardstudio_core_mechanical::mechanical::datums::{DatumSolveInput, EnclosureDatums};
-    use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-        BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
-        PlacementObstacle,
+        PlacementCandidate, PlacementItem,
     };
-    use boardstudio_model::model::{EnclosureArchitecture, Vec2, Vec3};
+    use boardstudio_model::model::{Vec2, Vec3};
     use boardstudio_web_runtime::test_support::default_mech_config;
-    use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
-    use std::collections::BTreeMap;
-
     let battery = manual_battery(
         Some(2.0),
         Vec3 {
@@ -3528,7 +3526,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         underside_tilt: None,
         pose: None,
         physical_z_band: (-7.6, -1.6),
-        collision_z_band: (-7.6, -1.3),
+        collision_z_band,
         envelope_polygon: Vec::new(),
         keepout_polygon: Vec::new(),
         battery_ceiling_z: -1.6,
@@ -3540,27 +3538,61 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         recessed_in_wedge: false,
         recessed_in_floor: false,
         sloped: false,
-        gasket_clearance_mm: 0.3,
+        gasket_clearance_mm,
         limiting_obstacles: Vec::new(),
         findings: Vec::new(),
         pocket_floor_stock_mm: None,
         resolved_underside_plane: None,
     };
-    let eval_with = |fit: Option<BatteryFitResult>, obstacles: Vec<PlacementObstacle>| {
-        vec![PlacementEvaluation {
-            item_id: BATTERY_ITEM_ID.into(),
-            geometry: None,
-            obstacles,
-            mirrored: None,
-            battery_fit: fit,
-        }]
+    (draft, base_fit)
+}
+
+fn battery_evaluation(fit: Option<BatteryFitResult>) -> PlacementEvaluation {
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID;
+    PlacementEvaluation {
+        item_id: BATTERY_ITEM_ID.into(),
+        geometry: None,
+        obstacles: Vec::new(),
+        mirrored: None,
+        battery_fit: fit,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich_layers() {
+    use super::architecture::{ArchitectureKind, default_architecture};
+    use crate::placement_types::{BatteryPlacementSummary, PlacementStaleReason};
+    use boardstudio_core_mechanical::mechanical::battery_fit::{
+        BatteryBlockReason, BatteryFitFinding, BatteryObstacleHit, LimitingObstacle,
+        SandwichSpacerSuggestion,
     };
+    use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
+    use boardstudio_model::model::EnclosureArchitecture;
+    use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
+    use std::collections::BTreeMap;
+
+    let (draft, base_fit) = battery_summary_fixture((-7.6, -1.3), 0.3);
     let refs = BTreeMap::from([
         ("sw9".into(), "SW9".into()),
         ("sw2".into(), "SW2".into()),
         ("u1".into(), "U1".into()),
     ]);
     let rigid = default_architecture(ArchitectureKind::Rigid);
+    let project = |fit,
+                   height,
+                   architecture: &EnclosureArchitecture,
+                   stale: Option<&PlacementStaleReason>| {
+        BatteryPlacementSummary::project(
+            &draft,
+            &[battery_evaluation(fit)],
+            Some(height),
+            &refs,
+            architecture,
+            stale,
+        )
+        .unwrap()
+    };
     let sw9_limit = LimitingObstacle {
         owner_id: "sw9".into(),
         kind: KeepoutKind::HotswapSocket,
@@ -3568,15 +3600,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     };
 
     // 1. Fits without growth
-    let fits = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(base_fit.clone()), vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let fits = project(Some(base_fit.clone()), 18.4, &rigid, None);
     assert_eq!(fits.status_label, "Fits · 18.4 mm case");
     assert_eq!(fits.tone, StatusBadgeTone::Ready);
     assert!(!fits.blocked && !fits.incomplete);
@@ -3592,15 +3616,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
             z_bottom_mm: -4.0,
         },
     ];
-    let wedge = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(wedge_fit), vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let wedge = project(Some(wedge_fit), 18.4, &rigid, None);
     assert_eq!(
         wedge.status_label,
         "Below SW2, SW9 · fits in wedge · 18.4 mm"
@@ -3611,15 +3627,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     let mut floor_fit = base_fit.clone();
     floor_fit.recessed_in_floor = true;
     floor_fit.pocket_floor_stock_mm = Some(1.2);
-    let floor_summary = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(floor_fit), vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let floor_summary = project(Some(floor_fit), 18.4, &rigid, None);
     assert_eq!(
         floor_summary.status_label,
         "Fits · fits in floor pocket · 18.4 mm"
@@ -3637,56 +3645,24 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     let mut taller_fit = base_fit.clone();
     taller_fit.enclosure_height_mm = 20.9;
     taller_fit.limiting_obstacles = vec![sw9_limit.clone()];
-    let taller = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(taller_fit), vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let taller = project(Some(taller_fit), 18.4, &rigid, None);
     assert_eq!(taller.status_label, "Below SW9 · +2.5 mm · 20.9 mm case");
     assert_eq!(taller.tone, StatusBadgeTone::Warn);
 
     let mut thinner_fit = base_fit.clone();
     thinner_fit.enclosure_height_mm = 17.2;
-    let thinner = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(thinner_fit), vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let thinner = project(Some(thinner_fit), 18.4, &rigid, None);
     assert_eq!(thinner.status_label, "-1.2 mm · 17.2 mm case");
     assert_eq!(thinner.tone, StatusBadgeTone::Ready);
 
     let mut fine_fit = base_fit.clone();
     fine_fit.enclosure_height_mm = 18.43;
-    let fine = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(fine_fit), vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let fine = project(Some(fine_fit), 18.4, &rigid, None);
     assert_eq!(fine.status_label, "+0.03 mm · 18.43 mm case");
 
     let mut boundary_fit = base_fit.clone();
     boundary_fit.enclosure_height_mm = 18.399;
-    let boundary = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(boundary_fit), vec![]),
-        Some(18.449),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let boundary = project(Some(boundary_fit), 18.449, &rigid, None);
     assert_eq!(boundary.status_label, "-0.05 mm · 18.40 mm case");
 
     // 4. Structural conflicts
@@ -3787,15 +3763,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     ] {
         let mut fit = base_fit.clone();
         fit.findings = vec![reason.into()];
-        let summary = BatteryPlacementSummary::project(
-            &draft,
-            &eval_with(Some(fit), vec![]),
-            Some(18.4),
-            &refs,
-            &rigid,
-            None,
-        )
-        .unwrap();
+        let summary = project(Some(fit), 18.4, &rigid, None);
         assert_eq!(summary.status_label, expected_label);
         assert!(summary.blocked);
         assert_eq!(summary.tone, StatusBadgeTone::Blocked);
@@ -3812,15 +3780,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
             additional_mm: 2.0,
         }),
     }];
-    let sandwich_summary = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(sandwich_fit), vec![]),
-        Some(15.6),
-        &refs,
-        &sandwich,
-        None,
-    )
-    .unwrap();
+    let sandwich_summary = project(Some(sandwich_fit), 15.6, &sandwich, None);
     assert_eq!(
         sandwich_summary.status_label,
         "Bottom plate intersects cell · review spacer"
@@ -3839,15 +3799,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     assert_eq!(layers[1].thickness, 8.1);
 
     // 6. Incomplete (`battery_fit == None`) and stale states withhold Apply when battery is touched
-    let checking = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(None, vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        None,
-    )
-    .unwrap();
+    let checking = project(None, 18.4, &rigid, None);
     assert_eq!(checking.status_label, "Checking fit");
     assert!(checking.incomplete);
 
@@ -3857,15 +3809,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         current_revision: 2,
         construction_changed: true,
     };
-    let reopen = BatteryPlacementSummary::project(
-        &draft,
-        &eval_with(Some(base_fit), vec![]),
-        Some(18.4),
-        &refs,
-        &rigid,
-        Some(&stale),
-    )
-    .unwrap();
+    let reopen = project(Some(base_fit), 18.4, &rigid, Some(&stale));
     assert_eq!(reopen.status_label, "Reopen placement");
     assert!(reopen.incomplete);
 }
@@ -3874,78 +3818,40 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
 fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
     use super::architecture::{ArchitectureKind, default_architecture};
     use crate::placement_types::BatteryPlacementSummary;
-    use crate::test_support::manual_battery;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
-        BatteryBlockReason, BatteryFitFinding, BatteryFitResult, SandwichSpacerSuggestion,
+        BatteryBlockReason, BatteryFitFinding, SandwichSpacerSuggestion,
     };
-    use boardstudio_core_mechanical::mechanical::datums::{DatumSolveInput, EnclosureDatums};
-    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-        BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
-    };
-    use boardstudio_model::model::{EnclosureArchitecture, Vec2, Vec3};
-    use boardstudio_web_runtime::test_support::default_mech_config;
-    use std::collections::BTreeMap;
-
-    let battery = manual_battery(
-        Some(2.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        Vec2 { x: 40.0, y: 30.0 },
-        Vec2 { x: 52.0, y: 30.0 },
-    );
-    let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
-        item: PlacementItem::Battery { battery },
-        pinned: false,
-    }]);
-    let base_config = default_mech_config("board");
+    use boardstudio_model::model::EnclosureArchitecture;
+    let (draft, base_fit) = battery_summary_fixture((-7.6, -1.6), 0.0);
     let sandwich = default_architecture(ArchitectureKind::Sandwich);
-    let refs = BTreeMap::new();
+    let project = |architecture: &EnclosureArchitecture, reason, additional_mm| {
+        let mut fit = base_fit.clone();
+        fit.findings.push(BatteryFitFinding {
+            reason,
+            suggestion: Some(SandwichSpacerSuggestion {
+                layer_id: "mid".into(),
+                additional_mm,
+            }),
+        });
+        BatteryPlacementSummary::project(
+            &draft,
+            &[battery_evaluation(Some(fit))],
+            Some(15.6),
+            &Default::default(),
+            architecture,
+            None,
+        )
+        .expect("sandwich summary")
+    };
 
     for (raw_add, expected_add, unexpected_add) in
         [(0.14, "+0.2 mm", "+0.1 mm"), (0.004, "+0.1 mm", "+0.0 mm")]
     {
-        let fit = BatteryFitResult {
-            datums: EnclosureDatums::solve(DatumSolveInput::new(&base_config, -2.0)),
-            underside_tilt: None,
-            pose: None,
-            physical_z_band: (-7.6, -1.6),
-            collision_z_band: (-7.6, -1.6),
-            envelope_polygon: Vec::new(),
-            keepout_polygon: Vec::new(),
-            battery_ceiling_z: -1.6,
-            floor_z: -8.0,
-            bottom_z: -9.5,
-            deepest_bottom_z: -9.5,
-            enclosure_top_z: 8.9,
-            enclosure_height_mm: 18.4,
-            recessed_in_wedge: false,
-            recessed_in_floor: false,
-            sloped: false,
-            gasket_clearance_mm: 0.0,
-            limiting_obstacles: Vec::new(),
-            findings: vec![BatteryFitFinding {
-                reason: BatteryBlockReason::SandwichLayer("bottom".into()),
-                suggestion: Some(SandwichSpacerSuggestion {
-                    layer_id: "mid".into(),
-                    additional_mm: raw_add,
-                }),
-            }],
-            pocket_floor_stock_mm: None,
-            resolved_underside_plane: None,
-        };
-        let evals = vec![PlacementEvaluation {
-            item_id: BATTERY_ITEM_ID.into(),
-            geometry: None,
-            obstacles: Vec::new(),
-            mirrored: None,
-            battery_fit: Some(fit),
-        }];
-        let summary =
-            BatteryPlacementSummary::project(&draft, &evals, Some(15.6), &refs, &sandwich, None)
-                .expect("sandwich summary");
+        let summary = project(
+            &sandwich,
+            BatteryBlockReason::SandwichLayer("bottom".into()),
+            raw_add,
+        );
         assert!(
             summary
                 .detail_lines
@@ -3962,51 +3868,11 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
         panic!("expected sandwich");
     };
     layers[1].thickness = 11.04;
-    let base_fit = BatteryFitResult {
-        datums: EnclosureDatums::solve(DatumSolveInput::new(&base_config, -2.0)),
-        underside_tilt: None,
-        pose: None,
-        physical_z_band: (-7.6, -1.6),
-        collision_z_band: (-7.6, -1.6),
-        envelope_polygon: Vec::new(),
-        keepout_polygon: Vec::new(),
-        battery_ceiling_z: -1.6,
-        floor_z: -8.0,
-        bottom_z: -9.5,
-        deepest_bottom_z: -9.5,
-        enclosure_top_z: 8.9,
-        enclosure_height_mm: 18.4,
-        recessed_in_wedge: false,
-        recessed_in_floor: false,
-        sloped: false,
-        gasket_clearance_mm: 0.0,
-        limiting_obstacles: Vec::new(),
-        findings: vec![BatteryFitFinding {
-            reason: BatteryBlockReason::SandwichOccupiedLayer("bottom".into()),
-            suggestion: Some(SandwichSpacerSuggestion {
-                layer_id: "mid".into(),
-                additional_mm: 0.1,
-            }),
-        }],
-        pocket_floor_stock_mm: None,
-        resolved_underside_plane: None,
-    };
-    let occ_evals = vec![PlacementEvaluation {
-        item_id: BATTERY_ITEM_ID.into(),
-        geometry: None,
-        obstacles: Vec::new(),
-        mirrored: None,
-        battery_fit: Some(base_fit.clone()),
-    }];
-    let occ_summary = BatteryPlacementSummary::project(
-        &draft,
-        &occ_evals,
-        Some(15.6),
-        &refs,
+    let occ_summary = project(
         &precision_sandwich,
-        None,
-    )
-    .expect("occupied summary");
+        BatteryBlockReason::SandwichOccupiedLayer("bottom".into()),
+        0.1,
+    );
     assert!(
         occ_summary
             .status_label
@@ -4023,30 +3889,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
         occ_summary.detail_lines
     );
 
-    let mut below_fit = base_fit;
-    below_fit.findings = vec![BatteryFitFinding {
-        reason: BatteryBlockReason::BelowBottom,
-        suggestion: Some(SandwichSpacerSuggestion {
-            layer_id: "mid".into(),
-            additional_mm: 0.5,
-        }),
-    }];
-    let below_evals = vec![PlacementEvaluation {
-        item_id: BATTERY_ITEM_ID.into(),
-        geometry: None,
-        obstacles: Vec::new(),
-        mirrored: None,
-        battery_fit: Some(below_fit),
-    }];
-    let below_summary = BatteryPlacementSummary::project(
-        &draft,
-        &below_evals,
-        Some(15.6),
-        &refs,
-        &precision_sandwich,
-        None,
-    )
-    .expect("below bottom summary");
+    let below_summary = project(&precision_sandwich, BatteryBlockReason::BelowBottom, 0.5);
     assert_eq!(
         below_summary.status_label,
         "Cell extends below bottom · review spacer"
@@ -4063,30 +3906,7 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
         panic!("expected sandwich");
     };
     layers[1].thickness = 11.05;
-    let mut midpoint_fit = below_evals[0].battery_fit.as_ref().unwrap().clone();
-    midpoint_fit.findings = vec![BatteryFitFinding {
-        reason: BatteryBlockReason::BelowBottom,
-        suggestion: Some(SandwichSpacerSuggestion {
-            layer_id: "mid".into(),
-            additional_mm: 0.2,
-        }),
-    }];
-    let midpoint_evals = vec![PlacementEvaluation {
-        item_id: BATTERY_ITEM_ID.into(),
-        geometry: None,
-        obstacles: Vec::new(),
-        mirrored: None,
-        battery_fit: Some(midpoint_fit),
-    }];
-    let midpoint_summary = BatteryPlacementSummary::project(
-        &draft,
-        &midpoint_evals,
-        Some(15.6),
-        &refs,
-        &midpoint_sandwich,
-        None,
-    )
-    .expect("midpoint summary");
+    let midpoint_summary = project(&midpoint_sandwich, BatteryBlockReason::BelowBottom, 0.2);
     assert!(
         midpoint_summary
             .detail_lines
@@ -4108,9 +3928,8 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         CasePlacementToolbarControls, CaseTransientView,
         test_support::{contains_rendered_text, element_attr, find_in_vnode},
     };
-    use crate::test_support::manual_battery;
-    use boardstudio_model::model::{PartGenerator, PartKind, Vec2, Vec3};
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::test_support::{default_mech_config, new_native_runtime};
     use boardstudio_web_ui_shared::tool_dock::ToolDock;
     use dioxus::core::{AttributeValue, TemplateAttribute};
 
@@ -4123,39 +3942,12 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         boss_diameter: None,
         height: None,
     }];
-    mech.battery = Some(manual_battery(
-        Some(2.0),
-        Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
+    let doc = crate::test_support::sw9_battery_doc(
+        "live-battery-ui",
+        mech,
         Vec2 { x: 30.0, y: 20.0 },
         Vec2 { x: 45.0, y: 20.0 },
-    ));
-
-    let doc = TestDoc::new("live-battery-ui")
-        .board("board", &["sw9"])
-        .rect_outline(
-            "board",
-            Vec2 { x: 70.0, y: 35.0 },
-            Vec2 { x: 140.0, y: 70.0 },
-        )
-        .part("sw9", 95.0, 35.0)
-        .with(|d| {
-            d.definitions[0].kind = PartKind::Switch;
-            d.definitions[0].generator = Some(PartGenerator {
-                source: "ceoloide/switch_mx".into(),
-                version: "1".into(),
-                parameters: Default::default(),
-            });
-            d.parts[0].generator_parameters = Some(std::collections::BTreeMap::from([(
-                "hotswap".to_owned(),
-                serde_json::json!(true),
-            )]));
-            d.mechanical = Some(mech);
-        })
-        .build();
+    );
 
     let runtime = new_native_runtime();
     runtime.open_project(doc).unwrap();

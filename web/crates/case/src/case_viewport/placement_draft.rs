@@ -16,14 +16,14 @@ pub(crate) use super::placement_session::{
     DraftCommitMode, PLACEMENT_COARSE_NUDGE_MM, PLACEMENT_FINE_NUDGE_MM, PlacementApplyOutcome,
     PlacementDraftSession,
 };
-use super::placement_session::{commit_validated_session, evaluate_freshness, open_session};
+use super::placement_session::{commit_prepared_placement, evaluate_freshness, open_session};
 use crate::battery_height_map_overlay::{
     BatteryHeightMapOverlayState, BatteryHeightMapRunner, HEIGHT_MAP_BATCH_SAMPLES,
 };
 use crate::case_gesture_math::validate_gasket_support_length;
 use crate::mechanical_settings::MountCollection as Collection;
 use crate::placement_types::{
-    BatteryHeightMapLegendView, BatteryProposalState, PlacementDiffSummary, PlacementStaleReason,
+    BatteryHeightMapLegendView, BatteryProposalState, PlacementStaleReason,
 };
 use crate::runtime::Runtime;
 use crate::shared_viewer::{TransientView, TransientViewSnapshot, Viewport3dControlBridge};
@@ -338,24 +338,13 @@ impl PlacementDraftController {
         transient: Option<Signal<TransientView>>,
         bridge: Option<&Viewport3dControlBridge>,
     ) -> Result<PlacementApplyOutcome, String> {
-        let Some(session) = self.take_instant(transient, bridge) else {
+        let Some(mut session) = self.take_instant(transient, bridge) else {
             return Ok(PlacementApplyOutcome::Unchanged);
         };
-        // Pins alone are no edit: a drag that returns to its start commits nothing.
-        let diff = PlacementDiffSummary::between(&session.base_draft, &session.draft);
-        if !diff.has_changes() {
-            return Ok(PlacementApplyOutcome::Unchanged);
-        }
-        let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
-            return Err("No accepted project snapshot is open.".to_owned());
-        };
-        if let Some(reason) = evaluate_freshness(&session, &accepted, &session.scope) {
-            return Err(reason.message);
-        }
-        if let Some(reason) = session.commit_block_reason_for(&diff, None) {
-            return Err(reason);
-        }
-        commit_validated_session(runtime, &session, self.mounting_hole.peek().as_deref())
+        let accepted = runtime.with_model(|model| model.accepted.clone());
+        let resolver =
+            session.prepare_commit(accepted.as_ref(), self.mounting_hole.peek().as_deref())?;
+        commit_prepared_placement(runtime, resolver)
     }
 
     /// Stage a battery pose in the draft (pinning it) and re-evaluate.
@@ -967,42 +956,24 @@ impl PlacementDraftController {
         let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
             return Err(self.store_error("No accepted project snapshot is open.".to_owned(), None));
         };
-        let session_result: Result<PlacementDraftSession, String> = {
+        let prepared = {
             let mut guard = self.session.write();
-            match guard.as_mut() {
-                None => Err("No active hardware placement session.".to_owned()),
-                Some(session) => {
-                    let live_scope = session.scope.clone();
-                    if let Some(reason) = evaluate_freshness(session, &accepted, &live_scope) {
-                        session.stale = Some(reason.clone());
-                        Err(reason.message)
-                    } else if let Some(reason) = session.commit_block_reason() {
-                        Err(reason)
-                    } else {
-                        Ok(session.clone())
-                    }
-                }
-            }
+            let hole = self.mounting_hole.peek();
+            guard
+                .as_mut()
+                .ok_or_else(|| "No active hardware placement session.".to_owned())
+                .and_then(|session| {
+                    let resolver = session.prepare_commit(Some(&accepted), hole.as_deref())?;
+                    Ok((resolver, session.view_snapshot))
+                })
         };
-        let session = match session_result {
-            Ok(session) => session,
-            Err(err) => return Err(self.store_error(err, None)),
-        };
-        let hole = self.mounting_hole.read().clone();
-        match commit_validated_session(runtime, &session, hole.as_deref()) {
-            Ok(outcome) => {
-                self.reset_height_map();
-                self.session.set(None);
-                restore_view_and_mode(
-                    session.view_snapshot,
-                    transient.as_mut(),
-                    bridge,
-                    edit_mode.as_mut(),
-                );
-                Ok(outcome)
-            }
-            Err(err) => Err(self.store_error(err, None)),
-        }
+        let (resolver, view) = prepared.map_err(|err| self.store_error(err, None))?;
+        let outcome = commit_prepared_placement(runtime, resolver)
+            .map_err(|err| self.store_error(err, None))?;
+        self.reset_height_map();
+        self.session.set(None);
+        restore_view_and_mode(view, transient.as_mut(), bridge, edit_mode.as_mut());
+        Ok(outcome)
     }
 }
 

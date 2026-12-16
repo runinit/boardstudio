@@ -105,57 +105,6 @@ impl PlacementBlockerRow {
     }
 }
 
-/// Draft-versus-accepted item ids shown before Apply.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PlacementDiffSummary {
-    pub added: Vec<String>,
-    pub moved: Vec<String>,
-    pub kept: Vec<String>,
-    pub removed: Vec<String>,
-    /// Unchanged candidate items persisted on Apply (newly materialized
-    /// unauthored closures, newly pinned discrete magnets, or newly pinned
-    /// magnetic rails).
-    pub materialized: Vec<String>,
-}
-
-impl PlacementDiffSummary {
-    /// Classifies every item id, in draft order then removed base order. Any
-    /// edit to an item (position, yaw, length, link state) counts as moved.
-    pub fn between(base: &PlacementDraft, draft: &PlacementDraft) -> Self {
-        let mut summary = Self::default();
-        for candidate in &draft.candidates {
-            let id = candidate.item.id().to_owned();
-            match base.get(&id) {
-                None => summary.added.push(id),
-                Some(previous) if previous.item == candidate.item => summary.kept.push(id),
-                Some(_) => summary.moved.push(id),
-            }
-        }
-        summary.removed = base
-            .candidates
-            .iter()
-            .map(|candidate| candidate.item.id())
-            .filter(|id| draft.get(id).is_none())
-            .map(str::to_owned)
-            .collect();
-        summary.materialized = draft.materialized_item_ids(base);
-        summary
-    }
-
-    /// True when `id` is added, moved, or newly materialized by committing the draft.
-    #[must_use]
-    pub fn affects(&self, id: &str) -> bool {
-        self.added.iter().any(|item| item == id)
-            || self.moved.iter().any(|item| item == id)
-            || self.materialized.iter().any(|item| item == id)
-    }
-
-    #[must_use]
-    pub fn has_changes(&self) -> bool {
-        !self.added.is_empty() || !self.moved.is_empty() || !self.removed.is_empty()
-    }
-}
-
 /// Why an open placement draft no longer matches the accepted document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacementStaleReason {

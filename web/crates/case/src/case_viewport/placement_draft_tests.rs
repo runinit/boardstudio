@@ -3,11 +3,13 @@ use super::*;
 use crate::shared_viewer::Viewport3dCommand;
 use crate::test_support::{
     PlacementBag, battery_test_doc, centered_battery_doc, gasket_architecture, load_mounting_hole,
-    magnetic_rails_test_doc, manual_battery, mock_bridge_with_pose, mount_controller_dom,
-    mount_placement_bag, mount_placement_view_dom, placement_test_doc, split_pair_instances,
+    magnetic_rails_test_doc, mock_bridge_with_pose, mount_controller_dom, mount_placement_bag,
+    mount_placement_view_dom, placement_test_doc, split_pair_instances,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::test_support::{SettingsBag, mount_settings_bag, mount_toolbar_dom, settle_dom};
+use crate::test_support::{
+    SettingsBag, manual_battery, mount_settings_bag, mount_toolbar_dom, settle_dom,
+};
 use boardstudio_application::{EditResolver, Resolution};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
@@ -164,7 +166,8 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
             .with_instant(|session| {
                 session
                     .draft
-                    .commit_edits(&session.base_draft, &session.target, None)
+                    .changes_since(&session.base_draft)
+                    .commit_edits(&session.target, None, None)
                     .unwrap()
             })
             .expect("instant drag in flight")
@@ -394,11 +397,8 @@ fn assert_rename_blocks_apply(doc: ProjectDoc, stage: fn(PlacementDraftControlle
     stage(controller);
     let mut session = controller.with_session(Clone::clone).unwrap();
     assert_eq!(session.commit_block_reason(), None);
-    let edits = session
-        .draft
-        .commit_edits(&session.base_draft, &session.target, Some(&hole))
-        .unwrap();
-    assert!(!edits.is_empty());
+    let resolver = session.prepare_commit(Some(&before), Some(&hole)).unwrap();
+    assert!(resolver.is_some());
 
     let renamed = runtime
         .commit(
@@ -428,7 +428,7 @@ fn assert_rename_blocks_apply(doc: ProjectDoc, stage: fn(PlacementDraftControlle
     assert_eq!(evaluate_freshness(&session, &renamed, &scope), Some(stale));
 
     // A draft validated before the rename must still retire at commit time.
-    commit_validated_session(&runtime, &session, Some(&hole)).unwrap_err();
+    commit_prepared_placement(&runtime, resolver).unwrap_err();
     assert_eq!(runtime.model().accepted.unwrap(), renamed);
 }
 
@@ -2499,7 +2499,6 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply() {
-    use crate::placement_types::PlacementDiffSummary;
     use boardstudio_core_mechanical::mechanical::features;
 
     let mut left_mech = default_mech_config("board");
@@ -2591,7 +2590,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
     dom.render_immediate_to_vec();
     controller
         .with_session(|s| {
-            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            let diff = s.diff().summary;
             assert!(diff.added.is_empty());
             assert!(diff.moved.is_empty());
             assert_eq!(diff.removed, vec![closure_id.clone()]);
@@ -3376,7 +3375,6 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
-    use crate::placement_types::PlacementDiffSummary;
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
 
@@ -3456,7 +3454,7 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
                 "partner snapshot must be loaded, got {:?}",
                 s.evaluator.partner_validation_error()
             );
-            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            let diff = s.diff().summary;
             assert!(diff.added.is_empty());
             assert!(diff.moved.is_empty());
             assert!(diff.removed.is_empty());
@@ -3489,7 +3487,6 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet() {
-    use crate::placement_types::PlacementDiffSummary;
     use boardstudio_core_mechanical::geometry2d::distance;
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_core_mechanical::mechanical::inputs::effective_inputs;
@@ -3633,7 +3630,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
                 "partner snapshot must be loaded, got {:?}",
                 s.evaluator.partner_validation_error()
             );
-            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            let diff = s.diff().summary;
             assert_eq!(diff.materialized, vec![m_clear.id.clone()]);
             assert!(!diff.affects(&m_blocked.id));
             assert_eq!(s.commit_block_reason(), None);
@@ -3677,7 +3674,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
     dom.render_immediate_to_vec();
     controller
         .with_session(|s| {
-            let diff = PlacementDiffSummary::between(&s.base_draft, &s.draft);
+            let diff = s.diff().summary;
             assert_eq!(diff.materialized, vec![m_blocked.id.clone()]);
             let reason = s
                 .commit_block_reason()
@@ -3773,7 +3770,7 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
     }
     let expected_height = controller
         .with_session(|s| {
-            assert!(s.draft.will_materialize_unauthored_closures(&s.base_draft));
+            assert!(s.diff().materializes_unauthored_closures());
             let floor_z = s
                 .evaluator
                 .candidate_floor_z(&s.draft)
@@ -3804,8 +3801,6 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
 }
 
 fn sw9_battery_doc(id: &str, at: Vec2, cable_exit: Vec2) -> ProjectDoc {
-    use boardstudio_model::model::PartGenerator;
-
     let mut mech = default_mech_config("board");
     mech.architecture = EnclosureArchitecture::Rigid {
         integrated_plate_frame: false,
@@ -3814,37 +3809,7 @@ fn sw9_battery_doc(id: &str, at: Vec2, cable_exit: Vec2) -> ProjectDoc {
     };
     mech.wall_thickness = 10.0;
     mech.closure_mounts = None;
-    mech.battery = Some(manual_battery(
-        Some(2.0),
-        boardstudio_model::model::Vec3 {
-            x: 24.0,
-            y: 12.0,
-            z: 6.0,
-        },
-        at,
-        cable_exit,
-    ));
-    TestDoc::new(id)
-        .board("board", &["sw9"])
-        .rect_outline(
-            "board",
-            Vec2 { x: 70.0, y: 35.0 },
-            Vec2 { x: 140.0, y: 70.0 },
-        )
-        .part("sw9", 95.0, 35.0)
-        .with(|d| {
-            d.definitions[0].generator = Some(PartGenerator {
-                source: "ceoloide/switch_mx".into(),
-                version: "1".into(),
-                parameters: Default::default(),
-            });
-            d.parts[0].generator_parameters = Some(std::collections::BTreeMap::from([(
-                "hotswap".to_owned(),
-                serde_json::json!(true),
-            )]));
-            d.mechanical = Some(mech);
-        })
-        .build()
+    crate::test_support::sw9_battery_doc(id, mech, at, cable_exit)
 }
 
 fn battery_mut(doc: &mut ProjectDoc) -> &mut MechanicalBattery {

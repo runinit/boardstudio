@@ -8,8 +8,7 @@ use crate::case_gesture_math::{
 use crate::mechanical_settings::MountCollection as Collection;
 use crate::placement_types::{
     BatteryPlacementCandidatePreview, BatteryPlacementSummary, BatteryProposalState,
-    PlacementDiffSummary, PlacementStaleReason, battery_local_exit, format_local_exit_label,
-    same_local_exit,
+    PlacementStaleReason, battery_local_exit, format_local_exit_label, same_local_exit,
 };
 use crate::runtime::Runtime;
 use crate::shared_viewer::TransientViewSnapshot;
@@ -23,8 +22,8 @@ use boardstudio_core_mechanical::mechanical::gasket::{
 };
 use boardstudio_core_mechanical::mechanical::live_interference::battery_section::BatteryVerticalSection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    BATTERY_ITEM_ID, MirrorPartner, PlacementDraft, PlacementEvaluation, PlacementEvaluator,
-    PlacementItem, PlacementObstacleKind, partner_unavailable_label,
+    BATTERY_ITEM_ID, MirrorPartner, PlacementDiff, PlacementDraft, PlacementEvaluation,
+    PlacementEvaluator, PlacementItem, PlacementObstacleKind, partner_unavailable_label,
 };
 use boardstudio_core_mechanical::mechanical::{
     MechanicalInputs,
@@ -784,8 +783,70 @@ impl PlacementDraftSession {
         Ok(())
     }
 
+    /// Freeze the checked edits, not the whole session and its geometry.
+    pub(super) fn prepare_commit(
+        &mut self,
+        accepted: Option<&AcceptedSnapshot>,
+        mounting_hole: Option<&PartDefinition>,
+    ) -> Result<Option<EditResolver>, String> {
+        let diff = self.diff();
+        // A drag back to its start can leave a pin but must not write it.
+        if self.mode == DraftCommitMode::InstantOnRelease && !diff.summary.has_changes() {
+            return Ok(None);
+        }
+        let accepted =
+            accepted.ok_or_else(|| "No accepted project snapshot is open.".to_owned())?;
+        if let Some(reason) = evaluate_freshness(self, accepted, &self.scope) {
+            self.stale = Some(reason.clone());
+            return Err(reason.message);
+        }
+        if let Some(reason) = self.commit_block_reason_for(&diff, None) {
+            return Err(reason);
+        }
+        let candidate_floor_z = self.evaluator.candidate_floor_z(&self.draft);
+        let edits = diff.commit_edits(&self.target, mounting_hole, candidate_floor_z)?;
+        if edits.is_empty() {
+            return Ok(None);
+        }
+        let (base_revision, owner_id) = (self.base_revision, self.owner_id.clone());
+        let resolver =
+            EditResolver::new("hardware-placement", move |current: &AcceptedSnapshot| {
+                if current.document.revision != base_revision {
+                    return Resolution::Retire(
+                        "The keyboard changed before Apply completed; review placement and retry."
+                            .into(),
+                    );
+                }
+                match preview_edits(
+                    &current.document,
+                    &current.scene.board_contours,
+                    base_revision,
+                    &edits,
+                )
+                .as_ref()
+                .map(|p| p.disposition)
+                {
+                    Ok(MechanicalEditDisposition::Unchanged) => Resolution::Unchanged,
+                    Ok(MechanicalEditDisposition::Retire) => {
+                        Resolution::Retire("The mechanical target is no longer available.".into())
+                    }
+                    _ => Resolution::submit(
+                        vec![owner_id.clone()],
+                        EditOperation::ApplyMechanicalEdits {
+                            edits: edits.clone(),
+                        },
+                    ),
+                }
+            });
+        Ok(Some(resolver))
+    }
+
+    pub(crate) fn diff(&self) -> PlacementDiff<'_> {
+        self.draft.changes_since(&self.base_draft)
+    }
+
     pub(crate) fn commit_block_reason(&self) -> Option<String> {
-        let diff = PlacementDiffSummary::between(&self.base_draft, &self.draft);
+        let diff = self.diff();
         self.commit_block_reason_for(&diff, None)
     }
 
@@ -793,13 +854,13 @@ impl PlacementDraftSession {
     /// the current session and need fit only for an affected battery.
     pub(crate) fn commit_block_reason_for(
         &self,
-        diff: &PlacementDiffSummary,
+        diff: &PlacementDiff<'_>,
         projected: Option<&BatteryPlacementSummary>,
     ) -> Option<String> {
         if let Some(stale) = &self.stale {
             return Some(stale.message.clone());
         }
-        if diff.affects(BATTERY_ITEM_ID) {
+        if diff.summary.affects(BATTERY_ITEM_ID) {
             let fresh;
             let summary = match projected {
                 Some(summary) => Some(summary),
@@ -817,7 +878,7 @@ impl PlacementDraftSession {
         }
         // Untouched obstructions in the saved design never hold up unrelated edits.
         for eval in &self.evaluations {
-            if diff.affects(&eval.item_id)
+            if diff.summary.affects(&eval.item_id)
                 && let Some(obstacle) = eval.obstacles.iter().find(|o| !o.near)
             {
                 return Some(crate::case_live_preview::format_obstacle_summary(obstacle));
@@ -826,7 +887,7 @@ impl PlacementDraftSession {
         if let (Some(mirror), Some(err)) = (
             self.evaluator.mirror(),
             self.evaluator.partner_validation_error(),
-        ) && self.draft.pair_affects_partner(&self.base_draft, mirror)
+        ) && diff.affects_partner(mirror)
         {
             return Some(partner_unavailable_label(err));
         }
@@ -855,50 +916,14 @@ pub(super) fn open_session(
     Ok(session)
 }
 
-/// Lower one draft's diff into a single atomic commit (one revision, one Undo).
-pub(super) fn commit_validated_session(
+/// Dispatch only after the session signal has been released.
+pub(super) fn commit_prepared_placement(
     runtime: &Rc<Runtime>,
-    session: &PlacementDraftSession,
-    mounting_hole: Option<&PartDefinition>,
+    resolver: Option<EditResolver>,
 ) -> Result<PlacementApplyOutcome, String> {
-    let candidate_floor_z = session.evaluator.candidate_floor_z(&session.draft);
-    let edits = session.draft.commit_edits_with_floor(
-        &session.base_draft,
-        &session.target,
-        mounting_hole,
-        candidate_floor_z,
-    )?;
-    if edits.is_empty() {
+    let Some(resolver) = resolver else {
         return Ok(PlacementApplyOutcome::Unchanged);
-    }
-    let (base_revision, owner_id) = (session.base_revision, session.owner_id.clone());
-    let resolver = EditResolver::new("hardware-placement", move |current: &AcceptedSnapshot| {
-        if current.document.revision != base_revision {
-            return Resolution::Retire(
-                "The keyboard changed before Apply completed; review placement and retry.".into(),
-            );
-        }
-        match preview_edits(
-            &current.document,
-            &current.scene.board_contours,
-            base_revision,
-            &edits,
-        )
-        .as_ref()
-        .map(|p| p.disposition)
-        {
-            Ok(MechanicalEditDisposition::Unchanged) => Resolution::Unchanged,
-            Ok(MechanicalEditDisposition::Retire) => {
-                Resolution::Retire("The mechanical target is no longer available.".into())
-            }
-            _ => Resolution::submit(
-                vec![owner_id.clone()],
-                EditOperation::ApplyMechanicalEdits {
-                    edits: edits.clone(),
-                },
-            ),
-        }
-    });
+    };
     runtime
         .commit("Apply hardware placement", resolver)
         .map(|_| PlacementApplyOutcome::Applied)

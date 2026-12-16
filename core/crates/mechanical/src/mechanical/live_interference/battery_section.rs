@@ -493,27 +493,7 @@ fn collect_candidate_obstacles(
         }
     }
 
-    let draft_collections = draft.mount_collections();
-    let mut active_mounts: Vec<(
-        Mount,
-        boardstudio_model::mechanical::change::MountCollection,
-    )> = snapshot
-        .mounts
-        .iter()
-        .filter(|(_, col)| !draft_collections.contains(col))
-        .cloned()
-        .collect();
-    for col in &draft_collections {
-        active_mounts.extend(draft.mounts(*col).into_iter().map(|m| (m, *col)));
-    }
-
-    let retired_mounts: BTreeSet<String> = snapshot
-        .mounts
-        .iter()
-        .map(|(m, _)| m.id.clone())
-        .filter(|id| !active_mounts.iter().any(|(m, _)| m.id == *id))
-        .collect();
-
+    let (active_mounts, retired_mounts) = draft.active_mounts(snapshot);
     let mut out = Vec::new();
     for entry in &snapshot.keepouts {
         if entry.kind == KeepoutKind::BatteryAndCable
