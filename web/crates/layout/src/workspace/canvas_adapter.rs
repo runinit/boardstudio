@@ -28,9 +28,8 @@ use boardstudio_web_layout_core::interaction::InteractionEffect;
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     selection::{
-        self, MatrixCellSelection, SelectionAdapter, cancel_drag_if_owned, cancel_scoped_drag,
-        owns_session_gesture, submit_canvas_selection as submit_sel,
-        submit_matrix_cell_selection as submit_cell,
+        self, SelectionAdapter, cancel_drag_if_owned, cancel_scoped_drag, owns_session_gesture,
+        submit_canvas_selection as submit_sel, submit_matrix_cell_selection as submit_cell,
     },
     split_focus::context_half,
     state::{LayoutOwnerIdentity, TreeCellAnchor},
@@ -465,35 +464,17 @@ impl CanvasSurface {
             .as_ref()
             .map(|p| p.context.clone())
             .unwrap_or_else(|| hit_context.clone());
-        let cell = match (hit, hit_context) {
-            (CanvasHit::Matrix(r), _) => {
-                r.part_id.as_ref().map(|p| (r.matrix_id.clone(), p.clone()))
-            }
-            (
-                CanvasHit::Part(r),
-                TreeContext::Key {
-                    matrix_id: m,
-                    row,
-                    column,
-                },
-            ) if r.part_id == format!("matrix/{m}/r{row}c{column}") => {
-                Some((m.clone(), r.part_id.clone()))
+        let target = match hit {
+            CanvasHit::Matrix(r) => r.part_id.as_deref(),
+            CanvasHit::Part(r)
+                if selection::key_part_id(hit_context).as_ref() == Some(&r.part_id) =>
+            {
+                Some(r.part_id.as_str())
             }
             _ => None,
         };
-        if let Some((matrix_id, target_part_id)) = cell {
-            submit_cell(
-                rt,
-                ad,
-                sc,
-                MatrixCellSelection {
-                    matrix_id,
-                    target_part_id,
-                    hit_context,
-                    context,
-                    mode,
-                },
-            );
+        if let Some(target) = target {
+            submit_cell(rt, ad, sc, target, hit_context, &context, mode);
             self.sync_layout_target();
             return Some(mode);
         }

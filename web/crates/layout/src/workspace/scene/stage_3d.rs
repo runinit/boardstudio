@@ -7,7 +7,6 @@ use boardstudio_application::{ReadModel, SelectionMode};
 use boardstudio_model::model::{ProjectDoc, SceneDelta, Vec2};
 use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
 use boardstudio_web_ui_model::selection::ContextRequest;
-use boardstudio_web_ui_model::selection::MatrixCellSelection;
 use boardstudio_web_ui_model::selection::submit_context;
 use boardstudio_web_ui_model::selection::submit_matrix_cell_selection;
 use boardstudio_web_ui_model::split_focus;
@@ -691,19 +690,7 @@ pub(super) fn use_layout_assembly(
             (false, true) => SelectionMode::Toggle,
             (false, false) => SelectionMode::Replace,
         };
-        if let TreeContext::Key { matrix_id, .. } = &hit
-            && submit_matrix_cell_selection(
-                &runtime,
-                &adapter,
-                &scope,
-                MatrixCellSelection {
-                    matrix_id: matrix_id.clone(),
-                    target_part_id: part_id,
-                    hit_context: &hit,
-                    context: context.clone(),
-                    mode,
-                },
-            )
+        if submit_matrix_cell_selection(&runtime, &adapter, &scope, &part_id, &hit, &context, mode)
             .is_some()
         {
             return;

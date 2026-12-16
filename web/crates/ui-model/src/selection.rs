@@ -141,47 +141,34 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
         return;
     }
     let model = runtime.model();
-    if !objects::active_board_scope_matches(&model, &request.scope) {
-        return;
-    }
-    let Some(source) = SelectionSource::new(&model) else {
+    let Some(source) = SelectionSource::for_scope(&model, &request.scope) else {
         return;
     };
     let Some(ids) = source.resolve(&request.context) else {
         return;
     };
-    let matrix_id = match &request.context {
-        TreeContext::Matrix { matrix_id }
-        | TreeContext::Row { matrix_id, .. }
-        | TreeContext::Column { matrix_id, .. }
-        | TreeContext::Key { matrix_id, .. } => Some(matrix_id.clone()),
+    let target = match &request.context {
+        TreeContext::Key { .. } => key_part_id(&request.context),
+        TreeContext::Matrix { .. } | TreeContext::Row { .. } | TreeContext::Column { .. } => {
+            model.selection_anchor_id.clone()
+        }
         _ => None,
     };
-    if let Some(matrix_id) = matrix_id {
-        let target_part_id = match &request.context {
-            TreeContext::Key { row, column, .. } => {
-                Some(format!("matrix/{matrix_id}/r{row}c{column}"))
-            }
-            _ => model.selection_anchor_id.clone(),
-        };
-        if let Some(target_part_id) = target_part_id
-            && let Some(hit_context) = source.part(&target_part_id)
-            && submit_matrix_cell_selection(
-                runtime,
-                adapter,
-                &request.scope,
-                MatrixCellSelection {
-                    matrix_id,
-                    target_part_id,
-                    hit_context: &hit_context,
-                    context: request.context.clone(),
-                    mode: request.mode,
-                },
-            )
-            .is_some()
-        {
-            return;
-        }
+    if let Some(target) = target
+        && let Some(hit) = source.part(&target)
+        && objects::matrix_id_for_context(&hit) == objects::matrix_id_for_context(&request.context)
+        && submit_matrix_cell_selection(
+            runtime,
+            adapter,
+            &request.scope,
+            &target,
+            &hit,
+            &request.context,
+            request.mode,
+        )
+        .is_some()
+    {
+        return;
     }
     let ids = narrow_to_eligible(&source.eligible_ids(), ids);
     let mode = if ids.is_empty() {
@@ -212,10 +199,7 @@ pub fn submit_canvas_selection(
         return None;
     }
     let model = runtime.model();
-    if !objects::active_board_scope_matches(&model, scope) {
-        return None;
-    }
-    let source = SelectionSource::new(&model)?;
+    let source = SelectionSource::for_scope(&model, scope)?;
     let ids = source.resolve(&context)?;
     let eligible = source.eligible_ids();
     let ids = narrow_to_eligible(&eligible, ids);
@@ -252,49 +236,34 @@ pub fn submit_canvas_selection(
     Some(ids)
 }
 
-pub struct MatrixCellSelection<'a> {
-    pub matrix_id: String,
-    pub target_part_id: String,
-    pub hit_context: &'a TreeContext,
-    pub context: TreeContext,
-    pub mode: SelectionMode,
+pub fn key_part_id(context: &TreeContext) -> Option<String> {
+    let TreeContext::Key {
+        matrix_id,
+        row,
+        column,
+    } = context
+    else {
+        return None;
+    };
+    Some(format!("matrix/{matrix_id}/r{row}c{column}"))
 }
 
 pub fn submit_matrix_cell_selection(
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
     scope: &Scope,
-    request: MatrixCellSelection<'_>,
-) -> Option<Vec<String>> {
-    let MatrixCellSelection {
-        matrix_id,
-        target_part_id,
-        hit_context,
-        context,
-        mode,
-    } = request;
-    if runtime.scope().as_ref() != Some(scope) {
+    target_part_id: &str,
+    hit_context: &TreeContext,
+    context: &TreeContext,
+    mode: SelectionMode,
+) -> Option<()> {
+    if runtime.scope().as_ref() != Some(scope) || key_part_id(hit_context)? != target_part_id {
         return None;
     }
-    let TreeContext::Key {
-        matrix_id: hit_matrix_id,
-        row,
-        column,
-    } = hit_context
-    else {
-        return None;
-    };
-    if hit_matrix_id != &matrix_id
-        || target_part_id != format!("matrix/{matrix_id}/r{row}c{column}")
-    {
-        return None;
-    }
+    let matrix_id = objects::matrix_id_for_context(hit_context)?;
     let model = runtime.model();
-    let source = SelectionSource::new(&model)?;
-    if !objects::active_board_scope_matches(&model, scope) {
-        return None;
-    }
-    source.part(&target_part_id)?;
+    let source = SelectionSource::for_scope(&model, scope)?;
+    source.part(target_part_id)?;
     let range_anchor_is_current = mode != SelectionMode::Range
         || ((adapter.anchor_scope)().as_ref() == Some(scope)
             && model.selection_anchor_id.as_ref().is_some_and(|anchor| {
@@ -305,21 +274,21 @@ pub fn submit_matrix_cell_selection(
                 )
             }));
     let (context, mode) = if mode == SelectionMode::Range && range_anchor_is_current {
-        if context != *hit_context && !source.is_resolvable(&context) {
+        if context != hit_context && !source.is_resolvable(context) {
             return None;
         }
-        (hit_context.clone(), SelectionMode::Range)
+        (hit_context, SelectionMode::Range)
     } else if mode == SelectionMode::Range {
         (context, SelectionMode::Replace)
     } else {
         (context, mode)
     };
-    let mut ids = source.resolve(&context)?;
-    ids.retain(|id| id == &target_part_id || source.part(id).is_some());
+    let mut ids = source.resolve(context)?;
+    ids.retain(|id| id == target_part_id || source.part(id).is_some());
     let context = additive_inspector_context(
         &source,
         &model.selected_part_ids,
-        &context,
+        context,
         &ids,
         mode,
         Some(hit_context),
@@ -331,14 +300,14 @@ pub fn submit_matrix_cell_selection(
     }));
     let _ = runtime.select_matrix_cell(boardstudio_application::MatrixCellSelection {
         scope: scope.clone(),
-        matrix_id,
-        target_part_id,
-        part_ids: ids.clone(),
+        matrix_id: matrix_id.to_owned(),
+        target_part_id: target_part_id.to_owned(),
+        part_ids: ids,
         mode,
     });
     let mut anchor_scope = adapter.anchor_scope;
     anchor_scope.set(Some(scope.clone()));
-    Some(ids)
+    Some(())
 }
 
 /// An additive canvas selection is shown through the context for the resulting
