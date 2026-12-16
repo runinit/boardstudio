@@ -57,54 +57,6 @@ pub(super) use warm_key::{
     WarmSceneKey, clear_procedural_inputs_cache, warm_models, warm_scene_key,
 };
 
-struct LayoutBodiesInput<'a> {
-    document: &'a ProjectDoc,
-    transforms: &'a [Transform],
-    module_scenes: &'a [boardstudio_model::model::ResolvedModule],
-    transient_preview: bool,
-    board_id: &'a str,
-    thickness: f64,
-    theme: &'a str,
-    delivered_parts: &'a BTreeSet<&'a str>,
-    keycaps_preview: Option<&'a KeycapsCadPreview>,
-}
-
-fn append_layout_bodies(
-    bodies: &mut Vec<SceneMeshEntry>,
-    layers: &mut Vec<(String, String)>,
-    legends: &mut Vec<LegendDecal>,
-    input: &LayoutBodiesInput<'_>,
-) -> Vec<Value> {
-    let keycap_parts = cad_keycap_parts(input.keycaps_preview);
-    let (procedural_bodies, procedural_legends) = procedural_layout_geometry(
-        input.document,
-        Some(input.transforms),
-        &ProceduralLayoutFilter {
-            board_id: input.board_id,
-            thickness: input.thickness,
-            theme: input.theme,
-            transient: input.transient_preview,
-            skip_component_part_ids: input.delivered_parts,
-            skip_keycap_part_ids: &keycap_parts,
-        },
-    );
-    bodies.extend(procedural_bodies);
-    legends.extend(procedural_legends);
-    let module_bodies = layout_module_bodies(
-        input.module_scenes,
-        input.document,
-        input.board_id,
-        input.thickness,
-    );
-    layers.extend(module_bodies.iter().map(|body| {
-        (
-            body["id"].as_str().unwrap_or_default().to_owned(),
-            body["name"].as_str().unwrap_or_default().to_owned(),
-        )
-    }));
-    module_bodies
-}
-
 pub(super) struct SceneProjectionInput<'a> {
     pub(super) theme: &'a str,
     pub(super) board_style: &'static str,
@@ -135,7 +87,9 @@ pub(super) fn project_source(
     let mut bodies: Vec<SceneMeshEntry> = Vec::new();
     let mut legends = Vec::new();
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
-    let mut module_bodies = Vec::new();
+    let mut layout_geometry = None;
+    let mut delivered_parts = BTreeSet::new();
+    let transient = matches!(source, ViewportSource::ProceduralLayout(p) if p.transient_preview);
     let mut layout_document = None;
     let mut socket_groups = None;
     let mut reference = None;
@@ -156,23 +110,12 @@ pub(super) fn project_source(
             ));
             // Placeholders are keyed by Part ID: a model delivered for one mirrored
             // half never hides the other half's placeholder.
-            let delivered_parts = delivered_board_parts(&preview.model_parts, model_rows);
-            module_bodies = append_layout_bodies(
-                &mut bodies,
-                &mut layers,
-                &mut legends,
-                &LayoutBodiesInput {
-                    document: &preview.resolved_document,
-                    transforms: &preview.transforms,
-                    module_scenes: &preview.module_scenes,
-                    transient_preview: false,
-                    board_id: &identity.scope.board_id,
-                    thickness: preview.preview.thickness,
-                    theme,
-                    delivered_parts: &delivered_parts,
-                    keycaps_preview,
-                },
-            );
+            delivered_parts = delivered_board_parts(&preview.model_parts, model_rows);
+            layout_geometry = Some((
+                preview.resolved_document.as_ref(),
+                preview.transforms.as_ref(),
+                preview.module_scenes.as_slice(),
+            ));
             layout_document = Some(preview.resolved_document.as_ref());
             (
                 preview.preview.thickness,
@@ -183,23 +126,11 @@ pub(super) fn project_source(
         ViewportSource::ProceduralLayout(procedural) => {
             // Same board-local -> world placement the canonical preview captures.
             reference = enabled_board_reference(&procedural.document, &identity.scope.board_id);
-            let empty = BTreeSet::new();
-            module_bodies = append_layout_bodies(
-                &mut bodies,
-                &mut layers,
-                &mut legends,
-                &LayoutBodiesInput {
-                    document: &procedural.document,
-                    transforms: &procedural.scene.transforms,
-                    module_scenes: &procedural.scene.module_scenes,
-                    transient_preview: procedural.transient_preview,
-                    board_id: &identity.scope.board_id,
-                    thickness: procedural.thickness,
-                    theme,
-                    delivered_parts: &empty,
-                    keycaps_preview,
-                },
-            );
+            layout_geometry = Some((
+                procedural.document.as_ref(),
+                procedural.scene.transforms.as_slice(),
+                procedural.scene.module_scenes.as_slice(),
+            ));
             (procedural.thickness, &procedural.contours, None)
         }
         ViewportSource::Parts(preview, _) => {
@@ -212,6 +143,29 @@ pub(super) fn project_source(
             (board.thickness, &preview.contours, Some(&preview.preview))
         }
     };
+    let mut module_bodies = Vec::new();
+    if let Some((document, transforms, modules)) = layout_geometry {
+        let board_id = &identity.scope.board_id;
+        (bodies, legends) = procedural_layout_geometry(
+            document,
+            Some(transforms),
+            &ProceduralLayoutFilter {
+                board_id,
+                thickness,
+                theme,
+                transient,
+                skip_component_part_ids: &delivered_parts,
+                skip_keycap_part_ids: &cad_keycap_parts(keycaps_preview),
+            },
+        );
+        module_bodies = layout_module_bodies(modules, document, board_id, thickness);
+        layers.extend(module_bodies.iter().map(|body| {
+            (
+                body["id"].as_str().unwrap_or_default().to_owned(),
+                body["name"].as_str().unwrap_or_default().to_owned(),
+            )
+        }));
+    }
     let models = model_entries(
         &mut bodies,
         &mut layers,
@@ -256,7 +210,7 @@ pub(super) fn project_source(
             ..SceneMeshBuffers::default()
         },
         layers,
-        transient: matches!(source, ViewportSource::ProceduralLayout(procedural) if procedural.transient_preview),
+        transient,
     })
 }
 
