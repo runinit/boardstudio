@@ -452,15 +452,6 @@ pub(crate) fn component_context_for_explicit_part(
     .then(|| explicit_part(part_id))
 }
 
-pub fn context_for_cell(
-    model: &boardstudio_application::ReadModel,
-    matrix_id: &str,
-    row: u32,
-    column: u32,
-) -> Option<TreeContext> {
-    SelectionSource::new(model)?.cell(matrix_id, row, column)
-}
-
 impl SelectionSource<'_> {
     pub fn cell(&self, matrix_id: &str, row: u32, column: u32) -> Option<TreeContext> {
         let (matrix, scene) =

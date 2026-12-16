@@ -11,7 +11,6 @@ use boardstudio_web_ui_model::selection::MatrixCellSelection;
 use boardstudio_web_ui_model::selection::submit_context;
 use boardstudio_web_ui_model::selection::submit_matrix_cell_selection;
 use boardstudio_web_ui_model::split_focus;
-use boardstudio_web_ui_model::tree::update_tree_cell_anchor;
 use boardstudio_web_ui_model::tree::{SelectionSource, tree_cell_anchor_for_owner};
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::AssemblyClientPick;
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::AssemblyViewer3d;
@@ -504,12 +503,11 @@ fn use_stage_dock_clearance(stage_mode: u8) -> Signal<f64> {
 }
 
 pub(super) fn resolve_3d_part_selection_context(
-    model: &ReadModel,
+    source: &SelectionSource,
     part_id: &str,
     kind: objects::LayoutSelectionKind,
     retained: Option<objects::TreeCellAnchor>,
 ) -> Option<(TreeContext, TreeContext)> {
-    let source = SelectionSource::new(model)?;
     let hit = source.part(part_id)?;
     let context = source
         .project_kind(&hit, kind, retained.as_ref())
@@ -640,9 +638,12 @@ pub(super) fn use_layout_assembly(
         }) else {
             return;
         };
+        let Some(source) = SelectionSource::new(&model) else {
+            return;
+        };
         let retained_anchor = tree_cell_anchor_for_owner(&retained, &owner);
         let Some((hit, context)) = resolve_3d_part_selection_context(
-            &model,
+            &source,
             &part_id,
             (state.selection_kind())(),
             retained_anchor,
@@ -677,7 +678,7 @@ pub(super) fn use_layout_assembly(
             }
             return;
         }
-        update_tree_cell_anchor(&retained, &owner, &model, Some(&hit));
+        source.update_tree_cell_anchor(&retained, &owner, &model, &hit);
         if let Some(accepted) = model.accepted.as_ref()
             && let Some(half) =
                 split_focus::context_half(&store.resolved_document_or(accepted), &hit)

@@ -89,7 +89,6 @@ pub fn eligible_live_ids(model: &boardstudio_application::ReadModel) -> Vec<Stri
         .map(|source| source.eligible_ids())
         .unwrap_or_default()
 }
-pub use objects::resolve_selection as resolve_context;
 
 /// Narrow resolved ids to the model's eligible live ids.
 fn narrow_to_eligible(eligible: &[String], ids: Vec<String>) -> Vec<String> {

@@ -34,9 +34,7 @@ use boardstudio_web_ui_model::{
     },
     split_focus::context_half,
     state::{LayoutOwnerIdentity, TreeCellAnchor},
-    tree::{
-        OwnedTreeCellAnchor, SelectionSource, tree_cell_anchor_for_owner, update_tree_cell_anchor,
-    },
+    tree::{OwnedTreeCellAnchor, SelectionSource, tree_cell_anchor_for_owner},
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::CanvasNavigationState,
@@ -451,7 +449,7 @@ impl CanvasSurface {
                 sf.set(h);
             }
         }
-        update_tree_cell_anchor(&self.tree_cell_anchor, &self.owner, cur, Some(hit_context));
+        source.update_tree_cell_anchor(&self.tree_cell_anchor, &self.owner, cur, hit_context);
         let ret = tree_cell_anchor_for_owner(&self.tree_cell_anchor, &self.owner);
         let proj = source.project_kind(
             hit_context,

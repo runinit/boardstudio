@@ -104,7 +104,10 @@ fn stored_row_grouping_and_empty_model_projection_remain_defined() {
     };
     assert_eq!(super::resolve_selection(&empty, &matrix), None);
     assert_eq!(super::context_for_part(&empty, "missing-part"), None);
-    assert_eq!(super::context_for_cell(&empty, "matrix", 0, 0), None);
+    assert_eq!(
+        super::SelectionSource::new(&empty).and_then(|s| s.cell("matrix", 0, 0)),
+        None
+    );
 }
 
 fn part_context_model() -> ReadModel {

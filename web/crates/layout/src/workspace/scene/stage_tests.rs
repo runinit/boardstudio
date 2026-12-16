@@ -41,6 +41,7 @@ fn projected_part_hits_keep_layout_selection_kind_and_board_scope() {
         row: 0,
         column: 0,
     };
+    let source = boardstudio_web_ui_model::tree::SelectionSource::new(&model).unwrap();
     for (kind, expected) in [
         (
             Kind::Matrix,
@@ -66,15 +67,15 @@ fn projected_part_hits_keep_layout_selection_kind_and_board_scope() {
         (Kind::Part, part(id)),
     ] {
         assert_eq!(
-            resolve_3d_part_selection_context(&model, id, kind, None),
+            resolve_3d_part_selection_context(&source, id, kind, None),
             Some((key.clone(), expected)),
         );
         assert_eq!(
-            resolve_3d_part_selection_context(&model, "part", kind, None),
+            resolve_3d_part_selection_context(&source, "part", kind, None),
             Some((part("part"), part("part"))),
         );
     }
-    assert!(resolve_3d_part_selection_context(&model, "elsewhere", Kind::Matrix, None).is_none());
+    assert!(resolve_3d_part_selection_context(&source, "elsewhere", Kind::Matrix, None).is_none());
 }
 
 #[test]

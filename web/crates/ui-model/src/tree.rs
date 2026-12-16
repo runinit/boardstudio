@@ -1132,8 +1132,8 @@ mod selection;
 pub use selection::SelectionSource;
 pub(super) use selection::component_context_for_explicit_part;
 pub use selection::{
-    active_board_scope_matches, component_context_for_finding_part, context_for_cell,
-    context_for_part, resolve_selection, selection_context_is_current,
+    active_board_scope_matches, component_context_for_finding_part, context_for_part,
+    resolve_selection, selection_context_is_current,
 };
 #[cfg(test)]
 #[path = "tree_tests.rs"]
@@ -1416,57 +1416,42 @@ pub fn tree_cell_anchor_for_owner(
         .map(|stored| stored.cell.clone())
 }
 
-pub fn update_tree_cell_anchor(
-    anchor: &std::rc::Rc<std::cell::RefCell<Option<OwnedTreeCellAnchor>>>,
-    owner: &crate::state::LayoutOwnerIdentity,
-    model: &boardstudio_application::ReadModel,
-    context: Option<&TreeContext>,
-) {
-    if owner.workspace != crate::Workspace::Layout && owner.workspace != crate::Workspace::Pcb {
-        anchor.borrow_mut().take();
-        return;
-    }
-    let (Some(scope), Some(token), Some(revision), Some(context)) =
-        (owner.scope.as_ref(), owner.token, owner.revision, context)
-    else {
-        anchor.borrow_mut().take();
-        return;
-    };
-    if !active_board_scope_matches(model, scope)
-        || model.accepted.as_ref().is_none_or(|snapshot| {
-            snapshot.token != token || snapshot.document.revision != revision
-        })
-    {
-        anchor.borrow_mut().take();
-        return;
-    }
-    let exact_cell = match matrix_coordinates(context) {
-        Some((matrix_id, Some(row), Some(column))) => Some(crate::state::TreeCellAnchor {
-            matrix_id: matrix_id.to_owned(),
-            row,
-            column,
-        }),
-        _ => None,
-    };
-    if let Some(cell) = exact_cell {
-        if context_for_cell(model, &cell.matrix_id, cell.row, cell.column).is_some() {
-            *anchor.borrow_mut() = Some(OwnedTreeCellAnchor {
-                owner: owner.clone(),
-                cell,
+impl SelectionSource<'_> {
+    pub fn update_tree_cell_anchor(
+        &self,
+        anchor: &std::rc::Rc<std::cell::RefCell<Option<OwnedTreeCellAnchor>>>,
+        owner: &crate::state::LayoutOwnerIdentity,
+        model: &boardstudio_application::ReadModel,
+        context: &TreeContext,
+    ) {
+        let current = matches!(
+            owner.workspace,
+            crate::Workspace::Layout | crate::Workspace::Pcb
+        ) && owner
+            .scope
+            .as_ref()
+            .is_some_and(|scope| active_board_scope_matches(model, scope))
+            && model.accepted.as_ref().is_some_and(|snapshot| {
+                Some(snapshot.token) == owner.token
+                    && Some(snapshot.document.revision) == owner.revision
             });
-            return;
-        }
-        anchor.borrow_mut().take();
-        return;
-    }
-    let retained = tree_cell_anchor_for_owner(anchor, owner);
-    let compatible = retained.as_ref().is_some_and(|cell| {
-        SelectionSource::new(model)
-            .and_then(|source| source.selection_cell(context, Some(cell)))
-            .is_some()
-    });
-    if !compatible {
-        anchor.borrow_mut().take();
+        let next = if !current {
+            None
+        } else if let Some((matrix_id, Some(row), Some(column))) = matrix_coordinates(context) {
+            self.cell(matrix_id, row, column)
+                .map(|_| crate::state::TreeCellAnchor {
+                    matrix_id: matrix_id.to_owned(),
+                    row,
+                    column,
+                })
+        } else {
+            tree_cell_anchor_for_owner(anchor, owner)
+                .filter(|cell| self.selection_cell(context, Some(cell)).is_some())
+        };
+        *anchor.borrow_mut() = next.map(|cell| OwnedTreeCellAnchor {
+            owner: owner.clone(),
+            cell,
+        });
     }
 }
 

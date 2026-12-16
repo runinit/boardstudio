@@ -14,9 +14,7 @@ use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_ui_model::{
     AppStore, Workspace, instance_selection,
     selection::{self, SelectionAdapter, active_board_scope_matches, current_layout_owner},
-    tree::{
-        SelectionSource, TreeContext, TreeNudgeRequest, TreeSelectRequest, update_tree_cell_anchor,
-    },
+    tree::{SelectionSource, TreeContext, TreeNudgeRequest, TreeSelectRequest},
 };
 use boardstudio_web_ui_shared::{
     findings_inspector::fit_selected_bridge,
@@ -80,9 +78,11 @@ fn use_select_tree_handler(
             return;
         }
         let model = runtime.model();
-        if !selection::context_is_current(&model, &request.scope, &request.context) {
+        let Some(source) = SelectionSource::for_scope(&model, &request.scope)
+            .filter(|s| s.is_resolvable(&request.context))
+        else {
             return;
-        }
+        };
         let outline_action = request.activate_outline.and_then(|activation| {
             let snapshot = model.accepted.as_ref()?;
             if snapshot.token != activation.token
@@ -120,7 +120,7 @@ fn use_select_tree_handler(
         let context = request.context.clone();
         let owner = current_layout_owner(&runtime, workspace);
         layout_state.set_selection_kind_from_context(&request.context);
-        update_tree_cell_anchor(&tree_cell_anchor, &owner, &model, Some(&request.context));
+        source.update_tree_cell_anchor(&tree_cell_anchor, &owner, &model, &request.context);
         selection::submit_context(&runtime, &adapter, request.into());
         if runtime.scope().as_ref() != Some(&scope) {
             return;

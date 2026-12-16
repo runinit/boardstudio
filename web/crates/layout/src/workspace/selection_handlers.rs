@@ -11,10 +11,7 @@ use boardstudio_web_ui_model::{
     AppStore, Workspace,
     selection::{self, SelectionAdapter},
     state::LayoutOwnerIdentity,
-    tree::{
-        LayoutSelectionKind, OwnedTreeCellAnchor, SelectionSource, tree_cell_anchor_for_owner,
-        update_tree_cell_anchor,
-    },
+    tree::{LayoutSelectionKind, OwnedTreeCellAnchor, SelectionSource, tree_cell_anchor_for_owner},
 };
 use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
 use dioxus::prelude::*;
@@ -70,7 +67,7 @@ pub(crate) fn use_selection_kind_handler(
         if !source.is_resolvable(&projection.context) {
             return;
         }
-        update_tree_cell_anchor(&tree_cell_anchor, &owner, &model, Some(&projection.context));
+        source.update_tree_cell_anchor(&tree_cell_anchor, &owner, &model, &projection.context);
         selection::submit_context(
             &runtime,
             &adapter,

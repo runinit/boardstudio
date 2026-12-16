@@ -146,26 +146,23 @@ pub(super) fn use_placement_and_bridge(
                 && runtime.scope().as_ref() == Some(&selected_ctx.scope)
             {
                 let model = runtime.model();
-                if boardstudio_web_ui_model::selection::context_is_current(
+                if let Some(source) = boardstudio_web_ui_model::tree::SelectionSource::for_scope(
                     &model,
                     &selected_ctx.scope,
-                    &selected_ctx.context,
-                ) {
+                ) && source.is_resolvable(&selected_ctx.context)
+                {
                     layout_state.set_selection_kind_from_context(&selected_ctx.context);
                     let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
                         &runtime,
                         Workspace::Layout,
                     );
-                    boardstudio_web_ui_model::tree::update_tree_cell_anchor(
+                    source.update_tree_cell_anchor(
                         &tree_cell_anchor,
                         &owner,
                         &model,
-                        Some(&selected_ctx.context),
-                    );
-                    let expected_ids = boardstudio_web_ui_model::selection::resolve_context(
-                        &model,
                         &selected_ctx.context,
                     );
+                    let expected_ids = source.resolve(&selected_ctx.context);
                     if expected_ids.as_ref() != Some(&model.selected_part_ids) {
                         boardstudio_web_ui_model::selection::submit_context(
                             &runtime,

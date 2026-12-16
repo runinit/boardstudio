@@ -9,7 +9,7 @@ use boardstudio_web_ui_model::{
     svg_coordinates::coordinates_at,
     tree::{
         LayoutSelectionKind, LayoutSelectionProjection, OwnedTreeCellAnchor, ScopedTreeContext,
-        SelectionSource, TreeContext, tree_cell_anchor_for_owner, update_tree_cell_anchor,
+        SelectionSource, TreeContext, tree_cell_anchor_for_owner,
     },
 };
 use boardstudio_web_ui_shared::canvas_surface::{
@@ -40,7 +40,7 @@ fn resolve_pcb_part_selection(
     let source = SelectionSource::for_scope(model, &hit.scope)?;
     let hit_context = source.part(&hit.part_id)?;
     source.geometry_for(&hit_context)?;
-    update_tree_cell_anchor(tree_cell_anchor, owner, model, Some(&hit_context));
+    source.update_tree_cell_anchor(tree_cell_anchor, owner, model, &hit_context);
     let retained = tree_cell_anchor_for_owner(tree_cell_anchor, owner);
     let projection = source.project_kind(&hit_context, selection_kind, retained.as_ref());
     let context = projection
