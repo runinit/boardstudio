@@ -1670,7 +1670,7 @@ mod stage_chrome_tests {
                 label: "SW1 · align X".into(),
             }],
         };
-        dom.in_runtime(|| snap_guide.set(Some(single)));
+        dom.in_runtime(|| snap_guide.set(Some(single.clone())));
         let single_mutations = dom.render_immediate_to_vec();
         let single_rendered = format!("{single_mutations:?}");
         assert!(
@@ -1693,26 +1693,14 @@ mod stage_chrome_tests {
         assert!(!single_cleared.contains("data-snap-guide"));
 
         // Dual-axis guide renders both axis lines, markers, and collapsed footer text.
-        let dual = SnapGuide {
-            at: Vec2 { x: 10.0, y: 5.0 },
-            from: Vec2 { x: 10.0, y: -12.0 },
-            to: Vec2 { x: 10.0, y: 20.0 },
-            label: "SW1 · align X · SW1 · align Y".into(),
-            lines: vec![
-                SnapGuideLine {
-                    from: Vec2 { x: 10.0, y: -12.0 },
-                    to: Vec2 { x: 10.0, y: 20.0 },
-                    kind: SnapGuideKind::AlignmentX,
-                    label: "SW1 · align X".into(),
-                },
-                SnapGuideLine {
-                    from: Vec2 { x: -8.0, y: 5.0 },
-                    to: Vec2 { x: 24.0, y: 5.0 },
-                    kind: SnapGuideKind::AlignmentY,
-                    label: "SW1 · align Y".into(),
-                },
-            ],
-        };
+        let mut dual = single;
+        dual.label = "SW1 · align X · SW1 · align Y".into();
+        dual.lines.push(SnapGuideLine {
+            from: Vec2 { x: -8.0, y: 5.0 },
+            to: Vec2 { x: 24.0, y: 5.0 },
+            kind: SnapGuideKind::AlignmentY,
+            label: "SW1 · align Y".into(),
+        });
         dom.in_runtime(|| snap_guide.set(Some(dual)));
         let dual_mutations = dom.render_immediate_to_vec();
         let dual_rendered = format!("{dual_mutations:?}");

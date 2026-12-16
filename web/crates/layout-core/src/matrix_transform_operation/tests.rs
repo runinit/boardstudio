@@ -77,7 +77,14 @@ fn row_fields(row: u32, offset: Vec2, bend: f64) -> MatrixTransformFields {
 }
 
 /// Column fields with zero rotation, no spread and Core's convert verdict `Ok`.
-fn column_fields(column: u32, offset: Vec2, stagger: f64, splay: f64) -> MatrixTransformFields {
+fn column_fields(
+    column: u32,
+    offset: Vec2,
+    stagger: f64,
+    splay: f64,
+    splay_origin: Vec2,
+    custom_origin: bool,
+) -> MatrixTransformFields {
     MatrixTransformFields::Column {
         column,
         offset,
@@ -86,26 +93,10 @@ fn column_fields(column: u32, offset: Vec2, stagger: f64, splay: f64) -> MatrixT
         pitch: 19.05,
         splay_angle: splay,
         rotation: 0.0,
-        splay_origin: Vec2::default(),
-        custom_origin: false,
-        convert: Ok(()),
-    }
-}
-
-fn with_splay_origin(
-    mut fields: MatrixTransformFields,
-    at: Vec2,
-    custom: bool,
-) -> MatrixTransformFields {
-    if let MatrixTransformFields::Column {
         splay_origin,
         custom_origin,
-        ..
-    } = &mut fields
-    {
-        (*splay_origin, *custom_origin) = (at, custom);
+        convert: Ok(()),
     }
-    fields
 }
 
 fn key_at(row: u32, column: u32, offset: Vec2, rotation: f64) -> MatrixTransformFields {
@@ -317,7 +308,7 @@ fn assembly_choices_gate_on_a_matching_catalogue_and_retry_after_failure() {
 #[test]
 fn convert_offset_builds_the_one_shot_placement_and_follows_core_availability() {
     let mut matrix = matrix();
-    let fields = column_fields(0, v(0.0, -9.525), 0.0, 0.0);
+    let fields = column_fields(0, v(0.0, -9.525), 0.0, 0.0, Vec2::default(), false);
     let convert = |matrix: &Matrix| {
         let value = MatrixTransformValue::Number(0.0);
         build(
@@ -408,10 +399,9 @@ fn fields_map_to_their_exact_typed_operations() {
         column: 1,
         value: Some(24.0),
     };
-    let spread_column = column_fields(1, Vec2::default(), 0.5, 0.0);
+    let spread_column = column_fields(1, Vec2::default(), 0.5, 0.0, Vec2::default(), false);
     check(&spread_column, ColumnSpread, Number(24.0), place(spread));
-    let col = column_fields(2, v(1.0, 2.0), 0.75, 8.0);
-    let col = with_splay_origin(col, v(11.0, 12.0), true);
+    let col = column_fields(2, v(1.0, 2.0), 0.75, 8.0, v(11.0, 12.0), true);
     check(&col, ColumnOffsetX, Number(5.0), column_offset(5.0, 2.0));
     check(&col, ColumnOffsetY, Number(-3.0), column_offset(1.0, -3.0));
     check(&col, ColumnOffsetReset, zero(), column_offset(0.0, 0.0));
@@ -422,15 +412,13 @@ fn fields_map_to_their_exact_typed_operations() {
     check(&col, ColumnStagger, Number(-1.5), place(stagger));
     check(&col, SplayOriginX, Number(13.0), origin(2, 13.0, 12.0));
     check(&col, SplayOriginY, Number(-2.0), origin(2, 11.0, -2.0));
-    let unset = column_fields(2, v(0.0, 0.0), 0.0, 8.0);
-    let unset = with_splay_origin(unset, v(11.0, 12.0), false);
+    let unset = column_fields(2, v(0.0, 0.0), 0.0, 8.0, v(11.0, 12.0), false);
     let custom = OriginMode(true);
     check(&unset, SplayOriginMode, custom, origin(2, 11.0, 12.0));
 
     // Picking the splay origin is one atomic origin edit; a Ctrl-click pick writes an
     // uncompensated swing.
-    let picked = column_fields(1, v(0.0, 0.0), 0.5, 4.0);
-    let picked = with_splay_origin(picked, v(10.0, 20.0), true);
+    let picked = column_fields(1, v(0.0, 0.0), 0.5, 4.0, v(10.0, 20.0), true);
     let point = v(33.5, -12.0);
     let pick = || Point(point);
     check(&picked, SplayOriginPoint, pick(), origin(1, 33.5, -12.0));
@@ -548,11 +536,12 @@ fn matrix_property_edits_rewrite_only_their_own_field_and_component() {
 
 #[test]
 fn key_edits_preserve_cell_and_assembly_identity() {
+    let matrix = matrix();
+    let fields = key_fields();
     // key transform edits preserve assembly and cell identity
     {
         use MatrixTransformField::{KeyOffsetY, KeyRotation, KeyTransformReset};
         use MatrixTransformValue::{CellTransform, Number};
-        let matrix = matrix();
         let reset = CellTransform {
             offset: v(0.0, 0.0),
             rotation: 0.0,
@@ -562,7 +551,7 @@ fn key_edits_preserve_cell_and_assembly_identity() {
             (KeyOffsetY, Number(-9.0), v(6.0, -9.0), 9.0),
             (KeyRotation, Number(45.0), v(6.0, 7.0), 45.0),
         ] {
-            let next = edited_matrix(&matrix, &key_fields(), field, value);
+            let next = edited_matrix(&matrix, &fields, field, value);
             assert_eq!(next.cells.len(), 1);
             let cell = &next.cells[0];
             assert_eq!((cell.row, cell.column), (1, 2));
@@ -580,10 +569,9 @@ fn key_edits_preserve_cell_and_assembly_identity() {
 
     // key enabled toggle preserves cell and creates missing cell
     {
-        let matrix = matrix();
         let disable = |matrix: &Matrix| {
             let off = MatrixTransformValue::Bool(false);
-            edited_matrix(matrix, &key_fields(), MatrixTransformField::KeyEnabled, off)
+            edited_matrix(matrix, &fields, MatrixTransformField::KeyEnabled, off)
         };
         let next = disable(&matrix);
         assert_eq!(next.cells.len(), 1);
@@ -599,14 +587,8 @@ fn key_edits_preserve_cell_and_assembly_identity() {
 
     // key assembly sets definition and variant without losing cell state
     {
-        let matrix = matrix();
         let value = MatrixTransformValue::Text("alt-switch".into());
-        let cell = edited_cell(
-            &matrix,
-            &key_fields(),
-            MatrixTransformField::KeyAssembly,
-            value,
-        );
+        let cell = edited_cell(&matrix, &fields, MatrixTransformField::KeyAssembly, value);
         assert_eq!(cell.definition_id.as_deref(), Some("alt-switch"));
         assert_eq!(cell.variant.as_deref(), Some("alt-switch"));
         assert_eq!(cell.offset, matrix.cells[0].offset);
@@ -976,7 +958,16 @@ fn matrix_move_and_rotate_solve_through_the_anchor_frame_when_followed() {
             y,
             rotation: true,
         };
-        let world = MatrixDragTransport::World;
+        let document = key_omit::pair_doc();
+        let world = matrix_drag_transport(&document, "s-m");
+        assert_eq!(world, MatrixDragTransport::World);
+        assert_eq!(
+            matrix_drag_transport(&document, key_omit::DERIVED_MATRIX),
+            MatrixDragTransport::Reflected {
+                translation: v(200.0, 0.0),
+                rotation: 0.0,
+            }
+        );
         let reflected = MatrixDragTransport::Reflected {
             translation: v(100.0, 0.0),
             rotation: 0.0,

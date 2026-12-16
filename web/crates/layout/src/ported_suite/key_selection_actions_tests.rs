@@ -42,16 +42,9 @@ fn definition(id: &str, name: &str) -> PartDefinition {
 /// generate the scene the actions read.
 fn fixture() -> ProjectDoc {
     let mut document = ProjectDoc::empty("matrix-transform-mounted", "Matrix transform fixture");
-    document.boards.push(Board {
-        id: "board".into(),
-        name: "Board".into(),
-        outline_ids: vec![],
-        part_ids: vec!["matrix/matrix/r0c0".into()],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    document
+        .boards
+        .push(super::single_part_board("matrix/matrix/r0c0"));
     document.definitions = vec![
         definition("key-definition", "Key"),
         definition("assembly-current/definition/led", "Current LED snapshot"),
