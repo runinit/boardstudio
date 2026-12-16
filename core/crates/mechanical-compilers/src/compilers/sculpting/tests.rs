@@ -1,12 +1,13 @@
+use super::wedge::tests::under_controller_battery;
 use super::*;
 use crate::compilers::tests::{Harness, set_cnc_process};
 use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::resolve;
 use crate::test_support::{
-    BodyDetails, assert_close, assert_prepares, body, body_by_role, configuration,
-    framed_sandwich_layers, rect_points, rectangle, rectangle_gasket_fixture, shell_overlap,
-    switch_document, two_piece_spec, two_row_controller,
+    BodyDetails, assert_close, assert_prepares, badge, body, body_by_role, configuration,
+    corner_badge, framed_sandwich_layers, rect_points, rectangle, rectangle_gasket_fixture,
+    shell_overlap, switch_document, two_piece_spec, two_row_controller, weight_bay,
 };
 use boardstudio_core_mechanical_base::mechanical::shell_builder::has_arcs;
 
@@ -166,15 +167,10 @@ fn typing_wedge_seats_exposed_weights_flush_on_the_slope() {
         vec![],
     );
     let config = doc.mechanical.as_mut().unwrap();
-    config.attachments.weights.push(WeightBaySpec {
-        id: "brass".into(),
-        name: "Brass".into(),
-        exposed: true,
-        width: 40.0,
-        depth: 20.0,
-        thickness: 3.0,
-        offset: Vec2 { x: 0.0, y: 0.0 },
-    });
+    config
+        .attachments
+        .weights
+        .push(weight_bay("brass", "Brass", true, 40.0, 20.0, 3.0));
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let weight = body(&assembly, "weight:brass");
@@ -591,15 +587,10 @@ fn typing_wedge_seats_exposed_weight_without_a_buried_pocket() {
             height: None,
         },
     )]);
-    config.attachments.weights.push(WeightBaySpec {
-        id: "brass".into(),
-        name: "Brass".into(),
-        exposed: true,
-        width: 30.0,
-        depth: 16.0,
-        thickness: 3.0,
-        offset: Vec2 { x: 0.0, y: 0.0 },
-    });
+    config
+        .attachments
+        .weights
+        .push(weight_bay("brass", "Brass", true, 30.0, 16.0, 3.0));
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
@@ -1371,15 +1362,7 @@ fn recessed_weight_overlap_with_battery_pocket_warns() {
         .expect("config")
         .attachments
         .weights
-        .push(WeightBaySpec {
-            id: "steel".into(),
-            name: "Steel".into(),
-            exposed: false,
-            width: 10.0,
-            depth: 10.0,
-            thickness: 1.0,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
+        .push(weight_bay("steel", "Steel", false, 10.0, 10.0, 1.0));
     let assembly = resolve(&doc, &pcb());
     assert!(
         has_warning(&assembly, "mechanical:battery-weight-overlap"),
@@ -1540,15 +1523,7 @@ fn pure_tenting_drops_the_underside_and_seats_weights_on_the_tilted_plane() {
             .expect("config")
             .attachments
             .weights
-            .push(WeightBaySpec {
-                id: "brass".into(),
-                name: "Brass".into(),
-                exposed: true,
-                width: 40.0,
-                depth: 20.0,
-                thickness: 3.0,
-                offset: Vec2 { x: 0.0, y: 0.0 },
-            });
+            .push(weight_bay("brass", "Brass", true, 40.0, 20.0, 3.0));
         let assembly = resolve(&doc, &pcb());
         assert!(
             !assembly.generation_blocked,
@@ -1925,15 +1900,7 @@ fn horizontal_battery_pocket_keeps_subtract_prism_before_clip_and_no_pose() {
 
 #[test]
 fn internal_weight_overlap_errors_on_sloped_pocket_and_warns_on_horizontal_pocket() {
-    let overlapping_weight = WeightBaySpec {
-        id: "brass-internal".into(),
-        name: "Brass".into(),
-        exposed: false,
-        width: 24.0,
-        depth: 16.0,
-        thickness: 2.0,
-        offset: Vec2 { x: 0.0, y: 0.0 },
-    };
+    let overlapping_weight = weight_bay("brass-internal", "Brass", false, 24.0, 16.0, 2.0);
 
     let mut sloped_doc = sloped_battery_doc(angle_profile(6.0), Vec2 { x: 30.0, y: 20.0 });
     sloped_doc
@@ -2198,15 +2165,14 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     let weight_asm = resolve_weight(
         3.0,
         flat_bat(true, 6.0),
-        WeightBaySpec {
-            id: "flat-int-weight".into(),
-            name: "Flat Internal Weight".into(),
-            exposed: false,
-            width: 24.0,
-            depth: 16.0,
-            thickness: 1.5,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        },
+        weight_bay(
+            "flat-int-weight",
+            "Flat Internal Weight",
+            false,
+            24.0,
+            16.0,
+            1.5,
+        ),
     );
     assert!(
         weight_asm.diagnostics.iter().any(|d| {
@@ -2219,15 +2185,14 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     let fastener_exposed_asm = resolve_weight(
         3.5,
         flat_bat(true, 2.0),
-        WeightBaySpec {
-            id: "flat-exp-fastener".into(),
-            name: "Flat Exposed Fastener Conflict".into(),
-            exposed: true,
-            width: 24.0,
-            depth: 16.0,
-            thickness: 0.8,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        },
+        weight_bay(
+            "flat-exp-fastener",
+            "Flat Exposed Fastener Conflict",
+            true,
+            24.0,
+            16.0,
+            0.8,
+        ),
     );
     assert!(fastener_exposed_asm.generation_blocked);
     assert!(
@@ -2247,15 +2212,14 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     let ok_exposed_asm = resolve_weight(
         3.5,
         small_cell,
-        WeightBaySpec {
-            id: "flat-exp-ok".into(),
-            name: "Flat Exposed Wide Thick Web".into(),
-            exposed: true,
-            width: 54.0,
-            depth: 34.0,
-            thickness: 0.8,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        },
+        weight_bay(
+            "flat-exp-ok",
+            "Flat Exposed Wide Thick Web",
+            true,
+            54.0,
+            34.0,
+            0.8,
+        ),
     );
     assert_prepares(&ok_exposed_asm);
     assert!(battery_pocket(body(&ok_exposed_asm, "bottom")).is_some());
@@ -2267,19 +2231,17 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         cfg.attachments.badges.push(badge);
         resolve(&doc, &pcb())
     };
-    let centered_badge = |id: &str, name: &str, thickness| BadgeSpec {
-        id: id.into(),
-        name: name.into(),
-        side: AttachmentSide::Bottom,
-        width: 24.0,
-        height: 16.0,
-        thickness,
-        offset: Vec2 { x: 0.0, y: 0.0 },
-    };
     for (badge_id, thickness) in [("breakthrough-badge", 1.5), ("thin-web-badge", 0.6)] {
         let badge_asm = resolve_badge(
             flat_tray(3.0, flat_bat(true, 6.0)),
-            centered_badge(badge_id, badge_id, thickness),
+            badge(
+                badge_id,
+                badge_id,
+                AttachmentSide::Bottom,
+                24.0,
+                16.0,
+                thickness,
+            ),
         );
         assert!(badge_asm.generation_blocked, "{badge_id}");
         assert!(
@@ -2295,16 +2257,37 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     let mut ok_badge_doc = flat_tray(3.5, flat_bat(true, 2.0));
     let cfg = ok_badge_doc.mechanical.as_mut().unwrap();
     cfg.attachments.badges.extend([
-        centered_badge("ok-bottom-badge", "Thick-Web Bottom Badge", 0.5),
+        badge(
+            "ok-bottom-badge",
+            "Thick-Web Bottom Badge",
+            AttachmentSide::Bottom,
+            24.0,
+            16.0,
+            0.5,
+        ),
         BadgeSpec {
             width: 8.0,
             height: 8.0,
             offset: Vec2 { x: 24.0, y: 0.0 },
-            ..centered_badge("disjoint-bottom-badge", "Disjoint Bottom Badge", 1.5)
+            ..badge(
+                "disjoint-bottom-badge",
+                "Disjoint Bottom Badge",
+                AttachmentSide::Bottom,
+                24.0,
+                16.0,
+                1.5,
+            )
         },
         BadgeSpec {
             side: AttachmentSide::Top,
-            ..centered_badge("top-badge", "Top Badge", 1.5)
+            ..badge(
+                "top-badge",
+                "Top Badge",
+                AttachmentSide::Bottom,
+                24.0,
+                16.0,
+                1.5,
+            )
         },
     ]);
     let ok_badge_asm = resolve(&ok_badge_doc, &pcb());
@@ -2406,24 +2389,14 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         y: mid_theta.sin(),
     };
     let make_corner_badge = |id: &str, d_mm: f64| -> (Vec<Vec2>, BadgeSpec) {
-        let corner = Vec2 {
-            x: arc_center.x + d_mm * dir.x,
-            y: arc_center.y + d_mm * dir.y,
-        };
-        let rect = rect_points(corner.x, corner.y, corner.x + 6.0, corner.y + 6.0);
-        let spec = BadgeSpec {
-            id: id.into(),
-            name: id.into(),
-            side: AttachmentSide::Bottom,
-            width: 6.0,
-            height: 6.0,
-            thickness: 1.5,
-            offset: Vec2 {
-                x: corner.x + 3.0 - frame_center.x,
-                y: corner.y + 3.0 - frame_center.y,
+        corner_badge(
+            id,
+            Vec2 {
+                x: arc_center.x + d_mm * dir.x,
+                y: arc_center.y + d_mm * dir.y,
             },
-        };
-        (rect, spec)
+            frame_center,
+        )
     };
     let (sub_chord_rect, sub_chord_spec) = make_corner_badge("cnc-subchord-badge", arc_r - 0.002);
     assert!(
@@ -2677,24 +2650,7 @@ fn under_controller_seated_cell_resolves_without_false_pocket_blocks() {
     doc.parts.push(mcu);
     let config = doc.mechanical.as_mut().unwrap();
     config.bottom_thickness = 3.0;
-    config.battery = Some(MechanicalBattery {
-        at: Vec2 { x: 30.0, y: 21.27 },
-        cable_exit: Vec2 { x: 30.0, y: 31.27 },
-        size: Vec3 {
-            x: 8.0,
-            y: 16.0,
-            z: 1.0,
-        },
-        cable_width: Some(2.0),
-        angle_deg: 0.0,
-        recess_in_wedge: false,
-        follow_underside: false,
-        recess_in_floor: true,
-        preset: None,
-        placement: BatteryPlacement::UnderController {
-            part_id: "mcu".into(),
-        },
-    });
+    config.battery = Some(under_controller_battery());
     let assembly = resolve(&doc, &pcb());
     assert!(
         !assembly.diagnostics.iter().any(|finding| {

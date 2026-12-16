@@ -262,15 +262,10 @@ pub fn mx_stabilizer_candidates(
         return Vec::new();
     };
     let threshold = wide_key_stabilizer_threshold(Some(MechanicalSwitchFamily::Mx));
-    document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
+    let definitions = super::types::first_definitions_index(document);
+    super::types::board_parts(document, board)
         .filter_map(|part| {
-            let definition = document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == part.definition_id)?;
+            let definition = definitions.get(part.definition_id.as_str()).copied()?;
             let size = part.keycap.or(definition.keycap)?;
             if size.x.max(size.y) < threshold {
                 return None;

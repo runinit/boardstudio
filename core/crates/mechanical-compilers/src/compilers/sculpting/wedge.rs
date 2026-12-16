@@ -748,12 +748,12 @@ pub(super) fn apply_flat_floor_battery_pocket(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::mechanical::datums::{DatumSolveInput, EnclosureDatums};
     use crate::mechanical::keepouts::KeepoutMap;
     use crate::test_support::{
-        configuration, definition, part_at, profile, rectangle, switch_document, two_piece_spec,
+        configuration, rectangle, switch_document, two_piece_spec, two_row_controller,
     };
 
     fn compile_context<'a>(
@@ -857,39 +857,16 @@ mod tests {
     }
 
     fn socketed_mcu_document() -> ProjectDoc {
-        let groups = ["left", "right"]
-            .iter()
-            .map(|id| SocketContactGroup {
-                id: id.to_string(),
-                pad_ids: Vec::new(),
-                positions: (0..12)
-                    .map(|row| Vec2 {
-                        x: if *id == "left" { -7.62 } else { 7.62 },
-                        y: -12.7 + f64::from(row) * 2.54,
-                    })
-                    .collect(),
-                pitch_mm: 2.54,
-                orientation_deg: 90.0,
-                spacing_mm: None,
-                populated_count: 12,
-                construction: SocketConstruction::Strip,
-                requirement: SocketRequirement::Required,
-            })
-            .collect();
-        let mut mcu_definition = definition("mcu", "controller", None);
-        let mut layout_profile = profile("mcu");
-        layout_profile.socket_layout = Some(SocketLayout { groups });
-        mcu_definition.mechanical_profile = Some(layout_profile);
-        let mut part = part_at("mcu", "mcu", 30.0, 20.0);
-        part.side = Side::Back;
-        part.set_socket_kind(Some(SocketKind::Assembly {
-            pcb: PcbSocketPreset::MillMax315,
-            mcu_pin: McuPinPreset::MachinedRoundPin,
-        }));
-        switch_document(vec![part], vec![mcu_definition])
+        let (definition, part) = two_row_controller(
+            30.0,
+            20.0,
+            PcbSocketPreset::MillMax315,
+            McuPinPreset::MachinedRoundPin,
+        );
+        switch_document(vec![part], vec![definition])
     }
 
-    fn under_controller_battery() -> MechanicalBattery {
+    pub(in crate::compilers) fn under_controller_battery() -> MechanicalBattery {
         MechanicalBattery {
             at: Vec2 { x: 30.0, y: 21.27 },
             cable_exit: Vec2 { x: 30.0, y: 31.27 },

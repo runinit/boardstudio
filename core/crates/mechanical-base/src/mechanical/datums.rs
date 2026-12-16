@@ -1119,50 +1119,40 @@ mod tests {
         config
     }
 
-    #[test]
-    fn flat_solve_keeps_the_legacy_datums() {
-        let config = battery_config();
-        let datums = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
+    fn solve_flat_battery(
+        config: &MechanicalConfiguration,
+        battery_height: f64,
+        wedge_gain_mm: f64,
+        battery_sloped: bool,
+    ) -> EnclosureDatums {
+        EnclosureDatums::solve(DatumSolveInput {
+            config,
             nominal_floor_z: -8.0,
             occupied_floor_z: -8.0,
             battery_top_z: -config.pcb_thickness,
-            battery_height: 6.0,
-            wedge_gain_mm: 0.0,
-            battery_sloped: false,
-        });
+            battery_height,
+            wedge_gain_mm,
+            battery_sloped,
+        })
+    }
+
+    #[test]
+    fn flat_solve_keeps_the_legacy_datums() {
+        let config = battery_config();
+        let datums = solve_flat_battery(&config, 6.0, 0.0, false);
         assert_eq!(datums.battery_z, -7.6);
         assert_eq!(datums.floor_z, -8.0);
         assert_eq!(datums.bottom_z, -11.0);
         assert!(!datums.battery_recessed);
         assert_eq!(datums.battery_gasket_clearance, 0.0);
         assert!(datums.is_valid());
-        assert_eq!(
-            datums,
-            EnclosureDatums::solve(DatumSolveInput {
-                config: &config,
-                nominal_floor_z: -8.0,
-                occupied_floor_z: -8.0,
-                battery_top_z: -config.pcb_thickness,
-                battery_height: 6.0,
-                wedge_gain_mm: 0.0,
-                battery_sloped: false,
-            })
-        );
+        assert_eq!(datums, solve_flat_battery(&config, 6.0, 0.0, false));
     }
 
     #[test]
     fn wedge_gain_covering_the_excess_requires_no_floor_drop() {
         let config = battery_config();
-        let datums = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
-            nominal_floor_z: -8.0,
-            occupied_floor_z: -8.0,
-            battery_top_z: -config.pcb_thickness,
-            battery_height: 7.0,
-            wedge_gain_mm: 1.0,
-            battery_sloped: false,
-        });
+        let datums = solve_flat_battery(&config, 7.0, 1.0, false);
         assert_close(datums.battery_z, -8.6);
         assert_eq!(datums.floor_z, -8.0);
         assert_eq!(datums.bottom_z, -11.0);
@@ -1174,15 +1164,7 @@ mod tests {
     #[test]
     fn wedge_gain_shorter_than_the_excess_drops_only_the_remainder() {
         let config = battery_config();
-        let datums = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
-            nominal_floor_z: -8.0,
-            occupied_floor_z: -8.0,
-            battery_top_z: -config.pcb_thickness,
-            battery_height: 7.0,
-            wedge_gain_mm: 0.5,
-            battery_sloped: false,
-        });
+        let datums = solve_flat_battery(&config, 7.0, 0.5, false);
         assert_close(datums.battery_z, -8.6);
         assert_close(datums.floor_z, -8.1);
         assert_close(datums.bottom_z, -11.1);
@@ -1199,15 +1181,7 @@ mod tests {
         }
         config.architecture = architecture;
         let clear = 1.0 + GasketCompressionSpec::poron_default().tolerance_mm;
-        let datums = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
-            nominal_floor_z: -8.0,
-            occupied_floor_z: -8.0,
-            battery_top_z: -config.pcb_thickness,
-            battery_height: 6.0,
-            wedge_gain_mm: 2.0,
-            battery_sloped: false,
-        });
+        let datums = solve_flat_battery(&config, 6.0, 2.0, false);
         assert_close(datums.battery_z, -1.6 - clear - 6.0);
         assert_close(datums.floor_z, -8.0 - clear);
         assert_close(datums.bottom_z, datums.floor_z - datums.bottom_thickness);
@@ -1219,15 +1193,7 @@ mod tests {
     #[test]
     fn validity_accepts_a_recessed_cell_only_when_flagged() {
         let config = battery_config();
-        let mut datums = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
-            nominal_floor_z: -8.0,
-            occupied_floor_z: -8.0,
-            battery_top_z: -config.pcb_thickness,
-            battery_height: 7.0,
-            wedge_gain_mm: 1.0,
-            battery_sloped: false,
-        });
+        let mut datums = solve_flat_battery(&config, 7.0, 1.0, false);
         assert!(datums.battery_z < datums.floor_z);
         assert!(datums.is_valid());
         datums.battery_recessed = false;
@@ -1242,28 +1208,12 @@ mod tests {
     #[test]
     fn sloped_battery_mode_requires_a_recess_to_take_effect() {
         let config = battery_config();
-        let sloped = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
-            nominal_floor_z: -8.0,
-            occupied_floor_z: -8.0,
-            battery_top_z: -config.pcb_thickness,
-            battery_height: 7.0,
-            wedge_gain_mm: 1.0,
-            battery_sloped: true,
-        });
+        let sloped = solve_flat_battery(&config, 7.0, 1.0, true);
         assert!(sloped.battery_recessed);
         assert!(sloped.battery_sloped);
         assert!(sloped.is_valid());
 
-        let flush = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
-            nominal_floor_z: -8.0,
-            occupied_floor_z: -8.0,
-            battery_top_z: -config.pcb_thickness,
-            battery_height: 7.0,
-            wedge_gain_mm: 0.0,
-            battery_sloped: true,
-        });
+        let flush = solve_flat_battery(&config, 7.0, 0.0, true);
         assert!(!flush.battery_recessed);
         assert!(!flush.battery_sloped);
         assert!(flush.is_valid());
@@ -1272,15 +1222,7 @@ mod tests {
     #[test]
     fn legacy_battery_solve_keeps_the_cell_level() {
         let config = battery_config();
-        let datums = EnclosureDatums::solve(DatumSolveInput {
-            config: &config,
-            nominal_floor_z: -8.0,
-            occupied_floor_z: -8.0,
-            battery_top_z: -config.pcb_thickness,
-            battery_height: 7.0,
-            wedge_gain_mm: 1.0,
-            battery_sloped: false,
-        });
+        let datums = solve_flat_battery(&config, 7.0, 1.0, false);
         assert!(datums.battery_recessed);
         assert!(!datums.battery_sloped);
     }

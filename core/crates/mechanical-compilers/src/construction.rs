@@ -3,10 +3,6 @@
 use crate::mechanical::dfm;
 use crate::model::*;
 
-pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
-    crate::mechanical::rules::uses_sheet_bottom(config)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_assembly(
     resolver: &mut crate::mechanical::types::MechanicalResolver<'_>,
@@ -245,38 +241,24 @@ fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) 
                 config.bottom_thickness,
                 0.001,
             );
-            push_field(
-                &mut editable_fields,
-                D::WallThickness,
-                "Wall thickness",
-                config.wall_thickness,
-                0.001,
-            );
-            push_field(
-                &mut editable_fields,
-                D::Clearance,
-                "Clearance",
-                config.clearance,
-                0.0,
-            );
-        }
-        BodyRole::TopCase => {
-            push_field(
-                &mut editable_fields,
-                D::WallThickness,
-                "Wall thickness",
-                config.wall_thickness,
-                0.001,
-            );
-            push_field(
-                &mut editable_fields,
-                D::Clearance,
-                "Clearance",
-                config.clearance,
-                0.0,
-            );
         }
         _ => {}
+    }
+    if matches!(role, BodyRole::BottomCase | BodyRole::TopCase) {
+        push_field(
+            &mut editable_fields,
+            D::WallThickness,
+            "Wall thickness",
+            config.wall_thickness,
+            0.001,
+        );
+        push_field(
+            &mut editable_fields,
+            D::Clearance,
+            "Clearance",
+            config.clearance,
+            0.0,
+        );
     }
     PartDescriptor {
         id: body.id.clone(),

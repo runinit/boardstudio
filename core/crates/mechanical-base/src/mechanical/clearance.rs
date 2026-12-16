@@ -831,16 +831,13 @@ pub fn generated_board_holes(document: &ProjectDoc, board_id: &str) -> Generated
     let mut holes = BTreeMap::new();
     let mut valid_count = 0usize;
     let mut has_structural_drift = false;
+    let definitions = super::types::first_definitions_index(document);
     for part in document
         .parts
         .iter()
         .filter(|part| board_parts.contains(part.id.as_str()) && part.id.starts_with(PART_PREFIX))
     {
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
+        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
             has_structural_drift = true;
             continue;
         };

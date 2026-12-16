@@ -54,6 +54,33 @@ fn linked_mount_feature(id: &str, author: &str, mount_id: &str, at: Vec2) -> Mec
     )
 }
 
+fn linked_opening_pair(
+    mapping: Pose2,
+    author: &str,
+    source: &MechanicalOpening,
+) -> (MechanicalFeature, MechanicalMirrorPair) {
+    let feature = feature(
+        "feature-1",
+        MechanicalFeatureKind::Opening,
+        author,
+        MechanicalFeatureValue::Opening {
+            opening: source.clone(),
+        },
+        &[
+            ("left", "opening-1", MechanicalFeatureState::Linked),
+            ("right", "opening-1", MechanicalFeatureState::Linked),
+        ],
+    );
+    let pair = mirror_pair(
+        "pair-left-right",
+        ["left", "right"],
+        mapping,
+        pair_construction(&configuration("board")),
+        vec![feature.clone()],
+    );
+    (feature, pair)
+}
+
 fn consistent_pair(features: Vec<MechanicalFeature>) -> MechanicalMirrorPair {
     mirror_pair(
         "pair-left-right",
@@ -296,25 +323,7 @@ fn linked_mount_derives_the_reflected_counterpart_at_the_mapped_point() {
 fn asymmetric_opening_keeps_vertex_ids_reverses_winding_and_preserves_z_and_height() {
     let mapping = pose(0.0, 0.0, 0.0);
     let source = opening("opening-1");
-    let feature = feature(
-        "feature-1",
-        MechanicalFeatureKind::Opening,
-        "left",
-        MechanicalFeatureValue::Opening {
-            opening: source.clone(),
-        },
-        &[
-            ("left", "opening-1", MechanicalFeatureState::Linked),
-            ("right", "opening-1", MechanicalFeatureState::Linked),
-        ],
-    );
-    let pair = mirror_pair(
-        "pair-left-right",
-        ["left", "right"],
-        mapping,
-        pair_construction(&configuration("board")),
-        vec![feature.clone()],
-    );
+    let (feature, pair) = linked_opening_pair(mapping, "left", &source);
 
     let derived = counterpart(&pair, &feature, "left").unwrap().unwrap();
     let MechanicalFeatureValue::Opening { opening: derived } = &derived.value else {
@@ -366,25 +375,7 @@ fn forward_and_inverse_maps_round_trip_an_asymmetric_feature() {
     // Authoring on the second member derives through the exact inverse map.
     let mapping = pose(-4.5, 2.25, 37.5);
     let source = opening("opening-1");
-    let feature = feature(
-        "feature-1",
-        MechanicalFeatureKind::Opening,
-        "right",
-        MechanicalFeatureValue::Opening {
-            opening: source.clone(),
-        },
-        &[
-            ("left", "opening-1", MechanicalFeatureState::Linked),
-            ("right", "opening-1", MechanicalFeatureState::Linked),
-        ],
-    );
-    let pair = mirror_pair(
-        "pair-left-right",
-        ["left", "right"],
-        mapping,
-        pair_construction(&configuration("board")),
-        vec![feature.clone()],
-    );
+    let (feature, pair) = linked_opening_pair(mapping, "right", &source);
 
     let derived = counterpart(&pair, &feature, "right").unwrap().unwrap();
     assert_eq!(derived.instance_id, "left");
@@ -656,15 +647,14 @@ fn pair_construction_round_trips_the_shared_subset_and_leaves_local_fields_untou
         });
     }
     configuration.architecture = architecture.clone();
-    configuration.attachments.weights.push(WeightBaySpec {
-        id: "weight-1".into(),
-        name: "Brass weight".into(),
-        exposed: true,
-        width: 80.0,
-        depth: 30.0,
-        thickness: 4.0,
-        offset: Vec2 { x: 0.0, y: 0.0 },
-    });
+    configuration.attachments.weights.push(weight_bay(
+        "weight-1",
+        "Brass weight",
+        true,
+        80.0,
+        30.0,
+        4.0,
+    ));
     configuration.exterior_profile = ExteriorProfileSpec {
         typing_angle_deg: 6.5,
         tenting_angle_deg: 0.0,

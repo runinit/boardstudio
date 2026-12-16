@@ -37,6 +37,7 @@ use super::part_mount::{
     MountResolveError, ResolvedPartMount, UnderMcuCorridor, occupancy_volumes,
     resolve_part_mount_typed, under_mcu_corridor,
 };
+use super::types::definitions_index;
 use crate::model::*;
 use std::collections::HashMap;
 
@@ -159,14 +160,6 @@ impl UnderControllerIdentityError {
             vec!["battery".into(), part_id.into()],
         )
     }
-}
-
-fn definitions_index(document: &ProjectDoc) -> HashMap<&str, &PartDefinition> {
-    document
-        .definitions
-        .iter()
-        .map(|definition| (definition.id.as_str(), definition))
-        .collect()
 }
 
 fn part_board_id<'a>(document: &'a ProjectDoc, part_id: &str) -> Option<&'a str> {
@@ -935,8 +928,8 @@ mod tests {
     use super::*;
     use crate::mechanical::keepouts::KeepoutMap;
     use crate::test_support::{
-        assert_close, board, definition, part_at, profile, rectangle, rigid_configuration,
-        switch_document,
+        assert_close, battery_fit_context, board, definition, part_at, profile, rectangle,
+        rigid_configuration, switch_document,
     };
 
     const MILL_MAX_315: SocketKind = SocketKind::Assembly {
@@ -1420,20 +1413,7 @@ mod tests {
             rectangle(14.0, 20.0, 26.0, 42.0).points,
             (-4.01, -1.6),
         );
-        let ctx = BatteryFitContext {
-            config: &config,
-            nominal_floor_z: -2.0,
-            occupied_floor_z: -1.6,
-            min_pocket_floor_mm: 1.0,
-            board_contours: &board,
-            base_board_contours: None,
-            frame_bounds: None,
-            outer_contours: &board,
-            mounts: &[],
-            closure_mounts: &[],
-            gasket_mode: false,
-            occupied_bands: &[],
-        };
+        let ctx = battery_fit_context(&config, &board);
         let plain = solve_battery_fit(&ctx, Some(&cell), &map);
         assert!(
             plain.findings.iter().any(|finding| matches!(
@@ -1570,20 +1550,7 @@ mod tests {
         };
         let check = check_under_controller_fit(&cell, &mount, &corridor, &config);
         assert!(check.is_feasible(), "{:?}", check.diagnostics);
-        let ctx = BatteryFitContext {
-            config: &config,
-            nominal_floor_z: -2.0,
-            occupied_floor_z: -1.6,
-            min_pocket_floor_mm: 1.0,
-            board_contours: &board,
-            base_board_contours: None,
-            frame_bounds: None,
-            outer_contours: &board,
-            mounts: &[],
-            closure_mounts: &[],
-            gasket_mode: false,
-            occupied_bands: &[],
-        };
+        let ctx = battery_fit_context(&config, &board);
         let resolved =
             resolve_under_controller_target_mount(&document, "board", "mcu", config.pcb_thickness)
                 .unwrap();

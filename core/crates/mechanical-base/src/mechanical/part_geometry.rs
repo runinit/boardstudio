@@ -3,12 +3,14 @@
 use super::clearance;
 use super::foam::{FoamClearanceCache, add_foam_clearance, fallback_foam_geometry};
 use super::profiles::{is_switch_position, supports_both_choc_versions, transform_part_points};
-use super::types::{MechanicalResolver, builtin_profile, push_finding};
+use super::types::{
+    MechanicalResolver, board_parts, builtin_profile, definitions_index, push_finding,
+};
 use crate::geometry2d::same_ring;
 use crate::hash::sha256_hex;
 use crate::model::*;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct PartGeometry {
@@ -120,11 +122,7 @@ impl<'a> PartGeometryAcc<'a> {
         contours: &[Contour],
         plate_contours: Vec<Contour>,
     ) -> Self {
-        let definitions_by_id = document
-            .definitions
-            .iter()
-            .map(|definition| (definition.id.as_str(), definition))
-            .collect();
+        let definitions_by_id = definitions_index(document);
         let profiles_by_def = config
             .profiles
             .iter()
@@ -915,12 +913,7 @@ pub(crate) fn collect_part_geometry_inner(
         .map(std::mem::take)
         .unwrap_or_default();
     let mut acc = PartGeometryAcc::new(document, config, board, contours, incoming);
-    let board_parts: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| board_parts.contains(part.id.as_str()))
-    {
+    for part in board_parts(document, board) {
         acc.collect_part(part, keepouts, diagnostics, generation_blocked);
     }
     let inferred_count = acc.inferred_foam_part_ids.len();

@@ -21,7 +21,7 @@ use crate::mechanical::datums::{body_ops_z_span, body_z_span};
 use crate::mechanical::keepouts::edge_distance;
 use crate::mechanical::profiles::transform_part_points;
 use crate::mechanical::rules::effective_wall_thickness;
-use crate::mechanical::types::case_finding;
+use crate::mechanical::types::{board_parts, case_finding, definitions_index};
 use crate::model::*;
 
 /// Minimum plate clearance ring around a top-interface body (mm).
@@ -60,16 +60,8 @@ pub fn apply(
         enclosure_top_z,
         usb_footprints: &usb_footprints,
     };
-    let definitions: std::collections::HashMap<&str, &PartDefinition> = document
-        .definitions
-        .iter()
-        .map(|definition| (definition.id.as_str(), definition))
-        .collect();
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id) && !part.is_visual_only())
-    {
+    let definitions = definitions_index(document);
+    for part in board_parts(document, board).filter(|part| !part.is_visual_only()) {
         let Some(&definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };

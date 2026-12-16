@@ -1068,7 +1068,7 @@ pub fn search_best_under_controller_placement(
 mod tests {
     use super::*;
     use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-    use crate::test_support::{rectangle, rigid_configuration};
+    use crate::test_support::{battery_fit_context, rectangle, rigid_configuration, weight_bay};
     use std::cell::Cell;
 
     fn search_options(x: f64, y: f64, z: f64, search_margin_mm: f64) -> BatterySearchOptions {
@@ -1093,18 +1093,23 @@ mod tests {
         outer: &'a [Contour],
     ) -> BatteryFitContext<'a> {
         BatteryFitContext {
-            config,
-            nominal_floor_z: -2.0,
-            occupied_floor_z: -1.6,
-            min_pocket_floor_mm: 1.0,
-            board_contours: board,
-            base_board_contours: None,
-            frame_bounds: None,
             outer_contours: outer,
             mounts: &config.mounts,
-            closure_mounts: &[],
-            gasket_mode: false,
-            occupied_bands: &[],
+            ..battery_fit_context(config, board)
+        }
+    }
+
+    fn recessed_center_options(clearance: f64) -> BatterySearchOptions {
+        BatterySearchOptions {
+            reference_pose: Some(BatteryReferencePose {
+                at: Vec2 { x: 70.0, y: 40.0 },
+                angle_deg: 0.0,
+                cable_exit: Vec2 { x: 84.0, y: 40.0 },
+            }),
+            allowed_angles_deg: Some(vec![0.0]),
+            locked_local_exit: Some(Vec2 { x: 14.0, y: 0.0 }),
+            recess_in_floor: true,
+            ..search_options(24.0, 16.0, 6.0, clearance)
         }
     }
 
@@ -1502,29 +1507,18 @@ mod tests {
         config.exterior_profile.typing_angle_deg = 0.0;
         config.bottom_thickness = 3.0;
         // Center weight bay blocks centered placements when recess_in_floor = true.
-        config.attachments.weights.push(WeightBaySpec {
-            id: "center-weight".into(),
-            name: "Center Weight".into(),
-            exposed: false,
-            width: 40.0,
-            depth: 40.0,
-            thickness: 1.5,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        });
+        config.attachments.weights.push(weight_bay(
+            "center-weight",
+            "Center Weight",
+            false,
+            40.0,
+            40.0,
+            1.5,
+        ));
         let board = [rectangle(0.0, 0.0, 140.0, 80.0)];
         let map = KeepoutMap::from_configuration(&config);
         let ctx = test_ctx(&config, &board, &board);
-        let options = BatterySearchOptions {
-            reference_pose: Some(BatteryReferencePose {
-                at: Vec2 { x: 70.0, y: 40.0 },
-                angle_deg: 0.0,
-                cable_exit: Vec2 { x: 84.0, y: 40.0 },
-            }),
-            allowed_angles_deg: Some(vec![0.0]),
-            locked_local_exit: Some(Vec2 { x: 14.0, y: 0.0 }),
-            recess_in_floor: true,
-            ..search_options(24.0, 16.0, 6.0, config.clearance)
-        };
+        let options = recessed_center_options(config.clearance);
         let outcome = search_best_battery_placement(&ctx, &map, &options, &[], None);
         let best = outcome
             .best
@@ -1568,17 +1562,7 @@ mod tests {
         ctx.min_pocket_floor_mm = crate::mechanical::dfm::bottom_rules(&config)
             .map_or(1.0, |r| r.min_pocket_floor.0)
             .max(1.0);
-        let options = BatterySearchOptions {
-            reference_pose: Some(BatteryReferencePose {
-                at: Vec2 { x: 70.0, y: 40.0 },
-                angle_deg: 0.0,
-                cable_exit: Vec2 { x: 84.0, y: 40.0 },
-            }),
-            allowed_angles_deg: Some(vec![0.0]),
-            locked_local_exit: Some(Vec2 { x: 14.0, y: 0.0 }),
-            recess_in_floor: true,
-            ..search_options(24.0, 16.0, 6.0, config.clearance)
-        };
+        let options = recessed_center_options(config.clearance);
         let blocked_at_center = solve_battery_fit(
             &ctx,
             Some(&MechanicalBattery {

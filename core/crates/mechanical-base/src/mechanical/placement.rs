@@ -1222,7 +1222,7 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
 mod tests {
     use super::*;
     use crate::geometry2d::inside_outline;
-    use crate::test_support::rectangle;
+    use crate::test_support::{battery_fit_context, rectangle};
 
     #[test]
     fn closure_proposals_match_full_search_across_key_changes() {
@@ -1558,20 +1558,7 @@ mod tests {
 
         // Verify direct selector helper preserves (Some(pref), None) and respects cmp_ranked_candidate ties.
         let fit_result = super::super::battery_fit::solve_battery_fit(
-            &BatteryFitContext {
-                config: &config,
-                nominal_floor_z: -2.0,
-                occupied_floor_z: -1.6,
-                min_pocket_floor_mm: 1.0,
-                board_contours: &board,
-                base_board_contours: None,
-                frame_bounds: None,
-                outer_contours: &board,
-                mounts: &[],
-                closure_mounts: &[],
-                gasket_mode: false,
-                occupied_bands: &[],
-            },
+            &battery_fit_context(&config, &board),
             Some(&chosen),
             &map,
         );

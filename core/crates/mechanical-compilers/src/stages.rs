@@ -6,7 +6,6 @@
 //! orchestration in [`crate::resolve`] stays a readable stage pipeline.
 //! Diagnostic content and ordering are unchanged: helpers push the same
 //! findings the inline blocks produced.
-use crate::construction;
 use crate::mechanical::datums;
 use crate::mechanical::inputs;
 use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
@@ -124,7 +123,7 @@ pub(super) fn seed_closure_and_suspension_mounts(
     proposals: Option<&mut placement::ClosureProposalCache>,
 ) -> ClosureSeedFlags {
     let gasket = effective_config.architecture.is_gasket();
-    let sheet = construction::uses_sheet_bottom(effective_config);
+    let sheet = crate::mechanical::rules::uses_sheet_bottom(effective_config);
     let tray = effective_config.architecture.is_tray();
     let precision_plate_mount = matches!(
         effective_config.architecture,

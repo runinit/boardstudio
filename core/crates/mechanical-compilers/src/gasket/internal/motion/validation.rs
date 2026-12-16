@@ -7,10 +7,10 @@ use super::{
 use crate::geometry2d::{FloatPath, aabbs_overlap, convex_hull, polygon_path};
 use crate::mechanical::profiles::transform_part_points;
 use crate::mechanical::tilt::SlopedUnderside;
+use crate::mechanical::types::{board_parts, first_definitions_index};
 use crate::model::*;
 use boardstudio_contracts::Vec3;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
 
 /// Legacy stock sections for the flat PCB reference slab, rebuilt from the
 /// grouped outer and hole contours without a full `case::prepare`. Validated
@@ -476,19 +476,8 @@ fn keycaps(
     board: &Board,
     travel: &Travel,
 ) -> Vec<MovingBody> {
-    let board_parts: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    // First definition wins, exactly like the `find` this replaces.
-    let mut definitions: HashMap<&str, &PartDefinition> =
-        HashMap::with_capacity(document.definitions.len());
-    for definition in &document.definitions {
-        definitions
-            .entry(definition.id.as_str())
-            .or_insert(definition);
-    }
-    document
-        .parts
-        .iter()
-        .filter(|part| board_parts.contains(part.id.as_str()))
+    let definitions = first_definitions_index(document);
+    board_parts(document, board)
         .filter_map(|part| {
             let definition = definitions.get(part.definition_id.as_str()).copied();
             let size = part.keycap.or_else(|| definition.and_then(|d| d.keycap))?;
