@@ -1,6 +1,7 @@
 use super::analysis_storage::stage_analysis;
 use super::protocol::{
-    collision_mesh_buffers, exact_fields, js_get, raw_query_metadata, strict_metadata, string_field,
+    collision_mesh_buffers, decode_loose, exact_fields, js_get, nullable_field, raw_query_metadata,
+    strict_metadata, string_field,
 };
 use super::queue::WorkerQueue;
 use super::types::{
@@ -108,12 +109,7 @@ struct JsAssemblyTiming {
 }
 
 fn decode_timing_field<T: serde::de::DeserializeOwned>(value: &JsValue) -> Option<T> {
-    let field = Reflect::get(value, &JsValue::from_str("timing")).ok()?;
-    if field.is_undefined() || field.is_null() {
-        return None;
-    }
-    let text = js_sys::JSON::stringify(&field).ok()?.as_string()?;
-    serde_json::from_str(&text).ok()
+    nullable_field(value, "timing", decode_loose).ok().flatten()
 }
 
 /// Per-request handles shared by every operation handler.
@@ -555,13 +551,7 @@ async fn read_step(
         .map_err(failed)?,
     );
     exact_fields(&result, &["mesh", "bounds", "vendorStep"]).map_err(failed)?;
-    if op_start >= 0.0 {
-        let elapsed = (crate::perf::now() - op_start).max(0.0);
-        *timings = Some(CadTimingReport {
-            operation_ms: elapsed,
-            ..CadTimingReport::default()
-        });
-    }
+    record_operation(timings, op_start);
     // Single validation lives on the main thread (`validate_completed_reply`);
     // the worker only checks the reply shape here before forwarding.
     Ok(result)
@@ -655,6 +645,11 @@ fn collision_query(
         result.into()
     };
     exact_fields(&result, &["observation", "queryQualification"]).map_err(failed)?;
+    record_operation(timings, op_start);
+    Ok(result)
+}
+
+fn record_operation(timings: &mut Option<CadTimingReport>, op_start: f64) {
     if op_start >= 0.0 {
         let elapsed = (crate::perf::now() - op_start).max(0.0);
         *timings = Some(CadTimingReport {
@@ -662,7 +657,6 @@ fn collision_query(
             ..CadTimingReport::default()
         });
     }
-    Ok(result)
 }
 
 fn prepared_body_cache_key(identity: &CadSnapshotIdentity, digest: &str) -> String {

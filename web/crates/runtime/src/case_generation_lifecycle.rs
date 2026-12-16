@@ -669,26 +669,21 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn physical_fingerprint_ignores_revision_but_tracks_board_geometry_inputs() {
-        let scope = Scope {
+    fn fingerprint_scope() -> Scope {
+        Scope {
             session_epoch: SessionEpoch(2),
             scope_epoch: 0,
             document_id: "keyboard".into(),
             board_id: "left".into(),
             instance_id: None,
-        };
-        let mut document = crate::test_support::TestDoc::new("keyboard")
-            .board("left", &[])
-            .with(|document| {
-                document.name = "Test".into();
-                document.boards[0].name = "Left".into();
-            })
-            .build();
-        let scene = |revision| SceneDelta {
+        }
+    }
+
+    fn fingerprint_scene(revision: u64, transaction_id: String) -> SceneDelta {
+        SceneDelta {
             module_scenes: vec![],
             revision,
-            transaction_id: format!("revision-{revision}"),
+            transaction_id,
             changed_ids: vec![],
             transforms: vec![],
             matrix_scenes: vec![],
@@ -712,7 +707,20 @@ mod tests {
                 pcb: true,
                 case_ready: true,
             },
-        };
+        }
+    }
+
+    #[test]
+    fn physical_fingerprint_ignores_revision_but_tracks_board_geometry_inputs() {
+        let scope = fingerprint_scope();
+        let mut document = crate::test_support::TestDoc::new("keyboard")
+            .board("left", &[])
+            .with(|document| {
+                document.name = "Test".into();
+                document.boards[0].name = "Left".into();
+            })
+            .build();
+        let scene = |revision| fingerprint_scene(revision, format!("revision-{revision}"));
         let target = MechanicalTarget::Board {
             board_id: scope.board_id.clone(),
         };
@@ -858,13 +866,7 @@ mod tests {
             InputProfile, MechanicalPartProfile, ObstaclePurpose, PartDefinition, PartKind,
             PressContacts,
         };
-        let scope = Scope {
-            session_epoch: SessionEpoch(2),
-            scope_epoch: 0,
-            document_id: "keyboard".into(),
-            board_id: "left".into(),
-            instance_id: None,
-        };
+        let scope = fingerprint_scope();
         let mut document = ProjectDoc::empty("keyboard", "Test");
         document.boards.push(Board {
             id: "left".into(),
@@ -936,34 +938,7 @@ mod tests {
                 token: SnapshotToken(7),
                 session_epoch: scope.session_epoch,
                 document: Arc::new(doc.clone()),
-                scene: Arc::new(SceneDelta {
-                    module_scenes: vec![],
-                    revision: doc.revision,
-                    transaction_id: "rev-1".into(),
-                    changed_ids: vec![],
-                    transforms: vec![],
-                    matrix_scenes: vec![],
-                    contours: vec![],
-                    board_contours: vec![BoardContours {
-                        board_id: "left".into(),
-                        contours: vec![],
-                    }],
-                    board_readiness: vec![BoardReadiness {
-                        board_id: "left".into(),
-                        outline: true,
-                        pcb: true,
-                        case_ready: true,
-                    }],
-                    board_outline_scenes: vec![],
-                    finding_markers: vec![],
-                    findings: vec![],
-                    readiness: Readiness {
-                        layout: true,
-                        outline: true,
-                        pcb: true,
-                        case_ready: true,
-                    },
-                }),
+                scene: Arc::new(fingerprint_scene(doc.revision, "rev-1".into())),
             };
             let inputs =
                 effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target)

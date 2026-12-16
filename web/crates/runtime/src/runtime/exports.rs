@@ -530,15 +530,15 @@ impl Runtime {
                     if failed.get() {
                         return Err(CadJobError::Cancelled);
                     }
-                    let mut request = prepared_cad_request(
+                    let mut request = cad_request(
                         format!("{job}-Preview-w{slot}"),
                         job.to_owned(),
                         identity,
                         CadOperation::Preview,
-                        PreparedCaseAssemblyIR {
+                        Some(PreparedCaseAssemblyIR {
                             revision: prepared.revision,
                             bodies,
-                        },
+                        }),
                     );
                     request.body_digests = body_digests;
                     let rtt_start = crate::perf::now();

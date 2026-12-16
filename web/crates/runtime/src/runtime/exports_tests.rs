@@ -337,12 +337,7 @@ fn plan_preview_batches_balances_11_body_gasket_assembly_across_ready_slots() {
         synthetic_body("gasket-5", BodyRole::GasketElement, 40),
     ];
     let refs = bodies.iter().collect::<Vec<_>>();
-    let slots = [
-        WorkerSlotState::Ready,
-        WorkerSlotState::Ready,
-        WorkerSlotState::Ready,
-    ];
-    let planned = plan_preview_batches(&refs, &slots, 50.0);
+    let planned = plan_preview_batches(&refs, &[WorkerSlotState::Ready; 3], 50.0);
     assert_eq!(planned.len(), 3);
 
     // Every body is assigned exactly once.
@@ -484,12 +479,7 @@ fn plan_preview_batches_uses_role_affinity_tiebreak_on_equal_load() {
         synthetic_body("plate", BodyRole::Plate, 50),
     ];
     let refs = bodies.iter().collect::<Vec<_>>();
-    let slots = [
-        WorkerSlotState::Ready,
-        WorkerSlotState::Ready,
-        WorkerSlotState::Ready,
-    ];
-    let planned = plan_preview_batches(&refs, &slots, 50.0);
+    let planned = plan_preview_batches(&refs, &[WorkerSlotState::Ready; 3], 50.0);
     assert_eq!(planned[0], vec![0]); // BottomCase -> slot 0
     assert_eq!(planned[1], vec![1]); // TopCase -> slot 1
     assert_eq!(planned[2], vec![2]); // Plate -> slot 2

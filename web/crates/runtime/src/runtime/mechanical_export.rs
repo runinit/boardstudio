@@ -343,17 +343,23 @@ impl Runtime {
                     revision,
                     bodies: vec![prepared_body],
                 };
-                if *method == PlateMethod::Printed {
-                    let result = request_mechanical_cad(
-                        worker,
-                        operation_id,
-                        &format!("part-{index}-stl"),
-                        &identity,
-                        CadOperation::ExportStl,
-                        part,
-                    )
-                    .await?;
-                    ensure_current()?;
+                let printed = *method == PlateMethod::Printed;
+                let (suffix, operation) = if printed {
+                    ("stl", CadOperation::ExportStl)
+                } else {
+                    ("step", CadOperation::ExportStep)
+                };
+                let result = request_mechanical_cad(
+                    worker,
+                    operation_id,
+                    &format!("part-{index}-{suffix}"),
+                    &identity,
+                    operation,
+                    part,
+                )
+                .await?;
+                ensure_current()?;
+                if printed {
                     let (Some(bytes), Some(report)) = (result.stl, result.stl_report) else {
                         return Err(format!("CAD returned no verified STL for {part_name}."));
                     };
@@ -368,16 +374,6 @@ impl Runtime {
                         continue;
                     }
                 } else {
-                    let result = request_mechanical_cad(
-                        worker,
-                        operation_id,
-                        &format!("part-{index}-step"),
-                        &identity,
-                        CadOperation::ExportStep,
-                        part,
-                    )
-                    .await?;
-                    ensure_current()?;
                     let directory = if *method == PlateMethod::Cnc {
                         "cnc-step"
                     } else {
@@ -615,30 +611,26 @@ async fn request_mechanical_cad(
     use boardstudio_web_host::cad_jobs::ExportMeshQuality;
 
     let request_id = format!("mechanical-{}-{name}", operation_id.0);
-    let mut request = prepared_cad_request(
+    let body_digests = if operation == CadOperation::Exact {
+        prepared
+            .bodies
+            .iter()
+            .map(|body| {
+                boardstudio_web_host::cad_jobs::body_geometry_digest(body)
+                    .ok_or_else(|| "body geometry is not fingerprintable".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+    let mut request = cad_request(
         request_id,
         format!("mechanical-job-{}-{name}", operation_id.0),
         identity,
         operation,
-        prepared,
+        Some(prepared),
     );
-    if operation == CadOperation::Exact {
-        request.body_digests = request
-            .prepared
-            .as_ref()
-            .map(|assembly| {
-                assembly
-                    .bodies
-                    .iter()
-                    .map(|body| {
-                        boardstudio_web_host::cad_jobs::body_geometry_digest(body)
-                            .ok_or_else(|| "body geometry is not fingerprintable".to_string())
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?
-            .unwrap_or_default();
-    }
+    request.body_digests = body_digests;
     if operation == CadOperation::ExportStl {
         request.stl_options = Some(ExportMeshQuality::StandardPrint.options());
     }

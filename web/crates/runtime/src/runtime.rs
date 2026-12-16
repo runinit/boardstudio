@@ -53,31 +53,19 @@ fn new_cad_worker() -> Result<Rc<CadWorker>, String> {
     platform::new_cad_worker().map(Rc::new)
 }
 
-fn prepared_cad_request(
-    request_id: String,
-    job_id: String,
-    identity: &CadSnapshotIdentity,
-    operation: CadOperation,
-    prepared: boardstudio_model::model::PreparedCaseAssemblyIR,
-) -> CadRequest {
-    CadRequest {
-        prepared: Some(prepared),
-        ..cad_request(request_id, job_id, identity, operation)
-    }
-}
-
 fn cad_request(
     request_id: String,
     job_id: String,
     identity: &CadSnapshotIdentity,
     operation: CadOperation,
+    prepared: Option<PreparedCaseAssemblyIR>,
 ) -> CadRequest {
     CadRequest {
         request_id,
         job_id,
         identity: identity.clone(),
         operation,
-        prepared: None,
+        prepared,
         body_digests: Vec::new(),
         source_sha256: None,
         step_import_options: None,

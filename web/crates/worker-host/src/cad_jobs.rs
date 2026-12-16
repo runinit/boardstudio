@@ -415,19 +415,17 @@ fn invalid_result(reason: &str) -> CadJobError {
 /// Split feature-edge halves must match in length, align to whole
 /// vertices, and stay finite. An empty pair is valid (zero edges).
 pub fn valid_edge_buffers(starts: &[f32], ends: &[f32]) -> bool {
-    starts.len() == ends.len()
-        && starts.len().is_multiple_of(3)
-        && starts.iter().chain(ends).all(|value| value.is_finite())
+    valid_buffer_pair(starts, ends, 3)
 }
 
 pub(crate) fn valid_mesh_parts(positions: &[f32], normals: &[f32], stride: usize) -> bool {
-    !positions.is_empty()
-        && positions.len().is_multiple_of(stride)
-        && positions.len() == normals.len()
-        && positions
-            .iter()
-            .chain(normals)
-            .all(|value| value.is_finite())
+    !positions.is_empty() && valid_buffer_pair(positions, normals, stride)
+}
+
+fn valid_buffer_pair(left: &[f32], right: &[f32], stride: usize) -> bool {
+    left.len() == right.len()
+        && left.len().is_multiple_of(stride)
+        && left.iter().chain(right).all(|value| value.is_finite())
 }
 
 pub fn valid_body_meshes<'a>(
@@ -726,21 +724,28 @@ mod tests {
         assert!(!revision_supported_by_cad_boundary(u64::MAX));
     }
 
-    #[test]
-    fn completed_cad_reply_requires_current_operation_and_valid_payload() {
-        let identity = CadSnapshotIdentity {
+    fn snapshot() -> CadSnapshotIdentity {
+        CadSnapshotIdentity {
             token: 3,
             session_epoch: 2,
             document_id: "doc".into(),
             board_id: "board".into(),
             instance_id: None,
             revision: 7,
-        };
-        let request = CadRequest {
-            request_id: "req".into(),
-            job_id: "job".into(),
+        }
+    }
+
+    fn request(
+        identity: &CadSnapshotIdentity,
+        request_id: &str,
+        job_id: &str,
+        operation: CadOperation,
+    ) -> CadRequest {
+        CadRequest {
+            request_id: request_id.into(),
+            job_id: job_id.into(),
             identity: identity.clone(),
-            operation: CadOperation::ExportStep,
+            operation,
             prepared: None,
             body_digests: vec![],
             source_sha256: None,
@@ -750,7 +755,13 @@ mod tests {
             generated_analysis_request: None,
             collision_meshes: None,
             input_bytes: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn completed_cad_reply_requires_current_operation_and_valid_payload() {
+        let identity = snapshot();
+        let request = request(&identity, "req", "job", CadOperation::ExportStep);
         let mut reply = CadReply {
             request_id: "req".into(),
             job_id: "job".into(),
@@ -782,28 +793,10 @@ mod tests {
 
     #[test]
     fn stl_reply_preserves_binary_bytes_and_requires_matching_verification() {
-        let identity = CadSnapshotIdentity {
-            token: 3,
-            session_epoch: 2,
-            document_id: "doc".into(),
-            board_id: "board".into(),
-            instance_id: None,
-            revision: 7,
-        };
+        let identity = snapshot();
         let request = CadRequest {
-            request_id: "stl-request".into(),
-            job_id: "stl-job".into(),
-            identity: identity.clone(),
-            operation: CadOperation::ExportStl,
-            prepared: None,
-            body_digests: vec![],
-            source_sha256: None,
-            step_import_options: None,
             stl_options: Some(ExportMeshQuality::Fine.options()),
-            collision_query: None,
-            generated_analysis_request: None,
-            collision_meshes: None,
-            input_bytes: vec![],
+            ..request(&identity, "stl-request", "stl-job", CadOperation::ExportStl)
         };
         let frame = serde_json::to_value(&request).unwrap();
         assert_eq!(frame["operation"], "export-stl");
@@ -915,18 +908,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn read_step_reply_requires_canonical_source_identity() {
-        let sha = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a";
-        let mut request_json = serde_json::json!({
-            "requestId": "step-source", "jobId": "step-source",
-            "identity": {"token": 1, "sessionEpoch": 1, "documentId": "doc",
-                "boardId": "board", "instanceId": null, "revision": 7},
-            "operation": "read-step", "prepared": null,
-            "sourceSha256": sha
-        });
-        let request: CadRequest = serde_json::from_value(request_json.clone()).unwrap();
-        let reply = CadReply {
+    fn read_step_reply(request: &CadRequest, sha: &str) -> CadReply {
+        CadReply {
             request_id: request.request_id.clone(),
             job_id: request.job_id.clone(),
             identity: request.identity.clone(),
@@ -947,7 +930,21 @@ mod tests {
             }),
             error: None,
             timings: None,
-        };
+        }
+    }
+
+    #[test]
+    fn read_step_reply_requires_canonical_source_identity() {
+        let sha = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a";
+        let mut request_json = serde_json::json!({
+            "requestId": "step-source", "jobId": "step-source",
+            "identity": {"token": 1, "sessionEpoch": 1, "documentId": "doc",
+                "boardId": "board", "instanceId": null, "revision": 7},
+            "operation": "read-step", "prepared": null,
+            "sourceSha256": sha
+        });
+        let request: CadRequest = serde_json::from_value(request_json.clone()).unwrap();
+        let reply = read_step_reply(&request, sha);
         assert!(validate_reply(&request, reply.clone(), &request.identity).is_ok());
         let mut missing_vendor_step = reply.clone();
         missing_vendor_step.result.as_mut().unwrap().vendor_step = None;
@@ -991,51 +988,17 @@ mod tests {
     #[test]
     fn read_step_reply_requires_the_captured_result_revision() {
         let sha = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a";
-        let identity = CadSnapshotIdentity {
-            token: 3,
-            session_epoch: 2,
-            document_id: "doc".into(),
-            board_id: "board".into(),
-            instance_id: None,
-            revision: 7,
-        };
+        let identity = snapshot();
         let request = CadRequest {
-            request_id: "read-step-request".into(),
-            job_id: "read-step-job".into(),
-            identity: identity.clone(),
-            operation: CadOperation::ReadStep,
-            prepared: None,
-            body_digests: vec![],
             source_sha256: Some(sha.into()),
-            step_import_options: None,
-            stl_options: None,
-            collision_query: None,
-            generated_analysis_request: None,
-            collision_meshes: None,
-            input_bytes: vec![],
+            ..request(
+                &identity,
+                "read-step-request",
+                "read-step-job",
+                CadOperation::ReadStep,
+            )
         };
-        let mut reply = CadReply {
-            request_id: request.request_id.clone(),
-            job_id: request.job_id.clone(),
-            identity: identity.clone(),
-            operation: CadOperation::ReadStep,
-            outcome: CadReplyOutcome::Completed,
-            result: Some(CadResult {
-                revision: 7,
-                mesh: Some(CadMesh {
-                    positions: vec![0., 0., 0., 1., 0., 0., 0., 1., 0.],
-                    normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.],
-                }),
-                bounds: Some(CadBounds {
-                    min: [0., 0., 0.],
-                    max: [1., 1., 0.],
-                }),
-                vendor_step: Some(sample_vendor_step(sha)),
-                ..CadResult::default()
-            }),
-            error: None,
-            timings: None,
-        };
+        let mut reply = read_step_reply(&request, sha);
         assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
         for other_revision in [0, 6, 8] {
             reply.result.as_mut().unwrap().revision = other_revision;
@@ -1056,21 +1019,7 @@ mod tests {
             instance_id: None,
             revision: 7,
         };
-        let request = CadRequest {
-            request_id: "exact-request".into(),
-            job_id: "exact-job".into(),
-            identity: identity.clone(),
-            operation: CadOperation::Exact,
-            prepared: None,
-            body_digests: vec![],
-            source_sha256: None,
-            step_import_options: None,
-            stl_options: None,
-            collision_query: None,
-            generated_analysis_request: None,
-            collision_meshes: None,
-            input_bytes: vec![],
-        };
+        let request = request(&identity, "exact-request", "exact-job", CadOperation::Exact);
         // The public provider's case-result payload contains revision, STEP,
         // mesh, and bodies; unlike its STEP import payload, it omits bounds.
         let reply = CadReply {

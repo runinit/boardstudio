@@ -16,38 +16,7 @@ use boardstudio_model::model::{
 #[test]
 fn authored_layout_and_case_share_a_preview_for_the_same_pcb_inputs() {
     let runtime = new_native_runtime();
-    let mut doc = board_document();
-    doc.boards[0].outline_ids.push("edge".into());
-    doc.outline.push(OutlineFeature::Rect {
-        id: "edge".into(),
-        center: Vec2 { x: 8., y: 5. },
-        size: Vec2 { x: 12., y: 6. },
-        radius: 0.,
-        rotation: None,
-        anchor_part_id: None,
-        operation: Operation::Add,
-    });
-    let board_id = doc.boards[0].id.clone();
-    doc.hardware = Some(HardwareConfiguration {
-        topology: HardwareTopology::Split,
-        instances: [("left", "central", false), ("right", "peripheral", true)]
-            .into_iter()
-            .map(|(half, role, flipped)| PhysicalBoardInstance {
-                id: half.into(),
-                name: half.into(),
-                board_id: board_id.clone(),
-                half: half.into(),
-                role: role.into(),
-                flipped,
-                controller_part_id: None,
-                mechanical: None,
-                mechanical_disabled: false,
-                construction_ownership: Default::default(),
-                mechanical_identity_reservation: None,
-            })
-            .collect(),
-        ..Default::default()
-    });
+    let (doc, board_id) = split_case_doc();
     block_on(open_document(&runtime, doc));
     // Prepare Layout at board scope (`instance_id: None`), then switch to
     // the unflipped `left` physical instance: `last_pcb_preview` must

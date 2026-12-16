@@ -606,15 +606,7 @@ fn install_recording_package_worker(runtime: &Runtime) -> (Rc<CadWorker>, Packag
     (worker, seen)
 }
 
-#[test]
-fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
-    use crate::captured_case::resolved_mechanical_cached;
-    use boardstudio_application::Resolution;
-    use boardstudio_core_mechanical::mechanical::change::{
-        MechanicalChange, MechanicalEdit, MechanicalTarget,
-    };
-    use boardstudio_model::model::EditOperation;
-
+fn mounting_hole_document(id: &str) -> (ProjectDoc, boardstudio_model::model::PartDefinition) {
     let catalogue = boardstudio_core_kernel::generators::catalogue().unwrap();
     let definition = |source: &str| {
         catalogue
@@ -629,7 +621,7 @@ fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
             .clone()
     };
     let hole = definition("ceoloide/mounting_hole_npth");
-    let document = TestDoc::new("auto-holes")
+    let document = TestDoc::new(id)
         .board("board", &["controller", "matrix/matrix/r0c0"])
         .rect_outline("board", Vec2 { x: 0., y: 0. }, Vec2 { x: 80., y: 55. })
         .part("controller", 22., 0.)
@@ -671,6 +663,19 @@ fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
             });
         })
         .build();
+    (document, hole)
+}
+
+#[test]
+fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
+    use crate::captured_case::resolved_mechanical_cached;
+    use boardstudio_application::Resolution;
+    use boardstudio_core_mechanical::mechanical::change::{
+        MechanicalChange, MechanicalEdit, MechanicalTarget,
+    };
+    use boardstudio_model::model::EditOperation;
+
+    let (document, hole) = mounting_hole_document("auto-holes");
     let runtime = open(document);
     let scope = runtime.scope().unwrap();
     let before = runtime.accepted_snapshot().unwrap();
@@ -778,89 +783,35 @@ fn non_draft_kicad_handoff_rejects_unsaved_pcb_holes_on_sibling_instance_of_same
         EditOperation, MechanicalConstructionOwnership, PhysicalBoardInstance,
     };
 
-    let catalogue = boardstudio_core_kernel::generators::catalogue().unwrap();
-    let definition = |source: &str| {
-        catalogue
-            .iter()
-            .find(|definition| {
-                definition
-                    .generator
-                    .as_ref()
-                    .is_some_and(|generator| generator.source == source)
-            })
-            .unwrap()
-            .clone()
-    };
-    let hole = definition("ceoloide/mounting_hole_npth");
-    let document = TestDoc::new("shared-pcb-holes")
-        .board("board", &["controller", "matrix/matrix/r0c0"])
-        .rect_outline("board", Vec2 { x: 0., y: 0. }, Vec2 { x: 80., y: 55. })
-        .part("controller", 22., 0.)
-        .part("matrix/matrix/r0c0", 0., 0.)
-        .with(|document| {
-            let mut switch = definition("ceoloide/switch_mx");
-            switch.models = None;
-            let parameters = &mut switch.generator.as_mut().unwrap().parameters;
-            for model in ["switch", "hotswap", "keycap"] {
-                parameters.insert(format!("{model}_3dmodel_filename"), serde_json::json!(""));
-            }
-            document.parts[1].definition_id = switch.id.clone();
-            let mut controller = definition("ceoloide/mcu_nice_nano");
-            controller.models = None;
-            controller
-                .generator
-                .as_mut()
-                .unwrap()
-                .parameters
-                .insert("mcu_3dmodel_filename".into(), serde_json::json!(""));
-            document.parts[0].definition_id = controller.id.clone();
-            document.matrices.push(
-                serde_json::from_value(serde_json::json!({
-                    "id": "matrix", "boardId": "board", "definitionId": switch.id,
-                    "rows": 1, "columns": 1, "origin": {"x": 0.0, "y": 0.0},
-                    "pitch": {"x": 19.0, "y": 19.0}, "partIds": ["matrix/matrix/r0c0"],
-                }))
-                .unwrap(),
-            );
-            document.definitions.extend([controller, switch]);
-            document.hardware = Some(boardstudio_model::model::HardwareConfiguration {
-                boards: vec![boardstudio_model::model::ElectricalBoardConfiguration {
-                    board_id: "board".into(),
-                    mode: ElectricalMode::Direct,
-                    ..Default::default()
-                }],
-                instances: vec![
-                    PhysicalBoardInstance {
-                        id: "left".into(),
-                        name: "Left".into(),
-                        board_id: "board".into(),
-                        half: "left".into(),
-                        role: "central".into(),
-                        flipped: false,
-                        controller_part_id: Some("controller".into()),
-                        construction_ownership: MechanicalConstructionOwnership::Local,
-                        mechanical: None,
-                        mechanical_disabled: false,
-                        mechanical_identity_reservation: None,
-                    },
-                    PhysicalBoardInstance {
-                        id: "right".into(),
-                        name: "Right".into(),
-                        board_id: "board".into(),
-                        half: "right".into(),
-                        role: "peripheral".into(),
-                        flipped: true,
-                        controller_part_id: Some("controller".into()),
-                        construction_ownership: MechanicalConstructionOwnership::Local,
-                        mechanical: None,
-                        mechanical_disabled: false,
-                        mechanical_identity_reservation: None,
-                    },
-                ],
-                ..Default::default()
-            });
-        })
-        .build();
+    let (mut document, hole) = mounting_hole_document("shared-pcb-holes");
+    document.hardware.as_mut().unwrap().instances = vec![
+        PhysicalBoardInstance {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "board".into(),
+            half: "left".into(),
+            role: "central".into(),
+            flipped: false,
+            controller_part_id: Some("controller".into()),
+            construction_ownership: MechanicalConstructionOwnership::Local,
+            mechanical: None,
+            mechanical_disabled: false,
+            mechanical_identity_reservation: None,
+        },
+        PhysicalBoardInstance {
+            id: "right".into(),
+            name: "Right".into(),
+            board_id: "board".into(),
+            half: "right".into(),
+            role: "peripheral".into(),
+            flipped: true,
+            controller_part_id: Some("controller".into()),
+            construction_ownership: MechanicalConstructionOwnership::Local,
+            mechanical: None,
+            mechanical_disabled: false,
+            mechanical_identity_reservation: None,
+        },
+    ];
     let runtime = open(document);
     // Initialize closures only on the "left" instance; "right" remains Auto with unsaved holes.
     runtime

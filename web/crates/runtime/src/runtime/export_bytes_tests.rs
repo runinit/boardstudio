@@ -139,6 +139,34 @@ fn zip_entry_names(bytes: &[u8]) -> Vec<String> {
     names
 }
 
+fn gated_keycaps_worker(
+    primary_batches: Rc<RefCell<Vec<Vec<String>>>>,
+) -> (Rc<CadWorker>, oneshot::Sender<()>) {
+    let (gate_tx, gate_rx) = oneshot::channel::<()>();
+    let gate_rx = RefCell::new(Some(gate_rx));
+    let primary = Rc::new(CadWorker::mock_keycaps_print_async({
+        move |_req_id, _job_id, identity, specs| {
+            let specs = specs.to_vec();
+            primary_batches
+                .borrow_mut()
+                .push(specs.iter().map(|s| s.id.clone()).collect());
+            let rx = gate_rx.borrow_mut().take();
+            let revision = identity.revision;
+            async move {
+                if let Some(rx) = rx {
+                    let _ = rx.await;
+                }
+                Ok(CadResult {
+                    revision,
+                    bodies: specs.iter().map(keycap_mesh).collect(),
+                    ..CadResult::default()
+                })
+            }
+        }
+    }));
+    (primary, gate_tx)
+}
+
 fn recording_keycaps_worker(dispatched: Rc<RefCell<Vec<Vec<String>>>>) -> Rc<CadWorker> {
     Rc::new(CadWorker::mock_keycaps_print(
         move |_req_id, _job_id, identity, specs| {
@@ -317,31 +345,8 @@ fn parallel_keycaps_print_merges_out_of_order_worker_replies_into_deterministic_
     // Parallel: 1 primary + 2 helpers, where primary resolves LAST after both helpers finish.
     let runtime = Runtime::new().unwrap();
     runtime.open_project(doc).unwrap();
-    let (gate_tx, gate_rx) = oneshot::channel::<()>();
-    let gate_rx = Rc::new(RefCell::new(Some(gate_rx)));
     let primary_batches = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
-    let primary = Rc::new(CadWorker::mock_keycaps_print_async({
-        let gate_rx = gate_rx.clone();
-        let primary_batches = primary_batches.clone();
-        move |_req_id, _job_id, identity, specs| {
-            let specs = specs.to_vec();
-            primary_batches
-                .borrow_mut()
-                .push(specs.iter().map(|s| s.id.clone()).collect());
-            let rx = gate_rx.borrow_mut().take();
-            let revision = identity.revision;
-            async move {
-                if let Some(rx) = rx {
-                    let _ = rx.await;
-                }
-                Ok(CadResult {
-                    revision,
-                    bodies: specs.iter().map(keycap_mesh).collect(),
-                    ..CadResult::default()
-                })
-            }
-        }
-    }));
+    let (primary, gate_tx) = gated_keycaps_worker(primary_batches.clone());
     let helper1_batches = Rc::new(RefCell::new(Vec::new()));
     let helper2_batches = Rc::new(RefCell::new(Vec::new()));
     let helper1 = recording_keycaps_worker(helper1_batches.clone());
@@ -599,26 +604,7 @@ fn keycaps_export_cancellation_error_and_lifecycle_tears_down_helper_workers() {
     // 1. Cancellation closes primary and all helper workers cleanly.
     let runtime = Runtime::new().unwrap();
     runtime.open_project(doc.clone()).unwrap();
-    let (gate_tx, gate_rx) = oneshot::channel::<()>();
-    let gate_rx = Rc::new(RefCell::new(Some(gate_rx)));
-    let primary = Rc::new(CadWorker::mock_keycaps_print_async({
-        let gate_rx = gate_rx.clone();
-        move |_req_id, _job_id, identity, specs| {
-            let specs = specs.to_vec();
-            let rx = gate_rx.borrow_mut().take();
-            let revision = identity.revision;
-            async move {
-                if let Some(rx) = rx {
-                    let _ = rx.await;
-                }
-                Ok(CadResult {
-                    revision,
-                    bodies: specs.iter().map(keycap_mesh).collect(),
-                    ..CadResult::default()
-                })
-            }
-        }
-    }));
+    let (primary, gate_tx) = gated_keycaps_worker(Rc::default());
     let helper1 = recording_keycaps_worker(Rc::default());
     let helper2 = recording_keycaps_worker(Rc::default());
     *runtime.test.export_worker.borrow_mut() = Some(primary.clone());
