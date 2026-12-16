@@ -16,30 +16,17 @@ fn an_explicit_pair_supports_distinct_left_and_right_pcb_designs() {
 
     // The pair map is explicit; it is never guessed from names, coordinates or
     // flip flags. Distinct boards are a supported explicit pair.
-    let changed = boardstudio_core::mechanical::edit::apply(
+    let changed = link_on(
         &mut document,
-        &[],
-        &MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: "left-board".into(),
-            },
-            change: MechanicalChange::Pair(PairChange::Link {
-                pair_id: "pair-left-right".into(),
-                members: ["left".into(), "right".into()],
-                mapping: Pose2 {
-                    at: Vec2 { x: 0.0, y: 0.0 },
-                    rotation: 0.0,
-                },
-                construction_source: "left".into(),
-                correspondences: vec![MechanicalFeatureCorrespondence {
-                    kind: MechanicalFeatureKind::Mount,
-                    first_feature_id: "mount-1".into(),
-                    second_feature_id: "mount-1".into(),
-                    source_instance_id: None,
-                }],
-            }),
-            mounting_hole: Some(Box::new(fixture::mounting_hole())),
+        MechanicalTarget::Board {
+            board_id: "left-board".into(),
         },
+        vec![correspondence(
+            MechanicalFeatureKind::Mount,
+            "mount-1",
+            "mount-1",
+            None,
+        )],
     )
     .unwrap();
     assert_eq!(changed, vec!["pair-left-right", "left", "right"]);
@@ -83,10 +70,7 @@ fn a_settings_only_edit_validates_a_supplied_mounting_hole_template() {
         &[],
         &MechanicalEdit {
             target: board_target(),
-            change: MechanicalChange::SetDimension {
-                field: MechanicalDimension::PlateThickness,
-                value: 1.8,
-            },
+            change: dimension_change(MechanicalDimension::PlateThickness, 1.8),
             mounting_hole: Some(Box::new(wrong)),
         },
     );
@@ -98,16 +82,11 @@ fn a_settings_only_edit_validates_a_supplied_mounting_hole_template() {
 
     // The same settings-only edit with the normalized entry succeeds.
     let mut accepted = document.clone();
-    apply(
+    apply_edit(
         &mut accepted,
-        &[],
-        &with_template(
-            board_target(),
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::PlateThickness,
-                value: 1.8,
-            },
-        ),
+        board_target(),
+        dimension_change(MechanicalDimension::PlateThickness, 1.8),
+        true,
     )
     .unwrap();
     assert_eq!(accepted.mechanical.as_ref().unwrap().plate_thickness, 1.8);
@@ -126,13 +105,12 @@ fn closure_proposals_use_the_recorded_source() {
     // needs its own configuration to author from, but keeps no closure list
     // so the pair links fresh proposals from its outline.
     for id in ["a", "b"] {
-        apply(
+        apply_on(
             &mut document,
             &accepted,
-            &with_template(
-                instance_target(id),
-                MechanicalChange::SetArchitecture(rigid_architecture()),
-            ),
+            instance_target(id),
+            MechanicalChange::SetArchitecture(rigid_architecture()),
+            true,
         )
         .unwrap();
     }
@@ -146,10 +124,12 @@ fn closure_proposals_use_the_recorded_source() {
             inst.closure_mounts = None;
         }
     }
-    apply(
+    apply_on(
         &mut document,
         &accepted,
-        &with_template(instance_target("a"), MechanicalChange::InitializeClosures),
+        instance_target("a"),
+        MechanicalChange::InitializeClosures,
+        true,
     )
     .unwrap();
     let proposed = stored_closure_mounts(&document, "a").expect("the first half proposes mounts");
@@ -170,10 +150,12 @@ fn closure_proposals_use_the_recorded_source() {
     apply(&mut document, &accepted, &link).unwrap();
     assert_eq!(pair(&document).construction_source, "b");
     // Initializing the paired source links its outline proposals to the pair.
-    apply(
+    apply_on(
         &mut document,
         &accepted,
-        &with_template(instance_target("b"), MechanicalChange::InitializeClosures),
+        instance_target("b"),
+        MechanicalChange::InitializeClosures,
+        true,
     )
     .unwrap();
 
@@ -304,27 +286,24 @@ fn removing_a_physical_instance_requires_a_paired_instance_target() {
 
 #[test]
 fn one_undo_restores_a_paired_disable_completely() {
-    use boardstudio_core::CoreEngine;
     use boardstudio_core::model::EditOperation;
 
     use crate::support::fixture::document as document_of;
 
     let document = linked_pair_document();
 
-    let mut engine = CoreEngine::new();
-    let accepted = document_of(engine.open(document));
+    let (mut engine, _, accepted) = open_engine(document);
 
-    let disabled = document_of(engine.commit_edit(fixture::commit(
-        "mechanical",
-        "mechanical",
-        accepted.revision,
+    let (_, disabled) = commit_edit(
+        &mut engine,
+        &accepted,
         EditOperation::ApplyMechanicalEdit {
             edit: Box::new(with_template(
                 instance_target("right"),
                 MechanicalChange::Disable,
             )),
         },
-    )));
+    );
     assert!(disabled.hardware.as_ref().unwrap().pairs.is_empty());
     assert!(stored_instance(&disabled, "right").mechanical.is_none());
 
@@ -364,30 +343,17 @@ fn a_pcb_violation_blocks_only_its_own_board_export() {
     use std::collections::BTreeMap;
 
     let mut document = cross_board_closure_document();
-    boardstudio_core::mechanical::edit::apply(
+    link_on(
         &mut document,
-        &[],
-        &MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: "wide".into(),
-            },
-            change: MechanicalChange::Pair(PairChange::Link {
-                pair_id: "pair-left-right".into(),
-                members: ["left".into(), "right".into()],
-                mapping: Pose2 {
-                    at: Vec2 { x: 0.0, y: 0.0 },
-                    rotation: 0.0,
-                },
-                construction_source: "left".into(),
-                correspondences: vec![correspondence(
-                    MechanicalFeatureKind::ClosureMount,
-                    "closure-1",
-                    "closure-1",
-                    Some("left"),
-                )],
-            }),
-            mounting_hole: Some(Box::new(fixture::mounting_hole())),
+        MechanicalTarget::Board {
+            board_id: "wide".into(),
         },
+        vec![correspondence(
+            MechanicalFeatureKind::ClosureMount,
+            "closure-1",
+            "closure-1",
+            Some("left"),
+        )],
     )
     .unwrap();
 
@@ -469,9 +435,7 @@ fn rejoining_can_take_the_selected_halves_own_geometry_as_the_source() {
     assert_eq!(mount.at, Vec2 { x: -5.0, y: 1.0 });
 
     // The other half now derives the exact inverse of that geometry.
-    let left =
-        boardstudio_core::mechanical::effective_inputs(&document, &[], &instance_target("left"))
-            .unwrap();
+    let left = instance_inputs(&document, "left");
     assert_eq!(
         mount_at(&left.configuration, "mount-1"),
         Vec2 { x: 5.0, y: 1.0 }
@@ -480,7 +444,6 @@ fn rejoining_can_take_the_selected_halves_own_geometry_as_the_source() {
 
 #[test]
 fn linked_gasket_supports_reflect_the_authors_resolved_frame() {
-    use boardstudio_core::mechanical::effective_inputs;
     use boardstudio_core::mechanical::features::{inverse_pose, mirror_support};
 
     for (source, board, target, inverse) in [
@@ -493,10 +456,8 @@ fn linked_gasket_supports_reflect_the_authors_resolved_frame() {
             accepted[1].contours = vec![rect_contour(200.0, 150.0)];
         }
         let author = link_gasket_support(&mut document, &accepted, source, board);
-        let author_inputs =
-            effective_inputs(&document, &accepted, &instance_target(source)).unwrap();
-        let target_inputs =
-            effective_inputs(&document, &accepted, &instance_target(target)).unwrap();
+        let author_inputs = instance_inputs_on(&document, &accepted, source);
+        let target_inputs = instance_inputs_on(&document, &accepted, target);
         assert_eq!(author_inputs.gasket_supports.len(), 1, "{source}");
         assert_eq!(target_inputs.gasket_supports.len(), 1, "{target}");
         let authored = &author_inputs.gasket_supports[0];
@@ -524,52 +485,38 @@ fn linked_gasket_supports_reflect_the_authors_resolved_frame() {
                 "the narrow board reports a non-associating placement"
             );
             // A board-scoped read has no pair context.
-            let board_inputs = effective_inputs(
-                &document,
-                &accepted,
-                &MechanicalTarget::Board {
-                    board_id: board.into(),
-                },
-            )
-            .unwrap();
-            assert!(board_inputs.gasket_supports.is_empty());
+            let board_scoped = board_inputs(&document, &accepted, board);
+            assert!(board_scoped.gasket_supports.is_empty());
         }
     }
 }
 
 #[test]
 fn local_fields_stay_per_instance_and_errors_do_not_mutate() {
-    use boardstudio_core::mechanical::effective_inputs;
-
     let (mut document, accepted) = unconfigured_halves_document();
-    let apply_left = |document: &mut ProjectDoc, change: MechanicalChange| {
-        boardstudio_core::mechanical::edit::apply(
-            document,
-            &accepted,
-            &crate::support::session::mechanical_edit(instance_target("left"), change, true),
-        )
-    };
-    apply_left(
+    apply_on(
         &mut document,
+        &accepted,
+        instance_target("left"),
         MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+        true,
     )
     .unwrap();
-    apply_left(
+    apply_on(
         &mut document,
+        &accepted,
+        instance_target("left"),
         MechanicalChange::Mount(MountChange::Add {
             collection: MountCollection::Suspension,
         }),
+        true,
     )
     .unwrap();
 
-    let left = effective_inputs(&document, &accepted, &instance_target("left"))
-        .unwrap()
-        .configuration;
+    let left = instance_inputs_on(&document, &accepted, "left").configuration;
     assert!(left.battery.is_some(), "the edited half shows its battery");
     assert_eq!(left.mounts.len(), 1, "the edited half shows its mount");
-    let right = effective_inputs(&document, &accepted, &instance_target("right"))
-        .unwrap()
-        .configuration;
+    let right = instance_inputs_on(&document, &accepted, "right").configuration;
     assert!(
         right.battery.is_none() && right.mounts.is_empty(),
         "the other halves keep their own local values"
@@ -577,12 +524,12 @@ fn local_fields_stay_per_instance_and_errors_do_not_mutate() {
 
     // A malformed value is an error and mutates nothing.
     let before = document.clone();
-    let error = apply_left(
+    let error = apply_on(
         &mut document,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: -1.0,
-        },
+        &accepted,
+        instance_target("left"),
+        dimension_change(MechanicalDimension::WallThickness, -1.0),
+        true,
     )
     .unwrap_err();
     assert!(!error.is_empty());
@@ -632,8 +579,6 @@ fn a_linked_change_reports_the_pair_and_both_halves() {
 
 #[test]
 fn case_findings_are_clear_is_scoped_to_the_target() {
-    use boardstudio_core::mechanical::effective_inputs;
-
     let mut document = conflicting_pair_document();
     link_pair(&mut document);
     let right = instance_inputs(&document, "right");
@@ -648,14 +593,7 @@ fn case_findings_are_clear_is_scoped_to_the_target() {
         "a sibling half's conflict is not this half's problem: {:?}",
         left.findings
     );
-    let board = effective_inputs(
-        &document,
-        &[],
-        &MechanicalTarget::Board {
-            board_id: "board".into(),
-        },
-    )
-    .unwrap();
+    let board = board_inputs(&document, &[], "board");
     assert!(
         !board.case_findings_are_clear(),
         "a board-scoped read still carries the conflict"

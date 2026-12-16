@@ -119,17 +119,68 @@ fn version_of<'a>(doc: &'a ProjectDoc, id: &str) -> Option<&'a OutlineVersion> {
 }
 
 fn create_refined(engine: &mut CoreEngine, revision: u64) -> SceneDelta {
-    edit(
-        engine,
-        revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "create-linked-refinement": {
-                "version_id": "refined", "name": "Refined"
-            } },
-            "seed": 4
-        }),
-    )
+    let change = serde_json::json!({
+        "create-linked-refinement": {"version_id": "refined", "name": "Refined"}
+    });
+    edit(engine, revision, board_op("board", change, 4))
+}
+
+fn board_op(board_id: &str, change: serde_json::Value, seed: u64) -> serde_json::Value {
+    serde_json::json!({
+        "target": {"kind": "board", "boardId": board_id},
+        "change": change,
+        "seed": seed,
+    })
+}
+
+fn version_op(version_id: &str, change: serde_json::Value, seed: u64) -> serde_json::Value {
+    serde_json::json!({
+        "target": {"kind": "version", "boardId": "board", "versionId": version_id},
+        "change": change,
+        "seed": seed,
+    })
+}
+
+fn snapshot_value(engine: &mut CoreEngine) -> serde_json::Value {
+    serde_json::to_value(document(engine)).unwrap()
+}
+
+fn board_contains_outline(document: &ProjectDoc, board_id: &str, outline_id: &str) -> bool {
+    document
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .unwrap()
+        .outline_ids
+        .contains(&outline_id.to_string())
+}
+
+fn connection(id: &str, width: f64) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "width": width,
+        "points": [{"at": {"x": 0.0, "y": 0.0}}, {"at": {"x": 14.0, "y": 0.0}}],
+    })
+}
+
+fn board_gaps(scene: &SceneDelta) -> Vec<OutlineGap> {
+    scene
+        .board_outline_scenes
+        .iter()
+        .find(|scene| scene.board_id == "board")
+        .unwrap()
+        .gaps
+        .clone()
+}
+
+fn source_contours_of(scene: &SceneDelta) -> Vec<Contour> {
+    scene
+        .board_outline_scenes
+        .iter()
+        .find(|scene| scene.board_id == "board")
+        .unwrap()
+        .source_contours
+        .clone()
 }
 
 fn sorted(mut ids: Vec<String>) -> Vec<String> {

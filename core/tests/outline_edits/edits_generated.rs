@@ -18,11 +18,7 @@ fn create_generated_registers_the_envelope_and_board_membership() {
     let committed = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": change,
-            "seed": 91
-        }),
+        board_op("board", change.clone(), 91),
     );
     assert_eq!(committed.changed_ids, vec!["board", feature_id]);
     assert!(
@@ -56,13 +52,7 @@ fn create_generated_registers_the_envelope_and_board_membership() {
     assert_eq!(*operation, Operation::Add);
     assert_eq!(part_ids, &vec!["a".to_owned(), "b".to_owned()]);
     assert!(
-        accepted
-            .boards
-            .iter()
-            .find(|board| board.id == "board")
-            .unwrap()
-            .outline_ids
-            .contains(&feature_id.to_owned()),
+        board_contains_outline(&accepted, "board", feature_id),
         "the created envelope is registered as the board's generated outline"
     );
 
@@ -70,11 +60,7 @@ fn create_generated_registers_the_envelope_and_board_membership() {
     let again = edit(
         &mut engine,
         committed.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": change,
-            "seed": 92
-        }),
+        board_op("board", change, 92),
     );
     assert!(again.changed_ids.is_empty());
     assert_eq!(again.revision, committed.revision);
@@ -107,13 +93,7 @@ fn create_generated_registers_the_envelope_and_board_membership() {
             .any(|feature| feature.id() == feature_id)
     );
     assert!(
-        !accepted
-            .boards
-            .iter()
-            .find(|board| board.id == "board")
-            .unwrap()
-            .outline_ids
-            .contains(&feature_id.to_owned()),
+        !board_contains_outline(&accepted, "board", feature_id),
         "one Undo removes the membership too"
     );
     let redone = redo(&mut engine);
@@ -125,49 +105,41 @@ fn create_generated_registers_the_envelope_and_board_membership() {
             .iter()
             .any(|feature| feature.id() == feature_id)
     );
-    assert!(
-        accepted
-            .boards
-            .iter()
-            .find(|board| board.id == "board")
-            .unwrap()
-            .outline_ids
-            .contains(&feature_id.to_owned())
-    );
+    assert!(board_contains_outline(&accepted, "board", feature_id));
 
     // Malformed: a version target cannot create the board's Generated envelope, and an
     // unknown part is refused with no mutation.
-    let before = serde_json::to_value(document(&mut engine)).unwrap();
+    let before = snapshot_value(&mut engine);
     let version_target = reply(
         &mut engine,
         redone.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "create-generated": {
+        version_op(
+            "refined",
+            serde_json::json!({ "create-generated": {
                 "margin": 4.0,
                 "settings": { "corners": "fillet", "size": 2.0, "bridgeWidth": 10.0 },
                 "part_ids": ["a"]
-            } },
-            "seed": 92
-        }),
+            } }),
+            92,
+        ),
     );
     assert!(version_target.is_err());
     let unknown_part = reply(
         &mut engine,
         redone.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "create-generated": {
+        board_op(
+            "board",
+            serde_json::json!({ "create-generated": {
                 "margin": 4.0,
                 "settings": { "corners": "fillet", "size": 2.0, "bridgeWidth": 10.0 },
                 "part_ids": ["a", "nope"]
-            } },
-            "seed": 93
-        }),
+            } }),
+            93,
+        ),
     );
     assert!(unknown_part.is_err());
     assert_eq!(
-        serde_json::to_value(document(&mut engine)).unwrap(),
+        snapshot_value(&mut engine),
         before,
         "a malformed creation changes nothing"
     );
@@ -180,13 +152,7 @@ fn create_generated_registers_the_envelope_and_board_membership() {
 fn removing_a_gap_clears_every_alias_protecting_it() {
     let (mut engine, opened) = open((20.0, 0.0));
     let before = scene(engine.snapshot());
-    let candidates = before
-        .board_outline_scenes
-        .iter()
-        .find(|scene| scene.board_id == "board")
-        .unwrap()
-        .gaps
-        .clone();
+    let candidates = board_gaps(&before);
     assert_eq!(
         candidates.len(),
         2,
@@ -201,38 +167,32 @@ fn removing_a_gap_clears_every_alias_protecting_it() {
     let first = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "set-protected-gap": {
+        board_op(
+            "board",
+            serde_json::json!({ "set-protected-gap": {
                 "gap_id": "gap-alias-a", "points": points
-            } },
-            "seed": 100
-        }),
+            } }),
+            100,
+        ),
     );
     let second = edit(
         &mut engine,
         first.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "set-protected-gap": {
+        board_op(
+            "board",
+            serde_json::json!({ "set-protected-gap": {
                 "gap_id": "gap-alias-b", "points": points
-            } },
-            "seed": 101
-        }),
+            } }),
+            101,
+        ),
     );
     let accepted = document(&mut engine);
     assert_eq!(accepted.outline[0].keep_gap_ids().len(), 2);
     let protected = scene(engine.snapshot());
-    let candidate_now = protected
-        .board_outline_scenes
-        .iter()
-        .find(|scene| scene.board_id == "board")
-        .unwrap()
-        .gaps
-        .iter()
+    let candidate_now = board_gaps(&protected)
+        .into_iter()
         .find(|gap| gap.id == candidate_id)
-        .expect("the candidate is still derived")
-        .clone();
+        .expect("the candidate is still derived");
     assert!(candidate_now.protected);
     assert!(
         candidate_now
@@ -253,11 +213,11 @@ fn removing_a_gap_clears_every_alias_protecting_it() {
     let removed = edit(
         &mut engine,
         second.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "remove-protected-gap": { "gap_id": candidate_id } },
-            "seed": 102
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "remove-protected-gap": { "gap_id": candidate_id } }),
+            102,
+        ),
     );
     assert_eq!(
         removed.changed_ids,
@@ -271,12 +231,7 @@ fn removing_a_gap_clears_every_alias_protecting_it() {
     let accepted = document(&mut engine);
     assert!(accepted.outline[0].keep_gap_ids().is_empty());
     let after = scene(engine.snapshot());
-    let unrelated = after
-        .board_outline_scenes
-        .iter()
-        .find(|scene| scene.board_id == "board")
-        .unwrap()
-        .gaps
+    let unrelated = board_gaps(&after)
         .iter()
         .find(|gap| gap.id == candidate_id)
         .map(|gap| gap.protected);
@@ -290,7 +245,7 @@ fn removing_a_gap_clears_every_alias_protecting_it() {
 fn out_of_range_settings_are_refused_with_no_mutation() {
     let (mut engine, opened) = open((14.0, 0.0));
     let created = create_refined(&mut engine, opened.revision);
-    let before = serde_json::to_value(document(&mut engine)).unwrap();
+    let before = snapshot_value(&mut engine);
     let cases = [
         ("set-margin", "margin", -1.0),
         ("set-size", "size", -1.0),
@@ -322,7 +277,7 @@ fn out_of_range_settings_are_refused_with_no_mutation() {
         }
     }
     assert_eq!(
-        serde_json::to_value(document(&mut engine)).unwrap(),
+        snapshot_value(&mut engine),
         before,
         "a refused setting changes nothing"
     );
@@ -337,11 +292,11 @@ fn a_fixed_versions_base_contour_cannot_be_removed() {
     let copied = edit(
         &mut engine,
         created.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "board" },
-            "change": { "copy": { "version_id": "fixed", "name": "Fixed" } },
-            "seed": 91
-        }),
+        board_op(
+            "board",
+            serde_json::json!({ "copy": { "version_id": "fixed", "name": "Fixed" } }),
+            91,
+        ),
     );
     // A perimeter edit turns the copy's envelope into a plain polygon contour.
     let envelope = version_of(&document(&mut engine), "fixed")
@@ -357,11 +312,11 @@ fn a_fixed_versions_base_contour_cannot_be_removed() {
     let edited = edit(
         &mut engine,
         copied.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "fixed" },
-            "change": { "edit-feature-perimeter": { "feature_id": envelope, "points": ring } },
-            "seed": 92
-        }),
+        version_op(
+            "fixed",
+            serde_json::json!({ "edit-feature-perimeter": { "feature_id": envelope, "points": ring } }),
+            92,
+        ),
     );
     let accepted = document(&mut engine);
     let base = version_of(&accepted, "fixed").unwrap().geometry.features[0].clone();
@@ -373,18 +328,18 @@ fn a_fixed_versions_base_contour_cannot_be_removed() {
     let refused = reply(
         &mut engine,
         edited.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "fixed" },
-            "change": { "remove-feature": { "feature_id": base.id() } },
-            "seed": 93
-        }),
+        version_op(
+            "fixed",
+            serde_json::json!({ "remove-feature": { "feature_id": base.id() } }),
+            93,
+        ),
     );
     let Err(message) = refused else {
         panic!("the base contour must not be removable");
     };
     assert!(message.contains("base outline feature"), "{message}");
     assert_eq!(
-        serde_json::to_value(document(&mut engine)).unwrap(),
+        snapshot_value(&mut engine),
         before,
         "a refused removal changes nothing"
     );

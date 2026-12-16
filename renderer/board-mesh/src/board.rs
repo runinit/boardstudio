@@ -506,6 +506,14 @@ fn omit_sequential_indices(positions_len: usize, indices: Vec<u32>) -> Option<Ve
     }
 }
 
+fn hash_points(hash: &mut impl std::hash::Hasher, points: &[[f32; 2]]) {
+    use std::hash::Hash;
+    points.len().hash(hash);
+    for p in points {
+        p.map(f32::to_bits).hash(hash);
+    }
+}
+
 pub fn board_input_fingerprint(
     board: &BoardGeometryInput<'_>,
     board_style: &str,
@@ -522,17 +530,11 @@ pub fn board_input_fingerprint(
     board.contours.len().hash(&mut hash);
     for contour in board.contours {
         contour.hole.hash(&mut hash);
-        contour.points.len().hash(&mut hash);
-        for p in contour.points {
-            p.map(f32::to_bits).hash(&mut hash);
-        }
+        hash_points(&mut hash, contour.points);
     }
     board.holes.len().hash(&mut hash);
     for hole in board.holes {
-        hole.len().hash(&mut hash);
-        for p in hole {
-            p.map(f32::to_bits).hash(&mut hash);
-        }
+        hash_points(&mut hash, hole);
     }
     board.surfaces.len().hash(&mut hash);
     for surface in board.surfaces {
@@ -542,17 +544,29 @@ pub fn board_input_fingerprint(
         surface.text.hash(&mut hash);
         surface.rotation.to_bits().hash(&mut hash);
         surface.text_size.to_bits().hash(&mut hash);
-        surface.points.len().hash(&mut hash);
-        for p in surface.points {
-            p.map(f32::to_bits).hash(&mut hash);
-        }
+        hash_points(&mut hash, surface.points);
     }
     hash.finish()
+}
+
+/// Test-only filled copper-style surface shared with the wire round-trip tests.
+#[cfg(test)]
+pub(crate) fn filled_surface<'a>(layer: &'a str, points: &'a [[f32; 2]]) -> BoardSurfaceInput<'a> {
+    BoardSurfaceInput {
+        layer,
+        points,
+        width: 0.0,
+        filled: true,
+        text: "",
+        rotation: 0.0,
+        text_size: 0.0,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::{circle_points, ellipse_points};
 
     #[test]
     fn build_board_local_geometry_produces_body_edges_selection_and_layers() {
@@ -565,15 +579,7 @@ mod tests {
             hole: false,
         }];
         let surfaces = [
-            BoardSurfaceInput {
-                layer: "F.Cu",
-                points: &pad,
-                width: 0.0,
-                filled: true,
-                text: "",
-                rotation: 0.0,
-                text_size: 0.0,
-            },
+            filled_surface("F.Cu", &pad),
             BoardSurfaceInput {
                 layer: "F.SilkS",
                 points: &trace,
@@ -624,15 +630,7 @@ mod tests {
             points: &outline,
             hole: false,
         }];
-        let surfaces = ["F.Cu", "F.Mask"].map(|layer| BoardSurfaceInput {
-            layer,
-            points: &pad,
-            width: 0.0,
-            filled: true,
-            text: "",
-            rotation: 0.0,
-            text_size: 0.0,
-        });
+        let surfaces = ["F.Cu", "F.Mask"].map(|layer| filled_surface(layer, &pad));
         let holes: [Vec<[f32; 2]>; 0] = [];
         let input = BoardGeometryInput {
             thickness: 1.6,
@@ -667,15 +665,7 @@ mod tests {
             hole: false,
         }];
         let holes: [Vec<[f32; 2]>; 0] = [];
-        let make_surface = |layer| BoardSurfaceInput {
-            layer,
-            points: &pad,
-            width: 0.0,
-            filled: true,
-            text: "",
-            rotation: 0.0,
-            text_size: 0.0,
-        };
+        let make_surface = |layer| filled_surface(layer, &pad);
         let build = |layers: &[&'static str]| {
             let surfaces: Vec<_> = layers.iter().map(|&l| make_surface(l)).collect();
             build_board_local_geometry(
@@ -730,15 +720,7 @@ mod tests {
         let build = |layers: &[&'static str]| {
             let surfaces: Vec<BoardSurfaceInput<'_>> = layers
                 .iter()
-                .map(|layer| BoardSurfaceInput {
-                    layer,
-                    points: &pad,
-                    width: 0.0,
-                    filled: true,
-                    text: "",
-                    rotation: 0.0,
-                    text_size: 0.0,
-                })
+                .map(|layer| filled_surface(layer, &pad))
                 .collect();
             build_board_local_geometry(
                 &BoardGeometryInput {
@@ -797,19 +779,6 @@ mod tests {
             }
         }
 
-        fn circle(center: [f32; 2], radius: f32, points: usize) -> Vec<[f32; 2]> {
-            ellipse(center, radius, radius, points)
-        }
-
-        fn ellipse(center: [f32; 2], rx: f32, ry: f32, points: usize) -> Vec<[f32; 2]> {
-            (0..points)
-                .map(|i| {
-                    let angle = 2.0 * std::f32::consts::PI * i as f32 / points as f32;
-                    [center[0] + rx * angle.cos(), center[1] + ry * angle.sin()]
-                })
-                .collect()
-        }
-
         const ROWS: usize = 25;
         const COLS: usize = 25;
         const PITCH: f32 = 19.05;
@@ -823,6 +792,19 @@ mod tests {
         let mut surface_points: Vec<Vec<[f32; 2]>> = Vec::new();
         // (surface index, layer, filled, text, rotation, text_size, width)
         let mut surface_meta: Vec<(usize, &'static str, bool, String, f32, f32, f32)> = Vec::new();
+        let mut push_surface =
+            |points: Vec<[f32; 2]>, layer: &'static str, text: String, text_size: f32| {
+                surface_points.push(points);
+                surface_meta.push((
+                    surface_points.len() - 1,
+                    layer,
+                    true,
+                    text,
+                    0.0,
+                    text_size,
+                    0.0,
+                ));
+            };
         // Rect pads arrive as 68-point rings with 4 distinct corners and
         // runs of duplicate points; replicate the shape lyon actually sees.
         let padded_quad = |center: [f32; 2], half: f32| {
@@ -850,7 +832,7 @@ mod tests {
                     (2.5, -4.0, 0.4),
                     (0.0, 5.0, 0.75),
                 ] {
-                    hole_rings.push(circle([cx + dx, cy + dy], radius, 68));
+                    hole_rings.push(circle_points([cx + dx, cy + dy], radius, 68));
                 }
                 // Hole-free SMD diode quads (copper + mask).
                 for (dx, dy, layer) in [
@@ -859,57 +841,36 @@ mod tests {
                     (-2.5, 2.5, "F.Mask"),
                     (2.5, 2.5, "F.Mask"),
                 ] {
-                    surface_points.push(padded_quad([cx + dx, cy + dy], 0.85));
-                    surface_meta.push((
-                        surface_points.len() - 1,
+                    push_surface(
+                        padded_quad([cx + dx, cy + dy], 0.85),
                         layer,
-                        true,
                         String::new(),
                         0.0,
-                        0.0,
-                        0.0,
-                    ));
+                    );
                 }
                 // One hole-free silk outline per key.
-                surface_points.push(ellipse([cx, cy - 1.0], 3.5, 2.0, 40));
-                surface_meta.push((
-                    surface_points.len() - 1,
+                push_surface(
+                    ellipse_points([cx, cy - 1.0], 3.5, 2.0, 40),
                     "F.SilkS",
-                    true,
                     String::new(),
                     0.0,
-                    0.0,
-                    0.0,
-                ));
+                );
                 // One silkscreen refdes per key.
-                surface_points.push(vec![[cx, cy + 8.0]]);
-                surface_meta.push((
-                    surface_points.len() - 1,
+                push_surface(
+                    vec![[cx, cy + 8.0]],
                     "F.SilkS",
-                    true,
                     format!("D{}", row * COLS + col),
-                    0.0,
                     1.0,
-                    0.0,
-                ));
+                );
             }
         }
         // Controller thru-hole pins: annular front/back rings with drills.
         for i in 0..24 {
             let x = 480.0 + (i % 6) as f32 * 2.0;
             let y = 440.0 + (i / 6) as f32 * 2.0;
-            hole_rings.push(circle([x, y], 0.5, 68));
+            hole_rings.push(circle_points([x, y], 0.5, 68));
             for layer in ["F.Cu", "B.Cu", "F.Mask", "B.Mask"] {
-                surface_points.push(circle([x, y], 0.85, 68));
-                surface_meta.push((
-                    surface_points.len() - 1,
-                    layer,
-                    true,
-                    String::new(),
-                    0.0,
-                    0.0,
-                    0.0,
-                ));
+                push_surface(circle_points([x, y], 0.85, 68), layer, String::new(), 0.0);
             }
         }
         let contours = [BoardContourInput {
@@ -957,22 +918,16 @@ mod tests {
                 geometry.feature_edge_starts.len(),
                 geometry.feature_edge_ends.len()
             );
-            let body_tris = geometry
-                .body
-                .indices
-                .as_ref()
-                .map_or(geometry.body.positions.len() / 3, |indices| {
-                    indices.len() / 3
-                });
+            let tris = |positions: usize, indices: &Option<Vec<u32>>| {
+                indices
+                    .as_ref()
+                    .map_or(positions / 3, |indices| indices.len() / 3)
+            };
+            let body_tris = tris(geometry.body.positions.len(), &geometry.body.indices);
             let print_tris: usize = geometry
                 .print_layers
                 .iter()
-                .map(|layer| {
-                    layer
-                        .indices
-                        .as_ref()
-                        .map_or(layer.positions.len() / 3, |indices| indices.len() / 3)
-                })
+                .map(|layer| tris(layer.positions.len(), &layer.indices))
                 .sum();
             // Tessellation is deterministic: pin exact counts so any
             // triangulation, clipping or cache change shows up here.

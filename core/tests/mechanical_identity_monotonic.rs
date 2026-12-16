@@ -8,8 +8,8 @@ use crate::support::session::{
     sparse_mechanical_doc,
 };
 use boardstudio_core::mechanical::change::{
-    CriticalFitChange, HardwareChange, MechanicalChange, MechanicalHardwareTextField, MountChange,
-    MountCollection, OpeningChange,
+    CriticalFitChange, HardwareChange, MechanicalChange, MechanicalHardwareTextField,
+    MechanicalTarget, MountChange, MountCollection, OpeningChange,
 };
 use boardstudio_core::model::*;
 
@@ -72,6 +72,23 @@ fn remove_identity(kind: &str, id: String) -> MechanicalChange {
 
 type IdentityList = fn(&ProjectDoc) -> Vec<String>;
 
+fn add_opening(engine: &mut Session, target: MechanicalTarget) -> String {
+    one_id(
+        &engine.commit_mechanical(target, MechanicalChange::Opening(OpeningChange::Add)),
+        "opening-",
+    )
+}
+
+fn add_vertex(engine: &mut Session, target: MechanicalTarget, opening_id: String) -> String {
+    one_id(
+        &engine.commit_mechanical(
+            target,
+            MechanicalChange::Opening(OpeningChange::AddVertex { opening_id }),
+        ),
+        "vertex-",
+    )
+}
+
 fn replace_identity(
     engine: &mut Session,
     label: &str,
@@ -94,40 +111,19 @@ fn replace_identity(
 #[test]
 fn remove_and_add_assigns_a_fresh_identity_for_all_five_kinds() {
     // Opening.
-    let mut engine = Session::default();
-    assert!(engine.open(unibody()).is_ok());
-    let first = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let (mut engine, _, _) = Session::opened(unibody());
+    let first = add_opening(&mut engine, board_target());
     let _ = engine.commit_mechanical(
         board_target(),
         MechanicalChange::Opening(OpeningChange::Remove {
             opening_id: first.clone(),
         }),
     );
-    let second = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let second = add_opening(&mut engine, board_target());
     assert_ne!(second, first);
 
     // Vertex.
-    let vertex_first = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::AddVertex {
-                opening_id: second.clone(),
-            }),
-        ),
-        "vertex-",
-    );
+    let vertex_first = add_vertex(&mut engine, board_target(), second.clone());
     let _ = engine.commit_mechanical(
         board_target(),
         MechanicalChange::Opening(OpeningChange::RemoveVertex {
@@ -135,13 +131,7 @@ fn remove_and_add_assigns_a_fresh_identity_for_all_five_kinds() {
             vertex_id: vertex_first.clone(),
         }),
     );
-    let vertex_second = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::AddVertex { opening_id: second }),
-        ),
-        "vertex-",
-    );
+    let vertex_second = add_vertex(&mut engine, board_target(), second);
     assert_ne!(vertex_second, vertex_first);
 
     // Critical fit, hardware and mount.
@@ -162,8 +152,7 @@ fn remove_and_add_assigns_a_fresh_identity_for_all_five_kinds() {
             (|document: &ProjectDoc| mechanical_ids(document, "mount")) as IdentityList,
         ),
     ] {
-        let mut engine = Session::default();
-        assert!(engine.open(unibody()).is_ok());
+        let (mut engine, _, _) = Session::opened(unibody());
         replace_identity(&mut engine, label, add, ids);
     }
 }
@@ -200,8 +189,7 @@ fn add_undo_add_assigns_a_fresh_identity_for_all_five_kinds() {
         ),
     ];
     for (label, add, ids) in cases {
-        let mut engine = Session::default();
-        assert!(engine.open(unibody()).is_ok());
+        let (mut engine, _, _) = Session::opened(unibody());
         if label == "vertex" {
             let _ = engine
                 .commit_mechanical(
@@ -214,10 +202,7 @@ fn add_undo_add_assigns_a_fresh_identity_for_all_five_kinds() {
             .commit_mechanical(board_target(), add.clone())
             .unwrap();
         let first = ids(&engine.snapshot()).pop().unwrap();
-        match engine.undo() {
-            Ok(_) => {}
-            other => panic!("undo failed: {other:?}"),
-        }
+        engine.undo().unwrap();
         let _ = engine.commit_mechanical(board_target(), add).unwrap();
         let second = ids(&engine.snapshot()).pop().unwrap();
         assert_ne!(second, first, "{label} reused an undone identity");
@@ -226,22 +211,9 @@ fn add_undo_add_assigns_a_fresh_identity_for_all_five_kinds() {
 
 #[test]
 fn owners_keep_separate_counters_and_survive_disable_reenable() {
-    let mut engine = Session::default();
-    assert!(engine.open(paired_owners()).is_ok());
-    let left_first = one_id(
-        &engine.commit_mechanical(
-            instance_target("left"),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
-    let right_first = one_id(
-        &engine.commit_mechanical(
-            instance_target("right"),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let (mut engine, _, _) = Session::opened(paired_owners());
+    let left_first = add_opening(&mut engine, instance_target("left"));
+    let right_first = add_opening(&mut engine, instance_target("right"));
     assert_eq!(left_first, "opening-1");
     assert_eq!(right_first, "opening-1", "owners must not share a counter");
 
@@ -251,24 +223,12 @@ fn owners_keep_separate_counters_and_survive_disable_reenable() {
     let _ = engine
         .commit_mechanical(instance_target("left"), MechanicalChange::Enable)
         .unwrap();
-    let left_next = one_id(
-        &engine.commit_mechanical(
-            instance_target("left"),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let left_next = add_opening(&mut engine, instance_target("left"));
     assert_ne!(
         left_next, left_first,
         "disable/re-enable reused an identity"
     );
-    let right_next = one_id(
-        &engine.commit_mechanical(
-            instance_target("right"),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let right_next = add_opening(&mut engine, instance_target("right"));
     assert_ne!(right_next, right_first);
 }
 
@@ -338,8 +298,7 @@ fn sparse_imported_ids_seed_allocation_and_max_identities_exhaust_cleanly() {
     ] {
         let mut document = unibody();
         mutate(document.mechanical.as_mut().unwrap());
-        let mut engine = Session::default();
-        assert!(engine.open(document).is_ok());
+        let (mut engine, _, _) = Session::opened(document);
         let _ = engine.commit_mechanical(board_target(), add).unwrap();
         let added = ids(&engine.snapshot()).pop().unwrap();
         assert_eq!(added, expected, "{label}: {added}");
@@ -401,8 +360,7 @@ fn sparse_imported_ids_seed_allocation_and_max_identities_exhaust_cleanly() {
     ] {
         let mut document = unibody();
         mutate(document.mechanical.as_mut().unwrap());
-        let mut engine = Session::default();
-        assert!(engine.open(document).is_ok());
+        let (mut engine, _, _) = Session::opened(document);
         let _ = engine
             .commit_mechanical(board_target(), add.clone())
             .unwrap();
@@ -420,8 +378,7 @@ fn sparse_imported_ids_seed_allocation_and_max_identities_exhaust_cleanly() {
     // An imported counter advances MAX-1 -> MAX -> exhaustion.
     let mut document = unibody();
     document.mechanical.as_mut().unwrap().next_opening_identity = u64::MAX - 1;
-    let mut engine = Session::default();
-    assert!(engine.open(document).is_ok());
+    let (mut engine, _, _) = Session::opened(document);
     let _ = engine
         .commit_mechanical(
             board_target(),
@@ -449,8 +406,7 @@ fn sparse_imported_ids_seed_allocation_and_max_identities_exhaust_cleanly() {
         height: 1.0,
         next_vertex_identity: 0,
     }]);
-    let mut engine = Session::default();
-    assert!(engine.open(document).is_ok());
+    let (mut engine, _, _) = Session::opened(document);
     let refused = engine.commit_mechanical(
         board_target(),
         MechanicalChange::Opening(OpeningChange::Add),
@@ -490,8 +446,7 @@ fn exhausted_reservations_do_not_reopen_after_disable_reenable() {
         next_vertex_identity: 4,
     }]);
     left.mechanical.as_mut().unwrap().next_opening_identity = u64::MAX;
-    let mut engine = Session::default();
-    assert!(engine.open(document).is_ok());
+    let (mut engine, _, _) = Session::opened(document);
     let _ = engine
         .commit_mechanical(instance_target("left"), MechanicalChange::Disable)
         .unwrap();
@@ -509,15 +464,8 @@ fn exhausted_reservations_do_not_reopen_after_disable_reenable() {
 
 #[test]
 fn failed_open_keeps_reservations_and_successful_open_starts_a_new_session() {
-    let mut engine = Session::default();
-    assert!(engine.open(unibody()).is_ok());
-    let first = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let (mut engine, _, _) = Session::opened(unibody());
+    let first = add_opening(&mut engine, board_target());
 
     // A failed explicit Open must not reset the document session.
     let mut duplicate = unibody();
@@ -527,24 +475,12 @@ fn failed_open_keeps_reservations_and_successful_open_starts_a_new_session() {
     let reply = engine.open(duplicate);
     assert!(reply.is_err());
 
-    let second = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let second = add_opening(&mut engine, board_target());
     assert_ne!(second, first, "a failed Open reset the reservation");
 
     // A successful explicit Open is a new session: imported/live ids seed it.
     assert!(engine.open(unibody()).is_ok());
-    let reset = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let reset = add_opening(&mut engine, board_target());
     assert_eq!(reset, "opening-1");
 }
 
@@ -567,41 +503,19 @@ fn stored_instance_reservations_seed_re_enabled_allocation() {
         next_hardware_identity: 1,
         next_mount_identity: 1,
     });
-    let mut engine = Session::default();
-    assert!(engine.open(document).is_ok());
+    let (mut engine, _, _) = Session::opened(document);
     let _ = engine
         .commit_mechanical(instance_target("left"), MechanicalChange::Enable)
         .unwrap();
-    let opening = one_id(
-        &engine.commit_mechanical(
-            instance_target("left"),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let opening = add_opening(&mut engine, instance_target("left"));
     assert_eq!(opening, "opening-9");
 }
 
 #[test]
 fn stale_setters_cannot_change_a_replacement_for_all_five_kinds() {
-    let mut engine = Session::default();
-    assert!(engine.open(unibody()).is_ok());
-    let opening_first = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
-    let vertex_first = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::AddVertex {
-                opening_id: opening_first.clone(),
-            }),
-        ),
-        "vertex-",
-    );
+    let (mut engine, _, _) = Session::opened(unibody());
+    let opening_first = add_opening(&mut engine, board_target());
+    let vertex_first = add_vertex(&mut engine, board_target(), opening_first.clone());
     let _ = engine.commit_mechanical(
         board_target(),
         MechanicalChange::Opening(OpeningChange::RemoveVertex {
@@ -615,22 +529,8 @@ fn stale_setters_cannot_change_a_replacement_for_all_five_kinds() {
             opening_id: opening_first.clone(),
         }),
     );
-    let opening_second = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
-    let vertex_second = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::AddVertex {
-                opening_id: opening_second.clone(),
-            }),
-        ),
-        "vertex-",
-    );
+    let opening_second = add_opening(&mut engine, board_target());
+    let vertex_second = add_vertex(&mut engine, board_target(), opening_second.clone());
     assert_ne!(opening_second, opening_first);
     assert_ne!(vertex_second, vertex_first);
 
@@ -697,55 +597,20 @@ fn stale_setters_cannot_change_a_replacement_for_all_five_kinds() {
 
 #[test]
 fn redo_and_undo_of_configuration_creation_keep_high_water_marks() {
-    let mut engine = Session::default();
-    assert!(engine.open(unibody()).is_ok());
-    let first = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
-    match engine.undo() {
-        Ok(_) => {}
-        other => panic!("undo failed: {other:?}"),
-    }
-    match engine.redo() {
-        Ok(_) => {}
-        other => panic!("redo failed: {other:?}"),
-    }
-    let after_redo = one_id(
-        &engine.commit_mechanical(
-            board_target(),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let (mut engine, _, _) = Session::opened(unibody());
+    let first = add_opening(&mut engine, board_target());
+    engine.undo().unwrap();
+    engine.redo().unwrap();
+    let after_redo = add_opening(&mut engine, board_target());
     assert_ne!(after_redo, first, "redo reused an identity");
 
-    let mut engine = Session::default();
-    assert!(engine.open(paired_owners()).is_ok());
-    let left_first = one_id(
-        &engine.commit_mechanical(
-            instance_target("left"),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    let (mut engine, _, _) = Session::opened(paired_owners());
+    let left_first = add_opening(&mut engine, instance_target("left"));
     let _ = engine
         .commit_mechanical(instance_target("left"), MechanicalChange::Disable)
         .unwrap();
-    match engine.undo() {
-        Ok(_) => {}
-        other => panic!("undo failed: {other:?}"),
-    }
-    let after_undo = one_id(
-        &engine.commit_mechanical(
-            instance_target("left"),
-            MechanicalChange::Opening(OpeningChange::Add),
-        ),
-        "opening-",
-    );
+    engine.undo().unwrap();
+    let after_undo = add_opening(&mut engine, instance_target("left"));
     assert_ne!(
         after_undo, left_first,
         "undo of creation reused an identity"
@@ -797,8 +662,7 @@ fn max_counter_sentinels_are_refused_for_all_five_namespaces() {
     ] {
         let mut document = unibody();
         mutate(document.mechanical.as_mut().unwrap());
-        let mut engine = Session::default();
-        assert!(engine.open(document).is_ok());
+        let (mut engine, _, _) = Session::opened(document);
         let accepted = engine.snapshot();
         let refused = engine.commit_mechanical(board_target(), add);
         assert!(

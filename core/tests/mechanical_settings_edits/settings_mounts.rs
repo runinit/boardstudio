@@ -8,10 +8,7 @@ fn mount_collections_keep_explicit_empty_and_initialize_absent_ones() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 3.0,
-            },
+            session::dimension_change(MechanicalDimension::WallThickness, 3.0),
         )
         .closure_mounts,
         Some(vec![]),
@@ -429,22 +426,8 @@ fn method_mount_style_and_frame_switches_apply() {
 fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
     let mut doc = document();
     doc.mechanical.as_mut().unwrap().part_processes = Some(vec![
-        MechanicalPartProcess {
-            part_id: "plate".into(),
-            method: PlateMethod::Printed,
-            material: "ABS".into(),
-            thickness: Some(1.5),
-            profile: None,
-            constraints_version: "2026-09-24".into(),
-        },
-        MechanicalPartProcess {
-            part_id: "bottom".into(),
-            method: PlateMethod::Printed,
-            material: "PLA".into(),
-            thickness: Some(3.0),
-            profile: None,
-            constraints_version: "2026-09-24".into(),
-        },
+        part_process("plate", PlateMethod::Printed, "ABS", Some(1.5)),
+        part_process("bottom", PlateMethod::Printed, "PLA", Some(3.0)),
     ]);
 
     assert_eq!(
@@ -515,30 +498,15 @@ fn plate_process_thickness_matches_the_dimension_route_and_foam_default() {
     {
         let mechanical = base.mechanical.as_mut().unwrap();
         mechanical.plate_foam_thickness = default_plate_foam_thickness(3.5);
-        mechanical.profiles.push(MechanicalPartProfile {
-            source_geometry: None,
-            pcb_holes: None,
-            clearance_volumes: None,
-            openings: None,
-            clearances: None,
-            supported_thickness: None,
-            switch_family: Some(MechanicalSwitchFamily::Mx),
-            socket: None,
-            socket_layout: None,
-            underside_purpose: None,
-            definition_id: "mx-switch".into(),
-            source: "fixture MX profile".into(),
-            cutouts: vec![],
-            plate_to_pcb: 3.5,
-        });
-        mechanical.part_processes = Some(vec![MechanicalPartProcess {
-            part_id: "plate".into(),
-            method: PlateMethod::Printed,
-            material: "PLA".into(),
-            thickness: Some(1.5),
-            profile: None,
-            constraints_version: "2026-09-24".into(),
-        }]);
+        mechanical
+            .profiles
+            .push(part_profile("mx-switch", "fixture MX profile"));
+        mechanical.part_processes = Some(vec![part_process(
+            "plate",
+            PlateMethod::Printed,
+            "PLA",
+            Some(1.5),
+        )]);
     }
 
     let mut process_route = base.clone();
@@ -553,10 +521,7 @@ fn plate_process_thickness_matches_the_dimension_route_and_foam_default() {
     .unwrap();
     apply_change(
         &mut dimension_route,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::PlateThickness,
-            value: 2.5,
-        },
+        session::dimension_change(MechanicalDimension::PlateThickness, 2.5),
     )
     .unwrap();
 
@@ -586,19 +551,18 @@ fn plate_process_thickness_matches_the_dimension_route_and_foam_default() {
 fn switch_profile_assignment_and_family_change_apply() {
     let mut doc = document();
     doc.boards[0].part_ids = vec!["sw".into()];
-    doc.definitions.push(part_definition(
+    add_defined_part(
+        &mut doc,
+        "sw",
         "switch-mx",
         PartKind::Switch,
         Some(mx_generator()),
-    ));
-    doc.parts.push(part("sw", "switch-mx", None));
+        None,
+    );
 
     let changed = apply_change(
         &mut doc,
-        MechanicalChange::Profile(ProfileChange::AssignSwitch {
-            definition_id: "switch-mx".into(),
-            family: MechanicalSwitchFamily::ChocV1,
-        }),
+        assign_switch("switch-mx", MechanicalSwitchFamily::ChocV1),
     )
     .unwrap();
     assert_eq!(changed, vec!["board", "switch-mx"]);
@@ -614,10 +578,7 @@ fn switch_profile_assignment_and_family_change_apply() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::Profile(ProfileChange::AssignSwitch {
-                definition_id: "switch-mx".into(),
-                family: MechanicalSwitchFamily::ChocV1,
-            }),
+            assign_switch("switch-mx", MechanicalSwitchFamily::ChocV1),
         )
         .unwrap_err()
         .contains("already assigned")

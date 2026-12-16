@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use boardstudio_core::artifact::kicad;
 use boardstudio_core::generators;
-use boardstudio_core::model::{ExportTarget, PartDefinition, PrepareExportRequest, ProjectDoc};
+use boardstudio_core::model::{
+    ArtifactError, ExportTarget, PartDefinition, PrepareExportRequest, ProjectDoc,
+};
 use serde_json::{Value, json};
 
 fn definitions() -> Vec<PartDefinition> {
@@ -66,16 +68,35 @@ fn request(
     }
 }
 
+fn main_board_target() -> ExportTarget {
+    ExportTarget::Board {
+        board_id: "main".into(),
+    }
+}
+
+fn main_board_request(doc: ProjectDoc, paths: BTreeMap<String, String>) -> PrepareExportRequest {
+    request(doc, main_board_target(), paths)
+}
+
+fn assert_error_contains(error: &ArtifactError, needle: &str) {
+    assert!(error.message.contains(needle), "{}", error.message);
+}
+
+fn export_placed(item: &PartDefinition, placed: &Value, nets: &[Value]) -> String {
+    let paths = model_paths(&[(item, Some(placed))]);
+    export_board(
+        project(
+            std::slice::from_ref(item),
+            std::slice::from_ref(placed),
+            nets,
+        ),
+        paths,
+    )
+}
+
 fn export_board(doc: ProjectDoc, paths: BTreeMap<String, String>) -> String {
     let name = doc.boards[0].name.clone();
-    let artifact = kicad::export(request(
-        doc,
-        ExportTarget::Board {
-            board_id: "main".into(),
-        },
-        paths,
-    ))
-    .expect("export board");
+    let artifact = kicad::export(main_board_request(doc, paths)).expect("export board");
     artifact
         .files
         .into_iter()
@@ -161,9 +182,7 @@ fn part_null_selects_the_declared_default_and_non_null_override_wins() {
         .insert("hotswap".into(), json!(false));
     let pads = |overrides: Value| {
         let placed = part(&mx, "sw", 0.0, "front", overrides);
-        let paths = model_paths(&[(&mx, Some(&placed))]);
-        let doc = project(std::slice::from_ref(&mx), &[placed], &[]);
-        export_board(doc, paths).matches("(pad ").count()
+        export_placed(&mx, &placed, &[]).matches("(pad ").count()
     };
     let inherited = pads(json!({}));
     let masked = pads(json!({ "hotswap": null }));
@@ -231,8 +250,7 @@ fn exports_zone_text_and_route_as_board_objects() {
 fn upgrades_legacy_vendor_arcs() {
     let item = definition("infused-kim/nice_view");
     let placed = part(&item, "part", 0.0, "front", json!({}));
-    let paths = model_paths(&[(&item, Some(&placed))]);
-    let board = export_board(project(&[item], &[placed], &[]), paths);
+    let board = export_placed(&item, &placed, &[]);
     assert!(
         board.contains("(fp_arc (start ") && board.contains("(mid "),
         "arcs are upgraded to start/mid/end"
@@ -272,15 +290,7 @@ fn every_bundled_generator_exports_a_board_kicad_parses() {
         .iter()
         .filter_map(|item| {
             let placed = part(item, "part", 0.0, "front", json!({}));
-            let paths = model_paths(&[(item, Some(&placed))]);
-            let alone = export_board(
-                project(
-                    std::slice::from_ref(item),
-                    std::slice::from_ref(&placed),
-                    &[],
-                ),
-                paths,
-            );
+            let alone = export_placed(item, &placed, &[]);
             (!kicad_parses(&alone)).then(|| item.generator.as_ref().unwrap().source.clone())
         })
         .collect();
@@ -336,21 +346,8 @@ fn generator_failures_reach_the_caller_with_their_text() {
     let keepout = definition("ceoloide/utility_keepout_zone");
     let placed = part(&keepout, "zone", 0.0, "front", json!({ "hatch_pitch": 3 }));
     let doc = project(&[keepout], &[placed], &[]);
-    let error = kicad::export(request(
-        doc,
-        ExportTarget::Board {
-            board_id: "main".into(),
-        },
-        BTreeMap::new(),
-    ))
-    .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("hatch_pitch must be a positive number below 2mm"),
-        "{}",
-        error.message
-    );
+    let error = kicad::export(main_board_request(doc, BTreeMap::new())).unwrap_err();
+    assert_error_contains(&error, "hatch_pitch must be a positive number below 2mm");
 }
 
 fn text_values(forms: &[generators::Expr], head: &str, kind: Option<&str>) -> Vec<String> {
@@ -422,14 +419,8 @@ fn exports_quoted_generator_text_and_active_labels_for_kicad() {
     ];
     let document = project(&[text, other, pads, smd], &parts, &[]);
     let board = export_board(document.clone(), BTreeMap::new());
-    let preview = kicad::preview(request(
-        document,
-        ExportTarget::Board {
-            board_id: "main".into(),
-        },
-        BTreeMap::new(),
-    ))
-    .expect("preview board");
+    let preview =
+        kicad::preview(main_board_request(document, BTreeMap::new())).expect("preview board");
 
     let forms = generators::parse_forms(&board).expect("exported board parses");
     let gr_text = text_values(&forms, "gr_text", None);
@@ -481,21 +472,12 @@ fn rejects_unsupported_control_text_in_generator_output() {
         "front",
         json!({ "text": "bad\u{1}text" }),
     );
-    let error = kicad::export(request(
+    let error = kicad::export(main_board_request(
         project(&[text], &[part], &[]),
-        ExportTarget::Board {
-            board_id: "main".into(),
-        },
         BTreeMap::new(),
     ))
     .expect_err("control text must be refused");
-    assert!(
-        error
-            .message
-            .contains("KiCad text contains a control character"),
-        "{}",
-        error.message
-    );
+    assert_error_contains(&error, "KiCad text contains a control character");
 }
 
 #[test]
@@ -517,14 +499,7 @@ fn previews_rotated_generators_on_both_faces_with_models_and_copper() {
             placed["pose"] = json!({"at":{"x":12,"y":-8},"rotation":37});
             let paths = model_paths(&[(&item, Some(&placed))]);
             let doc = project(&[item], &[placed], &[]);
-            let preview = kicad::preview(request(
-                doc,
-                ExportTarget::Board {
-                    board_id: "main".into(),
-                },
-                paths,
-            ))
-            .unwrap();
+            let preview = kicad::preview(main_board_request(doc, paths)).unwrap();
             assert!(!preview.models.is_empty(), "{source} {side}");
             assert!(
                 preview
@@ -690,42 +665,29 @@ fn plated_mounting_hole_footprints_keep_their_exact_spelling() {
 #[test]
 fn plated_mounting_hole_refuses_numeric_strings_and_unmappable_nets() {
     let hole = definition("ceoloide/mounting_hole_plated");
-    let target = || ExportTarget::Board {
-        board_id: "main".into(),
-    };
     let placed = part(&hole, "h", 0.0, "front", json!({ "drill": "2.2" }));
-    let error = kicad::export(request(
+    let error = kicad::export(main_board_request(
         project(std::slice::from_ref(&hole), &[placed], &[]),
-        target(),
         BTreeMap::new(),
     ))
     .unwrap_err();
-    assert!(
-        error.message.contains("parameter drill must be a number"),
-        "{}",
-        error.message
-    );
+    assert_error_contains(&error, "parameter drill must be a number");
 
     // The pad's number is empty, so it keeps its normalized id but takes no net.
     assert_eq!(hole.pads[0].id, "pad-0");
     let placed = part(&hole, "h", 0.0, "front", json!({}));
     let nets =
         [json!({ "id": "gnd", "name": "GND", "pins": [{ "partId": "h", "padId": "pad-0" }] })];
-    let error = kicad::export(request(
+    let error = kicad::export(main_board_request(
         project(
             std::slice::from_ref(&hole),
             std::slice::from_ref(&placed),
             &nets,
         ),
-        target(),
         BTreeMap::new(),
     ))
     .unwrap_err();
-    assert!(
-        error.message.contains("unmappable Ergogen pad on part h"),
-        "{}",
-        error.message
-    );
+    assert_error_contains(&error, "unmappable Ergogen pad on part h");
 
     let mut doc = serde_json::to_value(project(&[hole], &[placed], &[])).unwrap();
     doc["definitions"][0]["kind"] = json!("bogus");

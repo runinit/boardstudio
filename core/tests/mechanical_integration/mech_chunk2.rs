@@ -70,13 +70,7 @@ fn an_ordinary_delete_of_a_linked_feature_removes_both_halves() {
         "a linked delete removes the relationship, not just one half"
     );
     for instance in ["left", "right"] {
-        let configuration = boardstudio_core::mechanical::effective_inputs(
-            &document,
-            &[],
-            &instance_target(instance),
-        )
-        .unwrap()
-        .configuration;
+        let configuration = instance_inputs(&document, instance).configuration;
         assert!(
             configuration
                 .mounts
@@ -116,10 +110,7 @@ fn accepted_contours_drive_absent_closure_mount_initialization() {
 
     let initialization = with_template(
         board_target(),
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: 3.0,
-        },
+        dimension_change(MechanicalDimension::WallThickness, 3.0),
     );
 
     let mut from_accepted = document.clone();
@@ -189,16 +180,11 @@ fn removing_a_paired_member_materializes_the_survivor_and_clears_the_pair() {
 
 #[test]
 fn a_topology_replacement_never_leaves_a_dangling_pair() {
-    use boardstudio_core::CoreEngine;
     use boardstudio_core::model::EditOperation;
 
     let document = linked_pair_document();
 
-    let mut engine = CoreEngine::new();
-    let accepted = match engine.open(document) {
-        Ok(CommittedScene { document, .. }) => document,
-        other => panic!("expected scene: {other:?}"),
-    };
+    let (mut engine, _, accepted) = open_engine(document);
 
     // The incoming document drops the right half but still lists the pair.
     let mut replacement = accepted.clone();
@@ -214,17 +200,13 @@ fn a_topology_replacement_never_leaves_a_dangling_pair() {
         "the incoming document still lists the pair"
     );
 
-    let replaced = match engine.commit_edit(fixture::commit(
-        "replace",
-        "replace",
-        accepted.revision,
+    let (_, replaced) = commit_edit(
+        &mut engine,
+        &accepted,
         EditOperation::ReplaceDocument {
             document: Box::new(replacement),
         },
-    )) {
-        Ok(CommittedScene { document, .. }) => document,
-        other => panic!("expected scene: {other:?}"),
-    };
+    );
 
     let hardware = replaced.hardware.as_ref().unwrap();
     assert_eq!(hardware.instances.len(), 1);
@@ -246,7 +228,6 @@ fn a_topology_replacement_never_leaves_a_dangling_pair() {
 
 #[test]
 fn a_valid_asymmetric_clash_is_retained_with_a_located_finding() {
-    use boardstudio_core::CoreEngine;
     use boardstudio_core::model::Scope;
 
     let mut document = conflicting_pair_document();
@@ -277,11 +258,7 @@ fn a_valid_asymmetric_clash_is_retained_with_a_located_finding() {
 
     // The accepted scene carries the same located finding, so readiness and the
     // export gates see accepted state rather than a transient assembly warning.
-    let mut engine = CoreEngine::new();
-    let scene = match engine.open(document.clone()) {
-        Ok(CommittedScene { scene, .. }) => scene,
-        other => panic!("expected scene: {other:?}"),
-    };
+    let (_, scene, _) = open_engine(document.clone());
     let located = scene
         .findings
         .iter()
@@ -323,10 +300,7 @@ fn a_valid_asymmetric_clash_is_retained_with_a_located_finding() {
         .unwrap()
         .mounts
         .retain(|mount| mount.id != "mount-encoder");
-    let control_findings =
-        boardstudio_core::mechanical::effective_inputs(&control, &[], &instance_target("right"))
-            .unwrap()
-            .findings;
+    let control_findings = instance_inputs(&control, "right").findings;
     assert!(
         control_findings.is_empty(),
         "the same pair without a local conflict reports nothing: {control_findings:?}"
@@ -457,8 +431,6 @@ fn disabling_a_paired_half_unlinks_it_and_keeps_the_other_half() {
 
 #[test]
 fn a_case_conflict_on_one_half_does_not_scope_to_the_other_half() {
-    use boardstudio_core::mechanical::effective_inputs;
-
     let mut document = conflicting_pair_document();
     link_pair(&mut document);
 
@@ -478,14 +450,7 @@ fn a_case_conflict_on_one_half_does_not_scope_to_the_other_half() {
         left.findings
     );
     // A board-scoped read still sees it, because the violation is on that board.
-    let board = effective_inputs(
-        &document,
-        &[],
-        &MechanicalTarget::Board {
-            board_id: "board".into(),
-        },
-    )
-    .unwrap();
+    let board = board_inputs(&document, &[], "board");
     assert!(!board.findings.is_empty());
 }
 
@@ -618,11 +583,25 @@ fn add_board_outline(document: &mut ProjectDoc, index: usize, center: Vec2, size
     });
 }
 
+fn split_cross_board_document() -> ProjectDoc {
+    let mut document = cross_board_closure_document();
+    document.hardware.as_mut().unwrap().topology = HardwareTopology::Split;
+    for index in 0..document.boards.len() {
+        add_board_outline(
+            &mut document,
+            index,
+            Vec2 { x: 4.0, y: 0.0 },
+            Vec2 { x: 160.0, y: 120.0 },
+        );
+    }
+    document
+}
+
 #[test]
 fn a_linked_gasket_support_is_generated_on_the_destination_layout() {
     use boardstudio_core::mechanical::inputs::effective_document;
     use boardstudio_core::mechanical::resolve;
-    use boardstudio_core::model::{Layout, PartKind};
+    use boardstudio_core::model::PartKind;
 
     for internal in [false, true] {
         let (mut document, mut accepted) = gasket_pair("board-left", "board-right", (80.0, 60.0));
@@ -648,14 +627,13 @@ fn a_linked_gasket_support_is_generated_on_the_destination_layout() {
             let board = &mut document.boards[index];
             board.part_ids.push(part_id.clone());
             let id = format!("layout-{half}");
-            document.layouts.push(Layout {
-                id: id.clone(),
-                name: id,
-                board_id: board.id.clone(),
-                matrix_ids: vec![],
-                part_ids: vec![part_id],
-                mirror_link: None,
-            });
+            document.layouts.push(fixture::layout(
+                id.clone(),
+                id,
+                board.id.clone(),
+                vec![],
+                vec![part_id],
+            ));
 
             let config = document.hardware.as_mut().unwrap().instances[index]
                 .mechanical
@@ -715,23 +693,11 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
     use boardstudio_core::mechanical::inputs::effective_document;
     use boardstudio_core::mechanical::resolve;
     use boardstudio_core::model::{
-        HardwareTopology::Split,
-        MechanicalBattery,
         MechanicalBottomStyle::{Sheet, Shell},
         Vec3,
     };
 
-    let mut document = cross_board_closure_document();
-    let hardware = document.hardware.as_mut().unwrap();
-    hardware.topology = Split;
-    for index in 0..document.boards.len() {
-        add_board_outline(
-            &mut document,
-            index,
-            Vec2 { x: 4.0, y: 0.0 },
-            Vec2 { x: 160.0, y: 120.0 },
-        );
-    }
+    let mut document = split_cross_board_document();
     let target = instance_target("right");
     // The CAD workspace qualifies these representative Core outputs through the
     // public adapter. Keep its serialized inputs tied to this full Core matrix.
@@ -790,22 +756,15 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     },
                 };
                 config.bottom_foam_thickness = foam;
-                config.battery = has_battery.then_some(MechanicalBattery {
-                    cable_width: None,
-                    size: Vec3 {
+                config.battery = has_battery.then_some(fixture::battery(
+                    Vec3 {
                         x: 24.0,
                         y: 16.0,
                         z: 3.0,
                     },
-                    at: Vec2::default(),
-                    cable_exit: Vec2 { x: 16.0, y: 0.0 },
-                    angle_deg: 0.0,
-                    recess_in_wedge: true,
-                    follow_underside: false,
-                    recess_in_floor: false,
-                    preset: None,
-                    placement: boardstudio_core::model::BatteryPlacement::Manual,
-                });
+                    Vec2::default(),
+                    Vec2 { x: 16.0, y: 0.0 },
+                ));
                 // An authored closure must pass through the frame wall on sheet cases.
                 config.wall_thickness = if arch_label == "gasket" { 2.0 } else { 8.0 };
                 let mut closure = mount("closure-1", 30.0, 64.0);
@@ -931,24 +890,10 @@ fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
     use boardstudio_core::mechanical::inputs::effective_document;
     use boardstudio_core::mechanical::resolve;
     use boardstudio_core::model::{
-        BodyOp, EnclosureArchitecture, ExteriorProfileSpec, HardwareTopology::Split,
-        ManufacturingProcessProfile, MechanicalBattery, PlateMethod, TrayProfile, Vec3,
+        BodyOp, EnclosureArchitecture, ExteriorProfileSpec, ManufacturingProcessProfile,
+        MechanicalBattery, PlateMethod, TrayProfile, Vec3,
     };
 
-    let base_doc = || {
-        let mut document = cross_board_closure_document();
-        let hardware = document.hardware.as_mut().unwrap();
-        hardware.topology = Split;
-        for index in 0..document.boards.len() {
-            add_board_outline(
-                &mut document,
-                index,
-                Vec2 { x: 4.0, y: 0.0 },
-                Vec2 { x: 160.0, y: 120.0 },
-            );
-        }
-        document
-    };
     let target = instance_target("right");
     let bless = std::env::var_os("BLESS_MECHANICAL_FIXTURES").is_some();
     let expected: Vec<(String, serde_json::Value)> = serde_json::from_str(include_str!(
@@ -963,7 +908,7 @@ fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
         ("printed-compound-yaw", 6.0, 8.0, 25.0, false),
         ("cnc-compound-filleted", 6.0, 8.0, 0.0, true),
     ] {
-        let mut document = base_doc();
+        let mut document = split_cross_board_document();
         let right = &mut document.hardware.as_mut().unwrap().instances[1];
         let config = right.mechanical.as_mut().unwrap();
         config.architecture = EnclosureArchitecture::Tray {
@@ -989,23 +934,21 @@ fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
         }
         let (sin, cos) = f64::to_radians(angle_deg).sin_cos();
         config.battery = Some(MechanicalBattery {
-            cable_width: None,
-            size: Vec3 {
-                x: 24.0,
-                y: 16.0,
-                z: 3.0,
-            },
-            at: Vec2::default(),
             cable_exit: Vec2 {
                 x: 16.0 * cos,
                 y: 16.0 * sin,
             },
             angle_deg,
-            recess_in_wedge: true,
             follow_underside: true,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_core::model::BatteryPlacement::Manual,
+            ..fixture::battery(
+                Vec3 {
+                    x: 24.0,
+                    y: 16.0,
+                    z: 3.0,
+                },
+                Vec2::default(),
+                Vec2::default(),
+            )
         });
         config.mounts = Vec::new();
         config.closure_mounts = Some(Vec::new());

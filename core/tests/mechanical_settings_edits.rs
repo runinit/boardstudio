@@ -13,22 +13,23 @@ use crate::support::fixture;
 use crate::support::session;
 use boardstudio_core::mechanical::change::{
     BatteryChange, CriticalFitChange, GasketSupportChange, HardwareChange, MechanicalChange,
-    MechanicalDimension, MechanicalEdit, MechanicalHardwareTextField, MechanicalTarget,
-    MountChange, MountCollection, OpeningChange, ProcessChange, ProfileChange,
+    MechanicalDimension, MechanicalHardwareTextField, MechanicalTarget, MountChange,
+    MountCollection, OpeningChange, ProcessChange, ProfileChange,
 };
 use boardstudio_core::mechanical::default_plate_foam_thickness;
 use boardstudio_core::mechanical::edit::{affects_outline, apply, requires_projection};
 use boardstudio_core::model::{
     Board, CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
-    GasketPadSpec, GasketPlacement, GasketStyle, GasketTuningSpec, HardwareConfiguration,
-    HardwareTopology, HardwareTransport, InsertInstallation, InternalClosureHardware, KicadSource,
-    MechanicalBattery, MechanicalBottomStyle, MechanicalBuiltinProfile, MechanicalConfiguration,
+    GasketPadSpec, GasketPlacement, GasketStyle, GasketTuningSpec, HardwareTransport,
+    InsertInstallation, InternalClosureHardware, KicadSource, MechanicalBattery,
+    MechanicalBottomStyle, MechanicalBuiltinProfile, MechanicalConfiguration,
     MechanicalConstructionOwnership, MechanicalGasketAnchor, MechanicalPartProcess,
     MechanicalPartProfile, MechanicalProfileSource, MechanicalStabilizerKind,
     MechanicalStabilizerOverride, MechanicalSwitchFamily, MountKind, Operation, Part,
-    PartDefinition, PartGenerator, PartKind, PhysicalBoardInstance, PlateMethod, PlateMode,
-    ProjectDoc, ScrewDrive, ScrewHeadProfile, ScrewLengthDatum, Vec2, Vec3,
+    PartDefinition, PartGenerator, PartKind, PlateMethod, PlateMode, ProjectDoc, ScrewDrive,
+    ScrewHeadProfile, ScrewLengthDatum, Vec2, Vec3,
 };
+use boardstudio_core::test_support::hardware;
 use std::collections::BTreeMap;
 
 fn board(id: &str, part_ids: Vec<String>) -> Board {
@@ -115,6 +116,61 @@ fn mx_generator() -> PartGenerator {
         source: "ceoloide/switch_mx".into(),
         version: "1".into(),
         parameters: BTreeMap::new(),
+    }
+}
+
+fn add_defined_part(
+    doc: &mut ProjectDoc,
+    part_id: &str,
+    definition_id: &str,
+    kind: PartKind,
+    generator: Option<PartGenerator>,
+    keycap: Option<Vec2>,
+) {
+    doc.definitions
+        .push(part_definition(definition_id, kind, generator));
+    doc.parts.push(part(part_id, definition_id, keycap));
+}
+
+fn assign_switch(definition_id: &str, family: MechanicalSwitchFamily) -> MechanicalChange {
+    MechanicalChange::Profile(ProfileChange::AssignSwitch {
+        definition_id: definition_id.into(),
+        family,
+    })
+}
+
+fn part_process(
+    part_id: &str,
+    method: PlateMethod,
+    material: &str,
+    thickness: Option<f64>,
+) -> MechanicalPartProcess {
+    MechanicalPartProcess {
+        part_id: part_id.into(),
+        method,
+        material: material.into(),
+        thickness,
+        profile: None,
+        constraints_version: "2026-09-24".into(),
+    }
+}
+
+fn part_profile(definition_id: &str, source: &str) -> MechanicalPartProfile {
+    MechanicalPartProfile {
+        source_geometry: None,
+        pcb_holes: None,
+        clearance_volumes: None,
+        openings: None,
+        clearances: None,
+        supported_thickness: None,
+        switch_family: Some(MechanicalSwitchFamily::Mx),
+        socket: None,
+        socket_layout: None,
+        underside_purpose: None,
+        definition_id: definition_id.into(),
+        source: source.into(),
+        cutouts: vec![],
+        plate_to_pcb: 3.5,
     }
 }
 

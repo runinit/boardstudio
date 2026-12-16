@@ -8,7 +8,8 @@
 
 use crate::support::fixture;
 use crate::support::session::{
-    board_target, both_instance_inputs, instance_target, mechanical_doc, paired_instance,
+    board_target, both_instance_inputs, commit_edit, dimension_change, instance_target,
+    mechanical_doc, open_engine, paired_instance,
 };
 use boardstudio_core::mechanical::change::{
     BatteryChange, MechanicalChange, MechanicalDimension, MechanicalEdit,
@@ -21,7 +22,6 @@ mod mech_chunk0;
 mod mech_chunk1;
 #[path = "mechanical_integration/mech_chunk2.rs"]
 mod mech_chunk2;
-use boardstudio_core::CommittedScene;
 use boardstudio_core::mechanical::{MechanicalEditDisposition, evaluate_edit};
 use boardstudio_core::model::{
     BoardContours, CaseClosureSpec, ClosureMount, ClosureMountKind, Contour, EnclosureArchitecture,
@@ -154,15 +154,46 @@ fn apply_with_template(
     target: MechanicalTarget,
     change: MechanicalChange,
 ) -> Result<Vec<String>, String> {
-    boardstudio_core::mechanical::edit::apply(document, &[], &with_template(target, change))
+    apply_edit(document, target, change, true)
 }
 
 fn instance_inputs(
     document: &ProjectDoc,
     id: &str,
 ) -> boardstudio_core::mechanical::MechanicalInputs {
-    boardstudio_core::mechanical::effective_inputs(document, &[], &instance_target(id))
+    instance_inputs_on(document, &[], id)
+}
+
+fn instance_inputs_on(
+    document: &ProjectDoc,
+    accepted: &[BoardContours],
+    id: &str,
+) -> boardstudio_core::mechanical::MechanicalInputs {
+    boardstudio_core::mechanical::effective_inputs(document, accepted, &instance_target(id))
         .unwrap_or_else(|error| panic!("effective mechanical inputs for {id}: {error:?}"))
+}
+
+fn board_inputs(
+    document: &ProjectDoc,
+    accepted: &[BoardContours],
+    board_id: &str,
+) -> boardstudio_core::mechanical::MechanicalInputs {
+    boardstudio_core::mechanical::effective_inputs(
+        document,
+        accepted,
+        &MechanicalTarget::Board {
+            board_id: board_id.into(),
+        },
+    )
+    .unwrap_or_else(|error| panic!("effective mechanical inputs for {board_id}: {error:?}"))
+}
+
+fn evaluate(
+    document: &ProjectDoc,
+    target: MechanicalTarget,
+    change: MechanicalChange,
+) -> Result<MechanicalEditDisposition, String> {
+    evaluate_edit(document, &[], &with_template(target, change))
 }
 
 fn move_mount(at: Vec2) -> MechanicalChange {
@@ -295,20 +326,31 @@ fn apply_edit(
     change: MechanicalChange,
     mounting_hole: bool,
 ) -> Result<Vec<String>, String> {
+    apply_on(document, &[], target, change, mounting_hole)
+}
+
+fn apply_on(
+    document: &mut ProjectDoc,
+    accepted: &[BoardContours],
+    target: MechanicalTarget,
+    change: MechanicalChange,
+    mounting_hole: bool,
+) -> Result<Vec<String>, String> {
     boardstudio_core::mechanical::edit::apply(
         document,
-        &[],
+        accepted,
         &crate::support::session::mechanical_edit(target, change, mounting_hole),
     )
 }
 
-fn link_with_correspondences(
+fn link_on(
     document: &mut ProjectDoc,
+    target: MechanicalTarget,
     correspondences: Vec<MechanicalFeatureCorrespondence>,
 ) -> Result<Vec<String>, String> {
     apply_edit(
         document,
-        board_target(),
+        target,
         MechanicalChange::Pair(PairChange::Link {
             pair_id: "pair-left-right".into(),
             members: ["left".into(), "right".into()],
@@ -321,6 +363,13 @@ fn link_with_correspondences(
         }),
         true,
     )
+}
+
+fn link_with_correspondences(
+    document: &mut ProjectDoc,
+    correspondences: Vec<MechanicalFeatureCorrespondence>,
+) -> Result<Vec<String>, String> {
+    link_on(document, board_target(), correspondences)
 }
 
 fn remove_member(document: &mut ProjectDoc, instance_id: &str) -> Result<Vec<String>, String> {

@@ -163,6 +163,38 @@ pub(crate) mod fixture {
         }
     }
 
+    pub fn layout(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        board_id: impl Into<String>,
+        matrix_ids: Vec<String>,
+        part_ids: Vec<String>,
+    ) -> Layout {
+        Layout {
+            id: id.into(),
+            name: name.into(),
+            board_id: board_id.into(),
+            matrix_ids,
+            part_ids,
+            mirror_link: None,
+        }
+    }
+
+    pub fn battery(size: Vec3, at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
+        MechanicalBattery {
+            cable_width: None,
+            size,
+            at,
+            cable_exit,
+            angle_deg: 0.0,
+            recess_in_wedge: true,
+            follow_underside: false,
+            recess_in_floor: false,
+            preset: None,
+            placement: BatteryPlacement::Manual,
+        }
+    }
+
     pub fn cell(row: u32, column: u32) -> MatrixCell {
         MatrixCell {
             row,
