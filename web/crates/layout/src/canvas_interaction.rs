@@ -12,7 +12,7 @@ pub use boardstudio_web_layout_core::interaction::{
 use boardstudio_web_layout_core::outline_snapping;
 use boardstudio_web_ui_model::selection::ScopedDrag;
 use boardstudio_web_ui_model::transform_feedback::FeedbackDelta;
-use boardstudio_web_ui_shared::canvas_surface::PanUi;
+use boardstudio_web_ui_shared::canvas_surface::{PanUi, SvgRef};
 use boardstudio_web_ui_shared::dom;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
@@ -50,6 +50,23 @@ impl PointerSample {
 
     pub fn pointer_id(&self) -> i32 {
         self.pointer_id
+    }
+
+    pub(crate) fn world_scaled(
+        &self,
+        svg: &SvgRef,
+        (x, y, w, h): (f64, f64, f64, f64),
+    ) -> Option<(Vec2, f64)> {
+        let element = svg.borrow().as_ref().cloned().map(dom::Element::from);
+        boardstudio_web_ui_model::svg_coordinates::coordinates_with_scale(
+            element.as_ref(),
+            self.client_x(),
+            self.client_y(),
+            x,
+            y,
+            w,
+            h,
+        )
     }
 
     pub fn client_x(&self) -> i32 {

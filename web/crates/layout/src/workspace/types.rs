@@ -6,8 +6,8 @@ use crate::inspector::{
     LayoutComponentInspectorAction, LayoutComponentInspectorOwner,
 };
 use crate::objects::{
-    self, GestureSnapInputs, LayoutAlignState, LayoutSnapIntent, LayoutTransformActions,
-    LayoutWorkspaceState, MatrixInspectorHandle, MatrixPlacementSession, MatrixSetupController,
+    self, LayoutAlignState, LayoutSnapIntent, LayoutTransformActions, LayoutWorkspaceState,
+    MatrixInspectorHandle, MatrixPlacementSession, MatrixSetupController,
     MatrixTransformController, MirroredPairCreated, MirroredPairSession, ScopedTreeContext,
     TreeContext, TreeSelectRequest,
 };
@@ -27,7 +27,6 @@ pub(crate) struct CanvasSelectionState {
     pub canvas_anchor_badge: Option<anchor_badge::AnchorBadge>,
     pub layout_transform_target: Option<(Rc<Matrix>, Rc<MatrixScene>, TreeContext)>,
     pub part_rail_selection: Option<(String, part_rail::PartRailFacts)>,
-    pub part_rail_snap: Option<GestureSnapInputs>,
 }
 
 #[derive(Clone)]

@@ -25,9 +25,54 @@ use boardstudio_model::model::{EditCommand, EditOperation, ProjectDoc};
 use boardstudio_web_runtime::runtime::test_hooks;
 use boardstudio_web_ui_model::selection::{self, ContextRequest, SelectionAdapter};
 use dioxus::prelude::*;
+use serde_json::json;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::task::{Context, Waker};
+
+fn matrix_part_definition(id: &str, kind: &str, courtyard: [[f64; 2]; 4]) -> serde_json::Value {
+    json!({
+        "id": id, "name": id, "kind": kind,
+        "courtyard": courtyard.map(|[x, y]| json!({ "x": x, "y": y })),
+        "pads": [{ "id": "p0", "number": "1", "at": { "x": 0.0, "y": 0.0 },
+                   "size": { "x": 2.0, "y": 2.0 }, "shape": "rect" }],
+    })
+}
+
+// Keep JSON layout records tolerant of additive optional link fields.
+fn same_board_pair(
+    document: &mut ProjectDoc,
+    [left, right]: [&str; 2],
+    matrix: &str,
+    parts: &[&str],
+    translation_x: f64,
+) {
+    document.layouts = serde_json::from_value(json!([
+        {"id": left, "name": "Left half", "boardId": "board", "matrixIds": [matrix], "partIds": parts},
+        {"id": right, "name": "Right half", "boardId": "board", "matrixIds": [], "partIds": []}
+    ])).unwrap();
+    document.mirrored_pairs = serde_json::from_value(json!([{
+        "id": "pair",
+        "source": {"kind": "sameBoardLayout", "id": left},
+        "destination": {"kind": "sameBoardLayout", "id": right},
+        "mapping": {"at": {"x": translation_x, "y": 0.0}, "rotation": 0.0},
+        "overrides": []
+    }]))
+    .unwrap();
+}
+
+fn single_part_board(part_id: &str) -> boardstudio_model::model::Board {
+    boardstudio_model::model::Board {
+        id: "board".into(),
+        name: "Board".into(),
+        outline_ids: vec![],
+        part_ids: vec![part_id.into()],
+        net_ids: vec![],
+        thickness: 1.6,
+        traces: vec![],
+        vias: vec![],
+    }
+}
 
 /// Open `document` on a headless Runtime through the real Session and Core.
 pub(super) fn open_runtime(document: ProjectDoc) -> Rc<Runtime> {
@@ -150,7 +195,11 @@ impl SelectionHarness {
         );
     }
 
-    pub(super) fn selected(&self) -> Option<ScopedTreeContext> {
-        self.adapter.selected_context.peek().clone()
+    pub(super) fn selected(&self) -> Option<TreeContext> {
+        self.adapter
+            .selected_context
+            .peek()
+            .as_ref()
+            .map(|selected| selected.context.clone())
     }
 }

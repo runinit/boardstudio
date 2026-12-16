@@ -1,7 +1,7 @@
 //! Whole-matrix drag solving: Origin and rotation through the anchor frame and Follow basis.
 
 use boardstudio_model::model::{
-    Follow, Matrix, MatrixAnchor, MatrixScene, MirroredItemKind, Pose2, ProjectDoc, Vec2,
+    Follow, Matrix, MatrixAnchor, MatrixScene, Pose2, ProjectDoc, Vec2,
 };
 
 /// Where a matrix drag's Follow permission is evaluated: the matrix's own
@@ -17,21 +17,6 @@ pub enum MatrixDragTransport {
 
 /// The Follow basis for dragging a matrix, derived from the accepted document.
 pub fn matrix_drag_transport(document: &ProjectDoc, matrix_id: &str) -> MatrixDragTransport {
-    for layout in &document.layouts {
-        if let Some(link) = &layout.mirror_link
-            && link.correspondences.iter().any(|record| {
-                record.kind == MirroredItemKind::Matrix && record.mirror_id == matrix_id
-            })
-        {
-            return MatrixDragTransport::Reflected {
-                translation: Vec2 {
-                    x: 2.0 * link.axis_x,
-                    y: 0.0,
-                },
-                rotation: 0.0,
-            };
-        }
-    }
     if let Some((derived, _, _)) =
         boardstudio_model::mirrored_half::derived_matrix(document, matrix_id)
         && let Some(pair) = document

@@ -1,7 +1,10 @@
 //! Port of `layout_anchor_badge_tests.rs`: the badge label, violet-target
 //! highlight set, and dashed tie for a selection, computed from the accepted
 //! document and Core's evaluated scenes through the real selection route.
-use super::{SelectionHarness, badge_for, open_runtime, revision, select_harness, submit};
+use super::{
+    SelectionHarness, badge_for, matrix_part_definition, open_runtime, revision, select_harness,
+    submit,
+};
 use crate::anchor_badge::AnchorBadge;
 use crate::objects::TreeContext;
 use boardstudio_model::model::{EditOperation, ProjectDoc};
@@ -10,15 +13,6 @@ use serde_json::json;
 const MATRIX: &str = "main";
 const ROWS: u32 = 2;
 const COLUMNS: u32 = 5;
-
-fn matrix_part_definition(id: &str, kind: &str, courtyard: [[f64; 2]; 4]) -> serde_json::Value {
-    json!({
-        "id": id, "name": id, "kind": kind,
-        "courtyard": courtyard.map(|[x, y]| json!({ "x": x, "y": y })),
-        "pads": [{ "id": "p0", "number": "1", "at": { "x": 0.0, "y": 0.0 },
-                   "size": { "x": 2.0, "y": 2.0 }, "shape": "rect" }],
-    })
-}
 
 fn base() -> ProjectDoc {
     let mut document =
@@ -87,10 +81,7 @@ fn column_selection_badges_the_previous_column_it_carries() {
     let before = revision(&harness.runtime);
     harness.select(context.clone());
     assert_eq!(
-        harness
-            .selected()
-            .as_ref()
-            .map(|selected| &selected.context),
+        harness.selected().as_ref(),
         Some(&context),
         "the column selection lands through the real route"
     );
@@ -199,28 +190,7 @@ fn badge_draws_on_the_dimmed_half() {
     );
     let accepted = runtime.model().accepted.expect("accepted document");
     let mut document = (*accepted.document).clone();
-    document.layouts.push(
-        serde_json::from_value(
-            json!({ "id": "left", "name": "Left half", "boardId": "board",
-            "matrixIds": ["main"], "partIds": [] }),
-        )
-        .unwrap(),
-    );
-    document.layouts.push(
-        serde_json::from_value(
-            json!({ "id": "right", "name": "Right half", "boardId": "board",
-            "matrixIds": [], "partIds": [] }),
-        )
-        .unwrap(),
-    );
-    document.mirrored_pairs = serde_json::from_value(json!([{
-        "id": "pair",
-        "source": {"kind": "sameBoardLayout", "id": "left"},
-        "destination": {"kind": "sameBoardLayout", "id": "right"},
-        "mapping": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0},
-        "overrides": []
-    }]))
-    .unwrap();
+    super::same_board_pair(&mut document, ["left", "right"], MATRIX, &[], 0.0);
     submit(
         &runtime,
         EditOperation::ReplaceDocument {
@@ -236,10 +206,7 @@ fn badge_draws_on_the_dimmed_half() {
     };
     harness.select(context.clone());
     assert_eq!(
-        harness
-            .selected()
-            .as_ref()
-            .map(|selected| &selected.context),
+        harness.selected().as_ref(),
         Some(&context),
         "the dimmed-half key selection lands through the real route"
     );

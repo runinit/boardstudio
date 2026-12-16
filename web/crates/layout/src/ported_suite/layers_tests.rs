@@ -6,7 +6,7 @@ use crate::workspace::scene_layers;
 use crate::workspace::test_support::{
     LayoutCanvasScene, SceneHighlights, SceneSource, SceneViewport,
 };
-use boardstudio_core::model::{Board, ProjectDoc};
+use boardstudio_core::model::ProjectDoc;
 use boardstudio_web_ui_model::state::RelationHighlight;
 use dioxus::prelude::*;
 use std::collections::BTreeSet;
@@ -14,16 +14,9 @@ use std::sync::Arc;
 
 fn document() -> ProjectDoc {
     let mut document = ProjectDoc::empty("layout-layers", "Layers");
-    document.boards.push(Board {
-        id: "board".into(),
-        name: "Board".into(),
-        outline_ids: vec![],
-        part_ids: vec!["matrix/matrix/r0c0".into()],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    document
+        .boards
+        .push(super::single_part_board("matrix/matrix/r0c0"));
     document.definitions.push(
         serde_json::from_value(serde_json::json!({
             "id": "switch:base", "name": "Switch", "kind": "switch",

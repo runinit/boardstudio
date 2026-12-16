@@ -15,9 +15,9 @@ use std::sync::Arc;
 /// matrix members derive under the hex-prefixed matrix id.
 const MIRROR_KEY: &str = "4/pair/part/source-key";
 const MIRROR_MEMBER: &str = "matrix/mirror_70616972_s-m/r0c0";
-const DERIVED_MATRIX: &str = "mirror_70616972_s-m";
+pub(super) const DERIVED_MATRIX: &str = "mirror_70616972_s-m";
 
-fn pair_doc() -> ProjectDoc {
+pub(super) fn pair_doc() -> ProjectDoc {
     let mut document: ProjectDoc = serde_json::from_value(serde_json::json!({
         "id": "omit", "name": "Omit", "format": "boardstudio/v2", "revision": 0,
         "parameters": {},

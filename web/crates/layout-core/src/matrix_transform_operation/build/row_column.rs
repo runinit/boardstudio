@@ -151,7 +151,7 @@ pub(super) fn build_column_operation(
     }
 }
 
-fn set_splay(matrix: &Matrix, column: u32, change: MatrixSplayChange) -> EditOperation {
+pub(crate) fn set_splay(matrix: &Matrix, column: u32, change: MatrixSplayChange) -> EditOperation {
     EditOperation::SetMatrixSplay {
         matrix_id: matrix.id.clone(),
         column,

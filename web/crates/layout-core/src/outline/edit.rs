@@ -84,7 +84,7 @@ pub fn active_outline<'a>(
     let state = outline_state(snapshot, board_id);
     let version = state
         .and_then(|s| s.active_version_id.as_deref())
-        .and_then(|id| state?.versions.iter().find(|v| v.id == id));
+        .and_then(|id| outline_version(state, id));
     (state, version)
 }
 
@@ -466,7 +466,7 @@ pub fn outline_edit(
     let doc = snapshot.document.as_ref();
     let board_id = &action.envelope.board_id;
     let board = doc.boards.iter().find(|b| b.id == *board_id)?;
-    let state = doc.board_outlines.iter().find(|s| s.board_id == *board_id);
+    let state = outline_state(snapshot, board_id);
     let active = state.and_then(|s| s.active_version_id.as_deref());
     let (target, change, reviewed) = match &action.kind {
         K::Activate { version_id } => (
@@ -474,24 +474,17 @@ pub fn outline_edit(
             C::Activate,
             None,
         ),
-        K::Copy => (
-            board_target(board_id),
-            C::Copy {
-                version_id: unique_outline_version_id(seed, all_version_ids(doc)),
-                name: next_edited_outline_name(state),
-            },
-            None,
-        ),
+        K::Copy | K::Refine => {
+            let version_id = unique_outline_version_id(seed, all_version_ids(doc));
+            let name = next_edited_outline_name(state);
+            let change = match action.kind {
+                K::Copy => C::Copy { version_id, name },
+                _ => C::CreateLinkedRefinement { version_id, name },
+            };
+            (board_target(board_id), change, None)
+        }
         K::Delete { version_id } => (version_target(board_id, version_id), C::Delete, None),
         K::Update { edit } => update(doc, snapshot, board_id, active, edit)?,
-        K::Refine => (
-            board_target(board_id),
-            C::CreateLinkedRefinement {
-                version_id: unique_outline_version_id(seed, all_version_ids(doc)),
-                name: next_edited_outline_name(state),
-            },
-            None,
-        ),
         K::Freeze { version_id } => (
             version_target(board_id, version_id),
             C::Freeze {
@@ -893,23 +886,18 @@ mod tests {
     fn vertex_edits_become_typed_perimeter_edits_reviewed_against_the_source_contours() {
         let snapshot = outline_snapshot();
         let points = vec![at(0.0, 0.0), at(9.0, 0.0), at(9.0, 9.0)];
-        let perimeter = |target| OutlineActionKind::EditPerimeter {
-            target,
-            points: points.clone(),
-            phase: EditPhase::Commit,
-            transaction_id: "drag".into(),
+        let convert = |snapshot: &AcceptedSnapshot, target| {
+            let kind = OutlineActionKind::EditPerimeter {
+                target,
+                points: points.clone(),
+                phase: EditPhase::Commit,
+                transaction_id: "drag".into(),
+            };
+            outline_edit(snapshot, &action_on(snapshot, "board", kind), 7)
         };
-
-        let generated = outline_edit(
-            &snapshot,
-            &action_on(
-                &snapshot,
-                "board",
-                perimeter(OutlinePointTarget::Generated { contour: 0 }),
-            ),
-            7,
-        )
-        .expect("a generated perimeter edit converts");
+        let generated_target = || OutlinePointTarget::Generated { contour: 0 };
+        let generated =
+            convert(&snapshot, generated_target()).expect("a generated perimeter edit converts");
         assert_eq!(
             generated.target,
             OutlineEditTarget::Board {
@@ -926,19 +914,14 @@ mod tests {
         assert_eq!(generated.seed, 7);
         assert_eq!(generated.reviewed.as_ref().map(Vec::len), Some(1));
 
-        let fixed = outline_edit(
+        let fixed = convert(
             &snapshot,
-            &action_on(
-                &snapshot,
-                "board",
-                perimeter(OutlinePointTarget::Fixed {
-                    version_id: "outline-version-4".into(),
-                    feature_id: "poly".into(),
-                    anchor_part_id: Some("p".into()),
-                    operation: Operation::Add,
-                }),
-            ),
-            7,
+            OutlinePointTarget::Fixed {
+                version_id: "outline-version-4".into(),
+                feature_id: "poly".into(),
+                anchor_part_id: Some("p".into()),
+                operation: Operation::Add,
+            },
         )
         .expect("a fixed perimeter edit converts");
         assert_eq!(
@@ -961,18 +944,7 @@ mod tests {
         std::sync::Arc::make_mut(&mut sceneless.scene)
             .board_outline_scenes
             .clear();
-        assert!(
-            outline_edit(
-                &sceneless,
-                &action_on(
-                    &sceneless,
-                    "board",
-                    perimeter(OutlinePointTarget::Generated { contour: 0 })
-                ),
-                7,
-            )
-            .is_none()
-        );
+        assert!(convert(&sceneless, generated_target()).is_none());
     }
 
     #[test]
@@ -1082,29 +1054,21 @@ mod tests {
             .target,
             board
         );
-        assert!(
+        let set = |after| {
             convert(
                 "board",
                 OutlineActionKind::SetFeature {
                     version_id: None,
                     before: polygon("a", 1.0),
-                    after: polygon("b", 1.0)
-                }
+                    after,
+                },
             )
-            .is_none(),
+        };
+        assert!(
+            set(polygon("b", 1.0)).is_none(),
             "a set cannot change the feature identity"
         );
-        assert!(
-            convert(
-                "board",
-                OutlineActionKind::SetFeature {
-                    version_id: None,
-                    before: polygon("a", 1.0),
-                    after: polygon("a", 2.0)
-                }
-            )
-            .is_some()
-        );
+        assert!(set(polygon("a", 2.0)).is_some());
         assert!(
             convert(
                 "board",

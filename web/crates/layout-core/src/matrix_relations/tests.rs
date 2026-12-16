@@ -97,6 +97,10 @@ fn anchored_pair() -> (World, World) {
     );
     let mut document = serde_json::to_value(base()).unwrap();
     document["matrices"] = json!([main, thumb]);
+    open_pair(document)
+}
+
+fn open_pair(mut document: serde_json::Value) -> (World, World) {
     document["layouts"] = json!([{ "id": "layout", "name": "Layout",
         "boardId": "board", "matrixIds": ["main", "thumb"], "partIds": [] }]);
     let (_, scene, document) = open_engine(serde_json::from_value(document).unwrap());
@@ -111,9 +115,7 @@ fn anchored_and_aggregate_matrices_name_their_follow_keys_dependants_and_anchore
     // anchored matrices name their follow key subset and dependants
     {
         let (main, thumb) = anchored_pair();
-        let thumb_matrix = TreeContext::Matrix {
-            matrix_id: "thumb".into(),
-        };
+        let thumb_matrix = matrix_in("thumb");
         let follows = relations(&thumb, thumb_matrix).unwrap();
         let item = follows
             .structure
@@ -131,9 +133,7 @@ fn anchored_and_aggregate_matrices_name_their_follow_keys_dependants_and_anchore
             })
         );
 
-        let main_matrix = TreeContext::Matrix {
-            matrix_id: MATRIX.into(),
-        };
+        let main_matrix = matrix_context();
         let followed = relations(&main, main_matrix).unwrap();
         let item = followed
             .structure
@@ -268,9 +268,7 @@ fn anchored_and_aggregate_matrices_name_their_follow_keys_dependants_and_anchore
 }
 
 fn matrix_context() -> TreeContext {
-    TreeContext::Matrix {
-        matrix_id: MATRIX.into(),
-    }
+    matrix_in(MATRIX)
 }
 
 /// Ticket 32 slice, RED: an aggregate anchor renders one chain entry per part
@@ -307,13 +305,7 @@ fn aggregate_pair() -> (World, World) {
     document["matrices"][1]["partIds"] = json!(["matrix/thumb/r0c0"]);
     document["boards"][0]["partIds"] = serde_json::Value::Array(part_ids);
     document["parts"] = serde_json::Value::Array(parts);
-    document["layouts"] = json!([{ "id": "layout", "name": "Layout",
-        "boardId": "board", "matrixIds": ["main", "thumb"], "partIds": [] }]);
-    let (_, scene, document) = open_engine(serde_json::from_value(document).unwrap());
-    (
-        world_of(scene.clone(), document.clone(), MATRIX),
-        world_of(scene, document, "thumb"),
-    )
+    open_pair(document)
 }
 
 fn row_in(matrix_id: &str, row: u32) -> TreeContext {
@@ -331,10 +323,7 @@ fn column(column: u32) -> TreeContext {
 }
 
 fn row(row: u32) -> TreeContext {
-    TreeContext::Row {
-        matrix_id: MATRIX.into(),
-        row,
-    }
+    row_in(MATRIX, row)
 }
 
 fn key(row: u32, column: u32) -> TreeContext {
@@ -683,22 +672,21 @@ fn column_offsets_are_one_departure_that_converts_only_when_two_dimensional() {
     }
 }
 
-#[test]
-fn companions_show_their_core_mode_and_a_constrained_one_names_its_source() {
-    let assemblies = |ids: [&str; 3]| -> Vec<serde_json::Value> {
-        ids.iter()
-            .enumerate()
-            .map(|(index, id)| {
+fn companion_world(ids: &[&str]) -> World {
+    let assemblies: Vec<_> = ids.iter().enumerate().map(|(index,id)| {
                 json!({ "id": id, "definitionId": "diode", "offset": { "x": 0.0, "y": 8.0 + index as f64 * 3.0 } })
-            })
-            .collect()
-    };
-    let generated = world(matrix(
+    }).collect();
+    world(matrix(
         1,
         1,
         json!({ "cells": [{ "row": 0, "column": 0, "enabled": true,
-            "assemblies": assemblies(["a", "b", "c"]) }] }),
-    ));
+            "assemblies": assemblies }] }),
+    ))
+}
+
+#[test]
+fn companions_show_their_core_mode_and_a_constrained_one_names_its_source() {
+    let generated = companion_world(&["a", "b", "c"]);
     let ids: Vec<String> = generated
         .scene
         .companions
@@ -787,12 +775,7 @@ fn companions_show_their_core_mode_and_a_constrained_one_names_its_source() {
 
 #[test]
 fn framed_constraints_project_their_relation_kind_and_authored_endpoint_views() {
-    let generated = world(matrix(
-        1,
-        1,
-        json!({ "cells": [{ "row": 0, "column": 0, "enabled": true,
-            "assemblies": [{ "id": "D1", "definitionId": "diode", "offset": { "x": 0.0, "y": 8.0 } }] }] }),
-    ));
+    let generated = companion_world(&["D1"]);
     let key_id = generated.scene.cells[0]
         .member_id
         .clone()

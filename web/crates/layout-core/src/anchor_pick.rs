@@ -609,19 +609,48 @@ mod tests {
         serde_json::from_value(document).unwrap()
     }
 
-    fn candidates(selection: &TreeContext) -> AnchorPickCandidates {
-        let document = document();
-        anchor_pick_candidates(&document, selection).expect("the selection arms pick mode")
+    fn thumb() -> TreeContext {
+        TreeContext::Matrix {
+            matrix_id: "thumb".into(),
+        }
+    }
+
+    fn component(id: &str) -> TreeContext {
+        TreeContext::Component {
+            part_id: Some(id.into()),
+            matrix_id: None,
+            row: None,
+            column: None,
+            assembly_id: None,
+        }
+    }
+
+    fn target(matrix_id: &str, row: u32, column: u32) -> PickTarget {
+        PickTarget {
+            matrix_id: matrix_id.into(),
+            row,
+            column,
+        }
     }
 
     #[test]
     fn pick_lists_mark_the_current_anchor_exclude_loops_and_the_landing_check_reads_the_live_anchor()
      {
+        let document = document();
+        let candidates = |selection: TreeContext| {
+            anchor_pick_candidates(&document, &selection).expect("the selection arms pick mode")
+        };
+        let current = |projected: &AnchorPickCandidates| {
+            projected
+                .keys
+                .iter()
+                .filter(|key| key.current)
+                .map(|key| (key.matrix_id.clone(), key.row, key.column))
+                .collect::<Vec<_>>()
+        };
         // thumb matrix lists main keys marks current and excludes loops
         {
-            let projected = candidates(&TreeContext::Matrix {
-                matrix_id: "thumb".into(),
-            });
+            let projected = candidates(thumb());
             let mut keys: Vec<(String, u32, u32)> = projected
                 .keys
                 .iter()
@@ -641,12 +670,7 @@ mod tests {
                 "the thumb lists the main matrix's keys"
             );
             assert_eq!(
-                projected
-                    .keys
-                    .iter()
-                    .filter(|key| key.current)
-                    .map(|key| (key.matrix_id.clone(), key.row, key.column))
-                    .collect::<Vec<_>>(),
+                current(&projected),
                 vec![("main".to_owned(), 0, 0)],
                 "the current anchor key is marked"
             );
@@ -661,23 +685,12 @@ mod tests {
 
         // anchored part lists layout keys with current anchor
         {
-            let projected = candidates(&TreeContext::Component {
-                part_id: Some("u1".into()),
-                matrix_id: None,
-                row: None,
-                column: None,
-                assembly_id: None,
-            });
+            let projected = candidates(component("u1"));
             // main's 6 keys plus the thumb's and the looped matrix's keys: part
             // anchors cannot cycle, so every live layout key stays committable.
             assert_eq!(projected.keys.len(), 8, "layout keys stay committable");
             assert_eq!(
-                projected
-                    .keys
-                    .iter()
-                    .filter(|key| key.current)
-                    .map(|key| (key.matrix_id.clone(), key.row, key.column))
-                    .collect::<Vec<_>>(),
+                current(&projected),
                 vec![("main".to_owned(), 0, 0)],
                 "the part's current anchor key is marked"
             );
@@ -685,13 +698,7 @@ mod tests {
 
         // detached part marks the half origin current
         {
-            let projected = candidates(&TreeContext::Component {
-                part_id: Some("u2".into()),
-                matrix_id: None,
-                row: None,
-                column: None,
-                assembly_id: None,
-            });
+            let projected = candidates(component("u2"));
             assert!(
                 !projected.keys.is_empty(),
                 "a detached part can still anchor to layout keys"
@@ -711,129 +718,50 @@ mod tests {
         }
 
         // landing check reads the live anchor
-        {
-            let document = document();
-            let matrix = TreeContext::Matrix {
-                matrix_id: "thumb".into(),
-            };
-            assert!(
-                !anchor_is_target(
-                    &document,
-                    &matrix,
-                    &PickTarget {
-                        matrix_id: "main".into(),
-                        row: 0,
-                        column: 1,
-                    }
-                ),
-                "a different key has not landed"
-            );
-            assert!(
-                anchor_is_target(
-                    &document,
-                    &matrix,
-                    &PickTarget {
-                        matrix_id: "main".into(),
-                        row: 0,
-                        column: 0,
-                    }
-                ),
-                "the live anchor reads as landed"
-            );
-        }
+        let landed = |column| anchor_is_target(&document, &thumb(), &target("main", 0, column));
+        assert!(!landed(1), "a different key has not landed");
+        assert!(landed(0), "the live anchor reads as landed");
     }
 
     #[test]
     fn unarmed_selections_and_current_or_looping_matrix_picks_do_nothing() {
-        // unanchored matrix arms no pick
-        {
-            let document = document();
-            assert!(
-                anchor_pick_candidates(
-                    &document,
-                    &TreeContext::Matrix {
-                        matrix_id: "main".into()
-                    }
-                )
-                .is_none(),
-                "an unanchored matrix has no anchor to retarget"
-            );
-        }
-
-        // row selection arms no pick
-        {
-            let document = document();
-            assert!(
-                anchor_pick_candidates(
-                    &document,
-                    &TreeContext::Row {
-                        matrix_id: "main".into(),
-                        row: 0
-                    }
-                )
-                .is_none(),
-                "only matrices and independent parts arm pick mode"
-            );
-        }
-
-        // matrix pick of the current anchor is a noop
-        {
-            let document = document();
-            assert!(
-                pick_commit(
-                    &document,
-                    &TreeContext::Matrix {
-                        matrix_id: "thumb".into(),
-                    },
-                    &PickTarget {
-                        matrix_id: "main".into(),
-                        row: 0,
-                        column: 0,
-                    },
-                )
-                .is_none(),
-                "clicking the current anchor commits nothing"
-            );
-        }
-
-        // matrix pick of a loop target is a noop
-        {
-            let document = document();
-            assert!(
-                pick_commit(
-                    &document,
-                    &TreeContext::Matrix {
-                        matrix_id: "thumb".into(),
-                    },
-                    &PickTarget {
-                        matrix_id: "looped".into(),
-                        row: 0,
-                        column: 0,
-                    },
-                )
-                .is_none(),
-                "a loop-forming target has no ring and never commits"
-            );
-        }
+        let document = document();
+        let candidates = |context| anchor_pick_candidates(&document, &context);
+        assert!(
+            candidates(TreeContext::Matrix {
+                matrix_id: "main".into()
+            })
+            .is_none(),
+            "an unanchored matrix has no anchor to retarget"
+        );
+        assert!(
+            candidates(TreeContext::Row {
+                matrix_id: "main".into(),
+                row: 0
+            })
+            .is_none(),
+            "only matrices and independent parts arm pick mode"
+        );
+        let pick = |id| pick_commit(&document, &thumb(), &target(id, 0, 0));
+        assert!(
+            pick("main").is_none(),
+            "clicking the current anchor commits nothing"
+        );
+        assert!(
+            pick("looped").is_none(),
+            "a loop-forming target has no ring and never commits"
+        );
     }
 
     #[test]
     fn picks_build_follow_preserving_ops_for_matrices_and_parts() {
+        let document = document();
+        let pick = |selection, row, column| {
+            pick_commit(&document, &selection, &target("main", row, column))
+        };
         // matrix pick builds a follow keeping single key op
         {
-            let document = document();
-            let commit = pick_commit(
-                &document,
-                &TreeContext::Matrix {
-                    matrix_id: "thumb".into(),
-                },
-                &PickTarget {
-                    matrix_id: "main".into(),
-                    row: 1,
-                    column: 1,
-                },
-            )
-            .expect("a live key commits");
+            let commit = pick(thumb(), 1, 1).expect("a live key commits");
             assert_eq!(
                 commit.operation,
                 boardstudio_model::model::EditOperation::SetMatrixAnchor {
@@ -859,23 +787,7 @@ mod tests {
 
         // part pick builds a follow carrying op with zeroed values
         {
-            let document = document();
-            let commit = pick_commit(
-                &document,
-                &TreeContext::Component {
-                    part_id: Some("u1".into()),
-                    matrix_id: None,
-                    row: None,
-                    column: None,
-                    assembly_id: None,
-                },
-                &PickTarget {
-                    matrix_id: "main".into(),
-                    row: 1,
-                    column: 2,
-                },
-            )
-            .expect("a live key commits");
+            let commit = pick(component("u1"), 1, 2).expect("a live key commits");
             assert_eq!(
                 commit.operation,
                 boardstudio_model::model::EditOperation::SetPartAnchor {
@@ -906,23 +818,7 @@ mod tests {
 
         // detached part pick defaults to full follow
         {
-            let document = document();
-            let commit = pick_commit(
-                &document,
-                &TreeContext::Component {
-                    part_id: Some("u2".into()),
-                    matrix_id: None,
-                    row: None,
-                    column: None,
-                    assembly_id: None,
-                },
-                &PickTarget {
-                    matrix_id: "main".into(),
-                    row: 0,
-                    column: 1,
-                },
-            )
-            .expect("a detached part can anchor");
+            let commit = pick(component("u2"), 0, 1).expect("a detached part can anchor");
             let boardstudio_model::model::EditOperation::SetPartAnchor { anchor, .. } =
                 commit.operation
             else {
@@ -1080,22 +976,13 @@ mod tests {
 
     use crate::engine_test_support::{edit_engine, open_engine};
 
-    #[test]
-    fn part_preview_matches_the_post_commit_pose() {
-        use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
+    use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
+
+    fn preview_and_commit(
+        selection: TreeContext,
+    ) -> (Vec<(String, boardstudio_model::model::Pose2)>, ProjectDoc) {
         let doc = engine_doc();
-        let selection = TreeContext::Component {
-            part_id: Some("u1".into()),
-            matrix_id: None,
-            row: None,
-            column: None,
-            assembly_id: None,
-        };
-        let target = PickTarget {
-            matrix_id: "main".into(),
-            row: 0,
-            column: 1,
-        };
+        let target = target("main", 0, 1);
         let preview = preview_anchor_poses(&doc, &selection, &target);
         let commit = pick_commit(&doc, &selection, &target).expect("a live key commits");
         let (mut engine, _, opened) = open_engine(doc);
@@ -1106,46 +993,30 @@ mod tests {
             revision_before + 1,
             "the pick lands as one revision"
         );
-        let after = evaluated_part_pose(
-            &edited,
-            edited
-                .parts
-                .iter()
-                .find(|part| part.id == "u1")
-                .expect("the part survives"),
-        );
+        (preview, edited)
+    }
+
+    #[test]
+    fn part_preview_matches_the_post_commit_pose() {
+        let (preview, edited) = preview_and_commit(component("u1"));
+        let part = edited
+            .parts
+            .iter()
+            .find(|part| part.id == "u1")
+            .expect("the part survives");
+        let after = evaluated_part_pose(&edited, part);
         assert_eq!(
             preview,
             vec![("u1".to_owned(), after)],
             "the amber preview is the post-commit pose"
         );
-        let stored = edited
-            .parts
-            .iter()
-            .find(|part| part.id == "u1")
-            .expect("the part survives")
-            .anchor
-            .clone()
-            .expect("still anchored");
+        let stored = part.anchor.as_ref().expect("still anchored");
         assert_eq!((stored.spread, stored.stagger), (5.0, 2.0));
     }
 
     #[test]
     fn matrix_preview_matches_the_post_commit_members() {
-        use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
-        let doc = engine_doc();
-        let selection = TreeContext::Matrix {
-            matrix_id: "thumb".into(),
-        };
-        let target = PickTarget {
-            matrix_id: "main".into(),
-            row: 0,
-            column: 1,
-        };
-        let preview = preview_anchor_poses(&doc, &selection, &target);
-        let commit = pick_commit(&doc, &selection, &target).expect("a live key commits");
-        let (mut engine, _, opened) = open_engine(doc);
-        let (_, edited) = edit_engine(&mut engine, &opened, commit.operation);
+        let (mut preview_sorted, edited) = preview_and_commit(thumb());
         let mut expected: Vec<(String, boardstudio_model::model::Pose2)> = edited
             .parts
             .iter()
@@ -1153,7 +1024,6 @@ mod tests {
             .map(|part| (part.id.clone(), evaluated_part_pose(&edited, part)))
             .collect();
         expected.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut preview_sorted = preview;
         preview_sorted.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             preview_sorted, expected,

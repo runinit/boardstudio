@@ -6,6 +6,64 @@ use boardstudio_core::model::*;
 use boardstudio_web_ui_model::tree as objects;
 use std::sync::Arc;
 
+fn component_matrix(columns: u32) -> Matrix {
+    Matrix {
+        id: "component-matrix".into(),
+        name: None,
+        rows: 1,
+        columns,
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        origin: Vec2::default(),
+        definition_id: "component-definition".into(),
+        part_ids: vec![],
+        board_id: Some("board".into()),
+        mirror: None,
+        rotation: None,
+        edge_gap: None,
+        diode_direction: None,
+        row_layout: vec![],
+        column_layout: vec![],
+        anchor: None,
+        cells: (0..columns)
+            .map(|column| MatrixCell {
+                shift: None,
+                bend: None,
+                deleted: false,
+                row: 0,
+                column,
+                enabled: true,
+                definition_id: None,
+                variant: None,
+                offset: None,
+                rotation: None,
+                assemblies: vec![],
+                assemblies_local: None,
+            })
+            .collect(),
+    }
+}
+
+fn scene_cell(column: u32, enabled: bool, member_id: Option<&str>) -> MatrixSceneCell {
+    MatrixSceneCell {
+        shift_frame: Default::default(),
+        offset_frame: Default::default(),
+        row_shift: Vec2::default(),
+        key_shift: Vec2::default(),
+        row_bend: 0.0,
+        key_bend: 0.0,
+        cumulative_shift: Vec2::default(),
+        cumulative_bend: 0.0,
+        row: 0,
+        column,
+        enabled,
+        member_id: member_id.map(str::to_owned),
+        pose: Pose2 {
+            at: Vec2::default(),
+            rotation: 0.0,
+        },
+    }
+}
+
 #[test]
 fn board_part_choices_mark_only_live_matrix_keys_as_matrix_keys() {
     let (mut model, selected) = fixture();
@@ -29,114 +87,20 @@ fn board_part_choices_mark_only_live_matrix_keys_as_matrix_keys() {
         part.reference = reference.to_owned();
         document.parts.push(part);
     }
-    document.matrices.push(Matrix {
-        id: "component-matrix".into(),
-        name: None,
-        rows: 1,
-        columns: 3,
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        origin: Vec2::default(),
-        definition_id: "component-definition".into(),
-        part_ids: [key, companion, disabled, deleted]
-            .map(str::to_owned)
-            .to_vec(),
-        board_id: Some("board".into()),
-        mirror: None,
-        rotation: None,
-        edge_gap: None,
-        diode_direction: None,
-        row_layout: vec![],
-        column_layout: vec![],
-        anchor: None,
-        cells: vec![
-            MatrixCell {
-                shift: None,
-                bend: None,
-                deleted: false,
-                row: 0,
-                column: 0,
-                enabled: true,
-                definition_id: None,
-                variant: None,
-                offset: None,
-                rotation: None,
-                assemblies: vec![],
-                assemblies_local: None,
-            },
-            MatrixCell {
-                shift: None,
-                bend: None,
-                deleted: false,
-                row: 0,
-                column: 1,
-                enabled: false,
-                definition_id: None,
-                variant: None,
-                offset: None,
-                rotation: None,
-                assemblies: vec![],
-                assemblies_local: None,
-            },
-            MatrixCell {
-                shift: None,
-                bend: None,
-                deleted: true,
-                row: 0,
-                column: 2,
-                enabled: true,
-                definition_id: None,
-                variant: None,
-                offset: None,
-                rotation: None,
-                assemblies: vec![],
-                assemblies_local: None,
-            },
-        ],
-    });
+    let mut matrix = component_matrix(3);
+    matrix.part_ids = [key, companion, disabled, deleted]
+        .map(str::to_owned)
+        .to_vec();
+    matrix.cells[1].enabled = false;
+    matrix.cells[2].deleted = true;
+    document.matrices.push(matrix);
     Arc::make_mut(&mut snapshot.scene)
         .matrix_scenes
         .push(MatrixScene {
             matrix_id: "component-matrix".into(),
             columns: vec![],
             companions: vec![],
-            cells: vec![
-                MatrixSceneCell {
-                    shift_frame: Default::default(),
-                    offset_frame: Default::default(),
-                    row_shift: Vec2::default(),
-                    key_shift: Vec2::default(),
-                    row_bend: 0.0,
-                    key_bend: 0.0,
-                    cumulative_shift: Vec2::default(),
-                    cumulative_bend: 0.0,
-                    row: 0,
-                    column: 0,
-                    enabled: true,
-                    member_id: Some(key.into()),
-                    pose: Pose2 {
-                        at: Vec2::default(),
-                        rotation: 0.0,
-                    },
-                },
-                MatrixSceneCell {
-                    shift_frame: Default::default(),
-                    offset_frame: Default::default(),
-                    row_shift: Vec2::default(),
-                    key_shift: Vec2::default(),
-                    row_bend: 0.0,
-                    key_bend: 0.0,
-                    cumulative_shift: Vec2::default(),
-                    cumulative_bend: 0.0,
-                    row: 0,
-                    column: 1,
-                    enabled: false,
-                    member_id: None,
-                    pose: Pose2 {
-                        at: Vec2::default(),
-                        rotation: 0.0,
-                    },
-                },
-            ],
+            cells: vec![scene_cell(0, true, Some(key)), scene_cell(1, false, None)],
         });
 
     let projection = layout_component_inspector_projection(&model, Some(&selected), 1)
@@ -171,56 +135,27 @@ fn companion_placement_projection_normalizes_layout_selections() {
     let mirror_matrix_id = "mirror_706169722f41_component-matrix";
     let mirror_companion_id = format!("matrix/{mirror_matrix_id}/r0c0/led");
     let second_mirror_companion_id = format!("matrix/{mirror_matrix_id}/r0c0/led2");
-    document.matrices.push(Matrix {
-        id: "component-matrix".into(),
-        name: Some("Keys".into()),
-        rows: 1,
-        columns: 1,
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        origin: Vec2::default(),
-        definition_id: "component-definition".into(),
-        part_ids: vec![],
-        board_id: Some("board".into()),
-        mirror: None,
-        rotation: None,
-        edge_gap: None,
-        diode_direction: None,
-        row_layout: vec![],
-        column_layout: vec![],
-        anchor: None,
-        cells: vec![MatrixCell {
-            shift: None,
-            bend: None,
-            deleted: false,
-            row: 0,
-            column: 0,
-            enabled: true,
-            definition_id: Some("component-definition".into()),
-            variant: None,
-            offset: None,
+    let second_source_id = format!("{source_key_id}/led2");
+    let mut matrix = component_matrix(1);
+    matrix.name = Some("Keys".into());
+    matrix.cells[0].definition_id = Some("component-definition".into());
+    for (id, x) in [("led", 1.0), ("led2", -1.0)] {
+        matrix.cells[0].assemblies.push(MatrixAssembly {
+            id: id.into(),
+            definition_id: "component-definition".into(),
+            offset: Vec2 { x, y: 2.0 },
             rotation: None,
-            assemblies: vec![],
-            assemblies_local: None,
-        }],
-    });
-    document.boards[0].part_ids.push(source_key_id.into());
-    document.boards[0]
-        .part_ids
-        .push(source_companion_id.clone());
-    document.matrices[0].part_ids = vec![source_key_id.into(), source_companion_id.clone()];
-    document.matrices[0].cells[0].assemblies.push(
-        serde_json::from_value(json!({
-            "id": "led", "definitionId": "component-definition",
-            "offset": {"x": 1.0, "y": 2.0}
-        }))
-        .expect("fixture companion assembly"),
-    );
-    let mut source_key = document.parts[0].clone();
-    source_key.id = source_key_id.into();
-    document.parts.push(source_key.clone());
-    let mut source_companion = source_key;
-    source_companion.id = source_companion_id.clone();
-    document.parts.push(source_companion);
+            side: None,
+        });
+    }
+    for id in [source_key_id, &source_companion_id, &second_source_id] {
+        matrix.part_ids.push(id.into());
+        document.boards[0].part_ids.push(id.into());
+        let mut part = document.parts[0].clone();
+        part.id = id.into();
+        document.parts.push(part);
+    }
+    document.matrices.push(matrix);
     document.hardware = Some(
         serde_json::from_value(json!({
             "instances": [
@@ -245,24 +180,6 @@ fn companion_placement_projection_normalizes_layout_selections() {
         "overrides": []
     }]))
     .expect("fixture mirror pair");
-    let second_source_id = format!("{source_key_id}/led2");
-    document.matrices[0].part_ids.push(second_source_id.clone());
-    document.matrices[0].cells[0].assemblies.push(
-        serde_json::from_value(json!({
-            "id": "led2", "definitionId": "component-definition",
-            "offset": {"x": -1.0, "y": 2.0}
-        }))
-        .expect("second fixture companion assembly"),
-    );
-    document.boards[0].part_ids.push(second_source_id.clone());
-    let mut second_source = document
-        .parts
-        .iter()
-        .find(|part| part.id == source_companion_id)
-        .expect("first source companion")
-        .clone();
-    second_source.id = second_source_id.clone();
-    document.parts.push(second_source);
     // The second companion carries a sparse companion-pose tweak while the
     // first stays fully linked: the projection reports one shared default
     // mode and a mixed tweak.
@@ -275,24 +192,7 @@ fn companion_placement_projection_normalizes_layout_selections() {
     let scene = Arc::make_mut(&mut snapshot.scene);
     scene.matrix_scenes.push(MatrixScene {
         matrix_id: "component-matrix".into(),
-        cells: vec![MatrixSceneCell {
-            shift_frame: Default::default(),
-            offset_frame: Default::default(),
-            row_shift: Vec2::default(),
-            key_shift: Vec2::default(),
-            row_bend: 0.0,
-            key_bend: 0.0,
-            cumulative_shift: Vec2::default(),
-            cumulative_bend: 0.0,
-            row: 0,
-            column: 0,
-            enabled: true,
-            member_id: Some(source_key_id.into()),
-            pose: Pose2 {
-                at: Vec2::default(),
-                rotation: 0.0,
-            },
-        }],
+        cells: vec![scene_cell(0, true, Some(source_key_id))],
         columns: vec![],
         companions: vec![],
     });

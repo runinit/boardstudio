@@ -38,28 +38,7 @@ fn chrome_document() -> ProjectDoc {
         }))
         .unwrap(),
     );
-    document.layouts.push(
-        serde_json::from_value(json!({
-            "id": "left", "name": "Left half", "boardId": "board",
-            "matrixIds": ["left"], "partIds": ["d1"]
-        }))
-        .unwrap(),
-    );
-    document.layouts.push(
-        serde_json::from_value(json!({
-            "id": "right", "name": "Right half", "boardId": "board",
-            "matrixIds": [], "partIds": []
-        }))
-        .unwrap(),
-    );
-    document.mirrored_pairs = serde_json::from_value(json!([{
-        "id": "pair",
-        "source": {"kind": "sameBoardLayout", "id": "left"},
-        "destination": {"kind": "sameBoardLayout", "id": "right"},
-        "mapping": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0},
-        "overrides": []
-    }]))
-    .unwrap();
+    super::same_board_pair(&mut document, ["left", "right"], "left", &["d1"], 0.0);
     document
 }
 
@@ -81,10 +60,7 @@ fn part_selection_reads_placed_from_and_clears() {
     };
     harness.select(context.clone());
     assert_eq!(
-        harness
-            .selected()
-            .as_ref()
-            .map(|selected| &selected.context),
+        harness.selected().as_ref(),
         Some(&context),
         "the part selection lands through the real route"
     );

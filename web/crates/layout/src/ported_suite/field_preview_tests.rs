@@ -20,89 +20,59 @@ const COLUMNS: u32 = 4;
 /// mirrored half. The right origin is the reflection of the left (-20)
 /// about the pair axis (10).
 fn mirrored_document() -> ProjectDoc {
-    fn matrix_part_definition(id: &str, kind: &str, courtyard: [[f64; 2]; 4]) -> serde_json::Value {
-        json!({
-            "id": id, "name": id, "kind": kind,
-            "courtyard": courtyard.map(|[x, y]| json!({ "x": x, "y": y })),
-            "pads": [{ "id": "p0", "number": "1", "at": { "x": 0.0, "y": 0.0 },
-                       "size": { "x": 2.0, "y": 2.0 }, "shape": "rect" }],
-        })
-    }
     let mut document = ProjectDoc::empty("field-preview", "Field preview");
     let courtyard = [[-7.0, -7.0], [7.0, 7.0], [7.0, -7.0], [-7.0, 7.0]];
     document.definitions.push(
-        serde_json::from_value(matrix_part_definition("switch", "switch", courtyard)).unwrap(),
+        serde_json::from_value(super::matrix_part_definition("switch", "switch", courtyard))
+            .unwrap(),
     );
     // Materialized key parts with canonical member ids, following the
     // ticket-14 split-document pattern: scenes resolve members against
     // these, so the preview names both halves.
-    let mut board_parts = Vec::new();
-    let mut matrices = Vec::new();
-    for (id, origin_x, prefix) in [("left-matrix", -20.0, "L")] {
-        let mut part_ids = Vec::new();
-        let mut cells = Vec::new();
-        for row in 0..ROWS {
-            for column in 0..COLUMNS {
-                let part_id = format!("matrix/{id}/r{row}c{column}");
-                part_ids.push(part_id.clone());
-                board_parts.push(part_id.clone());
-                document.parts.push(
-                    serde_json::from_value(json!({
-                        "id": part_id, "definitionId": "switch",
-                        "reference": format!("{prefix}{row}{column}"),
-                        "pose": {"at": {"x": origin_x + column as f64 * 19.0,
-                                                "y": row as f64 * 19.0},
-                                         "rotation": 0},
-                        "side": "front"
-                    }))
-                    .unwrap(),
-                );
-                cells.push(json!({"row": row, "column": column, "enabled": true}));
-            }
+    let (id, origin_x) = ("left-matrix", -20.0);
+    let mut part_ids = Vec::new();
+    let mut cells = Vec::new();
+    for row in 0..ROWS {
+        for column in 0..COLUMNS {
+            let part_id = format!("matrix/{id}/r{row}c{column}");
+            part_ids.push(part_id.clone());
+            document.parts.push(
+                serde_json::from_value(json!({
+                    "id": part_id, "definitionId": "switch",
+                    "reference": format!("L{row}{column}"),
+                    "pose": {"at": {"x": origin_x + column as f64 * 19.0,
+                                            "y": row as f64 * 19.0},
+                                     "rotation": 0},
+                    "side": "front"
+                }))
+                .unwrap(),
+            );
+            cells.push(json!({"row": row, "column": column, "enabled": true}));
         }
-        matrices.push(json!({
+    }
+    document.matrices.push(
+        serde_json::from_value(json!({
             "id": id, "rows": ROWS, "columns": COLUMNS,
             "pitch": { "x": 19.0, "y": 19.0 }, "origin": { "x": origin_x, "y": 0.0 },
             "definitionId": "switch", "boardId": "board", "partIds": part_ids,
             "cells": cells
-        }));
-    }
-    for matrix in matrices {
-        document
-            .matrices
-            .push(serde_json::from_value(matrix).unwrap());
-    }
+        }))
+        .unwrap(),
+    );
     document.boards.push(
         serde_json::from_value(json!({
             "id": "board", "name": "Board", "outlineIds": [],
-            "partIds": board_parts, "netIds": [], "thickness": 1.6
+            "partIds": part_ids, "netIds": [], "thickness": 1.6
         }))
         .unwrap(),
     );
-    // Layout records go through JSON so additive optional link fields
-    // (half-frame contract work in flight) cannot break this fixture.
-    document.layouts.push(
-        serde_json::from_value(json!({
-            "id": "source-layout", "name": "Left half", "boardId": "board",
-            "matrixIds": ["left-matrix"], "partIds": []
-        }))
-        .unwrap(),
+    super::same_board_pair(
+        &mut document,
+        ["source-layout", "paired-layout"],
+        id,
+        &[],
+        20.0,
     );
-    document.layouts.push(
-        serde_json::from_value(json!({
-            "id": "paired-layout", "name": "Right half", "boardId": "board",
-            "matrixIds": [], "partIds": []
-        }))
-        .unwrap(),
-    );
-    document.mirrored_pairs = serde_json::from_value(json!([{
-        "id": "pair",
-        "source": {"kind": "sameBoardLayout", "id": "source-layout"},
-        "destination": {"kind": "sameBoardLayout", "id": "paired-layout"},
-        "mapping": {"at": {"x": 20.0, "y": 0.0}, "rotation": 0.0},
-        "overrides": []
-    }]))
-    .unwrap();
     document
 }
 
@@ -176,10 +146,7 @@ fn hovering_a_column_field_previews_its_keys_on_both_halves() {
         column: 1,
     };
     assert_eq!(
-        harness
-            .selected()
-            .as_ref()
-            .map(|selected| &selected.context),
+        harness.selected().as_ref(),
         Some(&context),
         "the column selection lands through the real route"
     );
@@ -292,10 +259,7 @@ fn changing_the_selection_clears_the_field_preview() {
     };
     harness.select(key.clone());
     assert_eq!(
-        harness
-            .selected()
-            .as_ref()
-            .map(|selected| &selected.context),
+        harness.selected().as_ref(),
         Some(&key),
         "the key selection lands through the real route"
     );

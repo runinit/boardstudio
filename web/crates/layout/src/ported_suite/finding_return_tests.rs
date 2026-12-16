@@ -3,7 +3,7 @@
 //! owner, scope, and document guards are asserted here against a real Runtime.
 use super::open_runtime;
 use crate::objects::{ScopedTreeContext, TreeContext};
-use boardstudio_model::model::{Board, ProjectDoc};
+use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::finding_navigation::{
     LayoutFindingReturnTarget, layout_finding_return_is_current,
@@ -12,16 +12,7 @@ use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
 
 fn document() -> ProjectDoc {
     let mut document = ProjectDoc::empty("finding-return-doc", "Finding return fixture");
-    document.boards.push(Board {
-        id: "board".into(),
-        name: "Board".into(),
-        outline_ids: vec![],
-        part_ids: vec!["left-U1".into()],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    document.boards.push(super::single_part_board("left-U1"));
     document.definitions.push(
         serde_json::from_value(serde_json::json!({
             "id": "controller", "name": "Controller", "kind": "controller",

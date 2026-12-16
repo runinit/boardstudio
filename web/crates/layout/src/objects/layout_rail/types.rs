@@ -1,11 +1,8 @@
-use super::super::TreeContext;
-use super::super::layout_toolbar::GestureSnapInputs;
 use crate::runtime::Runtime;
-use boardstudio_model::model::{Matrix, MatrixScene, ProjectDoc};
+use boardstudio_model::model::ProjectDoc;
 pub use boardstudio_web_layout_core::layout_rail_tool::{
     LayoutTransformTool, ToolActivation, activate_transform_tool,
 };
-use dioxus::prelude::*;
 use std::rc::Rc;
 
 pub(super) const GLYPH_ARROWS: &str = "M-5 0h10M-3 -2l-2 2 2 2M3 -2l2 2-2 2";
@@ -22,29 +19,6 @@ impl PartialEq for LayoutTransformRuntime {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
-}
-
-/// Delete action exposed in the Layout tool dock.
-#[derive(Clone, PartialEq)]
-pub struct RailDeleteAction {
-    pub label: &'static str,
-    pub enabled: bool,
-    pub on_delete: EventHandler<()>,
-}
-
-/// What the rail draws over: a matrix selection with its evaluated scene, or one independent part.
-#[derive(Clone, PartialEq)]
-pub enum RailTarget {
-    Matrix {
-        matrix: Rc<Matrix>,
-        projection: Rc<MatrixScene>,
-        context: TreeContext,
-    },
-    Part {
-        part_id: String,
-        snap: GestureSnapInputs,
-        on_focus_half: EventHandler<()>,
-    },
 }
 
 pub(in crate::objects) fn part_courtyard_top(doc: &ProjectDoc, def_id: &str) -> f64 {
