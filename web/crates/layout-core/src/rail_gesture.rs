@@ -240,38 +240,6 @@ pub fn anchor_key_base_rotation(document: &ProjectDoc, anchor: &PartAnchor) -> O
     })
 }
 
-/// Why a part rail edit has to stop: the part is gone, locked, a matrix member, or driven.
-pub fn part_edit_guard(document: &ProjectDoc, part_id: &str, anchored: bool) -> Option<String> {
-    let Some(part) = document.parts.iter().find(|part| part.id == part_id) else {
-        return Some("The part no longer exists.".into());
-    };
-    if part.locked == Some(true) {
-        return Some("This part is locked.".into());
-    }
-    if part.anchor.is_some() != anchored {
-        return Some(
-            if anchored {
-                "The part is no longer anchored."
-            } else {
-                "The part is now anchored."
-            }
-            .into(),
-        );
-    }
-    if document
-        .matrices
-        .iter()
-        .any(|matrix| matrix.part_ids.contains(&part.id))
-    {
-        return Some("This part follows its matrix.".into());
-    }
-    match document.constraint_driving_part(part_id) {
-        Ok(Some(_)) => Some("This part is driven by a relationship.".into()),
-        Ok(None) => None,
-        Err(_) => Some("The saved placement relationship could not be verified.".into()),
-    }
-}
-
 fn sweep(center: Vec2, start_angle: f64, point: Vec2, mirrored: bool) -> f64 {
     let angle = (point.y - center.y).atan2(point.x - center.x) - start_angle;
     let degrees = angle.sin().atan2(angle.cos()).to_degrees();
