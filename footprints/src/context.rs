@@ -143,6 +143,14 @@ impl RenderContext<'_> {
         }
     }
 
+    /// Validate optional vector parameters, failing on the first malformed one.
+    pub fn vec3_all(&self, names: &[&str]) -> Result<()> {
+        for name in names {
+            self.vec3(name)?;
+        }
+        Ok(())
+    }
+
     /// One component of a list parameter, `NaN` when it is not a number.
     pub fn component(&self, name: &str, index: usize) -> f64 {
         self.list(name)

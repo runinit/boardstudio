@@ -135,13 +135,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             .tht_at("2", "rect", ([1.65, 0.0], Some(rot)), [0.9, 1.2], Drill::Circle(0.3), (L, Some(from_net)));
     }
     if !p.text("diode_3dmodel_filename").is_empty() {
-        for name in [
+        p.vec3_all(&[
             "diode_3dmodel_xyz_offset",
             "diode_3dmodel_xyz_scale",
             "diode_3dmodel_xyz_rotation",
-        ] {
-            p.vec3(name)?;
-        }
+        ])?;
         w.model_from_params(p, "diode");
     }
     w.raw("\n  )\n");

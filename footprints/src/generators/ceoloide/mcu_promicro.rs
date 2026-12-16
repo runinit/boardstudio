@@ -458,105 +458,49 @@ fn emit_socket_row(
             || (extra && !invert_pins && !reversible)
             || (extra && !only_req && reversible);
         let both = p.flag("show_silk_labels_on_both_sides");
+        let (xl, xr) = (
+            silk_label_x(&lbl_l, jumpers_here),
+            silk_label_x(&lbl_r, jumpers_here),
+        );
         if reversible || both || p.side() == "F" {
-            if show_a {
-                w.text(
-                    "user",
-                    &lbl_l,
-                    [-silk_label_x(&lbl_l, jumpers_here), y],
-                    Some(rot),
-                    "F.SilkS",
-                    None,
-                );
-            }
-            if show_b {
-                w.text(
-                    "user",
-                    &lbl_r,
-                    [silk_label_x(&lbl_r, jumpers_here), y],
-                    Some(rot),
-                    "F.SilkS",
-                    None,
-                );
+            for (show, label, x) in [(show_a, &lbl_l, -xl), (show_b, &lbl_r, xr)] {
+                if show {
+                    w.text("user", label, [x, y], Some(rot), "F.SilkS", None);
+                }
             }
         }
         if reversible || both || p.side() == "B" {
             // Mirror labels on back layer; reversible layouts flip left/right assignments.
-            if show_b {
-                let x = silk_label_x(&lbl_r, jumpers_here);
-                w.text(
-                    "user",
-                    &lbl_r,
-                    [if reversible { -x } else { x }, y],
-                    Some(rot),
-                    "B.SilkS",
-                    Some("mirror"),
-                );
-            }
-            if show_a {
-                let x = silk_label_x(&lbl_l, jumpers_here);
-                w.text(
-                    "user",
-                    &lbl_l,
-                    [if reversible { x } else { -x }, y],
-                    Some(rot),
-                    "B.SilkS",
-                    Some("mirror"),
-                );
+            let (xr, xl) = if reversible { (-xr, xl) } else { (xr, -xl) };
+            for (show, label, x) in [(show_b, &lbl_r, xr), (show_a, &lbl_l, xl)] {
+                if show {
+                    w.text("user", label, [x, y], Some(rot), "B.SilkS", Some("mirror"));
+                }
             }
         }
     }
 
     if show_via_labels && jumpers_here {
         let (yf, r180) = (-13.5 + 2.54 * r, 180.0 + rot);
-        w.text_ex(
-            "user",
-            &lbl_l,
-            true,
-            ([-3.262, yf], Some(rot)),
-            "F.Fab",
-            crate::sexpr_writer::TextStyle {
-                font: [0.5, 0.5, 0.08],
-                justify: None,
-                unlocked: false,
-            },
-        )
-        .text_ex(
-            "user",
-            &lbl_r,
-            true,
-            ([3.262, yf], Some(rot)),
-            "F.Fab",
-            crate::sexpr_writer::TextStyle {
-                font: [0.5, 0.5, 0.08],
-                justify: None,
-                unlocked: false,
-            },
-        )
-        .text_ex(
-            "user",
-            &lbl_l,
-            true,
-            ([-3.262, yf], Some(r180)),
-            "B.Fab",
-            crate::sexpr_writer::TextStyle {
-                font: [0.5, 0.5, 0.08],
-                justify: Some("mirror"),
-                unlocked: false,
-            },
-        )
-        .text_ex(
-            "user",
-            &lbl_r,
-            true,
-            ([3.262, yf], Some(r180)),
-            "B.Fab",
-            crate::sexpr_writer::TextStyle {
-                font: [0.5, 0.5, 0.08],
-                justify: Some("mirror"),
-                unlocked: false,
-            },
-        );
+        for (label, x, layer, angle, justify) in [
+            (&lbl_l, -3.262, "F.Fab", rot, None),
+            (&lbl_r, 3.262, "F.Fab", rot, None),
+            (&lbl_l, -3.262, "B.Fab", r180, Some("mirror")),
+            (&lbl_r, 3.262, "B.Fab", r180, Some("mirror")),
+        ] {
+            w.text_ex(
+                "user",
+                label,
+                true,
+                ([x, yf], Some(angle)),
+                layer,
+                crate::sexpr_writer::TextStyle {
+                    font: [0.5, 0.5, 0.08],
+                    justify,
+                    unlocked: false,
+                },
+            );
+        }
     }
     Ok(())
 }

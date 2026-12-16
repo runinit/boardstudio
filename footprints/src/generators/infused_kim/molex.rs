@@ -47,6 +47,22 @@ pub(crate) const fn mpad(
     }
 }
 
+/// The `%R` user reference text both faces print.
+fn user_ref_text(w: &mut SexprWriter, rot: f64, layer: &str, justify: Option<&str>) {
+    w.text_ex(
+        "user",
+        "%R",
+        false,
+        ([0.0, 0.27], Some(rot)),
+        layer,
+        crate::sexpr_writer::TextStyle {
+            font: [1.0, 1.0, 0.15],
+            justify,
+            unlocked: false,
+        },
+    );
+}
+
 fn emit_pads(
     w: &mut SexprWriter,
     p: &RenderContext<'_>,
@@ -78,35 +94,13 @@ pub(crate) fn render_molex(p: &RenderContext<'_>, l: &MolexLayout) -> Result<Str
         }
         w.draw("F.SilkS", "0.12", l.front_lines);
         if l.user_r {
-            w.text_ex(
-                "user",
-                "%R",
-                false,
-                ([0.0, 0.27], Some(rot)),
-                "F.Fab",
-                crate::sexpr_writer::TextStyle {
-                    font: [1.0, 1.0, 0.15],
-                    justify: None,
-                    unlocked: false,
-                },
-            );
+            user_ref_text(&mut w, rot, "F.Fab", None);
         }
         emit_pads(&mut w, p, l.front_pads, "F.Cu F.Paste F.Mask", rot);
     }
     if side == "B" || reverse {
         if l.user_r {
-            w.text_ex(
-                "user",
-                "%R",
-                false,
-                ([0.0, 0.27], Some(180.0 + rot)),
-                "B.Fab",
-                crate::sexpr_writer::TextStyle {
-                    font: [1.0, 1.0, 0.15],
-                    justify: Some("mirror"),
-                    unlocked: false,
-                },
-            );
+            user_ref_text(&mut w, 180.0 + rot, "B.Fab", Some("mirror"));
         }
         w.draw("B.SilkS", "0.12", l.back_lines);
         emit_pads(&mut w, p, l.back_pads, "B.Cu B.Paste B.Mask", 180.0 + rot);

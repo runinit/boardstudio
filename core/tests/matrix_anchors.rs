@@ -1,7 +1,7 @@
 //! Ticket 19: Core-owned single-key anchor evaluation and typed Add/change/detach
 //! edits. All behavior runs through public Core routes (`Open` / `Edit`), never
 //! graph helpers alone.
-use crate::support::fixture::{self, key_part, part_pose as pose_of, scene_and_document as scene};
+use crate::support::fixture::{self, key_part, member, part_pose as pose_of, snapshot};
 use crate::support::session::{commit_edit, open_engine};
 use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome, model::*};
 
@@ -32,13 +32,6 @@ fn error(engine: &mut CoreEngine, doc: &ProjectDoc, operation: EditOperation) ->
     }
 }
 
-fn definitions() -> Vec<PartDefinition> {
-    serde_json::from_value(serde_json::json!([
-        {"id":"switch","name":"Switch","kind":"switch","courtyard":[],"pads":[]}
-    ]))
-    .unwrap()
-}
-
 fn main_matrix() -> Matrix {
     Matrix {
         part_ids: vec![
@@ -53,7 +46,7 @@ fn main_matrix() -> Matrix {
 
 fn fixture() -> (CoreEngine, ProjectDoc) {
     let mut doc = ProjectDoc::empty("anchors", "Anchors");
-    doc.definitions = definitions();
+    doc.definitions = fixture::switch_definitions();
     doc.parts = vec![
         key_part(&member("main", 0, 0), 0.0, 0.0),
         key_part(&member("main", 0, 1), 19.0, 0.0),
@@ -86,10 +79,6 @@ fn at(doc: &ProjectDoc, id: &str) -> Vec2 {
 
 fn assert_at(doc: &ProjectDoc, id: &str, x: f64, y: f64) {
     assert_eq!(at(doc, id), Vec2 { x, y }, "position of {id}");
-}
-
-fn member(matrix: &str, row: u32, column: u32) -> String {
-    format!("matrix/{matrix}/r{row}c{column}")
 }
 
 fn anchored_fixture() -> (CoreEngine, ProjectDoc) {
@@ -177,10 +166,6 @@ fn redone(engine: &mut CoreEngine) -> ProjectDoc {
     }
 }
 
-fn snapshot(engine: &mut CoreEngine) -> ProjectDoc {
-    scene(engine.snapshot()).1
-}
-
 fn add_thumb(engine: &mut CoreEngine, doc: &ProjectDoc) -> ProjectDoc {
     commit_edit(engine, doc, add_anchored("thumb", key_anchor("main", 0, 2))).1
 }
@@ -204,7 +189,7 @@ fn single_matrix(id: &str, board: &str) -> Matrix {
 
 fn rich_fixture() -> (CoreEngine, ProjectDoc) {
     let mut doc = ProjectDoc::empty("anchors-rich", "Anchors rich");
-    doc.definitions = definitions();
+    doc.definitions = fixture::switch_definitions();
     doc.parts = vec![
         key_part(&member("main", 0, 0), 0.0, 0.0),
         key_part(&member("main", 0, 1), 19.0, 0.0),

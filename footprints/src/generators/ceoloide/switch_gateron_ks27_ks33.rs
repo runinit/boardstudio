@@ -85,7 +85,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             "switch_gateron_ks27_ks33: reversible hotswap has overlapping 3 mm drills; use reversible: false or hotswap: false with solder: true",
         ));
     }
-    for name in [
+    p.vec3_all(&[
         "switch_3dmodel_xyz_scale",
         "hotswap_3dmodel_xyz_offset",
         "hotswap_3dmodel_xyz_scale",
@@ -93,9 +93,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         "keycap_3dmodel_xyz_offset",
         "keycap_3dmodel_xyz_scale",
         "keycap_3dmodel_xyz_rotation",
-    ] {
-        p.vec3(name)?;
-    }
+    ])?;
     let (hotswap, reversible, side) = (p.flag("hotswap"), p.flag("reversible"), p.side());
     // Combined hotswap and solder moves the solder holes to the other side.
     let solder_y_sign = if hotswap && p.flag("solder") {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::error::{GeneratorError, Result};
 use crate::number::{decode_uri_component, encode_uri_component, js_to_number};
-use crate::sexpr::{Expr, child, children, scalar_error};
+use crate::sexpr::{Expr, child, children, footprint_items, scalar_error};
 use crate::types::{ModelBinding, Vec3};
 use boardstudio_contracts::decode_socket_spec;
 
@@ -60,14 +60,6 @@ pub fn model_asset_ids_for_paths(paths: &[&str]) -> Vec<Option<String>> {
     paths.iter().map(|path| model_asset_id(path)).collect()
 }
 
-fn footprints(forms: &[Expr]) -> impl Iterator<Item = &[Expr]> {
-    forms.iter().filter_map(|form| {
-        let items = form.as_list()?;
-        matches!(items.first(), Some(Expr::Atom(head)) if head == "footprint" || head == "module")
-            .then_some(items)
-    })
-}
-
 fn model_path(model: &[Expr]) -> Result<&str> {
     model.get(1).ok_or_else(scalar_error)?.value()
 }
@@ -76,7 +68,7 @@ fn model_path(model: &[Expr]) -> Result<&str> {
 /// attached nor bundled is an error.
 pub fn model_asset_ids(forms: &[Expr]) -> Result<Vec<String>> {
     let mut ids: Vec<String> = Vec::new();
-    for footprint in footprints(forms) {
+    for footprint in forms.iter().filter_map(footprint_items) {
         for model in children(footprint, "model") {
             let path = model_path(model)?;
             let id = model_asset_id(path).ok_or_else(|| {
@@ -120,7 +112,7 @@ fn xyz(model: &[Expr], name: &str, fallback: Vec3) -> Result<Vec3> {
 /// no asset keep their text as `unresolved-model:<percent-encoded path>`.
 pub fn model_bindings(forms: &[Expr]) -> Result<Vec<ModelBinding>> {
     let mut bindings = Vec::new();
-    for footprint in footprints(forms) {
+    for footprint in forms.iter().filter_map(footprint_items) {
         for model in children(footprint, "model") {
             let path = model_path(model)?;
             let asset_id = model_asset_id(path)

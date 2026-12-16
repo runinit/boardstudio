@@ -1,13 +1,9 @@
 //! Core publishes each generated companion's placement mode so presentation reads
 //! the same precedence the solver uses: explicit constraint, authored pose, then
 //! follow the key.
-use crate::support::fixture::{self, part_at as at, part_pose as pose};
+use crate::support::fixture::{self, member, part_at as at, part_pose as pose};
 use crate::support::session::{builders::companion_fixture, commit_edit, open_engine};
 use boardstudio_core::model::*;
-
-fn member(matrix: &str, row: u32, column: u32) -> String {
-    format!("matrix/{matrix}/r{row}c{column}")
-}
 
 fn companion(matrix: &str, row: u32, column: u32, name: &str) -> String {
     format!("{}/{name}", member(matrix, row, column))

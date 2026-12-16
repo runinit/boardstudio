@@ -312,6 +312,16 @@ pub(crate) mod fixture {
         .unwrap()
     }
 
+    /// A lone switch definition shared by matrix scenario tests.
+    pub fn switch_definitions() -> Vec<PartDefinition> {
+        vec![part_definition("switch", "Switch", PartKind::Switch)]
+    }
+
+    /// A matrix member part id shared by the matrix scenario tests.
+    pub fn member(matrix: &str, row: u32, column: u32) -> String {
+        format!("matrix/{matrix}/r{row}c{column}")
+    }
+
     pub fn matrix_document() -> ProjectDoc {
         let mut doc = ProjectDoc::empty("p", "Project");
         doc.definitions.push(PartDefinition {
@@ -421,6 +431,12 @@ pub(crate) mod fixture {
 
     #[track_caller]
     pub fn outline_snapshot(engine: &mut CoreEngine) -> ProjectDoc {
+        document(engine.snapshot())
+    }
+
+    /// The live document without the snapshot envelope.
+    #[track_caller]
+    pub fn snapshot(engine: &mut CoreEngine) -> ProjectDoc {
         document(engine.snapshot())
     }
 }

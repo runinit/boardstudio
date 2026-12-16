@@ -2,7 +2,8 @@
 //! per-column stagger axis it publishes in the scene. These tests pin the axis
 //! maths to the same `location` Core uses to place keys.
 use crate::support::fixture::{
-    self, matrix_document as matrix_doc, part_at as at, scene_and_document as scene,
+    self, matrix_document as matrix_doc, member, part_at as at, scene_and_document as scene,
+    snapshot,
 };
 use crate::support::session::{
     builders::{
@@ -12,10 +13,6 @@ use crate::support::session::{
     commit_edit, open_engine,
 };
 use boardstudio_core::{CoreEngine, EditOutcome, model::*};
-
-fn snapshot(engine: &mut CoreEngine) -> ProjectDoc {
-    scene(engine.snapshot()).1
-}
 
 fn fixture(rows: u32, columns: u32) -> (CoreEngine, SceneDelta, ProjectDoc) {
     let mut doc = ProjectDoc::empty("placement", "Placement");
@@ -27,10 +24,6 @@ fn fixture(rows: u32, columns: u32) -> (CoreEngine, SceneDelta, ProjectDoc) {
         fixture::set_matrix(fixture::matrix("main", rows, columns)),
     );
     (engine, scene, doc)
-}
-
-fn member(matrix: &str, row: u32, column: u32) -> String {
-    format!("matrix/{matrix}/r{row}c{column}")
 }
 
 fn companion(matrix: &str, row: u32, column: u32, name: &str) -> String {

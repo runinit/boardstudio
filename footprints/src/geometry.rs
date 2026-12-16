@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::error::{GeneratorError, Result};
 use crate::number::{cos, hypot, js_to_number, radians, sin};
-use crate::sexpr::{Expr, child, children, scalar_error};
+use crate::sexpr::{Expr, child, children, footprint_items, scalar_error};
 use crate::types::{Pad, PadShape, Side, Vec2};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -47,12 +47,6 @@ fn point(node: &[Expr]) -> Result<Vec2> {
     })
 }
 
-fn is_footprint(form: &Expr) -> Option<&[Expr]> {
-    let items = form.as_list()?;
-    matches!(items.first(), Some(Expr::Atom(head)) if head == "footprint" || head == "module")
-        .then_some(items)
-}
-
 const GRAPHICS: [&str; 5] = ["fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc"];
 
 /// Largest circle tessellation this projection will allocate. The radius bound
@@ -72,7 +66,7 @@ fn layer_matches(layer: &str) -> bool {
 pub fn geometry(forms: &[Expr]) -> Result<Geometry> {
     let mut pads = Vec::new();
     let mut outline = Outline::default();
-    for footprint in forms.iter().filter_map(is_footprint) {
+    for footprint in forms.iter().filter_map(footprint_items) {
         for item in children(footprint, "pad") {
             let pad = extract_pad(item, pads.len())?;
             let angle = radians(pad.rotation.unwrap_or(0.0));
@@ -338,6 +332,24 @@ fn same_ring(first: &[Vec2], second: &[Vec2]) -> bool {
     first.len() == second.len() && canonical_ring(first) == canonical_ring(second)
 }
 
+/// The `(min_x, max_x, min_y, max_y)` extents of points, for the bounds and
+/// exact-rectangle checks that both fold them.
+fn extents(points: &[Vec2]) -> (f64, f64, f64, f64) {
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for point in points {
+        min_x = min_x.min(point.x);
+        max_x = max_x.max(point.x);
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
+    }
+    (min_x, max_x, min_y, max_y)
+}
+
 /// Whether a ring is exactly the four corners of its axis-aligned bounds, so
 /// combining duplicates through [`bounds`] already preserves it precisely and
 /// collapsing them would only rotate the vertex order.
@@ -345,18 +357,7 @@ fn is_bounds_exact(ring: &[Vec2]) -> bool {
     if ring.len() != 4 {
         return false;
     }
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for point in ring {
-        min_x = min_x.min(point.x);
-        max_x = max_x.max(point.x);
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
-    }
+    let (min_x, max_x, min_y, max_y) = extents(ring);
     let mut corners: Vec<(u64, u64)> = ring
         .iter()
         .map(|point| (point.x.to_bits(), point.y.to_bits()))
@@ -403,18 +404,7 @@ fn bounds(points: &[Vec2]) -> Vec<Vec2> {
     if points.is_empty() {
         return Vec::new();
     }
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for point in points {
-        min_x = min_x.min(point.x);
-        max_x = max_x.max(point.x);
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
-    }
+    let (min_x, max_x, min_y, max_y) = extents(points);
     if max_x - min_x < 0.01 || max_y - min_y < 0.01 {
         return Vec::new();
     }

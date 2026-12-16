@@ -63,13 +63,11 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
 
     // Place the independently authored models on their shared five-pin row.
     let (socket_h, back) = (8.5, side == "B");
-    for name in [
+    p.vec3_all(&[
         "niceview_3dmodel_xyz_scale",
         "pin_socket_3dmodel_xyz_scale",
         "pin_header_3dmodel_xyz_scale",
-    ] {
-        p.vec3(name)?;
-    }
+    ])?;
     let disp_off = p.vec3("niceview_3dmodel_xyz_offset")?.unwrap_or(if back {
         [7.0, 18.0, socket_h + 1.8]
     } else {
