@@ -353,7 +353,6 @@ fn explicit_link_proposals_store_reviewed_choices_scope_to_their_boards_and_reje
             board_id: "board-a".into(),
             matrix_ids: vec!["matrix-a".into()],
             part_ids: vec![],
-            mirror_link: None,
         });
         doc.layouts.push(Layout {
             id: "right-layout".into(),
@@ -361,14 +360,6 @@ fn explicit_link_proposals_store_reviewed_choices_scope_to_their_boards_and_reje
             board_id: "board-a".into(),
             matrix_ids: vec!["matrix-b".into()],
             part_ids: vec![],
-            mirror_link: Some(LayoutMirrorLink {
-                correspondences: vec![],
-                exceptions: vec![],
-                source_id: "left-layout".into(),
-                axis_x: 12.0,
-                split_gap: None,
-                spacing: None,
-            }),
         });
         let accepted = doc.clone();
 
@@ -780,7 +771,6 @@ fn submit_physical_setup(
 fn reuse_board_half(start: &ProjectDoc) -> ProjectDoc {
     use boardstudio_model::model::{
         MirroredHalfLabel, MirroredHalfLabels, MirroredHalfMode, MirroredHalfPhysicalSetup,
-        MirroredIdRule,
     };
     let source = start.hardware.as_ref().unwrap().instances[0].clone();
     let mut engine = CoreEngine::new();
@@ -821,7 +811,6 @@ fn reuse_board_half(start: &ProjectDoc) -> ProjectDoc {
                 at: Vec2::default(),
                 rotation: 0.0,
             },
-            id_rule: MirroredIdRule::BoardPrefix,
             mounting_hole: Some(Box::new(mounting_hole_template())),
         },
     };

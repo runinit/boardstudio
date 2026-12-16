@@ -69,7 +69,6 @@ fn fixture() -> (CoreEngine, ProjectDoc) {
         board_id: "board".into(),
         matrix_ids: vec!["main".into()],
         part_ids: vec![],
-        mirror_link: None,
     });
     let (engine, _, doc) = open_engine(doc);
     (engine, doc)
@@ -230,7 +229,6 @@ fn rich_fixture() -> (CoreEngine, ProjectDoc) {
             board_id: board.into(),
             matrix_ids: matrices.into_iter().map(str::to_string).collect(),
             part_ids: vec![],
-            mirror_link: None,
         });
     }
     let (engine, _, doc) = open_engine(doc);

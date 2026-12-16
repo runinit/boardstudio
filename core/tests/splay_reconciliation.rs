@@ -48,8 +48,9 @@ fn open() -> CoreEngine {
     "baseRevision":0,"transactionId":"pair","phase":"commit","targetIds":[],
     "operation":{"kind":"create-mirrored-pair","matrix":source,
         "left":{"id":"left-layout","name":"Left","boardId":"board","matrixIds":["m"],"partIds":[]},
-        "right":{"id":"right-layout","name":"Right","boardId":"board","matrixIds":["right"],"partIds":[],"mirrorLink":{"sourceId":"left-layout","axisX":0}}
-    }}});
+        "right":{"id":"right-layout","name":"Right","boardId":"board","matrixIds":["right"],"partIds":[]},
+        "axisX": 0}
+    }});
     let reply: CoreReply = serde_json::from_str(&engine.request(&request.to_string())).unwrap();
     let CoreReply::Scene { document, .. } = reply else {
         panic!("expected scene: {reply:?}")

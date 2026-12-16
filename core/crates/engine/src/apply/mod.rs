@@ -58,7 +58,6 @@ pub(crate) fn affects_outline(op: &EditOperation) -> bool {
             | EditOperation::SetKeycapSize { .. }
             | EditOperation::AddPart { .. }
             | EditOperation::PlaceAssembly { .. }
-            | EditOperation::AddMirrorOnlyPart { .. }
             | EditOperation::RemoveParts { .. }
             | EditOperation::RemoveMatrix { .. }
             | EditOperation::SetMatrixCellsEnabled { .. }

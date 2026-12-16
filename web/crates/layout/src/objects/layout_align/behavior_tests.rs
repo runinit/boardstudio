@@ -223,7 +223,6 @@ fn linked_partner_parts_excludes_mirrored_pair_counterparts_and_keeps_unpaired()
             board_id: "board".into(),
             matrix_ids: vec!["m-left".into()],
             part_ids: vec![],
-            mirror_link: None,
         },
         Layout {
             id: "right".into(),
@@ -231,7 +230,6 @@ fn linked_partner_parts_excludes_mirrored_pair_counterparts_and_keeps_unpaired()
             board_id: "board".into(),
             matrix_ids: vec![],
             part_ids: vec![],
-            mirror_link: None,
         },
     ];
     paired.mirrored_pairs.push(MirroredPair {

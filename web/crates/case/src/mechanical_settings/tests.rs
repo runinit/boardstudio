@@ -2078,7 +2078,6 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
                     board_id: "board".into(),
                     matrix_ids: vec!["left-matrix".into()],
                     part_ids: vec!["a".into()],
-                    mirror_link: None,
                 },
                 Layout {
                     id: "right".into(),
@@ -2086,7 +2085,6 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
                     board_id: "board".into(),
                     matrix_ids: Vec::new(),
                     part_ids: Vec::new(),
-                    mirror_link: None,
                 },
             ];
             doc.mirrored_pairs.push(MirroredPair {
@@ -2148,7 +2146,6 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
                 board_id: "board".into(),
                 matrix_ids: vec!["main-matrix".into()],
                 part_ids: vec!["a".into()],
-                mirror_link: None,
             }];
             doc.mechanical = Some(single_config);
         })

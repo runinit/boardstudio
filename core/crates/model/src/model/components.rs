@@ -18,10 +18,7 @@ mod parts;
 pub use archive::{
     ArchiveAssetBuffer, ArchiveEntry, ArchiveReply, ArchiveRequest, MAX_PROJECT_ARCHIVE_BYTES,
 };
-pub use board::{
-    Asset, Board, CopperTrace, CopperVia, Layout, LayoutLinkPair, LayoutMirrorLink, Net, Pin,
-    Script,
-};
+pub use board::{Asset, Board, CopperTrace, CopperVia, Layout, Net, Pin, Script};
 pub use constraints::{Constraint, ConstraintEndpoint, ConstraintRelation, MirrorAxis, OffsetAxes};
 pub(crate) use helpers::{default_true, is_false, is_true, is_zero_f64, is_zero_vec2};
 pub use matrix::{

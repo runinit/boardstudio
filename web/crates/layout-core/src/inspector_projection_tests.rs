@@ -242,11 +242,9 @@ fn companion_placement_projection_normalizes_layout_selections() {
             },
             vec![
                 boardstudio_core::model::CompanionPlacementTarget::Item {
-                    item_kind: boardstudio_core::model::MirroredItemKind::Part,
                     mirror_id: mirror_companion_id.clone(),
                 },
                 boardstudio_core::model::CompanionPlacementTarget::Item {
-                    item_kind: boardstudio_core::model::MirroredItemKind::Part,
                     mirror_id: second_mirror_companion_id.clone(),
                 },
             ],
@@ -261,11 +259,9 @@ fn companion_placement_projection_normalizes_layout_selections() {
             },
             vec![
                 boardstudio_core::model::CompanionPlacementTarget::Item {
-                    item_kind: boardstudio_core::model::MirroredItemKind::Part,
                     mirror_id: mirror_companion_id.clone(),
                 },
                 boardstudio_core::model::CompanionPlacementTarget::Item {
-                    item_kind: boardstudio_core::model::MirroredItemKind::Part,
                     mirror_id: second_mirror_companion_id.clone(),
                 },
             ],
@@ -282,7 +278,7 @@ fn companion_placement_projection_normalizes_layout_selections() {
         assert_eq!(projection.targets, expected);
         assert!(!projection.targets.iter().any(|target| matches!(
             target,
-            boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id, .. }
+            boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id }
                 if mirror_id.contains("controller")
         )));
     }
@@ -316,12 +312,12 @@ fn companion_placement_projection_normalizes_layout_selections() {
     assert!(projection.tweak.is_none());
     assert!(projection.targets.iter().any(|target| matches!(
         target,
-        boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id, .. }
+        boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id }
             if mirror_id == &mirror_companion_id
     )));
     assert!(projection.targets.iter().any(|target| matches!(
         target,
-        boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id, .. }
+        boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id }
             if mirror_id == &second_mirror_companion_id
     )));
 
@@ -591,7 +587,6 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
         local_command.operation,
         boardstudio_core::model::EditOperation::SetHalfException {
             pair_id,
-            kind: boardstudio_core::model::MirroredItemKind::Part,
             mirror_id,
             state: boardstudio_core::model::HalfExceptionState::Local,
         } if pair_id == "pair/A" && mirror_id == MIRROR

@@ -22,8 +22,7 @@ use super::splay::rotate;
 use super::{evaluation, layout, member_id};
 use crate::geometry2d::{add, inside_outline, point_segment_distance, sub};
 use crate::model::{
-    Contour, EdgeAnchor, Follow, MirroredItemKind, Part, PartAnchor, PartAnchorValueChange, Pose2,
-    ProjectDoc, Vec2,
+    Contour, EdgeAnchor, Follow, Part, PartAnchor, PartAnchorValueChange, Pose2, ProjectDoc, Vec2,
 };
 use std::cell::Cell;
 
@@ -71,11 +70,8 @@ fn anchor_key_pose(doc: &ProjectDoc, anchor: &PartAnchor, layout_id: &str) -> Op
         .iter()
         .find(|part| part.id == key_id)
         .filter(|member| {
-            boardstudio_model::mirrored_half::derived_override_state(
-                doc,
-                MirroredItemKind::Part,
-                &member.id,
-            ) == Some(crate::model::MirroredExceptionState::Local)
+            boardstudio_model::mirrored_half::derived_override_state(doc, &member.id)
+                == Some(crate::model::MirroredExceptionState::Local)
                 || member.properties.as_ref().is_some_and(|properties| {
                     properties.get(super::OVERRIDE) == Some(&serde_json::json!(1))
                 })
@@ -968,7 +964,6 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["left_m".into()],
             part_ids: vec!["u_left".into()],
-            mirror_link: None,
         });
         doc
     }

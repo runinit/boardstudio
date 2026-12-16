@@ -496,9 +496,9 @@ pub(crate) fn placement_operation_for_intent(
             if !has_unique_mirror_board_pair(accepted, board_id) {
                 return Err("The selected board is no longer the unique mirror half.".into());
             }
-            Ok(EditOperation::AddMirrorOnlyPart {
+            Ok(EditOperation::AddPart {
                 part: part.clone(),
-                board_id: board_id.to_owned(),
+                board_id: Some(board_id.to_owned()),
                 definition: Some(definition.clone()),
                 layout_id: layout_id.map(str::to_owned),
             })

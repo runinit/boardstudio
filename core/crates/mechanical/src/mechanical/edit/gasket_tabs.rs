@@ -536,7 +536,6 @@ mod tests {
                 board_id: "board".into(),
                 matrix_ids: vec![],
                 part_ids: vec!["a".into()],
-                mirror_link: None,
             },
             Layout {
                 id: "right".into(),
@@ -544,7 +543,6 @@ mod tests {
                 board_id: "board".into(),
                 matrix_ids: vec![],
                 part_ids: vec![],
-                mirror_link: None,
             },
         ];
         doc.mirrored_pairs.push(MirroredPair {

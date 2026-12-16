@@ -389,7 +389,6 @@ mod tests {
                 "right-thumb".into(),
             ],
             part_ids: vec!["mcu-left".into()],
-            mirror_link: None,
         });
 
         let evaluated_thumb = evaluate(&thumb, &doc).unwrap();

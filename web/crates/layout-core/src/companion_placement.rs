@@ -2,8 +2,7 @@ use super::inspector_types as inspector;
 use boardstudio_application::ReadModel;
 use boardstudio_model::mirrored_half::{self, MirroredPair};
 use boardstudio_model::model::{
-    CompanionPlacementTarget, MirroredCompanionMode, MirroredCompanionTweak, MirroredItemKind,
-    Part, ProjectDoc,
+    CompanionPlacementTarget, MirroredCompanionMode, MirroredCompanionTweak, Part, ProjectDoc,
 };
 use boardstudio_web_ui_model::tree as objects;
 
@@ -124,7 +123,6 @@ fn item_targets(links: &[CompanionLink]) -> Vec<CompanionPlacementTarget> {
     links
         .iter()
         .map(|link| CompanionPlacementTarget::Item {
-            item_kind: MirroredItemKind::Part,
             mirror_id: link.mirror_id.clone(),
         })
         .collect()

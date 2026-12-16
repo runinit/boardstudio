@@ -283,7 +283,7 @@ fn projection_reflects_hosted_modules_and_physical_mechanical_features() {
 
 #[test]
 fn local_part_rotation_source_deletion_and_removal_round_trip() {
-    use boardstudio_core_engine::model::{HalfExceptionState, MirroredItemKind};
+    use boardstudio_core_engine::model::HalfExceptionState;
 
     let mut engine = CoreEngine::new();
     let target = "4/pair/part/switch";
@@ -291,7 +291,6 @@ fn local_part_rotation_source_deletion_and_removal_round_trip() {
     for operation in [
         EditOperation::SetHalfException {
             pair_id: "pair".into(),
-            kind: MirroredItemKind::Part,
             mirror_id: target.into(),
             state: HalfExceptionState::Local,
         },
@@ -356,14 +355,12 @@ fn derived_board_geometry_edits_refuse_without_publishing() {
 #[test]
 fn mixed_lifecycle_history_and_two_board_unlink_preserve_geometry() {
     use boardstudio_core_engine::model::{
-        CompanionPlacementTarget, HalfExceptionState, MirroredCompanionMode,
-        MirroredCompanionTweak, MirroredItemKind,
+        CompanionPlacementTarget, HalfExceptionState, MirroredCompanionMode, MirroredCompanionTweak,
     };
 
     let target = "4/pair/part/switch";
     let exception = |state| EditOperation::SetHalfException {
         pair_id: "pair".into(),
-        kind: MirroredItemKind::Part,
         mirror_id: target.into(),
         state,
     };
@@ -397,7 +394,6 @@ fn mixed_lifecycle_history_and_two_board_unlink_preserve_geometry() {
                 _ => EditOperation::SetCompanionPlacement {
                     pair_id: "pair".into(),
                     targets: vec![CompanionPlacementTarget::Item {
-                        item_kind: MirroredItemKind::Part,
                         mirror_id: target.into(),
                     }],
                     mode: MirroredCompanionMode::LiteralMirrorWithTweak,
@@ -532,7 +528,7 @@ fn keymap_and_keycap_edits_address_linked_mirror_keys_without_unlocking_geometry
 
 #[test]
 fn unlink_preserves_local_matrix_key_pose_across_settlement_undo_and_redo() {
-    use boardstudio_core_engine::model::{Layout, Matrix, MatrixCell, MirroredItemKind, Pose2};
+    use boardstudio_core_engine::model::{Layout, Matrix, MatrixCell, Pose2};
     use boardstudio_core_mirrored_half::{MirrorDestination, MirroredPair};
 
     let mut doc = ProjectDoc::empty("mirror-matrix", "Mirror Matrix");
@@ -597,7 +593,6 @@ fn unlink_preserves_local_matrix_key_pose_across_settlement_undo_and_redo() {
             board_id: "board".into(),
             matrix_ids: vec!["m-left".into()],
             part_ids: vec![],
-            mirror_link: None,
         },
         Layout {
             id: "right".into(),
@@ -605,7 +600,6 @@ fn unlink_preserves_local_matrix_key_pose_across_settlement_undo_and_redo() {
             board_id: "board".into(),
             matrix_ids: vec![],
             part_ids: vec![],
-            mirror_link: None,
         },
     ];
     paired.mirrored_pairs.push(MirroredPair {
@@ -636,7 +630,6 @@ fn unlink_preserves_local_matrix_key_pose_across_settlement_undo_and_redo() {
             target_ids: vec![local_key.clone()],
             operation: EditOperation::SetHalfException {
                 pair_id: "pair-1".into(),
-                kind: MirroredItemKind::Part,
                 mirror_id: local_key.clone(),
                 state: boardstudio_core_engine::model::HalfExceptionState::Local,
             },

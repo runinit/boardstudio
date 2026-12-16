@@ -583,10 +583,7 @@ mod tests {
             { "id": "left", "name": "Left half", "boardId": "board",
               "matrixIds": ["main", "thumb", "looped"], "partIds": ["u1", "u2"] },
             { "id": "right", "name": "Right half", "boardId": "board",
-              "matrixIds": [], "partIds": [],
-              "mirrorLink": { "sourceId": "left", "axisX": 0.0,
-                "splitGap": 40.0, "spacing": 40.0,
-                "correspondences": [], "exceptions": [] } }
+              "matrixIds": [], "partIds": [] }
         ]);
         document["matrices"] = serde_json::json!([
             { "id": "main", "name": "Main", "rows": 2, "columns": 3,
@@ -884,7 +881,6 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["main".into(), "thumb".into()],
             part_ids: vec!["u1".into()],
-            mirror_link: None,
         });
         doc.matrices.push(Matrix {
             id: "main".into(),

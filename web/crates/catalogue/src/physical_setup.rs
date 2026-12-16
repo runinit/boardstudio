@@ -12,8 +12,8 @@ use boardstudio_model::model::{EditCommand, EditPhase};
 use boardstudio_model::model::{
     EditOperation, HardwareTopology, HardwareTransport, MechanicalConfiguration,
     MechanicalConstructionOwnership, MechanicalFeatureKind, MirroredHalfLabel, MirroredHalfLabels,
-    MirroredHalfMode, MirroredHalfPhysicalSetup, MirroredIdRule, PartDefinition,
-    PhysicalBoardInstance, Pose2, ProjectDoc, Vec2,
+    MirroredHalfMode, MirroredHalfPhysicalSetup, PartDefinition, PhysicalBoardInstance, Pose2,
+    ProjectDoc, Vec2,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -131,7 +131,6 @@ impl PhysicalSetupProposal {
                 companion_mode: Default::default(),
                 companion_tweak: None,
                 mapping: link.mapping,
-                id_rule: MirroredIdRule::BoardPrefix,
                 mounting_hole: Some(Box::new(mounting_hole.clone())),
             },
         )))
@@ -512,7 +511,7 @@ fn ensure_fresh_id(id: &str, existing: &[PhysicalBoardInstance]) -> Result<(), S
 /// `q = (-p.x, p.y)` (`Pose2 { at: 0, rotation: 0 }`); equal flips give the identity,
 /// which the pair model cannot represent, so those halves are not an eligible mirror
 /// pair. The map is derived only from the halves' declared transforms: names, `half`
-/// labels, `LayoutMirrorLink.axisX` and part coordinates never contribute.
+/// labels and part coordinates never contribute.
 fn derived_mapping(first_flipped: bool, second_flipped: bool) -> Option<Pose2> {
     (first_flipped != second_flipped).then(|| Pose2 {
         at: Vec2::default(),

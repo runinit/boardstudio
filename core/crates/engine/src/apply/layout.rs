@@ -6,15 +6,13 @@ fn apply_create_mirrored_pair(
     left: &Layout,
     right: &Layout,
     matrix: &Matrix,
+    axis_x: f64,
     definitions: &Option<Vec<PartDefinition>>,
 ) -> Result<Vec<String>, String> {
-    let link = right
-        .mirror_link
-        .as_ref()
-        .ok_or("A new mirrored pair must be linked")?;
-    if left.mirror_link.is_some()
-        || link.source_id != left.id
-        || left.id == right.id
+    if !axis_x.is_finite() {
+        return Err("Mirrored pair axis must be finite".into());
+    }
+    if left.id == right.id
         || left.matrix_ids != [matrix.id.clone()]
         || right.matrix_ids.len() != 1
         || left.matrix_ids == right.matrix_ids
@@ -44,7 +42,6 @@ fn apply_create_mirrored_pair(
         },
     )?;
     let mut target = right.clone();
-    target.mirror_link = None;
     target.matrix_ids.clear();
     doc.layouts.extend([left.clone(), target]);
     changed.extend(mirrored_half::create_pair(
@@ -53,7 +50,7 @@ fn apply_create_mirrored_pair(
             id: right.id.clone(),
             source: mirrored_half::MirrorDestination::SameBoardLayout(left.id.clone()),
             destination: mirrored_half::MirrorDestination::SameBoardLayout(right.id.clone()),
-            mapping: layout::axis_mapping(link.axis_x),
+            mapping: layout::axis_mapping(axis_x),
             overrides: vec![],
         },
     )?);
@@ -269,7 +266,6 @@ fn apply_create_mirrored_half(
         companion_tweak,
         mapping,
         mounting_hole,
-        id_rule: MirroredIdRule::BoardPrefix,
     } = op
     else {
         unreachable!("apply_create_mirrored_half requires CreateMirroredHalf");
@@ -315,9 +311,6 @@ fn apply_create_mirrored_half(
 }
 
 fn apply_set_layout(doc: &mut ProjectDoc, incoming: &Layout) -> Result<Vec<String>, String> {
-    if incoming.mirror_link.is_some() {
-        return Err(crate::dispatch::UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR.into());
-    }
     let current = doc
         .layouts
         .iter_mut()
@@ -341,7 +334,7 @@ fn apply_set_companion_placement(
 ) -> Result<Vec<String>, String> {
     let mut changed = Vec::new();
     for target in targets {
-        if let (CompanionPlacementTarget::Item { mirror_id, .. }, Some(tweak)) = (target, tweak) {
+        if let (CompanionPlacementTarget::Item { mirror_id }, Some(tweak)) = (target, tweak) {
             changed.extend(mirrored_half::set_companion_pose(
                 doc,
                 pair_id,
@@ -370,8 +363,9 @@ pub(super) fn try_apply(
             left,
             right,
             matrix,
+            axis_x,
             definitions,
-        } => apply_create_mirrored_pair(doc, left, right, matrix, definitions),
+        } => apply_create_mirrored_pair(doc, left, right, matrix, *axis_x, definitions),
         EditOperation::CreateMirroredHalf { .. } => {
             apply_create_mirrored_half(doc, board_contours, op, identities)
         }

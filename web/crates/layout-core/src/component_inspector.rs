@@ -3,9 +3,7 @@ pub mod layout_component_edits;
 use super::companion_placement::{layout_relationship_summary, part_anchor_summary};
 use super::inspector_types as inspector;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, ReadModel, Resolution};
-use boardstudio_model::model::{
-    EditOperation, HalfExceptionState, MirroredItemKind, PartKind, PartOutline,
-};
+use boardstudio_model::model::{EditOperation, HalfExceptionState, PartKind, PartOutline};
 use boardstudio_web_ui_model::tree as objects;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -329,7 +327,6 @@ pub fn mirrored_half_state_resolver(
                 vec![pair_id.clone(), mirror_id.clone()],
                 EditOperation::SetHalfException {
                     pair_id: pair_id.clone(),
-                    kind: MirroredItemKind::Part,
                     mirror_id: mirror_id.clone(),
                     state,
                 },

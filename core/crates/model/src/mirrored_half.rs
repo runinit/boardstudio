@@ -5,9 +5,7 @@ pub const SYMMETRIC_DEFINITIONS: [&str; 2] = [
     "kicad:marbastlib/STAB_MX_6.25u",
 ];
 
-use crate::model::{
-    Layout, Matrix, MirroredExceptionState, MirroredItemKind, Part, Pose2, ProjectDoc,
-};
+use crate::model::{Layout, Matrix, MirroredExceptionState, Part, Pose2, ProjectDoc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -255,15 +253,8 @@ pub fn matrix_counterparts(doc: &ProjectDoc, matrix_id: &str) -> Vec<String> {
 /// The overlay state covering a derived part id: the sparse override a pair
 /// stores for its source, or `None` while fully linked. A `CompanionPose`
 /// override stays linked, so it reports no overlay.
-pub fn derived_override_state(
-    doc: &ProjectDoc,
-    kind: MirroredItemKind,
-    id: &str,
-) -> Option<MirroredExceptionState> {
-    let state = match kind {
-        MirroredItemKind::Part => derived_part(doc, id).map(|(_, _, state)| state)?,
-        _ => return None,
-    };
+pub fn derived_override_state(doc: &ProjectDoc, id: &str) -> Option<MirroredExceptionState> {
+    let state = derived_part(doc, id).map(|(_, _, state)| state)?;
     match state {
         None | Some(MirrorOverride::CompanionPose(_)) => None,
         Some(MirrorOverride::Local(_)) => Some(MirroredExceptionState::Local),
@@ -375,7 +366,6 @@ mod tests {
             board_id: board_id.into(),
             matrix_ids: matrix_ids.into_iter().map(str::to_owned).collect(),
             part_ids: vec![],
-            mirror_link: None,
         }
     }
 

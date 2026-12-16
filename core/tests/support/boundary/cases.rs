@@ -195,7 +195,7 @@ pub fn core_requests() -> Vec<Value> {
             "id": id, "kind": "edit",
             "command": { "baseRevision": 45, "transactionId": id, "phase": "commit", "targetIds": [],
                 "operation": { "kind": "create-mirrored-half", "pairId": "pair", "sourceInstanceId": "board",
-                    "mode": mode, "mapping": { "at": { "x": 0, "y": 0 }, "rotation": 0 }, "idRule": "board-prefix" } },
+                    "mode": mode, "mapping": { "at": { "x": 0, "y": 0 }, "rotation": 0 } } },
         }));
     }
     requests

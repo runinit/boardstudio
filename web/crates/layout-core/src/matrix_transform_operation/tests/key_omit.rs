@@ -6,9 +6,7 @@ use super::super::{
     key_half_exception_resolver,
 };
 use boardstudio_application::{AcceptedSnapshot, Resolution, SessionEpoch, SnapshotToken};
-use boardstudio_model::model::{
-    EditOperation, HalfExceptionState, MirroredItemKind, ProjectDoc, SceneDelta,
-};
+use boardstudio_model::model::{EditOperation, HalfExceptionState, ProjectDoc, SceneDelta};
 use std::sync::Arc;
 
 /// Derived ids through pair `pair`: independent parts fold the pair id in,
@@ -142,7 +140,6 @@ fn snapshot(document: ProjectDoc) -> AcceptedSnapshot {
 fn half_exception(mirror_id: &str, state: HalfExceptionState) -> EditOperation {
     EditOperation::SetHalfException {
         pair_id: "pair".into(),
-        kind: MirroredItemKind::Part,
         mirror_id: mirror_id.into(),
         state,
     }

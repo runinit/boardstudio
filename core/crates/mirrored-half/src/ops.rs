@@ -43,9 +43,7 @@ pub fn admit_edit(doc: &ProjectDoc, operation: &EditOperation) -> Result<(), Mir
         | DetachPartAnchor { part_id }
         | SetPartAnchorValues { part_id, .. }
         | SetPartRotation { part_id, .. } => part_targets.push(part_id.as_str()),
-        AddPart { part, .. } | AddMirrorOnlyPart { part, .. } => {
-            part_targets.push(part.id.as_str())
-        }
+        AddPart { part, .. } => part_targets.push(part.id.as_str()),
         SetKeycapSize {
             sizes,
             moves,

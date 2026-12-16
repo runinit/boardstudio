@@ -42,12 +42,8 @@ impl View<'_> {
     }
 
     /// The Local/Omitted overlay covering a derived item, if any.
-    pub(super) fn exception(
-        &self,
-        kind: MirroredItemKind,
-        id: &str,
-    ) -> Option<MirroredExceptionState> {
-        boardstudio_model::mirrored_half::derived_override_state(self.document, kind, id)
+    pub(super) fn exception(&self, id: &str) -> Option<MirroredExceptionState> {
+        boardstudio_model::mirrored_half::derived_override_state(self.document, id)
     }
 
     pub(super) fn key_overlay(&self, row: u32, column: u32) -> Option<MirroredExceptionState> {
@@ -55,7 +51,7 @@ impl View<'_> {
             .member(row, column)
             .map(str::to_owned)
             .unwrap_or_else(|| crate::canonical_matrix_member(&self.matrix.id, row, column));
-        self.exception(MirroredItemKind::Part, &member)
+        self.exception(&member)
     }
 
     /// Matrices directly anchored to this matrix in document order: through the
@@ -138,10 +134,7 @@ impl View<'_> {
 
     pub(super) fn is_local_part(&self, matrix_id: &str, row: u32, column: u32) -> bool {
         self.member_of(matrix_id, row, column)
-            .is_some_and(|member| {
-                self.exception(MirroredItemKind::Part, member)
-                    == Some(MirroredExceptionState::Local)
-            })
+            .is_some_and(|member| self.exception(member) == Some(MirroredExceptionState::Local))
     }
 
     /// The anchor frame item for row/column/key chains: the anchor key this

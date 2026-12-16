@@ -78,6 +78,7 @@ pub fn create_matrix_resolver(
                     left: pair.left,
                     right: pair.right,
                     matrix: Box::new(pair.matrix),
+                    axis_x: pair.axis_x,
                     definitions: Some(definitions.clone()),
                 },
             );
@@ -357,16 +358,15 @@ mod tests {
             left,
             right,
             matrix,
+            axis_x,
             ..
         } = command.operation
         else {
             panic!("split setup must create linked layouts, not a single matrix");
         };
-        let link = right.mirror_link.as_ref().unwrap();
-        assert_eq!(link.source_id, left.id);
         assert_ne!(left.matrix_ids, right.matrix_ids);
-        assert!(matrix.origin.x < link.axis_x);
-        let gap = 2.0 * (link.axis_x - matrix.origin.x) - (matrix.pitch.x - 1.0);
+        assert!(matrix.origin.x < axis_x);
+        let gap = 2.0 * (axis_x - matrix.origin.x) - (matrix.pitch.x - 1.0);
         assert!((gap - 40.0).abs() < 1e-9);
     }
 }

@@ -35,11 +35,8 @@ pub fn refresh_existing(doc: &mut ProjectDoc) -> Result<Vec<String>, String> {
             let mut poses = BTreeMap::new();
             for geometry in &evaluated.cells {
                 let id = matrix::member_id(&matrix.id, geometry.row as u32, geometry.column as u32);
-                if boardstudio_model::mirrored_half::derived_override_state(
-                    doc,
-                    MirroredItemKind::Part,
-                    &id,
-                ) == Some(MirroredExceptionState::Local)
+                if boardstudio_model::mirrored_half::derived_override_state(doc, &id)
+                    == Some(MirroredExceptionState::Local)
                 {
                     continue;
                 }
@@ -175,7 +172,6 @@ mod tests {
                 board_id: "board".into(),
                 matrix_ids: vec!["left_m".into()],
                 part_ids: vec![],
-                mirror_link: None,
             },
             Layout {
                 id: "right".into(),
@@ -183,7 +179,6 @@ mod tests {
                 board_id: "board".into(),
                 matrix_ids: vec![right],
                 part_ids: vec![],
-                mirror_link: None,
             },
         ];
         doc.mirrored_pairs.push(MirroredPair {

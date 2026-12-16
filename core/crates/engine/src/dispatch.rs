@@ -74,20 +74,6 @@ fn normalize_definition_cached(definition: &PartDefinition) -> Result<PartDefini
     Ok(normalized)
 }
 
-pub(crate) const UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR: &str =
-    "Layout mirror links are unsupported; use a mirrored pair";
-
-pub(crate) fn reject_layout_mirror_links(document: &ProjectDoc) -> Result<(), String> {
-    if document
-        .layouts
-        .iter()
-        .any(|layout| layout.mirror_link.is_some())
-    {
-        return Err(UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR.into());
-    }
-    Ok(())
-}
-
 impl CoreEngine {
     /// Validate a typed Open candidate before retiring editor work, without changing Core.
     pub fn validate_open(document: &ProjectDoc) -> Result<(), String> {
@@ -108,7 +94,6 @@ impl CoreEngine {
         if let Some(message) = validate::duplicate_top_level_identity(&document) {
             return Err(message);
         }
-        reject_layout_mirror_links(&document)?;
         mirrored_half::validate_pairs(&document)?;
         let mut canonical = document.into_owned();
         canonical.scripts.clear();
@@ -191,7 +176,6 @@ impl CoreEngine {
         board_id: &str,
         preview_top_z: Option<f64>,
     ) -> Result<ModuleResolution, String> {
-        reject_layout_mirror_links(document)?;
         let resolved = mirrored_half::resolved_document(document);
         let document = resolved.as_ref();
         let mut result = modules::resolve_modules(document, board_id);
@@ -1147,20 +1131,6 @@ impl CoreEngine {
             revision,
             message,
         };
-        // These infallible resolvers take a document outside the Open boundary.
-        // ResolveModules already validates its typed entry point.
-        let standalone = match &request {
-            ResolveKeycaps { id, document, .. } | ResolveMechanical { id, document, .. } => {
-                Some((id, document))
-            }
-            ResolveElectrical { id, request } => Some((id, &request.document)),
-            _ => None,
-        };
-        if let Some((id, document)) = standalone
-            && let Err(message) = reject_layout_mirror_links(document)
-        {
-            return error(id.clone(), document.revision, message);
-        }
         let revision = self.document.revision;
         let (id, result) = match request {
             Open { id, document } => (id, self.open(document).map(EditOutcome::Committed)),
@@ -1581,7 +1551,6 @@ mod open_regression_tests {
             board_id: "demo-board".into(),
             matrix_ids,
             part_ids,
-            mirror_link: None,
         }
     }
 
@@ -1775,41 +1744,19 @@ mod open_regression_tests {
 
     #[test]
     fn stored_layout_links_cannot_enter_history() {
-        let mut engine = CoreEngine::new();
-        let accepted = engine.open(split42_like()).unwrap().document;
-        let mut legacy = accepted.clone();
-        legacy.layouts[1].mirror_link = Some(LayoutMirrorLink {
-            source_id: "left".into(),
-            axis_x: 0.0,
-            split_gap: Some(40.0),
-            spacing: Some(45.0),
-            correspondences: vec![],
-            exceptions: vec![],
+        let layout_value = serde_json::json!({
+            "id": "right",
+            "name": "Right",
+            "boardId": "demo-board",
+            "matrixIds": [],
+            "partIds": [],
+            "mirrorLink": {"sourceId": "left", "axisX": 0.0}
         });
-        assert!(engine.open(legacy.clone()).is_err());
-        assert!(CoreEngine::resolve_modules(&legacy, "demo-board", None).is_err());
-        for operation in [
-            EditOperation::SetLayout {
-                layout: legacy.layouts[1].clone(),
-            },
-            EditOperation::ReplaceDocument {
-                document: Box::new(legacy),
-            },
-        ] {
-            assert!(
-                engine
-                    .commit_edit(EditCommand {
-                        base_revision: accepted.revision,
-                        transaction_id: "legacy".into(),
-                        phase: EditPhase::Commit,
-                        target_ids: vec![],
-                        operation,
-                    })
-                    .is_err()
-            );
-        }
-        assert_eq!(engine.snapshot().unwrap().document, accepted);
-        assert!(engine.undo().is_err());
+        assert!(serde_json::from_value::<Layout>(layout_value).is_err());
+        let mut doc_value = serde_json::to_value(split42_like()).unwrap();
+        doc_value["layouts"][1]["mirrorLink"] =
+            serde_json::json!({"sourceId": "left", "axisX": 0.0});
+        assert!(serde_json::from_value::<ProjectDoc>(doc_value).is_err());
     }
 
     #[test]

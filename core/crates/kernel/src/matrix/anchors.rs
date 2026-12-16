@@ -482,7 +482,6 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["main".into()],
             part_ids: vec![],
-            mirror_link: None,
         });
         super::super::set_matrix(&mut doc, &main).unwrap();
 

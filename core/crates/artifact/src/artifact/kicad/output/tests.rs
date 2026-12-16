@@ -879,7 +879,6 @@ fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
             board_id: "board".into(),
             matrix_ids: vec![],
             part_ids: vec![part.id.clone()],
-            mirror_link: None,
         });
         document.boards[0].outline_ids.push(id.clone());
         document.outline.push(OutlineFeature::PartEnvelope {

@@ -277,7 +277,6 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["m".into()],
             part_ids: vec!["anchored".into(), "missing".into()],
-            mirror_link: None,
         });
         doc.parts.push(part("matrix/m/r0c0", "switch", 30.0, 0.0));
         doc.parts

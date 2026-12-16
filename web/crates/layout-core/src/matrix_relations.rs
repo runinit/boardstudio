@@ -10,8 +10,8 @@
 use crate::matrix_transform_operation::MatrixTransformField;
 use boardstudio_model::model::{
     AggregateMethod, Constraint, Follow, Matrix, MatrixAnchor, MatrixCompanionMode,
-    MatrixCompanionPlacement, MatrixScene, MatrixSplayAffect, Mirror, MirroredExceptionState,
-    MirroredItemKind, Part, ProjectDoc, Vec2,
+    MatrixCompanionPlacement, MatrixScene, MatrixSplayAffect, Mirror, MirroredExceptionState, Part,
+    ProjectDoc, Vec2,
 };
 use boardstudio_web_ui_model::{state::FieldPreviewState, tree::TreeContext};
 
@@ -258,14 +258,13 @@ pub fn field_preview(
         };
         for (row, column) in &slots {
             if key_local
-                && (view.exception(
-                    MirroredItemKind::Part,
-                    &crate::canonical_matrix_member(&view.matrix.id, *row, *column),
-                ) == Some(MirroredExceptionState::Local)
-                    || view.exception(
-                        MirroredItemKind::Part,
-                        &crate::canonical_matrix_member(&partner.id, *row, *column),
-                    ) == Some(MirroredExceptionState::Local))
+                && (view.exception(&crate::canonical_matrix_member(
+                    &view.matrix.id,
+                    *row,
+                    *column,
+                )) == Some(MirroredExceptionState::Local)
+                    || view.exception(&crate::canonical_matrix_member(&partner.id, *row, *column))
+                        == Some(MirroredExceptionState::Local))
             {
                 continue;
             }

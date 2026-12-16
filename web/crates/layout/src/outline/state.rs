@@ -594,7 +594,7 @@ pub fn commit_outline_action(
 mod tests {
     use super::*;
     use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
-    use boardstudio_model::model::{Board, Layout, LayoutMirrorLink, Pose2};
+    use boardstudio_model::model::{Board, Layout, Pose2};
 
     fn board(id: &str) -> Board {
         Board {
@@ -609,25 +609,13 @@ mod tests {
         }
     }
 
-    fn layout(id: &str, board_id: &str, mirror_link: Option<LayoutMirrorLink>) -> Layout {
+    fn layout(id: &str, board_id: &str) -> Layout {
         Layout {
             id: id.into(),
             name: id.into(),
             board_id: board_id.into(),
             matrix_ids: vec![],
             part_ids: vec![],
-            mirror_link,
-        }
-    }
-
-    fn mirror_link(source_id: &str) -> LayoutMirrorLink {
-        LayoutMirrorLink {
-            source_id: source_id.into(),
-            axis_x: 0.0,
-            split_gap: None,
-            spacing: None,
-            correspondences: vec![],
-            exceptions: vec![],
         }
     }
 
@@ -647,16 +635,14 @@ mod tests {
     fn plain_document() -> ProjectDoc {
         let mut document = ProjectDoc::empty("doc", "Doc");
         document.boards.push(board("board"));
-        document.layouts.push(layout("layout", "board", None));
+        document.layouts.push(layout("layout", "board"));
         document
     }
 
     #[test]
     fn shared_gap_hint_follows_the_shared_mirror_solve_only() {
-        let mut link = plain_document();
-        link.layouts[0].mirror_link = Some(mirror_link("layout"));
         let mut same_board = plain_document();
-        same_board.layouts.push(layout("mirror", "board", None));
+        same_board.layouts.push(layout("mirror", "board"));
         same_board.mirrored_pairs.push(pair(
             MirrorDestination::SameBoardLayout("layout".into()),
             MirrorDestination::SameBoardLayout("mirror".into()),
@@ -669,9 +655,7 @@ mod tests {
         ));
         let mut elsewhere = plain_document();
         elsewhere.boards.push(board("other"));
-        elsewhere
-            .layouts
-            .push(layout("other-layout", "other", None));
+        elsewhere.layouts.push(layout("other-layout", "other"));
         elsewhere.mirrored_pairs.push(pair(
             MirrorDestination::SecondBoard("other".into()),
             MirrorDestination::SecondBoard("mirror-board".into()),
@@ -680,7 +664,7 @@ mod tests {
         let cases = [
             ("plain", plain_document(), false),
             // Legacy layout links solve and list each half's gaps separately.
-            ("layout link", link, false),
+
             // No part envelope solved once on the source half.
             ("same-board pair without a shared solve", same_board, false),
             ("second-board pair", second_board, true),
