@@ -1,9 +1,9 @@
 //! Shared live-interference fixtures built on [`crate::test_support`].
 
-use super::super::LiveClearanceSnapshot;
 use super::super::placement_draft::{
     PlacementCandidate, PlacementDraft, PlacementEvaluator, PlacementItem,
 };
+use super::super::{LiveClearanceSnapshot, MechanicalInputs, build_live_snapshot};
 use crate::geometry2d::{add, points_bounds};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
@@ -56,6 +56,31 @@ pub fn support_with_anchor(id: &str, at: Vec2, anchor: f64) -> MechanicalGasketS
 
 pub fn support(id: &str, at: Vec2) -> MechanicalGasketSupport {
     support_with_anchor(id, at, 0.0)
+}
+
+pub fn inputs_for(document: &ProjectDoc, contours: &[Contour]) -> MechanicalInputs {
+    let config = document
+        .mechanical
+        .as_ref()
+        .expect("authored configuration");
+    MechanicalInputs {
+        board_id: config.board_id.clone(),
+        configuration: config.clone(),
+        automatic: false,
+        parts: document.parts.clone(),
+        board_contours: contours.to_vec(),
+        findings: Vec::new(),
+        gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
+    }
+}
+
+pub fn snapshot_for(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    assembly: &MechanicalAssembly,
+) -> LiveClearanceSnapshot {
+    build_live_snapshot(document, &inputs_for(document, contours), assembly)
 }
 
 pub fn base_snapshot() -> LiveClearanceSnapshot {

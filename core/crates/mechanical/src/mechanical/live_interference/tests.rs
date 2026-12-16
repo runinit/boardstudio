@@ -12,7 +12,8 @@ use crate::test_support::{
 #[path = "test_support.rs"]
 pub(super) mod test_support;
 use test_support::{
-    base_snapshot, battery_24x12, boss, keepout, support, switch_mx_doc, switch_under_doc, v,
+    base_snapshot, battery_24x12, boss, keepout, snapshot_for, support, switch_mx_doc,
+    switch_under_doc, v,
 };
 
 fn drag_mount(id: &str, at: Vec2, boss_diameter: f64, collection: MountCollection) -> DragTarget {
@@ -611,32 +612,6 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
             .all(|pair| pair[0].deficit_mm >= pair[1].deficit_mm)
     );
     assert_eq!(hits[0].blocker_id, "k0");
-}
-
-fn inputs_for(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    contours: &[Contour],
-) -> MechanicalInputs {
-    MechanicalInputs {
-        board_id: "board".into(),
-        configuration: config.clone(),
-        automatic: false,
-        parts: document.parts.clone(),
-        board_contours: contours.to_vec(),
-        findings: Vec::new(),
-        gasket_supports: Vec::new(),
-        magnetic_rails: Vec::new(),
-    }
-}
-
-fn snapshot_for(
-    document: &ProjectDoc,
-    contours: &[Contour],
-    assembly: &MechanicalAssembly,
-) -> LiveClearanceSnapshot {
-    let config = document.mechanical.as_ref().expect("config");
-    build_live_snapshot(document, &inputs_for(document, config, contours), assembly)
 }
 
 #[test]

@@ -33,12 +33,11 @@ fn placement_toolbar_switches_groups_without_losing_battery_edits_or_entry_view(
         test_support::{attribute_values, contains_rendered_text},
     };
     use crate::workspace::CaseWorkspaceState;
-    let runtime = new_native_runtime();
     // A suspension screw and a flat battery both end at the PCB underside.
     // Use a perimeter rail and a gasket to exercise distinct slice heights.
     let mut doc = magnetic_rails_test_doc();
     doc.mechanical.as_mut().unwrap().battery = battery_test_doc().mechanical.unwrap().battery;
-    runtime.open_project(doc).unwrap();
+    let (runtime, _, _) = open_placement_project(doc);
     let mut dom = mount_toolbar_dom(&runtime, true);
     let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
     let view = dom
@@ -153,9 +152,7 @@ fn placement_toolbar_switches_groups_without_losing_battery_edits_or_entry_view(
 fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
     use boardstudio_core_mechanical::mechanical::change::{BatteryChange, MechanicalChange};
 
-    let runtime = new_native_runtime();
-    runtime.open_project(centered_battery_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(centered_battery_doc());
     let (_dom, controller, view) = mount_controller_dom();
     let original = view();
     let pose = [5., 6., 30., 0., 0., 1., 1.];
@@ -255,9 +252,7 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
 
 #[test]
 fn session_pins_and_nudges_do_not_mutate_project_doc_and_apply_is_single_undo() {
-    let runtime = new_native_runtime();
-    runtime.open_project(placement_test_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(placement_test_doc());
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
     let (_dom, bag) = mount_placement_bag([10.0, 20.0, 50.0, 0.0, 0.0, 1.0, 1.0], true);
@@ -389,10 +384,7 @@ fn rail_apply_rejects_an_unrelated_revision() {
 }
 
 fn assert_rename_blocks_apply(doc: ProjectDoc, stage: fn(PlacementDraftController)) {
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let before = runtime.model().accepted.unwrap();
+    let (runtime, scope, before) = open_placement_project(doc);
     let (_dom, controller, _) = mount_controller_dom();
     let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole.clone()));
@@ -442,9 +434,7 @@ fn assert_rename_blocks_apply(doc: ProjectDoc, stage: fn(PlacementDraftControlle
 
 #[test]
 fn external_undo_or_construction_change_marks_stale_and_blocks_apply() {
-    let runtime = new_native_runtime();
-    runtime.open_project(placement_test_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(placement_test_doc());
     // Make an initial edit so Undo has a prior state to step back to.
     runtime
         .commit_with("shift wall", |accepted| {
@@ -494,7 +484,6 @@ fn external_undo_or_construction_change_marks_stale_and_blocks_apply() {
 
 #[test]
 fn regenerate_unpinned_refreshes_half_label_and_part_references() {
-    let runtime = new_native_runtime();
     let mut doc = placement_test_doc();
     doc = TestDoc::new("regen-metadata")
         .board("board", &[])
@@ -520,11 +509,7 @@ fn regenerate_unpinned_refreshes_half_label_and_part_references() {
             });
         })
         .build();
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
+    let (runtime, left_scope, _) = open_left_project(doc);
 
     let (_dom, controller, _view) = mount_controller_dom();
     let accepted_v1 = runtime.model().accepted.clone().unwrap();
@@ -576,9 +561,7 @@ fn regenerate_unpinned_refreshes_half_label_and_part_references() {
 
 #[test]
 fn escape_cancels_draft_without_committing_and_restores_transient_snapshot() {
-    let runtime = new_native_runtime();
-    runtime.open_project(placement_test_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(placement_test_doc());
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
     let (_dom, bag) = mount_placement_bag([5.0, 6.0, 30.0, 0.0, 0.0, 1.0, 1.0], true);
@@ -635,7 +618,6 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
         MechanicalFeatureValue,
     };
 
-    let runtime = new_native_runtime();
     let mut doc = placement_test_doc();
     let base_mech = doc.mechanical.as_ref().unwrap().clone();
     let m1 = base_mech.mounts[0].clone();
@@ -708,11 +690,7 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
     };
     doc.hardware = Some(hardware);
     features::validate(&doc).expect("valid mirrored pair fixture");
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
+    let (runtime, left_scope, _) = open_left_project(doc);
 
     let (_dom, controller, transient_sig) = mount_controller_dom();
 
@@ -726,9 +704,7 @@ fn mirrored_pair_scope_enables_companion_half_and_mirrored_evals() {
 
 #[test]
 fn rail_drag_nudge_resize_fill_remove_and_single_undo_apply() {
-    let runtime = new_native_runtime();
-    runtime.open_project(magnetic_rails_test_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(magnetic_rails_test_doc());
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
     let (_dom, bag) = mount_placement_bag([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0], true);
@@ -962,9 +938,7 @@ fn o_ring_fill_rail_run_ignores_gasket_support_spans() {
         CaseClosureSpec::default_magnetic_rails(),
     );
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(doc);
 
     let (_dom, controller, transient_sig) = mount_controller_dom();
 
@@ -1088,9 +1062,7 @@ fn gasket_length_edit_preserves_mirror_link_validates_and_commits_single_undo() 
         .with(|doc| doc.mechanical = Some(mech))
         .build();
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(doc);
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
     let (_dom, bag) = mount_placement_bag([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0], true);
@@ -1254,7 +1226,6 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
     // 1. Rail length, perpendicular nudge, and fill_rail_run failure reasons.
     let (_dom, mut controller, _view) = mount_controller_dom();
 
-    let runtime = new_native_runtime();
     let mut short_doc = magnetic_rails_test_doc();
     if let EnclosureArchitecture::Gasket {
         closure:
@@ -1272,9 +1243,7 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
         // Larger than the 80 mm vertical edge, smaller than the 180 mm horizontal edge.
         *min_segment_length_mm = 90.0;
     }
-    runtime.open_project(short_doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (_runtime, scope, accepted) = open_placement_project(short_doc);
     controller
         .enter_from_snapshot(&accepted, &scope, 1, None)
         .expect("enter rail session");
@@ -1458,10 +1427,7 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
         .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
         .with(|doc| doc.mechanical = Some(mag_mech))
         .build();
-    let mag_rt = new_native_runtime();
-    mag_rt.open_project(mag_doc).unwrap();
-    let mag_scope = mag_rt.scope().unwrap();
-    let mag_accepted = mag_rt.model().accepted.unwrap();
+    let (_mag_rt, mag_scope, mag_accepted) = open_placement_project(mag_doc);
     controller
         .enter_from_snapshot(&mag_accepted, &mag_scope, 1, None)
         .expect("enter discrete magnet session");
@@ -1569,10 +1535,7 @@ fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
             doc.definitions[0].generator = Some(serde_json::from_value(generator).unwrap());
         })
         .build();
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, scope, accepted) = open_placement_project(doc);
     let (assembly, _) = resolved_mechanical_cached(&accepted, &scope).unwrap();
     publish_preview_packet(
         &accepted,
@@ -1680,10 +1643,7 @@ fn battery_slice_handles_and_floor_follow_sw9_and_restore_on_cancel() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn instant_battery_commit_rejects_blocked_and_incomplete_fit_while_restoring_view() {
-    let runtime = new_native_runtime();
-    runtime.open_project(centered_battery_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, scope, accepted) = open_placement_project(centered_battery_doc());
     let initial_rev = accepted.document.revision;
 
     let (_dom, controller, mut view) = mount_controller_dom();
@@ -1764,9 +1724,7 @@ fn affected_battery_id_without_a_cell_still_requires_a_fit() {
     // A mount can carry the reserved item id without supplying a battery summary.
     let mut doc = placement_test_doc();
     doc.mechanical.as_mut().unwrap().mounts[0].id = "battery".into();
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(doc);
     let (mut dom, controller, _, review) = mount_placement_view_dom();
     controller
         .enter(&runtime, &scope, 0, None, None, None)
@@ -1789,10 +1747,8 @@ fn affected_battery_id_without_a_cell_still_requires_a_fit() {
 
 #[test]
 fn apply_distinguishes_added_and_moved_conflicts_from_amber_and_untouched_rows() {
-    let runtime = new_native_runtime();
-    runtime.open_project(centered_battery_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
-    let revision = runtime.model().accepted.unwrap().document.revision;
+    let (runtime, scope, accepted) = open_placement_project(centered_battery_doc());
+    let revision = accepted.document.revision;
     let (mut dom, mut controller, _, review) = mount_placement_view_dom();
     controller
         .enter(&runtime, &scope, 0, None, None, None)
@@ -1848,10 +1804,8 @@ fn apply_distinguishes_added_and_moved_conflicts_from_amber_and_untouched_rows()
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelated_mount_edit() {
-    let runtime = new_native_runtime();
-    runtime.open_project(centered_battery_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
-    let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
+    let (runtime, scope, accepted) = open_placement_project(centered_battery_doc());
+    let initial_rev = accepted.document.revision;
 
     let (mut dom, mut controller, view, review) = mount_placement_view_dom();
     let hole = load_mounting_hole();
@@ -1976,9 +1930,7 @@ fn focused_battery_callout_matches_shared_summary_and_is_not_preempted_by_unrela
     use boardstudio_core_mechanical::mechanical::battery_fit::LimitingObstacle;
     use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
 
-    let runtime = new_native_runtime();
-    runtime.open_project(centered_battery_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(centered_battery_doc());
     let (_dom, controller, view) = mount_controller_dom();
     controller
         .enter(&runtime, &scope, 2, Some(view), None, None)
@@ -2247,13 +2199,7 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
     });
     features::validate(&doc).expect("valid split pair fixture");
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, left_scope, accepted) = open_left_project(doc);
     let initial_rev = accepted.document.revision;
 
     let (_dom, controller, view) = mount_controller_dom();
@@ -2420,13 +2366,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     });
     features::validate(&doc).expect("valid split pair fixture");
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, left_scope, accepted) = open_left_project(doc);
     let initial_rev = accepted.document.revision;
 
     let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
@@ -2616,13 +2556,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
     });
     features::validate(&doc).expect("valid split closure fixture");
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, left_scope, accepted) = open_left_project(doc);
     let initial_rev = accepted.document.revision;
 
     let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
@@ -2707,10 +2641,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
         .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
         .with(|d| d.mechanical = Some(left_mech.clone()))
         .build();
-    let baseline_rt = new_native_runtime();
-    baseline_rt.open_project(baseline_doc).unwrap();
-    let baseline_accepted = baseline_rt.model().accepted.unwrap();
-    let baseline_scope = baseline_rt.scope().unwrap();
+    let (_baseline_rt, baseline_scope, baseline_accepted) = open_placement_project(baseline_doc);
     let (baseline_asm, _) = resolved_mechanical_cached(&baseline_accepted, &baseline_scope)
         .expect("baseline magnetic rails resolve");
     let seed_rail = &baseline_asm.magnetic_rails[0];
@@ -2781,13 +2712,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
     });
     features::validate(&doc).expect("valid split magnetic-rail fixture");
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, left_scope, accepted) = open_left_project(doc);
     let initial_rev = accepted.document.revision;
 
     let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
@@ -2986,10 +2911,7 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
         .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
         .with(|doc| doc.mechanical = Some(gk_mech))
         .build();
-    let gk_rt = new_native_runtime();
-    gk_rt.open_project(gk_doc).unwrap();
-    let gk_scope = gk_rt.scope().unwrap();
-    let gk_accepted = gk_rt.model().accepted.unwrap();
+    let (gk_rt, gk_scope, gk_accepted) = open_placement_project(gk_doc);
     let gk_scene = make_scene(&gk_accepted, &gk_scope);
     let (_gk_dom, gk_bag) = mount_settings_bag(&gk_rt);
     let SettingsBag {
@@ -3264,10 +3186,7 @@ fn gesture_guidance_enforces_commit_eligibility_across_amber_red_incomplete_and_
     );
 
     // 2. Incomplete battery fit, Stale session, and Clear pose through handle_case_gesture.
-    let bat_rt = new_native_runtime();
-    bat_rt.open_project(centered_battery_doc()).unwrap();
-    let bat_scope = bat_rt.scope().unwrap();
-    let bat_accepted = bat_rt.model().accepted.unwrap();
+    let (bat_rt, bat_scope, bat_accepted) = open_placement_project(centered_battery_doc());
     let bat_scene = make_scene(&bat_accepted, &bat_scope);
     let (_bat_dom, bat_bag) = mount_settings_bag(&bat_rt);
     let SettingsBag {
@@ -3473,13 +3392,9 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
         .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
         .with(|d| d.mechanical = Some(left_mech.clone()))
         .build();
-    let baseline_rt = new_native_runtime();
-    baseline_rt.open_project(baseline_doc).unwrap();
-    let (baseline_asm, _) = resolved_mechanical_cached(
-        &baseline_rt.model().accepted.unwrap(),
-        &baseline_rt.scope().unwrap(),
-    )
-    .expect("baseline magnetic rails");
+    let (_baseline_rt, scope, accepted) = open_placement_project(baseline_doc);
+    let (baseline_asm, _) =
+        resolved_mechanical_cached(&accepted, &scope).expect("baseline magnetic rails");
     let target_rail = baseline_asm.magnetic_rails[0].clone();
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
@@ -3522,13 +3437,7 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
     });
     features::validate(&doc).expect("valid split rail collision fixture");
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, left_scope, accepted) = open_left_project(doc);
     let initial_rev = accepted.document.revision;
 
     let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
@@ -3605,13 +3514,9 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
         .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
         .with(|d| d.mechanical = Some(left_mech.clone()))
         .build();
-    let baseline_rt = new_native_runtime();
-    baseline_rt.open_project(baseline_doc).unwrap();
-    let (baseline_asm, _) = resolved_mechanical_cached(
-        &baseline_rt.model().accepted.unwrap(),
-        &baseline_rt.scope().unwrap(),
-    )
-    .expect("baseline magnets resolve");
+    let (_baseline_rt, scope, accepted) = open_placement_project(baseline_doc);
+    let (baseline_asm, _) =
+        resolved_mechanical_cached(&accepted, &scope).expect("baseline magnets resolve");
     let m_blocked = baseline_asm.suggested_mounts[0].mount.clone();
     let mirrored_blocked_at = Vec2 {
         x: -m_blocked.at.x,
@@ -3708,13 +3613,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
     });
     features::validate(&doc).expect("valid split discrete magnet fixture");
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let left_scope = Scope {
-        instance_id: Some("left".into()),
-        ..runtime.scope().unwrap()
-    };
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, left_scope, accepted) = open_left_project(doc);
     let initial_rev = accepted.document.revision;
 
     let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
@@ -3822,10 +3721,7 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
         .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 70.0 })
         .with(|d| d.mechanical = Some(cfg))
         .build();
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted_v1 = runtime.model().accepted.unwrap();
+    let (runtime, scope, accepted_v1) = open_placement_project(doc);
 
     let (_dom, controller, view) = mount_controller_dom();
     let hole = load_mounting_hole();
@@ -3967,11 +3863,17 @@ fn battery_at(accepted: &AcceptedSnapshot) -> Vec2 {
         .at
 }
 
-fn open_battery_project(doc: ProjectDoc) -> (Rc<Runtime>, Scope, AcceptedSnapshot) {
+fn open_placement_project(doc: ProjectDoc) -> (Rc<Runtime>, Scope, AcceptedSnapshot) {
     let runtime = new_native_runtime();
     runtime.open_project(doc).unwrap();
     let scope = runtime.scope().unwrap();
     let accepted = runtime.model().accepted.unwrap();
+    (runtime, scope, accepted)
+}
+
+fn open_left_project(doc: ProjectDoc) -> (Rc<Runtime>, Scope, AcceptedSnapshot) {
+    let (runtime, mut scope, accepted) = open_placement_project(doc);
+    scope.instance_id = Some("left".into());
     (runtime, scope, accepted)
 }
 
@@ -3988,15 +3890,15 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     let make_base_doc =
         |id| sw9_battery_doc(id, Vec2 { x: 25.0, y: 20.0 }, Vec2 { x: 37.0, y: 20.0 });
 
-    fn add_part_with_volume(
-        doc: &mut ProjectDoc,
-        part_id: &str,
-        def_id: &str,
-        kind: PartKind,
-        at: Vec2,
-        volume: Option<(f64, f64)>,
-        plate_to_pcb: f64,
-    ) {
+    let obstacle_doc = |id, part_id: &str, def_id: &str, kind, x, volume: Option<(f64, f64)>| {
+        let mut doc = make_base_doc(id);
+        let plate_to_pcb = doc.mechanical.as_ref().unwrap().plate_to_pcb;
+        let courtyard = vec![
+            Vec2 { x: -3.0, y: -3.0 },
+            Vec2 { x: 3.0, y: -3.0 },
+            Vec2 { x: 3.0, y: 3.0 },
+            Vec2 { x: -3.0, y: 3.0 },
+        ];
         doc.definitions.push(PartDefinition {
             hardware_profile: None,
             input_profile: None,
@@ -4009,12 +3911,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
             terminals: Default::default(),
             matrix_terminals: None,
             envelope_notice: None,
-            courtyard: vec![
-                Vec2 { x: -3.0, y: -3.0 },
-                Vec2 { x: 3.0, y: -3.0 },
-                Vec2 { x: 3.0, y: 3.0 },
-                Vec2 { x: -3.0, y: 3.0 },
-            ],
+            courtyard: courtyard.clone(),
             pads: vec![],
             models: None,
             generator: None,
@@ -4032,12 +3929,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
                 openings: None,
                 clearances: None,
                 clearance_volumes: Some(vec![boardstudio_model::model::CaseOpening {
-                    points: vec![
-                        Vec2 { x: -3.0, y: -3.0 },
-                        Vec2 { x: 3.0, y: -3.0 },
-                        Vec2 { x: 3.0, y: 3.0 },
-                        Vec2 { x: -3.0, y: 3.0 },
-                    ],
+                    points: courtyard,
                     z,
                     height,
                 }]),
@@ -4053,7 +3945,10 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
             id: part_id.into(),
             definition_id: def_id.into(),
             reference: part_id.to_uppercase(),
-            pose: Pose2 { at, rotation: 0.0 },
+            pose: Pose2 {
+                at: Vec2 { x, y: 35.0 },
+                rotation: 0.0,
+            },
             side: Side::Back,
             anchor: None,
             locked: None,
@@ -4061,7 +3956,8 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
             generator_parameters: None,
         });
         doc.boards[0].part_ids.push(part_id.into());
-    }
+        doc
+    };
 
     let hole = load_mounting_hole();
 
@@ -4095,19 +3991,16 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         )
     };
 
-    // 1. Tall Stackable passive: fits underneath, allows Apply, 1 Undo restores, Redo reapplies, compiler matches.
-    let mut stack_doc = make_base_doc("stackable-fit");
-    let p2p = stack_doc.mechanical.as_ref().unwrap().plate_to_pcb;
-    add_part_with_volume(
-        &mut stack_doc,
+    // Tall Stackable passive: fits underneath, allows Apply, 1 Undo restores, Redo reapplies, compiler matches.
+    let stack_doc = obstacle_doc(
+        "stackable-fit",
         "r_tall",
         "tall-passive-def",
         PartKind::Passive,
-        Vec2 { x: 55.0, y: 35.0 },
+        55.0,
         Some((-3.5, 1.9)),
-        p2p,
     );
-    let (stack_rt, stack_scope, stack_accepted) = open_battery_project(stack_doc);
+    let (stack_rt, stack_scope, stack_accepted) = open_placement_project(stack_doc);
     let initial_pos = battery_at(&stack_accepted);
     let initial_height = resolved_mechanical_cached(&stack_accepted, &stack_scope)
         .unwrap()
@@ -4149,81 +4042,59 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     let redone = stack_rt.redo().expect("Redo reapplies Stackable move");
     assert_eq!(battery_at(&redone), Vec2 { x: 55.0, y: 35.0 });
 
-    // 2. Shallow Protected control under neighboring SW9: solver, UI summary, can_apply, and compiler all block.
-    let mut prot_doc = make_base_doc("protected-under-sw9");
-    add_part_with_volume(
-        &mut prot_doc,
+    // The shallow encoder under SW9 and the unknown courtyard block for different reasons.
+    let protected = obstacle_doc(
+        "protected-under-sw9",
         "enc1",
         "shallow-enc-def",
         PartKind::Encoder,
-        Vec2 { x: 95.0, y: 35.0 },
+        95.0,
         Some((-2.0, 0.4)),
-        p2p,
     );
-    let (prot_rt, prot_scope, prot_accepted) = open_battery_project(prot_doc);
-    let (_dom_prot, ctrl_prot, view_prot, pv_prot) = mount_at(&prot_accepted, &prot_scope, 95.0);
-    let pv = pv_prot.read().clone().unwrap();
-    assert!(
-        !pv.can_apply,
-        "shallow Protected under SW9 must block Apply"
-    );
-    let summary = pv.battery_summary.as_ref().unwrap();
-    assert!(summary.blocked);
-    assert!(summary.status_label.contains("ENC1"));
-    assert!(
-        ctrl_prot
-            .apply(&prot_rt, Some(view_prot), None, None)
-            .is_err()
-    );
-    let (prot_compiler, _) = compile_at(&prot_accepted, 95.0);
-    assert!(
-        prot_compiler.generation_blocked
-            && prot_compiler
-                .diagnostics
-                .iter()
-                .any(|d| d.id == "mechanical:component-battery:enc1"),
-        "compiler agrees shallow Protected under SW9 blocks: {:?}",
-        prot_compiler.diagnostics
-    );
-
-    // 3. UnknownObstacle (MissingGeometry courtyard-only): blocked across solver, UI summary, can_apply, and compiler.
-    let mut unk_doc = make_base_doc("unknown-obstacle");
-    add_part_with_volume(
-        &mut unk_doc,
+    let unknown = obstacle_doc(
+        "unknown-obstacle",
         "unk1",
         "courtyard-only-def",
         PartKind::Passive,
-        Vec2 { x: 60.0, y: 35.0 },
+        60.0,
         None,
-        p2p,
     );
-    let (unk_rt, unk_scope, unk_accepted) = open_battery_project(unk_doc);
-    let (_dom_unk, ctrl_unk, view_unk, pv_unk) = mount_at(&unk_accepted, &unk_scope, 60.0);
-    let pv = pv_unk.read().clone().unwrap();
-    assert!(!pv.can_apply, "Unknown obstacle must block Apply");
-    let summary = pv.battery_summary.as_ref().unwrap();
-    assert!(summary.blocked);
-    assert!(
-        summary.status_label.contains("uncharacterized"),
-        "unexpected Unknown status_label: {:?}",
-        summary.status_label
-    );
-    assert!(ctrl_unk.apply(&unk_rt, Some(view_unk), None, None).is_err());
-    let (unk_compiler, _) = compile_at(&unk_accepted, 60.0);
-    assert!(
-        unk_compiler.generation_blocked
-            && unk_compiler
-                .diagnostics
-                .iter()
-                .any(|d| d.id == "mechanical:battery-unknown-obstacle:unk1"),
-        "compiler agrees Unknown obstacle blocks: {:?}",
-        unk_compiler.diagnostics
-    );
+    for (doc, x, label, diagnostic) in [
+        (protected, 95.0, "ENC1", "mechanical:component-battery:enc1"),
+        (
+            unknown,
+            60.0,
+            "uncharacterized",
+            "mechanical:battery-unknown-obstacle:unk1",
+        ),
+    ] {
+        let (runtime, scope, accepted) = open_placement_project(doc);
+        let (_dom, controller, view, placement) = mount_at(&accepted, &scope, x);
+        let pv = placement.read().clone().unwrap();
+        assert!(!pv.can_apply, "{label} must block Apply");
+        let summary = pv.battery_summary.as_ref().unwrap();
+        assert!(summary.blocked, "{label}");
+        assert!(
+            summary.status_label.contains(label),
+            "expected {label} in {:?}",
+            summary.status_label
+        );
+        assert!(
+            controller.apply(&runtime, Some(view), None, None).is_err(),
+            "{label}"
+        );
+        let (compiler, _) = compile_at(&accepted, x);
+        assert!(
+            compiler.generation_blocked && compiler.diagnostics.iter().any(|d| d.id == diagnostic),
+            "expected {diagnostic} to block: {:?}",
+            compiler.diagnostics
+        );
+    }
 
-    // 4. ExceedsMaxHeight near-boundary (0.02 mm): 2-decimal precision, blocks Apply, moving clear succeeds + 1 Undo + save/reopen.
+    // ExceedsMaxHeight near-boundary (0.02 mm): 2-decimal precision, blocks Apply, moving clear succeeds + 1 Undo + save/reopen.
     let mut sw9_probe = make_base_doc("sw9-probe");
     position_for_compiler(&mut sw9_probe, 95.0);
-    let (_sw9_rt, sw9_scope, sw9_accepted) = open_battery_project(sw9_probe);
+    let (_sw9_rt, sw9_scope, sw9_accepted) = open_placement_project(sw9_probe);
     let sw9_h = resolved_mechanical_cached(&sw9_accepted, &sw9_scope)
         .unwrap()
         .0
@@ -4238,7 +4109,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         .unwrap()
         .exterior_profile
         .max_height_mm = Some(limit);
-    let (cap_rt, cap_scope, cap_accepted) = open_battery_project(cap_doc);
+    let (cap_rt, cap_scope, cap_accepted) = open_placement_project(cap_doc);
     // Move under SW9 -> triggers ExceedsMaxHeight by exactly 0.02 mm.
     let (mut dom_cap, ctrl_cap, view_cap, pv_cap) = mount_at(&cap_accepted, &cap_scope, 95.0);
     let blocked_pv = pv_cap.read().clone().unwrap();
@@ -4521,7 +4392,7 @@ fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
     let hole = load_mounting_hole();
     let mut doc = battery_test_doc();
     doc.mechanical.as_mut().unwrap().mounts.clear();
-    let (_runtime, scope, accepted) = open_battery_project(doc);
+    let (_runtime, scope, accepted) = open_placement_project(doc);
     let (mut dom, controller, view, placement_view) = mount_placement_view_dom();
     controller.set_mounting_hole(Some(hole));
     controller
@@ -4616,7 +4487,7 @@ fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
 #[test]
 fn phase4_battery_section_tracks_pose_keeps_slice_and_camera_independent_and_clears_on_cancel() {
     let hole = load_mounting_hole();
-    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
+    let (_runtime, scope, accepted) = open_placement_project(centered_battery_doc());
     let (_dom, controller, view) = mount_controller_dom();
     controller.set_mounting_hole(Some(hole));
 
@@ -4692,9 +4563,7 @@ fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismisse
     use crate::test_support::mount_placement_panel;
     use crate::workspace::CaseWorkspaceState;
 
-    let runtime = new_native_runtime();
-    let doc = centered_battery_doc();
-    runtime.open_project(doc).unwrap();
+    let (runtime, _, _) = open_placement_project(centered_battery_doc());
     let mut dom = mount_toolbar_dom(&runtime, false);
     settle_dom(&mut dom);
     let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
@@ -4741,7 +4610,7 @@ fn battery_toolbar_uses_find_a_fit_when_blocked_and_hides_proposal_when_dismisse
 fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades() {
     use boardstudio_core_mechanical::mechanical::battery_height_map::HeightMapResolution;
 
-    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
+    let (_runtime, scope, accepted) = open_placement_project(centered_battery_doc());
     let (_dom, controller, view) = mount_controller_dom();
     enter_battery_view(controller, &accepted, &scope, view);
     controller.toggle_battery_height_map();
@@ -4835,7 +4704,7 @@ fn completed_map_peer_drag_pauses_rebuild_until_release_and_raf_probe_degrades()
 
 #[test]
 fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
-    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
+    let (_runtime, scope, accepted) = open_placement_project(centered_battery_doc());
     let (dom, controller, view) = mount_controller_dom();
     enter_battery_view(controller, &accepted, &scope, view);
     controller.toggle_battery_height_map();
@@ -4862,9 +4731,7 @@ fn pending_height_map_and_probe_callbacks_safely_ignore_disposed_scope() {
 
 #[test]
 fn external_revision_stale_clears_vertical_section_and_suppresses_cut_ribbon() {
-    let runtime = new_native_runtime();
-    runtime.open_project(centered_battery_doc()).unwrap();
-    let scope = runtime.scope().unwrap();
+    let (runtime, scope, _) = open_placement_project(centered_battery_doc());
     runtime
         .commit_with("bump wall for undo", |accepted| {
             let mut next = (*accepted.document).clone();
@@ -4950,7 +4817,7 @@ fn non_degrading_raf_drag_probes_do_not_dirty_height_map_signal_and_degraded_ski
         RenderCounter(renders.clone()),
         |counter, _, _| rsx! { HeightMapSubscriber { counter } },
     );
-    let (_runtime, scope, accepted) = open_battery_project(centered_battery_doc());
+    let (_runtime, scope, accepted) = open_placement_project(centered_battery_doc());
     enter_battery_view(controller, &accepted, &scope, view);
     controller.toggle_battery_height_map();
     while controller.step_battery_height_map(32) {}
@@ -5035,10 +4902,7 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_commit_and_apply() {
         bat.recess_in_floor = true;
     }
 
-    let runtime = new_native_runtime();
-    runtime.open_project(doc).unwrap();
-    let scope = runtime.scope().unwrap();
-    let accepted = runtime.model().accepted.unwrap();
+    let (runtime, scope, accepted) = open_placement_project(doc);
     let initial_rev = accepted.document.revision;
 
     let (_dom, controller, view) = mount_controller_dom();
