@@ -81,24 +81,14 @@ pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec
             }
             Ok(ids)
         }
-        _ => unreachable!("only keymap edits enter this module"),
-    }
-}
-
-/// Per-key edits validate identity against `resolved` (mirror halves included) and
-/// write only to the canonical `doc`.
-pub(crate) fn apply_key_edit(
-    doc: &mut ProjectDoc,
-    resolved: &ProjectDoc,
-    op: &EditOperation,
-) -> Result<Vec<String>, String> {
-    match op {
+        // Per-key edits can address derived mirror halves. Only the canonical doc is written.
         EditOperation::SetKeyBinding {
             board_id,
             key_id,
             binding,
         } => {
-            let board = crate::apply::require_board(resolved, board_id)?;
+            let resolved = crate::resolved_document(doc);
+            let board = crate::apply::require_board(&resolved, board_id)?;
             let part_id = key_id.strip_suffix("/push").unwrap_or(key_id);
             if !board.part_ids.contains(&part_id.to_string())
                 || !resolved.parts.iter().any(|part| part.id == part_id)
@@ -132,7 +122,11 @@ pub(crate) fn apply_key_edit(
             Ok(vec![board_id.clone(), key_id.clone()])
         }
         EditOperation::SetKeycapKey { key_id, change } => {
-            if !resolved.parts.iter().any(|part| part.id == *key_id) {
+            if !crate::resolved_document(doc)
+                .parts
+                .iter()
+                .any(|part| part.id == *key_id)
+            {
                 return Err(format!("Unknown key {key_id}"));
             }
             match change {
@@ -173,6 +167,6 @@ pub(crate) fn apply_key_edit(
             }
             Ok(vec![key_id.clone()])
         }
-        _ => unreachable!("only per-key keymap edits enter this function"),
+        _ => unreachable!("only key binding and keycap edits enter this function"),
     }
 }

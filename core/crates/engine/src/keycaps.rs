@@ -6,8 +6,8 @@ use boardstudio_contracts::polygon_contains;
 use boardstudio_core_kernel::case::readers::{BodyDetails, OpFeatureDetail, OpFeatureKind};
 mod edits;
 mod spec;
+pub(crate) use edits::apply_edit;
 use edits::color_valid;
-pub(crate) use edits::{apply_edit, apply_key_edit};
 
 fn finding(id: String, message: String, targets: Vec<String>, severity: Severity) -> Finding {
     Finding {

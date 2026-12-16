@@ -3,20 +3,14 @@ use crate::model::ProjectDoc;
 pub use boardstudio_model::keymap::*;
 use std::collections::BTreeMap;
 
-pub fn apply_edit(doc: &mut ProjectDoc, change: &KeymapChange) -> Result<Vec<String>, String> {
-    let (map, targets) = edit(doc, change)?;
-    doc.keymap = Some(map);
-    Ok(targets)
-}
-
-/// Applies `change` to the canonical keymap, validating key and encoder identity
-/// against `resolved` so derived mirror halves are addressable.
+/// Validate derived key and encoder identities against projected geometry
+/// when present, and write only to the canonical document.
 pub fn apply_edit_resolved(
     doc: &mut ProjectDoc,
-    resolved: &ProjectDoc,
+    projected: Option<&ProjectDoc>,
     change: &KeymapChange,
 ) -> Result<Vec<String>, String> {
-    let (map, targets) = edit(resolved, change)?;
+    let (map, targets) = edit(projected.unwrap_or(doc), change)?;
     doc.keymap = Some(map);
     Ok(targets)
 }
@@ -178,6 +172,10 @@ fn edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn apply_edit(doc: &mut ProjectDoc, change: &KeymapChange) -> Result<Vec<String>, String> {
+        apply_edit_resolved(doc, None, change)
+    }
 
     fn tap(keycode: &str) -> MacroStep {
         MacroStep::Tap {
