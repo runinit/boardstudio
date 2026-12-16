@@ -521,11 +521,7 @@ fn stagger_shares_only_the_same_ordered_outline_composition() {
         let Ok(EditOutcome::Preview(scene)) = compare(&mut engine, &mut cold, preview) else {
             panic!("expected a stagger preview");
         };
-        assert_ne!(scene.contours, accepted.contours);
-        assert_eq!(
-            scene.contours == scene.board_contours[0].contours,
-            shares_composition
-        );
+        assert_ne!(scene.board_contours, accepted.board_contours);
         let expected_extra_projections = usize::from(!shares_composition);
         assert_eq!(
             engine.independent_board_projections.get() - board_projections,
@@ -871,7 +867,8 @@ fn typed_snapshot_reuses_the_accepted_scene_and_refreshes_its_receipt() {
     assert!(matches!(
         compare(&mut engine, &mut cold, snapshot("after reopen")),
         Ok(EditOutcome::Committed(CommittedScene { scene, document }))
-            if scene.contours.is_empty() && document.name == "Synthetic outline contract"
+            if scene.board_contours.iter().all(|b| b.contours.is_empty())
+                && document.name == "Synthetic outline contract"
     ));
     assert!(engine.undo.is_empty() && engine.redo.is_empty());
 }

@@ -1179,7 +1179,7 @@ pub fn matrix_id_for_context(context: &TreeContext) -> Option<&str> {
     }
 }
 
-/// Accepted board contours for `board_id` (falling back to single-board legacy contours).
+/// Accepted board contours for `board_id`.
 pub fn accepted_board_contours(
     snapshot: &boardstudio_application::AcceptedSnapshot,
     board_id: &str,
@@ -1190,13 +1190,7 @@ pub fn accepted_board_contours(
         .iter()
         .find(|board| board.board_id == board_id)
         .map(|board| board.contours.as_slice())
-        .unwrap_or_else(|| {
-            if snapshot.document.boards.len() == 1 {
-                snapshot.scene.contours.as_slice()
-            } else {
-                &[]
-            }
-        });
+        .unwrap_or_default();
     std::rc::Rc::<[boardstudio_model::model::Contour]>::from(contours.to_vec())
 }
 

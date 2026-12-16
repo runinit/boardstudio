@@ -27,11 +27,22 @@ fn union_difference_make_one_hole() {
         5.0,
         Operation::Subtract,
     ));
+    doc.boards.push(Board {
+        outline_ids: vec!["left".into(), "right".into(), "hole".into()],
+        ..fixture::board("board", "Board")
+    });
     let (scene, _) = scene(engine.open(doc));
-    assert_eq!(scene.contours.len(), 2);
-    assert_eq!(scene.contours.iter().filter(|c| c.hole).count(), 1);
+    assert_eq!(scene.board_contours[0].contours.len(), 2);
+    assert_eq!(
+        scene.board_contours[0]
+            .contours
+            .iter()
+            .filter(|c| c.hole)
+            .count(),
+        1
+    );
     assert!(scene.readiness.outline);
-    assert!(!scene.readiness.pcb);
+    assert!(scene.readiness.pcb);
 }
 
 #[test]

@@ -360,7 +360,7 @@ fn copy_edit_and_activate_is_one_operation_one_undo() {
             .as_deref(),
         Some("outline-version-5")
     );
-    assert_eq!(redone.contours, committed.contours);
+    assert_eq!(redone.board_contours, committed.board_contours);
 }
 
 /// Case 2: creating a linked refinement and selecting it Undo atomically; Freeze retains
@@ -458,7 +458,7 @@ fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
     );
     assert_eq!(renamed.changed_ids, vec!["board", "refined"]);
     assert_eq!(
-        renamed.contours, created.contours,
+        renamed.board_contours, created.board_contours,
         "naming preserves the geometry cache"
     );
     let renamed_document = snapshot_value(&mut engine);
@@ -478,7 +478,7 @@ fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
         ),
     );
     assert_ne!(
-        grown.contours, created.contours,
+        grown.board_contours, created.board_contours,
         "a geometry edit refreshes contours"
     );
     assert!(
@@ -500,7 +500,7 @@ fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
         "Undo returns ownership and geometry exactly"
     );
     let redone = redo(&mut engine);
-    assert_eq!(redone.contours, created.contours);
+    assert_eq!(redone.board_contours, created.board_contours);
     let redone_document = snapshot_value(&mut engine);
     assert_eq!(
         redone_document["boardOutlines"][0]["versions"][0]["geometry"],
@@ -508,7 +508,7 @@ fn geometry_edits_refresh_contours_and_undo_restores_exactly() {
         "Redo returns the accepted geometry"
     );
     let redone_again = redo(&mut engine);
-    assert_eq!(redone_again.contours, grown.contours);
+    assert_eq!(redone_again.board_contours, grown.board_contours);
     assert_eq!(
         snapshot_value(&mut engine)["boardOutlines"][0]["versions"][0]["geometry"],
         grown_document["boardOutlines"][0]["versions"][0]["geometry"],

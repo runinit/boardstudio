@@ -43,7 +43,7 @@ fn first_column_stagger_preserves_rotated_precision_and_gap_wire() {
             };
             assert_eq!(scene.changed_ids, changed);
             assert!(engine.stagger_preview.is_some());
-            assert!(!scene.contours.is_empty());
+            assert!(scene.board_contours.iter().any(|b| !b.contours.is_empty()));
             saw_gap |= scene
                 .board_outline_scenes
                 .iter()
@@ -79,7 +79,7 @@ fn stagger_reuses_only_matching_settled_preview_geometry_and_validation() {
             else {
                 panic!("expected a stagger preview");
             };
-            assert!(!scene.contours.is_empty());
+            assert!(scene.board_contours.iter().any(|b| !b.contours.is_empty()));
             let mut changed = vec!["matrix".into()];
             for row in 0..matrix.rows {
                 for col in 0..matrix.columns {
@@ -180,7 +180,7 @@ fn stagger_reuses_only_matching_settled_preview_geometry_and_validation() {
         else {
             panic!("expected a rotated stagger preview");
         };
-        assert!(!scene.contours.is_empty());
+        assert!(scene.board_contours.iter().any(|b| !b.contours.is_empty()));
         for part in &accepted.parts {
             let transform = scene
                 .transforms

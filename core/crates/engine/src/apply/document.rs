@@ -210,8 +210,6 @@ fn apply_replace_document(
     document_format::require_current_version(document.format_version)?;
     let mut changed = crate::preview::changed_ids(doc, document);
     let mut prepared = document.clone();
-    // Replacements, like Open, discard legacy scripts without executing them.
-    prepared.scripts.clear();
     layout::resolve(&mut prepared)?;
     generators::document_error(&prepared)?;
     // Decision 2: generator-parameter edits arrive as whole-document

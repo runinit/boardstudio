@@ -143,7 +143,6 @@ fn PcbFootprintDefsAndOutline(
         .iter()
         .find(|entry| entry.board_id == board_id)
         .map(|entry| entry.contours.as_slice())
-        .or_else(|| (document.boards.len() == 1).then_some(scene.contours.as_slice()))
         .unwrap_or_default();
     rsx! {
         if show_footprints {

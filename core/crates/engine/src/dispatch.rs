@@ -96,7 +96,6 @@ impl CoreEngine {
         }
         mirrored_half::validate_pairs(&document)?;
         let mut canonical = document.into_owned();
-        canonical.scripts.clear();
         layout::resolve(&mut canonical)?;
         constraints::resolve(&mut canonical)?;
         generators::document_error(&canonical)?;
@@ -1110,7 +1109,6 @@ impl CoreEngine {
                 .into_iter()
                 .filter_map(|index| matrix_scenes[index].take())
                 .collect(),
-            contours: contours.to_vec(),
             board_contours,
             board_readiness,
             board_outline_scenes,

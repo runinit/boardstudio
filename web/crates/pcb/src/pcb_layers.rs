@@ -60,7 +60,6 @@ pub fn use_layer_groups(
     layer_groups_for_resolved_scene(
         document,
         &snapshot.scene.board_contours,
-        &snapshot.scene.contours,
         scope,
         generated_layers,
     )
@@ -116,7 +115,6 @@ fn generator_sources(document: &ProjectDoc, scope: &Scope) -> Vec<GeneratorLayer
 fn layer_groups_for_resolved_scene(
     document: &ProjectDoc,
     board_contours: &[boardstudio_model::model::BoardContours],
-    scene_contours: &[boardstudio_model::model::Contour],
     scope: &Scope,
     mut layers: BTreeSet<String>,
 ) -> Vec<CanvasLayerGroup> {
@@ -129,7 +127,6 @@ fn layer_groups_for_resolved_scene(
         .iter()
         .find(|contours| contours.board_id == board.id)
         .map(|entry| entry.contours.as_slice())
-        .or_else(|| (document.boards.len() == 1).then_some(scene_contours))
         .unwrap_or_default();
     let has_edge_cuts = !contours.is_empty() || layers.contains("Edge.Cuts");
     let parts: Vec<&Part> = document

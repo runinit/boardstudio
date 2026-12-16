@@ -43,7 +43,7 @@ pub(super) fn pair_doc() -> ProjectDoc {
         }],
         "layouts": [], "nets": [], "outline": [],
         "boardOutlines": [], "materials": [], "assets": [],
-        "scripts": [], "constraints": []
+        "constraints": []
     }))
     .unwrap();
     document.mirrored_pairs = serde_json::from_value(serde_json::json!([{
@@ -121,7 +121,6 @@ fn snapshot(document: ProjectDoc) -> AcceptedSnapshot {
             changed_ids: vec![],
             transforms: vec![],
             matrix_scenes: vec![],
-            contours: vec![],
             board_contours: vec![],
             board_readiness: vec![],
             board_outline_scenes: vec![],

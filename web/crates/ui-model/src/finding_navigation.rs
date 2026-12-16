@@ -951,17 +951,13 @@ fn include_matrix_cell_bounds(
 }
 
 pub fn include_board_contours(
-    doc: &ProjectDoc,
+    _doc: &ProjectDoc,
     scene: &SceneDelta,
     board_id: &str,
     bounds: &mut Bounds2,
 ) {
     if let Some(b) = scene.board_contours.iter().find(|b| b.board_id == board_id) {
         for pt in b.contours.iter().flat_map(|c: &Contour| &c.points) {
-            bounds.include_point(*pt);
-        }
-    } else if doc.boards.len() == 1 {
-        for pt in scene.contours.iter().flat_map(|c| &c.points) {
             bounds.include_point(*pt);
         }
     }

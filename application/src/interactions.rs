@@ -559,10 +559,9 @@ fn resolved_world_ports(part: &Part, definition: Option<&PartDefinition>) -> Vec
 /// short chords; snapping to those would flip between neighbours near every corner.
 const MIN_BOARD_EDGE_MM: f64 = 1.0;
 
-/// The active board's outline contours from a scene, falling back to the legacy
-/// single-board `scene.contours` when `board_contours` has no entry.
+/// The active board's outline contours from a scene.
 pub fn board_contours_for<'a>(
-    document: &ProjectDoc,
+    _document: &ProjectDoc,
     scene: &'a SceneDelta,
     board_id: &str,
 ) -> Option<&'a [Contour]> {
@@ -571,10 +570,6 @@ pub fn board_contours_for<'a>(
         .iter()
         .find(|entry| entry.board_id == board_id)
         .map(|entry| entry.contours.as_slice())
-        .or_else(|| {
-            (document.boards.len() <= 1 && !scene.contours.is_empty())
-                .then_some(scene.contours.as_slice())
-        })
 }
 
 /// Whether the board's live outline is an automatic envelope wrapped around `part_id`. Its
