@@ -9,9 +9,9 @@
 
 use crate::matrix_transform_operation::MatrixTransformField;
 use boardstudio_model::model::{
-    AggregateMethod, Constraint, ConstraintEndpoint, ConstraintRelation, Follow, Matrix,
-    MatrixAnchor, MatrixCompanionMode, MatrixCompanionPlacement, MatrixScene, MatrixSplayAffect,
-    Mirror, MirroredExceptionState, MirroredItemKind, Part, ProjectDoc, Vec2,
+    AggregateMethod, Constraint, Follow, Matrix, MatrixAnchor, MatrixCompanionMode,
+    MatrixCompanionPlacement, MatrixScene, MatrixSplayAffect, Mirror, MirroredExceptionState,
+    MirroredItemKind, Part, ProjectDoc, Vec2,
 };
 use boardstudio_web_ui_model::tree::TreeContext;
 
@@ -89,26 +89,11 @@ pub struct PartReference {
     pub context: TreeContext,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConstraintKind {
-    Offset,
-    PartOffset,
-    Mirror,
-    MirrorLine,
-}
-
 /// A separately authored constraint touching the selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConstraintItem {
-    pub id: String,
-    pub kind: ConstraintKind,
-    /// The authored endpoint views. These retain LinkedMirror binding data as well as the
-    /// visible IDs used by the reference buttons below.
-    pub source_endpoint: ConstraintEndpoint,
-    pub target_endpoint: ConstraintEndpoint,
-    /// Present for Framed records. Legacy records retain their existing kind and are not
-    /// rewritten into a guessed framed relation during projection.
-    pub relation: Option<ConstraintRelation>,
+    /// Preserve the authored relation and endpoint bindings alongside the navigation targets.
+    pub constraint: Constraint,
     pub source: PartReference,
     pub target: PartReference,
     /// The constraint wins over the target companion's attachment to its key.

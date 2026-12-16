@@ -471,40 +471,7 @@ impl View<'_> {
                     if constraint_id == constraint.id())
         });
         ConstraintItem {
-            id: constraint.id().to_owned(),
-            kind: match constraint {
-                Constraint::Offset { .. } => ConstraintKind::Offset,
-                Constraint::PartOffset { .. } => ConstraintKind::PartOffset,
-                Constraint::Mirror { .. } => ConstraintKind::Mirror,
-                Constraint::Framed {
-                    relation: ConstraintRelation::Offset { .. },
-                    ..
-                } => ConstraintKind::Offset,
-                Constraint::Framed {
-                    relation: ConstraintRelation::PartOffset { .. },
-                    ..
-                } => ConstraintKind::PartOffset,
-                Constraint::Framed {
-                    relation: ConstraintRelation::MirrorLine { .. },
-                    ..
-                } => ConstraintKind::MirrorLine,
-            },
-            source_endpoint: match constraint {
-                Constraint::Framed { source, .. } => source.clone(),
-                _ => ConstraintEndpoint::Part {
-                    part_id: constraint.source().to_owned(),
-                },
-            },
-            target_endpoint: match constraint {
-                Constraint::Framed { target, .. } => target.clone(),
-                _ => ConstraintEndpoint::Part {
-                    part_id: constraint.target().to_owned(),
-                },
-            },
-            relation: match constraint {
-                Constraint::Framed { relation, .. } => Some(relation.clone()),
-                _ => None,
-            },
+            constraint: constraint.clone(),
             source: self.reference(constraint.source()),
             target: self.reference(constraint.target()),
             takes_precedence,
