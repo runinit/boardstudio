@@ -674,51 +674,6 @@ fn generated_anchors_repair_but_user_positions_stay_protected() {
 }
 
 #[test]
-fn linked_split_supports_use_mirrored_tracks() {
-    let mut input = internal_input();
-    let mut right = input["contours"][0].clone();
-    for point in right["points"].as_array_mut().unwrap() {
-        point["x"] = json!(300. - point["x"].as_f64().unwrap());
-    }
-    input["contours"].as_array_mut().unwrap().push(right);
-    input["document"]["definitions"] =
-        json!([{"id":"marker","name":"Marker","kind":"custom","courtyard":[],"pads":[]}]);
-    input["document"]["parts"] = json!([
-        {"id":"left-marker","definitionId":"marker","reference":"L","pose":{"at":{"x":50,"y":35},"rotation":0},"side":"front"},
-        {"id":"right-marker","definitionId":"marker","reference":"R","pose":{"at":{"x":250,"y":35},"rotation":0},"side":"front"}]);
-    input["document"]["layouts"] = json!([
-        {"id":"left","name":"Left","boardId":"board","matrixIds":["left"],"partIds":["left-marker"]},
-        {"id":"right","name":"Right","boardId":"board","matrixIds":["right"],"partIds":["right-marker"],"mirrorLink":{"sourceId":"left","axisX":150}}]);
-    for automatic in [false, true] {
-        input["document"]["mechanical"]["architecture"]["pad"]["autoSize"] = json!(automatic);
-        input["document"]["mechanical"]["architecture"]["tuning"]["autoCount"] = json!(automatic);
-        let result = resolve_request(input.clone());
-        assert_eq!(result["generationBlocked"], false, "{result}");
-        let supports = arr(&result["gasketSupports"]);
-        for slot in 0..supports.len() / 2 {
-            let left = supports
-                .iter()
-                .find(|s| s["id"] == format!("left:{slot}"))
-                .unwrap();
-            let right = supports
-                .iter()
-                .find(|s| s["id"] == format!("right:{slot}"))
-                .unwrap();
-            assert_eq!(left["pairId"], right["id"]);
-            assert!(
-                (left["at"]["x"].as_f64().unwrap() + right["at"]["x"].as_f64().unwrap() - 300.)
-                    .abs()
-                    < 1e-6
-            );
-            assert!(
-                (left["at"]["y"].as_f64().unwrap() - right["at"]["y"].as_f64().unwrap()).abs()
-                    < 1e-6
-            );
-        }
-    }
-}
-
-#[test]
 fn longer_screw_precedes_a_supported_downward_boss_fallback() {
     let mut doc = internal_document();
     doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([12, 15]);

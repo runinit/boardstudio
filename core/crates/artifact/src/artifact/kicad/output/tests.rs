@@ -911,14 +911,7 @@ fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
             board_id: "board".into(),
             matrix_ids: vec![],
             part_ids: vec![part.id.clone()],
-            mirror_link: (index == 1).then(|| LayoutMirrorLink {
-                source_id: "half-0".into(),
-                axis_x: 50.0,
-                split_gap: None,
-                spacing: None,
-                correspondences: vec![],
-                exceptions: vec![],
-            }),
+            mirror_link: None,
         });
         document.boards[0].outline_ids.push(id.clone());
         document.outline.push(OutlineFeature::PartEnvelope {
@@ -933,6 +926,19 @@ fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
             },
         });
     }
+    document
+        .mirrored_pairs
+        .push(boardstudio_model::mirrored_half::MirroredPair {
+            id: "pair".into(),
+            source: boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(
+                "half-0".into(),
+            ),
+            destination: boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(
+                "half-1".into(),
+            ),
+            mapping: boardstudio_core_kernel::matrix::layout::axis_mapping(50.0),
+            overrides: vec![],
+        });
     document.definitions = vec![body];
     let (cache, _, _) = outlines(&document, None, &[]);
     let untabbed = resolve_board_outline(&document, &cache, "board").unwrap();
