@@ -1,32 +1,18 @@
 use super::*;
 use boardstudio_application::SessionEpoch;
-use boardstudio_model::model::{
-    BoardContours, Contour, Part, Pose2, Readiness, SceneDelta, Side, Vec2,
-};
+use boardstudio_model::model::{BoardContours, Contour, Pose2, Readiness, SceneDelta, Vec2};
 
 fn accepted(imported: bool) -> (AcceptedSnapshot, Scope) {
     let mut document = crate::test_support::TestDoc::new("doc")
         .board("left", &["part-1"])
+        .part("part-1", 2.0, 3.0)
         .build();
     document.name = "Split board".into();
     document.revision = 7;
     document.boards[0].name = "Left".into();
-    document.parts.push(Part {
-        anchor: None,
-        keycap: None,
-        outline: None,
-        id: "part-1".into(),
-        definition_id: "mcu".into(),
-        reference: "U1".into(),
-        pose: Pose2 {
-            at: Vec2 { x: 2.0, y: 3.0 },
-            rotation: 0.0,
-        },
-        side: Side::Front,
-        locked: None,
-        properties: None,
-        generator_parameters: None,
-    });
+    document.parts[0].definition_id = "mcu".into();
+    document.parts[0].reference = "U1".into();
+    document.definitions.clear();
     if imported {
         document.assets.push(Asset {
             id: "board-source".into(),

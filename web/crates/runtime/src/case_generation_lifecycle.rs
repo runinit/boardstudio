@@ -547,7 +547,7 @@ mod tests {
     use super::*;
     use boardstudio_application::SessionEpoch;
     use boardstudio_model::model::{
-        Board, BoardContours, BoardReadiness, BoardReference, ProjectDoc, Readiness, SceneDelta,
+        BoardContours, BoardReadiness, BoardReference, ProjectDoc, Readiness, SceneDelta,
     };
     use std::sync::Arc;
 
@@ -867,17 +867,15 @@ mod tests {
             PressContacts,
         };
         let scope = fingerprint_scope();
-        let mut document = ProjectDoc::empty("keyboard", "Test");
-        document.boards.push(Board {
-            id: "left".into(),
-            name: "Left".into(),
-            outline_ids: vec![],
-            part_ids: vec!["p1".into()],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
+        let mut document = crate::test_support::TestDoc::new("keyboard")
+            .board("left", &["p1"])
+            .part("p1", 10.0, 10.0)
+            .build();
+        document.name = "Test".into();
+        document.boards[0].name = "Left".into();
+        document.parts[0].definition_id = "part-def".into();
+        document.parts[0].reference = "U1".into();
+        document.definitions.clear();
         document.definitions.push(PartDefinition {
             hardware_profile: None,
             input_profile: None,
@@ -913,22 +911,6 @@ mod tests {
             port_interfaces: vec![],
             mounting_tabs: vec![],
             top_interfaces: vec![],
-        });
-        document.parts.push(boardstudio_model::model::Part {
-            id: "p1".into(),
-            definition_id: "part-def".into(),
-            reference: "U1".into(),
-            pose: boardstudio_model::model::Pose2 {
-                at: boardstudio_model::model::Vec2 { x: 10.0, y: 10.0 },
-                rotation: 0.0,
-            },
-            side: boardstudio_model::model::Side::Front,
-            keycap: None,
-            outline: None,
-            anchor: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
         });
         let target = MechanicalTarget::Board {
             board_id: "left".into(),
@@ -1008,48 +990,18 @@ mod tests {
             )
         };
         let make_scene = |revision: u64| {
-            Arc::new(SceneDelta {
-                module_scenes: vec![],
-                revision,
-                transaction_id: format!("rev-{revision}"),
-                changed_ids: vec![],
-                transforms: vec![],
-                matrix_scenes: vec![],
+            let mut scene = fingerprint_scene(revision, format!("rev-{revision}"));
+            scene.board_contours.push(BoardContours {
+                board_id: "right".into(),
                 contours: vec![],
-                board_contours: vec![
-                    BoardContours {
-                        board_id: "left".into(),
-                        contours: vec![],
-                    },
-                    BoardContours {
-                        board_id: "right".into(),
-                        contours: vec![],
-                    },
-                ],
-                board_readiness: vec![
-                    BoardReadiness {
-                        board_id: "left".into(),
-                        outline: true,
-                        pcb: true,
-                        case_ready: true,
-                    },
-                    BoardReadiness {
-                        board_id: "right".into(),
-                        outline: true,
-                        pcb: true,
-                        case_ready: true,
-                    },
-                ],
-                board_outline_scenes: vec![],
-                finding_markers: vec![],
-                findings: vec![],
-                readiness: Readiness {
-                    layout: true,
-                    outline: true,
-                    pcb: true,
-                    case_ready: true,
-                },
-            })
+            });
+            scene.board_readiness.push(BoardReadiness {
+                board_id: "right".into(),
+                outline: true,
+                pcb: true,
+                case_ready: true,
+            });
+            Arc::new(scene)
         };
         let computes = || PHYSICAL_FINGERPRINT_COMPUTE_COUNT.with(std::cell::Cell::get);
 

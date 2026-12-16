@@ -319,6 +319,34 @@ struct TestRuntimeState {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod case_reliability_tests;
 
+/// Rename commit shared by durability and save-gating tests.
+#[cfg(test)]
+pub(crate) fn commit_project_rename(runtime: &Rc<Runtime>, name: &str) {
+    runtime
+        .commit(
+            "rename",
+            boardstudio_application::EditResolver::rename_project("rename", name.into()),
+        )
+        .unwrap();
+}
+
+/// Revision-only rename commit shared by staleness and cache-invalidation tests.
+#[cfg(test)]
+pub(crate) fn commit_revision_bump(
+    runtime: &Rc<Runtime>,
+    label: &str,
+    name: &str,
+) -> AcceptedSnapshot {
+    runtime
+        .commit_with(label, |_| {
+            boardstudio_application::Resolution::submit(
+                vec![],
+                boardstudio_model::model::EditOperation::RenameProject { name: name.into() },
+            )
+        })
+        .unwrap()
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
     feature = "test-support",
@@ -907,12 +935,7 @@ mod native_parity_tests {
         );
 
         runtime.hold_next_save();
-        runtime
-            .commit(
-                "rename",
-                boardstudio_application::EditResolver::rename_project("rename", "Renamed".into()),
-            )
-            .unwrap();
+        commit_project_rename(&runtime, "Renamed");
         assert!(runtime.save_entered());
         assert_eq!(
             runtime
@@ -937,12 +960,7 @@ mod native_parity_tests {
         let runtime = new_native_runtime();
         let _ = runtime.open_project(ProjectDoc::empty("parity-fail", "Parity"));
         runtime.fail_next_save("disk full");
-        runtime
-            .commit(
-                "rename",
-                boardstudio_application::EditResolver::rename_project("rename", "Renamed".into()),
-            )
-            .unwrap();
+        commit_project_rename(&runtime, "Renamed");
         assert!(matches!(
             runtime.model().durability,
             Durability::Failed { .. }

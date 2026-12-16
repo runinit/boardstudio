@@ -846,11 +846,19 @@ mod tests {
     #[test]
     fn mounting_notes_list_socketed_hardware_separately_from_case_bodies() {
         use boardstudio_model::model::{
-            Board, McuPinPreset, MechanicalPartProfile, Pad, PadShape, Part, PartDefinition,
-            PartKind, PcbSocketPreset, Pose2, ProjectDoc, Side, SocketKind, Vec2,
+            McuPinPreset, MechanicalPartProfile, Pad, PadShape, PartDefinition, PartKind,
+            PcbSocketPreset, SocketKind, Vec2,
         };
 
-        let mut document = ProjectDoc::empty("doc", "Document");
+        let mut document = crate::test_support::TestDoc::new("doc")
+            .board("board", &["mcu"])
+            .part("mcu", 0.0, 0.0)
+            .build();
+        document.name = "Document".into();
+        document.boards[0].name = "Main board".into();
+        document.parts[0].definition_id = "mcu-def".into();
+        document.parts[0].reference = "U1".into();
+        document.definitions.clear();
         document.definitions.push(PartDefinition {
             hardware_profile: None,
             input_profile: None,
@@ -905,37 +913,10 @@ mod tests {
             models: None,
             generator: None,
         });
-        let mut part = Part {
-            anchor: None,
-            id: "mcu".into(),
-            definition_id: "mcu-def".into(),
-            reference: "U1".into(),
-            pose: Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            side: Side::Front,
-            keycap: None,
-            outline: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        };
-        part.set_socket_kind(Some(SocketKind::Assembly {
+        document.parts[0].set_socket_kind(Some(SocketKind::Assembly {
             pcb: PcbSocketPreset::MillMax315,
             mcu_pin: McuPinPreset::MachinedRoundPin,
         }));
-        document.parts.push(part);
-        document.boards.push(Board {
-            id: "board".into(),
-            name: "Main board".into(),
-            outline_ids: vec![],
-            part_ids: vec!["mcu".into()],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
 
         let notes = mounting_hardware_notes(&document);
         assert!(notes.contains("U1 (mcu): 2 × mcu-pin"), "{notes}");

@@ -478,12 +478,7 @@ fn creation_only_reveals_its_current_saved_project() {
     runtime.release_save();
     let edited = create();
     runtime.hold_next_save();
-    runtime
-        .commit(
-            "rename",
-            boardstudio_application::EditResolver::rename_project("rename", "Edited".into()),
-        )
-        .unwrap();
+    super::commit_project_rename(&runtime, "Edited");
     assert!(block_on(edited).is_err());
     runtime.release_save();
     let missing = create();

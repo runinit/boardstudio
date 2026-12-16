@@ -1,6 +1,4 @@
-use boardstudio_model::model::{
-    Asset, Board, BoardReference, Operation, OutlineFeature, Pose2, ProjectDoc, Vec2,
-};
+use boardstudio_model::model::{Asset, BoardReference, OutlineFeature, Pose2, ProjectDoc, Vec2};
 
 pub fn rejected_sources() -> [(Vec<u8>, bool, &'static str); 7] {
     let valid = r#"(kicad_pcb (general (thickness 1.6))
@@ -28,28 +26,17 @@ pub fn rejected_sources() -> [(Vec<u8>, bool, &'static str); 7] {
 }
 
 pub fn document(sha256: &str) -> ProjectDoc {
-    let mut document = ProjectDoc::empty("source-pcb", "Source PCB");
     let board_id = "board".to_owned();
-    document.boards.push(Board {
-        id: board_id.clone(),
-        name: "Board".into(),
-        outline_ids: vec![],
-        part_ids: vec![],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
-    document.boards[0].outline_ids.push("outline".into());
-    document.outline.push(OutlineFeature::Rect {
-        anchor_part_id: None,
-        id: "outline".into(),
-        center: Vec2 { x: 0., y: 0. },
-        size: Vec2 { x: 20., y: 20. },
-        radius: 0.,
-        rotation: None,
-        operation: Operation::Add,
-    });
+    let mut document = crate::test_support::TestDoc::new("source-pcb")
+        .board("board", &[])
+        .rect_outline("board", Vec2 { x: 0., y: 0. }, Vec2 { x: 20., y: 20. })
+        .build();
+    document.name = "Source PCB".into();
+    document.boards[0].name = "Board".into();
+    if let OutlineFeature::Rect { id, .. } = &mut document.outline[0] {
+        *id = "outline".into();
+    }
+    document.boards[0].outline_ids = vec!["outline".into()];
     document.mechanical = Some(
         serde_json::from_value(serde_json::json!({
             "boardId":board_id,"method":"printed",

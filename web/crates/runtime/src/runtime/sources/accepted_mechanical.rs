@@ -1268,16 +1268,7 @@ mod tests {
                 .is_ok()
         );
 
-        let revised = runtime
-            .commit_with("Advance revision", |_| {
-                boardstudio_application::Resolution::submit(
-                    vec![],
-                    boardstudio_model::model::EditOperation::RenameProject {
-                        name: "Updated".into(),
-                    },
-                )
-            })
-            .unwrap();
+        let revised = crate::runtime::commit_revision_bump(&runtime, "Advance revision", "Updated");
         assert!(
             runtime
                 .ensure_accepted_mechanical_project_current(&accepted)
@@ -1819,16 +1810,8 @@ mod tests {
         assert!(err3.contains("revision"), "{err3}");
 
         // Committing a new revision invalidates any request for the prior snapshot.
-        let _revised = runtime
-            .commit_with("Advance revision", |_| {
-                boardstudio_application::Resolution::submit(
-                    vec![],
-                    boardstudio_model::model::EditOperation::RenameProject {
-                        name: "Updated".into(),
-                    },
-                )
-            })
-            .unwrap();
+        let _revised =
+            crate::runtime::commit_revision_bump(&runtime, "Advance revision", "Updated");
         let stale = crate::test_support::block_on(runtime.request_parametric_preview(
             accepted,
             scope,

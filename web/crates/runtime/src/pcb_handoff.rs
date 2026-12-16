@@ -203,13 +203,9 @@ async fn load_model_files(
             .map(|asset| asset.name.as_str())
             .or_else(|| bundled.map(|model| model.filename))
             .ok_or_else(|| format!("Model asset {id} needs a STEP, STP, STL, or WRL filename"))?;
-        let extension = filename
-            .rsplit_once('.')
-            .map(|(_, extension)| extension.to_ascii_lowercase())
-            .filter(|extension| matches!(extension.as_str(), "step" | "stp" | "stl" | "wrl"))
-            .ok_or_else(|| {
-                format!("Model asset {filename} needs a STEP, STP, STL, or WRL filename")
-            })?;
+        let extension = crate::bundled_models::model_extension(filename).ok_or_else(|| {
+            format!("Model asset {filename} needs a STEP, STP, STL, or WRL filename")
+        })?;
         let (expected_hash, bytes) = if let Some(asset) = asset {
             let bytes = store
                 .load_asset(asset.sha256.clone())
@@ -425,22 +421,11 @@ mod tests {
     fn identical_socket_stls_deduplicate_across_asset_ids() {
         let mut paths = BTreeMap::new();
         let mut files = Vec::new();
-        insert_socket_stl(
-            &mut paths,
-            &mut files,
-            "parametric-socket:aaa",
-            b"stl-a".to_vec(),
-        )
-        .unwrap();
+        let id = |s: &str| format!("parametric-socket:{s}");
+        insert_socket_stl(&mut paths, &mut files, &id("aaa"), b"stl-a".to_vec()).unwrap();
         // A different spec ID with identical bytes reuses the same archive
         // file instead of failing the handoff on a repeated path.
-        insert_socket_stl(
-            &mut paths,
-            &mut files,
-            "parametric-socket:bbb",
-            b"stl-a".to_vec(),
-        )
-        .unwrap();
+        insert_socket_stl(&mut paths, &mut files, &id("bbb"), b"stl-a".to_vec()).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(
             paths["parametric-socket:aaa"],
@@ -448,13 +433,7 @@ mod tests {
         );
         assert!(paths["parametric-socket:aaa"].starts_with("models/"));
         assert!(paths["parametric-socket:aaa"].ends_with(".stl"));
-        insert_socket_stl(
-            &mut paths,
-            &mut files,
-            "parametric-socket:ccc",
-            b"stl-b".to_vec(),
-        )
-        .unwrap();
+        insert_socket_stl(&mut paths, &mut files, &id("ccc"), b"stl-b".to_vec()).unwrap();
         assert_eq!(files.len(), 2);
         assert_ne!(
             paths["parametric-socket:aaa"],
