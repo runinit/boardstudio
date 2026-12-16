@@ -8,7 +8,7 @@ use gesture::{CaseDrag, CaseGestureContext, handle_case_gesture, retire_drag};
 pub(crate) use placement_draft::{
     PlacementDraftController, PlacementDraftSession, use_placement_draft_controller,
 };
-pub use selection::{CaseSelection, LayerSelection};
+pub use selection::CaseSelection;
 
 use crate::case_live_preview::{
     LiveCallout, PlacementLiveCache, build_placement_live_frame, placement_proxy_ids,
@@ -853,6 +853,7 @@ fn use_stage_signal_callbacks(
     *live.borrow_mut() = snapshot;
     let on_signal = use_callback({
         let signal_live = live.clone();
+        let target = selection.target;
         let runtime = runtime.clone();
         move |event: ScopedViewerSignal| {
             let live_ref = signal_live.borrow();
@@ -886,7 +887,7 @@ fn use_stage_signal_callbacks(
                         .then(|| picked_gasket_support_id(&id))
                         .flatten();
                     if is_layer(scene, &id) {
-                        selection.select_layer(scene.scope.clone(), id.clone());
+                        target.select_layer(scene.scope.clone(), id.clone());
                         if let Some(support_id) = support_id {
                             placement.select_item(Some(support_id.to_owned()));
                         }
@@ -896,7 +897,7 @@ fn use_stage_signal_callbacks(
                         })
                     {
                         placement.select_item(Some(support_id.to_owned()));
-                        selection.select_layer(
+                        target.select_layer(
                             scene.scope.clone(),
                             mechanical_settings::gasket_lower_layer(support_id),
                         );
@@ -917,7 +918,7 @@ fn use_stage_signal_callbacks(
                                 gesture: &gesture,
                                 preview: handle_preview,
                                 message: gesture_message,
-                                selection,
+                                selection: target,
                                 runtime: &runtime,
                                 live_preview: live_ref.live_preview,
                                 placement,
@@ -1010,6 +1011,7 @@ fn CaseViewportStage(
     let (edit_mode, onkeydown) = use_placement_mode_sync(&scope, transient_signal, snapshot_meta);
     let focus_request = exact_scene.as_ref().and_then(|scene| {
         let id = selection
+            .target
             .layer
             .read()
             .as_ref()
@@ -1205,7 +1207,7 @@ pub(crate) fn CaseViewport(
     let selected_layer = source.displayed_scene.as_ref().map_or_else(
         || "pcb".to_owned(),
         |scene| {
-            let layer = selection.layer_id(&source.scope);
+            let layer = selection.target.layer_id(&source.scope);
             if is_layer(scene, &layer) {
                 layer
             } else {

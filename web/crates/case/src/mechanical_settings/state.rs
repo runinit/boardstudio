@@ -240,7 +240,7 @@ pub fn use_mechanical_settings(
     let store = use_app_store();
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let case_selection = case_state.selection();
+    let case_selection = case_state.selection().target;
     let _snapshot_meta = (store.snapshot_meta)();
     let _scope = (store.scope)();
     let in_case = use_memo(move || workspace() == Workspace::Case)();

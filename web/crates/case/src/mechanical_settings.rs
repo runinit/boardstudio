@@ -301,7 +301,7 @@ fn MechanicalSettingsBody(
     };
 
     let mut selected_layer = case_selection
-        .map(|selection| selection.layer_id(&status.identity.scope))
+        .map(|selection| selection.target.layer_id(&status.identity.scope))
         .unwrap_or_default();
     let selectable = scene.layers.iter().any(|layer| layer.id == selected_layer)
         || is_gasket_layer(&selected_layer, &scene.gasket_supports, |support| {
@@ -575,7 +575,7 @@ fn HardwarePlacementDockPanel() -> Element {
                         )
                     })
                 {
-                    selection.select_layer(scope.clone(), gasket_lower_layer(&id));
+                    selection.target.select_layer(scope.clone(), gasket_lower_layer(&id));
                 }
             },
             on_set_position: move |(id, point): (String, boardstudio_model::model::Vec2)| {

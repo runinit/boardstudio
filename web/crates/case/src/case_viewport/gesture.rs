@@ -7,7 +7,6 @@
 //! Move never starts a CAD job and never clones the document.
 
 use super::placement_draft::PlacementDraftController;
-use super::selection::CaseSelection;
 use crate::case_gesture_math::{
     MountMoveConstraints, move_battery_with_plane, move_case_mount, rotate_battery_pose,
     rotate_battery_with_plane, translate_battery_pose,
@@ -27,6 +26,7 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 };
 use boardstudio_core_mechanical::mechanical::{SlopedUnderside, sloped_plane_for_battery};
 use boardstudio_model::model::{MechanicalBattery, Mount, Vec2, normalize_battery_angle_deg};
+use boardstudio_web_ui_model::finding_navigation::CaseTargetSelection;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
@@ -179,7 +179,7 @@ pub(super) struct CaseGestureContext<'a> {
     pub(super) gesture: &'a RefCell<CaseDrag>,
     pub(super) preview: Signal<Option<Vec<ViewerHandle>>>,
     pub(super) message: Signal<Option<String>>,
-    pub(super) selection: CaseSelection,
+    pub(super) selection: CaseTargetSelection,
     pub(super) runtime: &'a Rc<Runtime>,
     pub(super) live_preview: bool,
     pub(super) placement: PlacementDraftController,

@@ -7,7 +7,7 @@ use crate::mechanical_settings::{
     MechanicalSettings, MechanicalSettingsFeedback, use_mechanical_settings,
 };
 use crate::runtime::CadScene;
-use crate::shared_viewer::{CaseSelection, LayerSelection};
+use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_core_kernel::case::readers::body_mount_drills;
 use boardstudio_model::model::{HardwareTopology, HardwareTransport};
@@ -89,13 +89,10 @@ pub use tree::CaseWorkspaceState;
 
 fn use_case_workspace_state_signals() -> CaseWorkspaceState {
     let target = try_use_context::<CaseTargetSelection>();
-    let fallback_layer = use_signal(|| None::<LayerSelection>);
-    let layer = match target {
-        Some(target) => target.layer,
-        None => fallback_layer,
-    };
+    // Keep the fallback hook unconditional even when an ancestor supplies the target.
+    let layer = use_signal(|| None);
     let selection = CaseSelection {
-        layer,
+        target: target.unwrap_or(CaseTargetSelection { layer }),
         display: use_signal(std::collections::BTreeMap::new),
     };
     CaseWorkspaceState {
@@ -108,15 +105,14 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
 }
 
 /// Project-scoped Case workspace state (selection, tree disclosure, request ids & feedback).
-/// Shares `CaseSelection.layer` directly with [`CaseTargetSelection`]
-/// when present in context so [`FindingNavigator`] and Case stay in sync with zero effects.
+/// Case and finding navigation share one target signal without synchronization effects.
 pub fn use_case_workspace_state() -> CaseWorkspaceState {
     let state = use_case_workspace_state_signals();
     let placement_draft = crate::case_viewport::use_placement_draft_controller();
     let preview = crate::parametric_preview::use_parametric_preview_controller();
     use_context_provider(|| state);
     use_context_provider(|| state.selection);
-    use_context_provider(|| state.target_selection());
+    use_context_provider(|| state.selection.target);
     use_context_provider(|| placement_draft);
     crate::mechanical_settings::use_placement_view_provider(placement_draft);
     use_context_provider(|| preview);
@@ -130,12 +126,6 @@ impl CaseWorkspaceState {
 
     pub fn tree_expanded(self) -> Signal<BTreeSet<String>> {
         self.tree_expanded
-    }
-
-    pub fn target_selection(self) -> CaseTargetSelection {
-        CaseTargetSelection {
-            layer: self.selection.layer,
-        }
     }
 
     pub(crate) fn request_sequence(self) -> CopyValue<u64> {
@@ -180,8 +170,9 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let existing_case_state = try_use_context::<CaseWorkspaceState>();
     let fallback_case_state = use_case_workspace_state_signals();
     let case_state = existing_case_state.unwrap_or(fallback_case_state);
+    let selection = case_state.selection();
     use_context_provider(|| case_state);
-    use_context_provider(|| case_state.selection());
+    use_context_provider(|| selection);
     let preview = crate::parametric_preview::use_parametric_preview_controller();
     use_context_provider(|| preview);
 
@@ -215,7 +206,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let instance_scope_pending = !use_case_instance_current(store, store.instance_selection)();
 
     let on_show_mechanical_finding = runtime.with_model(|model| {
-        on_show_mechanical_finding_handler(store, scope.clone(), model, case_state.selection())
+        on_show_mechanical_finding_handler(store, scope.clone(), model, selection.target)
     });
     let mechanical_settings = use_mechanical_settings(case_state, on_show_mechanical_finding);
     let settings_slot =
@@ -232,13 +223,12 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(case_actions.clone());
     use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
 
-    let selection = case_state.selection();
     let scene = scope
         .as_ref()
         .and_then(|s| workspace_display_scene(runtime.cad_scene(), s));
     let layer = scope
         .as_ref()
-        .map(|view_scope| selection.layer_id(view_scope))
+        .map(|view_scope| selection.target.layer_id(view_scope))
         .unwrap_or_default();
     let selected_context = adapter.selected_context;
     let selected_breadcrumb = use_memo({
@@ -471,7 +461,7 @@ pub fn on_show_mechanical_finding_handler(
     store: AppStore,
     current_scope: Option<Scope>,
     model: &ReadModel,
-    case_selection: CaseSelection,
+    case_selection: CaseTargetSelection,
 ) -> EventHandler<String> {
     let captured_scope = current_scope;
     let captured_token = model.accepted.as_ref().map(|snapshot| snapshot.token);

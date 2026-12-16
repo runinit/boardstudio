@@ -11,9 +11,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::cad_presentation::{CaseActionsSlot, compute_case_actions};
-use crate::case_viewport::{
-    CaseSelection, PlacementDraftController, use_placement_draft_controller,
-};
+use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::mechanical_settings::sections::hardware_placement::{
     HardwarePlacementPanel, HardwarePlacementView,
@@ -40,6 +38,7 @@ use boardstudio_model::model::{
     PlateMode, ProjectDoc, Vec2, Vec3,
 };
 use boardstudio_web_runtime::test_support::{TestDoc, block_on, default_mech_config, flush_vdom};
+use boardstudio_web_ui_model::finding_navigation::CaseTargetSelection;
 #[cfg(not(target_arch = "wasm32"))]
 use boardstudio_web_ui_model::state::{
     use_reactive_slot, use_reactive_slot_eq, use_test_case_generation_state,
@@ -206,7 +205,7 @@ pub(crate) struct PlacementBag {
     pub edit_mode: Signal<Option<usize>>,
     pub message: Signal<Option<String>>,
     pub preview: Signal<Option<Vec<ViewerHandle>>>,
-    pub selection: CaseSelection,
+    pub selection: CaseTargetSelection,
     pub bridge: Viewport3dControlBridge,
     pub commands: Rc<RefCell<Vec<Viewport3dCommand>>>,
     pub reg: u64,
@@ -230,9 +229,8 @@ pub(crate) fn mount_placement_bag(pose: [f32; 7], tracked: bool) -> (VirtualDom,
         let edit_mode = use_signal(|| None::<usize>);
         let message = use_signal(|| None::<String>);
         let preview = use_signal(|| None::<Vec<ViewerHandle>>);
-        let selection = CaseSelection {
+        let selection = CaseTargetSelection {
             layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
         };
         let (bridge, commands, reg) = if config.tracked {
             mock_bridge_with_pose(config.pose)
@@ -280,7 +278,7 @@ pub(crate) struct SettingsBag {
     pub settings: MechanicalSettingsState,
     pub message: Signal<Option<String>>,
     pub preview: Signal<Option<Vec<ViewerHandle>>>,
-    pub selection: CaseSelection,
+    pub selection: CaseTargetSelection,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -295,16 +293,12 @@ pub(crate) fn mount_settings_bag(runtime: &Rc<Runtime>) -> (VirtualDom, Settings
         let controller = use_placement_draft_controller();
         let message = use_signal(|| None::<String>);
         let preview = use_signal(|| None::<Vec<ViewerHandle>>);
-        let selection = CaseSelection {
-            layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
-        };
         *slot.borrow_mut() = Some(SettingsBag {
             controller,
             settings,
             message,
             preview,
-            selection,
+            selection: case_state.selection().target,
         });
         rsx! {}
     }

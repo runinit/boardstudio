@@ -392,14 +392,14 @@ pub(super) fn apply_tree_action(
     if action_scope != &live_scope {
         return;
     }
-    let cs = case_state.selection();
+    let target = case_state.selection().target;
     match action {
         TreeAction::SelectAssembly {
             scope,
             board_id,
             instance_id,
         } if root_exists(&snap.document, &board_id, instance_id.as_deref()) => {
-            cs.clear_layer_for_scope(&scope);
+            target.clear_layer_for_scope(&scope);
             selection::clear_selection(runtime, adapter);
             on_navigate.call((scope, board_id, instance_id));
         }
@@ -429,7 +429,7 @@ pub(super) fn apply_tree_action(
                     }
                 });
             if ok {
-                cs.select_layer(scope, layer_id);
+                target.select_layer(scope, layer_id);
                 selection::clear_selection(runtime, adapter);
             }
         }

@@ -313,7 +313,7 @@ fn selecting_an_assembly_clears_only_its_own_layer() {
     };
     let mut peer = scope.clone();
     peer.instance_id = Some("right".into());
-    let target = state.target_selection();
+    let target = state.selection().target;
     target.select_layer(peer.clone(), "plate".into());
     select.call(action.clone());
     assert_eq!(target.layer_id(&peer), "plate");

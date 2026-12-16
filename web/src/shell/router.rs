@@ -509,7 +509,7 @@ fn WorkspaceRouter() -> Element {
     let layout_bundle = use_layout_runtime_providers();
     let actions = use_workbench_actions(store, adapter.clone(), &layout_bundle, parts_state);
     use_physical_setup_provider();
-    let _navigator = use_finding_navigator(adapter, actions, case_state.target_selection());
+    let _navigator = use_finding_navigator(adapter, actions, case_state.selection().target);
 
     // Setup Guide state & cross-workspace feature panels.
     let hide_for_layout_overlay = layout_bundle.matrix_placement.placement.is_some()

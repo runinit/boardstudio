@@ -696,11 +696,6 @@ fn failed_placement_enter_resets_edit_mode_and_surfaces_error() {
         let appearance = use_memo(|| "dark");
         use_context_provider(|| ResolvedAppearance(appearance));
         use_test_case_generation_state();
-        let selection = CaseSelection {
-            layer: use_signal(|| None),
-            display: use_signal(std::collections::BTreeMap::new),
-        };
-        use_context_provider(|| selection);
         let case_state = crate::workspace::use_case_workspace_state();
         let placement = use_placement_draft_controller();
         use_context_provider(|| placement);

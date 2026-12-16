@@ -510,7 +510,7 @@ fn cold_case_builds_once_per_scene_and_ignores_unrelated_ticks() {
     let mut display = selection.display_value(&scope);
     display.set_color("pcb", "#123456");
     selection.save_display(&scope, display);
-    selection.select_layer(scope.clone(), "pcb".into());
+    selection.target.select_layer(scope.clone(), "pcb".into());
     assert!(publishes_text(&mut dom, "Part appearance"));
     let root = dom.base_scope().root_node();
     assert_eq!(

@@ -59,7 +59,7 @@ pub mod shared_viewer {
     pub use boardstudio_web_ui_shared::viewport_3d::*;
 
     pub use crate::case_handles::{ViewerHandle, ViewerHandleTarget};
-    pub use crate::case_viewport::{CaseSelection, LayerSelection};
+    pub use crate::case_viewport::CaseSelection;
     pub(crate) use crate::case_viewport::{CaseViewport, CaseViewportSource};
 }
 pub(crate) use boardstudio_web_ui_shared::viewport_3d::camera as viewport_camera;
