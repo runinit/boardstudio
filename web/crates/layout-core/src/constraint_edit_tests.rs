@@ -117,9 +117,13 @@ fn converting_a_constraint_between_axes_leaves_the_target_where_it_was() {
     assert!(
         matches!(
             document.constraints.as_slice(),
-            [Constraint::PartOffset { id, .. }] if id == "layout-component-constraint-9"
+            [Constraint::Framed {
+                id,
+                relation: ConstraintRelation::PartOffset { .. },
+                ..
+            }] if id == "layout-component-constraint-9"
         ),
-        "the constraint did not become part-offset with its id: {:?}",
+        "the constraint did not become framed part-offset with its id: {:?}",
         document.constraints
     );
 }

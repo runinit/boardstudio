@@ -14,8 +14,8 @@ use crate::objects::{
 };
 use boardstudio_application::Scope;
 use boardstudio_model::model::{
-    Constraint, ConstraintRelation, Follow, HalfExceptionState, MirrorAxis, OffsetAxes,
-    PartAnchorValueChange, PartOutline, Vec2,
+    Constraint, ConstraintRelation, Follow, HalfExceptionState, OffsetAxes, PartAnchorValueChange,
+    PartOutline, Vec2,
 };
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
@@ -164,7 +164,6 @@ pub struct LayoutComponentInspectorProps {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConstraintKind {
     Offset,
-    Mirror,
     MirrorLine,
 }
 

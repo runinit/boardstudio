@@ -1,9 +1,9 @@
 //! Resolver builders and logical keys for the Layout Component Inspector.
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{
-    Board, CompanionPlacementTarget, Constraint, ConstraintEndpoint, ConstraintRelation,
-    EditOperation, Follow, MirroredCompanionMode, MirroredCompanionTweak, OffsetAxes, Part,
-    PartAnchorValueChange, PartOutline, Position, ProjectDoc, Vec2,
+    Board, CompanionPlacementTarget, Constraint, ConstraintEndpoint, EditOperation, Follow,
+    MirroredCompanionMode, MirroredCompanionTweak, OffsetAxes, Part, PartAnchorValueChange,
+    PartOutline, Position, ProjectDoc, Vec2,
 };
 
 use crate::component_offset::LayoutConstraintValues;
@@ -248,9 +248,9 @@ pub fn constraint_resolver(
                 Ok(existing) => existing,
                 Err(message) => return Resolution::Retire(message.into()),
             };
-            let frame = existing.and_then(|constraint| match constraint {
-                Constraint::Framed { source, target, .. } => Some((source, target)),
-                _ => None,
+            let frame = existing.map(|constraint| {
+                let Constraint::Framed { source, target, .. } = constraint;
+                (source, target)
             });
             let source_is_existing_endpoint =
                 frame.is_some() && existing.is_some_and(|c| c.source() == source_part_id);
@@ -266,56 +266,26 @@ pub fn constraint_resolver(
             let constraint_id = existing
                 .map(|constraint| constraint.id().to_owned())
                 .unwrap_or_else(|| format!("layout-component-constraint-{id_seed}"));
-            // A draft captured from a legacy record may now address a framed one.
-            let values = if frame.is_some() {
-                values.clone().framed()
-            } else {
-                values.clone()
-            };
-            let constraint = match values {
-                LayoutConstraintValues::Framed { relation } => {
-                    let source = match frame {
-                        Some((source, _)) if source_is_existing_endpoint => source.clone(),
-                        _ => ConstraintEndpoint::Part {
-                            part_id: source_part_id.clone(),
-                        },
-                    };
-                    let target = match frame {
-                        Some((_, target)) => target.clone(),
-                        None => ConstraintEndpoint::Part {
-                            part_id: part_id.clone(),
-                        },
-                    };
-                    Constraint::Framed {
-                        id: constraint_id,
-                        source,
-                        target,
-                        relation,
-                    }
-                }
-                LayoutConstraintValues::Offset { offset, rotation } => Constraint::offset(
-                    OffsetAxes::Board,
-                    constraint_id,
-                    source_part_id.clone(),
-                    part_id.clone(),
-                    offset,
-                    rotation,
-                ),
-                LayoutConstraintValues::PartOffset { offset, rotation } => Constraint::offset(
-                    OffsetAxes::Part,
-                    constraint_id,
-                    source_part_id.clone(),
-                    part_id.clone(),
-                    offset,
-                    rotation,
-                ),
-                LayoutConstraintValues::Mirror { axis, coordinate } => Constraint::Mirror {
+            let relation = values.clone().relation();
+            let constraint = {
+                let source = match frame {
+                    Some((source, _)) if source_is_existing_endpoint => source.clone(),
+                    _ => ConstraintEndpoint::Part {
+                        part_id: source_part_id.clone(),
+                    },
+                };
+                let target = match frame {
+                    Some((_, target)) => target.clone(),
+                    None => ConstraintEndpoint::Part {
+                        part_id: part_id.clone(),
+                    },
+                };
+                Constraint::Framed {
                     id: constraint_id,
-                    source_part_id: source_part_id.clone(),
-                    target_part_id: part_id.clone(),
-                    axis,
-                    coordinate,
-                },
+                    source,
+                    target,
+                    relation,
+                }
             };
             if document.constraints.contains(&constraint) {
                 return Resolution::Unchanged;
@@ -347,45 +317,11 @@ pub fn offset_axes_resolver(
                 }
                 Err(message) => return Resolution::Retire(message.into()),
             };
-            if let Constraint::Framed {
-                id,
-                source,
-                target,
-                relation,
-            } = constraint
-            {
-                let (offset, rotation) = match relation {
-                    ConstraintRelation::Offset { offset, rotation }
-                    | ConstraintRelation::PartOffset { offset, rotation } => (*offset, *rotation),
-                    ConstraintRelation::MirrorLine { .. } => {
-                        return Resolution::Retire("A mirror line has no offset axes.".into());
-                    }
-                };
-                let relation = match to {
-                    OffsetAxes::Board => ConstraintRelation::Offset { offset, rotation },
-                    OffsetAxes::Part => ConstraintRelation::PartOffset { offset, rotation },
-                };
-                let replacement = Constraint::Framed {
-                    id: id.clone(),
-                    source: source.clone(),
-                    target: target.clone(),
-                    relation,
-                };
-                if replacement == *constraint {
-                    return Resolution::Unchanged;
-                }
-                return commit(
-                    EditOperation::SetConstraint {
-                        constraint: replacement,
-                    },
-                    vec![constraint_id.clone(), part_id.clone()],
-                );
-            }
             match constraint.offset_axes() {
                 Some(axes) if axes == to => return Resolution::Unchanged,
                 Some(_) => {}
                 None => {
-                    return Resolution::Retire("A mirror constraint has no offset axes.".into());
+                    return Resolution::Retire("A mirror line has no offset axes.".into());
                 }
             }
             commit(
@@ -657,12 +593,18 @@ mod tests {
         let mut locked = two_parts();
         locked.parts[1].locked = Some(true);
         let mut driven = two_parts();
-        driven.constraints.push(Constraint::Offset {
+        driven.constraints.push(Constraint::Framed {
             id: "tie".into(),
-            source_part_id: "a".into(),
-            target_part_id: "b".into(),
-            offset: Vec2 { x: 40.0, y: 0.0 },
-            rotation: 0.0,
+            source: ConstraintEndpoint::Part {
+                part_id: "a".into(),
+            },
+            target: ConstraintEndpoint::Part {
+                part_id: "b".into(),
+            },
+            relation: boardstudio_model::model::ConstraintRelation::Offset {
+                offset: Vec2 { x: 40.0, y: 0.0 },
+                rotation: 0.0,
+            },
         });
         let mut off_board = two_parts();
         off_board.boards[0].part_ids.retain(|id| id != "b");
@@ -734,12 +676,18 @@ mod tests {
             { "id": "right", "name": "Right", "boardId": "board", "matrixIds": [], "partIds": [] }
         ]))
         .expect("layout fixtures");
-        document.constraints.push(Constraint::Offset {
+        document.constraints.push(Constraint::Framed {
             id: "tie".into(),
-            source_part_id: "a".into(),
-            target_part_id: "b".into(),
-            offset: Vec2 { x: 40.0, y: 0.0 },
-            rotation: 0.0,
+            source: ConstraintEndpoint::Part {
+                part_id: "a".into(),
+            },
+            target: ConstraintEndpoint::Part {
+                part_id: "b".into(),
+            },
+            relation: boardstudio_model::model::ConstraintRelation::Offset {
+                offset: Vec2 { x: 40.0, y: 0.0 },
+                rotation: 0.0,
+            },
         });
         let snapshot = snapshot(document);
 

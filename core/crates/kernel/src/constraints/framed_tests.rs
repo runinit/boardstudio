@@ -112,26 +112,20 @@ fn linked(source: &str, mirror: &str) -> ConstraintEndpoint {
 }
 
 #[test]
-fn compiling_legacy_mirror_endpoints_retains_authored_views_and_literal_offset() {
+fn framed_mirror_endpoints_resolve_to_authored_views_with_literal_offset() {
     let doc = document((20.0, -7.0));
-    let legacy = Constraint::Offset {
-        id: "durable/constraint-7".into(),
-        source_part_id: MIRROR_S.into(),
-        target_part_id: MIRROR_T.into(),
-        offset: Vec2 { x: 5.0, y: -2.0 },
-        rotation: 15.0,
-    };
-
-    let compiled = super::endpoints::compile_legacy(&doc, &legacy).unwrap();
+    let record = framed(
+        "durable/constraint-7",
+        linked("alpha/S", MIRROR_S),
+        linked("alpha/T", MIRROR_T),
+        offset_5_neg2(),
+    );
     let Constraint::Framed {
         id,
         source,
         target,
         relation,
-    } = compiled
-    else {
-        panic!("compile_legacy did not return a framed record");
-    };
+    } = record;
 
     assert_eq!(id, "durable/constraint-7");
     assert_eq!(source, linked("alpha/S", MIRROR_S));
@@ -143,11 +137,18 @@ fn compiling_legacy_mirror_endpoints_retains_authored_views_and_literal_offset()
             rotation: 15.0,
         }
     );
+    let resolved_source =
+        super::endpoints::resolve_endpoint(&doc, &id, super::endpoints::Side::Source, &source)
+            .unwrap();
+    let resolved_target =
+        super::endpoints::resolve_endpoint(&doc, &id, super::endpoints::Side::Target, &target)
+            .unwrap();
+    assert_eq!(resolved_source.authoritative_id, "alpha/S");
+    assert_eq!(resolved_target.authoritative_id, "alpha/T");
 }
 
 #[test]
-fn compile_legacy_preserves_a_stored_framed_binding_verbatim() {
-    let doc = document((20.0, -7.0));
+fn a_stored_framed_binding_is_preserved_verbatim() {
     let record = Constraint::Framed {
         id: "durable/stale-binding".into(),
         source: part_endpoint("local/P"),
@@ -155,10 +156,8 @@ fn compile_legacy_preserves_a_stored_framed_binding_verbatim() {
         relation: offset_5_neg2(),
     };
 
-    let compiled = super::endpoints::compile_legacy(&doc, &record).unwrap();
-
     assert_eq!(
-        compiled,
+        record.clone(),
         Constraint::Framed {
             id: "durable/stale-binding".into(),
             source: part_endpoint("local/P"),
@@ -207,14 +206,16 @@ fn set_heading(doc: &mut ProjectDoc, id: &str, rotation: f64) {
         .rotation = rotation;
 }
 
-fn legacy_offset(id: &str, source: &str, target: &str, x: f64, y: f64) -> Constraint {
-    Constraint::Offset {
-        id: id.into(),
-        source_part_id: source.into(),
-        target_part_id: target.into(),
-        offset: Vec2 { x, y },
-        rotation: 0.0,
-    }
+fn framed_offset(id: &str, source: &str, target: &str, x: f64, y: f64) -> Constraint {
+    framed(
+        id,
+        part_endpoint(source),
+        part_endpoint(target),
+        ConstraintRelation::Offset {
+            offset: Vec2 { x, y },
+            rotation: 0.0,
+        },
+    )
 }
 
 #[test]
@@ -286,11 +287,11 @@ fn a_linked_source_drives_a_local_target() {
 }
 
 #[test]
-fn legacy_records_and_framed_records_share_one_graph() {
+fn framed_records_share_one_graph() {
     let mut doc = document((20.0, -7.0));
-    // free/R follows the framed result of free/Q through a legacy offset.
+    // free/R follows the framed result of free/Q through a framed offset.
     doc.constraints
-        .push(legacy_offset("legacy", "free/Q", "free/R", 1.0, 2.0));
+        .push(framed_offset("legacy", "free/Q", "free/R", 1.0, 2.0));
     doc.constraints.push(framed(
         "c/mixed",
         part_endpoint("local/P"),
@@ -420,7 +421,7 @@ fn a_local_mirror_is_an_ordinary_part_endpoint() {
 fn two_visible_targets_sharing_one_authority_are_refused() {
     let mut doc = document((20.0, -7.0));
     doc.constraints
-        .push(legacy_offset("legacy", "free/Q", "alpha/T", 0.0, 0.0));
+        .push(framed_offset("legacy", "free/Q", "alpha/T", 0.0, 0.0));
     refuses(
         &mut doc,
         &[framed(
@@ -446,10 +447,10 @@ fn cycles_through_an_alias_are_refused() {
         )],
         "cycle",
     );
-    // A two-node cycle through a framed and a legacy record.
+    // A two-node cycle through two framed records.
     let mut doc = document((20.0, -7.0));
     doc.constraints
-        .push(legacy_offset("legacy", "alpha/T", "free/Q", 0.0, 0.0));
+        .push(framed_offset("legacy", "alpha/T", "free/Q", 0.0, 0.0));
     refuses(
         &mut doc,
         &[framed(
@@ -515,42 +516,26 @@ fn an_unrelated_part_is_left_alone() {
     assert_eq!(pose_of(&doc, "free/R"), before);
 }
 
-/// Stored kinds keep the same arithmetic when compiled into the shared graph. Axis-aligned
+/// Framed relations keep the same arithmetic through the shared graph. Axis-aligned
 /// mirrors also have an independent bit pin in relation.rs.
 #[test]
-fn stored_records_and_their_compiled_relations_keep_exact_target_bits() {
-    use crate::model::{MirrorAxis, OffsetAxes};
-
+fn framed_relations_keep_exact_target_bits() {
     let stored = |kind: usize| match kind {
-        0 => Constraint::offset(
-            OffsetAxes::Board,
-            "c".into(),
-            "alpha/S".into(),
-            "free/Q".into(),
-            Vec2 { x: 10.0, y: 2.0 },
-            5.0,
-        ),
-        1 => Constraint::offset(
-            OffsetAxes::Part,
-            "c".into(),
-            "alpha/S".into(),
-            "free/Q".into(),
-            Vec2 { x: 10.0, y: 2.0 },
-            5.0,
-        ),
-        2 => Constraint::Mirror {
-            id: "c".into(),
-            source_part_id: "alpha/S".into(),
-            target_part_id: "free/Q".into(),
-            axis: MirrorAxis::Vertical,
-            coordinate: -3.5,
+        0 => ConstraintRelation::Offset {
+            offset: Vec2 { x: 10.0, y: 2.0 },
+            rotation: 5.0,
         },
-        _ => Constraint::Mirror {
-            id: "c".into(),
-            source_part_id: "alpha/S".into(),
-            target_part_id: "free/Q".into(),
-            axis: MirrorAxis::Horizontal,
-            coordinate: 4.25,
+        1 => ConstraintRelation::PartOffset {
+            offset: Vec2 { x: 10.0, y: 2.0 },
+            rotation: 5.0,
+        },
+        2 => ConstraintRelation::MirrorLine {
+            at: Vec2 { x: -3.5, y: 0.0 },
+            angle: 90.0,
+        },
+        _ => ConstraintRelation::MirrorLine {
+            at: Vec2 { x: 0.0, y: 4.25 },
+            angle: 0.0,
         },
     };
     for kind in 0..4 {
@@ -560,14 +545,19 @@ fn stored_records_and_their_compiled_relations_keep_exact_target_bits() {
             set_heading(&mut by_store, "alpha/S", heading);
             let mut by_relation = by_store.clone();
 
-            by_store.constraints.push(stored(kind));
+            by_store.constraints.push(framed(
+                "c",
+                part_endpoint("alpha/S"),
+                part_endpoint("free/Q"),
+                stored(kind),
+            ));
             super::resolve(&mut by_store).unwrap();
 
             by_relation.constraints.push(framed(
                 "c",
                 part_endpoint("alpha/S"),
                 part_endpoint("free/Q"),
-                ConstraintRelation::from_legacy(&stored(kind)),
+                stored(kind),
             ));
             super::resolve(&mut by_relation).unwrap();
 
@@ -839,7 +829,7 @@ fn a_cycle_through_a_companion_and_its_key_is_refused_atomically() {
 fn the_driving_record_is_found_through_either_half_of_a_linked_pair() {
     let mut doc = document((20.0, -7.0));
     doc.constraints
-        .push(legacy_offset("c/legacy", "free/Q", "alpha/T", 1.0, 2.0));
+        .push(framed_offset("c/legacy", "free/Q", "alpha/T", 1.0, 2.0));
     for asked in ["alpha/T", MIRROR_T] {
         let found = doc.constraint_driving_part(asked).unwrap();
         assert_eq!(found.map(Constraint::id), Some("c/legacy"), "{asked}");
@@ -877,7 +867,7 @@ fn the_driving_lookup_refuses_a_stale_explicit_mirror_binding() {
 fn a_local_mirror_is_its_own_authority_for_the_lookup() {
     let mut doc = with_override("local");
     doc.constraints
-        .push(legacy_offset("c/legacy", "free/Q", "alpha/T", 1.0, 2.0));
+        .push(framed_offset("c/legacy", "free/Q", "alpha/T", 1.0, 2.0));
     assert_eq!(super::driving_constraint(&doc, MIRROR_T).unwrap(), None);
     assert!(
         super::driving_constraint(&doc, "alpha/T")
@@ -890,9 +880,16 @@ fn a_local_mirror_is_its_own_authority_for_the_lookup() {
 fn two_records_on_one_authority_are_a_located_error_not_a_guess() {
     let mut doc = document((20.0, -7.0));
     doc.constraints
-        .push(legacy_offset("c/one", "free/Q", "alpha/T", 1.0, 2.0));
-    doc.constraints
-        .push(legacy_offset("c/two", "free/R", MIRROR_T, 1.0, 2.0));
+        .push(framed_offset("c/one", "free/Q", "alpha/T", 1.0, 2.0));
+    doc.constraints.push(framed(
+        "c/two",
+        part_endpoint("free/R"),
+        linked("alpha/T", MIRROR_T),
+        ConstraintRelation::Offset {
+            offset: Vec2 { x: 1.0, y: 2.0 },
+            rotation: 0.0,
+        },
+    ));
     let message = super::driving_constraint(&doc, MIRROR_T).unwrap_err();
     assert!(
         message.contains("alpha/T") && message.contains("multiple constraints"),
@@ -900,15 +897,22 @@ fn two_records_on_one_authority_are_a_located_error_not_a_guess() {
     );
 }
 
-/// Format 6 activates the private ownership compiler for existing legacy records too. Two
-/// literal IDs that resolve to one canonical target must refuse before changing any pose.
+/// Two framed IDs that resolve to one canonical target must refuse before changing
+/// any pose.
 #[test]
 fn a_stored_pair_on_one_authority_is_a_located_solver_conflict() {
     let mut doc = document((20.0, -7.0));
     doc.constraints
-        .push(legacy_offset("c/one", "free/Q", "alpha/T", 1.0, 2.0));
-    doc.constraints
-        .push(legacy_offset("c/two", "free/R", MIRROR_T, 1.0, 2.0));
+        .push(framed_offset("c/one", "free/Q", "alpha/T", 1.0, 2.0));
+    doc.constraints.push(framed(
+        "c/two",
+        part_endpoint("free/R"),
+        linked("alpha/T", MIRROR_T),
+        ConstraintRelation::Offset {
+            offset: Vec2 { x: 1.0, y: 2.0 },
+            rotation: 0.0,
+        },
+    ));
     assert!(super::driving_constraint(&doc, "alpha/T").is_err());
     let before = doc.clone();
     let message = super::resolve(&mut doc).unwrap_err();
@@ -923,11 +927,18 @@ fn a_stored_pair_on_one_authority_is_a_located_solver_conflict() {
 }
 
 #[test]
-fn a_stored_record_and_a_framed_one_on_one_authority_are_refused_by_the_solver() {
-    // The stored record names the visible mirror; the framed one names the source: one part.
+fn two_framed_records_on_one_authority_are_refused_by_the_solver() {
+    // One framed record names the source part; the other names its visible mirror: one part.
     let mut doc = document((20.0, -7.0));
-    doc.constraints
-        .push(legacy_offset("c/legacy", "free/Q", MIRROR_T, 0.0, 0.0));
+    doc.constraints.push(framed(
+        "c/legacy",
+        part_endpoint("free/Q"),
+        linked("alpha/T", MIRROR_T),
+        ConstraintRelation::Offset {
+            offset: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+    ));
     // beta/T is a derived mirror, so the lookup, not the literal id, decides the conflict.
     refuses(
         &mut doc,
@@ -965,4 +976,137 @@ fn a_companion_derive_would_never_produce_is_refused_not_projected_as_a_part() {
     let mut keyless = matrix_document("diode", "literal-mirror", None);
     keyless.parts.retain(|part| part.id != KEY);
     refuses(&mut keyless, &[record()], "key");
+}
+
+fn convert_round_trip(source: ConstraintEndpoint, target: ConstraintEndpoint) -> ProjectDoc {
+    let mut doc = document((20.0, -7.0));
+    doc.constraints.push(framed(
+        "c/convert",
+        source,
+        target,
+        ConstraintRelation::Offset {
+            offset: Vec2 { x: 5.0, y: -2.0 },
+            rotation: 15.0,
+        },
+    ));
+    super::resolve(&mut doc).unwrap();
+    doc
+}
+
+fn target_pose(doc: &ProjectDoc, id: &str) -> Pose2 {
+    pose_of(doc, id)
+}
+
+#[test]
+fn convert_offset_keeps_a_part_target_still() {
+    use crate::model::OffsetAxes;
+    let mut doc = convert_round_trip(part_endpoint("local/P"), part_endpoint("free/Q"));
+    let before = target_pose(&doc, "free/Q");
+    super::convert_offset(&mut doc, "c/convert", OffsetAxes::Part).unwrap();
+    super::resolve(&mut doc).unwrap();
+    let after = target_pose(&doc, "free/Q");
+    assert!(
+        (after.at.x - before.at.x).abs() < TOLERANCE
+            && (after.at.y - before.at.y).abs() < TOLERANCE
+            && (after.rotation - before.rotation).abs() < TOLERANCE,
+        "part target moved {before:?} -> {after:?}"
+    );
+    super::convert_offset(&mut doc, "c/convert", OffsetAxes::Board).unwrap();
+    super::resolve(&mut doc).unwrap();
+    let back = target_pose(&doc, "free/Q");
+    assert!(
+        (back.at.x - before.at.x).abs() < TOLERANCE
+            && (back.at.y - before.at.y).abs() < TOLERANCE
+            && (back.rotation - before.rotation).abs() < TOLERANCE,
+        "part target moved on the way back {before:?} -> {back:?}"
+    );
+}
+
+#[test]
+fn convert_offset_keeps_a_linked_mirror_target_still() {
+    use crate::model::OffsetAxes;
+    let mut doc = convert_round_trip(part_endpoint("local/P"), linked("alpha/T", MIRROR_T));
+    let before_authority = target_pose(&doc, "alpha/T");
+    super::convert_offset(&mut doc, "c/convert", OffsetAxes::Part).unwrap();
+    super::resolve(&mut doc).unwrap();
+    let after_authority = target_pose(&doc, "alpha/T");
+    assert!(
+        (after_authority.at.x - before_authority.at.x).abs() < TOLERANCE
+            && (after_authority.at.y - before_authority.at.y).abs() < TOLERANCE
+            && (after_authority.rotation - before_authority.rotation).abs() < TOLERANCE,
+        "linked target moved {before_authority:?} -> {after_authority:?}"
+    );
+    super::convert_offset(&mut doc, "c/convert", OffsetAxes::Board).unwrap();
+    super::resolve(&mut doc).unwrap();
+    let back_authority = target_pose(&doc, "alpha/T");
+    assert!(
+        (back_authority.at.x - before_authority.at.x).abs() < TOLERANCE
+            && (back_authority.at.y - before_authority.at.y).abs() < TOLERANCE
+            && (back_authority.rotation - before_authority.rotation).abs() < TOLERANCE,
+        "linked target moved on the way back"
+    );
+}
+
+#[test]
+fn convert_offset_keeps_a_linked_mirror_source_still() {
+    use crate::model::OffsetAxes;
+    let mut doc = convert_round_trip(linked("alpha/S", MIRROR_S), part_endpoint("local/P"));
+    let before = target_pose(&doc, "local/P");
+    super::convert_offset(&mut doc, "c/convert", OffsetAxes::Part).unwrap();
+    super::resolve(&mut doc).unwrap();
+    let after = target_pose(&doc, "local/P");
+    assert!(
+        (after.at.x - before.at.x).abs() < TOLERANCE
+            && (after.at.y - before.at.y).abs() < TOLERANCE
+            && (after.rotation - before.rotation).abs() < TOLERANCE,
+        "linked source conversion moved the target {before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn convert_offset_keeps_a_rotated_local_mirror_target_still() {
+    use crate::model::OffsetAxes;
+    let mut doc = with_override("local");
+    // Rotate the local mirror target: conversion must use its live view.
+    for pair in &mut doc.mirrored_pairs {
+        for item in &mut pair.overrides {
+            if item.source_id == "alpha/T"
+                && let boardstudio_model::mirrored_half::MirrorOverride::Local(part) =
+                    &mut item.state
+            {
+                part.pose.rotation = 125.0;
+                part.pose.at = Vec2 { x: -3.0, y: 9.0 };
+            }
+        }
+    }
+    let _ = MIRROR_T;
+    doc.constraints.push(framed(
+        "c/convert",
+        part_endpoint("local/P"),
+        part_endpoint(MIRROR_T),
+        ConstraintRelation::Offset {
+            offset: Vec2 { x: 5.0, y: -2.0 },
+            rotation: 15.0,
+        },
+    ));
+    super::resolve(&mut doc).unwrap();
+    let before = pose_of(&doc, MIRROR_T);
+    super::convert_offset(&mut doc, "c/convert", OffsetAxes::Part).unwrap();
+    super::resolve(&mut doc).unwrap();
+    let after = pose_of(&doc, MIRROR_T);
+    assert!(
+        (after.at.x - before.at.x).abs() < TOLERANCE
+            && (after.at.y - before.at.y).abs() < TOLERANCE
+            && (after.rotation - before.rotation).abs() < TOLERANCE,
+        "rotated local target moved {before:?} -> {after:?}"
+    );
+    super::convert_offset(&mut doc, "c/convert", OffsetAxes::Board).unwrap();
+    super::resolve(&mut doc).unwrap();
+    let back = pose_of(&doc, MIRROR_T);
+    assert!(
+        (back.at.x - before.at.x).abs() < TOLERANCE
+            && (back.at.y - before.at.y).abs() < TOLERANCE
+            && (back.rotation - before.rotation).abs() < TOLERANCE,
+        "rotated local target moved on the way back"
+    );
 }

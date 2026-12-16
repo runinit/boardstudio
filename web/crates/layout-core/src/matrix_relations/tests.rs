@@ -3,7 +3,7 @@
 use super::super::engine_test_support::{edit_engine, open_engine};
 use super::*;
 use boardstudio_model::model::SceneDelta;
-use boardstudio_model::model::{ConstraintEndpoint, ConstraintRelation, EditOperation};
+use boardstudio_model::model::{Constraint, ConstraintEndpoint, ConstraintRelation, EditOperation};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -705,12 +705,18 @@ fn companions_show_their_core_mode_and_a_constrained_one_names_its_source() {
         .properties
         .get_or_insert_with(Default::default)
         .insert("layoutOverride".into(), json!(1));
-    document.constraints.push(Constraint::Offset {
+    document.constraints.push(Constraint::Framed {
         id: "tie".into(),
-        source_part_id: "matrix/main/r0c0".into(),
-        target_part_id: ids[2].clone(),
-        offset: Vec2 { x: 0.0, y: 12.0 },
-        rotation: 0.0,
+        source: ConstraintEndpoint::Part {
+            part_id: "matrix/main/r0c0".into(),
+        },
+        target: ConstraintEndpoint::Part {
+            part_id: ids[2].clone(),
+        },
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 0.0, y: 12.0 },
+            rotation: 0.0,
+        },
     });
     let world = reopen(document, MATRIX);
 

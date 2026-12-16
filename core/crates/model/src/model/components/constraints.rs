@@ -32,35 +32,6 @@ pub enum ConstraintRelation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Constraint {
-    Offset {
-        id: String,
-        #[serde(rename = "sourcePartId")]
-        source_part_id: String,
-        #[serde(rename = "targetPartId")]
-        target_part_id: String,
-        offset: Vec2,
-        rotation: f64,
-    },
-    /// Like `Offset`, but `offset` runs along the source part's own axes, so a target
-    /// held to a turning source keeps its pose in the source's frame. See ADR-0011.
-    PartOffset {
-        id: String,
-        #[serde(rename = "sourcePartId")]
-        source_part_id: String,
-        #[serde(rename = "targetPartId")]
-        target_part_id: String,
-        offset: Vec2,
-        rotation: f64,
-    },
-    Mirror {
-        id: String,
-        #[serde(rename = "sourcePartId")]
-        source_part_id: String,
-        #[serde(rename = "targetPartId")]
-        target_part_id: String,
-        axis: MirrorAxis,
-        coordinate: f64,
-    },
     Framed {
         id: String,
         source: ConstraintEndpoint,
@@ -81,132 +52,74 @@ impl ConstraintEndpoint {
 }
 
 impl Constraint {
-    /// An offset constraint whose numbers run along `axes`: `Board` builds `offset`, `Part`
-    /// builds `part-offset`.
+    /// An offset constraint whose numbers run along `axes`: `Board` builds an `offset`
+    /// relation, `Part` builds a `part-offset` relation.
     pub fn offset(
         axes: OffsetAxes,
         id: String,
-        source_part_id: String,
-        target_part_id: String,
+        source: ConstraintEndpoint,
+        target: ConstraintEndpoint,
         offset: Vec2,
         rotation: f64,
     ) -> Self {
-        match axes {
-            OffsetAxes::Board => Self::Offset {
-                id,
-                source_part_id,
-                target_part_id,
-                offset,
-                rotation,
-            },
-            OffsetAxes::Part => Self::PartOffset {
-                id,
-                source_part_id,
-                target_part_id,
-                offset,
-                rotation,
-            },
+        let relation = match axes {
+            OffsetAxes::Board => ConstraintRelation::Offset { offset, rotation },
+            OffsetAxes::Part => ConstraintRelation::PartOffset { offset, rotation },
+        };
+        Self::Framed {
+            id,
+            source,
+            target,
+            relation,
         }
     }
 
     pub fn id(&self) -> &str {
-        match self {
-            Self::Offset { id, .. }
-            | Self::PartOffset { id, .. }
-            | Self::Mirror { id, .. }
-            | Self::Framed { id, .. } => id,
-        }
+        let Self::Framed { id, .. } = self;
+        id
     }
 
     pub fn source(&self) -> &str {
-        match self {
-            Self::Offset { source_part_id, .. }
-            | Self::PartOffset { source_part_id, .. }
-            | Self::Mirror { source_part_id, .. } => source_part_id,
-            Self::Framed { source, .. } => source.visible_part_id(),
-        }
+        let Self::Framed { source, .. } = self;
+        source.visible_part_id()
     }
 
     pub fn target(&self) -> &str {
-        match self {
-            Self::Offset { target_part_id, .. }
-            | Self::PartOffset { target_part_id, .. }
-            | Self::Mirror { target_part_id, .. } => target_part_id,
-            Self::Framed { target, .. } => target.visible_part_id(),
-        }
+        let Self::Framed { target, .. } = self;
+        target.visible_part_id()
     }
 
-    /// Whether this reflects across a coordinate rather than offsetting.
+    /// Whether this reflects across a line rather than offsetting.
     pub fn is_mirror(&self) -> bool {
-        matches!(
-            self,
-            Self::Mirror { .. }
-                | Self::Framed {
-                    relation: ConstraintRelation::MirrorLine { .. },
-                    ..
-                }
-        )
+        let Self::Framed { relation, .. } = self;
+        matches!(relation, ConstraintRelation::MirrorLine { .. })
     }
 
     /// The axes an offset constraint runs along, or `None` for a mirror.
     pub fn offset_axes(&self) -> Option<OffsetAxes> {
-        match self {
-            Self::Offset { .. } => Some(OffsetAxes::Board),
-            Self::PartOffset { .. } => Some(OffsetAxes::Part),
-            Self::Framed {
-                relation: ConstraintRelation::Offset { .. },
-                ..
-            } => Some(OffsetAxes::Board),
-            Self::Framed {
-                relation: ConstraintRelation::PartOffset { .. },
-                ..
-            } => Some(OffsetAxes::Part),
-            Self::Mirror { .. }
-            | Self::Framed {
-                relation: ConstraintRelation::MirrorLine { .. },
-                ..
-            } => None,
+        let Self::Framed { relation, .. } = self;
+        match relation {
+            ConstraintRelation::Offset { .. } => Some(OffsetAxes::Board),
+            ConstraintRelation::PartOffset { .. } => Some(OffsetAxes::Part),
+            ConstraintRelation::MirrorLine { .. } => None,
         }
     }
 
     /// The offset and turn an offset constraint stores, whichever axes they run along, or
     /// `None` for a mirror.
     pub fn offset_numbers(&self) -> Option<(Vec2, f64)> {
-        match self {
-            Self::Offset {
-                offset, rotation, ..
-            }
-            | Self::PartOffset {
-                offset, rotation, ..
-            }
-            | Self::Framed {
-                relation: ConstraintRelation::Offset { offset, rotation },
-                ..
-            }
-            | Self::Framed {
-                relation: ConstraintRelation::PartOffset { offset, rotation },
-                ..
-            } => Some((*offset, *rotation)),
-            Self::Mirror { .. }
-            | Self::Framed {
-                relation: ConstraintRelation::MirrorLine { .. },
-                ..
-            } => None,
+        let Self::Framed { relation, .. } = self;
+        match relation {
+            ConstraintRelation::Offset { offset, rotation }
+            | ConstraintRelation::PartOffset { offset, rotation } => Some((*offset, *rotation)),
+            ConstraintRelation::MirrorLine { .. } => None,
         }
     }
 
     /// Whether every stored number is finite.
     pub fn is_finite(&self) -> bool {
-        match self {
-            Self::Offset {
-                offset, rotation, ..
-            }
-            | Self::PartOffset {
-                offset, rotation, ..
-            } => offset.x.is_finite() && offset.y.is_finite() && rotation.is_finite(),
-            Self::Mirror { coordinate, .. } => coordinate.is_finite(),
-            Self::Framed { relation, .. } => relation.is_finite(),
-        }
+        let Self::Framed { relation, .. } = self;
+        relation.is_finite()
     }
 }
 
@@ -225,16 +138,11 @@ impl ConstraintRelation {
 
 /// The axes an offset constraint's offset runs along: `Board` is `offset`, `Part` is
 /// `part-offset`. See ADR-0011.
+/// The axes an offset constraint's numbers run along: `Board` is `offset`, `Part` is
+/// `part-offset`. See ADR-0011. Mirrors are always `MirrorLine` relations.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OffsetAxes {
     Board,
     Part,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MirrorAxis {
-    Vertical,
-    Horizontal,
 }

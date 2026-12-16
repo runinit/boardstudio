@@ -268,12 +268,14 @@ fn assert_refused(
 
 fn offset_constraint(id: &str, source: String, target: String, offset: Vec2) -> EditOperation {
     EditOperation::SetConstraint {
-        constraint: Constraint::Offset {
+        constraint: Constraint::Framed {
             id: id.into(),
-            source_part_id: source,
-            target_part_id: target,
-            offset,
-            rotation: 0.0,
+            source: ConstraintEndpoint::Part { part_id: source },
+            target: ConstraintEndpoint::Part { part_id: target },
+            relation: ConstraintRelation::Offset {
+                offset,
+                rotation: 0.0,
+            },
         },
     }
 }

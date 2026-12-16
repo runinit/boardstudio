@@ -94,12 +94,18 @@ mod reflection_tests {
         };
         assert!(!retune_driven_constraint(&mut doc, "missing", zero_pose, None).unwrap());
         assert!(!retune_driven_constraint(&mut doc, "dst", zero_pose, None).unwrap());
-        doc.constraints.push(Constraint::Offset {
+        doc.constraints.push(Constraint::Framed {
             id: "off".into(),
-            source_part_id: "src".into(),
-            target_part_id: "dst".into(),
-            offset: Vec2::default(),
-            rotation: 0.0,
+            source: ConstraintEndpoint::Part {
+                part_id: "src".into(),
+            },
+            target: ConstraintEndpoint::Part {
+                part_id: "dst".into(),
+            },
+            relation: ConstraintRelation::Offset {
+                offset: Vec2::default(),
+                rotation: 0.0,
+            },
         });
         assert!(
             retune_driven_constraint(
@@ -113,12 +119,18 @@ mod reflection_tests {
             )
             .unwrap()
         );
-        doc.constraints[0] = Constraint::Mirror {
+        doc.constraints[0] = Constraint::Framed {
             id: "mir".into(),
-            source_part_id: "src".into(),
-            target_part_id: "dst".into(),
-            axis: MirrorAxis::Vertical,
-            coordinate: 0.0,
+            source: ConstraintEndpoint::Part {
+                part_id: "src".into(),
+            },
+            target: ConstraintEndpoint::Part {
+                part_id: "dst".into(),
+            },
+            relation: ConstraintRelation::MirrorLine {
+                at: Vec2::default(),
+                angle: 90.0,
+            },
         };
         let err = retune_driven_constraint(&mut doc, "dst", zero_pose, None).unwrap_err();
         assert!(err.contains("mirror"), "{err}");
@@ -153,12 +165,18 @@ mod reflection_tests {
             part("driven", false, None),
             part("matrix/m/r0c0", false, None),
         ];
-        doc.constraints.push(Constraint::Offset {
+        doc.constraints.push(Constraint::Framed {
             id: "c".into(),
-            source_part_id: "free".into(),
-            target_part_id: "driven".into(),
-            offset: Vec2::default(),
-            rotation: 0.0,
+            source: ConstraintEndpoint::Part {
+                part_id: "free".into(),
+            },
+            target: ConstraintEndpoint::Part {
+                part_id: "driven".into(),
+            },
+            relation: ConstraintRelation::Offset {
+                offset: Vec2::default(),
+                rotation: 0.0,
+            },
         });
 
         assert_eq!(

@@ -99,8 +99,7 @@ pub fn core_requests() -> Vec<Value> {
         "id": "companion-constraint", "kind": "edit",
         "command": { "baseRevision": revision + 1, "transactionId": "companion-constraint", "phase": "commit", "targetIds": [],
             "operation": { "kind": "set-constraint",
-                "constraint": { "kind": "offset", "id": "sensor-key", "sourcePartId": "matrix/matrix/r0c0",
-                    "targetPartId": "matrix/matrix/r0c0/sensor", "offset": { "x": 1, "y": -4 }, "rotation": 0 } } },
+                "constraint": { "kind": "framed", "id": "sensor-key", "source": { "kind": "part", "partId": "matrix/matrix/r0c0" }, "target": { "kind": "part", "partId": "matrix/matrix/r0c0/sensor" }, "relation": { "kind": "offset", "offset": { "x": 1, "y": -4 }, "rotation": 0 } } } },
     }));
     requests.push(json!({
         "id": "companion-author", "kind": "edit",

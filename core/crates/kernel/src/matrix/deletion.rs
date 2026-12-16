@@ -147,36 +147,10 @@ fn remap_parts(doc: &mut ProjectDoc, changes: &PartChanges) -> Vec<String> {
             part.id = id.clone();
         }
     }
-    doc.constraints.retain_mut(|constraint| match constraint {
-        Constraint::Offset {
-            source_part_id,
-            target_part_id,
-            ..
-        }
-        | Constraint::PartOffset {
-            source_part_id,
-            target_part_id,
-            ..
-        }
-        | Constraint::Mirror {
-            source_part_id,
-            target_part_id,
-            ..
-        } => {
-            let (Some(next_source), Some(next_target)) = (
-                remapped(source_part_id, changes),
-                remapped(target_part_id, changes),
-            ) else {
-                return false;
-            };
-            *source_part_id = next_source;
-            *target_part_id = next_target;
-            true
-        }
-        Constraint::Framed { source, target, .. } => {
-            remap_constraint_endpoint(source, changes).is_some()
-                && remap_constraint_endpoint(target, changes).is_some()
-        }
+    doc.constraints.retain_mut(|constraint| {
+        let Constraint::Framed { source, target, .. } = constraint;
+        remap_constraint_endpoint(source, changes).is_some()
+            && remap_constraint_endpoint(target, changes).is_some()
     });
     for net in &mut doc.nets {
         net.pins.retain_mut(|pin| {

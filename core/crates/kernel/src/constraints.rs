@@ -1,10 +1,7 @@
 use crate::matrix::layout::AssemblyPlacement;
 use crate::matrix::splay::rotate;
-#[cfg(test)]
-use crate::model::MirrorAxis;
 use crate::model::{
-    Constraint, EditOperation, MatrixCompanionMode, OffsetAxes, Part, Pose2, Position, ProjectDoc,
-    Vec2,
+    Constraint, EditOperation, MatrixCompanionMode, OffsetAxes, Pose2, Position, ProjectDoc, Vec2,
 };
 pub use boardstudio_model::constraints::driving_constraint;
 use boardstudio_model::constraints::{follow_pose, multiple_constraints};
@@ -19,7 +16,6 @@ use boardstudio_model::constraints::relation;
 // The mirrored-half preparation seam carries only these private compiler records across the
 // crate; no public document or operation API is widened.
 pub use endpoints::ConstraintEndpoint;
-pub use endpoints::compile_legacy;
 pub use relation::ConstraintRelation;
 
 /// Conservative bound on concurrently active constraint dependencies.
@@ -123,24 +119,13 @@ fn resolve_with_positions(
         .collect();
     let mut by_target: BTreeMap<String, Driver> = BTreeMap::new();
     let mut ids = BTreeSet::new();
-    let compiled: Vec<Constraint> = doc
-        .constraints
-        .iter()
-        .map(|constraint| endpoints::compile_legacy(doc, constraint))
-        .collect::<Result<_, _>>()?;
-    for record in &compiled {
+    for record in &doc.constraints {
         let Constraint::Framed {
             id,
             source,
             target,
             relation,
-        } = record
-        else {
-            return Err(format!(
-                "Constraint {} did not compile to a framed record",
-                record.id()
-            ));
-        };
+        } = record;
         claim_id(&mut ids, id)?;
         let source = endpoints::resolve_endpoint(doc, id, Side::Source, source)?;
         let target = endpoints::resolve_endpoint(doc, id, Side::Target, target)?;
@@ -207,15 +192,6 @@ fn resolve_with_positions(
     Ok(changed)
 }
 
-/// The pose of the part a constraint is measured from.
-pub fn source_pose(parts: &[Part], constraint: &Constraint) -> Result<Pose2, String> {
-    parts
-        .iter()
-        .find(|part| part.id == constraint.source())
-        .map(|part| part.pose)
-        .ok_or_else(|| format!("Constraint {} source is missing", constraint.id()))
-}
-
 /// What `retune_offset` did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Retune {
@@ -235,7 +211,7 @@ pub fn mirror_drag_refusal(part_id: &str) -> String {
 /// passes `None`; `dragging_a_held_companion_keeps_the_exact_stored_rotation_of_either_kind`
 /// in `core/tests/part_offset_constraint.rs` pins it. An `offset` stores board-axis numbers,
 /// so the drag is added as it is. A `part-offset` stores source-axis numbers, so the drag is
-/// first turned back into the source's frame. Linked endpoints use their resolved views.
+/// first turned back into the source's frame. Every framed endpoint uses its resolved view.
 pub fn retune_offset(
     doc: &mut ProjectDoc,
     target_id: &str,
@@ -245,17 +221,26 @@ pub fn retune_offset(
     if doc.constraints.is_empty() {
         return Ok(None);
     }
-    let Some(constraint) = driving_constraint(doc, target_id)? else {
-        return Ok(None);
+    let (id, source_endpoint, target_endpoint, relation) = {
+        let Some(constraint) = driving_constraint(doc, target_id)? else {
+            return Ok(None);
+        };
+        if constraint.is_mirror() {
+            return Ok(Some(Retune::Mirror));
+        }
+        let Constraint::Framed {
+            id,
+            source,
+            target,
+            relation,
+        } = constraint;
+        (id.clone(), source.clone(), target.clone(), relation.clone())
     };
-    if constraint.is_mirror() {
-        return Ok(Some(Retune::Mirror));
-    }
     let index = doc
         .constraints
         .iter()
-        .position(|record| record.id() == constraint.id())
-        .ok_or_else(|| format!("Driving constraint {} is missing", constraint.id()))?;
+        .position(|record| record.id() == id)
+        .ok_or_else(|| format!("Driving constraint {id} is missing"))?;
     let at = |id: &str| {
         doc.parts
             .iter()
@@ -264,157 +249,139 @@ pub fn retune_offset(
             .map(|part| crate::matrix::layout::evaluated_part_pose(doc, part))
             .ok_or_else(|| format!("Part {id} is missing"))
     };
-    if let Constraint::Framed {
-        id,
-        source,
-        target,
-        relation,
-    } = constraint
-        && (matches!(source, ConstraintEndpoint::LinkedMirror { .. })
-            || matches!(target, ConstraintEndpoint::LinkedMirror { .. }))
-    {
-        let source = endpoints::resolve_endpoint(doc, id, Side::Source, source)?;
-        let target = endpoints::resolve_endpoint(doc, id, Side::Target, target)?;
-        let source_frame = source
-            .frame
-            .with_key(source.owner.as_deref().map(at).transpose()?);
-        let target_frame = target
-            .frame
-            .with_key(target.owner.as_deref().map(at).transpose()?);
-        let authority = at(&target.authoritative_id)?;
-        let same_view = target_id == target.visible_id;
-        let requested = if same_view {
-            requested
-        } else {
-            target_frame
-                .project(Pose2 {
-                    at: requested,
-                    ..authority
-                })?
-                .at
-        };
-        let heading = turn
-            .map(|turn| -> Result<f64, String> {
-                let visible = target_frame.project(authority)?.rotation;
-                if same_view {
-                    Ok(visible + turn)
-                } else if matches!(target_frame, EndpointFrame::LinkedMirror { .. }) {
-                    // Projecting a full angle wraps at 360°; the stored turn is a signed delta.
-                    Ok(visible - turn)
-                } else {
-                    target_frame
-                        .project(Pose2 {
-                            rotation: authority.rotation + turn,
-                            ..authority
-                        })
-                        .map(|pose| pose.rotation)
-                }
-            })
-            .transpose()?;
-        let retuned = boardstudio_model::constraints::retune::retune_target(
-            relation,
-            at(&source.authoritative_id)?,
-            source_frame,
-            target_frame,
-            authority,
-            requested,
-            heading,
-        )?;
-        let Constraint::Framed { relation, .. } = &mut doc.constraints[index] else {
-            unreachable!();
-        };
-        *relation = retuned.relation;
-        return Ok(Some(Retune::Applied));
-    }
-    let current = at(target_id)?.at;
-    let delta = Vec2 {
-        x: requested.x - current.x,
-        y: requested.y - current.y,
+    let resolved_source = endpoints::resolve_endpoint(doc, &id, Side::Source, &source_endpoint)?;
+    let resolved_target = endpoints::resolve_endpoint(doc, &id, Side::Target, &target_endpoint)?;
+    let source_frame = resolved_source
+        .frame
+        .with_key(resolved_source.owner.as_deref().map(at).transpose()?);
+    let target_frame = resolved_target
+        .frame
+        .with_key(resolved_target.owner.as_deref().map(at).transpose()?);
+    let authority = at(&resolved_target.authoritative_id)?;
+    let same_view = target_id == resolved_target.visible_id;
+    let requested = if same_view {
+        requested
+    } else {
+        target_frame
+            .project(Pose2 {
+                at: requested,
+                ..authority
+            })?
+            .at
     };
-    let source = source_pose(&doc.parts, constraint)?;
-    let constraint = &mut doc.constraints[index];
-    let (offset, rotation, step) = match constraint {
-        Constraint::Offset {
-            offset, rotation, ..
-        }
-        | Constraint::Framed {
-            relation: ConstraintRelation::Offset { offset, rotation },
-            ..
-        } => (offset, rotation, delta),
-        Constraint::PartOffset {
-            offset, rotation, ..
-        }
-        | Constraint::Framed {
-            relation: ConstraintRelation::PartOffset { offset, rotation },
-            ..
-        } => (
-            offset,
-            rotation,
-            rotate(delta, -source.rotation, Vec2::default()),
-        ),
-        _ => unreachable!("mirror relations were handled before retuning"),
-    };
-    offset.x += step.x;
-    offset.y += step.y;
-    if let Some(turn) = turn {
-        *rotation += turn;
-    }
+    let heading = turn
+        .map(|turn| -> Result<f64, String> {
+            let visible = target_frame.project(authority)?.rotation;
+            if same_view {
+                Ok(visible + turn)
+            } else if matches!(target_frame, EndpointFrame::LinkedMirror { .. }) {
+                // Projecting a full angle wraps at 360°; the stored turn is a signed delta.
+                Ok(visible - turn)
+            } else {
+                target_frame
+                    .project(Pose2 {
+                        rotation: authority.rotation + turn,
+                        ..authority
+                    })
+                    .map(|pose| pose.rotation)
+            }
+        })
+        .transpose()?;
+    let retuned = boardstudio_model::constraints::retune::retune_target(
+        &relation,
+        at(&resolved_source.authoritative_id)?,
+        source_frame,
+        target_frame,
+        authority,
+        requested,
+        heading,
+    )?;
+    let Constraint::Framed { relation, .. } = &mut doc.constraints[index];
+    *relation = retuned.relation;
     Ok(Some(Retune::Applied))
 }
 
 /// Re-expresses an offset constraint's numbers in `to`'s axes, measured from the source's
-/// current pose, so the target does not move. The id and endpoints are kept. Every check
-/// runs before the constraint is replaced, so a refusal changes nothing.
+/// current resolved view, so the target does not move. The id and endpoints are kept.
+/// Every check runs before the constraint is replaced, so a refusal changes nothing.
 pub fn convert_offset(
     doc: &mut ProjectDoc,
     constraint_id: &str,
     to: OffsetAxes,
 ) -> Result<Vec<String>, String> {
+    let (id, source_endpoint, target_endpoint, from, offset, rotation) = {
+        let current = doc
+            .constraints
+            .iter()
+            .find(|constraint| constraint.id() == constraint_id)
+            .ok_or_else(|| format!("Constraint {constraint_id} does not exist"))?;
+        let Constraint::Framed {
+            id,
+            source,
+            target,
+            relation,
+        } = current;
+        let (Some(from), Some((offset, rotation))) =
+            (current.offset_axes(), current.offset_numbers())
+        else {
+            return Err(format!(
+                "Constraint {constraint_id} is a mirror and has no offset axes"
+            ));
+        };
+        let _ = relation;
+        (
+            id.clone(),
+            source.clone(),
+            target.clone(),
+            from,
+            offset,
+            rotation,
+        )
+    };
+    let resolved_source = endpoints::resolve_endpoint(doc, &id, Side::Source, &source_endpoint)?;
+    let resolved_target = endpoints::resolve_endpoint(doc, &id, Side::Target, &target_endpoint)?;
+    let at = |id: &str| {
+        doc.parts
+            .iter()
+            .find(|part| part.id == id)
+            .or_else(|| boardstudio_model::mirrored_half::local_part(doc, id))
+            .map(|part| crate::matrix::layout::evaluated_part_pose(doc, part))
+            .ok_or_else(|| format!("Part {id} is missing"))
+    };
+    let source_authority = at(&resolved_source.authoritative_id)
+        .map_err(|_| format!("Constraint {constraint_id} source is missing"))?;
+    // The target must resolve: a missing authority refuses before anything is replaced.
+    let _ = at(&resolved_target.authoritative_id)
+        .map_err(|_| format!("Constraint {constraint_id} target is missing"))?;
+    if from == to {
+        return Ok(vec![constraint_id.into()]);
+    }
+    let source_frame = resolved_source
+        .frame
+        .with_key(resolved_source.owner.as_deref().map(at).transpose()?);
+    let source_view = source_frame.project(source_authority)?;
+    let into_axes = match to {
+        OffsetAxes::Part => -source_view.rotation,
+        OffsetAxes::Board => source_view.rotation,
+    };
+    // Board -> Part turns the stored board vector back into the source frame;
+    // Part -> Board turns it forward. Rotating the delta keeps the resolved
+    // target view (and therefore the authority) exactly where it was.
+    let offset = rotate(offset, into_axes, Vec2::default());
     let index = doc
         .constraints
         .iter()
         .position(|constraint| constraint.id() == constraint_id)
         .ok_or_else(|| format!("Constraint {constraint_id} does not exist"))?;
-    let source = source_pose(&doc.parts, &doc.constraints[index])?;
-    let target = doc.constraints[index].target().to_string();
-    if !doc.parts.iter().any(|part| part.id == target) {
-        return Err(format!("Constraint {constraint_id} target is missing"));
-    }
-    let current = &doc.constraints[index];
-    let (Some(from), Some((offset, rotation))) = (current.offset_axes(), current.offset_numbers())
-    else {
-        return Err(format!(
-            "Constraint {constraint_id} is a mirror and has no offset axes"
-        ));
+    doc.constraints[index] = Constraint::Framed {
+        id,
+        source: source_endpoint,
+        target: target_endpoint,
+        relation: match to {
+            OffsetAxes::Board => ConstraintRelation::Offset { offset, rotation },
+            OffsetAxes::Part => ConstraintRelation::PartOffset { offset, rotation },
+        },
     };
-    if from != to {
-        let id = current.id().to_owned();
-        let into_axes = match to {
-            OffsetAxes::Part => -source.rotation,
-            OffsetAxes::Board => source.rotation,
-        };
-        let offset = rotate(offset, into_axes, Vec2::default());
-        let replacement = match current {
-            Constraint::Framed { source, target, .. } => Constraint::Framed {
-                id,
-                source: source.clone(),
-                target: target.clone(),
-                relation: match to {
-                    OffsetAxes::Board => ConstraintRelation::Offset { offset, rotation },
-                    OffsetAxes::Part => ConstraintRelation::PartOffset { offset, rotation },
-                },
-            },
-            _ => Constraint::offset(
-                to,
-                id,
-                current.source().to_owned(),
-                current.target().to_owned(),
-                offset,
-                rotation,
-            ),
-        };
-        doc.constraints[index] = replacement;
-    }
     Ok(vec![constraint_id.into()])
 }
 
@@ -556,13 +523,31 @@ mod tests {
         }
     }
 
+    fn part_endpoint(id: &str) -> ConstraintEndpoint {
+        ConstraintEndpoint::Part { part_id: id.into() }
+    }
+
     fn offset(id: &str, source: &str, target: &str) -> Constraint {
-        Constraint::Offset {
+        Constraint::Framed {
             id: id.into(),
-            source_part_id: source.into(),
-            target_part_id: target.into(),
-            offset: Vec2 { x: 10.0, y: 2.0 },
-            rotation: 5.0,
+            source: part_endpoint(source),
+            target: part_endpoint(target),
+            relation: ConstraintRelation::Offset {
+                offset: Vec2 { x: 10.0, y: 2.0 },
+                rotation: 5.0,
+            },
+        }
+    }
+
+    fn mirror(id: &str, source: &str, target: &str) -> Constraint {
+        Constraint::Framed {
+            id: id.into(),
+            source: part_endpoint(source),
+            target: part_endpoint(target),
+            relation: ConstraintRelation::MirrorLine {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                angle: 90.0,
+            },
         }
     }
 
@@ -574,16 +559,7 @@ mod tests {
             part("b", 0.0, 0.0),
             part("c", 0.0, 0.0),
         ];
-        doc.constraints = vec![
-            Constraint::Mirror {
-                id: "m".into(),
-                source_part_id: "b".into(),
-                target_part_id: "c".into(),
-                axis: MirrorAxis::Vertical,
-                coordinate: 0.0,
-            },
-            offset("o", "a", "b"),
-        ];
+        doc.constraints = vec![mirror("m", "b", "c"), offset("o", "a", "b")];
         assert_eq!(resolve(&mut doc).unwrap(), vec!["b", "c"]);
         assert_eq!(doc.parts[1].pose.at, Vec2 { x: 12.0, y: 5.0 });
         assert_eq!(doc.parts[2].pose.at, Vec2 { x: -12.0, y: 5.0 });
@@ -613,22 +589,21 @@ mod tests {
 
     #[test]
     fn mirror_angles_follow_reflection_axis() {
-        for (axis, source_angle, expected) in [
-            (MirrorAxis::Vertical, 0.0, 180.0),
-            (MirrorAxis::Vertical, 35.0, 145.0),
-            (MirrorAxis::Horizontal, 0.0, 0.0),
-            (MirrorAxis::Horizontal, 35.0, -35.0),
+        for (angle, at, source_angle, expected) in [
+            (90.0, Vec2 { x: 0.0, y: 0.0 }, 0.0, 180.0),
+            (90.0, Vec2 { x: 0.0, y: 0.0 }, 35.0, 145.0),
+            (0.0, Vec2 { x: 0.0, y: 0.0 }, 0.0, 0.0),
+            (0.0, Vec2 { x: 0.0, y: 0.0 }, 35.0, -35.0),
         ] {
             let mut doc = ProjectDoc::empty("p", "P");
             let mut source = part("a", 2.0, 3.0);
             source.pose.rotation = source_angle;
             doc.parts = vec![source, part("b", 0.0, 0.0)];
-            doc.constraints.push(Constraint::Mirror {
+            doc.constraints.push(Constraint::Framed {
                 id: "m".into(),
-                source_part_id: "a".into(),
-                target_part_id: "b".into(),
-                axis,
-                coordinate: 0.0,
+                source: part_endpoint("a"),
+                target: part_endpoint("b"),
+                relation: ConstraintRelation::MirrorLine { at, angle },
             });
             resolve(&mut doc).unwrap();
             assert_eq!(doc.parts[1].pose.rotation, expected);
@@ -640,26 +615,35 @@ mod tests {
         let kinds = |x: f64, y: f64, turn: f64| {
             let offset = Vec2 { x, y };
             [
-                Constraint::Offset {
+                Constraint::Framed {
                     id: "o".into(),
-                    source_part_id: "a".into(),
-                    target_part_id: "b".into(),
-                    offset,
-                    rotation: turn,
+                    source: part_endpoint("a"),
+                    target: part_endpoint("b"),
+                    relation: ConstraintRelation::Offset {
+                        offset,
+                        rotation: turn,
+                    },
                 },
-                Constraint::PartOffset {
+                Constraint::Framed {
                     id: "o".into(),
-                    source_part_id: "a".into(),
-                    target_part_id: "b".into(),
-                    offset,
-                    rotation: turn,
+                    source: part_endpoint("a"),
+                    target: part_endpoint("b"),
+                    relation: ConstraintRelation::PartOffset {
+                        offset,
+                        rotation: turn,
+                    },
                 },
-                Constraint::Mirror {
+                Constraint::Framed {
                     id: "o".into(),
-                    source_part_id: "a".into(),
-                    target_part_id: "b".into(),
-                    axis: MirrorAxis::Vertical,
-                    coordinate: x + y + turn,
+                    source: part_endpoint("a"),
+                    target: part_endpoint("b"),
+                    relation: ConstraintRelation::MirrorLine {
+                        at: Vec2 {
+                            x: x + y + turn,
+                            y: 0.0,
+                        },
+                        angle: 90.0,
+                    },
                 },
             ]
         };

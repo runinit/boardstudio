@@ -1,48 +1,69 @@
 use boardstudio_model::model::*;
 
+fn part_endpoint(id: &str) -> ConstraintEndpoint {
+    ConstraintEndpoint::Part {
+        part_id: id.to_owned(),
+    }
+}
+
 fn held(axes: Option<OffsetAxes>, x: f64, rotation: f64) -> Constraint {
-    let (id, source_part_id, target_part_id) = ("c".to_owned(), "a".to_owned(), "b".to_owned());
-    match axes {
-        Some(axes) => Constraint::offset(
-            axes,
-            id,
-            source_part_id,
-            target_part_id,
-            Vec2 { x, y: -4.0 },
+    let relation = match axes {
+        Some(OffsetAxes::Board) => ConstraintRelation::Offset {
+            offset: Vec2 { x, y: -4.0 },
             rotation,
-        ),
-        None => Constraint::Mirror {
-            id,
-            source_part_id,
-            target_part_id,
-            axis: MirrorAxis::Vertical,
-            coordinate: x,
         },
+        Some(OffsetAxes::Part) => ConstraintRelation::PartOffset {
+            offset: Vec2 { x, y: -4.0 },
+            rotation,
+        },
+        None => ConstraintRelation::MirrorLine {
+            at: Vec2 { x, y: 0.0 },
+            angle: 90.0,
+        },
+    };
+    Constraint::Framed {
+        id: "c".into(),
+        source: part_endpoint("a"),
+        target: part_endpoint("b"),
+        relation,
     }
 }
 
 #[test]
 fn offset_builds_the_kind_its_axes_name_and_carries_every_field() {
     let offset = Vec2 { x: 3.0, y: -4.0 };
-    let build = |axes| Constraint::offset(axes, "c".into(), "a".into(), "b".into(), offset, 5.0);
+    let build = |axes| {
+        Constraint::offset(
+            axes,
+            "c".into(),
+            part_endpoint("a"),
+            part_endpoint("b"),
+            offset,
+            5.0,
+        )
+    };
     assert_eq!(
         build(OffsetAxes::Board),
-        Constraint::Offset {
+        Constraint::Framed {
             id: "c".into(),
-            source_part_id: "a".into(),
-            target_part_id: "b".into(),
-            offset,
-            rotation: 5.0,
+            source: part_endpoint("a"),
+            target: part_endpoint("b"),
+            relation: ConstraintRelation::Offset {
+                offset,
+                rotation: 5.0
+            },
         }
     );
     assert_eq!(
         build(OffsetAxes::Part),
-        Constraint::PartOffset {
+        Constraint::Framed {
             id: "c".into(),
-            source_part_id: "a".into(),
-            target_part_id: "b".into(),
-            offset,
-            rotation: 5.0,
+            source: part_endpoint("a"),
+            target: part_endpoint("b"),
+            relation: ConstraintRelation::PartOffset {
+                offset,
+                rotation: 5.0
+            },
         }
     );
 }
@@ -60,6 +81,32 @@ fn offset_axes_and_numbers_read_both_offset_kinds_and_nothing_for_a_mirror() {
     assert_eq!(part.offset_numbers(), numbers);
     assert_eq!(mirror.offset_numbers(), None);
     assert!(!board.is_mirror() && !part.is_mirror() && mirror.is_mirror());
+}
+
+#[test]
+fn framed_records_reject_legacy_kinds_at_the_wire() {
+    for kind in ["offset", "part-offset", "mirror"] {
+        let value = serde_json::json!({
+            "kind": kind,
+            "id": "c",
+            "sourcePartId": "a",
+            "targetPartId": "b",
+            "offset": {"x": 1.0, "y": 0.0},
+            "rotation": 0.0,
+        });
+        assert!(
+            serde_json::from_value::<Constraint>(value).is_err(),
+            "{kind} must not deserialize as a Constraint"
+        );
+    }
+    let framed = serde_json::json!({
+        "kind": "framed",
+        "id": "c",
+        "source": {"kind": "part", "partId": "a"},
+        "target": {"kind": "part", "partId": "b"},
+        "relation": {"kind": "offset", "offset": {"x": 1.0, "y": -4.0}, "rotation": 5.0},
+    });
+    assert!(serde_json::from_value::<Constraint>(framed).is_ok());
 }
 
 #[test]

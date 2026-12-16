@@ -163,12 +163,18 @@ fn matrix_shrink_prunes_net_pins_and_stale_members() {
     let (mut engine, _, _) = open_engine(matrix_doc());
     let (_, mut doc) = commit(&mut engine, 0, fixture::set_matrix(matrix(1, 2)));
     doc.nets.push(net("row", "ROW", "matrix/main/r0c1", "p1"));
-    doc.constraints.push(Constraint::Offset {
+    doc.constraints.push(Constraint::Framed {
         id: "linked".into(),
-        source_part_id: "matrix/main/r0c0".into(),
-        target_part_id: "matrix/main/r0c1".into(),
-        offset: Vec2 { x: 19.0, y: 0.0 },
-        rotation: 0.0,
+        source: ConstraintEndpoint::Part {
+            part_id: "matrix/main/r0c0".into(),
+        },
+        target: ConstraintEndpoint::Part {
+            part_id: "matrix/main/r0c1".into(),
+        },
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 19.0, y: 0.0 },
+            rotation: 0.0,
+        },
     });
     let (_, doc) = scene(engine.open(doc));
     assert_eq!(doc.nets[0].pins.len(), 1);
