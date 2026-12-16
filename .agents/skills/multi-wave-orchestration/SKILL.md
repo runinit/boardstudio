@@ -30,6 +30,12 @@ and review requests read-only with respect to the product.
 
 ## Brief the owners
 
+For [pre-release schema changes](../../../docs/adr/0046-pre-release-compatibility.md),
+assign one owner for the complete cutover. Identify current writers and readers, including
+generated and worker paths, bundled examples, fixtures and tests. Retire historical BoardStudio
+adapters in the same change. Include proof of explicit version rejection, data integrity and
+preserved current workflows and external interoperability in the brief.
+
 Use the existing brief or campaign plan. Record the base **before** preparation,
 and run `python3 scripts/check-adr-index.py --touched-by <base>` before planning
 or review so crossed accepted ADRs ([check-adr-index.py](../../../scripts/check-adr-index.py))

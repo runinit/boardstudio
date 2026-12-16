@@ -5,6 +5,11 @@ file holds the judgement calls that no check can make.
 
 ## Code & contracts
 
+- **Keep one current BoardStudio representation.** Under [ADR-0046](docs/adr/0046-pre-release-compatibility.md),
+  remove migrations, aliases, fallback readers, dual writers and defaults used solely for older
+  BoardStudio data at cutover. Keep defaults that express current behavior. Verify current
+  round trips and explicit rejection of unsupported versions without corrupting stored data.
+  Preserve supported external formats and their independent checks.
 - **Reuse the helper.** When the module or its neighbours already implement the geometry or
   arithmetic (`rotate` in `matrix/splay.rs`), call it and widen visibility if needed. A second
   hand-rolled copy drifts the first time one of them changes.

@@ -11,6 +11,7 @@
 
 ## Scope, ownership and review
 
+- **Pre-release compatibility.** Support only the current BoardStudio schema. Breaking internal document and protocol changes are permitted. Update all writers, readers, examples, fixtures and tests together, removing obsolete paths. Reject unsupported versions explicitly and preserve external interoperability and safe failure behavior. See [ADR-0046](docs/adr/0046-pre-release-compatibility.md).
 - **Start from a real caller.** Trace the requested outcome to the code that decides it and the existing check that would catch a regression. Name the smallest change, what survives and what it replaces. Keep optional features, new persisted settings and unrelated cleanup outside the fix unless requested. Use the existing brief or change description.
 - **Give each decision one owner.** Search callers, adjacent helpers and fixtures before adding a type, resolver, projection, cache or harness. Reuse the existing path. Justify a new layer by its distinct responsibility, lifetime or boundary. Require at least three callers, a bug fix or an algorithmic improvement for a new cross-module helper. Keep coupled changes together across files and crates.
 - **Review the failure first.** State the triggering input, wrong result and expected behavior. Look for a redundant path or broken invariant before adding a guard. Extend an existing scenario or table when it can expose the failure. Add a test for a distinct risk and keep independent geometry, persistence, worker and mounted browser checks where they prove different behavior.

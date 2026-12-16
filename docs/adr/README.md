@@ -44,6 +44,7 @@ gets the next number and a row here; `scripts/check-adr-index.py` (part of
 | [0043](0043-enclosure-architecture-only-and-format-v10.md) | Make `EnclosureArchitecture` the only construction authority, type closure mounts, drop legacy pair ownership, and bump to format v10. | Mechanical configuration, split-pair construction, closure mounts, format version |
 | [0044](0044-single-bodyop-case-ir.md) | Make the `BodyOp` IR the only case representation: single-`Extrude` ops sources move into `cad/core`, authored `pcb_source` stays exact, and legacy region writers move to `BodyOp`. | Case IR, body ops, CAD build routing, PCB source exactness |
 | [0045](0045-canonical-mirrored-pairs-and-part-overrides.md) | Consolidate same-board Layout mirroring on canonical `MirroredPair` (`mirrored_pairs`), retire omitted-matrix handling, and preserve Local matrix poses across Unlink/Undo/Redo via `LAYOUT_OVERRIDE`. | mirrored pairs, layout mirror rejection, matrix unlink, part overrides |
+| [0046](0046-pre-release-compatibility.md) | Support only the current BoardStudio schema before first release. | document versions, internal protocols, compatibility paths |
 
 ## Superseded and deprecated records
 
