@@ -994,6 +994,25 @@ fn resolve_pipeline(
     };
     let (mut effective_config, incompatible_switches) =
         stages::select_effective_config(document, config);
+    let publish_fallback = |resolver: &mut MechanicalResolver<'_>,
+                            contours: &[Contour],
+                            frame: &[Contour],
+                            keepouts: &mut KeepoutMap| {
+        populate_live_placement(
+            resolver,
+            contours,
+            frame,
+            keepouts,
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+    };
     let mut resolver = MechanicalResolver {
         document,
         config: &effective_config,
@@ -1024,20 +1043,7 @@ fn resolve_pipeline(
                 } else {
                     contours.to_vec()
                 };
-            populate_live_placement(
-                &mut resolver,
-                contours,
-                &fallback_frame,
-                &mut keepouts,
-                None,
-                Vec::new(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                None,
-                None,
-            );
+            publish_fallback(&mut resolver, contours, &fallback_frame, &mut keepouts);
         }
         return (resolver.result, None, stage1_only());
     };
@@ -1115,20 +1121,7 @@ fn resolve_pipeline(
     )
     else {
         if run_finalize_and_live {
-            populate_live_placement(
-                &mut resolver,
-                contours,
-                &frame_contours,
-                &mut keepouts,
-                None,
-                Vec::new(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                None,
-                None,
-            );
+            publish_fallback(&mut resolver, contours, &frame_contours, &mut keepouts);
         }
         return (resolver.result, None, stage1_only());
     };
@@ -1305,27 +1298,50 @@ mod tests {
     use super::*;
     use crate::test_support::*;
 
+    pub(super) fn centered_cell() -> MechanicalBattery {
+        MechanicalBattery {
+            at: Vec2 { x: 50.0, y: 35.0 },
+            cable_exit: Vec2 { x: 65.0, y: 35.0 },
+            ..battery()
+        }
+    }
+
+    pub(super) fn angled_cell() -> MechanicalBattery {
+        MechanicalBattery {
+            cable_exit: Vec2 { x: 66.0, y: 45.0 },
+            angle_deg: 37.0,
+            ..centered_cell()
+        }
+    }
+
     #[test]
     fn live_placement_emits_gasket_and_magnetic_shell_across_styles_and_blocked_builds() {
         // 1. Plated Poron strip + Magnets (normal + early-blocked pocket depth).
         let (mut doc, contours) = rectangle_gasket_fixture();
         let mut cfg = doc.mechanical.clone().expect("mechanical config");
-        cfg.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
+        let plated = |style, closure| EnclosureArchitecture::Gasket {
+            style,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
             compression: GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::Magnets {
-                diameter_mm: 3.0,
-                depth_mm: 2.0,
-                step_height_mm: 3.0,
-                radial_clearance_mm: 0.15,
-                min_per_half: 2,
-            },
+            closure,
             tuning: GasketTuningSpec::default(),
             pad: GasketPadSpec::default(),
             two_piece: None,
         };
+        let magnets = |depth_mm| {
+            plated(
+                GasketStyle::PoronStrip,
+                CaseClosureSpec::Magnets {
+                    diameter_mm: 3.0,
+                    depth_mm,
+                    step_height_mm: 3.0,
+                    radial_clearance_mm: 0.15,
+                    min_per_half: 2,
+                },
+            )
+        };
+        cfg.architecture = magnets(2.0);
         doc.mechanical = Some(cfg.clone());
         let ok = resolve(&doc, &contours);
         assert!(!ok.generation_blocked, "{:?}", ok.diagnostics);
@@ -1350,13 +1366,7 @@ mod tests {
         assert!(!shell.lower_bar_rounded && !shell.upper_bar_rounded);
 
         // Early block during build_case (excessive magnet depth) still emits full magnetic shell.
-        if let EnclosureArchitecture::Gasket {
-            closure: CaseClosureSpec::Magnets { depth_mm, .. },
-            ..
-        } = &mut cfg.architecture
-        {
-            *depth_mm = 50.0;
-        }
+        cfg.architecture = magnets(50.0);
         doc.mechanical = Some(cfg.clone());
         let blocked = resolve(&doc, &contours);
         assert!(blocked.generation_blocked);
@@ -1377,16 +1387,10 @@ mod tests {
 
         // 2. O-ring + MagneticRails (Auto CNC rounded) exposes gasket_grooves and no tower/upper pad.
         cfg.method = PlateMethod::Cnc;
-        cfg.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::ORing,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::default_magnetic_rails(),
-            tuning: GasketTuningSpec::default(),
-            pad: GasketPadSpec::default(),
-            two_piece: None,
-        };
+        cfg.architecture = plated(
+            GasketStyle::ORing,
+            CaseClosureSpec::default_magnetic_rails(),
+        );
         doc.mechanical = Some(cfg.clone());
         let oring = resolve(&doc, &contours);
         let oring_lp = oring.live_placement.as_ref().expect("oring live_placement");
@@ -1399,16 +1403,7 @@ mod tests {
         assert!(oring_shell.lower_bar_rounded && oring_shell.upper_bar_rounded);
 
         // 3. Tadpole emits tadpole_stem explosion group and band.
-        cfg.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::Tadpole,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::default_screws(),
-            tuning: GasketTuningSpec::default(),
-            pad: GasketPadSpec::default(),
-            two_piece: None,
-        };
+        cfg.architecture = plated(GasketStyle::Tadpole, CaseClosureSpec::default_screws());
         doc.mechanical = Some(cfg);
         let tadpole = resolve(&doc, &contours);
         let tadpole_gasket = tadpole
@@ -1421,13 +1416,8 @@ mod tests {
         assert_eq!(stem_group, ExplosionGroup::Plate);
 
         // 4. Early-return blocked exit (resolve_outline failure with invalid wall thickness).
-        let mut invalid_doc = doc.clone();
-        invalid_doc
-            .mechanical
-            .as_mut()
-            .expect("config")
-            .wall_thickness = 0.0;
-        let early_blocked = resolve(&invalid_doc, &contours);
+        doc.mechanical.as_mut().expect("config").wall_thickness = 0.0;
+        let early_blocked = resolve(&doc, &contours);
         assert!(early_blocked.generation_blocked);
         assert!(early_blocked.live_placement.is_some());
     }
@@ -1444,9 +1434,7 @@ mod tests {
             tenting_angle_deg: 3.0,
             ..ExteriorProfileSpec::default()
         };
-        let mut cell = battery();
-        cell.at = Vec2 { x: 50.0, y: 35.0 };
-        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let mut cell = centered_cell();
         cell.recess_in_wedge = true;
         cell.follow_underside = true;
         cfg.battery = Some(cell.clone());
@@ -1493,10 +1481,7 @@ mod battery_pins {
     use boardstudio_core_mechanical_base::mechanical::battery::*;
     #[test]
     fn battery_exact_baseline() {
-        let mut cell = battery();
-        cell.at = Vec2 { x: 50., y: 35. };
-        cell.cable_exit = Vec2 { x: 66., y: 45. };
-        cell.angle_deg = 37.;
+        let mut cell = super::tests::angled_cell();
         let plane = SlopedUnderside::from_tilt_angles(
             6.,
             3.,
@@ -1735,8 +1720,100 @@ mod battery_pins {
 
 #[cfg(test)]
 mod exterior_tests {
+    use super::tests::centered_cell;
     use super::*;
     use crate::test_support::*;
+
+    fn obstacle_part(id: &str, kind: PartKind, half: f64, z: f64, height: f64) -> PartDefinition {
+        let mut def = definition(id, "custom", None);
+        def.kind = kind;
+        def.courtyard = rect_points(-half, -half, half, half);
+        def.mechanical_profile = Some(MechanicalPartProfile {
+            clearance_volumes: Some(vec![CaseOpening {
+                points: def.courtyard.clone(),
+                z,
+                height,
+            }]),
+            ..profile(id)
+        });
+        def
+    }
+
+    fn live_obstacles(
+        config: &MechanicalConfiguration,
+        placement: &LivePlacementContext,
+        kinds: &[LiveKeepoutKind],
+    ) -> KeepoutMap {
+        let mut map = KeepoutMap::from_configuration(config);
+        for k in &placement.keepouts {
+            if !kinds.contains(&k.kind) {
+                continue;
+            }
+            let kind = match k.kind {
+                LiveKeepoutKind::Component => KeepoutKind::ComponentBody,
+                LiveKeepoutKind::PortCorridor => KeepoutKind::PortAccessCorridor,
+                LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket,
+                LiveKeepoutKind::Module => KeepoutKind::ModuleVolume,
+                other => panic!("unexpected live obstacle {other:?}"),
+            };
+            map.add_with_purpose(&k.owner, kind, k.purpose, k.points.clone(), k.z_range);
+        }
+        map
+    }
+
+    fn radio_module(id: &str, volume_id: &str) -> ModuleDefinition {
+        ModuleDefinition {
+            id: id.into(),
+            catalogue_row: None,
+            name: "Module".into(),
+            family: "radio".into(),
+            variant: "v1".into(),
+            source: boardstudio_model::hardware::HardwareSource {
+                repository: "test".into(),
+                revision: "1".into(),
+                path: "mod".into(),
+                license: "MIT".into(),
+                sha256: None,
+                upstream_status: None,
+            },
+            board: ModuleBoard {
+                contours: vec![rectangle(-5.0, -5.0, 5.0, 5.0)],
+                holes: vec![],
+                thickness: Some(1.6),
+                pcb_source: None,
+                round_drills: vec![],
+            },
+            mounts: vec![],
+            volumes: vec![ModuleVolume {
+                id: volume_id.into(),
+                geometry: CaseOpening {
+                    points: rectangle(-5.0, -5.0, 5.0, 5.0).points,
+                    z: 0.0,
+                    height: 2.0,
+                },
+                purpose: "radio".into(),
+                source: "datasheet".into(),
+                qualified: true,
+            }],
+            openings: vec![],
+            models: vec![],
+            candidate_models: vec![],
+            gates: vec![],
+            interfaces: vec![],
+            electrical: ModuleElectrical {
+                protocol: ModuleProtocol::Nonstandard,
+                required_signals: vec![],
+                logic_voltage: None,
+                current_ma: None,
+                i2c_address: None,
+                pullup_ohms: None,
+                driver: None,
+                rotary_profile: None,
+            },
+            constituents: vec![],
+            circuit: None,
+        }
+    }
 
     fn live_fit_context<'a>(
         config: &'a MechanicalConfiguration,
@@ -1795,10 +1872,7 @@ mod exterior_tests {
                     cfg.exterior_profile.tenting_angle_deg = 3.;
                     cfg.exterior_profile.front_chin_height_mm = chin;
                 }
-                let mut cell = battery();
-                cell.at = Vec2 { x: 50., y: 35. };
-                cell.angle_deg = 37.;
-                cell.cable_exit = Vec2 { x: 66., y: 45. };
+                let mut cell = super::tests::angled_cell();
                 cell.recess_in_wedge = recess;
                 cell.follow_underside = follow;
                 cfg.battery = Some(cell.clone());
@@ -2052,31 +2126,12 @@ mod exterior_tests {
     fn phase_2a_obstacle_purpose_classification_and_gasket_parity() {
         let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
 
-        let make_part_def = |id: &str, kind: PartKind, z: f64, height: f64| {
-            let mut def = definition(id, "custom", None);
-            def.kind = kind;
-            def.courtyard = rectangle(-4.0, -4.0, 4.0, 4.0).points;
-            def.mechanical_profile = Some(MechanicalPartProfile {
-                clearance_volumes: Some(vec![CaseOpening {
-                    points: rectangle(-4.0, -4.0, 4.0, 4.0).points,
-                    z,
-                    height,
-                }]),
-                ..crate::test_support::profile(id)
-            });
-            def
-        };
-
         // 1. Tall Passive with known 3D volume -> Stackable, battery lowers cleanly underneath.
-        let passive_def = make_part_def("tall-passive", PartKind::Passive, -3.5, 1.9);
-        let mut passive_part =
-            part_full("R_tall", "tall-passive", "R1", 50.0, 35.0, 0.0, Side::Front);
-        passive_part.side = Side::Front;
+        let passive_def = obstacle_part("tall-passive", PartKind::Passive, 4.0, -3.5, 1.9);
+        let passive_part = part_full("R_tall", "tall-passive", "R1", 50.0, 35.0, 0.0, Side::Front);
         let mut doc = switch_document(vec![passive_part], vec![passive_def]);
         let mut cfg = rigid_configuration("board");
-        let mut cell = battery();
-        cell.at = Vec2 { x: 50.0, y: 35.0 };
-        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let cell = centered_cell();
         cfg.battery = Some(cell.clone());
         doc.mechanical = Some(cfg);
         let passive_res = resolve(&doc, &board);
@@ -2106,7 +2161,7 @@ mod exterior_tests {
             ("btn", PartKind::Passive, true, false),
             ("pinhole", PartKind::Passive, false, true),
         ] {
-            let mut def = make_part_def(label, kind, -2.0, 0.4);
+            let mut def = obstacle_part(label, kind, 4.0, -2.0, 0.4);
             if has_input {
                 def.input_profile = Some(InputProfile {
                     press: Some(PressContacts {
@@ -2160,7 +2215,7 @@ mod exterior_tests {
 
         // 3. Union of Stackable component body (underside_purpose: Stackable) + PortAccessCorridor (Protected):
         // clear under body, blocked at access corridor.
-        let mut mcu_def = make_part_def("mcu-char", PartKind::Controller, -3.5, 1.9);
+        let mut mcu_def = obstacle_part("mcu-char", PartKind::Controller, 4.0, -3.5, 1.9);
         let prof = mcu_def.mechanical_profile.as_mut().unwrap();
         prof.underside_purpose = Some(ObstaclePurpose::Stackable);
         prof.openings = Some(vec![CaseOpening {
@@ -2200,24 +2255,11 @@ mod exterior_tests {
         let mut blocked_cell = cell.clone();
         blocked_cell.cable_exit = Vec2 { x: 68.0, y: 35.0 };
         let config = union_doc.mechanical.as_ref().unwrap();
-        let mut full_map = KeepoutMap::from_configuration(config);
-        for lk in &union_lp.keepouts {
-            full_map.add_with_purpose(
-                &lk.owner,
-                match lk.kind {
-                    LiveKeepoutKind::Component => {
-                        crate::mechanical::keepouts::KeepoutKind::ComponentBody
-                    }
-                    LiveKeepoutKind::PortCorridor => {
-                        crate::mechanical::keepouts::KeepoutKind::PortAccessCorridor
-                    }
-                    _ => continue,
-                },
-                lk.purpose,
-                lk.points.clone(),
-                lk.z_range,
-            );
-        }
+        let full_map = live_obstacles(
+            config,
+            union_lp,
+            &[LiveKeepoutKind::Component, LiveKeepoutKind::PortCorridor],
+        );
         let corridor_blocked = solve_battery_fit(
             &BatteryFitContext {
                 frame_bounds: None,
@@ -2248,72 +2290,19 @@ mod exterior_tests {
         let mut courtyard_def = definition("courtyard-only", "custom", None);
         courtyard_def.kind = PartKind::Passive;
         courtyard_def.courtyard = rectangle(-4.0, -4.0, 4.0, 4.0).points;
-        let mut custom_def = make_part_def("custom-part", PartKind::Custom, -3.5, 1.9);
-        custom_def.kind = PartKind::Custom;
-        let mod_def = ModuleDefinition {
-            id: "mod-def".into(),
-            catalogue_row: None,
-            name: "Module".into(),
-            family: "radio".into(),
-            variant: "v1".into(),
-            source: boardstudio_model::hardware::HardwareSource {
-                repository: "test".into(),
-                revision: "1".into(),
-                path: "mod".into(),
-                license: "MIT".into(),
-                sha256: None,
-                upstream_status: None,
+        let custom_def = obstacle_part("custom-part", PartKind::Custom, 4.0, -3.5, 1.9);
+        let mut mod_def = radio_module("mod-def", "qual");
+        mod_def.volumes.push(ModuleVolume {
+            id: "unqual".into(),
+            geometry: CaseOpening {
+                points: rectangle(10.0, -5.0, 20.0, 5.0).points,
+                z: 0.0,
+                height: 2.0,
             },
-            board: ModuleBoard {
-                contours: vec![rectangle(-5.0, -5.0, 5.0, 5.0)],
-                holes: vec![],
-                thickness: Some(1.6),
-                pcb_source: None,
-                round_drills: vec![],
-            },
-            mounts: vec![],
-            volumes: vec![
-                ModuleVolume {
-                    id: "qual".into(),
-                    geometry: CaseOpening {
-                        points: rectangle(-5.0, -5.0, 5.0, 5.0).points,
-                        z: 0.0,
-                        height: 2.0,
-                    },
-                    purpose: "radio".into(),
-                    source: "datasheet".into(),
-                    qualified: true,
-                },
-                ModuleVolume {
-                    id: "unqual".into(),
-                    geometry: CaseOpening {
-                        points: rectangle(10.0, -5.0, 20.0, 5.0).points,
-                        z: 0.0,
-                        height: 2.0,
-                    },
-                    purpose: "radio".into(),
-                    source: "estimate".into(),
-                    qualified: false,
-                },
-            ],
-            openings: vec![],
-            models: vec![],
-            candidate_models: vec![],
-            gates: vec![],
-            interfaces: vec![],
-            electrical: ModuleElectrical {
-                protocol: ModuleProtocol::Nonstandard,
-                required_signals: vec![],
-                logic_voltage: None,
-                current_ma: None,
-                i2c_address: None,
-                pullup_ohms: None,
-                driver: None,
-                rotary_profile: None,
-            },
-            constituents: vec![],
-            circuit: None,
-        };
+            purpose: "radio".into(),
+            source: "estimate".into(),
+            qualified: false,
+        });
         let mut unk_doc = switch_document(
             vec![
                 part_full("C1", "courtyard-only", "C1", 25.0, 35.0, 0.0, Side::Back),
@@ -2378,7 +2367,7 @@ mod exterior_tests {
         // 5. Gasket travel parity between solve_battery_fit and resolver::check_component_clearances_and_pcb_with_gasket.
         let mut gasket_cfg = rectangle_gasket_fixture().0.mechanical.unwrap();
         gasket_cfg.exterior_profile.typing_angle_deg = 6.0;
-        let mut tall_passive = make_part_def("tall-p", PartKind::Passive, -3.5, 1.9);
+        let mut tall_passive = obstacle_part("tall-p", PartKind::Passive, 4.0, -3.5, 1.9);
         tall_passive
             .mechanical_profile
             .as_mut()
@@ -2396,9 +2385,7 @@ mod exterior_tests {
             )],
             vec![tall_passive],
         );
-        let mut gasket_cell = battery();
-        gasket_cell.at = Vec2 { x: 50.0, y: 35.0 };
-        gasket_cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let mut gasket_cell = centered_cell();
         gasket_cell.recess_in_wedge = true;
         gasket_cfg.battery = Some(gasket_cell);
         gasket_doc.mechanical = Some(gasket_cfg);
@@ -2413,8 +2400,7 @@ mod exterior_tests {
             gasket_res.diagnostics
         );
         // Conversely, a Protected part right at the gasket sweep boundary blocks BOTH solve_battery_fit and resolver.
-        let mut prot_def = make_part_def("prot-g", PartKind::Connector, -3.5, 1.9);
-        prot_def.kind = PartKind::Connector;
+        let prot_def = obstacle_part("prot-g", PartKind::Connector, 4.0, -3.5, 1.9);
         let mut prot_gasket_doc = switch_document(
             vec![part_full(
                 "J_g",
@@ -2471,9 +2457,7 @@ mod exterior_tests {
     fn compiler_emits_enclosure_max_height_error_and_blocks_accepted_ir() {
         let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
         let mut cfg = rigid_configuration("board");
-        let mut cell = battery();
-        cell.at = Vec2 { x: 50.0, y: 35.0 };
-        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let cell = centered_cell();
         cfg.battery = Some(cell);
         let mut doc = switch_document(vec![], vec![]);
         doc.mechanical = Some(cfg.clone());
@@ -2529,24 +2513,7 @@ mod exterior_tests {
     #[test]
     fn phase_2a_lowering_never_bypasses_protected_underside_and_compiler_blocks_unknown_or_corridor()
      {
-        use boardstudio_core_mechanical_base::mechanical::keepouts::KeepoutMap;
-
         let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
-        let make_part_def = |id: &str, kind: PartKind, z: f64, height: f64| {
-            let mut def = definition(id, "custom", None);
-            def.kind = kind;
-            def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
-            def.mechanical_profile = Some(MechanicalPartProfile {
-                clearance_volumes: Some(vec![CaseOpening {
-                    points: rectangle(-3.0, -3.0, 3.0, 3.0).points,
-                    z,
-                    height,
-                }]),
-                ..crate::test_support::profile(id)
-            });
-            def
-        };
-
         // Neighboring hotswap switch SW9 forces the battery to lower (-3.6 - 0.3 = -3.9 ceiling).
         let sw_def = definition(
             "mx-hs",
@@ -2554,14 +2521,12 @@ mod exterior_tests {
             Some(("ceoloide/switch_mx", serde_json::json!({"hotswap": true}))),
         );
 
-        let mut cell = battery();
-        cell.at = Vec2 { x: 50.0, y: 35.0 };
-        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let cell = centered_cell();
 
         // 1. Back-mounted button with TopInterfaceFace::Top (physical bottom!) and Front pinhole
         //    with TopInterfaceFace::Bottom, plus shallow Connector/Utility: even though a lowered
         //    cell under SW9 passes strictly below z = -2.0, lowering MUST NOT bypass them.
-        let mut back_btn = make_part_def("back-btn", PartKind::Passive, -2.0, 0.4);
+        let mut back_btn = obstacle_part("back-btn", PartKind::Passive, 3.0, -2.0, 0.4);
         back_btn.top_interfaces.push(TopInterface {
             id: "boot".into(),
             label: "Boot".into(),
@@ -2573,7 +2538,7 @@ mod exterior_tests {
             max_proud_mm: 0.0,
             recess: None,
         });
-        let mut front_pinhole = make_part_def("front-pin", PartKind::Passive, -2.0, 0.4);
+        let mut front_pinhole = obstacle_part("front-pin", PartKind::Passive, 3.0, -2.0, 0.4);
         front_pinhole.top_interfaces.push(TopInterface {
             id: "rst".into(),
             label: "Reset".into(),
@@ -2585,7 +2550,7 @@ mod exterior_tests {
             max_proud_mm: 0.0,
             recess: None,
         });
-        let shallow_conn = make_part_def("shallow-conn", PartKind::Connector, -2.0, 0.4);
+        let shallow_conn = obstacle_part("shallow-conn", PartKind::Connector, 3.0, -2.0, 0.4);
 
         for (part, def) in [
             (
@@ -2625,22 +2590,16 @@ mod exterior_tests {
 
             // Confirm solve_battery_fit on live snapshot agrees with compiler.
             let lp = asm.live_placement.as_ref().unwrap();
-            let mut map = KeepoutMap::from_configuration(&cfg);
-            for lk in &lp.keepouts {
-                map.add_with_purpose(
-                    &lk.owner,
-                    match lk.kind {
-                        LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket,
-                        LiveKeepoutKind::Component => KeepoutKind::ComponentBody,
-                        LiveKeepoutKind::PortCorridor => KeepoutKind::PortAccessCorridor,
-                        LiveKeepoutKind::Module => KeepoutKind::ModuleVolume,
-                        _ => continue,
-                    },
-                    lk.purpose,
-                    lk.points.clone(),
-                    lk.z_range,
-                );
-            }
+            let map = live_obstacles(
+                &cfg,
+                lp,
+                &[
+                    LiveKeepoutKind::HotswapSocket,
+                    LiveKeepoutKind::Component,
+                    LiveKeepoutKind::PortCorridor,
+                    LiveKeepoutKind::Module,
+                ],
+            );
             let fit = solve_battery_fit(&live_fit_context(&cfg, lp, false), Some(&cell), &map);
             assert!(
                 fit.findings.iter().any(|f| matches!(
@@ -2654,7 +2613,7 @@ mod exterior_tests {
 
         // 2. Contrast: Front-mounted USB-C PortAccessCorridor above z = 0 does NOT block lowered battery,
         //    whereas underside profile.openings PortAccessCorridor DOES block resolve() + solve_battery_fit().
-        let mut front_port_def = make_part_def("front-usb", PartKind::Connector, 0.2, 3.0);
+        let mut front_port_def = obstacle_part("front-usb", PartKind::Connector, 3.0, 0.2, 3.0);
         front_port_def.mechanical_profile.as_mut().unwrap().openings = Some(vec![CaseOpening {
             points: rectangle(-2.0, -2.0, 2.0, 2.0).points,
             z: 0.2,
@@ -2675,7 +2634,7 @@ mod exterior_tests {
             top_res.diagnostics
         );
 
-        let mut back_port_def = make_part_def("back-port", PartKind::Passive, -2.0, 0.4);
+        let mut back_port_def = obstacle_part("back-port", PartKind::Passive, 3.0, -2.0, 0.4);
         back_port_def
             .mechanical_profile
             .as_mut()
@@ -2774,12 +2733,8 @@ mod exterior_tests {
 
     #[test]
     fn phase_2_review_findings_1_to_5_multi_hit_port_straddling_canonical_and_6dec_precision() {
-        use boardstudio_core_mechanical_base::mechanical::keepouts::KeepoutMap;
-
         let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
-        let mut cell = battery();
-        cell.at = Vec2 { x: 50.0, y: 35.0 };
-        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let cell = centered_cell();
 
         // Finding 1: Battery overlapping BOTH a Stabilizer AND a ComponentBody AND an ExistingHardware Utility
         // enforces every protected kind without one masking the others.
@@ -2793,17 +2748,7 @@ mod exterior_tests {
         let mut util_def = definition("standoff-util", "custom", None);
         util_def.kind = PartKind::Utility;
         util_def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
-        let mut prot_def = definition("prot-ic", "custom", None);
-        prot_def.kind = PartKind::Encoder;
-        prot_def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
-        prot_def.mechanical_profile = Some(MechanicalPartProfile {
-            clearance_volumes: Some(vec![CaseOpening {
-                points: rectangle(-3.0, -3.0, 3.0, 3.0).points,
-                z: -2.5,
-                height: 0.9,
-            }]),
-            ..crate::test_support::profile("prot-ic")
-        });
+        let prot_def = obstacle_part("prot-ic", PartKind::Encoder, 3.0, -2.5, 0.9);
         let multi_doc = {
             let mut d = switch_document(
                 vec![
@@ -2916,23 +2861,14 @@ mod exterior_tests {
             "switch",
             Some(("ceoloide/switch_mx", serde_json::json!({"hotswap": true}))),
         );
-        let mut straddle_def = definition("straddle-part", "custom", None);
-        straddle_def.kind = PartKind::Passive;
-        straddle_def.courtyard = rectangle(-3.0, -3.0, 3.0, 3.0).points;
-        straddle_def.mechanical_profile = Some(MechanicalPartProfile {
-            underside_purpose: Some(ObstaclePurpose::Stackable),
-            clearance_volumes: Some(vec![CaseOpening {
-                points: rectangle(-3.0, -3.0, 3.0, 3.0).points,
-                z: -2.0,
-                height: 0.4,
-            }]),
-            openings: Some(vec![CaseOpening {
-                points: rectangle(-2.0, -2.0, 2.0, 2.0).points,
-                z: -3.0,
-                height: 4.0,
-            }]),
-            ..crate::test_support::profile("straddle-part")
-        });
+        let mut straddle_def = obstacle_part("straddle-part", PartKind::Passive, 3.0, -2.0, 0.4);
+        let profile = straddle_def.mechanical_profile.as_mut().unwrap();
+        profile.underside_purpose = Some(ObstaclePurpose::Stackable);
+        profile.openings = Some(vec![CaseOpening {
+            points: rectangle(-2.0, -2.0, 2.0, 2.0).points,
+            z: -3.0,
+            height: 4.0,
+        }]);
         let sw_n = part_full("SW9", "mx-hs", "SW9", 46.0, 35.0, 0.0, Side::Front);
         let straddle_part = part_full(
             "STRAD",
@@ -2959,21 +2895,15 @@ mod exterior_tests {
             straddle_res.diagnostics
         );
         let straddle_lp = straddle_res.live_placement.as_ref().unwrap();
-        let mut straddle_map = KeepoutMap::from_configuration(&straddle_cfg);
-        for lk in &straddle_lp.keepouts {
-            straddle_map.add_with_purpose(
-                &lk.owner,
-                match lk.kind {
-                    LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket,
-                    LiveKeepoutKind::Component => KeepoutKind::ComponentBody,
-                    LiveKeepoutKind::PortCorridor => KeepoutKind::PortAccessCorridor,
-                    _ => continue,
-                },
-                lk.purpose,
-                lk.points.clone(),
-                lk.z_range,
-            );
-        }
+        let straddle_map = live_obstacles(
+            &straddle_cfg,
+            straddle_lp,
+            &[
+                LiveKeepoutKind::HotswapSocket,
+                LiveKeepoutKind::Component,
+                LiveKeepoutKind::PortCorridor,
+            ],
+        );
         let straddle_fit = solve_battery_fit(
             &live_fit_context(&straddle_cfg, straddle_lp, false),
             Some(&cell),
@@ -2992,61 +2922,12 @@ mod exterior_tests {
         // Finding 4: Automatic placement uses canonical height inputs (including deep module_floor)
         // under tight max_height_mm so resolve() admits a placement that stays within the actual cap
         // and rejects impossible tighter caps consistently.
-        let mod_def = ModuleDefinition {
-            id: "deep-mod".into(),
-            catalogue_row: None,
-            name: "Module".into(),
-            family: "radio".into(),
-            variant: "v1".into(),
-            source: boardstudio_model::hardware::HardwareSource {
-                repository: "test".into(),
-                revision: "1".into(),
-                path: "mod".into(),
-                license: "MIT".into(),
-                sha256: None,
-                upstream_status: None,
-            },
-            board: ModuleBoard {
-                contours: vec![rectangle(-5.0, -5.0, 5.0, 5.0)],
-                holes: vec![],
-                thickness: Some(1.6),
-                pcb_source: None,
-                round_drills: vec![],
-            },
-            mounts: vec![MechanicalPcbHole {
-                source_id: "ms1".into(),
-                at: Vec2 { x: 0.0, y: 0.0 },
-                diameter: 2.0,
-            }],
-            volumes: vec![ModuleVolume {
-                id: "v1".into(),
-                geometry: CaseOpening {
-                    points: rectangle(-5.0, -5.0, 5.0, 5.0).points,
-                    z: 0.0,
-                    height: 2.0,
-                },
-                purpose: "radio".into(),
-                source: "datasheet".into(),
-                qualified: true,
-            }],
-            openings: vec![],
-            models: vec![],
-            candidate_models: vec![],
-            gates: vec![],
-            interfaces: vec![],
-            electrical: ModuleElectrical {
-                protocol: ModuleProtocol::Nonstandard,
-                required_signals: vec![],
-                logic_voltage: None,
-                current_ma: None,
-                i2c_address: None,
-                pullup_ohms: None,
-                driver: None,
-                rotary_profile: None,
-            },
-            constituents: vec![],
-            circuit: None,
-        };
+        let mut mod_def = radio_module("deep-mod", "v1");
+        mod_def.mounts.push(MechanicalPcbHole {
+            source_id: "ms1".into(),
+            at: Vec2 { x: 0.0, y: 0.0 },
+            diameter: 2.0,
+        });
         let mut wireless_doc = switch_document(vec![], vec![]);
         wireless_doc.hardware = Some(boardstudio_model::model::HardwareConfiguration {
             transport: boardstudio_model::model::HardwareTransport::Wireless,
@@ -3153,9 +3034,7 @@ mod exterior_tests {
         // 1. Authored opening literally named "battery" still blocks the battery with
         //    non-duplicated diagnostic targets.
         let board = [rectangle(0.0, 0.0, 140.0, 70.0)];
-        let mut cell = battery();
-        cell.at = Vec2 { x: 50.0, y: 35.0 };
-        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        let cell = centered_cell();
         let opening = MechanicalOpening {
             id: "battery".into(),
             vertices: rectangle(45.0, 30.0, 55.0, 40.0)

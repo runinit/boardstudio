@@ -1381,47 +1381,20 @@ fn usb_missing_wall_blocks_while_non_usb_warns() {
 #[test]
 fn verify_corridor_clear_passes_on_snapped_splits_and_fails_on_films() {
     let config = configuration("board");
-    let mut bodies = top_port_housing();
     let port = auto_port("mcu", seam_port());
-    assert!(
-        access::verify_corridor_clear(&bodies, &port, &config).is_err(),
-        "uncut bodies must fail verification"
-    );
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut bodies,
-        std::slice::from_ref(&port),
-        &[],
-        &[],
-        &config,
-        &mut findings,
-    );
-    assert!(findings.is_empty(), "{findings:?}");
-    assert!(
-        access::verify_corridor_clear(&bodies, &port, &config).is_ok(),
-        "snapped split must verify clear"
-    );
-    // Single-body production control: one tall shell cut via `apply_ports`
-    // verifies clear through the same unified path.
-    let mut single = single_shell();
-    assert!(
-        access::verify_corridor_clear(&single, &port, &config).is_err(),
-        "uncut single body must fail verification"
-    );
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut single,
-        std::slice::from_ref(&port),
-        &[],
-        &[],
-        &config,
-        &mut findings,
-    );
-    assert!(findings.is_empty(), "{findings:?}");
-    assert!(
-        access::verify_corridor_clear(&single, &port, &config).is_ok(),
-        "cut single body must verify clear"
-    );
+    // Exercise the same production path for a snapped split and one tall shell.
+    for (label, mut bodies) in [("split", top_port_housing()), ("single", single_shell())] {
+        assert!(
+            access::verify_corridor_clear(&bodies, &port, &config).is_err(),
+            "uncut {label} must fail verification"
+        );
+        let findings = apply_automatic(&mut bodies, port.clone(), &[]);
+        assert!(findings.is_empty(), "{label}: {findings:?}");
+        assert!(
+            access::verify_corridor_clear(&bodies, &port, &config).is_ok(),
+            "cut {label} must verify clear"
+        );
+    }
     // A cut stopping 0.3 mm short of the top face fails the film guard.
     let mut filmed = single_shell();
     let mut short = seam_port();
@@ -1485,18 +1458,10 @@ fn verify_corridor_clear_allows_open_notches_and_gaps_between_bodies() {
     // Open-top notch: port 1.5..12.0 on a single shell spanning -4..11. The
     // share 1.5..11.0 is cut; 11.0..12.0 is air above the shell.
     let mut notched = single_shell();
-    let mut findings = Vec::new();
     let mut tall = seam_port();
     tall.z = 1.5;
     tall.height = 10.5;
-    apply_ports(
-        &mut notched,
-        &[auto_port("mcu", tall.clone())],
-        &[],
-        &[],
-        &config,
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut notched, auto_port("mcu", tall.clone()), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     assert!(
         access::verify_corridor_clear(&notched, &auto_port("mcu", tall), &config).is_ok(),
@@ -1508,15 +1473,7 @@ fn verify_corridor_clear_allows_open_notches_and_gaps_between_bodies() {
         walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
         walled_body("top-case", BodyRole::TopCase, 4.5, Some(4.5), 2.0),
     ];
-    let mut findings = Vec::new();
-    apply_ports(
-        &mut gapped,
-        &[auto_port("mcu", seam_port())],
-        &[],
-        &[],
-        &config,
-        &mut findings,
-    );
+    let findings = apply_automatic(&mut gapped, auto_port("mcu", seam_port()), &[]);
     assert!(findings.is_empty(), "{findings:?}");
     assert!(
         access::verify_corridor_clear(&gapped, &auto_port("mcu", seam_port()), &config).is_ok(),

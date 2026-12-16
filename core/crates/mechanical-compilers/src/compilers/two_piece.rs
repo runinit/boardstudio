@@ -708,18 +708,35 @@ fn staged_shells(
         } else {
             expanded_outline(outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
         };
-        super::shared::emit_alignment_lip_ops(
-            Some(&mut bottom_ops),
-            Some(&mut top_ops),
-            &super::shared::AlignmentLipRequest {
-                outer,
-                rabbet_rings: &rabbet_rings,
-                seam_z: seam,
-                tongue_height: lip.height,
-                groove_depth: depth,
-                tongue_inset: lip.width,
-                groove_inset: inset,
-            },
+        // Tongue and groove share the seam, with opposite signed insets.
+        let add_steps = |ops: &mut Vec<BodyOp>, rings: &[Contour], prefix: &str, height, inset| {
+            ops.extend(
+                rings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, ring)| BodyOp::StepRabbet {
+                        id: format!("{prefix}:{index}"),
+                        ring: ExactRing::from_polygon(&ring.points),
+                        z_min: seam,
+                        z_max: seam + height,
+                        inset,
+                        semantic: Some(FeatureSemantic::AlignmentLip),
+                    }),
+            );
+        };
+        add_steps(
+            &mut bottom_ops,
+            outer,
+            "alignment-lip",
+            lip.height,
+            lip.width,
+        );
+        add_steps(
+            &mut top_ops,
+            &rabbet_rings,
+            "alignment-rabbet",
+            depth,
+            -inset,
         );
     }
     if mode == PlateMount::Integrated && seam < d.plate_bottom {

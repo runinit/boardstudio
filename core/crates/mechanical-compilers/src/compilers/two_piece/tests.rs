@@ -1,10 +1,11 @@
 use super::*;
+use crate::compilers::tests::set_cnc_process;
 use crate::geometry2d::{inside_outline, same_ring_points};
 use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
 pub(in crate::compilers) use crate::test_support::body;
 use crate::test_support::{
-    catalogue_definition, configuration, definition, part_at, rectangle, shell_overlap,
-    switch_document, two_piece_spec, wedge_and_trim,
+    catalogue_definition, configuration, definition, part_at, rect_points, rectangle,
+    shell_overlap, switch_document, two_piece_spec, wedge_and_trim,
 };
 
 #[test]
@@ -206,27 +207,40 @@ fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
     );
 }
 
+fn alignment_lip() -> AlignmentLipSpec {
+    AlignmentLipSpec {
+        width: 1.0,
+        height: 0.8,
+        radial_clearance: 0.2,
+        vertical_clearance: 0.15,
+    }
+}
+
+fn flush_spec() -> TwoPieceSpec {
+    TwoPieceSpec {
+        parting_seam_z: Some(3.0),
+        ..spec()
+    }
+}
+
+fn lipped_spec() -> TwoPieceSpec {
+    TwoPieceSpec {
+        lip: Some(alignment_lip()),
+        ..flush_spec()
+    }
+}
+
 #[test]
 fn strict_cnc_top_case_accepts_the_two_piece_lower_skirt_cavity() {
     let mut doc = document(EnclosureArchitecture::TwoPiece {
-        spec: TwoPieceSpec {
-            parting_seam_z: Some(3.0),
-            lip: Some(AlignmentLipSpec {
-                width: 1.0,
-                height: 0.8,
-                radial_clearance: 0.2,
-                vertical_clearance: 0.15,
-            }),
-            ..spec()
-        },
+        spec: lipped_spec(),
     });
-    let config = doc.mechanical.as_mut().unwrap();
-    config.method = PlateMethod::Cnc;
-    let profile = ManufacturingProcessProfile::JlcCncMetal;
-    let mut process = crate::mechanical::default_layer_process("top-case", PlateMethod::Cnc, 3.0);
-    process.profile = Some(profile);
-    process.material = profile.material_options()[0].into();
-    config.part_processes = Some(vec![process]);
+    set_cnc_process(
+        doc.mechanical.as_mut().unwrap(),
+        "top-case",
+        3.0,
+        ManufacturingProcessProfile::JlcCncMetal,
+    );
 
     let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
     let top = body(&assembly, "top-case");
@@ -252,23 +266,14 @@ fn strict_cnc_top_case_accepts_the_two_piece_lower_skirt_cavity() {
 fn cnc_two_piece_shells_publish_exact_cavities_to_cad() {
     use crate::mechanical::{ClosureProposalCache, resolve_accepted};
 
-    let spec = TwoPieceSpec {
-        parting_seam_z: Some(3.0),
-        lip: Some(AlignmentLipSpec {
-            width: 1.0,
-            height: 0.8,
-            radial_clearance: 0.2,
-            vertical_clearance: 0.15,
-        }),
-        ..spec()
-    };
+    let spec = lipped_spec();
     let mut doc = document(EnclosureArchitecture::TwoPiece { spec: spec.clone() });
-    let config = doc.mechanical.as_mut().unwrap();
-    config.method = PlateMethod::Cnc;
-    let mut process = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
-    process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-    process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-    config.part_processes = Some(vec![process]);
+    set_cnc_process(
+        doc.mechanical.as_mut().unwrap(),
+        "bottom",
+        3.0,
+        ManufacturingProcessProfile::JlcCncMetal,
+    );
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
     let (assembly, prepared) =
         resolve_accepted(&doc, &pcb, None, &mut ClosureProposalCache::default());
@@ -335,12 +340,11 @@ fn cnc_two_piece_shells_publish_exact_cavities_to_cad() {
     );
 }
 
-#[test]
-fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
+fn blocker_document(gap_mm: f64, blocked_regions: Vec<Vec<Vec2>>) -> ProjectDoc {
     let mut two_piece = spec();
     two_piece.blocker = Some(BlockerSpec {
-        gap_mm: 1.0,
-        blocked_regions: vec![rectangle(12.0, 8.0, 16.0, 25.0).points],
+        gap_mm,
+        blocked_regions,
     });
     let mut switch = definition("switch", "switch", None);
     switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
@@ -352,8 +356,14 @@ fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
         ],
         vec![switch],
     );
-    doc.parts.push(part_at("off-board", "switch", 58.1, 20.0));
     doc.mechanical = document(EnclosureArchitecture::TwoPiece { spec: two_piece }).mechanical;
+    doc
+}
+
+#[test]
+fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
+    let mut doc = blocker_document(1.0, vec![rect_points(12.0, 8.0, 16.0, 25.0)]);
+    doc.parts.push(part_at("off-board", "switch", 58.1, 20.0));
     let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 96.0, 40.0)]);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
@@ -404,22 +414,7 @@ fn blocker_windows_merge_instead_of_leaving_sub_web_slivers_on_a_standard_pitch(
     // 19.05 mm pitch neighbours would leave an unprintable 0.05 mm web.
     // Neighbours closer than the minimum web share one merged window, while
     // genuinely separate windows keep the material between them.
-    let mut two_piece = spec();
-    two_piece.blocker = Some(BlockerSpec {
-        gap_mm: 0.5,
-        blocked_regions: Vec::new(),
-    });
-    let mut switch = definition("switch", "switch", None);
-    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
-    let mut doc = switch_document(
-        vec![
-            part_at("a", "switch", 20.0, 20.0),
-            part_at("b", "switch", 39.05, 20.0),
-            part_at("c", "switch", 77.15, 20.0),
-        ],
-        vec![switch],
-    );
-    doc.mechanical = document(EnclosureArchitecture::TwoPiece { spec: two_piece }).mechanical;
+    let doc = blocker_document(0.5, Vec::new());
     let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 96.0, 40.0)]);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let top = body(&assembly, "top-case");
@@ -453,16 +448,11 @@ fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
     });
     let mut doc = switch_document(vec![part_at("jack", "usb", 30.0, 35.0)], vec![usb]);
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let lip = AlignmentLipSpec {
-        width: 1.0,
-        height: 0.8,
-        radial_clearance: 0.2,
-        vertical_clearance: 0.15,
-    };
-    for alignment in [None, Some(lip.clone())] {
-        let mut spec = spec();
-        spec.parting_seam_z = Some(3.0);
-        spec.lip = alignment.clone();
+    for alignment in [None, Some(alignment_lip())] {
+        let spec = TwoPieceSpec {
+            lip: alignment.clone(),
+            ..flush_spec()
+        };
         doc.mechanical = document(EnclosureArchitecture::TwoPiece { spec }).mechanical;
         let assembly = resolve(&doc, &pcb);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -743,10 +733,35 @@ fn wave0_two_piece_is_flush_only_with_upward_skirt_and_no_overlap() {
 
 fn overlap_spec(drop_mm: f64) -> TwoPieceSpec {
     TwoPieceSpec {
-        parting_seam_z: Some(3.0),
         overlap: Some(shell_overlap(drop_mm, 0.3, None)),
-        ..spec()
+        ..flush_spec()
     }
+}
+
+fn sealed_spec(drop_mm: f64, width_mm: f64) -> TwoPieceSpec {
+    let mut spec = overlap_spec(drop_mm);
+    spec.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
+        thickness_mm: 0.8,
+        width_mm,
+    });
+    spec
+}
+
+fn resolve_two_piece(spec: TwoPieceSpec, pcb: &[Contour]) -> MechanicalAssembly {
+    resolve(&document(EnclosureArchitecture::TwoPiece { spec }), pcb)
+}
+
+fn resolve_tilted(
+    spec: TwoPieceSpec,
+    pcb: &[Contour],
+    typing: f64,
+    tenting: f64,
+) -> MechanicalAssembly {
+    let mut doc = document(EnclosureArchitecture::TwoPiece { spec });
+    let profile = &mut doc.mechanical.as_mut().unwrap().exterior_profile;
+    profile.typing_angle_deg = typing;
+    profile.tenting_angle_deg = tenting;
+    resolve(&doc, pcb)
 }
 
 fn cavity_bounds(body: &crate::model::CaseIR) -> (Vec2, Vec2) {
@@ -768,22 +783,9 @@ fn cavity_bounds(body: &crate::model::CaseIR) -> (Vec2, Vec2) {
 #[test]
 fn wave2_overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let flush = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: TwoPieceSpec {
-                parting_seam_z: Some(3.0),
-                ..spec()
-            },
-        }),
-        &pcb,
-    );
+    let flush = resolve_two_piece(flush_spec(), &pcb);
     assert!(!flush.generation_blocked, "{:?}", flush.diagnostics);
-    let overlapped = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: overlap_spec(4.0),
-        }),
-        &pcb,
-    );
+    let overlapped = resolve_two_piece(overlap_spec(4.0), &pcb);
     assert!(
         !overlapped.generation_blocked,
         "{:?}",
@@ -823,10 +825,7 @@ fn wave2_overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
     };
     assert_eq!(
         compiled_joints(overlap_spec(4.0)),
-        compiled_joints(TwoPieceSpec {
-            parting_seam_z: Some(3.0),
-            ..spec()
-        })
+        compiled_joints(flush_spec())
     );
     // The shroud expands the exterior by radial clearance + skirt thickness.
     let (outer_lo, outer_hi) = crate::geometry2d::contour_bounds(&top.contours);
@@ -901,15 +900,7 @@ fn wave3g_live_placement_preserves_structural_skeleton_directly() {
         ],
     };
     let pcb = [l_shape];
-    let flush = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: TwoPieceSpec {
-                parting_seam_z: Some(3.0),
-                ..spec()
-            },
-        }),
-        &pcb,
-    );
+    let flush = resolve_two_piece(flush_spec(), &pcb);
     assert!(!flush.generation_blocked, "{:?}", flush.diagnostics);
     let flush_live = flush.live_placement.as_ref().expect("live placement");
     // No-overlap control: structural and exterior coincide on the flush shell.
@@ -924,12 +915,7 @@ fn wave3g_live_placement_preserves_structural_skeleton_directly() {
         "flush structural must be the bottom skeleton itself"
     );
 
-    let overlapped = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: overlap_spec(4.0),
-        }),
-        &pcb,
-    );
+    let overlapped = resolve_two_piece(overlap_spec(4.0), &pcb);
     assert!(
         !overlapped.generation_blocked,
         "{:?}",
@@ -986,12 +972,7 @@ fn wave3g_live_placement_preserves_structural_skeleton_directly() {
 #[test]
 fn wave2_overlap_deep_drop_succeeds_and_over_limit_drop_blocks() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let deep = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: overlap_spec(6.0),
-        }),
-        &pcb,
-    );
+    let deep = resolve_two_piece(overlap_spec(6.0), &pcb);
     assert!(!deep.generation_blocked, "{:?}", deep.diagnostics);
     assert!(crate::case::prepare(&deep.case).is_ok());
     let top = body(&deep, "top-case");
@@ -1004,12 +985,7 @@ fn wave2_overlap_deep_drop_succeeds_and_over_limit_drop_blocks() {
                 if id == "overlap-skirt:0" && (*z_min, *z_max) == (-3.0, 3.0))),
         "deep skirt band must span -3.0..3.0"
     );
-    let blocked = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: overlap_spec(20.0),
-        }),
-        &pcb,
-    );
+    let blocked = resolve_two_piece(overlap_spec(20.0), &pcb);
     assert!(blocked.generation_blocked);
     let finding = blocked
         .diagnostics
@@ -1024,26 +1000,7 @@ fn wave2_overlap_deep_drop_succeeds_and_over_limit_drop_blocks() {
     );
 }
 
-// Wave 2 (Lane C): the optional seam gasket cuts its partitioned seat into
-// the bottom structural wall below the seam while plate stock, closure
-// joints, and the exact drop stay untouched. The top carries the skirt only.
-#[test]
-fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
-    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let mut gasketed = overlap_spec(4.0);
-    gasketed.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
-        thickness_mm: 0.8,
-        width_mm: 1.0,
-    });
-    let assembly = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: gasketed.clone(),
-        }),
-        &pcb,
-    );
-    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    assert!(crate::case::prepare(&assembly.case).is_ok());
-    let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
+fn assert_seat_band(bottom: &crate::model::CaseIR, low: f64, high: f64) {
     let seats: Vec<_> = bottom
         .body
         .ops
@@ -1060,7 +1017,7 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
                 ..
             } => {
                 assert!(
-                    (z_min - 2.2).abs() < 1e-9 && (z_max - 3.0).abs() < 1e-9,
+                    (z_min - low).abs() < 1e-9 && (z_max - high).abs() < 1e-9,
                     "seat band drifted: ({z_min}, {z_max})"
                 );
                 assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
@@ -1068,6 +1025,20 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
             op => panic!("seat must be a pure subtraction, got {op:?}"),
         }
     }
+}
+
+// Wave 2 (Lane C): the optional seam gasket cuts its partitioned seat into
+// the bottom structural wall below the seam while plate stock, closure
+// joints, and the exact drop stay untouched. The top carries the skirt only.
+#[test]
+fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let gasketed = sealed_spec(4.0, 1.0);
+    let assembly = resolve_two_piece(gasketed.clone(), &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+    let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
+    assert_seat_band(bottom, 2.2, 3.0);
     for id in ["bottom", "top-case"] {
         assert!(
             !body(&assembly, id)
@@ -1088,12 +1059,7 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
     // Exact drop preserved: skirt band and spans match the plain overlap.
     assert_eq!(top.body.z, Some(-1.0));
     assert_eq!(top.body.thickness, 9.0);
-    let plain = resolve(
-        &document(EnclosureArchitecture::TwoPiece {
-            spec: overlap_spec(4.0),
-        }),
-        &pcb,
-    );
+    let plain = resolve_two_piece(overlap_spec(4.0), &pcb);
     assert_eq!(
         body(&assembly, "plate").body.ops,
         body(&plain, "plate").body.ops
@@ -1126,15 +1092,7 @@ fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
 #[test]
 fn wave2_overlap_seam_seat_leaves_empty_cavity_void() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let mut gasketed = overlap_spec(4.0);
-    gasketed.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
-        thickness_mm: 0.8,
-        width_mm: 1.0,
-    });
-    let assembly = resolve(
-        &document(EnclosureArchitecture::TwoPiece { spec: gasketed }),
-        &pcb,
-    );
+    let assembly = resolve_two_piece(sealed_spec(4.0, 1.0), &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
     let seats: Vec<_> = bottom
@@ -1177,15 +1135,7 @@ fn wave2_overlap_seam_seat_leaves_empty_cavity_void() {
 #[test]
 fn wave2_overlap_seam_seal_matches_groove_and_bom() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let mut gasketed = overlap_spec(4.0);
-    gasketed.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
-        thickness_mm: 0.8,
-        width_mm: 1.0,
-    });
-    let assembly = resolve(
-        &document(EnclosureArchitecture::TwoPiece { spec: gasketed }),
-        &pcb,
-    );
+    let assembly = resolve_two_piece(sealed_spec(4.0, 1.0), &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let seal = body(&assembly, "gasket:seam");
     assert_eq!(seal.body.role, BodyRole::GasketElement);
@@ -1239,15 +1189,7 @@ fn wave2_overlap_seam_gasket_validates_span_and_wall() {
         (0.3, "must exceed the overlap radial clearance"),
         (20.0, "breaks through"),
     ] {
-        let mut bad = overlap_spec(4.0);
-        bad.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
-            thickness_mm: 0.8,
-            width_mm: width,
-        });
-        let blocked = resolve(
-            &document(EnclosureArchitecture::TwoPiece { spec: bad }),
-            &pcb,
-        );
+        let blocked = resolve_two_piece(sealed_spec(4.0, width), &pcb);
         assert!(blocked.generation_blocked, "width {width}");
         let finding = blocked
             .diagnostics
@@ -1264,12 +1206,7 @@ fn wave2_overlap_seam_gasket_validates_span_and_wall() {
 #[test]
 fn overlap_keeps_the_authored_lip_on_the_structural_wall() {
     let mut lipped = overlap_spec(4.0);
-    lipped.lip = Some(AlignmentLipSpec {
-        width: 1.0,
-        height: 0.8,
-        radial_clearance: 0.2,
-        vertical_clearance: 0.15,
-    });
+    lipped.lip = Some(alignment_lip());
     let assembly = resolve(
         &document(EnclosureArchitecture::TwoPiece { spec: lipped }),
         &[rectangle(0.0, 0.0, 60.0, 40.0)],
@@ -1358,15 +1295,7 @@ fn wave2_overlap_cuts_manual_openings_through_the_skirt() {
 #[test]
 fn wave2_overlap_clips_the_skirt_above_the_tilted_wedge() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let mut doc = document(EnclosureArchitecture::TwoPiece {
-        spec: overlap_spec(4.0),
-    });
-    doc.mechanical
-        .as_mut()
-        .unwrap()
-        .exterior_profile
-        .typing_angle_deg = 5.0;
-    let assembly = resolve(&doc, &pcb);
+    let assembly = resolve_tilted(overlap_spec(4.0), &pcb, 5.0, 0.0);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let deepest = body(&assembly, "bottom").body.z.unwrap();
     let skirt_lo = body(&assembly, "top-case").body.z.unwrap();
@@ -1439,15 +1368,7 @@ fn overlapping_rigid_modes_build_a_prepared_shroud() {
 fn wave2_overlap_skirt_clips_xy_varying_on_tilted_partial_and_deep_drops() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
     for drop in [8.0, 10.5] {
-        let mut doc = document(EnclosureArchitecture::TwoPiece {
-            spec: overlap_spec(drop),
-        });
-        doc.mechanical
-            .as_mut()
-            .unwrap()
-            .exterior_profile
-            .typing_angle_deg = 5.0;
-        let assembly = resolve(&doc, &pcb);
+        let assembly = resolve_tilted(overlap_spec(drop), &pcb, 5.0, 0.0);
         assert!(
             !assembly.generation_blocked,
             "drop {drop}: {:?}",
@@ -1536,12 +1457,7 @@ fn wave2_overlap_skirt_clips_xy_varying_on_tilted_partial_and_deep_drops() {
 fn wave2_overlap_flat_skirt_carries_no_clip_plane() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
     for drop in [4.0, 6.0] {
-        let assembly = resolve(
-            &document(EnclosureArchitecture::TwoPiece {
-                spec: overlap_spec(drop),
-            }),
-            &pcb,
-        );
+        let assembly = resolve_two_piece(overlap_spec(drop), &pcb);
         assert!(
             !assembly.generation_blocked,
             "drop {drop}: {:?}",
@@ -1579,15 +1495,7 @@ fn wave2_overlap_skirt_tracks_opposite_tenting_corners() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
     let mut trims = Vec::new();
     for tenting in [8.0, -8.0] {
-        let mut doc = document(EnclosureArchitecture::TwoPiece {
-            spec: overlap_spec(10.0),
-        });
-        doc.mechanical
-            .as_mut()
-            .unwrap()
-            .exterior_profile
-            .tenting_angle_deg = tenting;
-        let assembly = resolve(&doc, &pcb);
+        let assembly = resolve_tilted(overlap_spec(10.0), &pcb, 0.0, tenting);
         assert!(
             !assembly.generation_blocked,
             "tenting {tenting}: {:?}",
@@ -1637,42 +1545,11 @@ fn wave2_overlap_skirt_tracks_opposite_tenting_corners() {
 #[test]
 fn wave2_overlap_tilted_skirt_clip_preserves_seam_seat_and_seal() {
     let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-    let mut spec = overlap_spec(8.0);
-    spec.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
-        thickness_mm: 0.8,
-        width_mm: 1.0,
-    });
-    let mut doc = document(EnclosureArchitecture::TwoPiece { spec });
-    doc.mechanical
-        .as_mut()
-        .unwrap()
-        .exterior_profile
-        .typing_angle_deg = 5.0;
-    let assembly = resolve(&doc, &pcb);
+    let assembly = resolve_tilted(sealed_spec(8.0, 1.0), &pcb, 5.0, 0.0);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert!(crate::case::prepare(&assembly.case).is_ok());
     let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
-    let seats: Vec<_> = bottom
-        .body
-        .ops
-        .iter()
-        .filter(|op| op.id().starts_with("seam-gasket-seat:"))
-        .collect();
-    assert!(!seats.is_empty(), "bottom must keep the seam seat");
-    for seat in seats {
-        match seat {
-            BodyOp::SubtractPrism {
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => {
-                assert!((z_min - 2.2).abs() < 1e-9 && (z_max - 3.0).abs() < 1e-9);
-                assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
-            }
-            op => panic!("seat must be a pure subtraction, got {op:?}"),
-        }
-    }
+    assert_seat_band(bottom, 2.2, 3.0);
     let seal = body(&assembly, "gasket:seam");
     assert!(
         seal.body.z.is_some_and(|z| (z - 2.2).abs() < 1e-9)
@@ -1770,12 +1647,7 @@ fn flush_lid_omits_cavity_redundant_with_a_stock_hole() {
 #[test]
 fn wave2_overlap_split_seam_seal_emits_per_region_bodies_and_bom() {
     let (mut doc, pcb) = crate::test_support::split_switch_document("sw-left", "sw-right", 40.0);
-    let seam = SeamGasketSpec {
-        thickness_mm: 0.8,
-        width_mm: 1.0,
-    };
-    let mut spec = overlap_spec(4.0);
-    spec.overlap.as_mut().unwrap().seam_gasket = Some(seam);
+    let spec = sealed_spec(4.0, 1.0);
     let config = doc.mechanical.as_mut().unwrap();
     config.architecture = EnclosureArchitecture::TwoPiece { spec };
     config.closure_mounts = Some(

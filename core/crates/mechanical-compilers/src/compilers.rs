@@ -50,6 +50,20 @@ mod tests {
     use crate::test_support::rectangle;
     use two_piece::tests::{compile, document, spec};
 
+    pub(super) fn set_cnc_process(
+        config: &mut MechanicalConfiguration,
+        body: &str,
+        thickness: f64,
+        profile: ManufacturingProcessProfile,
+    ) {
+        config.method = PlateMethod::Cnc;
+        let mut process =
+            crate::mechanical::default_layer_process(body, PlateMethod::Cnc, thickness);
+        process.profile = Some(profile);
+        process.material = profile.material_options()[0].into();
+        config.part_processes = Some(vec![process]);
+    }
+
     #[test]
     fn select_compiler_dispatches_on_the_architecture() {
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];

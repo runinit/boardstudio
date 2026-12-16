@@ -1,9 +1,7 @@
 use super::*;
 use crate::test_support::{configuration, rect_points, rectangle};
 
-/// A wedge-sculpted bottom whose raw vertical stock is misleadingly thick:
-/// the sloped underside eats into the pocket floor toward the rear.
-fn wedge_bottom(pocket_z: f64) -> (MechanicalConfiguration, CaseIR) {
+fn cnc_bottom() -> (MechanicalConfiguration, CaseIR) {
     let mut config = configuration("board");
     let mut process =
         crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 7.0);
@@ -20,17 +18,38 @@ fn wedge_bottom(pocket_z: f64) -> (MechanicalConfiguration, CaseIR) {
         7.0,
         vec![rectangle(0.0, 0.0, 50.0, 50.0)],
     );
+    body.body.ops = vec![BodyOp::Extrude {
+        id: "bottom-stock:0".into(),
+        outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
+        holes: vec![],
+        z_min: -4.0,
+        z_max: 3.0,
+        semantic: None,
+    }];
+    (config, body)
+}
+
+#[track_caller]
+fn check_bottom(config: &MechanicalConfiguration, body: CaseIR) -> Vec<Finding> {
+    let prepared = crate::case::prepare(&CaseAssemblyIR {
+        revision: 0,
+        bodies: vec![body],
+    })
+    .expect("prepares");
+    check(
+        config,
+        &crate::mechanical::empty_assembly(0, &[]),
+        &prepared,
+    )
+}
+
+/// A wedge-sculpted bottom whose raw vertical stock is misleadingly thick:
+/// the sloped underside eats into the pocket floor toward the rear.
+fn wedge_bottom(pocket_z: f64) -> (MechanicalConfiguration, CaseIR) {
+    let (config, mut body) = cnc_bottom();
     let theta = 10.0f64.to_radians();
     let (sin, cos) = theta.sin_cos();
-    body.body.ops = vec![
-        BodyOp::Extrude {
-            id: "bottom-stock:0".into(),
-            outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
-            holes: vec![],
-            z_min: -4.0,
-            z_max: 3.0,
-            semantic: None,
-        },
+    body.body.ops.extend([
         BodyOp::SubtractPrism {
             id: "battery-pocket".into(),
             ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
@@ -52,23 +71,14 @@ fn wedge_bottom(pocket_z: f64) -> (MechanicalConfiguration, CaseIR) {
             },
             semantic: Some(FeatureSemantic::TypingWedge),
         },
-    ];
+    ]);
     (config, body)
 }
 
 #[test]
 fn battery_pocket_floor_is_measured_perpendicular_to_the_typing_wedge() {
     let (config, body) = wedge_bottom(-2.7);
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: 0,
-        bodies: vec![body],
-    })
-    .expect("prepares");
-    let findings = check(
-        &config,
-        &crate::mechanical::empty_assembly(0, &[]),
-        &prepared,
-    );
+    let findings = check_bottom(&config, body);
     // The raw `z_min - base` stock is 1.3 mm and would pass, but the
     // perpendicular gap to the sloped underside is only ~0.64 mm.
     let finding = findings
@@ -82,16 +92,7 @@ fn battery_pocket_floor_is_measured_perpendicular_to_the_typing_wedge() {
 #[test]
 fn battery_pocket_with_thick_wedge_floor_passes() {
     let (config, body) = wedge_bottom(-1.0);
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: 0,
-        bodies: vec![body],
-    })
-    .expect("prepares");
-    let findings = check(
-        &config,
-        &crate::mechanical::empty_assembly(0, &[]),
-        &prepared,
-    );
+    let findings = check_bottom(&config, body);
     assert!(
         !findings
             .iter()
@@ -103,22 +104,7 @@ fn battery_pocket_with_thick_wedge_floor_passes() {
 /// A wedge-sculpted bottom whose battery pocket floor follows the sloped
 /// underside at `floor_stock` perpendicular distance.
 fn sloped_pocket_bottom(floor_stock: f64) -> (MechanicalConfiguration, CaseIR) {
-    let mut config = configuration("board");
-    let mut process =
-        crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 7.0);
-    process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-    process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-    process.constraints_version = JLC_VERSION.into();
-    config.part_processes = Some(vec![process]);
-    let mut body = crate::mechanical::profiles::plate_case_ir(
-        0,
-        "bottom",
-        "Bottom",
-        "board",
-        Some(-4.0),
-        7.0,
-        vec![rectangle(0.0, 0.0, 50.0, 50.0)],
-    );
+    let (config, mut body) = cnc_bottom();
     let theta = 10.0f64.to_radians();
     let (sin, cos) = theta.sin_cos();
     let origin = Vec3 {
@@ -136,15 +122,7 @@ fn sloped_pocket_bottom(floor_stock: f64) -> (MechanicalConfiguration, CaseIR) {
         y: origin.y - normal.y * floor_stock,
         z: origin.z - normal.z * floor_stock,
     };
-    body.body.ops = vec![
-        BodyOp::Extrude {
-            id: "bottom-stock:0".into(),
-            outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
-            holes: vec![],
-            z_min: -4.0,
-            z_max: 3.0,
-            semantic: None,
-        },
+    body.body.ops.extend([
         BodyOp::SubtractSlopedPocket {
             id: "battery-pocket".into(),
             ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
@@ -159,7 +137,7 @@ fn sloped_pocket_bottom(floor_stock: f64) -> (MechanicalConfiguration, CaseIR) {
             normal,
             semantic: Some(FeatureSemantic::TypingWedge),
         },
-    ];
+    ]);
     (config, body)
 }
 
@@ -193,16 +171,7 @@ fn battery_pocket_floor_is_constant_on_a_parallel_sloped_pocket() {
 #[test]
 fn sloped_battery_pocket_with_thick_floor_passes() {
     let (config, body) = sloped_pocket_bottom(1.2);
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: 0,
-        bodies: vec![body],
-    })
-    .expect("prepares");
-    let findings = check(
-        &config,
-        &crate::mechanical::empty_assembly(0, &[]),
-        &prepared,
-    );
+    let findings = check_bottom(&config, body);
     assert!(
         !findings
             .iter()
@@ -214,16 +183,7 @@ fn sloped_battery_pocket_with_thick_floor_passes() {
 #[test]
 fn sloped_battery_pocket_with_thin_floor_errors() {
     let (config, body) = sloped_pocket_bottom(0.5);
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: 0,
-        bodies: vec![body],
-    })
-    .expect("prepares");
-    let findings = check(
-        &config,
-        &crate::mechanical::empty_assembly(0, &[]),
-        &prepared,
-    );
+    let findings = check_bottom(&config, body);
     let finding = findings
         .iter()
         .find(|finding| finding.id == "mechanical:dfm:pocket-floor:bottom:opening:0")
@@ -240,41 +200,23 @@ fn sloped_pocket_requires_multi_setup() {
 
 #[test]
 fn horizontal_sloped_pocket_does_not_require_multi_setup() {
-    let mut body = crate::mechanical::profiles::plate_case_ir(
-        0,
-        "bottom",
-        "Bottom",
-        "board",
-        Some(-4.0),
-        7.0,
-        vec![rectangle(0.0, 0.0, 50.0, 50.0)],
-    );
-    body.body.ops = vec![
-        BodyOp::Extrude {
-            id: "bottom-stock:0".into(),
-            outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
-            holes: vec![],
-            z_min: -4.0,
-            z_max: 3.0,
-            semantic: None,
+    let (_, mut body) = cnc_bottom();
+    body.body.ops.push(BodyOp::SubtractSlopedPocket {
+        id: "battery-pocket".into(),
+        ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
+        z_max: 3.0,
+        floor_origin: Vec3 {
+            x: 25.0,
+            y: 10.0,
+            z: -2.0,
         },
-        BodyOp::SubtractSlopedPocket {
-            id: "battery-pocket".into(),
-            ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
-            z_max: 3.0,
-            floor_origin: Vec3 {
-                x: 25.0,
-                y: 10.0,
-                z: -2.0,
-            },
-            floor_normal: Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
-            },
-            semantic: Some(FeatureSemantic::BatteryPocket),
+        floor_normal: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: -1.0,
         },
-    ];
+        semantic: Some(FeatureSemantic::BatteryPocket),
+    });
     assert!(!rules::requires_multi_setup(&body.body));
 }
 
@@ -300,16 +242,7 @@ fn strict_cnc_plastic_battery_pocket_near_mount_bore_does_not_fail_web() {
             semantic: Some(FeatureSemantic::HeatSetInsert),
         },
     );
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: 0,
-        bodies: vec![body],
-    })
-    .expect("prepares");
-    let findings = check(
-        &config,
-        &crate::mechanical::empty_assembly(0, &[]),
-        &prepared,
-    );
+    let findings = check_bottom(&config, body);
     assert!(
         !findings.iter().any(|finding| {
             finding.id.starts_with("mechanical:dfm:web:bottom")
@@ -362,16 +295,7 @@ fn flat_low_rim_tray_battery_pocket_measures_floor_not_cavity_top() {
             semantic: Some(FeatureSemantic::BatteryPocket),
         },
     ];
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: 0,
-        bodies: vec![body],
-    })
-    .expect("prepares");
-    let findings = check(
-        &config,
-        &crate::mechanical::empty_assembly(0, &[]),
-        &prepared,
-    );
+    let findings = check_bottom(&config, body);
     assert!(
         !findings
             .iter()
