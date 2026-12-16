@@ -257,8 +257,6 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
         [PY, "scripts/check-core-tests.py"],
         [PY, "-B", "scripts/test-check-adr-index.py"],
         [PY, "scripts/check-adr-index.py"],
-        [PY, "-B", "scripts/test-check-old-css.py"],
-        [PY, "scripts/check-old-css.py"],
         [PY, "scripts/check-theme-contrast.py"],
         # Raw launches leak VDOMs across browser tests sharing one document.
         # Examples and web/src/ are exempt; it needs no browser or built site.
@@ -280,8 +278,6 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
     "case-live": (False, list(CASE_LIVE_SUITES)),
     "drag-smoke": (False, [DRAG_SMOKE]),
     "security": (False, [[PY, "-B", "scripts/security-audit.test.py"], [PY, "scripts/security-audit.py"]]),
-    # Fails while any .board-*, .m1-* selector or --wb-* variable remains (the final merge gate).
-    "old-css": (False, [[PY, "scripts/check-old-css.py", "--strict"]]),
     "deny": (False, [
         ["cargo", "deny", "--locked", "check", "licenses", "bans", "sources"],
         ["cargo", "deny", "--manifest-path", "cad/Cargo.toml", "--config", "cad/deny.toml",

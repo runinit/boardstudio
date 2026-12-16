@@ -12,7 +12,7 @@ fn prepare(ir: CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
 fn assembly(ops: Value) -> CaseAssemblyIR {
     serde_json::from_value(json!({"revision":1,"bodies":[{
         "revision":1,"contours":[],"body":{"id":"bottom","name":"Tray","boardId":"board","role":"bottom-case",
-            "thickness":2.0,"z":0.0,"wallHeight":8.0,"wallThickness":2.0,
+            "thickness":2.0,"z":0.0,"wallThickness":2.0,
             "ops":ops}
     }]}))
     .unwrap()

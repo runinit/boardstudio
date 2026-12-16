@@ -18,32 +18,6 @@
           "y": 18
         },
         "rotation": 37,
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -56,7 +30,39 @@
             "rotation": 13
           }
         ],
-        "partIds": []
+        "partIds": [],
+        "columnLayout": [
+          {
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
+          },
+          {
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
+          }
+        ]
       },
       "parts": [],
       "expected": [
@@ -194,32 +200,6 @@
           "y": 18
         },
         "rotation": 37,
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -241,6 +221,38 @@
           "matrix/fixture/r2c0",
           "matrix/fixture/r2c1",
           "matrix/fixture/r2c2"
+        ],
+        "columnLayout": [
+          {
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
+          },
+          {
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
+          }
         ]
       },
       "parts": [
@@ -485,32 +497,6 @@
         },
         "rotation": 37,
         "mirror": "x",
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -523,7 +509,39 @@
             "rotation": 13
           }
         ],
-        "partIds": []
+        "partIds": [],
+        "columnLayout": [
+          {
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
+          },
+          {
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
+          }
+        ]
       },
       "parts": [],
       "expected": [
@@ -662,32 +680,6 @@
         },
         "rotation": 37,
         "mirror": "x",
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -709,6 +701,38 @@
           "matrix/fixture/r2c0",
           "matrix/fixture/r2c1",
           "matrix/fixture/r2c2"
+        ],
+        "columnLayout": [
+          {
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
+          },
+          {
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
+          }
         ]
       },
       "parts": [
@@ -953,32 +977,6 @@
         },
         "rotation": 37,
         "mirror": "y",
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -991,7 +989,39 @@
             "rotation": 13
           }
         ],
-        "partIds": []
+        "partIds": [],
+        "columnLayout": [
+          {
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
+          },
+          {
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
+          }
+        ]
       },
       "parts": [],
       "expected": [
@@ -1130,32 +1160,6 @@
         },
         "rotation": 37,
         "mirror": "y",
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -1177,6 +1181,38 @@
           "matrix/fixture/r2c0",
           "matrix/fixture/r2c1",
           "matrix/fixture/r2c2"
+        ],
+        "columnLayout": [
+          {
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
+          },
+          {
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
+          }
         ]
       },
       "parts": [
@@ -1421,32 +1457,6 @@
           "y": 18
         },
         "rotation": 37,
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -1461,15 +1471,44 @@
         ],
         "partIds": [],
         "mirror": "none",
-        "columnOrigins": [
-          null,
+        "columnLayout": [
           {
-            "x": -2,
-            "y": -17
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
           },
           {
-            "x": 30,
-            "y": 4
+            "splayOrigin": {
+              "x": -2,
+              "y": -17
+            },
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splayOrigin": {
+              "x": 30,
+              "y": 4
+            },
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
           }
         ]
       },
@@ -1610,32 +1649,6 @@
           "y": 18
         },
         "rotation": 37,
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -1650,15 +1663,44 @@
         ],
         "partIds": [],
         "mirror": "x",
-        "columnOrigins": [
-          null,
+        "columnLayout": [
           {
-            "x": -2,
-            "y": -17
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
           },
           {
-            "x": 30,
-            "y": 4
+            "splayOrigin": {
+              "x": -2,
+              "y": -17
+            },
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splayOrigin": {
+              "x": 30,
+              "y": 4
+            },
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
           }
         ]
       },
@@ -1799,32 +1841,6 @@
           "y": 18
         },
         "rotation": 37,
-        "columnSplays": [
-          4,
-          15,
-          -8
-        ],
-        "columnStaggers": [
-          1,
-          -2,
-          3
-        ],
-        "rowOffsets": [
-          {
-            "x": 0,
-            "y": 0
-          },
-          {
-            "x": 2,
-            "y": -1
-          }
-        ],
-        "columnOffsets": [
-          {
-            "x": 1,
-            "y": 0
-          }
-        ],
         "cells": [
           {
             "row": 1,
@@ -1839,15 +1855,44 @@
         ],
         "partIds": [],
         "mirror": "y",
-        "columnOrigins": [
-          null,
+        "columnLayout": [
           {
-            "x": -2,
-            "y": -17
+            "offset": {
+              "x": 1,
+              "y": 0
+            },
+            "splay": 4,
+            "stagger": 1
           },
           {
-            "x": 30,
-            "y": 4
+            "splayOrigin": {
+              "x": -2,
+              "y": -17
+            },
+            "splay": 15,
+            "stagger": -2
+          },
+          {
+            "splayOrigin": {
+              "x": 30,
+              "y": 4
+            },
+            "splay": -8,
+            "stagger": 3
+          }
+        ],
+        "rowLayout": [
+          {
+            "offset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          {
+            "offset": {
+              "x": 2,
+              "y": -1
+            }
           }
         ]
       },

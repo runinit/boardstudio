@@ -1068,55 +1068,6 @@ fn production_enabled_deleted_and_omitted_keys_carry_into_later_keys() {
     }
 }
 
-/// The captured oracle predates grouped layout records, so the fixture keeps its legacy
-/// per-axis arrays and this adapter rewrites them as column and row records.
-fn grouped_from_legacy(mut matrix: Value) -> Value {
-    use serde_json::{Map, json};
-    let object = matrix.as_object_mut().unwrap();
-    let mut take = |key: &str| match object.remove(key) {
-        Some(Value::Array(items)) => items,
-        _ => vec![],
-    };
-    let (offsets, origins, splays, staggers) = (
-        take("columnOffsets"),
-        take("columnOrigins"),
-        take("columnSplays"),
-        take("columnStaggers"),
-    );
-    let row_offsets = take("rowOffsets");
-    let columns = [&offsets, &origins, &splays, &staggers]
-        .iter()
-        .map(|items| items.len())
-        .max()
-        .unwrap();
-    let record = |fields: Vec<(&str, Option<&Value>)>| {
-        let mut out = Map::new();
-        for (key, value) in fields {
-            if let Some(value) = value.filter(|value| !value.is_null()) {
-                out.insert(key.into(), value.clone());
-            }
-        }
-        Value::Object(out)
-    };
-    let column_layout: Vec<_> = (0..columns)
-        .map(|i| {
-            record(vec![
-                ("offset", offsets.get(i)),
-                ("splayOrigin", origins.get(i)),
-                ("splay", splays.get(i)),
-                ("stagger", staggers.get(i)),
-            ])
-        })
-        .collect();
-    let row_layout: Vec<_> = row_offsets
-        .iter()
-        .map(|offset| record(vec![("offset", Some(offset))]))
-        .collect();
-    object.insert("columnLayout".into(), json!(column_layout));
-    object.insert("rowLayout".into(), json!(row_layout));
-    matrix
-}
-
 /// The 17a-regenerated oracle fixture, opened through Core's public path: every cell's
 /// member id, row, column, enabled flag and pose must match, for none, x and y mirror
 /// modes. Saved-pose cases give each existing part a distinct pose, so an exact match
@@ -1132,7 +1083,7 @@ fn saved_poses_and_member_ids_of_existing_parts_are_read_in_every_mirror_mode() 
     let mut saved_cases = 0;
     for case in cases {
         let name = case["name"].as_str().unwrap();
-        let mut matrix = grouped_from_legacy(case["matrix"].clone());
+        let mut matrix = case["matrix"].clone();
         matrix["boardId"] = json!("board");
         let parts = case["parts"].as_array().unwrap();
         if !parts.is_empty() {

@@ -126,10 +126,6 @@ the parallel `case-live` and `case-placement` suites always run on CI and auto-t
 invoked explicitly with `python3 scripts/check.py --with-case-live` (inside a full check) or
 `python3 scripts/check.py case-live` (standalone).
 
-**Old-CSS count.** The `repo` step reports how many `.board-*` and `.m1-*` selectors and `--wb-*` variables
-remain under `web/` (distinct names, build output skipped) and never fails on them. `python3 scripts/check.py old-css`
-(or `python3 scripts/check-old-css.py --strict`) fails while any remain; it is not in the default run and gates the
-final merge to `dev` only.
 Workbench Theme tokens and Tailwind utilities live in `web/tailwind.css`; document defaults,
 fonts, and shared finding outlines live in `web/assets/workbench-base.css`.
 

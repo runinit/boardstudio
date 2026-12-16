@@ -822,42 +822,6 @@ fn wide_keys_with_no_qualified_stabilizer_keep_the_switch_cutout() {
 }
 
 #[test]
-fn auto_mechanical_remains_active_even_when_legacy_case_bodies_present() {
-    use crate::mechanical::{MechanicalChange, MechanicalEdit, edit};
-    let mut fixture =
-        serde_json::to_value(bare_switch_board(Some("ceoloide/switch_mx"), 2)).unwrap();
-    fixture["formatVersion"] = serde_json::json!(9);
-    fixture["caseBodies"] = serde_json::json!([{
-        "id": "legacy-plate", "name": "Authored plate", "boardId": "board",
-        "kind": "plate", "thickness": 1.5, "clearance": 0.0
-    }]);
-    let mut doc: ProjectDoc = serde_json::from_value(fixture).unwrap();
-    let target = MechanicalTarget::Board {
-        board_id: "board".into(),
-    };
-    let (effective, _) = effective_document(&doc, &target).unwrap();
-    assert!(effective.mechanical.is_some());
-    assert!(effective_inputs(&doc, &[], &target).is_ok());
-    edit::apply(
-        &mut doc,
-        &[],
-        &MechanicalEdit {
-            target: target.clone(),
-            change: MechanicalChange::Enable,
-            mounting_hole: Some(Box::new(mounting_hole_template())),
-        },
-    )
-    .unwrap();
-    assert!(
-        effective_document(&doc, &target)
-            .unwrap()
-            .0
-            .mechanical
-            .is_some()
-    );
-}
-
-#[test]
 fn unrelated_edits_leave_wireless_battery_placement_derived() {
     use crate::mechanical::{MechanicalChange, MechanicalEdit, edit};
     use boardstudio_model::mechanical::change::MechanicalDimension;

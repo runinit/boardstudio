@@ -104,18 +104,9 @@ fn build_request(
         });
     }
     let configured_bindings = legacy_bindings(document, plan);
-    let legacy_sensor_ids = legacy_encoder_ids(plan, peripheral_plan);
-    let profiled = legacy_sensor_ids.is_none();
-    let peripherals = peripheral_firmware(
-        &legacy_plan(plan, profiled),
-        legacy_sensor_ids.clone().unwrap_or_default(),
-    )?;
+    let peripherals = peripheral_firmware(plan)?;
     let (hardware, module_encoders) = firmware_hardware(document, plan)?;
-    let encoders = if profiled {
-        profiled_encoders(plan, &module_encoders)
-    } else {
-        Vec::new()
-    };
+    let encoders = profiled_encoders(plan, &module_encoders);
     let qualification = firmware_qualification(document, plan);
     let transport_value = split_transport(transport);
     let [uart_tx, uart_rx] = wired_uart_pins(plan, transport, ["split-tx", "split-rx"]);
@@ -127,7 +118,6 @@ fn build_request(
                 transport,
                 transport_value.clone(),
                 plan.row_pins.len(),
-                legacy_sensor_ids,
             )
         })
         .transpose()?;
@@ -175,21 +165,6 @@ fn build_request(
         .map(|diagnostic| diagnostic.message.clone())
         .collect();
     Ok((request, warnings))
-}
-
-fn legacy_encoder_ids(
-    plan: &ElectricalPlan,
-    peripheral_plan: Option<&ElectricalPlan>,
-) -> Option<Vec<String>> {
-    let encoders = plan
-        .peripherals
-        .iter()
-        .chain(peripheral_plan.into_iter().flat_map(|p| &p.peripherals))
-        .filter(|item| item.kind == "encoder");
-    encoders
-        .clone()
-        .any(|item| item.rotary.is_none())
-        .then(|| encoders.map(|item| item.part_id.clone()).collect())
 }
 
 fn profiled_encoders(
@@ -342,7 +317,6 @@ fn build_split_peripheral_request(
     transport: HardwareTransport,
     transport_value: Option<SplitTransport>,
     matrix_row_offset: usize,
-    legacy_sensor_ids: Option<Vec<String>>,
 ) -> Result<Box<FirmwareRequest>, String> {
     let mut unibody = document.clone();
     let mut hardware = unibody.hardware.take().unwrap_or_default();
@@ -350,11 +324,6 @@ fn build_split_peripheral_request(
     hardware.transport = HardwareTransport::None;
     unibody.hardware = Some(hardware);
     let (mut request, _) = build_request(&unibody, plan, None, HardwareTransport::None)?;
-    let legacy = peripheral_firmware(
-        &legacy_plan(plan, legacy_sensor_ids.is_none()),
-        legacy_sensor_ids.unwrap_or_default(),
-    )?;
-    request.peripheral_overlays = legacy.overlays;
     request.transport = transport_value;
     request.matrix_row_offset = matrix_row_offset;
     [request.uart_tx, request.uart_rx] = wired_uart_pins(plan, transport, ["split-rx", "split-tx"]);
@@ -379,15 +348,6 @@ fn validate_plan(plan: &ElectricalPlan) -> Result<(), String> {
     } else {
         Err(failures.join("; "))
     }
-}
-
-fn legacy_plan(plan: &ElectricalPlan, profiled: bool) -> Cow<'_, ElectricalPlan> {
-    if !profiled || !plan.peripherals.iter().any(|item| item.kind == "encoder") {
-        return Cow::Borrowed(plan);
-    }
-    let mut legacy = plan.clone();
-    legacy.peripherals.retain(|item| item.kind != "encoder");
-    Cow::Owned(legacy)
 }
 
 /// Preview the selected board's portion of a ZMK layer in firmware scan order.
@@ -630,10 +590,7 @@ struct PeripheralFirmware {
     overlays: Vec<String>,
     config: Vec<String>,
 }
-fn peripheral_firmware(
-    plan: &ElectricalPlan,
-    sensor_ids: Vec<String>,
-) -> Result<PeripheralFirmware, String> {
+fn peripheral_firmware(plan: &ElectricalPlan) -> Result<PeripheralFirmware, String> {
     let displays = plan
         .peripherals
         .iter()
@@ -678,12 +635,6 @@ fn peripheral_firmware(
                     .map(str::to_owned),
                 );
             }
-            "encoder" => {
-                result.overlays.push(encoder_overlay(plan, item)?);
-                result.config.extend(
-                    ["CONFIG_EC11=y", "CONFIG_EC11_TRIGGER_GLOBAL_THREAD=y"].map(str::to_owned),
-                );
-            }
             "rgb" => {
                 if plan
                     .peripherals
@@ -705,28 +656,13 @@ fn peripheral_firmware(
                     .map(str::to_owned),
                 );
             }
-            "split" | "power-switch" | "reset" | "battery" | "press" | "vik" => {}
+            "encoder" | "split" | "power-switch" | "reset" | "battery" | "press" | "vik" => {}
             unsupported => {
                 return Err(format!(
                     "No source-verified firmware profile for {unsupported}"
                 ));
             }
         }
-    }
-    for id in sensor_ids.iter().filter(|id| {
-        !plan
-            .peripherals
-            .iter()
-            .any(|item| item.kind == "encoder" && &item.part_id == *id)
-    }) {
-        result.overlays.push(format!(
-            "/ {{ {}: {} {{ compatible = \"alps,ec11\"; status = \"disabled\"; }}; }};",
-            encoder_label(id),
-            encoder_label(id)
-        ));
-    }
-    if !sensor_ids.is_empty() {
-        result.overlays.push(format!("/ {{ sensors {{ compatible = \"zmk,keymap-sensors\"; sensors = <{}>; triggers-per-rotation = <20>; }}; }};", sensor_ids.iter().map(|id| format!("&{}", encoder_label(id))).collect::<Vec<_>>().join(" ")));
     }
     let mut seen = std::collections::BTreeSet::new();
     result.config.retain(|value| seen.insert(value.clone()));
@@ -796,15 +732,6 @@ fn gpio_spec(gpio: &str) -> Result<String, String> {
     let (port, number) = parse_gpio(gpio)?;
     Ok(format!("&gpio{port} {number} GPIO_ACTIVE_HIGH"))
 }
-fn encoder_label(id: &str) -> String {
-    format!(
-        "encoder_{}",
-        id.as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    )
-}
 fn i2c_overlay(
     plan: &ElectricalPlan,
     peripheral: &PeripheralRequirement,
@@ -828,19 +755,6 @@ fn spi_overlay(
     let (sck_port, sck_pin) = parse_gpio(&sck)?;
     Ok(format!(
         "&spi1 {{ status = \"okay\"; pinctrl-0 = <&boardstudio_spi>; pinctrl-names = \"default\"; cs-gpios = <{cs}>; nice_view: ls0xx@0 {{ compatible = \"sharp,ls0xx\"; spi-max-frequency = <1000000>; reg = <0>; width = <160>; height = <68>; }}; }}; &pinctrl {{ boardstudio_spi: boardstudio_spi {{ group1 {{ psels = <NRF_PSEL(SPIM_MOSI, {mosi_port}, {mosi_pin})>, <NRF_PSEL(SPIM_SCK, {sck_port}, {sck_pin})>; }}; }}; }}; / {{ chosen {{ zephyr,display = &nice_view; }}; }};"
-    ))
-}
-fn encoder_overlay(
-    plan: &ElectricalPlan,
-    peripheral: &PeripheralRequirement,
-) -> Result<String, String> {
-    let mut a = gpio_spec(&role_pin(plan, peripheral, "A", "encoder/A")?)?;
-    let mut b = gpio_spec(&role_pin(plan, peripheral, "C", "encoder/C")?)?;
-    a = a.replace("GPIO_ACTIVE_HIGH", "(GPIO_ACTIVE_HIGH | GPIO_PULL_UP)");
-    b = b.replace("GPIO_ACTIVE_HIGH", "(GPIO_ACTIVE_HIGH | GPIO_PULL_UP)");
-    let name = encoder_label(&peripheral.part_id);
-    Ok(format!(
-        "/ {{ {name}: {name} {{ compatible = \"alps,ec11\"; status = \"okay\"; a-gpios = <{a}>; b-gpios = <{b}>; steps = <80>; }}; }};"
     ))
 }
 fn rgb_overlay(

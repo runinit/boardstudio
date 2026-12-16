@@ -16,15 +16,15 @@ pub(super) fn prepare(request: &mut FirmwareRequest) -> Result<(), String> {
         .chain(request.peripheral.iter().flat_map(|p| p.encoders.iter()))
         .cloned()
         .collect::<Vec<_>>();
-    if all.is_empty() {
-        return Ok(());
-    }
     let ids = request
         .encoder_ids
         .iter()
         .chain(request.peripheral.iter().flat_map(|p| p.encoder_ids.iter()))
         .cloned()
         .collect::<Vec<_>>();
+    if all.is_empty() && ids.is_empty() {
+        return Ok(());
+    }
     let mut unique = BTreeSet::new();
     if ids.len() > 128
         || ids

@@ -329,68 +329,66 @@ fn split_profiled_encoders_keep_each_plans_identity_and_gpio() {
 }
 
 #[test]
-fn mixed_encoder_profile_failure_is_not_replaced_by_empty_peripheral_overlays() {
+fn unprofiled_encoder_does_not_synthesize_legacy_overlay() {
     let document = document();
     let central = encoder_plan("left-knob", "P0.02", "P0.03", None);
-    // This reviewed rotary profile is valid by itself, but cannot use the legacy
-    // EC11 C-terminal overlay required by a mixed legacy/profiled split.
     let peripheral = encoder_plan("right-knob", "P0.12", "P0.13", Some("D"));
-    super::firmware_request(&document, &peripheral, None).expect(
-        "the recursive profiled peripheral request succeeds before the outer legacy override",
+    let (request, _) = super::firmware_request(&document, &central, Some(&peripheral))
+        .expect("adapter keeps the unprofiled encoder id without inventing a profile");
+    assert_eq!(request.encoder_ids, ["left-knob"]);
+    assert!(
+        request.encoders.is_empty(),
+        "unprofiled encoders produce no profiled encoder entries"
     );
-    let error = super::firmware_request(&document, &central, Some(&peripheral))
-        .expect_err("React throws when the outer peripheral legacy overlay cannot be built");
+    let text = request.peripheral_overlays.join("\n");
+    assert!(
+        !text.contains("triggers-per-rotation = <20>"),
+        "no hardcoded legacy triggers-per-rotation overlay is synthesized: {text}"
+    );
+    assert!(
+        !text.contains("steps = <80>"),
+        "no hardcoded legacy steps overlay is synthesized: {text}"
+    );
     assert_eq!(
-        error,
-        "No resolved GPIO for peripheral function right-knob/encoder/C"
+        boardstudio_core_engine::firmware::generate(&request)
+            .expect_err("engine generation fails explicitly for the unprofiled encoder"),
+        "Missing rotary profile for left-knob"
     );
 }
 
 #[test]
-fn legacy_encoder_uses_resolved_c_terminal_and_shared_sensor_overlay_order() {
+fn unprofiled_split_encoders_fail_without_legacy_sensors_overlay() {
     let mut document = document();
     document.hardware.as_mut().unwrap().transport = HardwareTransport::Wireless;
-    let legacy = |id: &str| {
-        let mut value = encoder_plan(id, "P0.02", "P0.03", None);
-        // Exact mapping from React firmwareHandoff.test.ts split legacy fixture:
-        // terminal C is encoder-b; it is not the optional B terminal or encoder/C fallback.
-        value.peripherals[0].gpio_terminals = vec![
-            ("A".into(), "encoder-a".into()),
-            ("C".into(), "encoder-b".into()),
-        ];
-        value.peripheral_pins = BTreeMap::from([
-            ("encoder-a".into(), "P0.02".into()),
-            ("encoder-b".into(), "P0.03".into()),
-        ]);
-        value
-    };
-    let (request, _) =
-        super::firmware_request(&document, &legacy("left-knob"), Some(&legacy("right-knob")))
-            .expect("source-matched legacy C terminal is supported");
+    let (request, _) = super::firmware_request(
+        &document,
+        &encoder_plan("left-knob", "P0.02", "P0.03", None),
+        Some(&encoder_plan("right-knob", "P0.02", "P0.03", None)),
+    )
+    .expect("adapter keeps both unprofiled encoder ids without inventing profiles");
     assert_eq!(request.encoder_ids, ["left-knob"]);
-    let peer = request.peripheral.unwrap();
+    assert!(request.encoders.is_empty());
+    let peer = request.peripheral.as_deref().expect("peripheral request");
     assert_eq!(peer.encoder_ids, ["right-knob"]);
-    let sensors = |overlays: &[String]| {
-        overlays
-            .iter()
-            .find(|row| row.contains("zmk,keymap-sensors"))
-            .cloned()
-            .unwrap()
-    };
-    assert_eq!(
-        sensors(&request.peripheral_overlays),
-        sensors(&peer.peripheral_overlays)
-    );
+    assert!(peer.encoders.is_empty());
     for overlays in [&request.peripheral_overlays, &peer.peripheral_overlays] {
         let text = overlays.join("\n");
-        let b_pin = text
-            .lines()
-            .find(|line| line.contains("b-gpios"))
-            .expect("the sensor overlay wires the B pin");
-        assert!(b_pin.contains("GPIO_PULL_UP"), "the B pin is pulled up");
         assert!(
-            text.contains("disabled"),
-            "the stock sensor node is disabled"
+            !text.contains("triggers-per-rotation = <20>"),
+            "no hardcoded legacy triggers-per-rotation overlay is synthesized: {text}"
+        );
+        assert!(
+            !text.contains("steps = <80>"),
+            "no hardcoded legacy steps overlay is synthesized: {text}"
+        );
+        assert!(
+            !text.contains("zmk,keymap-sensors"),
+            "no legacy shared sensors overlay is synthesized: {text}"
         );
     }
+    assert_eq!(
+        boardstudio_core_engine::firmware::generate(&request)
+            .expect_err("engine generation fails explicitly for the unprofiled encoders"),
+        "Missing rotary profile for left-knob"
+    );
 }

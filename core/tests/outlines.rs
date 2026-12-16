@@ -17,7 +17,7 @@ fn document() -> ProjectDoc {
             "pose":{"at":{"x":(i%3) as f64*19.05,"y":(i/3) as f64*19.05},"rotation":0},"side":"front"})).collect::<Vec<_>>(),
         "outline":[{"id":"edge","kind":"part-envelope","partIds":(0..9).map(|i|format!("k{i}")).collect::<Vec<_>>(),"margin":4,"operation":"add"}],
         "boards":[{"id":"board","name":"Board","partIds":(0..9).map(|i|format!("k{i}")).collect::<Vec<_>>(),"outlineIds":["edge"],"netIds":[],"thickness":1.6}],
-        "nets":[],"constraints":[],"matrices":[],"caseBodies":[],"assets":[],"materials":[]
+        "nets":[],"constraints":[],"matrices":[],"assets":[],"materials":[]
     })).unwrap()
 }
 fn matrix_document() -> ProjectDoc {

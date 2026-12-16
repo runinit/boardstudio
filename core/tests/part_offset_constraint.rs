@@ -509,7 +509,7 @@ fn dragging_the_authority_retunes_a_saved_linked_target() {
             {"id": "beta", "name": "Beta", "partIds": [],
              "outlineIds": [], "netIds": [], "thickness": 1.6}
         ],
-        "caseBodies": [], "materials": [], "assets": [],
+        "materials": [], "assets": [],
         "definitions": [{"id": "d", "name": "Fixture", "kind": "custom", "pads": [], "courtyard": []}],
         "parts": [
             {"id": "source", "definitionId": "d", "reference": "S1", "side": "front",

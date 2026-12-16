@@ -44,7 +44,7 @@ pub(super) fn pair_doc() -> ProjectDoc {
             "cells": [{"row": 0, "column": 0, "enabled": true, "assemblies": []}]
         }],
         "layouts": [], "nets": [], "outline": [],
-        "boardOutlines": [], "caseBodies": [], "materials": [], "assets": [],
+        "boardOutlines": [], "materials": [], "assets": [],
         "scripts": [], "constraints": []
     }))
     .unwrap();
