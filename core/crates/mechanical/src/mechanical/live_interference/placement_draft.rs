@@ -3319,6 +3319,15 @@ impl PlacementEvaluator {
         {
             return None;
         }
+        let battery_obstacle = |label: &str, deficit_mm: f64, at: Vec2, z: f64| PlacementObstacle {
+            blocker_id: BATTERY_ITEM_ID.into(),
+            kind: PlacementObstacleKind::Battery,
+            label: label.into(),
+            deficit_mm,
+            near: false,
+            qualitative: false,
+            marker_pose: MarkerPose { at, z },
+        };
         let (keepout_points, z_band) = snapshot
             .keepouts
             .iter()
@@ -3336,15 +3345,7 @@ impl PlacementEvaluator {
             } else {
                 snapshot.pcb_bottom
             };
-            return Some(PlacementObstacle {
-                blocker_id: BATTERY_ITEM_ID.into(),
-                kind: PlacementObstacleKind::Battery,
-                label: "battery".into(),
-                deficit_mm: (-gap).max(1e-3),
-                near: false,
-                qualitative: false,
-                marker_pose: MarkerPose { at: marker, z },
-            });
+            return Some(battery_obstacle("battery", (-gap).max(1e-3), marker, z));
         }
         if let Some(config) = snapshot.config.as_ref()
             && (battery.recess_in_floor || battery.recess_in_wedge)
@@ -3367,18 +3368,12 @@ impl PlacementEvaluator {
                 } else {
                     (radius - dist).max(1e-3)
                 };
-                return Some(PlacementObstacle {
-                    blocker_id: BATTERY_ITEM_ID.into(),
-                    kind: PlacementObstacleKind::Battery,
-                    label: "battery pocket".into(),
+                return Some(battery_obstacle(
+                    "battery pocket",
                     deficit_mm,
-                    near: false,
-                    qualitative: false,
-                    marker_pose: MarkerPose {
-                        at: marker,
-                        z: (pocket_z.0 + pocket_z.1) / 2.0,
-                    },
-                });
+                    marker,
+                    (pocket_z.0 + pocket_z.1) / 2.0,
+                ));
             }
         }
         None

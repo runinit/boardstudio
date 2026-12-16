@@ -1,5 +1,5 @@
 //! Continuous magnetic rail placement and reset changes.
-use super::super::validation::upsert_item;
+use super::super::validation::{upsert_item, validate_anchored_placement};
 use crate::model::*;
 use boardstudio_model::mechanical::change::{MagneticRailChange, MechanicalChange};
 
@@ -23,44 +23,15 @@ fn validate_rail_anchors(rails: &[MagneticRailAnchor]) -> Result<(), String> {
     }
     let mut ids = std::collections::HashSet::new();
     for rail in rails {
-        if rail.id.is_empty() {
-            return Err("The magnetic rail id must not be empty.".into());
-        }
-        if !ids.insert(rail.id.as_str()) {
-            return Err(format!("Duplicate magnetic rail id {:?}.", rail.id));
-        }
-        if rail.region_id.trim().is_empty() {
-            return Err(format!(
-                "Magnetic rail {:?} needs a non-empty region association.",
-                rail.id
-            ));
-        }
-        if rail.outline_key.trim().is_empty() {
-            return Err(format!(
-                "Magnetic rail {:?} needs a non-empty outline association.",
-                rail.id
-            ));
-        }
-        if !rail.anchor.is_finite() {
-            return Err(format!(
-                "Magnetic rail {:?} anchor must be finite (got {}).",
-                rail.id, rail.anchor
-            ));
-        }
-        if !(0.0..=1.0).contains(&rail.anchor) {
-            return Err(format!(
-                "Magnetic rail {:?} anchor ({}) must be within [0, 1].",
-                rail.id, rail.anchor
-            ));
-        }
-        if let Some(length) = rail.length
-            && (!length.is_finite() || length <= 0.0)
-        {
-            return Err(format!(
-                "Magnetic rail {:?} length ({length}) must be finite and positive.",
-                rail.id
-            ));
-        }
+        validate_anchored_placement(
+            true,
+            &rail.id,
+            &rail.region_id,
+            &rail.outline_key,
+            rail.anchor,
+            rail.length,
+            &mut ids,
+        )?;
     }
     Ok(())
 }

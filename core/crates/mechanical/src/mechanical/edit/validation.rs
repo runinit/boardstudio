@@ -99,46 +99,80 @@ pub(super) fn validate_gasket_anchor_selection(
     }
     Ok(())
 }
+/// Shared identity, region, anchor, and length checks for gasket supports
+/// (`is_rail = false`) and magnetic rails (`is_rail = true`). Error prose
+/// matches the previous per-kind validators.
+pub(super) fn validate_anchored_placement(
+    is_rail: bool,
+    id: &str,
+    region_id: &str,
+    outline_key: &str,
+    anchor: f64,
+    length: Option<f64>,
+    ids: &mut std::collections::HashSet<String>,
+) -> Result<(), String> {
+    let (display, lower) = if is_rail {
+        ("Magnetic rail", "magnetic rail")
+    } else {
+        ("Gasket support", "gasket support")
+    };
+    if id.is_empty() {
+        return Err(format!("The {lower} id must not be empty."));
+    }
+    if !ids.insert(id.to_owned()) {
+        return Err(format!("Duplicate {lower} id {id:?}."));
+    }
+    for (value, association) in [(region_id, "region"), (outline_key, "outline")] {
+        if value.trim().is_empty() {
+            return Err(format!(
+                "{display} {id:?} needs a non-empty {association} association."
+            ));
+        }
+    }
+    if !anchor.is_finite() {
+        if is_rail {
+            return Err(format!(
+                "Magnetic rail {id:?} anchor must be finite (got {anchor})."
+            ));
+        }
+        return Err(format!(
+            "{display} {id:?} anchor ({anchor}) must be within [0, 1]."
+        ));
+    }
+    if !(0.0..=1.0).contains(&anchor) {
+        return Err(format!(
+            "{display} {id:?} anchor ({anchor}) must be within [0, 1]."
+        ));
+    }
+    // Saved placements may carry non-standard (legacy or imported) lengths; a
+    // position-only drag must not reject them. Standard cut lengths are enforced
+    // only when the length itself is edited (`validate_dimension`).
+    if let Some(length) = length
+        && (!length.is_finite() || length <= 0.0)
+    {
+        return Err(if is_rail {
+            format!("Magnetic rail {id:?} length ({length}) must be finite and positive.")
+        } else {
+            format!("Gasket support {id:?} length: must be finite and positive.")
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn validate_gasket_support_anchors(
     anchors: &[MechanicalGasketAnchor],
 ) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for anchor in anchors {
-        if anchor.id.is_empty() {
-            return Err("The gasket support id must not be empty.".into());
-        }
-        if !ids.insert(&anchor.id) {
-            return Err(format!("Duplicate gasket support id {:?}.", anchor.id));
-        }
-        if anchor.region_id.trim().is_empty() {
-            return Err(format!(
-                "Gasket support {:?} needs a non-empty region association.",
-                anchor.id
-            ));
-        }
-        if anchor.outline_key.trim().is_empty() {
-            return Err(format!(
-                "Gasket support {:?} needs a non-empty outline association.",
-                anchor.id
-            ));
-        }
-        if !anchor.anchor.is_finite() || !(0.0..=1.0).contains(&anchor.anchor) {
-            return Err(format!(
-                "Gasket support {:?} anchor ({}) must be within [0, 1].",
-                anchor.id, anchor.anchor
-            ));
-        }
-        // Saved placements may carry non-standard (legacy or imported) lengths; a
-        // position-only drag must not reject them. Standard cut lengths are enforced
-        // only when the length itself is edited (`validate_dimension`).
-        if let Some(length) = anchor.length
-            && (!length.is_finite() || length <= 0.0)
-        {
-            return Err(format!(
-                "Gasket support {:?} length: must be finite and positive.",
-                anchor.id
-            ));
-        }
+        validate_anchored_placement(
+            false,
+            &anchor.id,
+            &anchor.region_id,
+            &anchor.outline_key,
+            anchor.anchor,
+            anchor.length,
+            &mut ids,
+        )?;
         if let Some(width) = anchor.width
             && !(width.is_finite() && width >= 0.5)
         {

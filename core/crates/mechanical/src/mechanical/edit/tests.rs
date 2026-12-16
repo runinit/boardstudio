@@ -2543,12 +2543,7 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         ));
     });
 
-    let left_ids: Vec<String> = instance_config(&doc, "left")
-        .effective_closure_mounts()
-        .unwrap()
-        .into_iter()
-        .map(|m| m.mount.id)
-        .collect();
+    let left_ids = left_closure_ids(&doc);
     assert!(!left_ids.contains(&reserved_auto_id), "{left_ids:?}");
     assert!(
         !left_ids.contains(&format!("{reserved_auto_id}_2")),

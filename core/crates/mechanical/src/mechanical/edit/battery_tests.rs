@@ -37,6 +37,17 @@ fn mx() -> PartDefinition {
     definition
 }
 
+fn hole_mount(id: &str, at: Vec2, hole_diameter: f64, boss_diameter: Option<f64>) -> Mount {
+    Mount {
+        id: id.into(),
+        at,
+        kind: MountKind::Hole,
+        hole_diameter,
+        boss_diameter,
+        height: None,
+    }
+}
+
 /// A board whose outline islands never cover the origin, with one hotswap switch
 /// at each island's center so the old origin-pinned envelope could fit nowhere.
 fn outlined(islands: &[(f64, f64)], mechanical: Option<MechanicalConfiguration>) -> ProjectDoc {
@@ -381,6 +392,23 @@ fn stored_battery(document: &mut ProjectDoc) -> &mut MechanicalBattery {
         .unwrap()
 }
 
+#[track_caller]
+fn assert_under_controller_rejects(
+    document: &mut ProjectDoc,
+    target: &MechanicalTarget,
+    part_id: &str,
+    expected: &str,
+) {
+    stored_battery(document).placement = BatteryPlacement::UnderController {
+        part_id: part_id.into(),
+    };
+    assert!(
+        edit(document, target, SetCableWidth(2.0))
+            .unwrap_err()
+            .contains(expected)
+    );
+}
+
 #[test]
 fn battery_refit_preserves_placement_and_rejects_missing_targets() {
     let target = board_target();
@@ -392,14 +420,7 @@ fn battery_refit_preserves_placement_and_rejects_missing_targets() {
     stored_battery(&mut document).placement = placement.clone();
     let sized = edit(&mut document, &target, SetPreset(Some("302025".into()))).unwrap();
     assert_eq!(sized.placement, placement);
-    stored_battery(&mut document).placement = BatteryPlacement::UnderController {
-        part_id: "missing".into(),
-    };
-    assert!(
-        edit(&mut document, &target, SetCableWidth(2.0))
-            .unwrap_err()
-            .contains("missing")
-    );
+    assert_under_controller_rejects(&mut document, &target, "missing", "missing");
 }
 
 #[test]
@@ -408,27 +429,13 @@ fn under_controller_rejects_non_controller_and_other_board_targets() {
     let mut document = controller_board();
     enable_battery(&mut document, &target);
     // A switch part is placed but offers no socket corridor.
-    stored_battery(&mut document).placement = BatteryPlacement::UnderController {
-        part_id: "key-0".into(),
-    };
-    assert!(
-        edit(&mut document, &target, SetCableWidth(2.0))
-            .unwrap_err()
-            .contains("not a controller")
-    );
+    assert_under_controller_rejects(&mut document, &target, "key-0", "not a controller");
     // A controller owned by another board fails same-board ownership.
     document
         .boards
         .push(board("other", vec!["mcu".into()], 1.6));
     document.boards[0].part_ids.retain(|id| id != "mcu");
-    stored_battery(&mut document).placement = BatteryPlacement::UnderController {
-        part_id: "mcu".into(),
-    };
-    assert!(
-        edit(&mut document, &target, SetCableWidth(2.0))
-            .unwrap_err()
-            .contains("must share a board")
-    );
+    assert_under_controller_rejects(&mut document, &target, "mcu", "must share a board");
 }
 
 #[test]
@@ -698,14 +705,7 @@ fn the_search_never_overlaps_a_stored_closure_mount() {
     configuration.closure_mounts = None;
     let mut document = outlined(&[(120.0, 90.0)], Some(configuration.clone()));
     let first = enable_battery(&mut document, &target);
-    let mount = Mount {
-        id: "closure-a".into(),
-        at: first.at,
-        kind: MountKind::Hole,
-        hole_diameter: 3.0,
-        boss_diameter: Some(6.0),
-        height: None,
-    };
+    let mount = hole_mount("closure-a", first.at, 3.0, Some(6.0));
     configuration.closure_mounts = Some(vec![ClosureMount::new(
         ClosureMountKind::Screw,
         mount.clone(),
@@ -852,14 +852,7 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
 
     let mut screws_clean = gasket_doc_with(CaseClosureSpec::default_screws(), None);
     let screws_baseline = enable_battery(&mut screws_clean, &target);
-    let stale_magnet = Mount {
-        id: "magnet:outline-0:0".into(),
-        at: screws_baseline.at,
-        kind: MountKind::Hole,
-        hole_diameter: 3.1,
-        boss_diameter: Some(5.5),
-        height: None,
-    };
+    let stale_magnet = hole_mount("magnet:outline-0:0", screws_baseline.at, 3.1, Some(5.5));
     let mut screws_stale = gasket_doc_with(
         CaseClosureSpec::default_screws(),
         Some(vec![ClosureMount::new(
@@ -884,14 +877,7 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         screws_assembly.diagnostics
     );
 
-    let invalid_stale_magnet = Mount {
-        id: "magnet:outline-0:0".into(),
-        at: screws_baseline.at,
-        kind: MountKind::Hole,
-        hole_diameter: 0.0,
-        boss_diameter: None,
-        height: None,
-    };
+    let invalid_stale_magnet = hole_mount("magnet:outline-0:0", screws_baseline.at, 0.0, None);
     let mut screws_zero_diam = gasket_doc_with(
         CaseClosureSpec::default_screws(),
         Some(vec![ClosureMount::new(
@@ -913,14 +899,7 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
 
     let mut magnets_clean = gasket_doc_with(magnets_spec.clone(), None);
     let magnets_baseline = enable_battery(&mut magnets_clean, &target);
-    let stale_screw = Mount {
-        id: "closure:outline-0:0".into(),
-        at: magnets_baseline.at,
-        kind: MountKind::Hole,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.8),
-        height: None,
-    };
+    let stale_screw = hole_mount("closure:outline-0:0", magnets_baseline.at, 2.2, Some(4.8));
     let stale_auto_closure = Mount {
         id: "auto-closure/left-front".into(),
         at: magnets_baseline.at,
@@ -929,14 +908,7 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         boss_diameter: Some(4.8),
         height: Some(8.0),
     };
-    let stale_zero_closure = Mount {
-        id: "closure:outline-0:1".into(),
-        at: magnets_baseline.at,
-        kind: MountKind::Hole,
-        hole_diameter: 0.0,
-        boss_diameter: None,
-        height: None,
-    };
+    let stale_zero_closure = hole_mount("closure:outline-0:1", magnets_baseline.at, 0.0, None);
     let mut magnets_stale = gasket_doc_with(
         magnets_spec.clone(),
         Some(vec![
@@ -975,14 +947,7 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
 
     // Saved active discrete magnet whose envelope overlaps the board must still emit
     // zero desired PCB holes and classify as `CaseOnlyOutboard` (never `TransferablePcbMount`).
-    let active_magnet = Mount {
-        id: "magnet:outline-0:0".into(),
-        at: magnets_baseline.at,
-        kind: MountKind::Hole,
-        hole_diameter: 3.1,
-        boss_diameter: Some(5.5),
-        height: None,
-    };
+    let active_magnet = hole_mount("magnet:outline-0:0", magnets_baseline.at, 3.1, Some(5.5));
     let active_mag_doc = gasket_doc_with(
         magnets_spec,
         Some(vec![ClosureMount::new(
@@ -1024,14 +989,7 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
             ),
             ClosureMount::new(
                 ClosureMountKind::Magnet,
-                Mount {
-                    id: "magnet:outline-0:0".into(),
-                    at: rails_baseline.at,
-                    kind: MountKind::Hole,
-                    hole_diameter: 3.1,
-                    boss_diameter: Some(5.5),
-                    height: None,
-                },
+                hole_mount("magnet:outline-0:0", rails_baseline.at, 3.1, Some(5.5)),
             ),
         ]),
     );
