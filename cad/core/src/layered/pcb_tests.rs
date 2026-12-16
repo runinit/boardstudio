@@ -2,16 +2,10 @@
 use super::tests::{Point3, PolygonMesh, Surface, TestSolids, Vector3, shell_to_polygon_strict};
 use super::tests::{check_solid, material, point_bounds};
 use crate::export_tests::{StepRecords, id, list, num, step_text};
+use crate::test_support::{circle_tracer, line_arc_tracer};
 use boardstudio_contracts::{CasePcbCircularSupport, PreparedCaseIR, Vec2};
 #[allow(unused_imports)]
 use cgmath::prelude::*;
-
-fn circle_tracer() -> PreparedCaseIR {
-    serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap()
-}
 
 #[track_caller]
 fn pcb_mesh(model: &crate::ExactModel, faces: usize) -> PolygonMesh {
@@ -248,10 +242,7 @@ fn native_cylinder_facts(text: &str, center: [f64; 2], radius: f64, z: [f64; 2])
 
 #[test]
 fn source_line_arc_loop_is_authoritative_through_public_build_case() {
-    let input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/line-arc-tracer.json"
-    ))
-    .unwrap();
+    let input = line_arc_tracer();
     let model = crate::layered::build_layered_case(&input).expect("authored line/arc half disc");
     let mesh = pcb_mesh(&model, 4);
     assert!((mesh.volume() - 4. * std::f64::consts::PI).abs() < 0.065);
@@ -266,10 +257,7 @@ fn source_line_arc_loop_is_authoritative_through_public_build_case() {
 #[test]
 fn direct_pcb_reflex_arc_covers_the_major_segment() {
     use boardstudio_contracts::{MechanicalShape, Vec2};
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/line-arc-tracer.json"
-    ))
-    .unwrap();
+    let mut input = line_arc_tracer();
     let primitives = &mut input.body.pcb_source.as_mut().unwrap().contours[0].primitives;
     let end = Vec2 { x: -2., y: 0. };
     let MechanicalShape::Arc { end: arc_end, .. } = &mut primitives[0].geometry else {
@@ -788,11 +776,7 @@ fn prepared_source_bits(input: &PreparedCaseIR) {
 
 #[test]
 fn actual_pcb_contours_require_structural_circle_and_arc_support() {
-    for json in [
-        include_str!("../../tests/fixtures/pcb-source/circle-tracer.json"),
-        include_str!("../../tests/fixtures/pcb-source/line-arc-tracer.json"),
-    ] {
-        let mut input: PreparedCaseIR = serde_json::from_str(json).unwrap();
+    for mut input in [circle_tracer(), line_arc_tracer()] {
         crate::layered::build_layered_case(&input).expect("authored circular carrier");
         let primitives = &mut input.body.pcb_source.as_mut().unwrap().contours[0].primitives;
         let primitive = primitives
@@ -848,10 +832,7 @@ fn close_concentric_boundaries_refine_the_cap_and_wall_chords_together() {
 
 #[test]
 fn pcb_line_arc_loop_allows_only_one_ulp_of_endpoint_roundoff() {
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/line-arc-tracer.json"
-    ))
-    .unwrap();
+    let mut input = line_arc_tracer();
     let original = crate::layered::build_layered_case(&input).unwrap();
     let shift = |input: &mut PreparedCaseIR| {
         let geometry =

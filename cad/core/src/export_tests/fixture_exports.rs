@@ -5,6 +5,7 @@ use crate::step_accuracy::{
     FixtureEdge as Edge, FixtureFace as Face, FixtureSurface as Surface, compare_fixture,
     direct_product_solid_counts,
 };
+use crate::test_support::{circle_tracer, line_arc_tracer};
 use boardstudio_contracts::{PreparedCaseAssemblyIR, PreparedCaseIR};
 use std::f64::consts::PI;
 
@@ -275,17 +276,11 @@ fn reflected_slot_emitted_faces_match_authored_stadium() {
 }
 #[test]
 fn circle_and_half_disc_emitted_faces_match_analytic_trims() {
-    let circle_input = prepared(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ));
     compare_fixture(
-        &step(&circle_input),
+        &step(&circle_tracer()),
         &[("body", extrusion(vec![circle([10., 8.], 2.)], [0., 2.]))],
     )
     .unwrap();
-    let half = prepared(include_str!(
-        "../../tests/fixtures/pcb-source/line-arc-tracer.json"
-    ));
     let semicircle = arc([0., 0.], 2., -PI / 2., PI);
     let reference = [(
         "body",
@@ -297,7 +292,7 @@ fn circle_and_half_disc_emitted_faces_match_analytic_trims() {
             [0., 2.],
         ),
     )];
-    let text = step(&half);
+    let text = step(&line_arc_tracer());
     compare_fixture(&text, &reference).unwrap();
     let records = super::helpers::StepRecords::parse(&text);
     assert_eq!(records.named("CIRCLE").count(), 2);

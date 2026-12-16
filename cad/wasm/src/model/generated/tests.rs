@@ -1,5 +1,23 @@
 use super::*;
 
+fn single_body(body: PreparedCaseIR) -> PreparedCaseAssemblyIR {
+    PreparedCaseAssemblyIR {
+        revision: body.revision,
+        bodies: vec![body],
+    }
+}
+
+fn preview_mesh(ir: &PreparedCaseIR, scope: &str) -> std::rc::Rc<MeshData> {
+    preview_body_data(ir, scope, |_| Ok(())).unwrap().0
+}
+
+fn record_phases(phases: &mut Vec<&'static str>) -> impl FnMut(&'static str) -> Result<(), String> {
+    move |phase| {
+        phases.push(phase);
+        Ok(())
+    }
+}
+
 fn full_assembly_data(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
@@ -28,7 +46,7 @@ fn stl_export_uses_requested_tolerances_and_keeps_warm_preview() {
         u32::from_le_bytes(stl[80..84].try_into().unwrap()),
         standard.triangles
     );
-    let warm = preview_body_data(&ir, "stl-control", |_| Ok(())).unwrap().0;
+    let warm = preview_mesh(&ir, "stl-control");
     let (_, fine) = export_stl_body_data(&ir, ExportMeshQuality::Fine.options()).unwrap();
     assert!(fine.triangles > standard.triangles);
     assert_eq!(fine.deflection_mm, 0.005);
@@ -41,7 +59,7 @@ fn stl_export_uses_requested_tolerances_and_keeps_warm_preview() {
 #[test]
 fn generated_analysis_keeps_body_geometry_and_face_tags_without_certification() {
     let ir = holed_plate();
-    let display = preview_body_data(&ir, "", |_| Ok(())).unwrap().0;
+    let display = preview_mesh(&ir, "");
     let analysis =
         generated_body_analysis_data(&ir, GeneratedBodyAnalysisOptions::default()).unwrap();
     assert_eq!(analysis.deflection_mm, 0.1);
@@ -297,10 +315,7 @@ fn assert_exact_reuse(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
         ir.body.pose = boardstudio_contracts::Pose3::translation(index as f64, 0., 0.);
         let model = boardstudio_cad::build_case(&ir).unwrap();
         let exact_mesh = boardstudio_cad::mesh_profile(&model).unwrap();
-        let assembly = PreparedCaseAssemblyIR {
-            revision: ir.revision,
-            bodies: vec![ir.clone()],
-        };
+        let assembly = single_body(ir.clone());
         let keys = &[operation.to_owned()];
         let cold_step = || {
             boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
@@ -370,11 +385,7 @@ fn assert_exact_reuse(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
 
 #[test]
 fn generated_case_facade_preserves_holed_plate_analytic_material_and_step() {
-    let plate = holed_plate();
-    let assembly = PreparedCaseAssemblyIR {
-        revision: plate.revision,
-        bodies: vec![plate],
-    };
+    let assembly = single_body(holed_plate());
     let result = full_assembly_data(&assembly, &[String::new()])
         .expect("existing prepared plate builds through exact assembly facade");
     assert_eq!(result.revision, 1);
@@ -399,16 +410,8 @@ fn preview_reuses_geometry_across_revisions_and_body_identity() {
     renamed.body.id = "renamed".into();
     renamed.body.name = "Renamed body".into();
     let mut phases = Vec::new();
-    let (a, _) = preview_body_data(&first, "same-scope", |phase| {
-        phases.push(phase);
-        Ok(())
-    })
-    .unwrap();
-    let (b, _) = preview_body_data(&renamed, "same-scope", |phase| {
-        phases.push(phase);
-        Ok(())
-    })
-    .unwrap();
+    let (a, _) = preview_body_data(&first, "same-scope", record_phases(&mut phases)).unwrap();
+    let (b, _) = preview_body_data(&renamed, "same-scope", record_phases(&mut phases)).unwrap();
     assert!(
         std::rc::Rc::ptr_eq(&a, &b),
         "unchanged exact geometry reuses its retained mesh"
@@ -430,7 +433,7 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
     ir.bodies[0].body.name = "Bottom's tray".into();
     ir.bodies[1].body.id = "top".into();
     ir.bodies[1].body.name = "Top lid".into();
-    let local = preview_body_data(&ir.bodies[1], "", |_| Ok(())).unwrap().0;
+    let local = preview_mesh(&ir.bodies[1], "");
     ir.bodies[1].body.pose = boardstudio_contracts::Pose3::translation(100., 0., 0.);
     let empty_keys = [String::new(), String::new()];
     let (revision, cached_step) = step_only_data(&ir, &empty_keys).unwrap();
@@ -486,17 +489,12 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
 fn cold_step_only_exports_reuse_warm_models_without_eviction() {
     let body = holed_plate();
     // Warm a preview entry that a cold manufacturing export must not displace.
-    let warm = preview_body_data(&body, "step-evict-control", |_| Ok(()))
-        .unwrap()
-        .0;
+    let warm = preview_mesh(&body, "step-evict-control");
     let mut cold = holed_plate();
     cold.body.z = Some(7.);
     cold.body.id = "cold-step".into();
     cold.body.name = "Cold Step".into();
-    let ir = PreparedCaseAssemblyIR {
-        revision: cold.revision,
-        bodies: vec![cold.clone()],
-    };
+    let ir = single_body(cold.clone());
     let key = "cold-step".to_string();
     let (revision, bytes) = step_only_data(&ir, std::slice::from_ref(&key)).unwrap();
     assert_eq!(revision, cold.revision);
@@ -516,11 +514,7 @@ fn cold_step_only_exports_reuse_warm_models_without_eviction() {
     assert!(std::rc::Rc::ptr_eq(&warm, retained.mesh.as_ref().unwrap()));
     // The cold export published nothing: the same geometry still builds on demand.
     let mut phases = Vec::new();
-    cache::body(&cold, &key, false, &mut |phase| {
-        phases.push(phase);
-        Ok(())
-    })
-    .unwrap();
+    cache::body(&cold, &key, false, &mut record_phases(&mut phases)).unwrap();
     assert_eq!(phases, ["building"]);
 }
 
@@ -528,7 +522,7 @@ fn cold_step_only_exports_reuse_warm_models_without_eviction() {
 fn warm_hits_share_geometry_without_rebuilding() {
     let body = holed_plate();
     let scope = "zero-clone-hit";
-    let first = preview_body_data(&body, scope, |_| Ok(())).unwrap().0;
+    let first = preview_mesh(&body, scope);
     // Identity-only edits plus signed zero must hit the same entry without work.
     let mut edited = body.clone();
     edited.revision = 99;
@@ -551,7 +545,7 @@ fn warm_hits_share_geometry_without_rebuilding() {
     let mut changed = body.clone();
     changed.body.thickness = 3.;
     assert!(!cache::same_geometry(&body, &changed));
-    let third = preview_body_data(&changed, scope, |_| Ok(())).unwrap().0;
+    let third = preview_mesh(&changed, scope);
     assert!(!std::rc::Rc::ptr_eq(&first, &third));
 }
 
@@ -559,7 +553,7 @@ fn warm_hits_share_geometry_without_rebuilding() {
 fn analysis_reuses_exact_geometry_across_visual_identity_and_signed_zero() {
     let body = holed_plate();
     let scope = "mesh-source-scope";
-    let mesh = preview_body_data(&body, scope, |_| Ok(())).unwrap().0;
+    let mesh = preview_mesh(&body, scope);
     let preview = cache::body(&body, scope, false, &mut |_| Ok(())).unwrap();
     let mut edited = body;
     edited.body.board_id = "another-board".into();
@@ -585,11 +579,7 @@ fn cold_analysis_supplies_the_exact_model_for_preview_tessellation() {
 
     // Cold unscoped analysis stores its model under the empty scope.
     let mut phases = Vec::new();
-    let (mesh, timing) = preview_body_data(&body, "", |phase| {
-        phases.push(phase);
-        Ok(())
-    })
-    .unwrap();
+    let (mesh, timing) = preview_body_data(&body, "", record_phases(&mut phases)).unwrap();
     assert_eq!(phases, ["tessellating"]);
     assert!(!timing.cache_hit);
     let (warm, timing) =
@@ -623,17 +613,11 @@ fn caller_key_cannot_override_geometry_or_scope_identity() {
     let first = holed_plate();
     let mut changed = first.clone();
     set_stock_span(&mut changed, 0., 3.);
-    let a = preview_body_data(&first, "untrusted-key", |_| Ok(()))
-        .unwrap()
-        .0;
-    let b = preview_body_data(&changed, "untrusted-key", |_| Ok(()))
-        .unwrap()
-        .0;
+    let a = preview_mesh(&first, "untrusted-key");
+    let b = preview_mesh(&changed, "untrusted-key");
     assert!(!std::rc::Rc::ptr_eq(&a, &b));
     assert!((mesh_volume(&b) - 21600.).abs() < 1e-5);
-    let c = preview_body_data(&first, "other-scope", |_| Ok(()))
-        .unwrap()
-        .0;
+    let c = preview_mesh(&first, "other-scope");
     assert!(!std::rc::Rc::ptr_eq(&a, &c));
 }
 
@@ -651,11 +635,7 @@ fn failed_mesh_progress_does_not_publish_and_the_same_input_can_retry() {
     .unwrap();
     assert_eq!(error, "callback stopped this mesh");
     let mut phases = Vec::new();
-    let (mesh, _) = preview_body_data(&body, "retry-scope", |phase| {
-        phases.push(phase);
-        Ok(())
-    })
-    .unwrap();
+    let (mesh, _) = preview_body_data(&body, "retry-scope", record_phases(&mut phases)).unwrap();
     assert_eq!(phases, ["building", "tessellating"]);
     assert!((mesh_volume(&mesh) - 14400.).abs() < 1e-5);
 }
@@ -670,10 +650,7 @@ fn cached_export_attaches_current_body_identity_without_copying_exact_geometry()
     renamed.revision = 99;
     renamed.body.id = "new-id".into();
     renamed.body.name = "New body's name".into();
-    let ir = PreparedCaseAssemblyIR {
-        revision: 99,
-        bodies: vec![renamed.clone()],
-    };
+    let ir = single_body(renamed.clone());
     let result = full_assembly_data(&ir, std::slice::from_ref(&key)).unwrap();
     assert_eq!(result.revision, 99);
     let bodies = result.bodies.unwrap();
@@ -726,6 +703,11 @@ fn stale_assembly_and_unsafe_revision_fail_even_with_warm_cache() {
     .err()
     .unwrap();
     assert_eq!(error, "Invalid CAD revision");
+    // Unscoped analysis must validate identity before reusing the warm model.
+    assert!(cache::analysis_body(&unsafe_body).is_err());
+    let mut unnamed = assembly.bodies[0].clone();
+    unnamed.body.id = "  ".into();
+    assert!(cache::analysis_body(&unnamed).is_err());
     assert!(
         full_assembly_data(&assembly, &[])
             .err()
@@ -895,9 +877,7 @@ fn pcb_source_body_changes_cannot_reuse_a_polygon_only_cache_entry() {
         "../../../../core/tests/fixtures/pcb-source/circle-tracer.json"
     ))
     .unwrap();
-    let first = preview_body_data(&input, "source-pcb", |_| Ok(()))
-        .unwrap()
-        .0;
+    let first = preview_mesh(&input, "source-pcb");
     // An inscribed mesh with the written 0.5 rad angular limit lies outside
     // radius r*cos(0.25). This checks source-circle material, not the diamond projection.
     let check_volume = |mesh: &MeshData, radius: f64| {
@@ -917,18 +897,14 @@ fn pcb_source_body_changes_cannot_reuse_a_polygon_only_cache_entry() {
     };
     end.x = 11.0;
     primitive.curve_support.as_mut().unwrap().radius_mm = 1.0;
-    let second = preview_body_data(&changed, "source-pcb", |_| Ok(()))
-        .unwrap()
-        .0;
+    let second = preview_mesh(&changed, "source-pcb");
     assert!(!std::rc::Rc::ptr_eq(&first, &second));
     check_volume(&second, 1.0);
     let mut renamed = input;
     renamed.revision = 2;
     renamed.body.id = "renamed-source-pcb".into();
     renamed.body.name = "Renamed source PCB".into();
-    let reused = preview_body_data(&renamed, "source-pcb", |_| Ok(()))
-        .unwrap()
-        .0;
+    let reused = preview_mesh(&renamed, "source-pcb");
     assert!(std::rc::Rc::ptr_eq(&first, &reused));
 }
 
@@ -953,10 +929,7 @@ fn repeat_manufacturing_exports_hit_export_cache_without_rebuilding() {
     assert!(std::rc::Rc::ptr_eq(&first_model, &second_model));
 
     // STEP-only and STL exports for the same geometry also hit EXPORT_CACHE and produce identical bytes.
-    let assembly = PreparedCaseAssemblyIR {
-        revision: body.revision,
-        bodies: vec![body.clone()],
-    };
+    let assembly = single_body(body.clone());
     let keys = ["export-cache-key".to_string()];
     let (first, step_timing_a) = assembly_data_timed(&assembly, &keys, true).unwrap();
     let (second, step_timing_b) = assembly_data_timed(&assembly, &keys, true).unwrap();
@@ -996,10 +969,11 @@ fn export_cache_misses_on_geometry_edit_and_stays_invisible_to_body_and_analysis
 
     // EXPORT_CACHE is invisible to preview_body_data (still builds the exact mesh).
     let mut mesh_phases = Vec::new();
-    let mesh_entry = preview_body_data(&body, "export-invisible-mesh", &mut |phase| {
-        mesh_phases.push(phase);
-        Ok(())
-    })
+    let mesh_entry = preview_body_data(
+        &body,
+        "export-invisible-mesh",
+        record_phases(&mut mesh_phases),
+    )
     .unwrap()
     .0;
     assert_eq!(mesh_phases, ["building", "tessellating"]);
@@ -1016,10 +990,12 @@ fn export_cache_misses_on_geometry_edit_and_stays_invisible_to_body_and_analysis
 
     // EXPORT_CACHE is invisible to cache::body (still runs "building" on a fresh scope).
     let mut body_phases = Vec::new();
-    let exact_entry = cache::body(&body, "export-invisible-exact", false, &mut |phase| {
-        body_phases.push(phase);
-        Ok(())
-    })
+    let exact_entry = cache::body(
+        &body,
+        "export-invisible-exact",
+        false,
+        &mut record_phases(&mut body_phases),
+    )
     .unwrap();
     assert_eq!(body_phases, ["building"]);
     assert!(!std::rc::Rc::ptr_eq(&first_model, &exact_entry.model));

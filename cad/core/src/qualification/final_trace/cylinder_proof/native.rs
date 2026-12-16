@@ -352,7 +352,8 @@ fn plane(
 mod tests {
     use super::*;
     use crate::test_support::{
-        exact_rect, extrude, subtract_cone, subtract_cylinder, union_cylinder,
+        circle_tracer, exact_rect, extrude, line_arc_tracer, subtract_cone, subtract_cylinder,
+        union_cylinder,
     };
     use crate::{
         layered::brep::EdgeUse,
@@ -375,10 +376,7 @@ mod tests {
     }
 
     fn circular_drilled_input(thickness: f64, elevation: f64) -> PreparedCaseIR {
-        let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/pcb-source/circle-tracer.json"
-        ))
-        .unwrap();
+        let mut input = circle_tracer();
         input.body.thickness = thickness;
         input.body.z = Some(elevation);
         let source = input.body.pcb_source.as_mut().unwrap();
@@ -1111,10 +1109,7 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_mixed_arc_rectangle_is_unqualified() {
-        let input = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/pcb-source/line-arc-tracer.json"
-        ))
-        .unwrap();
+        let input = line_arc_tracer();
         let prepared =
             prepare_generated_analysis(&crate::layered::build_layered_case(&input).unwrap(), None)
                 .unwrap();

@@ -233,11 +233,11 @@ struct GeneratedBodyAnalysisOptions {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct GeneratedSourceFaceDto {
+struct GeneratedSourceFaceDto<'a> {
     solid_index: u32,
     shell_index: u32,
     face_index: u32,
-    support_kind: String,
+    support_kind: &'a str,
 }
 
 #[derive(Serialize)]
@@ -252,9 +252,6 @@ fn generated_body_analysis_data(
     ir: &PreparedCaseIR,
     options: GeneratedBodyAnalysisOptions,
 ) -> Result<boardstudio_cad::GeneratedAnalysisMesh, String> {
-    if ir.revision > MAX_REVISION || ir.body.id.trim().is_empty() {
-        return Err("Invalid generated analysis body identity or revision".into());
-    }
     // Reuse exact geometry only; analysis is never part of ordinary preview admission.
     let entry = cache::analysis_body(ir)?;
     boardstudio_cad::mesh_profile_for_analysis(&entry.model, options.target_deflection_mm)
@@ -279,11 +276,6 @@ pub fn analyze_generated_body(input: JsValue, options: JsValue) -> Result<JsValu
     }
     let options: GeneratedBodyAnalysisOptions = serde_wasm_bindgen::from_value(options)
         .map_err(|error| js_error(format!("Invalid generated analysis options: {error}")))?;
-    if ir.revision > MAX_REVISION || ir.body.id.trim().is_empty() {
-        return Err(js_error(
-            "Invalid generated analysis body identity or revision",
-        ));
-    }
     let entry = cache::analysis_body(&ir).map_err(js_error)?;
     let prepared = boardstudio_cad::qualification::prepare_generated_analysis(
         &entry.model,
@@ -304,7 +296,7 @@ pub fn analyze_generated_body(input: JsValue, options: JsValue) -> Result<JsValu
                 solid_index: u32::try_from(face.solid_index).map_err(js_error)?,
                 shell_index: u32::try_from(face.shell_index).map_err(js_error)?,
                 face_index: u32::try_from(face.face_index).map_err(js_error)?,
-                support_kind: face.support_kind.clone(),
+                support_kind: &face.support_kind,
             })
         })
         .collect::<Result<Vec<_>, JsValue>>()?;
