@@ -46,14 +46,14 @@ pub fn resolve_selection(
 }
 
 /// One accepted board and its scene for the lifetime of a selection operation.
-pub(crate) struct SelectionSource<'a> {
+pub struct SelectionSource<'a> {
     document: std::borrow::Cow<'a, ProjectDoc>,
     scene: &'a SceneDelta,
     board_index: usize,
 }
 
 impl<'a> SelectionSource<'a> {
-    pub(crate) fn new(model: &'a boardstudio_application::ReadModel) -> Option<Self> {
+    pub fn new(model: &'a boardstudio_application::ReadModel) -> Option<Self> {
         let snapshot = model.accepted.as_ref()?;
         let document = boardstudio_application::resolved_document(&snapshot.document);
         let board_index = document
@@ -73,6 +73,10 @@ impl<'a> SelectionSource<'a> {
 
     pub(crate) fn resolve(&self, context: &TreeContext) -> Option<Vec<String>> {
         self.lookup(context, true)
+    }
+
+    pub(crate) fn is_resolvable(&self, context: &TreeContext) -> bool {
+        self.lookup(context, false).is_some()
     }
 
     fn lookup(&self, context: &TreeContext, project_members: bool) -> Option<Vec<String>> {
@@ -278,148 +282,128 @@ pub(crate) fn context_is_resolvable(
     model: &boardstudio_application::ReadModel,
     context: &TreeContext,
 ) -> bool {
-    SelectionSource::new(model)
-        .and_then(|source| source.lookup(context, false))
-        .is_some()
+    SelectionSource::new(model).is_some_and(|source| source.is_resolvable(context))
 }
 
 pub fn context_for_part(
     model: &boardstudio_application::ReadModel,
     part_id: &str,
 ) -> Option<TreeContext> {
-    #[cfg(test)]
-    CONTEXT_LOOKUPS.set(CONTEXT_LOOKUPS.get() + 1);
-    let snapshot = model.accepted.as_ref()?;
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let document = document.as_ref();
-    let board = document
-        .boards
-        .iter()
-        .find(|board| board.id == model.active_board_id)?;
-    if !board.part_ids.iter().any(|id| id == part_id)
-        || !document.parts.iter().any(|part| part.id == part_id)
-    {
-        return None;
-    }
-    let mut matrix_member = false;
-    for matrix in matrices_on_board(document, &board.id) {
-        if !matrix.part_ids.iter().any(|id| id == part_id) {
-            continue;
+    SelectionSource::new(model)?.part(part_id)
+}
+
+impl SelectionSource<'_> {
+    pub fn part(&self, part_id: &str) -> Option<TreeContext> {
+        #[cfg(test)]
+        CONTEXT_LOOKUPS.set(CONTEXT_LOOKUPS.get() + 1);
+        let document = self.document.as_ref();
+        let board = self.board();
+        if !board.part_ids.iter().any(|id| id == part_id)
+            || !document.parts.iter().any(|part| part.id == part_id)
+        {
+            return None;
         }
-        matrix_member = true;
-        let Some(scene) = snapshot
-            .scene
-            .matrix_scenes
-            .iter()
-            .find(|scene| scene.matrix_id == matrix.id)
-        else {
-            continue;
-        };
-        for cell in scene.cells.iter().filter(|cell| cell.enabled) {
-            let Some(primary) = cell.member_id.as_deref() else {
+        let mut matrix_member = false;
+        for matrix in matrices_on_board(document, &board.id) {
+            if !matrix.part_ids.iter().any(|id| id == part_id) {
                 continue;
-            };
-            if primary == part_id {
-                return Some(TreeContext::Key {
-                    matrix_id: matrix.id.clone(),
-                    row: cell.row,
-                    column: cell.column,
-                });
             }
-            // Only the matching primary can own this companion; avoid scanning every cell's assemblies.
-            let Some(assembly_id) = part_id
-                .strip_prefix(primary)
-                .and_then(|suffix| suffix.strip_prefix('/'))
+            matrix_member = true;
+            let Some(scene) = self
+                .scene
+                .matrix_scenes
+                .iter()
+                .find(|scene| scene.matrix_id == matrix.id)
             else {
                 continue;
             };
-            if matrix
-                .cells
-                .iter()
-                .find(|item| item.row == cell.row && item.column == cell.column)
-                .is_some_and(|config| {
-                    config
-                        .assemblies
-                        .iter()
-                        .any(|assembly| assembly.id == assembly_id)
-                })
-            {
-                return Some(TreeContext::Component {
-                    part_id: Some(part_id.to_owned()),
-                    matrix_id: Some(matrix.id.clone()),
-                    row: Some(cell.row),
-                    column: Some(cell.column),
-                    assembly_id: Some(assembly_id.to_owned()),
-                });
+            for cell in scene.cells.iter().filter(|cell| cell.enabled) {
+                let Some(primary) = cell.member_id.as_deref() else {
+                    continue;
+                };
+                if primary == part_id {
+                    return Some(TreeContext::Key {
+                        matrix_id: matrix.id.clone(),
+                        row: cell.row,
+                        column: cell.column,
+                    });
+                }
+                // Only the matching primary can own this companion; avoid scanning every cell's assemblies.
+                let Some(assembly_id) = part_id
+                    .strip_prefix(primary)
+                    .and_then(|suffix| suffix.strip_prefix('/'))
+                else {
+                    continue;
+                };
+                if matrix
+                    .cells
+                    .iter()
+                    .find(|item| item.row == cell.row && item.column == cell.column)
+                    .is_some_and(|config| {
+                        config
+                            .assemblies
+                            .iter()
+                            .any(|assembly| assembly.id == assembly_id)
+                    })
+                {
+                    return Some(TreeContext::Component {
+                        part_id: Some(part_id.to_owned()),
+                        matrix_id: Some(matrix.id.clone()),
+                        row: Some(cell.row),
+                        column: Some(cell.column),
+                        assembly_id: Some(assembly_id.to_owned()),
+                    });
+                }
             }
         }
+        if matrix_member {
+            return None;
+        }
+        Some(explicit_part(part_id))
     }
-    if matrix_member {
-        return None;
-    }
-    Some(TreeContext::Component {
-        part_id: Some(part_id.to_owned()),
-        matrix_id: None,
-        row: None,
-        column: None,
-        assembly_id: None,
-    })
-}
 
-pub(crate) fn eligible_with_live(
-    model: &boardstudio_application::ReadModel,
-    mut on_live: impl FnMut(&str),
-) -> Vec<String> {
-    let Some(snapshot) = model.accepted.as_ref() else {
-        return Vec::new();
-    };
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let document = document.as_ref();
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == model.active_board_id)
-    else {
-        return Vec::new();
-    };
-    let board_parts = board.part_ids.iter().map(String::as_str).collect();
-    let live: HashSet<_> = document.parts.iter().map(|part| part.id.as_str()).collect();
-    let matrices = visible_matrices(document, &board.id, &board_parts);
-    let owned: HashSet<_> = matrices
-        .iter()
-        .flat_map(|matrix| matrix.part_ids.iter().map(String::as_str))
-        .collect();
-    let mut eligible = HashSet::new();
-    for matrix in matrices {
-        let Some(scene) = snapshot
-            .scene
-            .matrix_scenes
+    pub(crate) fn eligible_with_live(&self, mut on_live: impl FnMut(&str)) -> Vec<String> {
+        let document = self.document.as_ref();
+        let board = self.board();
+        let board_parts = board.part_ids.iter().map(String::as_str).collect();
+        let live: HashSet<_> = document.parts.iter().map(|part| part.id.as_str()).collect();
+        let matrices = visible_matrices(document, &board.id, &board_parts);
+        let owned: HashSet<_> = matrices
             .iter()
-            .find(|scene| scene.matrix_id == matrix.id)
-        else {
-            continue;
-        };
-        // Eligibility projects every member the scene names, live or not: the
-        // board-level filter below still removes dead ids, but a live companion
-        // of a removed primary stays eligible exactly as `context_for_part`
-        // resolves it.
-        visit_members(
-            matrix,
-            scene,
-            |_| true,
-            |id, _, _| {
-                eligible.insert(id);
-            },
-        );
+            .flat_map(|matrix| matrix.part_ids.iter().map(String::as_str))
+            .collect();
+        let mut eligible = HashSet::new();
+        for matrix in matrices {
+            let Some(scene) = self
+                .scene
+                .matrix_scenes
+                .iter()
+                .find(|scene| scene.matrix_id == matrix.id)
+            else {
+                continue;
+            };
+            // Eligibility projects every member the scene names, live or not: the
+            // board-level filter below still removes dead ids, but a live companion
+            // of a removed primary stays eligible exactly as `context_for_part`
+            // resolves it.
+            visit_members(
+                matrix,
+                scene,
+                |_| true,
+                |id, _, _| {
+                    eligible.insert(id);
+                },
+            );
+        }
+        board
+            .part_ids
+            .iter()
+            .filter(|id| live.contains(id.as_str()))
+            .inspect(|id| on_live(id))
+            .filter(|id| !owned.contains(id.as_str()) || eligible.contains(id.as_str()))
+            .cloned()
+            .collect()
     }
-    board
-        .part_ids
-        .iter()
-        .filter(|id| live.contains(id.as_str()))
-        .inspect(|id| on_live(id))
-        .filter(|id| !owned.contains(id.as_str()) || eligible.contains(id.as_str()))
-        .cloned()
-        .collect()
 }
 
 /// Build the explicit component/Part Inspector context used by a finding action.
@@ -442,13 +426,7 @@ pub(crate) fn component_context_for_explicit_part(
         ordinary,
         TreeContext::Key { .. } | TreeContext::Component { .. }
     )
-    .then(|| TreeContext::Component {
-        part_id: Some(part_id.to_owned()),
-        matrix_id: None,
-        row: None,
-        column: None,
-        assembly_id: None,
-    })
+    .then(|| explicit_part(part_id))
 }
 
 pub fn context_for_cell(

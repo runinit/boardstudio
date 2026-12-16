@@ -283,13 +283,7 @@ pub fn grouped_part_tree(
                 detail: Some(format!("{name} · {side}")),
                 level: 2,
                 kind: TreeKind::Component,
-                context: Some(TreeContext::Component {
-                    part_id: Some(part.id.clone()),
-                    matrix_id: None,
-                    row: None,
-                    column: None,
-                    assembly_id: None,
-                }),
+                context: Some(explicit_part(&part.id)),
             }
             .leaf(Some(part.id.clone())),
         );
@@ -821,13 +815,7 @@ fn append_component(
             )),
             level,
             kind: TreeKind::Component,
-            context: Some(TreeContext::Component {
-                part_id: Some(part.id.clone()),
-                matrix_id: None,
-                row: None,
-                column: None,
-                assembly_id: None,
-            }),
+            context: Some(explicit_part(&part.id)),
         }
         .leaf(Some(part.id.clone())),
     );
@@ -1141,10 +1129,10 @@ pub fn matrix_display_name(document: &ProjectDoc, matrix: &Matrix) -> String {
 }
 
 mod selection;
+pub use selection::SelectionSource;
 pub(super) use selection::component_context_for_explicit_part;
 #[cfg(test)]
 pub(super) use selection::context_is_resolvable;
-pub(super) use selection::{SelectionSource, eligible_with_live};
 pub use selection::{
     active_board_scope_matches, component_context_for_finding_part, context_for_cell,
     context_for_part, context_label, resolve_selection, selection_context_is_current,
@@ -1312,16 +1300,20 @@ pub fn retained_coordinates(
     matches.then(|| (anchor.matrix_id.clone(), anchor.row, anchor.column))
 }
 
+fn explicit_part(part_id: &str) -> TreeContext {
+    TreeContext::Component {
+        part_id: Some(part_id.to_owned()),
+        matrix_id: None,
+        row: None,
+        column: None,
+        assembly_id: None,
+    }
+}
+
 pub fn part_context(cell_context: TreeContext, part_ids: &[String]) -> Option<TreeContext> {
     match part_ids {
         [] => Some(cell_context),
-        [part_id] => Some(TreeContext::Component {
-            part_id: Some(part_id.clone()),
-            matrix_id: None,
-            row: None,
-            column: None,
-            assembly_id: None,
-        }),
+        [part_id] => Some(explicit_part(part_id)),
         _ => None,
     }
 }

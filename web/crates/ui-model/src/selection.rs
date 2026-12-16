@@ -1,7 +1,7 @@
 use crate::Workspace;
 use crate::runtime::Runtime;
 pub use crate::scope_transition::ScopeTransition;
-use crate::tree::{self as objects, ScopedTreeContext, TreeContext};
+use crate::tree::{self as objects, ScopedTreeContext, SelectionSource, TreeContext};
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
 use dioxus::prelude::*;
 use std::{
@@ -76,14 +76,18 @@ pub struct SelectionMembership {
 impl SelectionMembership {
     pub fn project(model: &boardstudio_application::ReadModel) -> Self {
         let mut live = Vec::new();
-        let eligible = objects::eligible_with_live(model, |id| live.push(id.to_owned()));
+        let eligible = SelectionSource::new(model)
+            .map(|source| source.eligible_with_live(|id| live.push(id.to_owned())))
+            .unwrap_or_default();
         Self { eligible, live }
     }
 }
 
 pub use crate::tree::selection_context_is_current as context_is_current;
 pub fn eligible_live_ids(model: &boardstudio_application::ReadModel) -> Vec<String> {
-    objects::eligible_with_live(model, |_| {})
+    SelectionSource::new(model)
+        .map(|source| source.eligible_with_live(|_| {}))
+        .unwrap_or_default()
 }
 pub use objects::resolve_selection as resolve_context;
 
@@ -129,7 +133,10 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
     if !objects::active_board_scope_matches(&model, &request.scope) {
         return;
     }
-    let Some(ids) = objects::resolve_selection(&model, &request.context) else {
+    let Some(source) = SelectionSource::new(&model) else {
+        return;
+    };
+    let Some(ids) = source.resolve(&request.context) else {
         return;
     };
     let matrix_id = match &request.context {
@@ -147,7 +154,7 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
             _ => model.selection_anchor_id.clone(),
         };
         if let Some(target_part_id) = target_part_id
-            && let Some(hit_context) = objects::context_for_part(&model, &target_part_id)
+            && let Some(hit_context) = source.part(&target_part_id)
             && submit_matrix_cell_selection(
                 runtime,
                 adapter,
@@ -165,7 +172,7 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
             return;
         }
     }
-    let ids = narrow_to_eligible(&eligible_live_ids(&model), ids);
+    let ids = narrow_to_eligible(&source.eligible_with_live(|_| {}), ids);
     let mut selected_context = adapter.selected_context;
     selected_context.set(Some(ScopedTreeContext {
         scope: request.scope.clone(),
@@ -200,8 +207,9 @@ pub fn submit_canvas_selection(
     if !objects::active_board_scope_matches(&model, scope) {
         return None;
     }
-    let ids = objects::resolve_selection(&model, &context)?;
-    let eligible = eligible_live_ids(&model);
+    let source = SelectionSource::new(&model)?;
+    let ids = source.resolve(&context)?;
+    let eligible = source.eligible_with_live(|_| {});
     let ids = narrow_to_eligible(&eligible, ids);
     let range_ids = narrow_to_eligible(&eligible, range_ids);
     let invalid_range_anchor = mode == SelectionMode::Range
@@ -215,7 +223,14 @@ pub fn submit_canvas_selection(
     } else {
         mode
     };
-    let context = additive_inspector_context(&model, &context, &ids, mode, None);
+    let context = additive_inspector_context(
+        &source,
+        &model.selected_part_ids,
+        &context,
+        &ids,
+        mode,
+        None,
+    );
     let mut selected_context = adapter.selected_context;
     selected_context.set(Some(ScopedTreeContext {
         scope: scope.clone(),
@@ -276,34 +291,40 @@ pub fn submit_matrix_cell_selection(
         return None;
     }
     let model = runtime.model();
-    if !context_is_current(&model, scope, &context) {
+    let source = SelectionSource::new(&model)?;
+    if !objects::active_board_scope_matches(&model, scope) {
         return None;
     }
-    let eligible = |id: &str| objects::context_for_part(&model, id).is_some();
-    if !eligible(&target_part_id) {
-        return None;
-    }
+    source.part(&target_part_id)?;
     let range_anchor_is_current = mode != SelectionMode::Range
         || ((adapter.anchor_scope)().as_ref() == Some(scope)
             && model.selection_anchor_id.as_ref().is_some_and(|anchor| {
                 matches!(
-                    objects::context_for_part(&model, anchor),
+                    source.part(anchor),
                     Some(TreeContext::Key { matrix_id: anchor_matrix, .. })
                         if anchor_matrix == matrix_id
                 )
             }));
     let (context, mode) = if mode == SelectionMode::Range && range_anchor_is_current {
+        if context != *hit_context && !source.is_resolvable(&context) {
+            return None;
+        }
         (hit_context.clone(), SelectionMode::Range)
     } else if mode == SelectionMode::Range {
         (context, SelectionMode::Replace)
     } else {
         (context, mode)
     };
-    let ids = objects::resolve_selection(&model, &context)?
-        .into_iter()
-        .filter(|id| eligible(id))
-        .collect::<Vec<_>>();
-    let context = additive_inspector_context(&model, &context, &ids, mode, Some(hit_context));
+    let mut ids = source.resolve(&context)?;
+    ids.retain(|id| id == &target_part_id || source.part(id).is_some());
+    let context = additive_inspector_context(
+        &source,
+        &model.selected_part_ids,
+        &context,
+        &ids,
+        mode,
+        Some(hit_context),
+    );
     let mut selected_context = adapter.selected_context;
     selected_context.set(Some(ScopedTreeContext {
         scope: scope.clone(),
@@ -326,7 +347,8 @@ pub fn submit_matrix_cell_selection(
 /// `Component` contexts in Part mode, so both routes must derive Inspector
 /// ownership from the resulting selection after additive changes.
 fn additive_inspector_context(
-    model: &boardstudio_application::ReadModel,
+    source: &SelectionSource<'_>,
+    selected_ids: &[String],
     requested: &TreeContext,
     incoming_ids: &[String],
     mode: SelectionMode,
@@ -345,12 +367,12 @@ fn additive_inspector_context(
     {
         return requested.clone();
     }
-    let mut resulting_ids = model.selected_part_ids.clone();
+    let mut resulting_ids = selected_ids.to_vec();
     boardstudio_application::update_selection(&mut resulting_ids, incoming_ids.to_vec(), mode);
     let Some((first_id, rest)) = resulting_ids.split_first() else {
         return requested.clone();
     };
-    let Some(first) = objects::context_for_part(model, first_id) else {
+    let Some(first) = source.part(first_id) else {
         return requested.clone();
     };
     // Keep a cell context for all-key groups, even across matrices. It survives
@@ -358,7 +380,7 @@ fn additive_inspector_context(
     let mut selected = &first;
     if matches!(first, TreeContext::Key { .. })
         && rest.iter().all(|id| {
-            let Some(key @ TreeContext::Key { .. }) = objects::context_for_part(model, id) else {
+            let Some(key @ TreeContext::Key { .. }) = source.part(id) else {
                 return false;
             };
             if let Some(hit) = hit_context.filter(|hit| **hit == key) {

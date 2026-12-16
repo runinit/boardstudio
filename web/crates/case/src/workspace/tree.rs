@@ -19,7 +19,7 @@ use boardstudio_model::model::{
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     selection::{self, SelectionAdapter},
-    tree::TreeSelectRequest,
+    tree::{SelectionSource, TreeSelectRequest},
 };
 use boardstudio_web_ui_shared::ui::{
     icons::ChevronDown,
@@ -219,15 +219,17 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
             visible: is_visible(&display, "pcb"),
         });
         if pcb_open {
+            let source = SelectionSource::new(input.model);
             for p in &parts {
-                let req = crate::objects::context_for_part(input.model, &p.id).map(|context| {
-                    TreeSelectRequest {
+                let req = source
+                    .as_ref()
+                    .and_then(|source| source.part(&p.id))
+                    .map(|context| TreeSelectRequest {
                         scope: scope.clone(),
                         context,
                         mode: SelectionMode::Replace,
                         activate_outline: None,
-                    }
-                });
+                    });
                 let sel = req
                     .as_ref()
                     .is_some_and(|r| cur_ctx.as_ref().is_some_and(|c| c.context == r.context));
