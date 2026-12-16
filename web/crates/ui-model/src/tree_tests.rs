@@ -1,12 +1,24 @@
 use super::{
-    AcceptedSource, Grouping, TreeContext, TreeItem, TreeKind, build_pcb_tree, build_tree,
-    grouped_part_tree, part_context, retained_coordinates,
+    AcceptedSource, Grouping, TreeContext, TreeItem, TreeKind, build_tree, part_context,
+    retained_coordinates,
 };
 use crate::state::TreeCellAnchor;
 use boardstudio_application::{AcceptedSnapshot, ReadModel, SessionEpoch, SnapshotToken};
 use boardstudio_model::model::{BoardOutlineScene, OutlineBridge, ProjectDoc, SceneDelta};
 use boardstudio_web_runtime::test_support::empty_scene;
 use std::{collections::BTreeSet, sync::Arc};
+
+fn grouped_part_tree(model: &ReadModel, expanded: &BTreeSet<String>) -> Vec<TreeItem> {
+    let Some(snapshot) = &model.accepted else {
+        return vec![];
+    };
+    super::grouped_part_tree(
+        &boardstudio_application::resolved_document(&snapshot.document),
+        &model.active_board_id,
+        expanded,
+        &snapshot.scene,
+    )
+}
 
 fn expanded_set(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|id| (*id).to_owned()).collect()
@@ -552,19 +564,25 @@ fn pcb_inventory_shows_board_members_as_component_leaves_and_bridge_width() {
     scene_mut(&mut model)
         .board_outline_scenes
         .push(bridge_scene("main", "matrix", "bridge"));
-    let rows = build_pcb_tree(
+    let rows = grouped_part_tree(
         &model,
-        &expanded_set(&["board:main", "outline:main", "layout:main", "matrix:matrix"]),
+        &expanded_set(&[
+            "board:main",
+            "outline:main",
+            "layout:main",
+            "matrix:matrix",
+            "category:Switches",
+        ]),
     );
     assert_eq!(
         component_ids(&rows),
         [
+            "disabled",
+            "disabled/diode",
             "key-1",
             "key-10",
             "key-10/diode/path",
             "key-10/unknown",
-            "disabled",
-            "disabled/diode",
             "standalone"
         ],
         "PCB inventory includes actual components regardless of Layout cell state"
@@ -592,16 +610,15 @@ fn pcb_inventory_shows_board_members_as_component_leaves_and_bridge_width() {
 #[test]
 fn pcb_inventory_requires_an_accepted_board_and_respects_board_disclosure() {
     let mut model = accepted_model(synthetic_outline_document(), "main");
-    let rows = build_pcb_tree(&model, &BTreeSet::new());
+    let rows = grouped_part_tree(&model, &BTreeSet::new());
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (rows[0].kind, rows[0].expanded),
         (TreeKind::Board, Some(false))
     );
     model.active_board_id = "missing".into();
-    assert!(build_pcb_tree(&model, &expanded_set(&["board:missing"])).is_empty());
+    assert!(grouped_part_tree(&model, &expanded_set(&["board:missing"])).is_empty());
     model.accepted = None;
-    assert!(build_pcb_tree(&model, &expanded_set(&["board:main"])).is_empty());
     assert!(grouped_part_tree(&model, &expanded_set(&["board:main"])).is_empty());
 }
 

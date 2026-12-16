@@ -103,20 +103,6 @@ fn generator_sources(document: &ProjectDoc, scope: &Scope) -> Vec<GeneratorLayer
     unique
 }
 
-pub fn layer_groups_for_scene(
-    document: &ProjectDoc,
-    board_contours: &[boardstudio_model::model::BoardContours],
-    scene_contours: &[boardstudio_model::model::Contour],
-    scope: &Scope,
-    layers: BTreeSet<String>,
-) -> Vec<CanvasLayerGroup> {
-    if document.id != scope.document_id {
-        return Vec::new();
-    }
-    let document = boardstudio_application::resolved_document(document);
-    layer_groups_for_resolved_scene(&document, board_contours, scene_contours, scope, layers)
-}
-
 fn layer_groups_for_resolved_scene(
     document: &ProjectDoc,
     board_contours: &[boardstudio_model::model::BoardContours],
@@ -124,9 +110,6 @@ fn layer_groups_for_resolved_scene(
     scope: &Scope,
     mut layers: BTreeSet<String>,
 ) -> Vec<CanvasLayerGroup> {
-    if document.id != scope.document_id {
-        return Vec::new();
-    }
     let Some(board) = document
         .boards
         .iter()

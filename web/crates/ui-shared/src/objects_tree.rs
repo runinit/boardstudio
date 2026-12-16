@@ -273,14 +273,7 @@ fn SharedObjectsTreeBody(
             let snapshot = &source.0;
             let document = &*resolved;
             let mut items = if by_part {
-                grouped_part_tree(
-                    &ReadModel {
-                        accepted: Some(snapshot.clone()),
-                        active_board_id: board_id.clone(),
-                        ..ReadModel::default()
-                    },
-                    &expanded,
-                )
+                grouped_part_tree(document, &board_id, &expanded, &snapshot.scene)
             } else {
                 tree::build_tree(
                     document,

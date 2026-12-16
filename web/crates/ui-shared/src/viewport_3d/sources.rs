@@ -198,7 +198,6 @@ pub fn use_layout_preview_source(
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
         let _ = store.snapshot_meta.read();
-        let _ = store.previews.layout_preview.read();
         let _ = store.previews.model_delivery_tick.read();
     }
     let alive = use_hook(|| Rc::new(Cell::new(true)));

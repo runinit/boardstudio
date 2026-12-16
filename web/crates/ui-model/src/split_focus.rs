@@ -59,23 +59,7 @@ pub fn split_axis_x(document: &ProjectDoc) -> Option<f64> {
 /// Whether the document has a linked split pair at all. Same definition as the
 /// tree's half grouping: a same-board mirrored pair or mirror link exists.
 pub fn has_split(document: &ProjectDoc) -> bool {
-    document.mirrored_pairs.iter().any(|pair| {
-        matches!(
-            pair.destination,
-            boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(_)
-        )
-    }) || document
-        .layouts
-        .iter()
-        .any(|layout| layout.mirror_link.is_some())
-        || document.layouts.iter().any(|layout| {
-            document.layouts.iter().any(|other| {
-                other
-                    .mirror_link
-                    .as_ref()
-                    .is_some_and(|link| link.source_id == layout.id)
-            })
-        })
+    split_axis_x(document).is_some()
 }
 
 fn matrix_origin_x(document: &ProjectDoc, id: &str) -> Option<f64> {

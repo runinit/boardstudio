@@ -214,20 +214,13 @@ pub fn default_disclosures(document: &ProjectDoc, board_id: &str) -> BTreeSet<St
 
 /// PCB inventory shows each actual board part as an explicit component, even when
 /// that part is also a primary matrix key in the Layout workspace.
-pub fn build_pcb_tree(
-    model: &boardstudio_application::ReadModel,
+pub fn grouped_part_tree(
+    document: &ProjectDoc,
+    board_id: &str,
     expanded: &BTreeSet<String>,
+    scene: &SceneDelta,
 ) -> Vec<TreeItem> {
-    let Some(snapshot) = model.accepted.as_ref() else {
-        return Vec::new();
-    };
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let document = document.as_ref();
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == model.active_board_id)
-    else {
+    let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
         return Vec::new();
     };
     let mut rows: Vec<_> = build_tree(
@@ -235,8 +228,8 @@ pub fn build_pcb_tree(
         &board.id,
         Grouping::Column,
         expanded,
-        &snapshot.scene.matrix_scenes,
-        &snapshot.scene.board_outline_scenes,
+        &scene.matrix_scenes,
+        &scene.board_outline_scenes,
     )
     .into_iter()
     .filter(|row| {
@@ -251,8 +244,7 @@ pub fn build_pcb_tree(
     }
     for row in &mut rows {
         if let Some(TreeContext::Bridge { bridge_id, .. }) = row.context.as_ref()
-            && let Some(bridge) = snapshot
-                .scene
+            && let Some(bridge) = scene
                 .board_outline_scenes
                 .iter()
                 .find(|scene| scene.board_id == board.id)
@@ -261,26 +253,39 @@ pub fn build_pcb_tree(
             row.detail = Some(format!("{} mm", bridge.width));
         }
     }
+    let mut groups = std::collections::BTreeMap::<&str, Vec<TreeItem>>::new();
     for part in document
         .parts
         .iter()
         .filter(|part| board.part_ids.contains(&part.id))
     {
-        let name = document
+        let definition = document
             .definitions
             .iter()
-            .find(|definition| definition.id == part.definition_id)
-            .map_or("Component", |definition| definition.name.as_str());
+            .find(|d| d.id == part.definition_id);
+        let category = definition.map_or("Other", |definition| {
+            let name = format!("{} {}", definition.id, definition.name).to_lowercase();
+            match definition.kind {
+                boardstudio_model::model::PartKind::Switch => "Switches",
+                boardstudio_model::model::PartKind::Controller => "MCUs",
+                boardstudio_model::model::PartKind::Encoder => "Encoders",
+                boardstudio_model::model::PartKind::Connector => "Connectors",
+                _ if name.contains("diode") => "Diodes",
+                _ if name.contains("led") => "LEDs",
+                _ => "Other",
+            }
+        });
+        let name = definition.map_or("Component", |definition| definition.name.as_str());
         let side = match part.side {
             boardstudio_model::model::Side::Front => "front",
             boardstudio_model::model::Side::Back => "back",
         };
-        rows.push(
+        groups.entry(category).or_default().push(
             TreeRow {
                 id: format!("pcb:{}", part.id),
                 label: part.reference.clone(),
                 detail: Some(format!("{name} · {side}")),
-                level: 1,
+                level: 2,
                 kind: TreeKind::Component,
                 context: Some(TreeContext::Component {
                     part_id: Some(part.id.clone()),
@@ -292,6 +297,36 @@ pub fn build_pcb_tree(
             }
             .leaf(Some(part.id.clone())),
         );
+    }
+    for name in [
+        "Switches",
+        "MCUs",
+        "Diodes",
+        "LEDs",
+        "Encoders",
+        "Connectors",
+        "Other",
+    ] {
+        let Some(mut members) = groups.remove(name) else {
+            continue;
+        };
+        members.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
+        let id = format!("category:{name}");
+        let open = expanded.contains(&id);
+        rows.push(
+            TreeRow {
+                id,
+                label: name.into(),
+                detail: Some(format!("{} parts", members.len())),
+                level: 1,
+                kind: TreeKind::Components,
+                context: None,
+            }
+            .group(open),
+        );
+        if open {
+            rows.extend(members);
+        }
     }
     rows
 }
@@ -1503,81 +1538,4 @@ impl PartialEq for AcceptedSource {
             && std::sync::Arc::ptr_eq(&self.0.document, &other.0.document)
             && std::sync::Arc::ptr_eq(&self.0.scene, &other.0.scene)
     }
-}
-
-pub fn grouped_part_tree(
-    model: &boardstudio_application::ReadModel,
-    expanded: &BTreeSet<String>,
-) -> Vec<TreeItem> {
-    let Some(snapshot) = model.accepted.as_ref() else {
-        return Vec::new();
-    };
-    let flat = build_pcb_tree(model, expanded);
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let mut result: Vec<_> = flat
-        .iter()
-        .filter(|row| row.kind != TreeKind::Component)
-        .cloned()
-        .collect();
-    let mut groups = std::collections::BTreeMap::<&str, Vec<TreeItem>>::new();
-    for mut row in flat
-        .into_iter()
-        .filter(|row| row.kind == TreeKind::Component)
-    {
-        let definition = row
-            .primary_id
-            .as_ref()
-            .and_then(|id| document.parts.iter().find(|part| &part.id == id))
-            .and_then(|part| {
-                document
-                    .definitions
-                    .iter()
-                    .find(|definition| definition.id == part.definition_id)
-            });
-        let category = definition.map_or("Other", |definition| {
-            let name = format!("{} {}", definition.id, definition.name).to_lowercase();
-            match definition.kind {
-                boardstudio_model::model::PartKind::Switch => "Switches",
-                boardstudio_model::model::PartKind::Controller => "MCUs",
-                boardstudio_model::model::PartKind::Encoder => "Encoders",
-                boardstudio_model::model::PartKind::Connector => "Connectors",
-                _ if name.contains("diode") => "Diodes",
-                _ if name.contains("led") => "LEDs",
-                _ => "Other",
-            }
-        });
-        row.level = 2;
-        groups.entry(category).or_default().push(row);
-    }
-    for name in [
-        "Switches",
-        "MCUs",
-        "Diodes",
-        "LEDs",
-        "Encoders",
-        "Connectors",
-        "Other",
-    ] {
-        let Some(mut rows) = groups.remove(name) else {
-            continue;
-        };
-        rows.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
-        let id = format!("category:{name}");
-        let open = expanded.contains(&id);
-        result.push(TreeItem {
-            id,
-            label: name.into(),
-            detail: Some(format!("{} parts", rows.len())),
-            level: 1,
-            kind: TreeKind::Components,
-            context: None,
-            expanded: Some(open),
-            primary_id: None,
-            expandable: true,
-        });
-        if open {
-            result.extend(rows);
-        }
-    }
-    result
 }

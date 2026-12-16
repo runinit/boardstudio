@@ -325,7 +325,6 @@ pub fn Viewport3D(
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
         let _ = store.snapshot_meta.read();
-        let _ = store.previews.layout_preview.read();
         let _ = store.previews.model_delivery_tick.read();
     }
     let workspace = use_context::<WorkspaceState>().0();

@@ -80,10 +80,7 @@ mod reactive {
     };
     use boardstudio_model::model::{ProjectDoc, SceneDelta};
     use boardstudio_web_runtime::runtime::Runtime;
-    use boardstudio_web_runtime::{
-        case_preview::NativePreviewSnapshot, layout_viewer_source::LayoutPreviewSnapshot,
-        runtime::CadScene,
-    };
+    use boardstudio_web_runtime::{case_preview::NativePreviewSnapshot, runtime::CadScene};
     use dioxus::prelude::*;
     use dioxus::signals::{BorrowError, BorrowMutError};
     use std::{borrow::Cow, rc::Rc, sync::Arc};
@@ -142,20 +139,11 @@ mod reactive {
         pub error: Option<String>,
     }
 
-    #[derive(Clone, Default, PartialEq)]
-    pub struct LayoutPreviewSlice {
-        pub snapshot: Option<PtrRc<LayoutPreviewSnapshot>>,
-        pub pending: bool,
-        pub error: Option<String>,
-        pub source_generation: Option<u64>,
-    }
-
     #[derive(Clone, Copy)]
     pub struct PreviewSlices {
         pub cad_scene: Signal<Option<PtrRc<CadScene>>>,
         pub native_case_preview: Signal<NativeCasePreviewSlice>,
-        pub layout_preview: Signal<LayoutPreviewSlice>,
-        /// Bumped on `DirtySlices::PREVIEWS` so model-delivery row readers re-query without
+        /// Layout preview and model-delivery readers re-query on every preview update without
         /// coupling to non-preview document/selection/camera mutations.
         pub model_delivery_tick: Signal<u64>,
     }
@@ -231,15 +219,6 @@ mod reactive {
             snapshot: runtime.native_case_preview().map(PtrRc),
             pending: runtime.native_case_preview_pending(),
             error: runtime.native_case_preview_error(),
-        }
-    }
-
-    fn read_layout_preview(runtime: &Runtime) -> LayoutPreviewSlice {
-        LayoutPreviewSlice {
-            snapshot: runtime.layout_preview().map(PtrRc),
-            pending: runtime.layout_preview_pending(),
-            error: runtime.layout_preview_error(),
-            source_generation: runtime.layout_source_generation(),
         }
     }
 
@@ -368,10 +347,9 @@ mod reactive {
             });
 
             let initial_status = read_status(&runtime);
-            let (initial_cad_scene, initial_native_preview, initial_layout_preview) = (
+            let (initial_cad_scene, initial_native_preview) = (
                 runtime.cad_scene().map(PtrRc),
                 read_native_case_preview(&runtime),
-                read_layout_preview(&runtime),
             );
 
             let runtime_val = use_hook(move || CopyValue::new(runtime));
@@ -403,7 +381,6 @@ mod reactive {
             let previews = PreviewSlices {
                 cad_scene: use_signal(move || initial_cad_scene),
                 native_case_preview: use_signal(move || initial_native_preview),
-                layout_preview: use_signal(move || initial_layout_preview),
                 model_delivery_tick: use_signal(|| 0u64),
             };
             let status = use_signal(move || initial_status);
@@ -449,19 +426,6 @@ mod reactive {
             let meta = (self.snapshot_meta)()?;
             let document = self.document.read().as_ref()?.0.clone();
             let scene = self.scene.read().as_ref()?.0.clone();
-            Some(AcceptedSnapshot {
-                token: meta.token,
-                session_epoch: meta.session_epoch,
-                document,
-                scene,
-            })
-        }
-
-        /// Non-subscribing `AcceptedSnapshot` read for event handlers / callbacks.
-        pub fn peek_accepted_snapshot(self) -> Option<AcceptedSnapshot> {
-            let meta = (*self.snapshot_meta.peek())?;
-            let document = self.document.peek().as_ref()?.0.clone();
-            let scene = self.scene.peek().as_ref()?.0.clone();
             Some(AcceptedSnapshot {
                 token: meta.token,
                 session_epoch: meta.session_epoch,
@@ -617,7 +581,6 @@ mod reactive {
                     self.previews.native_case_preview,
                     read_native_case_preview(&rt),
                 );
-                set_if_changed(self.previews.layout_preview, read_layout_preview(&rt));
                 bump_tick(self.previews.model_delivery_tick);
             }
 
