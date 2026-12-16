@@ -36,7 +36,7 @@ fn shallow_without_keys(value: &JsValue, omit: &[&str]) -> Result<JsValue, Strin
     Ok(copy.into())
 }
 
-fn nullable_field<T>(
+pub(super) fn nullable_field<T>(
     value: &JsValue,
     field: &str,
     decode: impl FnOnce(JsValue) -> Result<T, String>,
@@ -60,7 +60,7 @@ fn decode_json<T: serde::de::DeserializeOwned>(value: &JsValue) -> Result<T, Str
     serde_json::from_str(&text).map_err(|error| error.to_string())
 }
 
-fn decode_loose<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, String> {
+pub(super) fn decode_loose<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, String> {
     decode_json(&value)
 }
 
@@ -234,6 +234,17 @@ struct VendorStepMeta {
     precision: Vec<crate::cad_jobs::CadStepPrecision>,
 }
 
+fn vendor_metadata<T: serde::de::DeserializeOwned + Serialize>(
+    value: JsValue,
+    v2: bool,
+) -> Result<T, String> {
+    if v2 {
+        strict_metadata(value)
+    } else {
+        decode_loose(value)
+    }
+}
+
 pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String> {
     let v2 = Reflect::has(&value, &"analysisMesh".into()).map_err(js_message)?;
     if v2 {
@@ -278,11 +289,7 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
             "analysisRef",
         ],
     )?;
-    let meta: VendorStepMeta = if v2 {
-        strict_metadata(meta_js)?
-    } else {
-        decode_loose(meta_js)?
-    };
+    let meta: VendorStepMeta = vendor_metadata(meta_js, v2)?;
     let import_options = nullable_field(&value, "importOptions", |options| {
         if v2 {
             allowed_fields(&options, &["previewRepairBudgetMm", "targetDeflectionMm"])?;
@@ -303,11 +310,7 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
     let mut line_occurrences = Vec::with_capacity(line_occurrences_array.length() as usize);
     for item in line_occurrences_array.iter() {
         let meta_js = shallow_without_keys(&item, &["placementF64"])?;
-        let meta: LineOccurrenceMeta = if v2 {
-            strict_metadata(meta_js)?
-        } else {
-            decode_loose(meta_js)?
-        };
+        let meta: LineOccurrenceMeta = vendor_metadata(meta_js, v2)?;
         let placement_vec = read_f64_buffer(js_get(&item, "placementF64")?)?;
         let placement_f64: [f64; 16] = placement_vec
             .try_into()
@@ -474,15 +477,10 @@ type OptionalBodyEdges = (Option<std::rc::Rc<[f32]>>, Option<std::rc::Rc<[f32]>>
 /// (or both stay omitted, as for keycaps and vendor STEP); halves must match
 /// in length, align to whole vertices, and stay finite.
 fn decode_body_edges(body: &JsValue) -> Result<OptionalBodyEdges, String> {
-    let optional_half = |field: &str| {
-        let value = js_get(body, field)?;
-        if value.is_null() || value.is_undefined() {
-            Ok(None)
-        } else {
-            read_f32_buffer(value).map(Some)
-        }
-    };
-    match (optional_half("edgeStarts")?, optional_half("edgeEnds")?) {
+    match (
+        nullable_field(body, "edgeStarts", read_f32_buffer)?,
+        nullable_field(body, "edgeEnds", read_f32_buffer)?,
+    ) {
         (None, None) => Ok((None, None)),
         (Some(starts), Some(ends)) => {
             if !crate::cad_jobs::valid_edge_buffers(&starts, &ends) {

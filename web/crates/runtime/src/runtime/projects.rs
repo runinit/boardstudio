@@ -192,39 +192,27 @@ impl Runtime {
     }
 
     pub fn import_file(self: &Rc<Self>, file: platform::UploadedFile) {
-        if platform::file_byte_length(&file)
-            > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64
-        {
-            self.apply_report(
-                RuntimeReport::status("Project archive exceeds the 128 MiB size limit.")
-                    .transient_error(),
-            );
-            return;
-        }
-        let sequence = match self.storage.begin_open() {
-            Ok(sequence) => sequence,
-            Err(error) => {
-                self.report(error);
-                return;
-            }
-        };
-        self.spawn_project_open(move |this| async move {
-            let bytes = platform::read_file_bytes(file).await;
-            if this.storage.open_sequence.get() != sequence {
-                return;
-            }
-            let result = bytes.and_then(|bytes| this.import_archive(bytes));
-            if let Err(error) = result {
-                this.apply_report(RuntimeReport::status(error).transient_error());
-            }
-        });
+        let oversized = platform::file_byte_length(&file)
+            > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64;
+        self.import_project(oversized, platform::read_file_bytes(file));
     }
 
     /// Import a `.boardstudio` archive from already-read bytes, for Dioxus
     /// `FileData` callers on every target. The browser `File` entry point
     /// above stays for the page suite.
     pub fn import_project_bytes(self: &Rc<Self>, bytes: Vec<u8>) {
-        if bytes.len() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES {
+        self.import_project(
+            bytes.len() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES,
+            std::future::ready(Ok(bytes)),
+        );
+    }
+
+    fn import_project(
+        self: &Rc<Self>,
+        oversized: bool,
+        read: impl Future<Output = Result<Vec<u8>, String>> + 'static,
+    ) {
+        if oversized {
             self.apply_report(
                 RuntimeReport::status("Project archive exceeds the 128 MiB size limit.")
                     .transient_error(),
@@ -239,10 +227,12 @@ impl Runtime {
             }
         };
         self.spawn_project_open(move |this| async move {
+            let bytes = read.await;
             if this.storage.open_sequence.get() != sequence {
                 return;
             }
-            if let Err(error) = this.import_archive(bytes) {
+            let result = bytes.and_then(|bytes| this.import_archive(bytes));
+            if let Err(error) = result {
                 this.apply_report(RuntimeReport::status(error).transient_error());
             }
         });

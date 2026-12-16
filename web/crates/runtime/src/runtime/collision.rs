@@ -9,6 +9,21 @@ use boardstudio_web_host::cad_jobs::{
 };
 use boardstudio_web_host::cad_qualification::MeshDistance;
 
+fn record_cad_duration(name: &str, start: f64, reply: &CadReply) {
+    let end = crate::perf::now();
+    if start >= 0.0 && end >= start {
+        let elapsed = end - start;
+        let duration = reply
+            .timings
+            .as_ref()
+            .map(|t| t.operation_ms)
+            .filter(|&ms| ms > 0.0)
+            .unwrap_or(elapsed)
+            .min(elapsed);
+        crate::perf::record_duration(name, start, duration);
+    }
+}
+
 impl Runtime {
     fn require_collision_current(
         &self,
@@ -38,7 +53,7 @@ impl Runtime {
         operation: CadOperation,
     ) -> CadRequest {
         let id = format!("{prefix}-{}-{}", identity.revision, self.operation().0);
-        cad_request(id.clone(), id, identity, operation)
+        cad_request(id.clone(), id, identity, operation, None)
     }
 
     async fn run_tracked_cad_job(
@@ -87,11 +102,12 @@ impl Runtime {
             is_current,
             collision,
         } = context;
-        if !is_current() || self.scope().as_ref() != Some(&scope) {
+        let current = || is_current() && self.scope().as_ref() == Some(&scope);
+        if !current() {
             return Err("STEP model request became stale before worker setup".into());
         }
         let worker = self.model_worker(&scope).await?;
-        if !is_current() || self.scope().as_ref() != Some(&scope) {
+        if !current() {
             return Err("STEP model request became stale before dispatch".into());
         }
         let identity = super::export_bytes::scoped_snapshot_identity(&scope, token, revision);
@@ -116,20 +132,10 @@ impl Runtime {
                 bytes.is_packaged(),
                 true,
                 "STEP model request became stale after parsing",
-                || is_current() && self.scope().as_ref() == Some(&scope),
+                current,
             )
             .await?;
-        let rtt_end = crate::perf::now();
-        if rtt_start >= 0.0 && rtt_end >= rtt_start {
-            let dur = reply
-                .timings
-                .as_ref()
-                .map(|t| t.operation_ms)
-                .filter(|&d| d > 0.0)
-                .unwrap_or(rtt_end - rtt_start)
-                .min(rtt_end - rtt_start);
-            crate::perf::record_duration("bs:cad_read_step", rtt_start, dur);
-        }
+        record_cad_duration("bs:cad_read_step", rtt_start, &reply);
         let result = validate_reply(&request, reply, &identity).map_err(|error| {
             let _ = worker.cancel(&request.job_id);
             error.to_string()
@@ -254,15 +260,10 @@ impl Runtime {
         let clearance_threshold_mm = query.clearance_threshold_mm;
         let requested_accuracy_mm = query.requested_accuracy_mm;
         let batch = self.collision.batch.get();
-        if batch != self.collision.batch.get() {
-            return Err("collision request became stale before dispatch".into());
+        let current = || is_current() && self.snapshot_current(token, &scope);
+        if !current() {
+            return Err("collision request became stale before worker setup".into());
         }
-        self.require_collision_current(
-            is_current.as_ref(),
-            token,
-            &scope,
-            "collision request became stale before worker setup",
-        )?;
         let (left_positions, left_tags) = left.mesh().ok_or("left analysis mesh is unavailable")?;
         let (right_positions, right_tags) =
             right.mesh().ok_or("right analysis mesh is unavailable")?;
@@ -276,15 +277,10 @@ impl Runtime {
             return Err("collision pair exceeds the 64 MiB limit before copying".into());
         }
         let worker = self.model_worker(&scope).await?;
-        if self.collision.batch.get() != batch {
+        let batch_current = || self.collision.batch.get() == batch && current();
+        if !batch_current() {
             return Err("collision request became stale before dispatch".into());
         }
-        self.require_collision_current(
-            is_current.as_ref(),
-            token,
-            &scope,
-            "collision request became stale before dispatch",
-        )?;
         let request = CadRequest {
             collision_query: Some(query),
             collision_meshes: Some(CadCollisionMeshPair {
@@ -307,24 +303,10 @@ impl Runtime {
                 false,
                 false,
                 "collision request became stale after parsing",
-                || {
-                    self.collision.batch.get() == batch
-                        && is_current()
-                        && self.snapshot_current(token, &scope)
-                },
+                batch_current,
             )
             .await?;
-        let rtt_end = crate::perf::now();
-        if rtt_start >= 0.0 && rtt_end >= rtt_start {
-            let dur = reply
-                .timings
-                .as_ref()
-                .map(|t| t.operation_ms)
-                .filter(|&d| d > 0.0)
-                .unwrap_or(rtt_end - rtt_start)
-                .min(rtt_end - rtt_start);
-            crate::perf::record_duration("bs:cad_collision_query", rtt_start, dur);
-        }
+        record_cad_duration("bs:cad_collision_query", rtt_start, &reply);
         let (result, validated) = validate_collision_reply(
             &request,
             reply,
@@ -633,19 +615,14 @@ impl Runtime {
     ) -> Result<Rc<CadGeneratedAnalysis>, String> {
         let is_current = self.collision.current_guard(is_current);
         let revision = scene.snapshot.document.revision;
-        if !scene.is_exact()
-            || !self
-                .cad_scene()
+        let same_scene = || {
+            self.cad_scene()
                 .is_some_and(|current| std::ptr::eq(current.as_ref(), scene))
-        {
+        };
+        let current = || is_current() && self.snapshot_current(scene.token, &scene.scope);
+        if !scene.is_exact() || !same_scene() || !current() {
             return Err("generated analysis requires the current exact scene".into());
         }
-        self.require_collision_current(
-            is_current.as_ref(),
-            scene.token,
-            &scene.scope,
-            "generated analysis requires the current exact scene",
-        )?;
         let body = prepared
             .bodies
             .iter()
@@ -669,22 +646,16 @@ impl Runtime {
             return Ok(cached.clone());
         }
         let worker = self.model_worker(&scene.scope).await?;
-        self.require_collision_current(
-            is_current.as_ref(),
-            scene.token,
-            &scene.scope,
-            "generated analysis became stale before dispatch",
-        )?;
+        if !current() {
+            return Err("generated analysis became stale before dispatch".into());
+        }
         if let Some(receiver) = self.collision.join_or_retire_pending(&cache_key) {
             let result = receiver
                 .await
                 .map_err(|_| "generated analysis task was abandoned")?;
-            self.require_collision_current(
-                is_current.as_ref(),
-                scene.token,
-                &scene.scope,
-                "joined generated analysis became stale",
-            )?;
+            if !current() {
+                return Err("joined generated analysis became stale".into());
+            }
             return result;
         }
         let identity = super::export_bytes::snapshot_identity(&scene.snapshot, &scene.scope);
@@ -719,13 +690,7 @@ impl Runtime {
                     false,
                     false,
                     "generated analysis became stale after dispatch",
-                    || {
-                        is_current()
-                            && self.snapshot_current(scene.token, &scene.scope)
-                            && self
-                                .cad_scene()
-                                .is_some_and(|current| std::ptr::eq(current.as_ref(), scene))
-                    },
+                    || current() && same_scene(),
                 )
                 .await?;
             let result =

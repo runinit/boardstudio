@@ -1,22 +1,16 @@
 use super::*;
 use boardstudio_application::SessionEpoch;
 use boardstudio_model::model::{
-    Board, BoardContours, Contour, Part, Pose2, Readiness, SceneDelta, Side, Vec2,
+    BoardContours, Contour, Part, Pose2, Readiness, SceneDelta, Side, Vec2,
 };
 
 fn accepted(imported: bool) -> (AcceptedSnapshot, Scope) {
-    let mut document = ProjectDoc::empty("doc", "Split board");
+    let mut document = crate::test_support::TestDoc::new("doc")
+        .board("left", &["part-1"])
+        .build();
+    document.name = "Split board".into();
     document.revision = 7;
-    document.boards.push(Board {
-        id: "left".into(),
-        name: "Left".into(),
-        outline_ids: vec![],
-        part_ids: vec!["part-1".into()],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    document.boards[0].name = "Left".into();
     document.parts.push(Part {
         anchor: None,
         keycap: None,

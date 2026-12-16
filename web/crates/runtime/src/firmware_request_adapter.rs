@@ -82,30 +82,25 @@ fn build_request(
         })
         .collect::<Vec<_>>();
     let auxiliary = auxiliary_keys(plan);
-    let auxiliary_pins = auxiliary
-        .iter()
-        .map(|(_, function)| {
-            pin(
-                plan.peripheral_terminals
-                    .get(*function)
-                    .map(String::as_str)
-                    .unwrap_or_default(),
-                plan.peripheral_pins
-                    .get(*function)
-                    .map(String::as_str)
-                    .unwrap_or_default(),
-            )
-        })
-        .collect::<Vec<_>>();
-    for (index, (id, _)) in auxiliary.iter().enumerate() {
+    let mut auxiliary_pins = Vec::with_capacity(auxiliary.len());
+    let row = if mode == FirmwareScanMode::Direct {
+        1
+    } else {
+        rows.len()
+    };
+    for (column, (id, function)) in auxiliary.iter().enumerate() {
+        auxiliary_pins.push(pin(
+            plan.peripheral_terminals
+                .get(*function)
+                .map_or("", String::as_str),
+            plan.peripheral_pins
+                .get(*function)
+                .map_or("", String::as_str),
+        ));
         keys.push(FirmwareKey {
             id: id.clone(),
-            row: if mode == FirmwareScanMode::Direct {
-                1
-            } else {
-                rows.len()
-            },
-            column: index,
+            row,
+            column,
         });
     }
     let configured_bindings = legacy_bindings(document, plan);

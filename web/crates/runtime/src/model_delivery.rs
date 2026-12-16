@@ -515,24 +515,20 @@ pub struct VerifiedModelBytes {
 
 impl VerifiedModelBytes {
     pub fn verify(bytes: Vec<u8>, expected_sha256: &str) -> Result<Self, String> {
+        Self::check_size(&bytes)?;
+        let actual = sha256_hex(&bytes);
+        Self::from_digest(bytes, actual, expected_sha256)
+    }
+
+    fn check_size(bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() || bytes.len() > MAX_MODEL_BYTES {
             return Err("Model file must be between 1 byte and 32 MiB".into());
         }
-        let actual = sha256_hex(&bytes);
-        if actual != expected_sha256 {
-            return Err("Model asset failed SHA-256 verification".into());
-        }
-        Ok(Self {
-            bytes: Rc::from(bytes),
-            sha256: actual,
-            packaged: false,
-        })
+        Ok(())
     }
 
     pub async fn verify_async(bytes: Vec<u8>, expected_sha256: &str) -> Result<Self, String> {
-        if bytes.is_empty() || bytes.len() > MAX_MODEL_BYTES {
-            return Err("Model file must be between 1 byte and 32 MiB".into());
-        }
+        Self::check_size(&bytes)?;
         let actual = if bytes.len() >= 64 * 1024 {
             match boardstudio_web_host::dom::subtle_sha256_hex(&bytes).await {
                 Some(hex) => hex,
@@ -541,6 +537,10 @@ impl VerifiedModelBytes {
         } else {
             sha256_hex(&bytes)
         };
+        Self::from_digest(bytes, actual, expected_sha256)
+    }
+
+    fn from_digest(bytes: Vec<u8>, actual: String, expected_sha256: &str) -> Result<Self, String> {
         if actual != expected_sha256 {
             return Err("Model asset failed SHA-256 verification".into());
         }

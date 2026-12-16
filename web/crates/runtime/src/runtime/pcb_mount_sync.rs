@@ -274,6 +274,21 @@ mod tests {
             .build()
     }
 
+    fn sync_again(
+        runtime: &Rc<Runtime>,
+        scope: Scope,
+        live: &AcceptedSnapshot,
+    ) -> PcbMountSyncOutcome {
+        runtime
+            .sync_pcb_mount_requirements(
+                scope,
+                live.token,
+                live.document.revision,
+                mounting_hole_template(),
+            )
+            .unwrap()
+    }
+
     fn mount_hole_count(document: &ProjectDoc) -> usize {
         document
             .parts
@@ -324,14 +339,7 @@ mod tests {
 
         let live = runtime.accepted_snapshot().unwrap();
         assert_eq!(live.token, snapshot.token);
-        let again = runtime
-            .sync_pcb_mount_requirements(
-                scope,
-                live.token,
-                live.document.revision,
-                mounting_hole_template(),
-            )
-            .unwrap();
+        let again = sync_again(&runtime, scope, &live);
         assert!(
             matches!(again, PcbMountSyncOutcome::AlreadySynced),
             "a second sync finds every required hole already generated"
@@ -465,14 +473,7 @@ mod tests {
 
         let live = runtime.accepted_snapshot().unwrap();
         assert!(mount_hole_count(&live.document) > 0);
-        let again = runtime
-            .sync_pcb_mount_requirements(
-                scope,
-                live.token,
-                live.document.revision,
-                mounting_hole_template(),
-            )
-            .unwrap();
+        let again = sync_again(&runtime, scope, &live);
         assert!(
             matches!(again, PcbMountSyncOutcome::AlreadySynced),
             "flipped half must compare requirements in Board frame and report AlreadySynced"
@@ -643,14 +644,7 @@ mod tests {
         let (_, after) = runtime.pcb_mount_preview(&scope).unwrap();
         assert!(!after.needs_apply);
         let live = runtime.accepted_snapshot().unwrap();
-        let again = runtime
-            .sync_pcb_mount_requirements(
-                scope,
-                live.token,
-                live.document.revision,
-                mounting_hole_template(),
-            )
-            .unwrap();
+        let again = sync_again(&runtime, scope, &live);
         assert!(matches!(again, PcbMountSyncOutcome::AlreadySynced));
     }
 

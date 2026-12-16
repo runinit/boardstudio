@@ -346,8 +346,9 @@ impl WorkerCache {
 }
 
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
-fn parse_worker_frame(frame: &[u8]) -> Result<MechanicalWorkerFrame<'_>, String> {
-    serde_json::from_slice(frame).map_err(|error| error.to_string())
+fn serialize_reply(reply: &impl Serialize) -> Result<Vec<u8>, String> {
+    let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
+    serde_json::to_vec(reply).map_err(|error| error.to_string())
 }
 
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
@@ -359,7 +360,7 @@ fn resolve_frame_with_cache(
     let parse_start = crate::perf::now();
     let parsed = {
         let _span = crate::perf::PerfSpan::new("bs:worker_parse_request");
-        parse_worker_frame(frame)?
+        serde_json::from_slice::<MechanicalWorkerFrame>(frame).map_err(|error| error.to_string())?
     };
     let parse_request_ms = crate::perf::elapsed_ms(parse_start);
     match parsed {
@@ -387,8 +388,6 @@ fn resolve_frame_with_cache(
             parametric::cache_mechanical_doc(cache, request, outline, outline_board_id);
             if let Some(timings) = resolution.worker_timings.as_mut() {
                 timings.parse_request_ms = parse_request_ms;
-            } else {
-                let _ = parse_request_ms;
             }
             // The Tier 1 meshes go first, in their own transferable buffer. An
             // empty buffer means this case has no preview.
@@ -401,11 +400,7 @@ fn resolve_frame_with_cache(
                 Vec::new()
             });
             send_preview(preview)?;
-            let bytes = {
-                let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
-                serde_json::to_vec(&resolution).map_err(|error| error.to_string())?
-            };
-            Ok((bytes, reset))
+            Ok((serialize_reply(&resolution)?, reset))
         }
         MechanicalWorkerFrame::PreviewPcbWithBoard { request, key } => {
             // Authored Case uses the captured contours. The parsed KiCad
@@ -418,11 +413,7 @@ fn resolve_frame_with_cache(
         }
         MechanicalWorkerFrame::PreviewPcb(request) => {
             let preview = preview_pcb(request.into_owned())?;
-            let bytes = {
-                let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
-                serde_json::to_vec(&preview).map_err(|error| error.to_string())?
-            };
-            Ok((bytes, false))
+            Ok((serialize_reply(&preview)?, false))
         }
         MechanicalWorkerFrame::PreviewParametric {
             session_epoch,
@@ -563,18 +554,22 @@ mod tests {
         document
     }
 
+    fn sandwich_contours() -> Vec<Contour> {
+        vec![Contour {
+            points: vec![
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 120.0, y: 0.0 },
+                Vec2 { x: 120.0, y: 60.0 },
+                Vec2 { x: 0.0, y: 60.0 },
+            ],
+            hole: false,
+        }]
+    }
+
     fn frame_bytes(session_epoch: u64, document: &ProjectDoc) -> Vec<u8> {
         let board_contours = vec![BoardContours {
             board_id: "board".into(),
-            contours: vec![Contour {
-                points: vec![
-                    Vec2 { x: 0.0, y: 0.0 },
-                    Vec2 { x: 120.0, y: 0.0 },
-                    Vec2 { x: 120.0, y: 60.0 },
-                    Vec2 { x: 0.0, y: 60.0 },
-                ],
-                hole: false,
-            }],
+            contours: sandwich_contours(),
         }];
         let request = MechanicalRequest {
             session_epoch,
@@ -709,15 +704,7 @@ mod tests {
             target: ExportTarget::Board {
                 board_id: "board".into(),
             },
-            contours: vec![Contour {
-                points: vec![
-                    Vec2 { x: 0.0, y: 0.0 },
-                    Vec2 { x: 120.0, y: 0.0 },
-                    Vec2 { x: 120.0, y: 60.0 },
-                    Vec2 { x: 0.0, y: 60.0 },
-                ],
-                hole: false,
-            }],
+            contours: sandwich_contours(),
             model_paths: Default::default(),
         };
         let preview_bytes =

@@ -78,23 +78,9 @@ impl Runtime {
             return Ok(assembly);
         }
 
-        let (reply, receive) = oneshot::channel();
-        self.worker_lanes.mechanical.submit(
-            true,
-            MechanicalLaneJob::Mechanical(MechanicalRequestJob {
-                accepted: accepted.clone(),
-                scope: scope.clone(),
-                companion: false,
-                reply,
-            }),
-        );
-        self.ensure_worker_loop(
-            |runtime| &runtime.worker_lanes.mechanical,
-            Self::resolve_mechanical_lane_in_worker,
-        );
-        let assembly = receive
-            .await
-            .map_err(|_| "Mechanical request was superseded".to_owned())??;
+        let assembly = self
+            .submit_mechanical(accepted.clone(), scope.clone(), true, false)
+            .await?;
         self.ensure_accepted_mechanical_source_current(&accepted, &scope)?;
         Ok(assembly)
     }
@@ -114,21 +100,7 @@ impl Runtime {
         {
             return;
         }
-        let (reply, receive) = oneshot::channel();
-        self.worker_lanes.mechanical.submit(
-            true,
-            MechanicalLaneJob::Mechanical(MechanicalRequestJob {
-                accepted,
-                scope,
-                companion: true,
-                reply,
-            }),
-        );
-        self.ensure_worker_loop(
-            |runtime| &runtime.worker_lanes.mechanical,
-            Self::resolve_mechanical_lane_in_worker,
-        );
-        let _ = receive.await;
+        let _ = self.submit_mechanical(accepted, scope, true, true).await;
     }
 
     /// Background mechanical prefetch for the predicted Case scope while the user
@@ -147,23 +119,35 @@ impl Runtime {
         {
             return;
         }
+        let _ = self.submit_mechanical(accepted, scope, false, false).await;
+    }
+
+    async fn submit_mechanical(
+        self: &Rc<Self>,
+        accepted: AcceptedSnapshot,
+        scope: Scope,
+        foreground: bool,
+        companion: bool,
+    ) -> Resolution {
         let (reply, receive) = oneshot::channel();
-        if !self.worker_lanes.mechanical.submit(
-            false,
+        let submitted = self.worker_lanes.mechanical.submit(
+            foreground,
             MechanicalLaneJob::Mechanical(MechanicalRequestJob {
                 accepted,
                 scope,
-                companion: false,
+                companion,
                 reply,
             }),
-        ) {
-            return;
-        }
-        self.ensure_worker_loop(
-            |runtime| &runtime.worker_lanes.mechanical,
-            Self::resolve_mechanical_lane_in_worker,
         );
-        let _ = receive.await;
+        if submitted {
+            self.ensure_worker_loop(
+                |runtime| &runtime.worker_lanes.mechanical,
+                Self::resolve_mechanical_lane_in_worker,
+            );
+        }
+        receive
+            .await
+            .map_err(|_| "Mechanical request was superseded".to_owned())?
     }
 
     pub(in crate::runtime) fn submit_parametric_preview_job(
@@ -916,16 +900,18 @@ mod tests {
         }
     }
 
+    fn spawn_worker(spawns: &Cell<usize>) -> Result<FakeWorker, String> {
+        let next = spawns.get() + 1;
+        spawns.set(next);
+        Ok(FakeWorker::new(next))
+    }
+
     #[test]
     fn idle_worker_stays_warm_across_project_switches_and_closes() {
         let (_, accepted, scope) = opened_session();
         let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
         let spawns = Cell::new(0);
-        let spawn = || {
-            let next = spawns.get() + 1;
-            spawns.set(next);
-            Ok(FakeWorker::new(next))
-        };
+        let spawn = || spawn_worker(&spawns);
 
         let first = lane.acquire_worker(SessionEpoch(1), spawn).unwrap();
         assert_eq!(first.id, 1);
@@ -953,11 +939,7 @@ mod tests {
     fn in_flight_worker_is_terminated_only_for_a_different_project_epoch() {
         let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
         let spawns = Cell::new(0);
-        let spawn = || {
-            let next = spawns.get() + 1;
-            spawns.set(next);
-            Ok(FakeWorker::new(next))
-        };
+        let spawn = || spawn_worker(&spawns);
 
         let first = lane.acquire_worker(SessionEpoch(1), spawn).unwrap();
         // Same-project edit/refresh keeps the in-flight worker alive.

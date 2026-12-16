@@ -45,7 +45,7 @@ pub fn record_duration(name: &str, start: f64, duration_ms: f64) {
     #[cfg(target_arch = "wasm32")]
     {
         if start >= 0.0 && duration_ms >= 0.0 {
-            wasm::perf_measure_range(name, start, start + duration_ms);
+            wasm::perf_measure(name, start, Some(start + duration_ms));
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -77,7 +77,7 @@ pub(crate) fn elapsed_ms(start: f64) -> f64 {
 impl Drop for PerfSpan {
     #[inline]
     fn drop(&mut self) {
-        wasm::perf_measure(self.name, self.start);
+        wasm::perf_measure(self.name, self.start, None);
     }
 }
 
@@ -108,8 +108,11 @@ mod wasm {
             .unwrap_or(-1.0)
     }
 
-    pub(super) fn perf_measure(name: &str, start: f64) {
-        if !start.is_finite() || start < 0.0 {
+    pub(super) fn perf_measure(name: &str, start: f64, end: Option<f64>) {
+        if !start.is_finite()
+            || start < 0.0
+            || end.is_some_and(|end| !end.is_finite() || end < start)
+        {
             return;
         }
         let Some(perf) = performance() else {
@@ -127,29 +130,9 @@ mod wasm {
             &JsValue::from_str("start"),
             &JsValue::from_f64(start),
         );
-        let _ = measure_fn.call2(&perf, &JsValue::from_str(name), &opts);
-    }
-
-    pub(super) fn perf_measure_range(name: &str, start: f64, end: f64) {
-        if !start.is_finite() || start < 0.0 || !end.is_finite() || end < start {
-            return;
+        if let Some(end) = end {
+            let _ = Reflect::set(&opts, &JsValue::from_str("end"), &JsValue::from_f64(end));
         }
-        let Some(perf) = performance() else {
-            return;
-        };
-        let Ok(measure_fn) = Reflect::get(&perf, &JsValue::from_str("measure")) else {
-            return;
-        };
-        let Ok(measure_fn) = measure_fn.dyn_into::<Function>() else {
-            return;
-        };
-        let opts = Object::new();
-        let _ = Reflect::set(
-            &opts,
-            &JsValue::from_str("start"),
-            &JsValue::from_f64(start),
-        );
-        let _ = Reflect::set(&opts, &JsValue::from_str("end"), &JsValue::from_f64(end));
         let _ = measure_fn.call2(&perf, &JsValue::from_str(name), &opts);
     }
 }

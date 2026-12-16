@@ -582,11 +582,8 @@ mod native_preview_pick_tests {
         );
     }
 
-    #[test]
-    fn exported_mirrored_halves_off_the_x_axis_map_to_their_own_parts() {
-        use boardstudio_model::model::{
-            Contour, ExportTarget, PartDefinition, PartKind, PartModel, PrepareExportRequest,
-        };
+    fn controller_document() -> ProjectDoc {
+        use boardstudio_model::model::{PartDefinition, PartKind, PartModel};
         let (mut document, _) = source();
         document.definitions.push(PartDefinition {
             hardware_profile: None,
@@ -623,12 +620,11 @@ mod native_preview_pick_tests {
             }]),
             generator: None,
         });
-        document.parts[0].pose.at = Vec2 { x: 10.0, y: 5.0 };
-        let mut mirrored = document.parts[0].clone();
-        mirrored.id = "mirror/left/U1".into();
-        mirrored.pose.at = Vec2 { x: -40.0, y: 7.5 };
-        document.parts.push(mirrored);
-        document.boards[0].part_ids.push("mirror/left/U1".into());
+        document
+    }
+
+    fn controller_preview(document: &ProjectDoc, token: &str) -> PcbPreview {
+        use boardstudio_model::model::{Contour, ExportTarget, PrepareExportRequest};
         let square = |size: f64| Contour {
             points: vec![
                 Vec2 { x: -size, y: -size },
@@ -638,8 +634,8 @@ mod native_preview_pick_tests {
             ],
             hole: false,
         };
-        let preview = boardstudio_core_artifact::artifact::preview_pcb(PrepareExportRequest {
-            snapshot_token: "mirrored-export".into(),
+        boardstudio_core_artifact::artifact::preview_pcb(PrepareExportRequest {
+            snapshot_token: token.into(),
             expected_revision: document.revision,
             document: document.clone(),
             target: ExportTarget::Board {
@@ -648,7 +644,19 @@ mod native_preview_pick_tests {
             contours: vec![square(60.0)],
             model_paths: BTreeMap::from([("mcu".into(), "models/mcu.step".into())]),
         })
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn exported_mirrored_halves_off_the_x_axis_map_to_their_own_parts() {
+        let mut document = controller_document();
+        document.parts[0].pose.at = Vec2 { x: 10.0, y: 5.0 };
+        let mut mirrored = document.parts[0].clone();
+        mirrored.id = "mirror/left/U1".into();
+        mirrored.pose.at = Vec2 { x: -40.0, y: 7.5 };
+        document.parts.push(mirrored);
+        document.boards[0].part_ids.push("mirror/left/U1".into());
+        let preview = controller_preview(&document, "mirrored-export");
         assert_eq!(preview.models.len(), 2, "{:?}", preview.models);
         let mapped = preview_model_part_ids(&document, &[], "left", &preview);
         let parts: BTreeSet<&str> = mapped.values().map(String::as_str).collect();
@@ -667,45 +675,9 @@ mod native_preview_pick_tests {
     #[test]
     fn back_side_source_and_socket_models_share_their_part_via_evaluated_matrix_pose() {
         use boardstudio_model::model::{
-            Contour, ExportTarget, McuPinPreset, PartDefinition, PartKind, PartModel,
-            PrepareExportRequest, encode_mcu_spec, encode_pcb_spec, is_parametric_socket_path,
+            McuPinPreset, encode_mcu_spec, encode_pcb_spec, is_parametric_socket_path,
         };
-        let (mut document, _) = source();
-        document.definitions.push(PartDefinition {
-            hardware_profile: None,
-            input_profile: None,
-            mechanical_profile: None,
-            port_interfaces: vec![],
-            mounting_tabs: vec![],
-            top_interfaces: vec![],
-            id: "controller".into(),
-            name: "Controller".into(),
-            kind: PartKind::Custom,
-            keycap: None,
-            envelope_source: None,
-            kicad_source: None,
-            terminals: BTreeMap::new(),
-            matrix_terminals: None,
-            envelope_notice: None,
-            courtyard: vec![
-                Vec2 { x: -1.0, y: -1.0 },
-                Vec2 { x: 1.0, y: -1.0 },
-                Vec2 { x: 1.0, y: 1.0 },
-                Vec2 { x: -1.0, y: 1.0 },
-            ],
-            pads: vec![],
-            models: Some(vec![PartModel {
-                asset_id: "mcu".into(),
-                offset: Vec3::default(),
-                rotation: Vec3::default(),
-                scale: Vec3 {
-                    x: 1.0,
-                    y: 1.0,
-                    z: 1.0,
-                },
-            }]),
-            generator: None,
-        });
+        let mut document = controller_document();
         // Seat the part, export, then stale the stored pose: the
         // matrix-evaluated transform must still seat all rows.
         let seated = Vec2 { x: 20.0, y: 10.0 };
@@ -718,26 +690,7 @@ mod native_preview_pick_tests {
                 rotation: 0.0,
             },
         }];
-        let square = |size: f64| Contour {
-            points: vec![
-                Vec2 { x: -size, y: -size },
-                Vec2 { x: size, y: -size },
-                Vec2 { x: size, y: size },
-                Vec2 { x: -size, y: size },
-            ],
-            hole: false,
-        };
-        let mut preview = boardstudio_core_artifact::artifact::preview_pcb(PrepareExportRequest {
-            snapshot_token: "back-side-export".into(),
-            expected_revision: document.revision,
-            document: document.clone(),
-            target: ExportTarget::Board {
-                board_id: "left".into(),
-            },
-            contours: vec![square(60.0)],
-            model_paths: BTreeMap::from([("mcu".into(), "models/mcu.step".into())]),
-        })
-        .unwrap();
+        let mut preview = controller_preview(&document, "back-side-export");
         assert_eq!(preview.models.len(), 1, "{:?}", preview.models);
         // Real export seats the source at the stored back-face pose; stale
         // the stored pose now so only the matrix transform seats the rows,
