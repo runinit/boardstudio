@@ -45,7 +45,7 @@ type LayoutStagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
 /// against the same accepted board. Plane and projection use Layout world XY.
 pub(crate) struct Stage3dBridge {
     pub project_points: ProjectStagePoints,
-    pub canvas_css_size: Callback<(), Option<(f64, f64)>>,
+    pub canvas_css_size: Callback<(), (f64, f64)>,
     pub camera_revision: Rc<dyn Fn() -> u64>,
     /// Top of visible part geometry in renderer units, or None when hidden or unavailable.
     pub part_top_z: PartTop,
@@ -182,11 +182,7 @@ pub(crate) fn use_live_stage_3d_bridge(
     };
     let canvas_css_size = {
         let bridge = viewport_bridge.clone();
-        use_callback(move |()| {
-            let (width, height) = bridge.canvas_css_size();
-            (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
-                .then_some((width, height))
-        })
+        use_callback(move |()| bridge.canvas_css_size())
     };
     let camera_revision: Rc<dyn Fn() -> u64> = {
         let bridge = viewport_bridge.clone();
@@ -296,65 +292,45 @@ pub(super) fn use_projected_rail(
     let has_selection = input.selection.layout_transform_target.is_some()
         || input.selection.part_rail_selection.is_some();
     // Watch live camera changes only while a projected selection can appear.
-    let size = if let Some(bridge) = bridge {
-        if has_selection {
-            let _ = (bridge.camera_revision)();
-            bridge.canvas_css_size.call(()).filter(|&(width, height)| {
-                width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
-            })
-        } else {
-            None
-        }
-    } else if allow_2d && has_selection {
-        let (width, height) = (input.zoom_surface_size)();
-        (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
-            .then_some((width, height))
+    let size = if !has_selection {
+        None
+    } else if let Some(bridge) = bridge {
+        let _ = (bridge.camera_revision)();
+        Some(bridge.canvas_css_size.call(()))
+    } else if allow_2d {
+        Some((input.zoom_surface_size)())
     } else {
         None
-    };
+    }
+    .filter(|&(width, height)| {
+        width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
+    });
     let bounds_2d = input.camera.bounds;
     let store = input.store;
-    let live_projection = use_hook(|| {
-        Rc::new(RefCell::new((
-            None::<(ProjectStagePoints, PartTop)>,
-            None::<(f64, f64)>,
-            (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64),
-        )))
-    });
-    *live_projection.borrow_mut() = (
-        bridge.map(|bridge| (bridge.project_points.clone(), bridge.part_top_z.clone())),
-        size,
-        bounds_2d,
-    );
+    let projection = bridge.map(|stage| (stage.project_points.clone(), stage.part_top_z.clone()));
     let project = use_callback(move |parts: Vec<(String, Vec2)>| {
-        let borrowed = live_projection.borrow();
-        if let (Some((project, height)), Some(size)) = (&borrowed.0, borrowed.1) {
+        let Some(size) = size else {
+            return vec![None; parts.len()];
+        };
+        if let Some((project, height)) = &projection {
             project_layout_parts(parts, height.as_ref(), project.as_ref(), size)
-        } else if let Some(size) = borrowed.1 {
+        } else {
             // Use `peek` so calling `project` inside `use_projected_rail` does not
             // subscribe `LayoutWorkspaceBody` to `store.camera`; overlays that need
             // live pan/zoom updates (`LayoutAnchorPickOverlay`) subscribe narrowly.
             let camera = store.camera.peek();
             let cam =
-                boardstudio_web_ui_shared::canvas_surface::camera_view_rect(borrowed.2, &camera);
+                boardstudio_web_ui_shared::canvas_surface::camera_view_rect(bounds_2d, &camera);
             parts
                 .into_iter()
                 .map(|(_, pt)| project_2d_world_point(pt, cam, size))
                 .collect()
-        } else {
-            vec![None; parts.len()]
         }
     });
-    let live_intersection = use_hook(|| Rc::new(RefCell::new(None::<(PointOnPlane, f32)>)));
-    *live_intersection.borrow_mut() = bridge.map(|bridge| {
-        (
-            bridge.point_on_plane_at_client.clone(),
-            bridge.board_plane_z,
-        )
-    });
+    let intersection =
+        bridge.map(|stage| (stage.point_on_plane_at_client.clone(), stage.board_plane_z));
     let plane = use_callback(move |(x, y): (f64, f64)| {
-        let borrowed = live_intersection.borrow();
-        let (intersect, z) = borrowed.as_ref()?;
+        let (intersect, z) = intersection.as_ref()?;
         let [wx, wy, _] = intersect(x, y, *z)?;
         let [dx, dy, _] = intersect(x + 1.0, y, *z)?;
         let scale = 1.0 / f64::from((dx - wx).hypot(dy - wy));

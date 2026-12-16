@@ -154,7 +154,7 @@ pub(crate) mod chrome {
         use_context_provider(|| store.layers);
         use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
         let camera_revision = use_signal(|| 0_u64);
-        let canvas_css_size = use_callback(|()| Some((500.0, 300.0)));
+        let canvas_css_size = use_callback(|()| (500.0, 300.0));
         let render_viewer = use_callback(|viewer: Layout3dViewerInput| {
             rsx! {
                 div { class: "viewport-3d-canvas-wrap",
