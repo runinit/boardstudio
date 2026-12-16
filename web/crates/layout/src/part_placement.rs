@@ -247,25 +247,25 @@ pub fn selected_key_component_operation(
         })
         .cloned()
         .ok_or_else(|| "The selected matrix key is no longer available.".to_string())?;
-    let current = matrix
+    let mut cell = matrix
         .cells
         .iter()
         .find(|c| c.row == *row && c.column == *column)
-        .cloned();
-    let mut cell = current.clone().unwrap_or(MatrixCell {
-        shift: None,
-        bend: None,
-        deleted: false,
-        row: *row,
-        column: *column,
-        enabled: true,
-        definition_id: None,
-        variant: None,
-        offset: None,
-        rotation: None,
-        assemblies: Vec::new(),
-        assemblies_local: None,
-    });
+        .cloned()
+        .unwrap_or(MatrixCell {
+            shift: None,
+            bend: None,
+            deleted: false,
+            row: *row,
+            column: *column,
+            enabled: true,
+            definition_id: None,
+            variant: None,
+            offset: None,
+            rotation: None,
+            assemblies: Vec::new(),
+            assemblies_local: None,
+        });
     cell.enabled = true;
     if matches!(definition.kind, PartKind::Switch) || matrix_input_available(definition) {
         cell.definition_id = Some(definition.id.clone());
@@ -292,19 +292,6 @@ pub fn selected_key_component_operation(
             rotation: None,
             side: None,
         });
-    }
-    let changed = current.as_ref().is_none_or(|p| {
-        p.definition_id != cell.definition_id
-            || p.variant != cell.variant
-            || p.assemblies != cell.assemblies
-    });
-    if changed
-        && accepted
-            .layouts
-            .iter()
-            .any(|l| l.matrix_ids.iter().any(|id| id == matrix_id) && l.mirror_link.is_some())
-    {
-        cell.assemblies_local = Some(true);
     }
     matrix
         .cells

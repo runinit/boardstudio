@@ -84,7 +84,7 @@ pub fn active_outline<'a>(
     let state = outline_state(snapshot, board_id);
     let version = state
         .and_then(|s| s.active_version_id.as_deref())
-        .and_then(|id| state?.versions.iter().find(|v| v.id == id));
+        .and_then(|id| outline_version(state, id));
     (state, version)
 }
 
@@ -466,7 +466,7 @@ pub fn outline_edit(
     let doc = snapshot.document.as_ref();
     let board_id = &action.envelope.board_id;
     let board = doc.boards.iter().find(|b| b.id == *board_id)?;
-    let state = doc.board_outlines.iter().find(|s| s.board_id == *board_id);
+    let state = outline_state(snapshot, board_id);
     let active = state.and_then(|s| s.active_version_id.as_deref());
     let (target, change, reviewed) = match &action.kind {
         K::Activate { version_id } => (
@@ -474,24 +474,17 @@ pub fn outline_edit(
             C::Activate,
             None,
         ),
-        K::Copy => (
-            board_target(board_id),
-            C::Copy {
-                version_id: unique_outline_version_id(seed, all_version_ids(doc)),
-                name: next_edited_outline_name(state),
-            },
-            None,
-        ),
+        K::Copy | K::Refine => {
+            let version_id = unique_outline_version_id(seed, all_version_ids(doc));
+            let name = next_edited_outline_name(state);
+            let change = match action.kind {
+                K::Copy => C::Copy { version_id, name },
+                _ => C::CreateLinkedRefinement { version_id, name },
+            };
+            (board_target(board_id), change, None)
+        }
         K::Delete { version_id } => (version_target(board_id, version_id), C::Delete, None),
         K::Update { edit } => update(doc, snapshot, board_id, active, edit)?,
-        K::Refine => (
-            board_target(board_id),
-            C::CreateLinkedRefinement {
-                version_id: unique_outline_version_id(seed, all_version_ids(doc)),
-                name: next_edited_outline_name(state),
-            },
-            None,
-        ),
         K::Freeze { version_id } => (
             version_target(board_id, version_id),
             C::Freeze {

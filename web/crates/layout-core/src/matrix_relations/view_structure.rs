@@ -41,24 +41,13 @@ impl View<'_> {
             .unwrap_or_default()
     }
 
-    /// Mirrors Core's exception lookup over same-board links and derived
-    /// pairs, read-only: what Local/Omitted overlay covers this linked item,
-    /// if any.
+    /// The Local/Omitted overlay covering a derived item, if any.
     pub(super) fn exception(
         &self,
         kind: MirroredItemKind,
         id: &str,
     ) -> Option<MirroredExceptionState> {
-        self.document
-            .layouts
-            .iter()
-            .filter_map(|layout| layout.mirror_link.as_ref())
-            .flat_map(|link| &link.exceptions)
-            .find(|exception| exception.kind == kind && exception.mirror_id == id)
-            .map(|exception| exception.state)
-            .or_else(|| {
-                boardstudio_model::mirrored_half::derived_override_state(self.document, kind, id)
-            })
+        boardstudio_model::mirrored_half::derived_override_state(self.document, kind, id)
     }
 
     /// Whether Core's `sync` would copy this matrix's edits to its partner:
@@ -283,27 +272,7 @@ impl View<'_> {
             .layouts
             .iter()
             .find(|layout| layout.matrix_ids.contains(&self.matrix.id))?;
-        if let Some(pair_partner) = self.mirrored_pair_partner(&owner.id) {
-            return Some(pair_partner);
-        }
-        let partner = match &owner.mirror_link {
-            Some(link) => self
-                .document
-                .layouts
-                .iter()
-                .find(|layout| layout.id == link.source_id)?,
-            None => self.document.layouts.iter().find(|layout| {
-                layout
-                    .mirror_link
-                    .as_ref()
-                    .is_some_and(|link| link.source_id == owner.id)
-            })?,
-        };
-        let matrix = self.document.matrices.iter().find(|matrix| {
-            let link = owner.mirror_link.as_ref().or(partner.mirror_link.as_ref());
-            link.and_then(|link| link.partner_matrix(&self.matrix.id)) == Some(matrix.id.as_str())
-        })?;
-        Some((partner, matrix))
+        self.mirrored_pair_partner(&owner.id)
     }
 
     fn mirrored_pair_partner(

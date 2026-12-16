@@ -26,8 +26,8 @@ mod stage_tests;
 pub(crate) use inputs::LayoutCanvasInputs;
 use live_hits::layout_live_hit_overlay;
 use overlays::{
-    finding_marker_draft, placement_preview, scene_placement_previews, snap_guide_overlay,
-    use_layout_rails,
+    anchor_pick_overlay, finding_marker_draft, placement_preview, scene_placement_previews,
+    snap_guide_overlay,
 };
 use stage_3d::{LayoutMorphProps, use_layout_assembly, use_projected_rail};
 
@@ -82,7 +82,7 @@ pub(crate) fn render_layout_canvas(
         stage_3d.filter(|_| assembly_3d && morph.tween.is_none()),
         !assembly_3d && morph.tween.is_none(),
     );
-    let rails = use_layout_rails(&input, stage);
+    let rails = anchor_pick_overlay(&input, stage);
     let assembly = use_layout_assembly(
         &input,
         bridge,

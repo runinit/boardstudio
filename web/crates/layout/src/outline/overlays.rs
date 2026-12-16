@@ -28,26 +28,13 @@ struct PointSnapInputs {
     geometry_snap: bool,
 }
 
-fn snap_options(
-    svg: &Rc<RefCell<Option<SvgElement>>>,
-    width: f64,
-    inputs: &PointSnapInputs,
-    free: bool,
-) -> crate::presentation::outline_snapping::Options {
-    let pixel_width = svg
-        .borrow()
-        .as_ref()
-        .and_then(|surface| {
-            dom::client_rect(&dom::Element::from(surface.clone())).map(|(_, _, w, _)| w)
-        })
-        .unwrap_or(1.0)
-        .max(1.0);
-    crate::presentation::outline_snapping::Options {
-        grid: inputs.grid,
-        tolerance: width / pixel_width * 7.0,
-        enabled: inputs.geometry_snap,
-        free,
-    }
+fn screen_width(svg: &Rc<RefCell<Option<SvgElement>>>) -> Option<f64> {
+    let element = dom::Element::from(svg.borrow().as_ref()?.clone());
+    dom::client_rect(&element).map(|(_, _, w, _)| w)
+}
+
+fn snap_tolerance(svg: &Rc<RefCell<Option<SvgElement>>>, width: f64) -> f64 {
+    width / screen_width(svg).unwrap_or(1.0).max(1.0) * 7.0
 }
 
 fn perimeter_action(
@@ -188,29 +175,25 @@ fn start_outline_point_drag(
     }
 }
 
-fn move_outline_point(ctx: &PointOverlayCtx, pointer: &PointerSample) {
-    let borrowed = ctx.svg.borrow();
-    let element = borrowed
-        .as_ref()
-        .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
-    let Some(at) = crate::coordinates(
-        element.as_ref(),
-        pointer.client_x(),
-        pointer.client_y(),
-        ctx.view.0,
-        ctx.view.1,
-        ctx.view.2,
-        ctx.view.3,
-    ) else {
-        return;
+fn sample_outline_point(
+    ctx: &PointOverlayCtx,
+    pointer: &PointerSample,
+) -> Option<ActiveOutlineDrag> {
+    let (at, _) = pointer.world_scaled(&ctx.svg, ctx.view)?;
+    let options = crate::presentation::outline_snapping::Options {
+        grid: ctx.snap.grid,
+        tolerance: snap_tolerance(&ctx.svg, ctx.view.2),
+        enabled: ctx.snap.geometry_snap,
+        free: pointer.alt_key(),
     };
-    let options = snap_options(&ctx.svg, ctx.view.2, &ctx.snap, pointer.alt_key());
     ctx.arbiter
         .sample_outline_drag(at, &ctx.snap.paths, &ctx.snap.origins, options);
-    let Some(active) = ctx
-        .arbiter
-        .outline_drag()
-        .filter(|drag| drag.pointer_id == pointer.pointer_id())
+    ctx.arbiter.outline_drag()
+}
+
+fn move_outline_point(ctx: &PointOverlayCtx, pointer: &PointerSample) {
+    let Some(active) =
+        sample_outline_point(ctx, pointer).filter(|drag| drag.pointer_id == pointer.pointer_id())
     else {
         return;
     };
@@ -253,27 +236,10 @@ fn finish_outline_point(
     pointer: &PointerSample,
     mut active: ActiveOutlineDrag,
 ) {
-    let borrowed = ctx.svg.borrow();
-    let element = borrowed
-        .as_ref()
-        .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
     if (active.moved || active.start_client != client_point(pointer))
-        && let Some(at) = crate::coordinates(
-            element.as_ref(),
-            pointer.client_x(),
-            pointer.client_y(),
-            ctx.view.0,
-            ctx.view.1,
-            ctx.view.2,
-            ctx.view.3,
-        )
+        && let Some(updated) = sample_outline_point(ctx, pointer)
     {
-        let options = snap_options(&ctx.svg, ctx.view.2, &ctx.snap, pointer.alt_key());
-        ctx.arbiter
-            .sample_outline_drag(at, &ctx.snap.paths, &ctx.snap.origins, options);
-        if let Some(updated) = ctx.arbiter.outline_drag() {
-            active = updated;
-        }
+        active = updated;
     }
     let was_inserted = (ctx.inserted_midpoint)();
     ctx.arbiter.handle(CanvasEvent::PointerUp {
@@ -383,12 +349,7 @@ pub fn OutlinePointCanvasOverlay(
     };
     let active_drag_index = arbiter.outline_drag().map(|d| d.point_index);
     let rendered_points = preview().unwrap_or(canvas_points.clone());
-    let screen_width = svg
-        .borrow()
-        .as_ref()
-        .and_then(|surface| {
-            dom::client_rect(&dom::Element::from(surface.clone())).map(|(_, _, w, _)| w)
-        })
+    let screen_width = screen_width(&svg)
         .filter(|value| *value > 0.0)
         .unwrap_or(800.0);
     let px = (width / screen_width).max(0.01);
@@ -795,23 +756,10 @@ pub fn OutlineDraftCanvasOverlay(
                 onpointerdown: move |event: PointerEvent| {
                     let pointer = PointerSample::from_event(&event);
                     if !enabled || pointer.button() != 0 || arbiter.current().is_some() { return; }
-                    let borrowed = svg.borrow();
-                    let element = borrowed.as_ref().map(|surface| {
-                        dom::Element::from(surface.clone())
-                    });
-                    let Some(at) = crate::coordinates(
-                        element.as_ref(),
-                        pointer.client_x(),
-                        pointer.client_y(),
-                        view_x,
-                        view_y,
-                        width,
-                        height,
-                    ) else { return; };
+                    let Some((at, _)) = pointer.world_scaled(&svg, (view_x, view_y, width, height)) else { return; };
                     let path_points = canvas_ui.read().drawing_points.clone();
                     let context = crate::presentation::outline_snapping::Context { anchor: path_points.last().copied(), previous: path_points.iter().rev().nth(1).copied(), exclude: None, neighbor: None };
-                    let px = svg.borrow().as_ref().and_then(|surface| dom::client_rect(&dom::Element::from(surface.clone())).map(|(_, _, w, _)| w)).unwrap_or(1.0).max(1.0);
-                    let tolerance = width / px * 7.0;
+                    let tolerance = snap_tolerance(&svg, width);
                     let mut snapped = crate::presentation::outline_snapping::snap_outline_point(at, context, &paths, crate::presentation::outline_snapping::Options { grid, tolerance, enabled: geometry_snap, free: pointer.alt_key() }, None);
                     if !pointer.alt_key() && geometry_snap && snapped.guides.is_empty()
                         && let Some((at, _)) = crate::presentation::outline_snapping::snap_origin(at, &origins, tolerance)

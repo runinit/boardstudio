@@ -3,7 +3,8 @@
 //! commits; nothing here touches Dioxus or the DOM, so snapping, sweeps and nudges run natively.
 use crate::matrix_transform_operation::{
     ArrowKey, MatrixDragAnchor, PlacementParameter, PlacementValue, SceneBasis, column_angle,
-    gesture_value, nudge_value, placement_operation, solve_matrix_origin, solve_matrix_rotation,
+    gesture_value, nudge_value, placement_operation, set_splay, solve_matrix_origin,
+    solve_matrix_rotation,
 };
 use crate::outline_snapping::{Origin, snap_origin};
 use boardstudio_core_kernel::matrix::evaluation::part_orientation_offset;
@@ -393,11 +394,7 @@ fn sample_origin_splay(
         MatrixSplayChange::Origin { world: Some(world) }
     };
     RailPreview {
-        operation: EditOperation::SetMatrixSplay {
-            matrix_id: matrix.id.clone(),
-            column,
-            change,
-        },
+        operation: set_splay(matrix, column, change),
         value: format_mm2(world),
         delta: delta_mm2(start_origin, world),
         guide,
@@ -420,14 +417,14 @@ fn sample_splay_angle(
         (start + turned).round()
     };
     RailPreview {
-        operation: EditOperation::SetMatrixSplay {
-            matrix_id: matrix.id.clone(),
+        operation: set_splay(
+            matrix,
             column,
-            change: MatrixSplayChange::Angle {
+            MatrixSplayChange::Angle {
                 angle,
                 affect: affect.clone(),
             },
-        },
+        ),
         value: format!("{angle:.1}°"),
         delta: FeedbackDelta::Deg(angle - start),
         guide: None,
@@ -748,11 +745,11 @@ impl RailNudge {
                     x: basis.splay_origin.x + delta.x,
                     y: basis.splay_origin.y + delta.y,
                 };
-                Some(EditOperation::SetMatrixSplay {
-                    matrix_id: matrix.id.clone(),
-                    column: *column,
-                    change: MatrixSplayChange::Origin { world: Some(world) },
-                })
+                Some(set_splay(
+                    matrix,
+                    *column,
+                    MatrixSplayChange::Origin { world: Some(world) },
+                ))
             }
             Self::SplayAngle { column, affect } => {
                 if delta.x == 0.0 {
@@ -760,14 +757,14 @@ impl RailNudge {
                 }
                 let basis = scene.columns.iter().find(|basis| basis.column == *column)?;
                 let angle = column_angle(basis.splay_angle, basis.rotation, affect) + degrees;
-                Some(EditOperation::SetMatrixSplay {
-                    matrix_id: matrix.id.clone(),
-                    column: *column,
-                    change: MatrixSplayChange::Angle {
+                Some(set_splay(
+                    matrix,
+                    *column,
+                    MatrixSplayChange::Angle {
                         angle,
                         affect: affect.clone(),
                     },
-                })
+                ))
             }
             Self::MatrixMove { anchor } => {
                 let origin = solve_matrix_origin(matrix, *anchor, delta);

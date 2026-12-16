@@ -264,11 +264,6 @@ fn LayoutWorkspaceBody(
             bundle: &bundle,
             overlay: &overlay,
             selection: &ctx.selection,
-            delete_action: ctx.delete.label.map(|label| objects::RailDeleteAction {
-                label,
-                enabled: ctx.delete.enabled,
-                on_delete: ctx.delete.on_delete,
-            }),
             canvas_aria_label: ctx.canvas_aria_label,
             visible: &visible,
             snap_guide: active_snap_guide.as_ref(),

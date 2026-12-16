@@ -2,8 +2,7 @@ use super::inputs::{CanvasSelectionState, LayoutCanvasInputs, OutlineOverlay};
 use super::stage_3d::ProjectedRail;
 use crate::mirrored_pair_geometry;
 use crate::objects::{
-    self, LayoutSnapSettings, LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession,
-    TreeContext,
+    self, LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession, TreeContext,
 };
 use crate::outline::{OutlineDraftCanvasOverlay, OutlineInspectorData, OutlineRuntimeHandle};
 use crate::part_placement::PartPlacementSession;
@@ -21,7 +20,6 @@ use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::finding_navigation::FocusedFinding;
 use boardstudio_web_ui_model::selection::SelectionAdapter;
 use boardstudio_web_ui_model::selection::current_tree_context;
-use boardstudio_web_ui_model::split_focus;
 use boardstudio_web_ui_model::state::LayerVisibility;
 use boardstudio_web_ui_model::state::LayoutOwnerIdentity;
 use boardstudio_web_ui_model::tree::OwnedTreeCellAnchor;
@@ -79,8 +77,8 @@ pub(crate) fn scene_placement_previews(
     }
 }
 
-/// The same tool inventory and target drive both the SVG and projected rails.
-pub(super) fn use_layout_rails(
+/// The same tool inventory gates anchor picking in the SVG and projected scenes.
+pub(super) fn anchor_pick_overlay(
     input: &LayoutCanvasInputs<'_>,
     stage: Option<ProjectedRail>,
 ) -> Element {
@@ -88,116 +86,38 @@ pub(super) fn use_layout_rails(
     let selection = input.selection;
     let active_tool = (state.transform_tool())();
     let handles = (state.transform_handles())();
-    let on_focus_half = {
-        let document = input.snapshot.document.clone();
-        let context = selection
-            .selected_tree_context
-            .as_ref()
-            .map(|selected| selected.context.clone());
-        let mut split_focus = state.split_focus();
-        use_callback(move |()| {
-            if let Some(context) = &context
-                && let Some(half) = split_focus::context_half(&document, context)
-                && half != split_focus()
-            {
-                split_focus.set(half);
-            }
-        })
-    };
-    let show_delete = handles && input.delete_action.is_some();
-    let (target, pick_owner, tools, snap_settings, snap_origins) =
-        if let Some((matrix, projection, context)) = &selection.layout_transform_target {
-            let tools = objects::transform_tools(context, active_tool, handles, None)
-                .into_iter()
-                .filter(|tool| {
-                    *tool != objects::LayoutTransformTool::Anchor || matrix.anchor.is_some()
-                })
-                .collect();
-            (
-                objects::RailTarget::Matrix {
-                    matrix: matrix.clone(),
-                    projection: projection.clone(),
-                    context: context.clone(),
-                },
-                objects::AnchorPickOwner::Matrix {
-                    matrix: matrix.clone(),
-                    projection: projection.clone(),
-                    context: context.clone(),
-                },
-                tools,
-                (state.snap_settings())(),
-                input.overlay.outline_snap_origins.clone(),
-            )
-        } else if let (Some((part_id, facts)), Some(selected), Some(snap)) = (
-            &selection.part_rail_selection,
-            &selection.selected_tree_context,
-            selection.part_rail_snap,
-        ) {
-            (
-                objects::RailTarget::Part {
-                    part_id: part_id.clone(),
-                    snap,
-                    on_focus_half,
-                },
-                objects::AnchorPickOwner::Part {
-                    part_id: part_id.clone(),
-                },
-                objects::transform_tools(&selected.context, active_tool, handles, Some(*facts)),
-                LayoutSnapSettings::default(),
-                Rc::new(Vec::new()),
-            )
-        } else if show_delete
-            && let Some(selected) = &selection.selected_tree_context
-            && let TreeContext::Component {
-                part_id: Some(part_id),
-                ..
-            } = &selected.context
+    let anchor = objects::LayoutTransformTool::Anchor;
+    let pick_owner = if let Some((matrix, projection, context)) = &selection.layout_transform_target
+    {
+        if matrix.anchor.is_none()
+            || !objects::transform_tools(context, active_tool, handles, None).contains(&anchor)
         {
-            (
-                objects::RailTarget::Part {
-                    part_id: part_id.clone(),
-                    snap: objects::gesture_snap_inputs(&LayoutSnapSettings::default(), None, None),
-                    on_focus_half,
-                },
-                objects::AnchorPickOwner::Part {
-                    part_id: part_id.clone(),
-                },
-                Vec::new(),
-                LayoutSnapSettings::default(),
-                Rc::new(Vec::new()),
-            )
-        } else {
             return rsx! {};
-        };
-    if tools.is_empty() && !show_delete {
-        return rsx! {};
-    }
-    let pick = tools
-        .contains(&objects::LayoutTransformTool::Anchor)
-        .then_some(pick_owner);
-    let runtime = objects::LayoutTransformRuntime(input.store.runtime());
-    let _ = (
-        &input.svg,
-        &input.camera,
-        &input.zoom_surface_size,
-        &state,
-        &target,
-        &snap_settings,
-        &snap_origins,
-        &active_tool,
-        show_delete,
-    );
-    if let Some(pick_owner) = pick {
-        rsx! {
-            objects::LayoutAnchorPickOverlay {
-                runtime,
-                pick_owner,
-                project: stage.map(|stage| stage.project),
-                projected_rail: None,
-            }
+        }
+        objects::AnchorPickOwner::Matrix {
+            matrix: matrix.clone(),
+            projection: projection.clone(),
+            context: context.clone(),
+        }
+    } else if let (Some((part_id, facts)), Some(selected)) = (
+        &selection.part_rail_selection,
+        &selection.selected_tree_context,
+    ) && objects::transform_tools(&selected.context, active_tool, handles, Some(*facts))
+        .contains(&anchor)
+    {
+        objects::AnchorPickOwner::Part {
+            part_id: part_id.clone(),
         }
     } else {
-        rsx! {}
+        return rsx! {};
+    };
+    rsx! {
+        objects::LayoutAnchorPickOverlay {
+            runtime: objects::LayoutTransformRuntime(input.store.runtime()),
+            pick_owner,
+            project: stage.map(|stage| stage.project),
+            projected_rail: None,
+        }
     }
 }
 
@@ -688,7 +608,6 @@ pub(crate) fn use_canvas_selection_state(
     let layout_state = use_context::<LayoutWorkspaceState>();
 
     let layer_visibility = store.layers;
-    let layout_snap_settings = layout_state.snap_settings();
     let selected_tree_context = current_tree_context(&adapter, model, scope);
     let canvas_anchor_badge = (!(layer_visibility.hidden)().contains("Keys"))
         .then(|| {
@@ -736,27 +655,17 @@ pub(crate) fn use_canvas_selection_state(
         },
     ))();
 
-    let (part_rail_selection, part_rail_snap) = selected_tree_context
-        .as_ref()
-        .and_then(|selected| match &selected.context {
-            TreeContext::Component {
-                part_id: Some(part_id),
-                matrix_id: None,
-                ..
-            } => {
-                let part = document.parts.iter().find(|part| &part.id == part_id)?;
-                let anchor_pitch = part
-                    .anchor
-                    .as_ref()
-                    .and_then(|anchor| {
-                        document
-                            .matrices
-                            .iter()
-                            .find(|matrix| matrix.id == anchor.matrix_id)
-                    })
-                    .map(|matrix| matrix.pitch);
-                Some((
-                    (
+    let part_rail_selection =
+        selected_tree_context
+            .as_ref()
+            .and_then(|selected| match &selected.context {
+                TreeContext::Component {
+                    part_id: Some(part_id),
+                    matrix_id: None,
+                    ..
+                } => {
+                    let part = document.parts.iter().find(|part| &part.id == part_id)?;
+                    Some((
                         part_id.clone(),
                         part_rail::PartRailFacts {
                             anchored: part.anchor.is_some(),
@@ -767,17 +676,10 @@ pub(crate) fn use_canvas_selection_state(
                                 .iter()
                                 .any(|matrix| matrix.part_ids.contains(part_id)),
                         },
-                    ),
-                    objects::gesture_snap_inputs(
-                        &layout_snap_settings.read().clone(),
-                        anchor_pitch,
-                        None,
-                    ),
-                ))
-            }
-            _ => None,
-        })
-        .unzip();
+                    ))
+                }
+                _ => None,
+            });
 
     let transform_tool_owner = (
         owner.scope.clone(),
@@ -797,7 +699,6 @@ pub(crate) fn use_canvas_selection_state(
         canvas_anchor_badge,
         layout_transform_target,
         part_rail_selection,
-        part_rail_snap,
     }
 }
 

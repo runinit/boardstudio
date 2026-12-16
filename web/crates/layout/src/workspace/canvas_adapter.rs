@@ -35,7 +35,6 @@ use boardstudio_web_ui_model::{
     },
     split_focus::context_half,
     state::{LayoutOwnerIdentity, TreeCellAnchor},
-    svg_coordinates::{coordinates, coordinates_with_scale},
     tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
 };
 use boardstudio_web_ui_shared::{
@@ -325,21 +324,11 @@ impl CanvasSurface {
     }
 
     fn world_pt(&self, p: &PointerSample) -> Option<Vec2> {
-        let (x, y, w, h) = self.live_view_rect();
-        let borrowed = self.svg.borrow();
-        let element = borrowed
-            .as_ref()
-            .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
-        coordinates(element.as_ref(), p.client_x(), p.client_y(), x, y, w, h)
+        self.world_scaled(p).map(|(world, _)| world)
     }
 
     fn world_scaled(&self, p: &PointerSample) -> Option<(Vec2, f64)> {
-        let (x, y, w, h) = self.live_view_rect();
-        let borrowed = self.svg.borrow();
-        let element = borrowed
-            .as_ref()
-            .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
-        coordinates_with_scale(element.as_ref(), p.client_x(), p.client_y(), x, y, w, h)
+        p.world_scaled(&self.svg, self.live_view_rect())
     }
 
     fn scope_ok(&self) -> bool {

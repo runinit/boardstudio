@@ -8,6 +8,7 @@ mod row_column;
 use super::{MatrixTransformField, MatrixTransformFields, MatrixTransformValue};
 use boardstudio_model::model::{EditOperation, Matrix, MatrixSplayAffect};
 pub use cells::set_cells_enabled;
+pub(crate) use row_column::set_splay;
 
 pub fn build_operation(
     matrix: &Matrix,
