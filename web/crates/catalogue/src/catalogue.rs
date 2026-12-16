@@ -14,9 +14,6 @@ thread_local! {
 /// the bundled-JSON-vs-fetch pair below is the only per-target split in this crate).
 #[cfg(not(target_arch = "wasm32"))]
 async fn imported_parts_json() -> Result<Rc<String>, String> {
-    if let Some(cached) = IMPORTED_JSON.with(|cache| cache.get().cloned()) {
-        return Ok(cached);
-    }
     const BUNDLED: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../catalogue/parts/imported-parts.json"
@@ -39,26 +36,24 @@ thread_local! {
 }
 
 #[cfg(target_arch = "wasm32")]
-struct FlightResetOnDrop(Option<Rc<RefCell<InFlightJson>>>);
+struct FlightResetOnDrop(Rc<RefCell<InFlightJson>>);
 
 #[cfg(target_arch = "wasm32")]
 impl Drop for FlightResetOnDrop {
     fn drop(&mut self) {
-        let Some(flight) = self.0.take() else {
-            return;
-        };
+        let flight = &self.0;
         IMPORTED_JSON_IN_FLIGHT.with(|slot| {
             let mut slot = slot.borrow_mut();
             if slot
                 .as_ref()
-                .is_some_and(|current| Rc::ptr_eq(current, &flight))
+                .is_some_and(|current| Rc::ptr_eq(current, flight))
             {
                 *slot = None;
             }
         });
         let waiters = {
             let mut state = flight.borrow_mut();
-            state.aborted = true;
+            state.aborted = state.result.is_none();
             std::mem::take(&mut state.waiters)
         };
         for waker in waiters {
@@ -112,7 +107,7 @@ async fn imported_parts_json() -> Result<Rc<String>, String> {
         IMPORTED_JSON_IN_FLIGHT.with(|slot| {
             *slot.borrow_mut() = Some(flight.clone());
         });
-        let mut guard = FlightResetOnDrop(Some(flight.clone()));
+        let _guard = FlightResetOnDrop(flight.clone());
 
         let outcome = async {
             let url = dom::resource_url("assets/imported-parts.min.json")?;
@@ -123,24 +118,8 @@ async fn imported_parts_json() -> Result<Rc<String>, String> {
         }
         .await;
 
-        let waiters = {
-            let mut state = flight.borrow_mut();
-            state.result = Some(outcome.clone());
-            std::mem::take(&mut state.waiters)
-        };
-        IMPORTED_JSON_IN_FLIGHT.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|current| Rc::ptr_eq(current, &flight))
-            {
-                *slot = None;
-            }
-        });
-        guard.0 = None;
-        for waker in waiters {
-            waker.wake();
-        }
+        // Drop clears the slot and wakes waiters on both completion and cancellation.
+        flight.borrow_mut().result = Some(outcome.clone());
         return outcome;
     }
 }
@@ -329,6 +308,10 @@ pub fn cached_bundled(reversible: bool) -> Option<Rc<Vec<CatalogEntry>>> {
             .as_ref()
             .map(|cached| cached.source_hash.clone())
     })?;
+    cached_entries(reversible, &source_hash)
+}
+
+fn cached_entries(reversible: bool, source_hash: &str) -> Option<Rc<Vec<CatalogEntry>>> {
     BUNDLED_CACHE.with(|cache| {
         cache
             .borrow()
@@ -343,16 +326,7 @@ pub fn cached_bundled(reversible: bool) -> Option<Rc<Vec<CatalogEntry>>> {
 pub async fn load_bundled(reversible: bool) -> Result<Rc<Vec<CatalogEntry>>, String> {
     let imported_source = imported_parts_json().await?;
     let (imported_source_hash, imported_raw) = parsed_imported_definitions(&imported_source)?;
-    if let Some(entries) = BUNDLED_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|cached| {
-                cached.reversible == reversible
-                    && cached.imported_source_hash == imported_source_hash
-            })
-            .map(|cached| cached.entries.clone())
-    }) {
+    if let Some(entries) = cached_entries(reversible, &imported_source_hash) {
         return Ok(entries);
     }
 
@@ -379,24 +353,22 @@ pub async fn load_bundled(reversible: bool) -> Result<Rc<Vec<CatalogEntry>>, Str
     Ok(entries)
 }
 
-fn upsert_entries(
+fn upsert_entries<'a>(
     entries: &mut Vec<CatalogEntry>,
-    positions: &mut HashMap<String, usize>,
-    definitions: &[PartDefinition],
+    positions: &mut HashMap<&'a str, usize>,
+    definitions: &'a [PartDefinition],
     source: CatalogueSource,
 ) {
     for definition in definitions {
-        if let Some(index) = positions.get(&definition.id).copied() {
-            entries[index] = CatalogEntry {
-                definition: Rc::new(definition.clone()),
-                source,
-            };
+        let index = *positions.entry(&definition.id).or_insert(entries.len());
+        let entry = CatalogEntry {
+            definition: Rc::new(definition.clone()),
+            source,
+        };
+        if index == entries.len() {
+            entries.push(entry);
         } else {
-            positions.insert(definition.id.clone(), entries.len());
-            entries.push(CatalogEntry {
-                definition: Rc::new(definition.clone()),
-                source,
-            });
+            entries[index] = entry;
         }
     }
 }
@@ -406,7 +378,7 @@ fn merge_bundled_sources(
     imported: &[PartDefinition],
 ) -> Vec<CatalogEntry> {
     let mut entries = Vec::with_capacity(generated.len() + imported.len());
-    let mut positions = HashMap::<String, usize>::with_capacity(entries.capacity());
+    let mut positions = HashMap::with_capacity(entries.capacity());
     upsert_entries(
         &mut entries,
         &mut positions,
@@ -427,9 +399,9 @@ pub fn merge_project_overrides(
     project: &[PartDefinition],
 ) -> Vec<CatalogEntry> {
     let mut entries = bundled.to_vec();
-    let mut positions = HashMap::<String, usize>::with_capacity(entries.len() + project.len());
-    for (index, entry) in entries.iter().enumerate() {
-        positions.insert(entry.definition.id.clone(), index);
+    let mut positions = HashMap::with_capacity(entries.len() + project.len());
+    for (index, entry) in bundled.iter().enumerate() {
+        positions.insert(entry.definition.id.as_str(), index);
     }
     upsert_entries(
         &mut entries,

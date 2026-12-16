@@ -950,25 +950,28 @@ fn cold_acquire_applies_initial_display_state_before_set_scene_and_warm_reuse_sk
     let module = RendererModule::for_tests(fixture.module.clone());
     let slots = Slots::new(&[(320, 200)]);
     let state = serde_json::json!({"mode": "hybrid", "view": "assembled"});
-    let host = RendererPageHost::acquire_pooled_with_meshes(
-        &module,
-        Element::from(slots.0[0].clone()),
-        CanvasAttributes {
-            accessible_name: "Case 3D view",
-            case_viewer: true,
-        },
-        boardstudio_web_host::renderer_host::PooledSceneRequest {
-            input: serde_json::json!({}),
-            meshes: None,
-            sequence: 1,
-            scene_key: Some("phase-b-key".into()),
-            case_scene: None,
-            initial_pose: None,
-            initial_display_state: Some(state.clone()),
-        },
-        Rc::new(|_| {}),
-    )
-    .unwrap();
+    let acquire = || {
+        RendererPageHost::acquire_pooled_with_meshes(
+            &module,
+            Element::from(slots.0[0].clone()),
+            CanvasAttributes {
+                accessible_name: "Case 3D view",
+                case_viewer: true,
+            },
+            boardstudio_web_host::renderer_host::PooledSceneRequest {
+                input: serde_json::json!({}),
+                meshes: None,
+                sequence: 1,
+                scene_key: Some("phase-b-key".into()),
+                case_scene: None,
+                initial_pose: None,
+                initial_display_state: Some(state.clone()),
+            },
+            Rc::new(|_| {}),
+        )
+        .unwrap()
+    };
+    let host = acquire();
     assert!(host.display_matches(&state));
     let log: Vec<String> = fixture
         .log
@@ -994,25 +997,7 @@ fn cold_acquire_applies_initial_display_state_before_set_scene_and_warm_reuse_sk
     host.park().unwrap();
 
     // Warm reuse must not issue any additional setState.
-    let reused = RendererPageHost::acquire_pooled_with_meshes(
-        &module,
-        Element::from(slots.0[0].clone()),
-        CanvasAttributes {
-            accessible_name: "Case 3D view",
-            case_viewer: true,
-        },
-        boardstudio_web_host::renderer_host::PooledSceneRequest {
-            input: serde_json::json!({}),
-            meshes: None,
-            sequence: 1,
-            scene_key: Some("phase-b-key".into()),
-            case_scene: None,
-            initial_pose: None,
-            initial_display_state: Some(state.clone()),
-        },
-        Rc::new(|_| {}),
-    )
-    .unwrap();
+    let reused = acquire();
     assert!(reused.reused_initial_scene());
     assert!(reused.display_matches(&state));
     assert_eq!(
