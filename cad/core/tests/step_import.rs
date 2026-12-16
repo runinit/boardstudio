@@ -220,6 +220,41 @@ fn mixed_child_metre_parent_mm_scales_geometry_without_rescaling_parent_translat
     assert_imported_bounds(&imported, [[-2990., 7., 11.], [1995., 3007., 4030.]]);
 }
 
+const CYLINDER: &str = include_str!("fixtures/source-closed-cylinder-mm.step");
+
+fn check_side_chords(
+    model: &boardstudio_cad::ImportedStep,
+    rim_z: [f32; 2],
+    z_tolerance: f32,
+    check: impl Fn([f32; 3], [f32; 3]),
+) {
+    let mut checked = [false; 2];
+    for triangle in model.mesh().positions.as_chunks::<9>().0 {
+        let points = triangle.as_chunks::<3>().0;
+        if points
+            .iter()
+            .all(|p| (p[2] - points[0][2]).abs() < z_tolerance)
+        {
+            continue;
+        }
+        for i in 0..3 {
+            let (a, b) = (points[i], points[(i + 1) % 3]);
+            if (a[2] - b[2]).abs() > z_tolerance {
+                continue;
+            }
+            check(a, b);
+            for (seen, z) in checked.iter_mut().zip(rim_z) {
+                *seen |= (a[2] - z).abs() <= z_tolerance && (b[2] - z).abs() <= z_tolerance;
+            }
+        }
+    }
+    assert_eq!(
+        checked,
+        [true, true],
+        "expected chords on both cylinder rims"
+    );
+}
+
 /// Radius of the chord midpoint between two mesh vertices, for exact-circle
 /// deflection checks. The fail-closed messages at each call site are unchanged.
 fn chord_midpoint_radius(a: [f32; 3], b: [f32; 3]) -> f64 {
@@ -230,8 +265,7 @@ fn chord_midpoint_radius(a: [f32; 3], b: [f32; 3]) -> f64 {
 
 #[test]
 fn curved_source_honors_independent_deflection_and_angular_limits() {
-    let source =
-        std::str::from_utf8(include_bytes!("fixtures/source-closed-cylinder-mm.step")).unwrap();
+    let source = CYLINDER;
     // The small radius makes angular refinement necessary; the large radius
     // makes spatial refinement necessary. Both are exact source circles.
     for radius in [0.1, 10.] {
@@ -243,33 +277,20 @@ fn curved_source_honors_independent_deflection_and_angular_limits() {
             &unit,
         );
         let model = import_step(source.into_bytes()).unwrap();
-        let mut side_boundary_chords = 0;
-        for triangle in model.mesh().positions.as_chunks::<9>().0 {
-            let points = triangle.as_chunks::<3>().0;
-            if points.iter().all(|p| (p[2] - points[0][2]).abs() < 1e-8) {
-                continue;
-            }
-            for i in 0..3 {
-                let (a, b) = (points[i], points[(i + 1) % 3]);
-                if (a[2] - b[2]).abs() > 1e-8 {
-                    continue;
-                }
-                let angle = (f64::from(a[0]) * f64::from(b[1]) - f64::from(a[1]) * f64::from(b[0]))
-                    .atan2(f64::from(a[0]) * f64::from(b[0]) + f64::from(a[1]) * f64::from(b[1]))
-                    .abs();
-                assert!(
-                    angle <= 0.5 + 1e-6,
-                    "topology-edge chord angle {angle} exceeds 0.5 radians at radius {radius}"
-                );
-                let chord_midpoint_radius = chord_midpoint_radius(a, b);
-                assert!(
-                    (radius - chord_midpoint_radius).abs() <= 0.1 + 1e-6,
-                    "exact circle midpoint deflection exceeds 0.1mm at radius {radius}"
-                );
-                side_boundary_chords += 1;
-            }
-        }
-        assert!(side_boundary_chords > 0);
+        check_side_chords(&model, [0., radius as f32], 1e-8, |a, b| {
+            let angle = (f64::from(a[0]) * f64::from(b[1]) - f64::from(a[1]) * f64::from(b[0]))
+                .atan2(f64::from(a[0]) * f64::from(b[0]) + f64::from(a[1]) * f64::from(b[1]))
+                .abs();
+            assert!(
+                angle <= 0.5 + 1e-6,
+                "topology-edge chord angle {angle} exceeds 0.5 radians at radius {radius}"
+            );
+            let chord_midpoint_radius = chord_midpoint_radius(a, b);
+            assert!(
+                (radius - chord_midpoint_radius).abs() <= 0.1 + 1e-6,
+                "exact circle midpoint deflection exceeds 0.1mm at radius {radius}"
+            );
+        });
     }
 }
 
@@ -463,30 +484,17 @@ fn a_remote_origin_on_the_same_line_keeps_the_plane_only_refusal() {
 
 #[test]
 fn mapped_uniform_scale_keeps_the_absolute_world_mesh_deflection() {
-    let source=std::str::from_utf8(include_bytes!("fixtures/source-closed-cylinder-mm.step")).unwrap()
+    let source = CYLINDER
         .replace("ENDSEC;END-ISO-10303-21;","#300=AXIS2_PLACEMENT_3D('',#40,$,$);#303=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#40,20.,$);#304=REPRESENTATION_MAP(#300,#84);#305=MAPPED_ITEM('',#304,#303);#306=SHAPE_REPRESENTATION('',(#305),#83);ENDSEC;END-ISO-10303-21;");
     let model = import_step(source.into_bytes()).unwrap();
     assert_bounds(model.bounds(), [[-20., -20., 0.], [20., 20., 20.]]);
-    let mut checked = 0;
-    for triangle in model.mesh().positions.as_chunks::<9>().0 {
-        let points = triangle.as_chunks::<3>().0;
-        if points.iter().all(|p| (p[2] - points[0][2]).abs() < 1e-6) {
-            continue;
-        }
-        for i in 0..3 {
-            let (a, b) = (points[i], points[(i + 1) % 3]);
-            if (a[2] - b[2]).abs() > 1e-6 {
-                continue;
-            }
-            let midpoint_radius = chord_midpoint_radius(a, b);
-            assert!(
-                (20. - midpoint_radius).abs() <= 0.1 + 1e-5,
-                "scaled source chord deflection exceeds 0.1mm"
-            );
-            checked += 1;
-        }
-    }
-    assert!(checked > 0);
+    check_side_chords(&model, [0., 20.], 1e-6, |a, b| {
+        let midpoint_radius = chord_midpoint_radius(a, b);
+        assert!(
+            (20. - midpoint_radius).abs() <= 0.1 + 1e-5,
+            "scaled source chord deflection exceeds 0.1mm"
+        );
+    });
 }
 
 #[test]
@@ -500,16 +508,20 @@ fn represented_mapping_outside_the_product_graph_cannot_disappear() {
     );
 }
 
+fn native_side_surface(surface: &str) -> String {
+    let line = CYLINDER
+        .lines()
+        .find(|line| line.starts_with("#30="))
+        .unwrap();
+    CYLINDER.replace(line, surface).replace(
+        "#63=ADVANCED_FACE('',(#62),#30,.F.);",
+        "#63=ADVANCED_FACE('',(#62),#30,.T.);",
+    )
+}
+
 #[test]
 fn native_cylinder_source_support_is_checked_over_the_whole_boundary() {
-    let text = include_str!("fixtures/source-closed-cylinder-mm.step");
-    let line = text.lines().find(|line| line.starts_with("#30=")).unwrap();
-    let native = text
-        .replace(line, "#30=CYLINDRICAL_SURFACE('',#44,1);")
-        .replace(
-            "#63=ADVANCED_FACE('',(#62),#30,.F.);",
-            "#63=ADVANCED_FACE('',(#62),#30,.T.);",
-        );
+    let native = native_side_surface("#30=CYLINDRICAL_SURFACE('',#44,1);");
     assert_imported_bounds(
         &import_step(native.as_bytes().to_vec()).expect("valid native cylinder"),
         [[-1., -1., 0.], [1., 1., 1.]],
@@ -527,14 +539,7 @@ fn native_cylinder_source_support_is_checked_over_the_whole_boundary() {
 
 #[test]
 fn native_cone_support_keeps_valid_trim_and_rejects_a_radius_mismatch() {
-    let text = include_str!("fixtures/source-closed-cylinder-mm.step");
-    let line = text.lines().find(|line| line.starts_with("#30=")).unwrap();
-    let cone = text
-        .replace(line, "#30=CONICAL_SURFACE('',#44,1,0.7853981633974483);")
-        .replace(
-            "#63=ADVANCED_FACE('',(#62),#30,.F.);",
-            "#63=ADVANCED_FACE('',(#62),#30,.T.);",
-        )
+    let cone = native_side_surface("#30=CONICAL_SURFACE('',#44,1,0.7853981633974483);")
         .replace(
             "#19=CARTESIAN_POINT('',(1,0,1));",
             "#19=CARTESIAN_POINT('',(2,0,1));",
@@ -1075,13 +1080,7 @@ fn declared_precision_above_the_floor_is_not_marked_relaxed() {
 /// cylinder. Exact certification does not support that master; the sampled preview
 /// fallback must decide instead.
 fn cylinder_with_pcurve_seam(radius: &str) -> String {
-    let text = include_str!("fixtures/source-closed-cylinder-mm.step");
-    let line = text.lines().find(|line| line.starts_with("#30=")).unwrap();
-    text.replace(line, &format!("#30=CYLINDRICAL_SURFACE('',#44,{radius});"))
-        .replace(
-            "#63=ADVANCED_FACE('',(#62),#30,.F.);",
-            "#63=ADVANCED_FACE('',(#62),#30,.T.);",
-        )
+    native_side_surface(&format!("#30=CYLINDRICAL_SURFACE('',#44,{radius});"))
         .replace(
             "#54=EDGE_CURVE('',#48,#49,#51,.T.);",
             "#54=EDGE_CURVE('',#48,#49,#90,.T.);",
@@ -1109,14 +1108,7 @@ fn boundary_with_unsupported_exact_certification_is_accepted_by_sampling_and_rec
 
 #[test]
 fn boundary_off_its_cylinder_beyond_the_allowance_refuses_with_the_measured_residual() {
-    let text = include_str!("fixtures/source-closed-cylinder-mm.step");
-    let line = text.lines().find(|line| line.starts_with("#30=")).unwrap();
-    let off = text
-        .replace(line, "#30=CYLINDRICAL_SURFACE('',#44,1.001);")
-        .replace(
-            "#63=ADVANCED_FACE('',(#62),#30,.F.);",
-            "#63=ADVANCED_FACE('',(#62),#30,.T.);",
-        );
+    let off = native_side_surface("#30=CYLINDRICAL_SURFACE('',#44,1.001);");
     let error = import_error(
         off.into_bytes(),
         "sampling must not accept a boundary off its support",

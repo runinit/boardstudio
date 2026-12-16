@@ -59,16 +59,16 @@ struct Cache {
 type EdgeKey = ([u64; 3], [u64; 3], [u64; 4]);
 type SurfaceKey = [u64; 6];
 
-fn key(p: Point3) -> [u64; 3] {
-    [
-        canonical_f64_bits(p.x),
-        canonical_f64_bits(p.y),
-        canonical_f64_bits(p.z),
-    ]
+pub(super) fn point_key(p: Point3) -> [u64; 3] {
+    [p.x, p.y, p.z].map(canonical_f64_bits)
+}
+
+fn circle_key([x, y]: [f64; 2], radius: f64) -> [u64; 3] {
+    [x, y, radius].map(canonical_f64_bits)
 }
 impl Cache {
     fn vertex(&mut self, point: Point3) -> usize {
-        *self.vertices.entry(key(point)).or_insert_with(|| {
+        *self.vertices.entry(point_key(point)).or_insert_with(|| {
             let index = self.topology.vertices.len();
             self.topology.vertices.push(point);
             index
@@ -81,7 +81,7 @@ impl Cache {
         bulge: f64,
         source: Option<&contours::Source>,
     ) -> Result<EdgeUse> {
-        let forward = key(a) < key(b);
+        let forward = point_key(a) < point_key(b);
         let (first, last, bulge) = if forward {
             (a, b, bulge)
         } else {
@@ -101,8 +101,8 @@ impl Cache {
                 canonical_f64_bits(bulge.signum()),
             ]
         });
-        let k = (key(first), key(last), support);
-        if key(first) == key(last) {
+        let k = (point_key(first), point_key(last), support);
+        if point_key(first) == point_key(last) {
             return Err(format!("layered edge has coincident vertices at {first:?}"));
         }
         if let Some(&index) = self.edges.get(&k) {
@@ -225,7 +225,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
     let mut points: Vec<PartitionPoint> = Vec::new();
     let mut by_circle: FxHashMap<[u64; 3], Vec<[f64; 2]>> = FxHashMap::default();
     for p in by_z.into_values().flatten() {
-        let xy_key = [canonical_f64_bits(p.xy[0]), canonical_f64_bits(p.xy[1])];
+        let xy_key = p.xy.map(canonical_f64_bits);
         if let Some(&idx) = dedup_map.get(&xy_key) {
             let existing = &mut points[idx];
             for line in p.lines {
@@ -236,11 +236,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             for circle in p.circles {
                 if !existing.circles.contains(&circle) {
                     existing.circles.push(circle);
-                    let ckey = [
-                        canonical_f64_bits(circle.0[0]),
-                        canonical_f64_bits(circle.0[1]),
-                        canonical_f64_bits(circle.1),
-                    ];
+                    let ckey = circle_key(circle.0, circle.1);
                     by_circle.entry(ckey).or_default().push(p.xy);
                 }
             }
@@ -248,11 +244,7 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
             let idx = points.len();
             dedup_map.insert(xy_key, idx);
             for &circle in &p.circles {
-                let ckey = [
-                    canonical_f64_bits(circle.0[0]),
-                    canonical_f64_bits(circle.0[1]),
-                    canonical_f64_bits(circle.1),
-                ];
+                let ckey = circle_key(circle.0, circle.1);
                 by_circle.entry(ckey).or_default().push(p.xy);
             }
             points.push(p);
@@ -320,11 +312,7 @@ fn partitions_into<'s>(
         let last = [b.x, b.y];
         let sign = a.bulge.signum();
         let span = arc_distance(circle.center, first, last, sign);
-        let ckey = [
-            canonical_f64_bits(circle.center[0]),
-            canonical_f64_bits(circle.center[1]),
-            canonical_f64_bits(circle.radius),
-        ];
+        let ckey = circle_key(circle.center, circle.radius);
         if let Some(candidates) = index.by_circle.get(&ckey) {
             for &xy in candidates {
                 if xy == first || xy == last {

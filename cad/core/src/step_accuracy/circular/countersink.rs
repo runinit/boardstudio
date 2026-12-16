@@ -418,12 +418,7 @@ pub(super) fn certify(text: &str, shape: Countersink) -> Result<CountersinkCerti
                 };
                 turns.insert(id, (level, circle_turn(&doc, carrier, points, ring, z)?));
             } else if doc.record(carrier, "B_SPLINE_CURVE").is_ok() {
-                let arc = Arc::from_curve(&doc, carrier)?;
-                if !near(points[0], arc.points[0])
-                    || !near(points[1], *arc.points.last().ok_or(Error::Geometry)?)
-                {
-                    return Err(Error::Geometry);
-                }
+                let arc = Arc::from_edge(&doc, carrier, points)?;
                 let level = shape
                     .z
                     .iter()

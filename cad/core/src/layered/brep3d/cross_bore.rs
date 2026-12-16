@@ -163,16 +163,18 @@ fn cross_bore_shell(
         let (u_hat, v_hat, n_sup) = plane_basis(u, v)?;
         let f_normal = if face.forward { n_sup } else { -n_sup };
         let denom = f_normal.dot(unit_axis);
+        let sample_face = || {
+            face.rings
+                .iter()
+                .map(|r| sample_ring_2d(r, topology, f_origin, u_hat, v_hat))
+                .collect::<Vec<_>>()
+        };
 
         if denom.abs() <= 1e-9 {
             // Bore axis parallel to planar face: reject if the cylinder grazes/crosses the face.
             let plane_dist = (origin - f_origin).dot(f_normal).abs();
             if plane_dist <= radius + eps {
-                let polys: Vec<_> = face
-                    .rings
-                    .iter()
-                    .map(|r| sample_ring_2d(r, topology, f_origin, u_hat, v_hat))
-                    .collect();
+                let polys = sample_face();
                 for s in [0.0, 0.5 * depth, depth] {
                     let p2 = project_2d(origin + unit_axis * s, f_origin, u_hat, v_hat);
                     let inside = parity_inside(p2, &polys);
@@ -200,11 +202,7 @@ fn cross_bore_shell(
             if s_hi < s_lo - eps {
                 continue;
             }
-            let polys: Vec<_> = face
-                .rings
-                .iter()
-                .map(|r| sample_ring_2d(r, topology, f_origin, u_hat, v_hat))
-                .collect();
+            let polys = sample_face();
             let span_2d = (s_hi - s_lo).max(0.0) * sin_tilt;
             let steps = ((span_2d / radius).ceil() as usize).clamp(2, 32);
             let half_step = 0.5 * span_2d / steps as f64;
@@ -227,16 +225,12 @@ fn cross_bore_shell(
         }
         let hit_pt = origin + unit_axis * t_hit;
         let hit_2d = project_2d(hit_pt, f_origin, u_hat, v_hat);
-        let polys: Vec<_> = face
-            .rings
-            .iter()
-            .map(|r| sample_ring_2d(r, topology, f_origin, u_hat, v_hat))
-            .collect();
+        let polys = sample_face();
         let inside = parity_inside(hit_2d, &polys);
         let min_d = min_dist_to_face_2d(hit_2d, face, topology, f_origin, u_hat, v_hat);
 
         // Nearly perpendicular planar wall (`|dot| > 0.999`).
-        let tilt_radial_err = radius * sin_tilt / abs_denom;
+        let tilt_radial_err = axial_ext;
         if (inside || min_d <= radius + eps) && tilt_radial_err > 1e-6 {
             return Err(format!(
                 "CrossBore '{id}' planar wall is not sufficiently orthogonal to bore axis"
