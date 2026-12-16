@@ -242,7 +242,6 @@ fn pad_path(at: Vec2, size: Vec2, shape: &PadShape, rotation: f64) -> Vec<Vec2> 
         .collect()
 }
 fn world_transform(doc: &ProjectDoc, part: &Part) -> impl Fn(&[Vec2]) -> Path {
-    // Ticket 12: half-frame parts validate at their evaluated board pose.
     let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
     let (sin, cos) = pose.rotation.to_radians().sin_cos();
     let back = part.side == Side::Back;

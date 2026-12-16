@@ -52,8 +52,16 @@ fn linked_halves_do_not_bridge_automatic_envelopes() {
     }
     doc.layouts = serde_json::from_value(serde_json::json!([
         {"id":"left","name":"Left","boardId":"board","matrixIds":["left-matrix"],"partIds":["key-0"]},
-        {"id":"right","name":"Right","boardId":"board","matrixIds":["right-matrix"],"partIds":["key-1"],"mirrorLink":{"sourceId":"left","axisX":20.0}}
+        {"id":"right","name":"Right","boardId":"board","matrixIds":["right-matrix"],"partIds":["key-1"]}
     ])).unwrap();
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+    doc.mirrored_pairs.push(MirroredPair {
+        id: "pair".into(),
+        source: MirrorDestination::SameBoardLayout("left".into()),
+        destination: MirrorDestination::SameBoardLayout("right".into()),
+        mapping: crate::matrix::layout::axis_mapping(20.0),
+        overrides: vec![],
+    });
     let shapes = feature_geometry(&doc, &doc.outline[0]).unwrap().shapes;
     assert_eq!(
         shapes.len(),

@@ -6,23 +6,6 @@ pub fn world(at: Vec2, pose: &Pose2, side: Side) -> Vec2 {
     crate::geometry::part_to_world(at, pose, side)
 }
 
-/// World pose of a part as stored before an edit: the stored half-frame pose
-/// plus the pair offset from the edited document, whose layouts keep their
-/// membership through part removal. Ticket 12: detaching a removed
-/// half-frame part preserves its last evaluated board pose.
-fn world_before(after: &ProjectDoc, part: &Part) -> Pose2 {
-    match crate::matrix::layout::part_half_offset(after, &part.id) {
-        Some(offset) => Pose2 {
-            at: Vec2 {
-                x: part.pose.at.x + offset.x,
-                y: part.pose.at.y + offset.y,
-            },
-            rotation: part.pose.rotation,
-        },
-        None => part.pose,
-    }
-}
-
 pub fn point(doc: &ProjectDoc, point: &OutlineControlPoint) -> Result<Vec2, String> {
     if !point.at.x.is_finite() || !point.at.y.is_finite() {
         return Err("Outline control coordinates must be finite".into());
@@ -34,8 +17,6 @@ pub fn point(doc: &ProjectDoc, point: &OutlineControlPoint) -> Result<Vec2, Stri
             .iter()
             .find(|part| &part.id == id)
             .map(|part| {
-                // Ticket 12: half-frame parts resolve controls at their
-                // evaluated board pose.
                 let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
                 world(point.at, &pose, part.side.clone())
             })
@@ -139,12 +120,7 @@ pub fn detach_removed(before: &[Part], after: &mut ProjectDoc) {
     let worlds: BTreeMap<String, (Pose2, Side)> = before
         .iter()
         .filter(|part| !present.contains(part.id.as_str()))
-        .map(|part| {
-            (
-                part.id.clone(),
-                (world_before(after, part), part.side.clone()),
-            )
-        })
+        .map(|part| (part.id.clone(), (part.pose, part.side.clone())))
         .collect();
     for feature in &mut after.outline {
         let removed = |id: &str| !present.contains(id);

@@ -45,30 +45,6 @@ pub fn companion_mode(doc: &ProjectDoc, companion_id: &str) -> MatrixCompanionMo
     }
 }
 
-/// Board-space offset for a layout in a linked frame. Prefer the evaluated
-/// spacing and fall back to the gap supplied with the link.
-pub(super) fn carrier_offset(doc: &ProjectDoc, layout: &Layout) -> Option<Vec2> {
-    // A layout carrying the mirror link is always the mirror side: a link
-    // source never carries a link of its own.
-    if let Some(link) = layout.mirror_link.as_ref() {
-        let gap = link.spacing.or(link.split_gap)?;
-        return Some(Vec2 {
-            x: link.axis_x + gap / 2.0,
-            y: 0.0,
-        });
-    }
-    let link = doc
-        .layouts
-        .iter()
-        .filter_map(|other| other.mirror_link.as_ref())
-        .find(|link| link.source_id == layout.id)?;
-    let gap = link.spacing.or(link.split_gap)?;
-    Some(Vec2 {
-        x: link.axis_x - gap / 2.0,
-        y: 0.0,
-    })
-}
-
 pub fn validate(doc: &ProjectDoc) -> Result<(), String> {
     // Bound every matrix before any walk over its rows and columns below.
     for matrix in &doc.matrices {
@@ -150,57 +126,8 @@ pub(super) fn gap_from_origin(
     2.0 * (axis_x - origin_x) - (pitch_x - edge)
 }
 
-/// The link, axis, stored gap, current spacing and side of the pair a matrix
-/// belongs to: `true` when the matrix lives on the mirror layout.
-/// Record-absent mirror members resolve through their correspondence.
-fn pair_frame(doc: &ProjectDoc, matrix_id: &str) -> Option<(f64, Option<f64>, Option<f64>, bool)> {
-    for layout in &doc.layouts {
-        if let Some(link) = layout.mirror_link.as_ref()
-            && layout.matrix_ids.iter().any(|id| id == matrix_id)
-        {
-            return Some((link.axis_x, link.split_gap, link.spacing, true));
-        }
-    }
-    for layout in &doc.layouts {
-        if layout.mirror_link.is_some() || !layout.matrix_ids.iter().any(|id| id == matrix_id) {
-            continue;
-        }
-        let link = doc
-            .layouts
-            .iter()
-            .filter_map(|other| other.mirror_link.as_ref())
-            .find(|link| link.source_id == layout.id)?;
-        return Some((link.axis_x, link.split_gap, link.spacing, false));
-    }
-    for layout in &doc.layouts {
-        if let Some(link) = layout.mirror_link.as_ref()
-            && link.correspondences.iter().any(|record| {
-                record.kind == MirroredItemKind::Matrix && record.mirror_id == matrix_id
-            })
-        {
-            return Some((link.axis_x, link.split_gap, link.spacing, true));
-        }
-    }
+pub fn half_offset(_doc: &ProjectDoc, _matrix_id: &str) -> Option<Vec2> {
     None
-}
-
-/// Offset a matrix from the split axis by half the evaluated spacing or
-/// supplied gap. Without either, its origin stays in board coordinates.
-///
-///
-/// Ticket 17: the Layout canvas anchor badge reads this for the unanchored
-/// matrix anchor (the half origin); evaluation applies the same offset.
-pub fn half_offset(doc: &ProjectDoc, matrix_id: &str) -> Option<Vec2> {
-    let (axis_x, gap, spacing, mirror_side) = pair_frame(doc, matrix_id)?;
-    let gap = spacing.or(gap)?;
-    Some(Vec2 {
-        x: if mirror_side {
-            axis_x + gap / 2.0
-        } else {
-            axis_x - gap / 2.0
-        },
-        y: 0.0,
-    })
 }
 
 pub fn retune_driven_constraint(

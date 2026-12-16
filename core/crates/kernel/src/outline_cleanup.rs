@@ -127,8 +127,7 @@ fn control_indexed(
     let part = owner_indexed(p, indexed).and_then(|id| doc.parts.iter().find(|part| part.id == id));
     let at = Vec2 { x: p[0], y: p[1] };
     if let Some(part) = part {
-        // Ticket 12: envelope points are world-space; relativize against the
-        // evaluated board pose so half-frame parts keep stable controls.
+        // Relativize world points against the evaluated pose so controls follow anchors.
         let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
         let (sin, cos) = pose.rotation.to_radians().sin_cos();
         let dx = at.x - pose.at.x;

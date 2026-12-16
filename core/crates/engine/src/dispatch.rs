@@ -1151,8 +1151,7 @@ impl CoreEngine {
                 .iter()
                 .map(|part| Transform {
                     id: part.id.clone(),
-                    // Ticket 12: the canvas draws half-frame parts at their
-                    // evaluated board poses; storage stays within-half.
+                    // The anchor can move without a write to the stored part pose.
                     pose: layout::evaluated_part_pose(doc, part),
                 })
                 .collect(),

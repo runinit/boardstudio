@@ -7,7 +7,7 @@
 //! the document, revision and history unchanged. Removal and compaction keep
 //! dependants attached to their physical key or detach them with their frame.
 
-use super::{evaluation, layout, member_id};
+use super::{evaluation, member_id};
 use crate::model::*;
 use std::collections::BTreeSet;
 
@@ -244,16 +244,7 @@ pub fn detach(doc: &mut ProjectDoc, matrix_id: &str) -> Result<Vec<String>, Stri
         .frame;
     let mut next = current.clone();
     next.anchor = None;
-    // The evaluated frame is board-space; half-frame storage is relative to
-    // the half offset, so a stored-gap detach keeps the world pose by
-    // re-expressing it.
-    next.origin = match layout::half_offset(doc, matrix_id) {
-        Some(offset) => Vec2 {
-            x: frame.origin.x - offset.x,
-            y: frame.origin.y - offset.y,
-        },
-        None => frame.origin,
-    };
+    next.origin = frame.origin;
     next.rotation = if frame.rotation == 0.0 {
         None
     } else {

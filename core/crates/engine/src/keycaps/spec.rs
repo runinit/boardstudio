@@ -176,8 +176,7 @@ pub(super) fn resolve_key_spec(
         dish_depth,
         spherical,
         wall_thickness: settings.wall_thickness,
-        // Ticket 12: keycaps render half-frame parts at their evaluated
-        // board pose, keeping upright orientation on North-facing switches.
+        // Keep keycaps upright on North-facing switches at the evaluated board pose.
         pose: {
             let mut pose = crate::matrix::layout::evaluated_part_pose(doc, part);
             pose.rotation -= crate::matrix::evaluation::part_orientation_offset(doc, &part.id);

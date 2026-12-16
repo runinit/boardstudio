@@ -133,8 +133,6 @@ pub(super) fn add_part_placement(
             .part_ids
             .push(part.id.clone());
     }
-    // Ticket 12: drops onto a stored-gap half arrive board-space; storage is
-    // half-frame, so convert at insertion. Rotations are frame-free.
     let mut stored = part.clone();
     // Ticket 13: an independent drop without an anchor takes the nearest key
     // of its half, keeping the drop point upright. Members, companions and
@@ -154,13 +152,6 @@ pub(super) fn add_part_placement(
     // of silently falling back to the stored pose.
     if let Some(anchor) = stored.anchor.as_ref() {
         crate::matrix::part_anchors::validate_target(document, &stored, anchor)?;
-    }
-    if let Some(layout_id) = layout_id
-        && let Some(offset) = layout::layout_half_offset(document, layout_id)
-        && !layout::is_member_or_companion(document, &part.id)
-    {
-        stored.pose.at.x -= offset.x;
-        stored.pose.at.y -= offset.y;
     }
     document.parts.push(stored);
     Ok(vec![part.id.clone()])
@@ -291,17 +282,8 @@ fn apply_move_parts(doc: &mut ProjectDoc, positions: &[Position]) -> Result<Vec<
             }
             None => {}
         }
-        // Ticket 12: the drop commits board-space; storage converts.
-        let stored = layout::stored_part_pose(
-            doc,
-            &position.id,
-            Pose2 {
-                at,
-                rotation: doc.parts[index].pose.rotation,
-            },
-        );
         let part = &mut doc.parts[index];
-        part.pose.at = stored.at;
+        part.pose.at = at;
         if doc
             .matrices
             .iter()

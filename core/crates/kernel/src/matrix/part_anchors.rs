@@ -11,19 +11,8 @@
 //! pose = step({base.x, base.y, A.r + splay}, offset, rotation)
 //! ```
 //!
-//! where `A` is the anchor key pose filtered by Follow (or the half origin
-//! for a detached part, which keeps the stored pose instead). Detached parts
-//! keep ticket-12 behavior exactly: the stored half-frame pose plus the half
-//! offset.
-//!
-//! Mirror copies share the anchor through a mapped target: the partner
-//! anchors to the counterpart key in its own layout with mirrored values
-//! (spread, splay, offset.x and rotation negate; stagger and offset.y stay —
-//! the matrix relative-negate rule), so each half derives its mirrored pose
-//! from its own anchor. A part whose anchor matrix has no counterpart in the
-//! partner layout cannot mirror; naming that key for a mirrored part refuses
-//! instead of silently retargeting, and the drop/mirror fallback leaves the
-//! partner detached at the reflected pose.
+//! where `A` is the anchor key pose filtered by Follow. Detached parts
+//! keep their stored board pose.
 //!
 //! Readers must keep using [`evaluated`](super::layout::evaluated_part_pose):
 //! the stored pose of an anchored part is only refreshed by part ops, so it
@@ -54,12 +43,8 @@ fn part_layout_id(doc: &ProjectDoc, part_id: &str) -> Option<String> {
         .map(|layout| layout.id.clone())
 }
 
-/// The board-space pose of an anchor key. A Local (or explicitly overridden)
-/// member holds its final pose while carried fields stay shared, so the part
-/// follows that frozen member — it never moves with the gap, which also keeps
-/// the spacing search rigid. Otherwise the part follows the evaluated cell,
-/// which rides its half through spacing: member stored poses go stale inside
-/// the adaptive minimum search, where only the temporary gap moves.
+/// Local or explicitly overridden keys hold their final pose. Other keys
+/// follow the evaluated cell even when the stored member pose is stale.
 fn anchor_key_pose(doc: &ProjectDoc, anchor: &PartAnchor, layout_id: &str) -> Option<Pose2> {
     let target = doc
         .matrices
@@ -276,132 +261,25 @@ pub fn validate_target(
     Ok((layout_id, key))
 }
 
-/// Refresh the stored pose from the evaluated board pose so storage-level
-/// readers (clamp sides, mirror reflection, legacy sync) keep working while
-/// the anchor owns the placement.
+/// Refresh storage-level readers while the anchor owns placement.
 pub fn refresh_stored_pose(doc: &mut ProjectDoc, part_id: &str) {
     let Some(index) = doc.parts.iter().position(|part| part.id == part_id) else {
         return;
     };
-    let evaluated = layout::evaluated_part_pose(doc, &doc.parts[index].clone());
-    let stored = layout::stored_part_pose(doc, part_id, evaluated);
-    doc.parts[index].pose = stored;
+    doc.parts[index].pose = layout::evaluated_part_pose(doc, &doc.parts[index]);
 }
 
-/// Mirror-map carried and local values across the split axis. Spread, Splay,
-/// Offset.x and Rotation negate while Stagger and Offset.y stay (the matrix
-/// relative-negate rule); non-controllers gain the shared mirrored-part half
-/// turn so anchored copies agree with ticket-12 reflection. An involution.
-fn mirror_values(values: &PartAnchor, is_controller: bool) -> PartAnchor {
-    PartAnchor {
-        matrix_id: values.matrix_id.clone(),
-        row: values.row,
-        column: values.column,
-        follow: values.follow,
-        spread: -values.spread,
-        stagger: values.stagger,
-        splay: -values.splay,
-        offset: Vec2 {
-            x: -values.offset.x,
-            y: values.offset.y,
-        },
-        rotation: -values.rotation + if is_controller { 0.0 } else { 180.0 },
-        edge: values.edge.clone(),
-    }
-}
-
-pub fn is_controller_for(doc: &ProjectDoc, part: &Part) -> bool {
-    doc.definitions.iter().any(|definition| {
-        definition.id == part.definition_id && definition.kind == crate::model::PartKind::Controller
-    })
-}
-
-/// The counterpart of `matrix_id` in `target_layout_id` through the pair's
-/// Matrix correspondences: the mirror record when the target is the mirror
-/// side, the source record when it is the source side.
-pub fn counterpart_matrix_id(
-    doc: &ProjectDoc,
-    matrix_id: &str,
-    target_layout_id: &str,
-) -> Option<String> {
-    for layout in &doc.layouts {
-        let Some(link) = layout.mirror_link.as_ref() else {
-            continue;
-        };
-        for record in &link.correspondences {
-            if record.kind != MirroredItemKind::Matrix {
-                continue;
-            }
-            if layout.id == target_layout_id && record.source_id == matrix_id {
-                return Some(record.mirror_id.clone());
-            }
-            if link.source_id == target_layout_id && record.mirror_id == matrix_id {
-                return Some(record.source_id.clone());
-            }
-        }
-    }
-    None
-}
-
-/// Map an authority (source-layout) anchor onto the partner layout: the
-/// target becomes the counterpart matrix and the values mirror. `None` when
-/// the anchor matrix has no counterpart there.
-pub fn map_anchor_for_mirror(
-    doc: &ProjectDoc,
-    anchor: &PartAnchor,
-    partner_layout_id: &str,
-    is_controller: bool,
-) -> Option<PartAnchor> {
-    // Edge anchors mirror through mirrored pairs (the projector reflects the
-    // edge fingerprint), never through legacy layout correspondences.
-    if anchor.is_edge() {
-        return None;
-    }
-    let matrix_id = counterpart_matrix_id(doc, &anchor.matrix_id, partner_layout_id)?;
-    let mut mapped = mirror_values(anchor, is_controller);
-    mapped.matrix_id = matrix_id;
-    Some(mapped)
-}
-
-/// Write an anchor for the edited copy and fan it out to its mirror partner:
-/// the source-layout copy is the authority, so an edit naming the mirror
-/// copy converts through the mirror map first and the partner re-derives from
-/// the authority. Refuses when the mapped target is missing instead of
-/// silently retargeting.
 fn write_anchor(
     doc: &mut ProjectDoc,
     part_id: &str,
     anchor: &PartAnchor,
 ) -> Result<Vec<String>, String> {
-    let Some((_, record)) = layout::part_correspondence(doc, part_id) else {
-        let Some(part) = doc.parts.iter_mut().find(|part| part.id == part_id) else {
-            return Err(format!("Unknown part {part_id}"));
-        };
-        part.anchor = Some(anchor.clone());
-        refresh_stored_pose(doc, part_id);
-        return Ok(vec![part_id.to_string()]);
+    let Some(part) = doc.parts.iter_mut().find(|part| part.id == part_id) else {
+        return Err(format!("Unknown part {part_id}"));
     };
-    let source_id = record.source_id.clone();
-    // The authority anchor always lives in the source layout: an edit naming
-    // the mirror copy converts its target and values back first.
-    let authority_anchor = if part_id == source_id {
-        anchor.clone()
-    } else {
-        let source_layout = part_layout_id(doc, &source_id)
-            .ok_or_else(|| format!("Mirrored part {source_id} is not on a layout"))?;
-        let target =
-            counterpart_matrix_id(doc, &anchor.matrix_id, &source_layout).ok_or_else(|| {
-                format!(
-                    "Part {part_id} anchor needs the counterpart of {} in layout {source_layout}; name the missing counterpart instead of silently retargeting",
-                    anchor.matrix_id
-                )
-            })?;
-        let mut converted =
-            mirror_values(anchor, is_controller_for(doc, &anchor_owner(doc, part_id)?));
-        converted.matrix_id = target;
-        converted
-    };
-    write_anchor_source(doc, part_id, &authority_anchor)
+    part.anchor = Some(anchor.clone());
+    refresh_stored_pose(doc, part_id);
+    Ok(vec![part_id.to_string()])
 }
 
 fn anchor_owner(doc: &ProjectDoc, part_id: &str) -> Result<Part, String> {
@@ -471,7 +349,7 @@ pub fn set_follow(
     write_anchor(doc, part_id, &solved)
 }
 
-/// Detach: clear the anchor, keeping the evaluated pose from the half origin.
+/// Detach: clear the anchor, keeping the evaluated board pose.
 /// One Undo entry.
 pub fn detach(doc: &mut ProjectDoc, part_id: &str) -> Result<Vec<String>, String> {
     let part = anchor_owner(doc, part_id)?;
@@ -482,12 +360,11 @@ pub fn detach(doc: &mut ProjectDoc, part_id: &str) -> Result<Vec<String>, String
         return Err(format!("Part {part_id} is locked"));
     }
     let evaluated = layout::evaluated_part_pose(doc, &part);
-    let stored = layout::stored_part_pose(doc, part_id, evaluated);
     let Some(live) = doc.parts.iter_mut().find(|part| part.id == part_id) else {
         return Err(format!("Unknown part {part_id}"));
     };
     live.anchor = None;
-    live.pose = stored;
+    live.pose = evaluated;
     Ok(vec![part_id.to_string()])
 }
 
@@ -527,103 +404,10 @@ pub fn set_value(
             "Part {part_id} is driven by a constraint and cannot anchor"
         ));
     }
-    // The change names values in the edited copy's frame; write_anchor
-    // converts a mirror-side edit onto the authority copy.
     write_anchor(doc, part_id, &anchor)
 }
 
-/// Write an authority-framed anchor through the mirror fan-out. `part_id`
-/// names either copy; the authority values win on both.
-fn write_anchor_source(
-    doc: &mut ProjectDoc,
-    part_id: &str,
-    authority_anchor: &PartAnchor,
-) -> Result<Vec<String>, String> {
-    if authority_anchor.is_edge() {
-        return Err(format!(
-            "Part {part_id} follows a board edge, which legacy layout links cannot mirror; use a mirrored pair"
-        ));
-    }
-    let Some((_, record)) = layout::part_correspondence(doc, part_id) else {
-        let Some(part) = doc.parts.iter_mut().find(|part| part.id == part_id) else {
-            return Err(format!("Unknown part {part_id}"));
-        };
-        part.anchor = Some(authority_anchor.clone());
-        refresh_stored_pose(doc, part_id);
-        return Ok(vec![part_id.to_string()]);
-    };
-    let source_id = record.source_id.clone();
-    let mirror_id = record.mirror_id.clone();
-    let mirror_layout = part_layout_id(doc, &mirror_id)
-        .ok_or_else(|| format!("Mirrored part {mirror_id} is not on a layout"))?;
-    let authority = anchor_owner(doc, &source_id)?;
-    let partner_anchor = map_anchor_for_mirror(
-        doc,
-        authority_anchor,
-        &mirror_layout,
-        is_controller_for(doc, &authority),
-    )
-    .ok_or_else(|| {
-        format!(
-            "Part {part_id} anchor needs the counterpart of {} in layout {mirror_layout}; name the missing counterpart instead of silently retargeting",
-            authority_anchor.matrix_id
-        )
-    })?;
-    for (id, next) in [
-        (&source_id, authority_anchor),
-        (&mirror_id, &partner_anchor),
-    ] {
-        let Some(part) = doc.parts.iter_mut().find(|part| &part.id == id) else {
-            return Err(format!("Mirrored part {id} is missing"));
-        };
-        part.anchor = Some(next.clone());
-    }
-    refresh_stored_pose(doc, &source_id);
-    refresh_stored_pose(doc, &mirror_id);
-    let mut changed = vec![source_id, mirror_id];
-    changed.sort();
-    changed.dedup();
-    Ok(changed)
-}
-
-/// The split axis reflecting `part_id`'s drags: the carrier link's axis for
-/// a recorded mirror pair, the target layout link's axis for a legacy
-/// property-linked copy.
-fn mirror_axis_for(doc: &ProjectDoc, part_id: &str) -> Option<f64> {
-    if let Some((carrier_id, _)) = layout::part_correspondence(doc, part_id) {
-        return doc
-            .layouts
-            .iter()
-            .find(|layout| layout.id == carrier_id)?
-            .mirror_link
-            .as_ref()
-            .map(|link| link.axis_x);
-    }
-    let source_id = doc
-        .parts
-        .iter()
-        .find(|part| part.id == part_id)?
-        .properties
-        .as_ref()?
-        .get("boardstudio.mirroredComponentSource")?
-        .as_str()?;
-    let source_layout = doc
-        .layouts
-        .iter()
-        .find(|layout| layout.part_ids.iter().any(|id| id == source_id))?;
-    doc.layouts.iter().find_map(|layout| {
-        layout
-            .mirror_link
-            .as_ref()
-            .filter(|link| link.source_id == source_layout.id)
-            .map(|link| link.axis_x)
-    })
-}
-
-/// Drag an anchored part: the clamped board delta re-solves Spread/Stagger in
-/// the dragged copy's anchor frame (rotation is untouched by drags), then the
-/// mirror fan-out keeps both copies on the same values. A legacy
-/// property-linked partner follows through the component sync.
+/// Re-solve Spread/Stagger in the dragged part's anchor frame without turning it.
 pub fn move_anchored(
     doc: &mut ProjectDoc,
     part_id: &str,
@@ -646,39 +430,8 @@ pub fn move_anchored(
             member_id(&anchor.matrix_id, anchor.row, anchor.column)
         )
     })?;
-    let clamped = board_at;
-    // Retune a correspondence partner before writing, mirroring the
-    // unanchored move arm: the partner's board pose is the split-axis
-    // reflection of the clamped drag and its rotation never changes here.
-    if let Some((_, record)) = layout::part_correspondence(doc, part_id) {
-        let partner_id = if record.source_id == part_id {
-            record.mirror_id.clone()
-        } else {
-            record.source_id.clone()
-        };
-        let partner_rotation = doc
-            .parts
-            .iter()
-            .find(|part| part.id == partner_id)
-            .map(|partner| layout::evaluated_part_pose(doc, partner).rotation)
-            .unwrap_or(0.0);
-        if let Some(axis_x) = mirror_axis_for(doc, part_id) {
-            layout::retune_driven_constraint(
-                doc,
-                &partner_id,
-                Pose2 {
-                    at: Vec2 {
-                        x: 2.0 * axis_x - clamped.x,
-                        y: clamped.y,
-                    },
-                    rotation: partner_rotation,
-                },
-                Some(0.0),
-            )?;
-        }
-    }
     let base = filtered(&anchor, key);
-    let delta = rotate(sub(clamped, base.at), -base.rotation, zero());
+    let delta = rotate(sub(board_at, base.at), -base.rotation, zero());
     let mut edited = anchor;
     edited.spread = delta.x;
     edited.stagger = delta.y;
@@ -1212,60 +965,9 @@ mod tests {
 
     fn anchor_doc() -> ProjectDoc {
         let mut doc = ProjectDoc::empty("pa", "PartAnchors");
-        doc.definitions = vec![
-            PartDefinition {
-                id: "switch".into(),
-                name: "Switch".into(),
-                kind: PartKind::Switch,
-                hardware_profile: None,
-                input_profile: None,
-                mechanical_profile: None,
-                port_interfaces: vec![],
-                mounting_tabs: vec![],
-                top_interfaces: vec![],
-                keycap: None,
-                envelope_source: None,
-                kicad_source: None,
-                terminals: Default::default(),
-                matrix_terminals: None,
-                envelope_notice: None,
-                courtyard: vec![],
-                pads: vec![],
-                models: None,
-                generator: None,
-            },
-            PartDefinition {
-                id: "mcu".into(),
-                name: "MCU".into(),
-                kind: PartKind::Controller,
-                hardware_profile: None,
-                input_profile: None,
-                mechanical_profile: None,
-                port_interfaces: vec![],
-                mounting_tabs: vec![],
-                top_interfaces: vec![],
-                keycap: None,
-                envelope_source: None,
-                kicad_source: None,
-                terminals: Default::default(),
-                matrix_terminals: None,
-                envelope_notice: None,
-                courtyard: vec![],
-                pads: vec![],
-                models: None,
-                generator: None,
-            },
-        ];
-        doc.boards.push(board(
-            "board",
-            vec![
-                "matrix/left_m/r0c0",
-                "matrix/right_m/r0c0",
-                "u_left",
-                "u_right",
-            ],
-        ));
-        let mut left_m = Matrix {
+        doc.boards
+            .push(board("board", vec!["matrix/left_m/r0c0", "u_left"]));
+        let left_m = Matrix {
             id: "left_m".into(),
             name: None,
             rows: 1,
@@ -1284,97 +986,23 @@ mod tests {
             anchor: None,
             cells: vec![],
         };
-        let mut right_m = left_m.clone();
-        right_m.id = "right_m".into();
-        right_m.origin = Vec2 { x: 90.0, y: 20.0 };
-        right_m.rotation = Some(-30.0);
-        right_m.mirror = Some(Mirror::X);
-        right_m.part_ids = vec!["matrix/right_m/r0c0".into()];
-        left_m.cells = vec![];
-        doc.matrices = vec![left_m, right_m];
-        doc.parts = vec![
-            {
-                let mut p = part("matrix/left_m/r0c0", "switch", 10.0, 20.0);
-                p.pose.rotation = 30.0;
-                p
-            },
-            {
-                let mut p = part("matrix/right_m/r0c0", "switch", 90.0, 20.0);
-                p.pose.rotation = -30.0;
-                p
-            },
-            part("u_left", "mcu", 10.0, 20.0),
-            part("u_right", "mcu", 90.0, 20.0),
-        ];
-        doc.layouts = vec![
-            Layout {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                matrix_ids: vec!["left_m".into()],
-                part_ids: vec!["u_left".into()],
-                mirror_link: None,
-            },
-            Layout {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board".into(),
-                matrix_ids: vec!["right_m".into()],
-                part_ids: vec!["u_right".into()],
-                mirror_link: Some(LayoutMirrorLink {
-                    source_id: "left".into(),
-                    axis_x: 50.0,
-                    split_gap: None,
-                    spacing: None,
-                    correspondences: vec![
-                        LayoutLinkPair {
-                            kind: MirroredItemKind::Matrix,
-                            source_id: "left_m".into(),
-                            mirror_id: "right_m".into(),
-                        },
-                        LayoutLinkPair {
-                            kind: MirroredItemKind::Part,
-                            source_id: "u_left".into(),
-                            mirror_id: "u_right".into(),
-                        },
-                    ],
-                    exceptions: vec![],
-                }),
-            },
-        ];
+        doc.matrices.push(left_m);
+        let mut key = part("matrix/left_m/r0c0", "switch", 10.0, 20.0);
+        key.pose.rotation = 30.0;
+        doc.parts = vec![key, part("u_left", "mcu", 10.0, 20.0)];
+        doc.layouts.push(Layout {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["left_m".into()],
+            part_ids: vec!["u_left".into()],
+            mirror_link: None,
+        });
         doc
     }
 
     #[test]
-    fn map_anchor_for_mirror_negates_relative_axes_and_handles_controller_heading() {
-        let doc = anchor_doc();
-        let anchor = PartAnchor {
-            matrix_id: "left_m".into(),
-            row: 0,
-            column: 0,
-            follow: Follow::default(),
-            spread: 5.0,
-            stagger: 3.0,
-            splay: 10.0,
-            offset: Vec2 { x: 2.0, y: -4.0 },
-            rotation: 12.0,
-            edge: None,
-        };
-        let controller_mapped = map_anchor_for_mirror(&doc, &anchor, "right", true).unwrap();
-        assert_eq!(controller_mapped.matrix_id, "right_m");
-        assert_eq!(controller_mapped.spread, -5.0);
-        assert_eq!(controller_mapped.stagger, 3.0);
-        assert_eq!(controller_mapped.splay, -10.0);
-        assert_eq!(controller_mapped.offset, Vec2 { x: -2.0, y: -4.0 });
-        assert_eq!(controller_mapped.rotation, -12.0);
-
-        let switch_mapped = map_anchor_for_mirror(&doc, &anchor, "right", false).unwrap();
-        assert_eq!(switch_mapped.rotation, 168.0);
-        assert!(map_anchor_for_mirror(&doc, &anchor, "unknown_layout", true).is_none());
-    }
-
-    #[test]
-    fn set_follow_preserves_evaluated_pose_and_fans_out_to_mirror_pair() {
+    fn set_follow_preserves_evaluated_pose() {
         let mut doc = anchor_doc();
         let initial = PartAnchor {
             matrix_id: "left_m".into(),
@@ -1393,7 +1021,7 @@ mod tests {
             edge: None,
         };
         set_anchor(&mut doc, "u_left", &initial).unwrap();
-        let before_left = layout::evaluated_part_pose(&doc, &doc.parts[2]);
+        let before_left = layout::evaluated_part_pose(&doc, &doc.parts[1]);
 
         let changed = set_follow(
             &mut doc,
@@ -1405,12 +1033,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(changed, vec!["u_left", "u_right"]);
-        let after_left = layout::evaluated_part_pose(&doc, &doc.parts[2]);
+        assert_eq!(changed, vec!["u_left"]);
+        let after_left = layout::evaluated_part_pose(&doc, &doc.parts[1]);
         assert!((after_left.at.x - before_left.at.x).abs() < 1e-9);
         assert!((after_left.at.y - before_left.at.y).abs() < 1e-9);
         assert!((after_left.rotation - before_left.rotation).abs() < 1e-9);
-        assert_eq!(doc.parts[3].anchor.as_ref().unwrap().matrix_id, "right_m");
     }
 
     #[test]
@@ -1427,21 +1054,19 @@ mod tests {
         .unwrap();
         assert_eq!(dropped.matrix_id, "left_m");
         set_anchor(&mut doc, "u_left", &dropped).unwrap();
-        let pose = layout::evaluated_part_pose(&doc, &doc.parts[2]);
+        let pose = layout::evaluated_part_pose(&doc, &doc.parts[1]);
         assert!((pose.at.x - 14.0).abs() < 1e-9);
         assert!((pose.at.y - 25.0).abs() < 1e-9);
 
         move_anchored(&mut doc, "u_left", Vec2 { x: 18.0, y: 30.0 }).unwrap();
-        let moved_left = layout::evaluated_part_pose(&doc, &doc.parts[2]);
-        let moved_right = layout::evaluated_part_pose(&doc, &doc.parts[3]);
+        let moved_left = layout::evaluated_part_pose(&doc, &doc.parts[1]);
         assert!((moved_left.at.x - 18.0).abs() < 1e-9);
-        assert!((moved_right.at.x - 82.0).abs() < 1e-9);
-        assert!((moved_right.at.y - 30.0).abs() < 1e-9);
+        assert!((moved_left.at.y - 30.0).abs() < 1e-9);
 
         detach(&mut doc, "u_left").unwrap();
-        assert!(doc.parts[2].anchor.is_none());
-        assert!((doc.parts[2].pose.at.x - 18.0).abs() < 1e-9);
-        assert!((doc.parts[2].pose.at.y - 30.0).abs() < 1e-9);
+        assert!(doc.parts[1].anchor.is_none());
+        assert!((doc.parts[1].pose.at.x - 18.0).abs() < 1e-9);
+        assert!((doc.parts[1].pose.at.y - 30.0).abs() < 1e-9);
     }
 
     fn polygon(id: &str, points: Vec<Vec2>) -> OutlineFeature {
