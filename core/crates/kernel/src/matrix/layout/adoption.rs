@@ -230,41 +230,6 @@ pub(super) fn strip_substitute_flag(doc: &mut ProjectDoc, part_id: &str) {
     }
 }
 
-/// Set the stored Split gap on every link of the pair a layout belongs to:
-/// the carrier's own link, or every mirror link pointing at a source layout.
-pub fn set_pair_gap(
-    doc: &mut ProjectDoc,
-    layout_id: &str,
-    gap: f64,
-) -> Result<Vec<String>, String> {
-    let carriers: Vec<String> = match doc.layouts.iter().find(|layout| layout.id == layout_id) {
-        Some(layout) if layout.mirror_link.is_some() => vec![layout_id.to_string()],
-        Some(_) => doc
-            .layouts
-            .iter()
-            .filter(|layout| {
-                layout
-                    .mirror_link
-                    .as_ref()
-                    .is_some_and(|link| link.source_id == layout_id)
-            })
-            .map(|layout| layout.id.clone())
-            .collect(),
-        None => vec![],
-    };
-    if carriers.is_empty() {
-        return Err(format!("Layout {layout_id} is not part of a mirrored pair"));
-    }
-    for id in &carriers {
-        if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == *id)
-            && let Some(link) = layout.mirror_link.as_mut()
-        {
-            link.split_gap = Some(gap);
-        }
-    }
-    Ok(carriers)
-}
-
 /// Ticket 12: board-space position of the half frame an independent part is
 /// placed in: the split axis offset by half the current spacing (the adapted
 /// `max(stored gap, minimum)`, or the stored gap before the first adaptive
