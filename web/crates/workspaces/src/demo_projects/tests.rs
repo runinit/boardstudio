@@ -295,6 +295,25 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
         outline_errors.is_empty(),
         "Split 42 should open with zero outline errors: {outline_errors:?}"
     );
+    let envelope_ids = doc
+        .outline
+        .iter()
+        .find_map(|feature| match feature {
+            OutlineFeature::PartEnvelope { part_ids, .. } => Some(part_ids.as_slice()),
+            _ => None,
+        })
+        .expect("Split 42 PartEnvelope");
+    assert!(
+        envelope_ids.len() >= 2
+            && envelope_ids[envelope_ids.len() - 2..] == ["mcu-left", "reset-left"],
+        "Split 42 PartEnvelope must append standalone parts after matrix keys: {envelope_ids:?}"
+    );
+    assert!(
+        envelope_ids[..envelope_ids.len() - 2]
+            .iter()
+            .any(|id| id.starts_with("matrix/left-thumb/")),
+        "Split 42 PartEnvelope must list left-thumb keys before standalone parts: {envelope_ids:?}"
+    );
     let contours = &opened.scene.board_contours[0].contours;
     let outer_count = contours.iter().filter(|c| !c.hole).count();
     assert_eq!(outer_count, 2, "Split 42 should form 2 clean split halves");
@@ -555,7 +574,8 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         switch_part("power-left", "PW1", power_def_id, -70.0),
         switch_part("reset-edge-left", "RS1", reset_def_id, -95.0),
     ]);
-    attach_demo_parts(&mut doc, &["display-left", "power-left", "reset-edge-left"]);
+    let extra_parts = ["display-left", "power-left", "reset-edge-left"];
+    attach_demo_parts(&mut doc, &extra_parts, &extra_parts);
     doc.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Unibody,
         transport: HardwareTransport::Wireless,

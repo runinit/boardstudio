@@ -203,19 +203,22 @@ fn demo_layout(id: &str, name: &str, matrix_ids: &[&str], part_ids: &[&str]) -> 
     }
 }
 
-/// Attach standalone parts to the demo board and its PartEnvelope outline.
-fn attach_demo_parts(doc: &mut ProjectDoc, part_ids: &[&str]) {
+/// Attach standalone parts to the demo board and/or its PartEnvelope outline.
+fn attach_demo_parts(doc: &mut ProjectDoc, board_ids: &[&str], envelope_ids: &[&str]) {
     if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
         board
             .part_ids
-            .extend(part_ids.iter().map(|id| id.to_string()));
+            .extend(board_ids.iter().map(|id| id.to_string()));
+    }
+    if envelope_ids.is_empty() {
+        return;
     }
     for feature in &mut doc.outline {
         if let OutlineFeature::PartEnvelope {
             part_ids: envelope, ..
         } = feature
         {
-            for id in part_ids {
+            for id in envelope_ids {
                 if !envelope.iter().any(|existing| existing == id) {
                     envelope.push(id.to_string());
                 }
@@ -368,7 +371,7 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         },
         0.0,
     ));
-    attach_demo_parts(&mut doc, &["mcu-left"]);
+    attach_demo_parts(&mut doc, &["mcu-left"], &[]);
     doc.layouts
         .push(demo_layout("left", "Left", &["left-main"], &["mcu-left"]));
     b.commit(EditOperation::ReplaceDocument {
@@ -439,7 +442,7 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         },
         90.0,
     ));
-    attach_demo_parts(&mut doc, &["reset-left"]);
+    attach_demo_parts(&mut doc, &["reset-left"], &["mcu-left", "reset-left"]);
     if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == "left") {
         layout.part_ids.push("reset-left".into());
     }
@@ -500,7 +503,7 @@ fn try_stress_grid(name: &str, rows: u32, cols: u32) -> Result<ProjectDoc, Strin
         },
         0.0,
     ));
-    attach_demo_parts(&mut doc, &["mcu-main"]);
+    attach_demo_parts(&mut doc, &["mcu-main"], &["mcu-main"]);
     doc.layouts
         .push(demo_layout("layout", "Main", &["main"], &["mcu-main"]));
     let (_, transforms) = b.commit(EditOperation::ReplaceDocument {

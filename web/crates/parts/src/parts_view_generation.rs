@@ -72,7 +72,6 @@ mod tests {
         let mut dom = VirtualDom::new(host);
         dom.provide_root_context(probe.clone());
         dom.rebuild_in_place();
-        settle(&mut dom).await;
 
         let mut workspace = probe.workspace.borrow().unwrap();
         let generation = probe.generation.borrow().unwrap();
