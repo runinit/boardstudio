@@ -2,19 +2,18 @@
 //! legacy `module` forms become `footprint`, and board-level objects (tracks,
 //! vias, zones, graphics) separate from footprints.
 //!
-//! Legacy arcs are not rewritten here. Core already owns that upgrade
-//! (`upgrade_legacy_arcs` in `core/src/artifact/source.rs`) and applies it to
-//! this text.
+//! Keep each tree intact so Core can identify arc nodes before applying
+//! its source-span upgrade to serialized forms.
 use std::collections::BTreeMap;
 
 use crate::error::{GeneratorError, Result};
 use crate::models::model_asset_id;
-use crate::sexpr::{Expr, serialize};
+use crate::sexpr::Expr;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportedForms {
-    pub footprints: Vec<String>,
-    pub objects: Vec<String>,
+    pub footprints: Vec<Expr>,
+    pub objects: Vec<Expr>,
 }
 
 const OBJECT_FORMS: [&str; 9] = [
@@ -62,7 +61,7 @@ fn rewrite_model_paths(form: &mut [Expr], paths: &BTreeMap<String, String>) -> R
     Ok(())
 }
 
-/// Convert rendered forms to KiCad text. `paths` maps asset IDs (or raw model
+/// Prepare rendered forms for KiCad export. `paths` maps asset IDs (or raw model
 /// paths) to exported project-relative files.
 pub fn export_forms(forms: Vec<Expr>, paths: &BTreeMap<String, String>) -> Result<ExportedForms> {
     let mut exported = ExportedForms::default();
@@ -79,9 +78,9 @@ pub fn export_forms(forms: Vec<Expr>, paths: &BTreeMap<String, String>) -> Resul
             "footprint" | "module" => {
                 rewrite_model_paths(items, paths)?;
                 items[0] = Expr::atom("footprint");
-                exported.footprints.push(serialize(&form));
+                exported.footprints.push(form);
             }
-            kind if OBJECT_FORMS.contains(&kind) => exported.objects.push(serialize(&form)),
+            kind if OBJECT_FORMS.contains(&kind) => exported.objects.push(form),
             kind => {
                 return Err(GeneratorError::Export(format!(
                     "Unsupported Ergogen output form: {kind}"

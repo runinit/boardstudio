@@ -393,7 +393,13 @@ fn check_case(run: &mut Run, case: &Value) {
                     Some(ok) => serde_json::from_value(ok["modelPaths"].clone()).unwrap(),
                     None => BTreeMap::new(),
                 };
-                let actual = export_forms(forms.clone(), &paths).map(|e| json!({ "footprints": e.footprints, "objects": e.objects, "modelPaths": paths }));
+                let actual = export_forms(forms.clone(), &paths).map(|e| {
+                    json!({
+                        "footprints": e.footprints.iter().map(serialize).collect::<Vec<_>>(),
+                        "objects": e.objects.iter().map(serialize).collect::<Vec<_>>(),
+                        "modelPaths": paths
+                    })
+                });
                 let mut expected = output["export"].clone();
                 if let Some(ok) = expected.get_mut("ok").and_then(Value::as_object_mut) {
                     ok.remove("nets");

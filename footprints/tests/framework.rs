@@ -11,7 +11,7 @@ use boardstudio_footprints::export::export_forms;
 use boardstudio_footprints::nets::{NetAllocator, NoNets};
 use boardstudio_footprints::params::ParamSpec;
 use boardstudio_footprints::registry::{GeneratorSpec, KeycapParameters, License, Registry};
-use boardstudio_footprints::sexpr::{parse_forms, serialize};
+use boardstudio_footprints::sexpr::{Expr, parse_forms, serialize};
 use boardstudio_footprints::types::*;
 use boardstudio_footprints::{GeneratorError, Result};
 use serde_json::{Value, json};
@@ -560,11 +560,12 @@ fn side_is_a_parameter_and_mirroring_follows_the_part() {
 
 #[test]
 fn export_separates_objects_renames_modules_and_rejects_other_forms() {
+    let text = |forms: &[Expr]| forms.iter().map(serialize).collect::<Vec<_>>();
     let forms =
         parse_forms("(module \"m\" (at 0 0)) (segment (start 0 0) (end 1 1)) (gr_arc (start 0 0))")
             .unwrap();
     let exported = export_forms(forms, &BTreeMap::new()).unwrap();
-    assert_eq!(exported.footprints, ["(footprint \"m\" (at 0 0))"]);
+    assert_eq!(text(&exported.footprints), ["(footprint \"m\" (at 0 0))"]);
     assert_eq!(exported.objects.len(), 2);
     let error = export_forms(parse_forms("(mystery)").unwrap(), &BTreeMap::new()).unwrap_err();
     assert_eq!(error.message(), "Unsupported Ergogen output form: mystery");
@@ -576,7 +577,7 @@ fn export_separates_objects_renames_modules_and_rejects_other_forms() {
     )]);
     let exported = export_forms(parse_forms(model).unwrap(), &paths).unwrap();
     assert_eq!(
-        exported.footprints,
+        text(&exported.footprints),
         ["(footprint \"m\" (model \"${KIPRJMOD}/models/a.step\"))"]
     );
     for unsafe_path in [

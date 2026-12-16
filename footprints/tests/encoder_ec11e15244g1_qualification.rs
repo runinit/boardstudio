@@ -227,7 +227,7 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
 
         let export = export_forms(forms.clone(), &BTreeMap::new()).expect("export forms");
         assert_eq!(export.footprints.len(), 1);
-        let exported = export.footprints.join("\n");
+        let exported = sexpr::serialize(&export.footprints[0]);
         let exported_forms = sexpr::parse_forms(&exported).expect("export reparses");
         let exported_root = footprint(&exported_forms);
         assert_eq!(

@@ -6,6 +6,7 @@ use boardstudio_footprints::bundled;
 use boardstudio_footprints::export::export_forms;
 use boardstudio_footprints::models::{model_bindings, preview_model_paths};
 use boardstudio_footprints::nets::{NetAllocator, NetIndexer};
+use boardstudio_footprints::sexpr::serialize;
 use boardstudio_footprints::types::{GeneratorRef, PartRef};
 
 use super::*;
@@ -90,28 +91,45 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
         }
         let bindings = model_bindings(&forms).map_err(generator_error)?;
         let paths = preview_model_paths(&bindings, &plan.model_paths).map_err(generator_error)?;
-        let exported = export_forms(forms, &paths).map_err(generator_error)?;
-        let mut sources = Vec::new();
-        for form in exported.footprints.iter().chain(&exported.objects) {
-            // Arc-free forms round-trip through the upgrade byte-identical;
-            // only forms that can hold an arc node pay for the parse.
-            // Malformed arc-free output still fails downstream in
-            // `validate_generated_forms` with the same `ParseError` code.
-            if needs_arc_upgrade(form) {
-                sources.push(source::upgrade_legacy_arcs(form)?);
-            } else {
-                sources.push(form.clone());
-            }
-        }
         results.push(RenderedJob {
             snapshot_token: plan.snapshot_token.clone(),
             revision: plan.revision,
             job_id: job.job_id.clone(),
-            source: sources.join("\n"),
+            source: generated_source(forms, &paths)?,
             nets: nets.snapshot(),
         });
     }
     Ok(results)
+}
+
+fn generated_source(
+    forms: Vec<Expr>,
+    paths: &BTreeMap<String, String>,
+) -> Result<String, ArtifactError> {
+    let exported = export_forms(forms, paths).map_err(generator_error)?;
+    let mut sources = Vec::new();
+    for form in exported.footprints.into_iter().chain(exported.objects) {
+        let text = serialize(&form);
+        // Only arc-bearing forms need Core's source-span pass. Finish still
+        // validates every generated form, including those skipped here.
+        sources.push(if has_arc(&form) {
+            source::upgrade_legacy_arcs(&text)?
+        } else {
+            text
+        });
+    }
+    Ok(sources.join("\n"))
+}
+
+fn has_arc(form: &Expr) -> bool {
+    let Expr::List(items) = form else {
+        return false;
+    };
+    // Like Core's sexpr::head, accept both bare and quoted heads.
+    matches!(
+        items.first().map(Expr::value),
+        Some(Ok("fp_arc" | "gr_arc"))
+    ) || items.iter().any(has_arc)
 }
 
 // Both MCU generators emit one controller model. Keep its authored origin,
@@ -159,76 +177,10 @@ pub fn export(request: PrepareExportRequest) -> Result<ExportArtifact, ArtifactE
     output::finish_export_trusted(FinishExportRequest { plan, results })
 }
 
-/// Whether a generated form can contain a legacy arc that
-/// [`source::upgrade_legacy_arcs`] would rewrite.
-///
-/// The upgrade parses the whole form and returns it byte-identical when no
-/// `fp_arc`/`gr_arc` node exists, so arc-free forms (every bundled generator
-/// output measured) skip the parse. The scan models the S-expression grammar:
-/// quoted regions (with backslash escapes) never start a node, any run of
-/// whitespace may follow `(`, and the head must end at a delimiter, so
-/// `(fp_arcx` or `"(fp_arc"` never match while `( fp_arc)` always does.
-fn needs_arc_upgrade(form: &str) -> bool {
-    let bytes = form.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => {
-                // Skip the quoted atom, honouring backslash escapes.
-                index += 1;
-                while index < bytes.len() {
-                    match bytes[index] {
-                        b'\\' => index += 2,
-                        b'"' => break,
-                        _ => index += 1,
-                    }
-                }
-            }
-            b'(' => {
-                let mut head = index + 1;
-                while head < bytes.len() && matches!(bytes[head], b' ' | b'\t' | b'\n' | b'\r') {
-                    head += 1;
-                }
-                if bytes.get(head) == Some(&b'"') {
-                    // `sexpr::head` accepts quoted atoms (e.g. `("fp_arc" ...)`).
-                    // Scan the quoted head; conservatively fall back to parsing
-                    // on any escape sequence or exact `fp_arc`/`gr_arc` match.
-                    let start = head + 1;
-                    let mut end = start;
-                    while end < bytes.len() {
-                        match bytes[end] {
-                            b'\\' => return true,
-                            b'"' => break,
-                            _ => end += 1,
-                        }
-                    }
-                    let token = &bytes[start..end];
-                    if token == b"fp_arc" || token == b"gr_arc" {
-                        return true;
-                    }
-                } else {
-                    for name in [b"fp_arc".as_slice(), b"gr_arc".as_slice()] {
-                        if bytes.len() >= head + name.len()
-                            && &bytes[head..head + name.len()] == name
-                            && bytes.get(head + name.len()).is_some_and(|end| {
-                                matches!(end, b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')')
-                            })
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boardstudio_footprints::sexpr::parse_forms;
 
     #[test]
     fn bundled_controller_preview_seats_model_without_changing_copper() {
@@ -322,7 +274,7 @@ mod tests {
     #[test]
     fn seating_preserves_generated_origin_and_layer_direction() {
         for (origin, lift, expected) in [(1.6, 2.41, 4.01), (-3.2, -4.5, -7.7), (0.0, 0.0, 0.0)] {
-            let mut forms = boardstudio_footprints::sexpr::parse_forms(&format!(
+            let mut forms = parse_forms(&format!(
                 "(footprint mcu (model test (offset (xyz 1 2 {origin})) (rotate (xyz 0 180 0))))"
             ))
             .unwrap();
@@ -342,58 +294,39 @@ mod tests {
     }
 
     #[test]
-    fn arc_scan_matches_upgrade_triggers() {
-        // Forms without arc nodes skip the upgrade parse.
-        for form in [
-            "",
-            "(footprint \"x\" (layer \"F.Cu\") (pad \"1\" thru_hole circle))",
-            "(footprint \"(fp_arc\" (layer \"F.Cu\"))",
-            "(footprint \"a\\\"b(fp_arc\" (layer \"F.Cu\"))",
-            "(fp_arcx (start 0 0))",
-            "(FP_ARC (start 0 0))",
-            "(gr_ar (start 0 0))",
-            "(\"pad\" \"1\")",
-        ] {
-            assert!(!needs_arc_upgrade(form), "{form}");
-        }
-        for form in [
-            "(\"fp_arc\" (start 1 0) (end 0 1) (angle 90))",
-            "(\"gr_arc\" (start 1 0) (end 0 1) (angle 90))",
-            "( \"fp\\u{5f}arc\" (start 1 0))",
-        ] {
-            assert!(needs_arc_upgrade(form), "{form}");
-        }
-        // Any arc node head — however spaced — keeps the upgrade call.
-        for form in [
-            "(fp_arc (start 0 0) (end 1 0) (angle 90) (layer \"F.SilkS\"))",
-            "(gr_arc (start 0 0) (end 1 0) (angle 90))",
-            "( fp_arc (start 0 0))",
-            "(\tgr_arc (start 0 0))",
-            "(\n(fp_arc))",
-            "(footprint \"x\" \"a\\\"b\" (fp_arc))",
-        ] {
-            assert!(needs_arc_upgrade(form), "{form}");
-        }
+    fn generated_arcs_follow_their_forms_through_export() {
+        let render = |text| generated_source(parse_forms(text).unwrap(), &BTreeMap::new());
+        let label = r#"(gr_text "a\"b(fp_arc (gr_arc")"#;
+        let legacy = "(start 0 0) (end 1 0) (angle 180)";
+        let upgraded = "(start 1 0) (mid 0 1) (end -1 0) ";
+        let modern = "(footprint b (fp_arc (start 2 0) (mid 0 2) (end -2 0)))";
+        assert!(has_arc(&parse_forms(modern).unwrap()[0]));
+        let input = format!(
+            r#"{label} (module a (group ( "fp\u005farc" {legacy}))) ( gr_arc {legacy}) {modern}"#
+        );
+        assert_eq!(
+            render(&input).unwrap(),
+            format!(
+                "(footprint a (group (\"fp_arc\" {upgraded})))\n{modern}\n{label}\n(gr_arc {upgraded})"
+            )
+        );
+        let error = render(r#"("gr_arc" (start 0 0) (end 1 0) (angle bad))"#).unwrap_err();
+        assert_eq!(error.code, ArtifactErrorCode::ParseError);
     }
 
     #[test]
     fn skipped_forms_round_trip_through_upgrade_byte_identical() {
-        // Soundness anchor for the skip: every arc-free form the scanner
-        // accepts must pass through the real upgrade unchanged.
         for form in [
             "(footprint \"x\" (layer \"F.Cu\") (pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"*.Cu\" \"*.Mask\")))",
             "(footprint \"(fp_arc\" (layer \"F.Cu\"))",
             "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 1))",
             "(gr_text \"(gr_arc\" (at 0 0) (layer \"F.SilkS\"))",
+            r#"(footprint "a\"b(fp_arc" (fp_arcx) (FP_ARC) (gr_ar) ("pad" "1") (property "fp_arc"))"#,
         ] {
-            assert!(!needs_arc_upgrade(form), "{form}");
+            let forms = parse_forms(form).unwrap();
+            assert!(!has_arc(&forms[0]), "{form}");
             assert_eq!(source::upgrade_legacy_arcs(form).unwrap(), form);
+            assert_eq!(generated_source(forms, &BTreeMap::new()).unwrap(), form);
         }
-        // And arc-bearing forms still upgrade.
-        let legacy = "(fp_arc (start 1 0) (end 0 1) (angle 90) (layer \"F.SilkS\"))";
-        assert!(needs_arc_upgrade(legacy));
-        let upgraded = source::upgrade_legacy_arcs(legacy).unwrap();
-        assert!(upgraded.contains("(mid "), "{upgraded}");
-        assert!(!upgraded.contains("(angle "), "{upgraded}");
     }
 }
