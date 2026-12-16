@@ -40,18 +40,7 @@ pub fn apply(doc: &mut ProjectDoc, edit: &OutlineEdit) -> Result<Vec<String>, St
     Ok(changed)
 }
 
-/// Materializes derived mirrored geometry for consumers of a canonical document.
-pub fn resolved_doc(doc: &ProjectDoc) -> std::borrow::Cow<'_, ProjectDoc> {
-    if doc.mirrored_pairs.is_empty() {
-        std::borrow::Cow::Borrowed(doc)
-    } else {
-        std::borrow::Cow::Owned(
-            boardstudio_core_mirrored_half::project_document(doc)
-                .geometry()
-                .clone(),
-        )
-    }
-}
+pub use boardstudio_core_mirrored_half::resolved_document as resolved_doc;
 
 /// Evaluates one typed outline edit against the accepted document.
 ///

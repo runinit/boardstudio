@@ -14,7 +14,7 @@ use boardstudio_core_mirrored_half as mirrored_half;
 use boardstudio_core_modules::modules;
 pub use boardstudio_model::document_format;
 pub use boardstudio_model::model;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 mod outline_validation;
 mod validate;
 
@@ -56,7 +56,8 @@ pub struct CommittedScene {
 /// can construct one, so `open_prepared` never sees an unprepared document.
 #[derive(Debug)]
 pub struct PreparedOpen {
-    pub(crate) document: ProjectDoc,
+    document: ProjectDoc,
+    resolved: Box<ResolvedDoc>,
 }
 
 #[derive(Debug)]
@@ -67,7 +68,7 @@ pub enum EditOutcome {
 
 pub struct CoreEngine {
     document: ProjectDoc,
-    resolved: Arc<mirrored_half::ResolvedDoc>,
+    resolved: Box<ResolvedDoc>,
     undo: Vec<ProjectDoc>,
     redo: Vec<ProjectDoc>,
     contours: Vec<Contour>,
@@ -145,13 +146,13 @@ impl Default for CoreEngine {
 
 impl CoreEngine {
     fn refresh_resolved(&mut self) {
-        self.resolved = Arc::new(mirrored_half::project_document(&self.document));
+        *self.resolved = mirrored_half::project_document(&self.document);
     }
 
     pub fn new() -> Self {
         let document = ProjectDoc::empty("untitled", "Untitled");
         Self {
-            resolved: Arc::new(mirrored_half::project_document(&document)),
+            resolved: Box::new(mirrored_half::project_document(&document)),
             document,
             undo: vec![],
             redo: vec![],
@@ -173,4 +174,4 @@ impl CoreEngine {
     }
 }
 
-pub use boardstudio_core_mirrored_half::{ResolvedDoc, project_document};
+pub use boardstudio_core_mirrored_half::{ResolvedDoc, project_document, resolved_document};

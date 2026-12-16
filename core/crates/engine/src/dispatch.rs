@@ -6,6 +6,7 @@ use super::scene_reuse::{
 };
 use super::*;
 use boardstudio_model::case_readiness::case_outline_available;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -82,10 +83,10 @@ impl CoreEngine {
     /// Validate and canonicalize an Open candidate without committing it.
     /// Pair with [`CoreEngine::open_prepared`] to run validation once.
     pub fn prepare_open(document: &ProjectDoc) -> Result<PreparedOpen, String> {
-        Self::prepare_open_document(document).map(|document| PreparedOpen { document })
+        Self::prepare_open_document(Cow::Borrowed(document))
     }
 
-    fn prepare_open_document(document: &ProjectDoc) -> Result<ProjectDoc, String> {
+    fn prepare_open_document(document: Cow<'_, ProjectDoc>) -> Result<PreparedOpen, String> {
         if document.format != "boardstudio/v2" {
             return Err("Unsupported document format".into());
         }
@@ -93,7 +94,7 @@ impl CoreEngine {
         if document.revision == u64::MAX {
             return Err("Document revision is exhausted".into());
         }
-        if let Some(message) = validate::duplicate_top_level_identity(document) {
+        if let Some(message) = validate::duplicate_top_level_identity(&document) {
             return Err(message);
         }
         if document
@@ -103,8 +104,8 @@ impl CoreEngine {
         {
             return Err("Layout mirror links are unsupported; use a mirrored pair".into());
         }
-        mirrored_half::validate_pairs(document)?;
-        let mut canonical = document.clone();
+        mirrored_half::validate_pairs(&document)?;
+        let mut canonical = document.into_owned();
         canonical.scripts.clear();
         layout::resolve(&mut canonical)?;
         constraints::resolve(&mut canonical)?;
@@ -143,12 +144,15 @@ impl CoreEngine {
                 battery.placement.validate_target(geometry)?;
             }
         }
-        Ok(canonical)
+        Ok(PreparedOpen {
+            document: canonical,
+            resolved: Box::new(resolved),
+        })
     }
 
     pub fn open(&mut self, document: ProjectDoc) -> Result<CommittedScene, String> {
         self.move_preview = None;
-        let prepared = Self::prepare_open(&document)?;
+        let prepared = Self::prepare_open_document(Cow::Owned(document))?;
         self.open_prepared(prepared)
     }
 
@@ -162,7 +166,8 @@ impl CoreEngine {
         self.document = document;
         self.undo.clear();
         self.redo.clear();
-        self.recompute();
+        self.resolved = prepared.resolved;
+        self.recompute_outlines();
         self.project_committed_scene("open", vec![], true, None)
     }
 
@@ -184,8 +189,8 @@ impl CoreEngine {
         board_id: &str,
         preview_top_z: Option<f64>,
     ) -> Result<ModuleResolution, String> {
-        let resolved = mirrored_half::project_document(document);
-        let document = resolved.geometry();
+        let resolved = mirrored_half::resolved_document(document);
+        let document = resolved.as_ref();
         let mut result = modules::resolve_modules(document, board_id);
         modules::prepare_preview(
             document,
@@ -201,11 +206,7 @@ impl CoreEngine {
         board_id: &str,
         cases: Option<&PreparedCaseAssemblyIR>,
     ) -> KeycapResolution {
-        keycaps::resolve(
-            mirrored_half::project_document(document).geometry(),
-            board_id,
-            cases,
-        )
+        keycaps::resolve(&mirrored_half::resolved_document(document), board_id, cases)
     }
 
     pub fn generate_firmware(
@@ -223,10 +224,7 @@ impl CoreEngine {
     }
 
     pub fn resolve_mechanical(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
-        mechanical::resolve(
-            mirrored_half::project_document(document).geometry(),
-            contours,
-        )
+        mechanical::resolve(&mirrored_half::resolved_document(document), contours)
     }
 
     pub fn prepare_case(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
@@ -236,9 +234,9 @@ impl CoreEngine {
     pub fn resolve_electrical(
         mut request: electrical::ElectricalPlanRequest,
     ) -> electrical::ElectricalPlan {
-        request.document = mirrored_half::project_document(&request.document)
-            .geometry()
-            .clone();
+        if let Cow::Owned(projected) = mirrored_half::resolved_document(&request.document) {
+            request.document = projected;
+        }
         electrical::resolve(request)
     }
 
@@ -961,7 +959,8 @@ impl CoreEngine {
         }
         self.document = next;
         self.identity_ledger.capture(&self.document);
-        self.recompute();
+        self.refresh_resolved();
+        self.recompute_outlines();
         let targets: Vec<_> = self.resolved.affected_targets(&changed).cloned().collect();
         changed.extend(targets);
         changed.sort();
@@ -994,9 +993,8 @@ impl CoreEngine {
         scene.map(|scene| self.committed(scene))
     }
 
-    fn recompute(&mut self) {
+    fn recompute_outlines(&mut self) {
         self.stagger_preview = None;
-        self.refresh_resolved();
         (self.outline_cache, self.contours, self.findings) =
             outlines(self.resolved.geometry(), None, &[]);
         // `refresh_recovery` only writes per-board recovery snapshots. The

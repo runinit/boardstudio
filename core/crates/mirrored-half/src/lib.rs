@@ -7,7 +7,7 @@ pub use boardstudio_model::model;
 pub use mirror_model::*;
 
 mod project;
-pub use project::{ResolvedDoc, project_document};
+pub use project::{ResolvedDoc, project_document, resolved_document};
 
 #[cfg(test)]
 mod invariants_tests;

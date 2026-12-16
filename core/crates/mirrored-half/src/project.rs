@@ -29,6 +29,15 @@ impl ResolvedDoc {
     }
 }
 
+/// Borrow unpaired documents and move the projected geometry out for read-only callers.
+pub fn resolved_document(document: &ProjectDoc) -> std::borrow::Cow<'_, ProjectDoc> {
+    if document.mirrored_pairs.is_empty() {
+        std::borrow::Cow::Borrowed(document)
+    } else {
+        std::borrow::Cow::Owned(project_document(document).geometry)
+    }
+}
+
 pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
     let mut geometry = canonical.clone();
     let mut targets_by_source = BTreeMap::<String, Vec<String>>::new();
