@@ -12,21 +12,6 @@ use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InspectorField {
-    X,
-    Y,
-    Margin,
-    Layout,
-    Constraint,
-    RemoveConstraint,
-    MirroredHalfState,
-    PartAnchorValue,
-    PartAnchorFollow,
-    PartAnchorPick,
-    PartAnchorDetach,
-}
-
 pub fn layout_component_inspector_owner_key(
     model: &ReadModel,
     workspace: Workspace,
@@ -60,8 +45,9 @@ pub fn layout_component_inspector_owner_key(
     })
 }
 
-pub fn layout_component_inspector_owner_is_current(
+fn layout_component_inspector_owner_is_current(
     runtime: &Runtime,
+    model: &ReadModel,
     workspace: Signal<Workspace>,
     adapter: &SelectionAdapter,
     lifetime: &inspector::LayoutComponentInspectorLifetime,
@@ -70,10 +56,9 @@ pub fn layout_component_inspector_owner_is_current(
     if owner.context_generation != lifetime.current_generation() {
         return false;
     }
-    let model = runtime.model();
     let scoped = ScopedOwner::new(owner.scope.clone(), owner.snapshot_token, owner.revision)
         .with_workspace(Workspace::Layout);
-    if !scoped.matches_model(&model, runtime.scope().as_ref(), Some(workspace())) {
+    if !scoped.matches_model(model, runtime.scope().as_ref(), Some(workspace())) {
         return false;
     }
     let selected = adapter.selected_context.read();
@@ -82,7 +67,7 @@ pub fn layout_component_inspector_owner_is_current(
     };
     selected.scope == owner.scope
         && matches!(&selected.context, objects::TreeContext::Component { part_id: Some(pid), .. } if pid == &owner.part_id)
-        && selection::context_is_current(&model, &owner.scope, &selected.context)
+        && selection::context_is_current(model, &owner.scope, &selected.context)
         && model.selected_part_ids == owner.selected_part_ids
         && model.selected_part_ids.first() == Some(&owner.part_id)
 }
@@ -176,11 +161,12 @@ pub fn dispatch_layout_component_inspector_action(
     drafts: ComponentInspectorDrafts,
     action: LayoutComponentInspectorAction,
 ) {
-    use InspectorField as F;
     use LayoutComponentInspectorAction as A;
     let action_owner = action.owner();
+    let current = runtime.model();
     if !layout_component_inspector_owner_is_current(
         runtime,
+        &current,
         workspace,
         adapter,
         lifetime,
@@ -188,7 +174,6 @@ pub fn dispatch_layout_component_inspector_action(
     ) {
         return;
     }
-    let current = runtime.model();
     let Some(snapshot) = current.accepted.as_ref() else {
         return;
     };
@@ -200,63 +185,32 @@ pub fn dispatch_layout_component_inspector_action(
     else {
         return;
     };
-    if action_owner.selected_part_ids.first() != Some(&action_owner.part_id)
-        || action_owner.selected_part_ids.iter().any(|id| {
-            !board.part_ids.contains(id) || !snapshot.document.parts.iter().any(|p| p.id == *id)
-        })
-    {
+    if action_owner.selected_part_ids.iter().any(|id| {
+        !board.part_ids.contains(id) || !snapshot.document.parts.iter().any(|p| p.id == *id)
+    }) {
         return;
     }
-    let submit = |field: F, resolver| {
-        let label = match field {
-            F::X => "layout-inspector-x",
-            F::Y => "layout-inspector-y",
-            F::Margin => "layout-inspector-outline",
-            F::Layout => "layout-inspector-layout",
-            F::Constraint => "layout-inspector-constraint",
-            F::RemoveConstraint => "layout-inspector-remove-constraint",
-            F::MirroredHalfState => "layout-mirrored-half-state",
-            F::PartAnchorValue => "layout-part-anchor-value",
-            F::PartAnchorFollow => "layout-part-anchor-follow",
-            F::PartAnchorPick => "layout-part-anchor-pick",
-            F::PartAnchorDetach => "layout-part-anchor-detach",
-        };
-        let res = runtime.commit(label, resolver);
-        let mut error = drafts.error;
-        let view = match field {
-            F::X => Some((drafts.x, drafts.x_failure)),
-            F::Y => Some((drafts.y, drafts.y_failure)),
-            F::Margin => Some((drafts.margin, drafts.margin_failure)),
-            _ => None,
-        };
-        if let Some((mut draft, mut failure)) = view {
-            // Clearing the owner-tagged entry falls back to the freshly
-            // committed accepted value with zero render-time writes.
-            draft.set(None);
-            failure.set(res.err());
-            error.set(None);
-        } else {
-            error.set(res.err());
-        }
-    };
-    // Each action maps to one inspector field plus its edit resolver; the single
-    // `submit` call below applies whichever pair the guards below accept.
-    let submitted = match action {
+    let mut view = None;
+    let (label, resolver) = match action {
         A::SetPosition {
             owner, axis, value, ..
-        } if value.is_finite() => Some((
-            match axis {
-                ComponentPositionAxis::X => F::X,
-                ComponentPositionAxis::Y => F::Y,
-            },
-            edits::position_resolver(
-                owner.part_id,
-                owner.selected_part_ids,
-                owner.scope.board_id,
-                axis,
-                value,
-            ),
-        )),
+        } if value.is_finite() => {
+            let (label, draft, failure) = match axis {
+                ComponentPositionAxis::X => ("layout-inspector-x", drafts.x, drafts.x_failure),
+                ComponentPositionAxis::Y => ("layout-inspector-y", drafts.y, drafts.y_failure),
+            };
+            view = Some((draft, failure));
+            (
+                label,
+                edits::position_resolver(
+                    owner.part_id,
+                    owner.selected_part_ids,
+                    owner.scope.board_id,
+                    axis,
+                    value,
+                ),
+            )
+        }
         A::AssignLayout { owner, layout_id } => {
             let known = layout_id.as_ref().is_none_or(|lid| {
                 snapshot
@@ -270,22 +224,27 @@ pub fn dispatch_layout_component_inspector_action(
                 .layouts
                 .iter()
                 .find(|l| l.board_id == board.id && l.part_ids.contains(&owner.part_id));
-            (known && cur.map(|l| l.id.as_str()) != layout_id.as_deref()).then(|| {
-                (
-                    F::Layout,
-                    edits::assign_layout_resolver(owner.part_id, owner.scope.board_id, layout_id),
-                )
-            })
+            if !known || cur.map(|l| l.id.as_str()) == layout_id.as_deref() {
+                return;
+            }
+            (
+                "layout-inspector-layout",
+                edits::assign_layout_resolver(owner.part_id, owner.scope.board_id, layout_id),
+            )
         }
         A::SetOutline { owner, outline, .. } => {
-            Some((F::Margin, edits::outline_resolver(owner.part_id, outline)))
+            view = Some((drafts.margin, drafts.margin_failure));
+            (
+                "layout-inspector-outline",
+                edits::outline_resolver(owner.part_id, outline),
+            )
         }
         A::SetConstraint {
             owner,
             source_part_id,
             values,
-        } if source_part_id != owner.part_id && board.part_ids.contains(&source_part_id) => Some((
-            F::Constraint,
+        } if source_part_id != owner.part_id && board.part_ids.contains(&source_part_id) => (
+            "layout-inspector-constraint",
             edits::constraint_resolver(
                 owner.part_id,
                 owner.scope.board_id,
@@ -293,62 +252,70 @@ pub fn dispatch_layout_component_inspector_action(
                 values,
                 runtime.operation().0,
             ),
-        )),
+        ),
         A::ConvertOffsetAxes {
             owner,
             constraint_id,
             to,
-        } => Some((
-            F::Constraint,
+        } => (
+            "layout-inspector-constraint",
             edits::offset_axes_resolver(owner.part_id, constraint_id, to),
-        )),
+        ),
         A::RemoveConstraint {
             owner,
             constraint_id,
-        } => Some((
-            F::RemoveConstraint,
+        } => (
+            "layout-inspector-remove-constraint",
             edits::remove_constraint_resolver(owner.part_id, constraint_id),
-        )),
+        ),
         A::NavigateElectrical { .. } => {
             workspace.set(Workspace::Pcb);
             select_panel(panels, Some(PanelSide::Inspector));
-            None
+            return;
         }
         A::SetMirroredHalfState {
             pair_id,
             mirror_id,
             state,
             ..
-        } => Some((
-            F::MirroredHalfState,
+        } => (
+            "layout-mirrored-half-state",
             edits::mirrored_half_state_resolver(pair_id, mirror_id, state),
-        )),
-        A::SetPartAnchorValue { owner, change } if part_anchor_value_finite(&change) => Some((
-            F::PartAnchorValue,
+        ),
+        A::SetPartAnchorValue { owner, change } if part_anchor_value_finite(&change) => (
+            "layout-part-anchor-value",
             edits::part_anchor_value_resolver(owner.part_id, change),
-        )),
-        A::SetPartAnchorFollow { owner, follow } => Some((
-            F::PartAnchorFollow,
+        ),
+        A::SetPartAnchorFollow { owner, follow } => (
+            "layout-part-anchor-follow",
             edits::part_anchor_follow_resolver(owner.part_id, follow),
-        )),
+        ),
         A::SetPartAnchor {
             owner,
             matrix_id,
             row,
             column,
             follow,
-        } => Some((
-            F::PartAnchorPick,
+        } => (
+            "layout-part-anchor-pick",
             edits::part_anchor_pick_resolver(owner.part_id, matrix_id, row, column, follow),
-        )),
-        A::DetachPartAnchor { owner } => Some((
-            F::PartAnchorDetach,
+        ),
+        A::DetachPartAnchor { owner } => (
+            "layout-part-anchor-detach",
             edits::part_anchor_detach_resolver(owner.part_id),
-        )),
-        _ => None,
+        ),
+        _ => return,
     };
-    if let Some((field, resolver)) = submitted {
-        submit(field, resolver);
+    let result = runtime.commit(label, resolver);
+    let mut error = drafts.error;
+    if let Some((mut draft, mut failure)) = view {
+        // Clearing the owner-tagged entry falls back to the freshly
+        // committed accepted value with zero render-time writes.
+        draft.set(None);
+        failure.set(result.err());
+        error.set(None);
+    } else {
+        error.set(result.err());
     }
 }
 
