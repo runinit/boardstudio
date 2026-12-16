@@ -52,10 +52,7 @@ pub fn proposed_creation_gap(
     input.origin.x = 0.0;
     let layout = matrix::kernel::evaluate(&input, matrix::kernel::RawAnchorContext::World)?;
     let members = matrix::cell_members(matrix);
-    let edge = matrix.edge_gap.unwrap_or(Vec2 {
-        x: matrix::DEFAULT_EDGE_GAP_MM,
-        y: matrix::DEFAULT_EDGE_GAP_MM,
-    });
+    let edge = matrix.edge_gap.unwrap_or(matrix::DEFAULT_EDGE_GAP);
     let size = Vec2 {
         x: matrix.pitch.x - edge.x,
         y: matrix.pitch.y - edge.y,

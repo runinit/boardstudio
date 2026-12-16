@@ -1,5 +1,6 @@
 //! PCB-composed outline features: gasket-tab placement, flex slots, and their boolean composition.
 use super::*;
+use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 
 pub(super) struct PlacedTab {
     part_id: String,

@@ -27,16 +27,17 @@ pub fn describe(document: &ProjectDoc, board_id: &str) -> Vec<PeripheralRequirem
                 .iter()
                 .find(|definition| definition.id == part.definition_id)?;
             let input = crate::inputs::profile(definition);
+            let press_id = || {
+                if crate::inputs::matrix_member(document, part) {
+                    part.id.clone()
+                } else {
+                    format!("{}/push", part.id)
+                }
+            };
             if let Some(rotary) = input.rotary {
                 let enabled = definition.input_profile.is_some()
                     || part.generator_flag(definition, "include_momentary_switch_pads", true);
-                let press_key_id = input.press.as_ref().filter(|_| enabled).map(|_| {
-                    if crate::inputs::matrix_member(document, part) {
-                        part.id.clone()
-                    } else {
-                        format!("{}/push", part.id)
-                    }
-                });
+                let press_key_id = input.press.as_ref().filter(|_| enabled).map(|_| press_id());
                 let press = input.press.filter(|_| {
                     enabled
                         && crate::inputs::scan_mode(document, part)
@@ -80,14 +81,10 @@ pub fn describe(document: &ProjectDoc, board_id: &str) -> Vec<PeripheralRequirem
                     gpio_terminals: vec![(press.row, format!("{}/input-push", part.id))],
                     fixed_terminals: vec![(press.column, "GND".into())],
                     rotary: None,
-                    press_key_id: Some(if crate::inputs::matrix_member(document, part) {
-                        part.id.clone()
-                    } else {
-                        format!("{}/push", part.id)
-                    }),
+                    press_key_id: Some(press_id()),
                 });
             }
-            let source = definition.generator.as_ref()?.source.clone();
+            let source = definition.generator.as_ref()?.source.as_str();
             if !source.starts_with("ceoloide/") && source != "infused-kim/nice_view" {
                 return None;
             }
@@ -142,7 +139,7 @@ pub fn describe(document: &ProjectDoc, board_id: &str) -> Vec<PeripheralRequirem
                 rotary: None,
                 press_key_id: None,
                 part_id: part.id.clone(),
-                source,
+                source: source.into(),
                 kind: kind.into(),
                 gpio_terminals: gpio_terminals
                     .into_iter()
@@ -174,71 +171,42 @@ mod tests {
     use crate::model::*;
     use std::collections::BTreeMap;
 
-    fn board(id: &str, part_ids: Vec<String>, thickness: f64) -> Board {
-        Board {
-            id: id.into(),
-            name: id.into(),
-            outline_ids: vec![],
-            part_ids,
-            net_ids: vec![],
-            thickness,
-            traces: vec![],
-            vias: vec![],
-        }
-    }
-
-    fn part_full(
-        id: &str,
-        definition_id: &str,
-        reference: &str,
-        x: f64,
-        y: f64,
-        rotation: f64,
-        side: Side,
-    ) -> Part {
-        Part {
-            anchor: None,
-            id: id.into(),
-            definition_id: definition_id.into(),
-            reference: reference.into(),
+    fn doc(source: &str, params: BTreeMap<String, serde_json::Value>) -> ProjectDoc {
+        let mut d = ProjectDoc::empty("p", "p");
+        d.definitions.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "peripheral", "name": "peripheral", "kind": "utility",
+                "courtyard": [], "pads": [],
+                "generator": { "source": source, "version": "1", "parameters": {} }
+            }))
+            .unwrap(),
+        );
+        d.parts.push(Part {
+            id: "p1".into(),
+            definition_id: "peripheral".into(),
+            reference: "J1".into(),
             pose: Pose2 {
-                at: Vec2 { x, y },
-                rotation,
+                at: Vec2::default(),
+                rotation: 0.0,
             },
-            side,
+            side: Side::Front,
+            anchor: None,
             locked: None,
             keycap: None,
             outline: None,
             properties: None,
-            generator_parameters: None,
-        }
-    }
-
-    fn definition(
-        id: &str,
-        kind: &str,
-        generator: Option<(&str, serde_json::Value)>,
-    ) -> PartDefinition {
-        let mut definition = serde_json::json!({
-            "id": id, "name": id, "kind": kind, "courtyard": [], "pads": []
+            generator_parameters: Some(params),
         });
-        if let Some((source, parameters)) = generator {
-            definition["generator"] =
-                serde_json::json!({ "source": source, "version": "1", "parameters": parameters });
-        }
-        serde_json::from_value(definition).unwrap()
-    }
-    fn doc(source: &str, params: BTreeMap<String, serde_json::Value>) -> ProjectDoc {
-        let mut d = ProjectDoc::empty("p", "p");
-        d.definitions.push(definition(
-            "peripheral",
-            "utility",
-            Some((source, serde_json::json!({}))),
-        ));
-        let mut part = part_full("p1", "peripheral", "J1", 0.0, 0.0, 0.0, Side::Front);
-        part.generator_parameters = Some(params);
-        d.parts.push(part);
-        d.boards.push(board("b", vec!["p1".into()], 1.6));
+        d.boards.push(Board {
+            id: "b".into(),
+            name: "b".into(),
+            outline_ids: vec![],
+            part_ids: vec!["p1".into()],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
         d
     }
 

@@ -88,18 +88,7 @@ pub fn evaluated_part<'a>(doc: &ProjectDoc, part: &'a Part) -> Cow<'a, Part> {
 mod tests {
     use super::*;
 
-    fn board(id: &str, part_ids: Vec<&str>) -> Board {
-        Board {
-            id: id.into(),
-            name: id.into(),
-            outline_ids: vec![],
-            part_ids: part_ids.into_iter().map(str::to_owned).collect(),
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        }
-    }
+    use crate::matrix::fixtures::{board, part};
 
     fn matrix(id: &str, origin_x: f64, anchor: Option<MatrixAnchor>) -> Matrix {
         Matrix {
@@ -123,25 +112,6 @@ mod tests {
             column_layout: vec![],
             anchor,
             cells: vec![],
-        }
-    }
-
-    fn part(id: &str, x: f64, y: f64) -> Part {
-        Part {
-            id: id.into(),
-            definition_id: "switch".into(),
-            reference: id.into(),
-            pose: Pose2 {
-                at: Vec2 { x, y },
-                rotation: 0.0,
-            },
-            side: Side::Front,
-            anchor: None,
-            keycap: None,
-            outline: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
         }
     }
 
@@ -309,11 +279,12 @@ mod tests {
             part_ids: vec!["anchored".into(), "missing".into()],
             mirror_link: None,
         });
-        doc.parts.push(part("matrix/m/r0c0", 30.0, 0.0));
-        doc.parts.push(part("matrix/m/r0c0/diode", 32.0, 3.0));
-        doc.parts.push(part("free", 50.0, 50.0));
+        doc.parts.push(part("matrix/m/r0c0", "switch", 30.0, 0.0));
+        doc.parts
+            .push(part("matrix/m/r0c0/diode", "switch", 32.0, 3.0));
+        doc.parts.push(part("free", "switch", 50.0, 50.0));
         for (id, target) in [("anchored", "m"), ("missing", "missing")] {
-            let mut anchored = part(id, 20.0, 6.0);
+            let mut anchored = part(id, "switch", 20.0, 6.0);
             anchored.anchor = Some(PartAnchor {
                 matrix_id: target.into(),
                 ..Default::default()

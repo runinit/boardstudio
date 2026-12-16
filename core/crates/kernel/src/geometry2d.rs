@@ -1143,10 +1143,12 @@ pub fn ring_edge_lengths(ring: &Contour) -> (Vec<f64>, f64) {
 
 /// Iterate directed `(from, to)` edge segments of a closed polygon ring.
 pub fn ring_edge_segments(points: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
-    points
-        .iter()
-        .copied()
-        .zip(points.iter().copied().cycle().skip(1))
+    closed_edges(points)
+}
+
+pub(crate) fn closed_edges<T: Copy>(points: &[T]) -> impl Iterator<Item = (T, T)> + '_ {
+    let vertices = points.iter().copied();
+    vertices.clone().zip(vertices.cycle().skip(1))
 }
 
 #[cfg(test)]
