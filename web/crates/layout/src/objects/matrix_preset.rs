@@ -156,25 +156,62 @@ pub async fn duplicate_variant(
     let Some(opened) = runtime.open_project(document) else {
         return Err("Unable to open the variant project right now.".into());
     };
-    let work = async {
-        wait_saved(&runtime, opened, &variant_id).await?;
-        runtime.navigate(source.board_id.clone(), source.instance_id.clone())?;
-        apply_preset(&runtime, matrix_id, &source.board_id, preset, orientation).await
+    let variant = wait_saved(&runtime, opened, &variant_id).await?;
+    let navigation = runtime.navigate(source.board_id.clone(), source.instance_id.clone());
+    let scope = runtime.scope().ok_or("The variant is no longer open.")?;
+    let result = match navigation {
+        Ok(()) => apply_preset(&runtime, matrix_id, &source.board_id, preset, orientation).await,
+        Err(error) => Err(error),
     };
-    let Err(error) = work.await else {
+    let Err(error) = result else {
         return Ok(());
     };
-    let model = runtime.model();
-    let restored = match (model.accepted, runtime.scope()) {
-        (Some(current), Some(scope)) => runtime
-            .reopen_saved_if_current(source_id, &current, model.lifecycle, &scope)
-            .await
-            .is_ok(),
-        _ => false,
-    };
+    let restored = runtime
+        .reopen_saved_if_current(source_id, &variant, Lifecycle::Ready, &scope)
+        .await
+        .is_ok();
     Err(if restored {
         format!("Could not create the matrix design variant; reopened the saved original. {error}")
     } else {
         format!("Could not create the matrix design variant. {error}")
     })
+}
+
+#[test]
+fn variant_recovery_only_reopens_the_original_for_its_own_copy() {
+    use super::test_fixtures::open_board_document;
+    use boardstudio_web_runtime::test_support::{block_on, new_native_runtime};
+    use std::task::{Context, Waker};
+
+    let runtime = new_native_runtime();
+    open_board_document(&runtime, "original", 0, false);
+    let scope = runtime.scope().unwrap();
+    let duplicate = |scope| {
+        duplicate_variant(
+            runtime.clone(),
+            scope,
+            "missing",
+            MatrixPreset::MxSolder,
+            SwitchOrientation::South,
+        )
+    };
+    assert!(block_on(duplicate(&scope)).is_err());
+    let reopened = runtime.scope().unwrap();
+    assert_eq!(reopened.document_id, scope.document_id);
+    assert_ne!(reopened.session_epoch, scope.session_epoch);
+
+    runtime.hold_next_save();
+    let mut pending = std::pin::pin!(duplicate(&reopened));
+    assert!(
+        pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert!(runtime.save_entered());
+    open_board_document(&runtime, "newer", 0, false);
+    let newer = runtime.scope().unwrap();
+    runtime.release_save();
+    assert!(block_on(pending).is_err());
+    assert_eq!(runtime.scope().unwrap(), newer);
 }
