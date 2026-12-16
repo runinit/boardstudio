@@ -183,10 +183,8 @@ pub fn visible_matrices<'a>(
         .collect()
 }
 
-/// Host-compatible objects-tree visibility shared by every presentation crate.
-/// The Layout objects tree owns the presentation call sites; this predicate is
-/// the single production implementation used on both targets and in native tests.
-pub fn matrix_visible_on_board(document: &ProjectDoc, board_id: &str, matrix_id: &str) -> bool {
+/// Use the caller's document for both ownership and legacy part membership.
+pub fn matrices_on_board<'a>(document: &'a ProjectDoc, board_id: &str) -> Vec<&'a Matrix> {
     let board_parts = document
         .boards
         .iter()
@@ -194,6 +192,10 @@ pub fn matrix_visible_on_board(document: &ProjectDoc, board_id: &str, matrix_id:
         .map(|board| board.part_ids.iter().map(String::as_str).collect())
         .unwrap_or_default();
     visible_matrices(document, board_id, &board_parts)
+}
+
+pub fn matrix_visible_on_board(document: &ProjectDoc, board_id: &str, matrix_id: &str) -> bool {
+    matrices_on_board(document, board_id)
         .iter()
         .any(|matrix| matrix.id == matrix_id)
 }
@@ -1122,12 +1124,7 @@ fn matrix_for_board<'a>(
         .matrices
         .iter()
         .find(|matrix| matrix.id == matrix_id)?;
-    // `visible_matrices` compares owners directly and reuses the board-part rule otherwise.
-    let board_parts: HashSet<_> = board.part_ids.iter().map(String::as_str).collect();
-    if !visible_matrices(document, &board.id, &board_parts)
-        .iter()
-        .any(|matrix| matrix.id == matrix_id)
-    {
+    if !matrix_visible_on_board(document, &board.id, matrix_id) {
         return None;
     }
     let projected = scene

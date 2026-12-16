@@ -11,7 +11,7 @@ use boardstudio_web_catalogue::bundled as catalogue_bundled;
 use boardstudio_web_ui_model::{Workspace, handoffs::LayoutPlacementBridge};
 use boardstudio_web_ui_shared::{dom, panels::select_panel};
 use dioxus::prelude::*;
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 use super::contexts::{HostContexts, use_layout_transient_highlights};
 use super::matrix_controllers::MatrixControllers;
@@ -48,26 +48,12 @@ pub(super) fn use_placement_and_bridge(
     let layout_target: Signal<Option<String>> = use_signal(|| None);
 
     let model = Rc::new(runtime.model());
-    let resolved_document = store
-        .resolved_document
-        .read()
-        .as_ref()
-        .map(|doc| doc.0.clone());
     let live_snapshot = store.accepted_snapshot();
     let matrix_count = if host.active_workspace == Workspace::Layout {
         live_snapshot.as_ref().map_or(0, |snap| {
-            let document = resolved_document.as_ref().unwrap_or(&snap.document);
-            let board_part_ids: HashSet<&str> = document
-                .boards
-                .iter()
-                .find(|board| board.id == model.active_board_id)
-                .into_iter()
-                .flat_map(|board| board.part_ids.iter().map(String::as_str))
-                .collect();
-            boardstudio_web_ui_model::tree::visible_matrices(
-                document,
+            boardstudio_web_ui_model::tree::matrices_on_board(
+                &store.resolved_document_or(snap),
                 &model.active_board_id,
-                &board_part_ids,
             )
             .len()
         })

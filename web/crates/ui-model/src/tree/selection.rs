@@ -315,11 +315,12 @@ pub fn context_for_part(
     {
         return None;
     }
-    let board_parts: HashSet<_> = board.part_ids.iter().map(String::as_str).collect();
-    for matrix in visible_matrices(document, &board.id, &board_parts) {
+    let mut matrix_member = false;
+    for matrix in matrices_on_board(document, &board.id) {
         if !matrix.part_ids.iter().any(|id| id == part_id) {
             continue;
         }
+        matrix_member = true;
         let Some(scene) = snapshot
             .scene
             .matrix_scenes
@@ -367,10 +368,7 @@ pub fn context_for_part(
             }
         }
     }
-    if visible_matrices(document, &board.id, &board_parts)
-        .iter()
-        .any(|matrix| matrix.part_ids.iter().any(|id| id == part_id))
-    {
+    if matrix_member {
         return None;
     }
     Some(TreeContext::Component {
@@ -471,20 +469,8 @@ pub fn context_for_cell(
         .boards
         .iter()
         .find(|board| board.id == model.active_board_id)?;
-    let board_parts: HashSet<_> = board.part_ids.iter().map(String::as_str).collect();
-    let matrix = document
-        .matrices
-        .iter()
-        .find(|matrix| matrix.id == matrix_id)?;
-    let scene = snapshot
-        .scene
-        .matrix_scenes
-        .iter()
-        .find(|scene| scene.matrix_id == matrix_id)?;
-    if !visible_matrices(document, &board.id, &board_parts)
-        .iter()
-        .any(|visible| visible.id == matrix.id)
-        || row >= matrix.rows
+    let (matrix, scene) = matrix_for_board(document, &snapshot.scene, board, matrix_id)?;
+    if row >= matrix.rows
         || column >= matrix.columns
         || !scene
             .cells

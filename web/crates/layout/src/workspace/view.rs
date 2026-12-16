@@ -49,10 +49,7 @@ use boardstudio_web_ui_shared::{
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
-use std::{
-    collections::{BTreeSet, HashSet},
-    rc::Rc,
-};
+use std::{collections::BTreeSet, rc::Rc};
 
 use super::{
     board_panel::LayoutBoardPanel,
@@ -674,18 +671,9 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
             layout_state.set_assembly_3d(assembly_3d);
         })
     };
-    let board_part_ids: HashSet<_> = snapshot
-        .document
-        .boards
-        .iter()
-        .find(|board| board.id == model.active_board_id)
-        .into_iter()
-        .flat_map(|board| board.part_ids.iter().map(String::as_str))
-        .collect();
-    let matrix_ids: BTreeSet<_> = boardstudio_web_ui_model::tree::visible_matrices(
+    let matrix_ids: BTreeSet<_> = boardstudio_web_ui_model::tree::matrices_on_board(
         &snapshot.document,
         &model.active_board_id,
-        &board_part_ids,
     )
     .into_iter()
     .map(|matrix| matrix.id.clone())

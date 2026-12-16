@@ -15,7 +15,7 @@ use boardstudio_web_ui_shared::{
     workbench_actions::WorkbenchActions,
 };
 use dioxus::prelude::*;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 #[component]
 pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Element {
@@ -85,11 +85,7 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
     let board_name = board
         .map(|b| b.name.clone())
         .unwrap_or_else(|| "Board".to_owned());
-    let board_part_ids: HashSet<_> = board
-        .into_iter()
-        .flat_map(|b| b.part_ids.iter().map(String::as_str))
-        .collect();
-    let visible_matrices = tree::visible_matrices(&document, &scope.board_id, &board_part_ids);
+    let visible_matrices = tree::matrices_on_board(&document, &scope.board_id);
     let key_count: u64 = visible_matrices
         .into_iter()
         .map(tree::matrix_key_count)
