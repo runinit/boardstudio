@@ -1,6 +1,7 @@
 //! Shared mechanical resolver state, outline expansion cache, and bundled switch/stabilizer profiles.
 
 use crate::model::*;
+use std::collections::{HashMap, HashSet};
 
 pub struct MechanicalResolver<'a> {
     pub document: &'a ProjectDoc,
@@ -118,6 +119,39 @@ pub fn push_finding(
         message,
         target_ids,
     ));
+}
+
+/// Index of a document's part definitions by id. Later duplicates win,
+/// matching the `collect` this replaces at resolver, port, and top-window
+/// call sites.
+pub fn definitions_index(document: &ProjectDoc) -> HashMap<&str, &PartDefinition> {
+    document
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect()
+}
+
+/// Index of a document's part definitions by id where the first definition
+/// wins, exactly like the `find` this replaces.
+pub fn first_definitions_index(document: &ProjectDoc) -> HashMap<&str, &PartDefinition> {
+    let mut index = HashMap::with_capacity(document.definitions.len());
+    for definition in &document.definitions {
+        index.entry(definition.id.as_str()).or_insert(definition);
+    }
+    index
+}
+
+/// Board-owned parts of `document` in document order.
+pub fn board_parts<'a>(
+    document: &'a ProjectDoc,
+    board: &'a Board,
+) -> impl Iterator<Item = &'a Part> + 'a {
+    let ids: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
+    document
+        .parts
+        .iter()
+        .filter(move |part| ids.contains(part.id.as_str()))
 }
 
 /// FNV-1a hash over outline points plus the offset, so cache lookups reject

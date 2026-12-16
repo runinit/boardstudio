@@ -1464,26 +1464,10 @@ pub fn solve_battery_free_height_mm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{battery, framed_sandwich_layers, rectangle, rigid_configuration};
-    fn context<'a>(
-        config: &'a MechanicalConfiguration,
-        board: &'a [Contour],
-    ) -> BatteryFitContext<'a> {
-        BatteryFitContext {
-            config,
-            nominal_floor_z: -2.,
-            occupied_floor_z: -1.6,
-            min_pocket_floor_mm: 1.,
-            board_contours: board,
-            base_board_contours: None,
-            outer_contours: board,
-            frame_bounds: None,
-            mounts: &[],
-            closure_mounts: &[],
-            gasket_mode: false,
-            occupied_bands: &[],
-        }
-    }
+    use crate::test_support::{
+        badge, battery, battery_fit_context, corner_badge, framed_sandwich_layers, rectangle,
+        rigid_configuration, weight_bay,
+    };
     #[test]
     fn switch_drop_restores_exactly_and_does_not_hide_cable_blocker() {
         let mut c = rigid_configuration("board");
@@ -1500,7 +1484,7 @@ mod tests {
         ] {
             map.add_with_z(id, kind, rectangle(73., 28., 87., 42.).points, (z, -1.6));
         }
-        let ctx = context(&c, &board);
+        let ctx = battery_fit_context(&c, &board);
         let before = solve_battery_fit(&ctx, Some(&b), &map);
         assert!(before.findings.is_empty());
         assert_eq!(before.physical_z_band, (-7.6, -1.5999999999999996));
@@ -1553,7 +1537,7 @@ mod tests {
         b.at = Vec2 { x: 50., y: 35. };
         b.cable_exit = b.at;
         let fit = solve_battery_fit(
-            &context(&cfg, &board),
+            &battery_fit_context(&cfg, &board),
             Some(&b),
             &KeepoutMap::from_configuration(&cfg),
         );
@@ -1578,7 +1562,7 @@ mod tests {
         };
         let solve = |c: &MechanicalConfiguration| {
             solve_battery_fit(
-                &context(c, &board),
+                &battery_fit_context(c, &board),
                 Some(&b),
                 &KeepoutMap::from_configuration(c),
             )
@@ -1618,7 +1602,7 @@ mod tests {
             rectangle(40., 25., 60., 45.).points,
             (-10.0, -1.6),
         );
-        let ctx = context(&cfg, &board);
+        let ctx = battery_fit_context(&cfg, &board);
         let below = solve_battery_fit(&ctx, Some(&b), &map);
         assert!(
             below
@@ -1633,7 +1617,7 @@ mod tests {
             .expect("spacer suggestion when cell sits entirely below bottom");
         layers[1].thickness += suggestion.additional_mm;
         cfg.architecture = EnclosureArchitecture::Sandwich { layers };
-        let mut post_ctx = context(&cfg, &board);
+        let mut post_ctx = battery_fit_context(&cfg, &board);
         post_ctx.occupied_bands = &[(-1.6, 0.0)];
         assert!(
             solve_battery_fit(&post_ctx, Some(&b), &map)
@@ -1651,7 +1635,7 @@ mod tests {
             c.battery = Some(cell.clone());
             c.architecture = EnclosureArchitecture::Sandwich { layers: l.clone() };
             let fit = solve_battery_fit(
-                &context(&c, &board),
+                &battery_fit_context(&c, &board),
                 Some(&cell),
                 &KeepoutMap::from_configuration(&c),
             );
@@ -1668,7 +1652,7 @@ mod tests {
             l[1].thickness += sug.additional_mm;
             let revised_ctx = BatteryFitContext {
                 config: &c,
-                ..context(&c, &board)
+                ..battery_fit_context(&c, &board)
             };
             assert!(
                 validate_sandwich_stack(&l, &fit.datums, revised_ctx.occupied_bands)
@@ -1711,7 +1695,7 @@ mod tests {
         let occupied = &[(-1.6, 0.0), (0.2, 2.2)];
         let ctx3 = BatteryFitContext {
             occupied_bands: occupied,
-            ..context(&c3, &board)
+            ..battery_fit_context(&c3, &board)
         };
         let mut sw_map = KeepoutMap::from_configuration(&c3);
         sw_map.add_with_z(
@@ -1736,7 +1720,7 @@ mod tests {
         }
         let ctx3b = BatteryFitContext {
             occupied_bands: occupied,
-            ..context(&c3b, &board)
+            ..battery_fit_context(&c3b, &board)
         };
         let fit3b = solve_battery_fit(&ctx3b, Some(&cell3), &sw_map);
         assert!(
@@ -1769,7 +1753,7 @@ mod tests {
         let fit4 = solve_battery_fit(
             &BatteryFitContext {
                 occupied_bands: above_pcb,
-                ..context(&c4, &board)
+                ..battery_fit_context(&c4, &board)
             },
             Some(&b),
             &KeepoutMap::from_configuration(&c4),
@@ -1799,7 +1783,7 @@ mod tests {
         let fit5 = solve_battery_fit(
             &BatteryFitContext {
                 occupied_bands: shallow_first,
-                ..context(&c5, &board)
+                ..battery_fit_context(&c5, &board)
             },
             Some(&cell5),
             &KeepoutMap::from_configuration(&c5),
@@ -1860,18 +1844,11 @@ mod tests {
         let nominal_floor_z = -cfg.pcb_thickness - 1.0;
         let occupied_floor_z = -cfg.pcb_thickness;
         let ctx = BatteryFitContext {
-            config: &cfg,
             nominal_floor_z,
             occupied_floor_z,
-            min_pocket_floor_mm: 1.0,
-            board_contours: &board,
-            base_board_contours: None,
-            outer_contours: &board,
-            frame_bounds: None,
-            mounts: &[],
-            closure_mounts: &[],
             gasket_mode: true,
             occupied_bands: &[(-cfg.pcb_thickness, 0.0)],
+            ..battery_fit_context(&cfg, &board)
         };
         let settings = GasketSettings::resolve(GasketSpec::of(&cfg.architecture).unwrap());
         let fit = solve_battery_fit(&ctx, Some(&cell), &KeepoutMap::from_configuration(&cfg));
@@ -1909,15 +1886,17 @@ mod tests {
             rectangle(40., 28., 60., 42.).points,
             (-4.0, -1.6),
         );
-        let fit = solve_battery_fit(&context(&c, &board), Some(&b), &map);
+        let fit = solve_battery_fit(&battery_fit_context(&c, &board), Some(&b), &map);
         assert!(fit.findings.is_empty(), "{:?}", fit.findings);
         assert_eq!(fit.battery_ceiling_z, -4.3);
         assert_eq!(fit.enclosure_height_mm, 18.3);
 
         // Battery-free height helper matches None-cell solve.
         assert_eq!(
-            solve_battery_free_height_mm(&context(&c, &board), &map),
-            Some(solve_battery_fit(&context(&c, &board), None, &map).enclosure_height_mm)
+            solve_battery_free_height_mm(&battery_fit_context(&c, &board), &map),
+            Some(
+                solve_battery_fit(&battery_fit_context(&c, &board), None, &map).enclosure_height_mm
+            )
         );
 
         // Unknown obstacle in under-PCB range blocks before lowering (never stackable).
@@ -1934,7 +1913,7 @@ mod tests {
                 rectangle(40., 28., 60., 42.).points,
                 (-3.5, -1.6),
             );
-            let blocked = solve_battery_fit(&context(&c, &board), Some(&b), &u_map);
+            let blocked = solve_battery_fit(&battery_fit_context(&c, &board), Some(&b), &u_map);
             assert!(
                 matches!(
                     &blocked.findings[..],
@@ -1962,7 +1941,7 @@ mod tests {
         ] {
             let mut capped = c.clone();
             capped.exterior_profile.max_height_mm = Some(limit);
-            let res = solve_battery_fit(&context(&capped, &board), Some(&b), &map);
+            let res = solve_battery_fit(&battery_fit_context(&capped, &board), Some(&b), &map);
             let has_limit_err = res.findings.iter().any(|f| {
                 matches!(
                     f.reason,
@@ -2080,7 +2059,8 @@ mod tests {
                 && *kind == KeepoutKind::ComponentBody
                 && *reason == UnknownObstacleReason::MissingGeometry
         }));
-        let collide_fit = solve_battery_fit(&context(&c, &board), Some(&b), &collide_map);
+        let collide_fit =
+            solve_battery_fit(&battery_fit_context(&c, &board), Some(&b), &collide_map);
         assert!(collide_fit.findings.iter().any(|f| matches!(
             &f.reason,
             BatteryBlockReason::ObstacleIntersection(hit)
@@ -2095,8 +2075,6 @@ mod tests {
 
     #[test]
     fn flat_floor_pocket_reclaims_process_aware_stock_avoids_zero_stock_and_checks_weights() {
-        use crate::test_support::rect_points;
-
         let board = [rectangle(0.0, 0.0, 120.0, 70.0)];
         let mut cell = battery();
         cell.size = Vec3 {
@@ -2116,8 +2094,13 @@ mod tests {
             recess_in_floor: false,
             ..cell.clone()
         };
-        let fdm_flat = solve_battery_fit(&context(&fdm_cfg, &board), Some(&flat_cell), &map);
-        let fdm_recessed = solve_battery_fit(&context(&fdm_cfg, &board), Some(&cell), &map);
+        let fdm_flat = solve_battery_fit(
+            &battery_fit_context(&fdm_cfg, &board),
+            Some(&flat_cell),
+            &map,
+        );
+        let fdm_recessed =
+            solve_battery_fit(&battery_fit_context(&fdm_cfg, &board), Some(&cell), &map);
         assert!(!fdm_flat.recessed_in_floor && !fdm_flat.is_recessed());
         assert!(fdm_recessed.recessed_in_floor && !fdm_recessed.recessed_in_wedge);
         assert!(fdm_recessed.is_recessed());
@@ -2151,12 +2134,16 @@ mod tests {
             (ManufacturingProcessProfile::JlcCncPlastic, 1.5, 1.5),
         ] {
             let cnc_cfg = cnc_config(profile);
-            let base_h = solve_battery_fit(&context(&cnc_cfg, &board), Some(&flat_cell), &map)
-                .enclosure_height_mm;
+            let base_h = solve_battery_fit(
+                &battery_fit_context(&cnc_cfg, &board),
+                Some(&flat_cell),
+                &map,
+            )
+            .enclosure_height_mm;
             let min_rule = super::dfm::bottom_rules(&cnc_cfg)
                 .map_or(1.0, |r| r.min_pocket_floor.0)
                 .max(1.0);
-            let mut cnc_ctx = context(&cnc_cfg, &board);
+            let mut cnc_ctx = battery_fit_context(&cnc_cfg, &board);
             cnc_ctx.min_pocket_floor_mm = min_rule;
             let res = solve_battery_fit(&cnc_ctx, Some(&cell), &map);
             assert!(res.recessed_in_floor);
@@ -2168,7 +2155,8 @@ mod tests {
         // 3. Zero spare stock (bottom_thickness == 1.2 on FDM): never cuts pocket.
         let mut thin_slab = fdm_cfg.clone();
         thin_slab.bottom_thickness = 1.2;
-        let zero_gain = solve_battery_fit(&context(&thin_slab, &board), Some(&cell), &map);
+        let zero_gain =
+            solve_battery_fit(&battery_fit_context(&thin_slab, &board), Some(&cell), &map);
         assert!(!zero_gain.recessed_in_floor);
         assert!(zero_gain.pocket_floor_stock_mm.is_none());
 
@@ -2186,7 +2174,7 @@ mod tests {
             min_pocket_floor_mm: 1.2,
             gasket_mode: true,
             occupied_bands: &[(-8.0, -1.6)],
-            ..context(&gasket_cfg, &board)
+            ..battery_fit_context(&gasket_cfg, &board)
         };
         let gasket_map = KeepoutMap::from_configuration(&gasket_cfg);
         let gasket_no_recess = solve_battery_fit(
@@ -2207,22 +2195,17 @@ mod tests {
         );
 
         // 5. Internal weight bay and thin-web exposed weight block; thick-web exposed weight passes.
-        let weight = |id: &str, name: &str, exposed, thickness| WeightBaySpec {
-            id: id.into(),
-            name: name.into(),
-            exposed,
-            width: 24.0,
-            depth: 16.0,
-            thickness,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        };
         let fit_weight = |slab, battery: &MechanicalBattery, bay| {
             let mut cfg = fdm_cfg.clone();
             cfg.bottom_thickness = slab;
             cfg.attachments.weights.push(bay);
-            solve_battery_fit(&context(&cfg, &board), Some(battery), &map)
+            solve_battery_fit(&battery_fit_context(&cfg, &board), Some(battery), &map)
         };
-        let internal_hit = fit_weight(3.0, &cell, weight("w-int", "Internal", false, 1.5));
+        let internal_hit = fit_weight(
+            3.0,
+            &cell,
+            weight_bay("w-int", "Internal", false, 24.0, 16.0, 1.5),
+        );
         assert!(internal_hit.findings.iter().any(|f| matches!(
             &f.reason,
             BatteryBlockReason::WeightOverlap { weight_id, exposed: false, .. } if weight_id == "w-int"
@@ -2232,7 +2215,7 @@ mod tests {
         let thin_exp_hit = fit_weight(
             3.0,
             &cell,
-            weight("w-exp-thin", "Exposed Thin Web", true, 1.0),
+            weight_bay("w-exp-thin", "Exposed Thin Web", true, 24.0, 16.0, 1.0),
         );
         assert!(thin_exp_hit.findings.iter().any(|f| matches!(
             &f.reason,
@@ -2244,7 +2227,14 @@ mod tests {
         let fastener_hit = fit_weight(
             3.5,
             &thin_cell,
-            weight("w-exp-fastener", "Exposed Fastener Hit", true, 0.8),
+            weight_bay(
+                "w-exp-fastener",
+                "Exposed Fastener Hit",
+                true,
+                24.0,
+                16.0,
+                0.8,
+            ),
         );
         assert!(
             fastener_hit.findings.iter().any(|f| matches!(
@@ -2270,32 +2260,30 @@ mod tests {
             WeightBaySpec {
                 width: 60.0,
                 depth: 40.0,
-                ..weight("w-exp-ok", "Exposed Thick Web Wide", true, 0.8)
+                ..weight_bay("w-exp-ok", "Exposed Thick Web Wide", true, 24.0, 16.0, 0.8)
             },
         );
         assert!(ok_res.recessed_in_floor);
         assert!(ok_res.findings.is_empty(), "{:?}", ok_res.findings);
 
         // 6. Bottom badge breakthrough and thin-web conflict checks; sufficient-web, disjoint, and top badges pass.
-        let bottom_badge = |id: &str, name: &str, thickness| BadgeSpec {
-            id: id.into(),
-            name: name.into(),
-            side: AttachmentSide::Bottom,
-            width: 24.0,
-            height: 16.0,
-            thickness,
-            offset: Vec2 { x: 0.0, y: 0.0 },
-        };
         let fit_badge = |cfg: &MechanicalConfiguration, battery: &MechanicalBattery, badge| {
             let mut cfg = cfg.clone();
             cfg.attachments.badges.push(badge);
-            solve_battery_fit(&context(&cfg, &board), Some(battery), &map)
+            solve_battery_fit(&battery_fit_context(&cfg, &board), Some(battery), &map)
         };
         // Leaves 1.2 - 1.5 = -0.3 mm web.
         let break_hit = fit_badge(
             &fdm_cfg,
             &cell,
-            bottom_badge("b-break", "Bottom Breakthrough Badge", 1.5),
+            badge(
+                "b-break",
+                "Bottom Breakthrough Badge",
+                AttachmentSide::Bottom,
+                24.0,
+                16.0,
+                1.5,
+            ),
         );
         assert!(
             break_hit.findings.iter().any(|f| matches!(
@@ -2314,7 +2302,14 @@ mod tests {
         let thin_hit = fit_badge(
             &fdm_cfg,
             &cell,
-            bottom_badge("b-thin", "Bottom Thin-Web Badge", 0.6),
+            badge(
+                "b-thin",
+                "Bottom Thin-Web Badge",
+                AttachmentSide::Bottom,
+                24.0,
+                16.0,
+                0.6,
+            ),
         );
         assert!(
             thin_hit.findings.iter().any(|f| matches!(
@@ -2333,20 +2328,44 @@ mod tests {
         ok_badge_cfg.bottom_thickness = 3.5;
         ok_badge_cfg.attachments.badges.extend([
             // Leaves 1.9 - 0.5 = 1.4 mm >= 1.0 mm.
-            bottom_badge("b-ok", "Bottom Thick-Web Badge", 0.5),
+            badge(
+                "b-ok",
+                "Bottom Thick-Web Badge",
+                AttachmentSide::Bottom,
+                24.0,
+                16.0,
+                0.5,
+            ),
             BadgeSpec {
                 width: 10.0,
                 height: 10.0,
                 offset: Vec2 { x: 45.0, y: 0.0 },
-                ..bottom_badge("b-disjoint", "Bottom Disjoint Badge", 1.5)
+                ..badge(
+                    "b-disjoint",
+                    "Bottom Disjoint Badge",
+                    AttachmentSide::Bottom,
+                    24.0,
+                    16.0,
+                    1.5,
+                )
             },
             BadgeSpec {
                 side: AttachmentSide::Top,
-                ..bottom_badge("b-top", "Top Overlapping Badge", 1.5)
+                ..badge(
+                    "b-top",
+                    "Top Overlapping Badge",
+                    AttachmentSide::Bottom,
+                    24.0,
+                    16.0,
+                    1.5,
+                )
             },
         ]);
-        let badge_ok_res =
-            solve_battery_fit(&context(&ok_badge_cfg, &board), Some(&thin_cell), &map);
+        let badge_ok_res = solve_battery_fit(
+            &battery_fit_context(&ok_badge_cfg, &board),
+            Some(&thin_cell),
+            &map,
+        );
         assert!(
             badge_ok_res.findings.is_empty(),
             "{:?}",
@@ -2370,7 +2389,7 @@ mod tests {
             boss_diameter: None,
             height: None,
         }];
-        let mut cnc_flat_ctx = context(&cnc_cfg, &board);
+        let mut cnc_flat_ctx = battery_fit_context(&cnc_cfg, &board);
         cnc_flat_ctx.mounts = &annulus_mount;
         let cnc_flat_hit = solve_battery_fit(&cnc_flat_ctx, Some(&cnc_cell), &map);
         assert!(
@@ -2384,7 +2403,7 @@ mod tests {
 
         let mut cnc_wedge_cfg = cnc_cfg.clone();
         cnc_wedge_cfg.exterior_profile.typing_angle_deg = 6.0;
-        let mut cnc_wedge_ctx = context(&cnc_wedge_cfg, &board);
+        let mut cnc_wedge_ctx = battery_fit_context(&cnc_wedge_cfg, &board);
         cnc_wedge_ctx.mounts = &annulus_mount;
         let cnc_wedge_hit = solve_battery_fit(&cnc_wedge_ctx, Some(&cnc_cell), &map);
         assert!(
@@ -2401,7 +2420,11 @@ mod tests {
         let mut edge_cell = cnc_cell.clone();
         edge_cell.at = Vec2 { x: 60.0, y: 59.5 };
         edge_cell.cable_exit = Vec2 { x: 75.0, y: 59.5 };
-        let cnc_edge_hit = solve_battery_fit(&context(&cnc_cfg, &board), Some(&edge_cell), &map);
+        let cnc_edge_hit = solve_battery_fit(
+            &battery_fit_context(&cnc_cfg, &board),
+            Some(&edge_cell),
+            &map,
+        );
         assert!(
             cnc_edge_hit
                 .findings
@@ -2445,24 +2468,14 @@ mod tests {
         // `board` center is (60, 35); place 6x6 badge whose lower-left corner is at
         // `arc_center + d_mm * dir`.
         let make_corner_badge = |id: &str, d_mm: f64| -> (Vec<Vec2>, BadgeSpec) {
-            let corner = Vec2 {
-                x: arc_center.x + d_mm * dir.x,
-                y: arc_center.y + d_mm * dir.y,
-            };
-            let rect = rect_points(corner.x, corner.y, corner.x + 6.0, corner.y + 6.0);
-            let spec = BadgeSpec {
-                id: id.into(),
-                name: id.into(),
-                side: AttachmentSide::Bottom,
-                width: 6.0,
-                height: 6.0,
-                thickness: 1.5, // deeper than 1.0 mm floor stock -> breakthrough if overlapped
-                offset: Vec2 {
-                    x: corner.x + 3.0 - 60.0,
-                    y: corner.y + 3.0 - 35.0,
+            corner_badge(
+                id,
+                Vec2 {
+                    x: arc_center.x + d_mm * dir.x,
+                    y: arc_center.y + d_mm * dir.y,
                 },
-            };
-            (rect, spec)
+                Vec2 { x: 60.0, y: 35.0 },
+            )
         };
         let (sub_chord_rect, sub_chord_spec) = make_corner_badge("b-subchord", arc_r - 0.002);
         assert!(
@@ -2512,7 +2525,11 @@ mod tests {
             polygon_within_contours(&pocket_sampled, &bulge_board),
             "control premise: chord polygon fits inside slanted contour"
         );
-        let bulge_hit = solve_battery_fit(&context(&cnc_cfg, &bulge_board), Some(&cnc_cell), &map);
+        let bulge_hit = solve_battery_fit(
+            &battery_fit_context(&cnc_cfg, &bulge_board),
+            Some(&cnc_cell),
+            &map,
+        );
         assert!(
             bulge_hit
                 .findings
@@ -2522,7 +2539,7 @@ mod tests {
             bulge_hit.findings
         );
         let bulge_clear = solve_battery_fit(
-            &context(&cnc_cfg, &chamfer_board(arc_r + 0.002)),
+            &battery_fit_context(&cnc_cfg, &chamfer_board(arc_r + 0.002)),
             Some(&cnc_cell),
             &map,
         );

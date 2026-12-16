@@ -26,6 +26,7 @@
 //! measurement verification; all other dims are conservative occupancy
 //! envelopes, not manufacturing tolerances.
 use super::keepouts::Band;
+use crate::geometry2d::rect_corners;
 use crate::model::*;
 use std::collections::HashMap;
 
@@ -337,6 +338,21 @@ fn direction_xy(orientation_deg: f64) -> (f64, f64) {
     (cos, sin)
 }
 
+/// Four corners of the `half`-extents square around `at`, in document order.
+fn square_corners(at: Vec2, half: f64) -> Vec<Vec2> {
+    rect_corners(
+        Vec2 {
+            x: at.x - half,
+            y: at.y - half,
+        },
+        Vec2 {
+            x: at.x + half,
+            y: at.y + half,
+        },
+    )
+    .to_vec()
+}
+
 /// Housing strip polygons for one populated group in footprint frame.
 ///
 /// `Strip` sorts along the row direction and splits on gaps wider than
@@ -356,26 +372,7 @@ fn housing_polygons(
         let half = INDIVIDUAL_PAD_MM / 2.0;
         return positions
             .iter()
-            .map(|at| {
-                vec![
-                    Vec2 {
-                        x: at.x - half,
-                        y: at.y - half,
-                    },
-                    Vec2 {
-                        x: at.x + half,
-                        y: at.y - half,
-                    },
-                    Vec2 {
-                        x: at.x + half,
-                        y: at.y + half,
-                    },
-                    Vec2 {
-                        x: at.x - half,
-                        y: at.y + half,
-                    },
-                ]
-            })
+            .map(|at| square_corners(*at, half))
             .collect();
     }
     let (dx, dy) = direction_xy(orientation_deg);
@@ -621,24 +618,7 @@ fn pin_square(at: Vec2) -> Option<Vec<Vec2>> {
         return None;
     }
     let half = PIN_BODY_MM / 2.0;
-    Some(vec![
-        Vec2 {
-            x: at.x - half,
-            y: at.y - half,
-        },
-        Vec2 {
-            x: at.x + half,
-            y: at.y - half,
-        },
-        Vec2 {
-            x: at.x + half,
-            y: at.y + half,
-        },
-        Vec2 {
-            x: at.x - half,
-            y: at.y + half,
-        },
-    ])
+    Some(square_corners(at, half))
 }
 
 /// Separate per-group occupancy anchored to the signed supporting face
@@ -913,11 +893,7 @@ mod tests {
             mcu_pin: McuPinPreset::SquareHeaderPin,
         }));
         let document = switch_document(vec![part], vec![definition]);
-        let definitions: HashMap<&str, &PartDefinition> = document
-            .definitions
-            .iter()
-            .map(|d| (d.id.as_str(), d))
-            .collect();
+        let definitions = crate::mechanical::types::definitions_index(&document);
         let mount = resolve_part_mount(
             &document,
             "board",

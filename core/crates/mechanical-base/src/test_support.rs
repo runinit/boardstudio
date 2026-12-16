@@ -121,22 +121,7 @@ pub fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
 }
 
 pub fn part_at(id: &str, definition_id: &str, x: f64, y: f64) -> Part {
-    Part {
-        anchor: None,
-        id: id.into(),
-        definition_id: definition_id.into(),
-        reference: id.into(),
-        pose: Pose2 {
-            at: Vec2 { x, y },
-            rotation: 0.0,
-        },
-        side: Side::Front,
-        locked: None,
-        keycap: None,
-        outline: None,
-        properties: None,
-        generator_parameters: None,
-    }
+    part_full(id, definition_id, id, x, y, 0.0, Side::Front)
 }
 
 pub fn part_full(
@@ -385,6 +370,91 @@ pub fn battery() -> MechanicalBattery {
         "cableExit": { "x": 3.0, "y": 2.0 }
     }))
     .unwrap()
+}
+
+/// Solver-suite [`BatteryFitContext`][crate::mechanical::battery_fit::BatteryFitContext]:
+/// -2.0/-1.6 mm floors over `board` with no mounts or occupied bands.
+/// Callers override individual fields with struct-update syntax when a test
+/// needs gasket mode, mounts, or occupied bands.
+pub fn battery_fit_context<'a>(
+    config: &'a MechanicalConfiguration,
+    board: &'a [Contour],
+) -> crate::mechanical::battery_fit::BatteryFitContext<'a> {
+    crate::mechanical::battery_fit::BatteryFitContext {
+        config,
+        nominal_floor_z: -2.0,
+        occupied_floor_z: -1.6,
+        min_pocket_floor_mm: 1.0,
+        board_contours: board,
+        base_board_contours: None,
+        outer_contours: board,
+        frame_bounds: None,
+        mounts: &[],
+        closure_mounts: &[],
+        gasket_mode: false,
+        occupied_bands: &[],
+    }
+}
+
+/// Centered weight bay; callers override size or offset with struct-update
+/// syntax when a test needs non-default dimensions.
+pub fn weight_bay(
+    id: &str,
+    name: &str,
+    exposed: bool,
+    width: f64,
+    depth: f64,
+    thickness: f64,
+) -> WeightBaySpec {
+    WeightBaySpec {
+        id: id.into(),
+        name: name.into(),
+        exposed,
+        width,
+        depth,
+        thickness,
+        offset: Vec2 { x: 0.0, y: 0.0 },
+    }
+}
+
+/// Centered badge plate; callers override size, side, or offset with
+/// struct-update syntax when a test needs non-default dimensions.
+pub fn badge(
+    id: &str,
+    name: &str,
+    side: AttachmentSide,
+    width: f64,
+    height: f64,
+    thickness: f64,
+) -> BadgeSpec {
+    BadgeSpec {
+        id: id.into(),
+        name: name.into(),
+        side,
+        width,
+        height,
+        thickness,
+        offset: Vec2 { x: 0.0, y: 0.0 },
+    }
+}
+
+/// 6x6 mm bottom badge whose lower-left corner sits at `corner`, returning
+/// the plan-view rect and the spec offset from frame `center`.
+pub fn corner_badge(id: &str, corner: Vec2, center: Vec2) -> (Vec<Vec2>, BadgeSpec) {
+    let rect = rect_points(corner.x, corner.y, corner.x + 6.0, corner.y + 6.0);
+    let spec = BadgeSpec {
+        id: id.into(),
+        name: id.into(),
+        side: AttachmentSide::Bottom,
+        width: 6.0,
+        height: 6.0,
+        thickness: 1.5, // deeper than 1.0 mm floor stock -> breakthrough if overlapped
+        offset: Vec2 {
+            x: corner.x + 3.0 - center.x,
+            y: corner.y + 3.0 - center.y,
+        },
+    };
+    (rect, spec)
 }
 
 pub fn profile(id: &str) -> MechanicalPartProfile {

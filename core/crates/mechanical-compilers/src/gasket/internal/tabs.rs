@@ -3,9 +3,8 @@ use crate::geometry2d::{add, distance, inside_outline, scale, sub};
 use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::outline_prep::tab_solid_clears_obstacles;
 use crate::mechanical::profiles::transform_part_points;
-use crate::mechanical::types::expanded_outline;
+use crate::mechanical::types::{board_parts, expanded_outline, first_definitions_index};
 use crate::model::*;
-use std::collections::{HashMap, HashSet};
 
 pub(super) fn candidates(ring: &Contour, margin: f64) -> Vec<Candidate> {
     let (lengths, perimeter) = ring_edges(ring);
@@ -48,21 +47,9 @@ pub(super) fn keycap_envelopes(
         .iter()
         .find(|b| b.id == config.board_id)
         .ok_or("Board is missing")?;
-    let board_parts: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    // First definition wins, exactly like the `find` this replaces.
-    let mut definitions: HashMap<&str, &PartDefinition> =
-        HashMap::with_capacity(document.definitions.len());
-    for definition in &document.definitions {
-        definitions
-            .entry(definition.id.as_str())
-            .or_insert(definition);
-    }
+    let definitions = first_definitions_index(document);
     let mut caps = vec![];
-    for part in document
-        .parts
-        .iter()
-        .filter(|p| board_parts.contains(p.id.as_str()))
-    {
+    for part in board_parts(document, board) {
         let definition = definitions.get(part.definition_id.as_str()).copied();
         let Some(size) = part.keycap.or_else(|| definition.and_then(|d| d.keycap)) else {
             continue;

@@ -14,12 +14,11 @@ pub mod access;
 use super::datums::{body_z_span, enclosure_wall_top};
 use super::dfm::minimum_web;
 use super::keepouts::{Band, KeepoutKind, KeepoutMap};
-use super::types::push_subtract_prism;
+use super::types::{definitions_index, first_definitions_index, push_subtract_prism};
 use crate::geometry2d::{add, distance, points_bounds, scale, sub};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 const MAX_REACH: f64 = 18.0;
 pub const THROUGH_WALL: f64 = 0.05;
@@ -326,15 +325,12 @@ fn port_parts<'a>(
     ),
 > + use<'a> {
     let board = document.boards.iter().find(|board| board.id == board_id);
+    let definitions = first_definitions_index(document);
     document.parts.iter().flat_map(move |part| {
         if !board.is_some_and(|board| board.part_ids.contains(&part.id)) {
             return Vec::new();
         }
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|def| def.id == part.definition_id)
-        else {
+        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
             return Vec::new();
         };
         specs(part, definition)
@@ -423,11 +419,7 @@ pub fn openings(
     let mut openings = Vec::new();
     let (integrated, sheet_bottom, middle_frame) = super::rules::rigid_flags(config);
     let open_sides = sheet_bottom && !integrated && !middle_frame;
-    let definitions: HashMap<_, _> = document
-        .definitions
-        .iter()
-        .map(|definition| (definition.id.as_str(), definition))
-        .collect();
+    let definitions = definitions_index(document);
     for (part, definition, spec_result) in port_parts(document, &config.board_id) {
         if config.disabled_auto_ports.contains(&part.id) {
             continue;

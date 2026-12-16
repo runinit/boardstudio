@@ -7,7 +7,7 @@ use super::outline_prep::{self, PlacementGeometry};
 use super::part_geometry;
 use super::profiles::plate_case_ir;
 use super::stack::{dimensions_are_valid, resolve_foam_contours};
-use super::types::{MechanicalResolver, push_subtract_prism};
+use super::types::{MechanicalResolver, definitions_index, push_subtract_prism};
 
 impl<'a> MechanicalResolver<'a> {
     pub fn validate_base_inputs(
@@ -263,12 +263,7 @@ impl<'a> MechanicalResolver<'a> {
         else {
             return;
         };
-        let definitions: std::collections::HashMap<&str, &PartDefinition> = self
-            .document
-            .definitions
-            .iter()
-            .map(|definition| (definition.id.as_str(), definition))
-            .collect();
+        let definitions = definitions_index(self.document);
         let parts_by_id: std::collections::HashMap<&str, &Part> = self
             .document
             .parts

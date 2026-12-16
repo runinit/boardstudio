@@ -3,9 +3,9 @@
 use crate::mechanical::ports::{
     access as port_access, board_port_datum, oriented_rectangle, swept_aperture_for_mount,
 };
+use crate::mechanical::types::{board_parts, definitions_index};
 use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::part_mount::resolve_part_mount;
-use std::collections::HashMap;
 
 /// One swept USB footprint: `(part_id, xy, z_bottom, z_top)` in world space,
 /// padded + traveled, extending `seating_offset_mm` outward from the receptacle
@@ -21,17 +21,9 @@ pub fn usb_footprints(
     else {
         return Vec::new();
     };
-    let definitions: HashMap<&str, &PartDefinition> = document
-        .definitions
-        .iter()
-        .map(|definition| (definition.id.as_str(), definition))
-        .collect();
+    let definitions = definitions_index(document);
     let mut out = Vec::new();
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id) && !part.is_visual_only())
-    {
+    for part in board_parts(document, board).filter(|part| !part.is_visual_only()) {
         let Some(definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };

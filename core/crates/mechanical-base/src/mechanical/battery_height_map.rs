@@ -535,9 +535,9 @@ impl BatteryHeightMapJob {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mechanical::battery_fit::{BatteryFitContext, solve_battery_fit};
+    use crate::mechanical::battery_fit::solve_battery_fit;
     use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-    use crate::test_support::{battery, rectangle, rigid_configuration};
+    use crate::test_support::{battery, battery_fit_context, rectangle, rigid_configuration};
 
     #[test]
     fn batched_sampling_matches_exact_solves_and_skips_holes_and_unknowns() {
@@ -555,20 +555,7 @@ mod tests {
             rectangle(80.0, 10.0, 110.0, 50.0).points,
             (-3.2, -1.6),
         );
-        let ctx = BatteryFitContext {
-            config: &config,
-            nominal_floor_z: -2.0,
-            occupied_floor_z: -1.6,
-            min_pocket_floor_mm: 1.0,
-            board_contours: &board,
-            base_board_contours: None,
-            frame_bounds: None,
-            outer_contours: &board,
-            mounts: &[],
-            closure_mounts: &[],
-            gasket_mode: false,
-            occupied_bands: &[],
-        };
+        let ctx = battery_fit_context(&config, &board);
         let template = battery();
         let accepted = 18.0;
         let mut job =
@@ -605,27 +592,12 @@ mod tests {
 
     #[test]
     fn under_controller_mapped_findings_classify_as_unknown_or_blocked() {
-        use crate::mechanical::battery_fit::{
-            BatteryBlockReason, BatteryFitContext as Ctx, BatteryObstacleHit,
-        };
+        use crate::mechanical::battery_fit::{BatteryBlockReason, BatteryObstacleHit};
         use crate::mechanical::battery_under_controller::under_controller_unready_findings;
         let config = rigid_configuration("board");
         let board = [rectangle(0.0, 0.0, 120.0, 60.0)];
         let map = KeepoutMap::from_configuration(&config);
-        let ctx = Ctx {
-            config: &config,
-            nominal_floor_z: -2.0,
-            occupied_floor_z: -1.6,
-            min_pocket_floor_mm: 1.0,
-            board_contours: &board,
-            base_board_contours: None,
-            frame_bounds: None,
-            outer_contours: &board,
-            mounts: &[],
-            closure_mounts: &[],
-            gasket_mode: false,
-            occupied_bands: &[],
-        };
+        let ctx = battery_fit_context(&config, &board);
         // Identity/corridor-existence failures surface as unknown obstacles.
         let mut unready = solve_battery_fit(&ctx, None, &map);
         unready

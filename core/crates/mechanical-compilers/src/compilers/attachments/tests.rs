@@ -43,27 +43,11 @@ fn assert_prepares(assembly: &MechanicalAssembly) {
 }
 
 fn weight_spec(id: &str, exposed: bool) -> WeightBaySpec {
-    WeightBaySpec {
-        id: id.into(),
-        name: format!("{id} weight"),
-        exposed,
-        width: 40.0,
-        depth: 20.0,
-        thickness: 3.0,
-        offset: Vec2 { x: 0.0, y: 0.0 },
-    }
+    weight_bay(id, &format!("{id} weight"), exposed, 40.0, 20.0, 3.0)
 }
 
 fn badge_spec(id: &str, side: AttachmentSide) -> BadgeSpec {
-    BadgeSpec {
-        id: id.into(),
-        name: format!("{id} badge"),
-        side,
-        width: 20.0,
-        height: 10.0,
-        thickness: 1.0,
-        offset: Vec2 { x: 0.0, y: 0.0 },
-    }
+    badge(id, &format!("{id} badge"), side, 20.0, 10.0, 1.0)
 }
 
 /// Ops-carrying bottom shell over the harness frame for attachment tests.
