@@ -853,7 +853,7 @@ fn preview(
     world: &World,
     context: TreeContext,
     field: MatrixTransformField,
-) -> Option<FieldPreview> {
+) -> Option<FieldPreviewState> {
     field_preview(
         &world.document,
         &world.scenes,

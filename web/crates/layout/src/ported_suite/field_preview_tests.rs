@@ -99,10 +99,6 @@ fn spread_preview(harness: &SelectionHarness, context: &TreeContext) -> Option<F
         MatrixTransformField::ColumnSpread,
         MatrixSplayAffect::Following,
     )
-    .map(|preview| FieldPreviewState {
-        parts: preview.parts,
-        hint: preview.hint,
-    })
 }
 
 /// The `(matrix, column)` behind every previewed member id.

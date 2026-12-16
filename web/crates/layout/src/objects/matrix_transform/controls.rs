@@ -4,7 +4,7 @@ use crate::matrix_relations::field_preview;
 use crate::matrix_transform_operation::{
     MatrixTransformField as Field, MatrixTransformFields, MatrixTransformValue as Value,
 };
-use boardstudio_web_ui_model::state::{FieldPreview, FieldPreviewSourceSlot, FieldPreviewState};
+use boardstudio_web_ui_model::state::{FieldPreview, FieldPreviewSourceSlot};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField, format_numeric};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -53,10 +53,7 @@ fn TransformNumber(
                 (controller.splay_affect)(),
             ) {
                 shown.set(f.parts.clone());
-                p.show(FieldPreviewState {
-                    parts: f.parts,
-                    hint: f.hint,
-                });
+                p.show(f);
             }
         }
     };

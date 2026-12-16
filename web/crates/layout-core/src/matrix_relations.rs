@@ -13,7 +13,7 @@ use boardstudio_model::model::{
     MatrixCompanionPlacement, MatrixScene, MatrixSplayAffect, Mirror, MirroredExceptionState,
     MirroredItemKind, Part, ProjectDoc, Vec2,
 };
-use boardstudio_web_ui_model::tree::TreeContext;
+use boardstudio_web_ui_model::{state::FieldPreviewState, tree::TreeContext};
 
 /// "X, Y, rotation" for the Follow subset, or "none" when nothing follows.
 /// Free so the canvas anchor badge (ticket 17) reads the same words as the chain.
@@ -205,19 +205,10 @@ pub fn matrix_relations(
     }
 }
 
-/// Ticket 16: the amber at-rest preview for one Inspector number field. The
-/// affected members a change to `field` would move: the field's structural
-/// carry set on its matrix plus the mirror-partner matrix's matching slots,
-/// resolved against the live accepted scenes. `None` for fields with no
-/// geometric carry (toggles, picks, resets, splay-origin moves, foreign
-/// contexts). Never writes; the caller shows `parts` on the canvas and
-/// `hint` beside it, then releases both on leave, blur or selection change.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FieldPreview {
-    pub parts: Vec<String>,
-    pub hint: String,
-}
-
+/// Preview the affected members against live accepted scenes. The canvas
+/// shows the parts and hint until leave, blur or a selection change.
+/// Fields with no geometric effect have no preview.
+///
 /// The members a change to one Inspector number field would move, or `None`
 /// when the field carries nothing. `splay_affect` is the live Splay toggle:
 /// a Following splay turns later columns, a Column one stays local.
@@ -231,7 +222,7 @@ pub fn field_preview(
     context: &TreeContext,
     field: MatrixTransformField,
     splay_affect: MatrixSplayAffect,
-) -> Option<FieldPreview> {
+) -> Option<FieldPreviewState> {
     let matrix_id = match context {
         TreeContext::Matrix { matrix_id }
         | TreeContext::Row { matrix_id, .. }
@@ -294,7 +285,7 @@ pub fn field_preview(
     } else {
         format!("Moves {} {keys}", parts.len())
     };
-    Some(FieldPreview { parts, hint })
+    Some(FieldPreviewState { parts, hint })
 }
 
 /// The (row, column) slots a field carries, with whether the field is a
