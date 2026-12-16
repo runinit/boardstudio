@@ -128,7 +128,10 @@ def select(files: list[str], packages: dict[str, Package]) -> Selection:
             selection.rust = True
             direct.add(package.name)
             if package.directory == "web" and path.startswith("web/src/"):
-                if path.endswith(".rs"):
+                if path == "web/src/shell/runtime.rs":
+                    # Shared shell subscriptions run across workspaces. Their browser checks live in the page suite.
+                    selection.page_files.append("web/src/page_suite_tests/mod.rs")
+                elif path.endswith(".rs"):
                     selection.page_files.append(path)
                 else:
                     selection.full_rust = True

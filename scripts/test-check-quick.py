@@ -93,6 +93,8 @@ class QuickSelectionTests(unittest.TestCase):
     def test_page_sources_select_the_page_tests_by_file(self):
         selection = quick.select(["web/src/shell/a.rs"], PACKAGES)
         self.assertEqual(selection.page_files, ["web/src/shell/a.rs"])
+        runtime = quick.select(["web/src/shell/runtime.rs"], PACKAGES)
+        self.assertEqual(runtime.page_files, ["web/src/page_suite_tests/mod.rs"])
 
 
 class QuickPlanTests(unittest.TestCase):
