@@ -64,6 +64,35 @@ impl RailFitFailure {
     }
 }
 
+impl RailSpec {
+    fn segment_error(&self, rail: &ResolvedMagneticRail) -> Option<String> {
+        let length = rail.length;
+        if !length.is_finite() || length <= 0.0 {
+            Some("Magnetic rail length must be finite and positive.".into())
+        } else if length + 1e-9 < self.min_segment_length_mm {
+            Some(format!(
+                "Magnetic rail length ({length:.1} mm) is shorter than the {:.1} mm minimum segment length.",
+                self.min_segment_length_mm
+            ))
+        } else if matches!(self.profile, MagneticRailProfile::DiscArray { .. })
+            && rail.disc_centers.is_empty()
+        {
+            Some("Magnetic rail is too short to fit a circular disc pocket.".into())
+        } else {
+            None
+        }
+    }
+}
+
+pub(super) fn rail_candidate(rail: &ResolvedMagneticRail) -> Candidate {
+    Candidate {
+        at: rail.at,
+        tangent: rail.tangent,
+        normal: rail.normal,
+        anchor: rail.anchor,
+    }
+}
+
 impl InternalGasket<'_> {
     pub(super) fn magnetic_rail_spec(&self) -> Option<RailSpec> {
         match self.closure {
@@ -267,8 +296,71 @@ impl InternalGasket<'_> {
             .gasket_outputs
             .get_or_insert_with(Default::default)
             .magnetic_rails;
+        // A valid length reserves land even if this half reports a fit error.
+        // Reflections already rejected by the source half bypass this step.
+        let mut check_rail = |gasket: &mut Self,
+                              rail: &mut ResolvedMagneticRail,
+                              region_index: usize,
+                              reflected: bool| {
+            let candidate = rail_candidate(rail);
+            let length = rail.length;
+            if rail.fit_error.is_none() {
+                rail.fit_error = spec.segment_error(rail).or_else(|| {
+                    let runs = &regions[region_index].1;
+                    let (on_run, prefix, remedy) = if reflected {
+                        (
+                            rail_on_straight_run(
+                                runs,
+                                rail.at,
+                                rail.tangent,
+                                length,
+                                spec.min_wall_mm,
+                            ),
+                            "The reflected magnetic rail does not fit on this half",
+                            "move it clear of corners, openings, and other rails.",
+                        )
+                    } else {
+                        (
+                            anchor_on_straight_run(runs, rail.anchor, length, spec.min_wall_mm),
+                            "Magnetic rail does not fit here",
+                            "shorten it or move it clear of corners, openings, and other rails.",
+                        )
+                    };
+                    if !on_run {
+                        return Some(format_fit_error(
+                            prefix,
+                            "the rail leaves its straight perimeter run",
+                            remedy,
+                        ));
+                    }
+                    gasket
+                        .rail_fit_reason(
+                            region_index,
+                            &candidate,
+                            length,
+                            &spec,
+                            &occupied_lands,
+                            &o_ring_channels,
+                            Some(&rail.id),
+                        )
+                        .map(|failure| format_fit_error(prefix, &failure.describe(), remedy))
+                });
+            }
+            if length.is_finite() && length > 0.0 {
+                occupied_lands.push(gasket.rail_land_poly(&candidate, length, &spec, 0.0));
+                if gasket.style != GasketStyle::ORing {
+                    gasket.user_rail_exclusions.push(gasket.rail_land_poly(
+                        &candidate,
+                        length,
+                        &spec,
+                        gasket.env.clearance,
+                    ));
+                }
+            }
+        };
+
         for mut rail in projected_rails {
-            let Some((region_index, (region, runs))) = regions
+            let Some((region_index, (region, _))) = regions
                 .iter()
                 .enumerate()
                 .find(|(_, (region, _))| rail.id.starts_with(&format!("{}:", region.id)))
@@ -281,12 +373,6 @@ impl InternalGasket<'_> {
             if let Some(projected_anchor) = project_anchor_on_region(region, rail.at) {
                 rail.anchor = projected_anchor;
             }
-            let candidate = Candidate {
-                at: rail.at,
-                normal: rail.normal,
-                tangent: rail.tangent,
-                anchor: rail.anchor,
-            };
             rail.region_id = region.id.clone();
             rail.outline_key = region.key.clone();
             rail.channel_width = spec.channel_width;
@@ -295,59 +381,8 @@ impl InternalGasket<'_> {
             rail.lower_z_band = (self.env.parting - spec.pocket_depth, self.env.parting);
             rail.upper_z_band = (self.env.parting, self.env.parting + spec.pocket_depth);
             rail.profile = spec.profile;
-            let inherited_error = rail.fit_error.is_some();
             if rail.fit_error.is_none() {
-                rail.fit_error = if !rail.length.is_finite() || rail.length <= 0.0 {
-                    Some("Magnetic rail length must be finite and positive.".into())
-                } else if rail.length + 1e-9 < spec.min_segment_length_mm {
-                    Some(format!(
-                        "Magnetic rail length ({:.1} mm) is shorter than the {:.1} mm minimum segment length.",
-                        rail.length, spec.min_segment_length_mm
-                    ))
-                } else if matches!(spec.profile, MagneticRailProfile::DiscArray { .. })
-                    && rail.disc_centers.is_empty()
-                {
-                    Some("Magnetic rail is too short to fit a circular disc pocket.".into())
-                } else if !rail_on_straight_run(
-                    runs,
-                    rail.at,
-                    rail.tangent,
-                    rail.length,
-                    spec.min_wall_mm,
-                ) {
-                    Some(
-                        "The reflected magnetic rail does not fit on this half (the rail leaves its straight perimeter run); move it clear of corners, openings, and other rails."
-                            .into(),
-                    )
-                } else {
-                    self.rail_fit_reason(
-                        region_index,
-                        &candidate,
-                        rail.length,
-                        &spec,
-                        &occupied_lands,
-                        &o_ring_channels,
-                        Some(&rail.id),
-                    )
-                    .map(|failure| {
-                        format_fit_error(
-                            "The reflected magnetic rail does not fit on this half",
-                            &failure.describe(),
-                            "move it clear of corners, openings, and other rails.",
-                        )
-                    })
-                };
-            }
-            if !inherited_error && rail.length.is_finite() && rail.length > 0.0 {
-                occupied_lands.push(self.rail_land_poly(&candidate, rail.length, &spec, 0.0));
-                if self.style != GasketStyle::ORing {
-                    self.user_rail_exclusions.push(self.rail_land_poly(
-                        &candidate,
-                        rail.length,
-                        &spec,
-                        self.env.clearance,
-                    ));
-                }
+                check_rail(self, &mut rail, region_index, true);
             }
             handled_ids.insert(rail.id.clone());
             magnetic_rails.push(rail);
@@ -383,152 +418,49 @@ impl InternalGasket<'_> {
         for anchor in self.config.magnetic_rails.iter().flatten().filter(|rail| {
             rail.placement != Some(GasketPlacement::Generated) && !handled_ids.contains(&rail.id)
         }) {
+            let region_match = regions
+                .iter()
+                .enumerate()
+                .find(|(_, (region, _))| region.id == anchor.region_id);
+            let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
             if anchor.suppressed {
                 self.suppressed_rail_ids.push(anchor.id.clone());
-                if let Some((_, (region, _))) = regions
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (region, _))| region.id == anchor.region_id)
+                if let Some((_, (region, _))) = region_match
                     && let Some(candidate) = on_track(region, anchor.anchor)
+                    && length.is_finite()
+                    && length > 0.0
                 {
-                    let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
-                    if length.is_finite() && length > 0.0 {
-                        self.suppressed_rail_zones
-                            .push(self.rail_land_poly(&candidate, length, &spec, 0.0));
-                    }
+                    self.suppressed_rail_zones
+                        .push(self.rail_land_poly(&candidate, length, &spec, 0.0));
                 }
                 continue;
             }
-            let Some((region_index, (region, runs))) = regions
-                .iter()
-                .enumerate()
-                .find(|(_, (region, _))| region.id == anchor.region_id)
-            else {
+            let candidate = if let Some((_, (region, _))) = region_match {
+                on_track(region, anchor.anchor).ok_or_else(|| {
+                    format!(
+                        "Magnetic rail {} has an invalid perimeter anchor.",
+                        anchor.id
+                    )
+                })?
+            } else {
                 let fallback = regions
                     .first()
                     .and_then(|(region, _)| fallback_track_candidate(region, anchor.anchor));
-                let candidate = fallback.unwrap_or(Candidate {
+                fallback.unwrap_or(Candidate {
                     at: Vec2::default(),
                     tangent: Vec2 { x: 1.0, y: 0.0 },
                     normal: Vec2 { x: 0.0, y: -1.0 },
                     anchor: anchor.anchor,
-                });
-                let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
-                magnetic_rails.push(ResolvedMagneticRail {
-                    id: anchor.id.clone(),
-                    region_id: anchor.region_id.clone(),
-                    outline_key: anchor.outline_key.clone(),
-                    anchor: anchor.anchor,
-                    at: candidate.at,
-                    channel_center: self.rail_channel_center(&candidate, &spec),
-                    tangent: candidate.tangent,
-                    normal: candidate.normal,
-                    length,
-                    channel_width: spec.channel_width,
-                    pocket_depth: spec.pocket_depth,
-                    land_width: self.rail_land_width(),
-                    lower_z_band: (self.env.parting - spec.pocket_depth, self.env.parting),
-                    upper_z_band: (self.env.parting, self.env.parting + spec.pocket_depth),
-                    profile: spec.profile,
-                    disc_centers: Vec::new(),
-                    placement: Some(GasketPlacement::User),
-                    pair_id: None,
-                    mirror_axis: None,
-                    unlinked: anchor.unlinked,
-                    fit_error: Some(missing_region_outline_error("magnetic rail")),
-                });
-                continue;
-            };
-            let candidate = on_track(region, anchor.anchor).ok_or_else(|| {
-                format!(
-                    "Magnetic rail {} has an invalid perimeter anchor.",
-                    anchor.id
-                )
-            })?;
-            let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
-            let channel_center = self.rail_channel_center(&candidate, &spec);
-            let disc_centers = if length.is_finite() && length > 0.0 {
-                magnetic_rail_disc_centers(
-                    channel_center,
-                    candidate.tangent,
-                    length,
-                    spec.channel_width,
-                    spec.profile,
-                )
-            } else {
-                Vec::new()
-            };
-            let on_single_run = runs.iter().any(|run| {
-                let a = if candidate.anchor < run.start_anchor {
-                    candidate.anchor + 1.0
-                } else {
-                    candidate.anchor
-                };
-                if a < run.start_anchor - 1e-9
-                    || a > run.end_anchor + 1e-9
-                    || run.end_anchor <= run.start_anchor
-                {
-                    return false;
-                }
-                let s = (a - run.start_anchor) / (run.end_anchor - run.start_anchor) * run.span;
-                let half = length / 2.0;
-                s - half >= spec.min_wall_mm - 1e-6
-                    && s + half <= run.span - spec.min_wall_mm + 1e-6
-            });
-            let fit_error = if let Some(msg) =
-                check_outline_staleness(None, &anchor.outline_key, region, "magnetic rail")
-            {
-                Some(msg)
-            } else if !length.is_finite() || length <= 0.0 {
-                Some("Magnetic rail length must be finite and positive.".into())
-            } else if length + 1e-9 < spec.min_segment_length_mm {
-                Some(format!(
-                    "Magnetic rail length ({length:.1} mm) is shorter than the {:.1} mm minimum segment length.",
-                    spec.min_segment_length_mm
-                ))
-            } else if matches!(spec.profile, MagneticRailProfile::DiscArray { .. })
-                && disc_centers.is_empty()
-            {
-                Some("Magnetic rail is too short to fit a circular disc pocket.".into())
-            } else if !on_single_run {
-                Some(
-                    "Magnetic rail does not fit here (the rail leaves its straight perimeter run); shorten it or move it clear of corners, openings, and other rails."
-                        .into(),
-                )
-            } else {
-                self.rail_fit_reason(
-                    region_index,
-                    &candidate,
-                    length,
-                    &spec,
-                    &occupied_lands,
-                    &o_ring_channels,
-                    Some(&anchor.id),
-                )
-                .map(|failure| {
-                    format_fit_error(
-                        "Magnetic rail does not fit here",
-                        &failure.describe(),
-                        "shorten it or move it clear of corners, openings, and other rails.",
-                    )
                 })
             };
-            if length.is_finite() && length > 0.0 {
-                occupied_lands.push(self.rail_land_poly(&candidate, length, &spec, 0.0));
-                if self.style != GasketStyle::ORing {
-                    self.user_rail_exclusions.push(self.rail_land_poly(
-                        &candidate,
-                        length,
-                        &spec,
-                        self.env.clearance,
-                    ));
-                }
-            }
-            magnetic_rails.push(ResolvedMagneticRail {
+            let channel_center = self.rail_channel_center(&candidate, &spec);
+            let mut rail = ResolvedMagneticRail {
                 id: anchor.id.clone(),
-                region_id: region.id.clone(),
-                outline_key: region.key.clone(),
-                anchor: candidate.anchor,
+                region_id: anchor.region_id.clone(),
+                outline_key: region_match
+                    .map_or(&anchor.outline_key, |(_, (region, _))| &region.key)
+                    .clone(),
+                anchor: anchor.anchor,
                 at: candidate.at,
                 channel_center,
                 tangent: candidate.tangent,
@@ -540,13 +472,30 @@ impl InternalGasket<'_> {
                 lower_z_band: (self.env.parting - spec.pocket_depth, self.env.parting),
                 upper_z_band: (self.env.parting, self.env.parting + spec.pocket_depth),
                 profile: spec.profile,
-                disc_centers,
+                disc_centers: Vec::new(),
                 placement: Some(GasketPlacement::User),
                 pair_id: None,
                 mirror_axis: None,
                 unlinked: anchor.unlinked,
-                fit_error,
-            });
+                fit_error: None,
+            };
+            if let Some((region_index, (region, _))) = region_match {
+                if length.is_finite() && length > 0.0 {
+                    rail.disc_centers = magnetic_rail_disc_centers(
+                        channel_center,
+                        candidate.tangent,
+                        length,
+                        spec.channel_width,
+                        spec.profile,
+                    );
+                }
+                rail.fit_error =
+                    check_outline_staleness(None, &anchor.outline_key, region, "magnetic rail");
+                check_rail(self, &mut rail, region_index, false);
+            } else {
+                rail.fit_error = Some(missing_region_outline_error("magnetic rail"));
+            }
+            magnetic_rails.push(rail);
         }
         Ok(())
     }
@@ -605,15 +554,7 @@ impl InternalGasket<'_> {
                         .iter()
                         .any(|(region, _)| region.id == rail.region_id)
             })
-            .map(|rail| {
-                let c = Candidate {
-                    at: rail.at,
-                    tangent: rail.tangent,
-                    normal: rail.normal,
-                    anchor: rail.anchor,
-                };
-                self.rail_land_poly(&c, rail.length, &spec, 0.0)
-            })
+            .map(|rail| self.rail_land_poly(&rail_candidate(rail), rail.length, &spec, 0.0))
             .collect();
 
         let land_lo = self.env.rail_inner - self.env.clearance;
@@ -634,28 +575,7 @@ impl InternalGasket<'_> {
                 static_obstacles.push((tower, land_lo, land_hi, pad));
             }
         }
-        for rail in magnetic_rails.iter() {
-            if rail.length.is_finite()
-                && rail.length > 0.0
-                && regions
-                    .iter()
-                    .any(|(region, _)| region.id == rail.region_id)
-            {
-                let c = Candidate {
-                    at: rail.at,
-                    tangent: rail.tangent,
-                    normal: rail.normal,
-                    anchor: rail.anchor,
-                };
-                static_obstacles.push((
-                    self.rail_land_poly(&c, rail.length, &spec, 0.0),
-                    land_lo,
-                    land_hi,
-                    spec.min_wall_mm,
-                ));
-            }
-        }
-        for zone in &self.suppressed_rail_zones {
+        for zone in occupied_lands.iter().chain(&self.suppressed_rail_zones) {
             static_obstacles.push((zone.clone(), land_lo, land_hi, spec.min_wall_mm));
         }
         for entry in self.keepouts.entries() {
@@ -672,15 +592,7 @@ impl InternalGasket<'_> {
                 spec.min_wall_mm,
             ));
         }
-        for opening in self.top_opening {
-            static_obstacles.push((
-                opening.points.clone(),
-                self.env.rail_inner + OFFSET_GRID_ALLOWANCE,
-                land_hi,
-                spec.min_wall_mm,
-            ));
-        }
-        for contour in &o_ring_channels {
+        for contour in self.top_opening.iter().chain(&o_ring_channels) {
             static_obstacles.push((
                 contour.points.clone(),
                 self.env.rail_inner + OFFSET_GRID_ALLOWANCE,
@@ -955,12 +867,7 @@ impl InternalGasket<'_> {
             .as_ref()
             .map_or(&[][..], |g| g.magnetic_rails.as_slice());
         for rail in rails {
-            let c = Candidate {
-                at: rail.at,
-                tangent: rail.tangent,
-                normal: rail.normal,
-                anchor: rail.anchor,
-            };
+            let c = rail_candidate(rail);
             let land_idx = bottom_features.len();
             ShellBuilder::push_support_prism(
                 bottom_features,
@@ -970,45 +877,39 @@ impl InternalGasket<'_> {
                 env.parting - env.floor_z,
                 None,
             );
-            match spec.profile {
+            let (quantity, width, material, notes) = match spec.profile {
                 MagneticRailProfile::Bar { end_cap } => {
                     let rounded = |is_cnc: bool| match end_cap {
                         MagneticRailEndCap::Auto => is_cnc,
                         MagneticRailEndCap::Rounded => true,
                         MagneticRailEndCap::Square => false,
                     };
-                    let lower_idx = bottom_features.len();
-                    ShellBuilder::push_prism_pocket(
-                        bottom_features,
-                        format!("magnet-rail-lower:{}:{lower_idx}", rail.id),
-                        bar_channel_ring(
-                            rail.channel_center,
-                            rail.tangent,
-                            rail.normal,
-                            rail.length,
-                            rail.channel_width,
-                            rounded(bottom_cnc),
+                    for (side, features, z, cnc) in [
+                        (
+                            "lower",
+                            &mut *bottom_features,
+                            env.parting - spec.pocket_depth,
+                            bottom_cnc,
                         ),
-                        env.parting - spec.pocket_depth,
-                        spec.pocket_depth,
-                        Some(FeatureSemantic::MagnetRail),
-                    );
-                    let upper_idx = top_features.len();
-                    ShellBuilder::push_prism_pocket(
-                        top_features,
-                        format!("magnet-rail-upper:{}:{upper_idx}", rail.id),
-                        bar_channel_ring(
-                            rail.channel_center,
-                            rail.tangent,
-                            rail.normal,
-                            rail.length,
-                            rail.channel_width,
-                            rounded(top_cnc),
-                        ),
-                        env.parting,
-                        spec.pocket_depth,
-                        Some(FeatureSemantic::MagnetRail),
-                    );
+                        ("upper", &mut *top_features, env.parting, top_cnc),
+                    ] {
+                        let index = features.len();
+                        ShellBuilder::push_prism_pocket(
+                            features,
+                            format!("magnet-rail-{side}:{}:{index}", rail.id),
+                            bar_channel_ring(
+                                rail.channel_center,
+                                rail.tangent,
+                                rail.normal,
+                                rail.length,
+                                rail.channel_width,
+                                rounded(cnc),
+                            ),
+                            z,
+                            spec.pocket_depth,
+                            Some(FeatureSemantic::MagnetRail),
+                        );
+                    }
                     let any_rounded = rounded(bottom_cnc) || rounded(top_cnc);
                     let bar_length = if any_rounded {
                         (rail.length - rail.channel_width).max(1.0)
@@ -1020,63 +921,53 @@ impl InternalGasket<'_> {
                     } else {
                         "Opposed blind bar-magnet rail pair; bond into opposed channels with alternating polarity."
                     };
-                    out.generated_materials
-                        .push(MechanicalMaterialSpecification {
-                            adhesive_thickness: 0.0,
-                            id: format!("magnet-rail:{}", rail.id),
-                            feature_id: rail.id.clone(),
-                            quantity: 2,
-                            size: Vec3 {
-                                x: bar_length,
-                                y: spec.strip_width_mm,
-                                z: (spec.pocket_depth - spec.recess_clearance_mm).max(0.5),
-                            },
-                            preset_id: None,
-                            material: Some("Sintered NdFeB bar magnet".into()),
-                            notes: notes.into(),
-                        });
+                    (2, bar_length, "Sintered NdFeB bar magnet", notes)
                 }
                 MagneticRailProfile::DiscArray { .. } => {
                     for (index, &disc_at) in rail.disc_centers.iter().enumerate() {
-                        let lower_idx = bottom_features.len();
-                        ShellBuilder::push_round_seat(
-                            bottom_features,
-                            format!("magnet-rail-disc-lower:{}:{index}:{lower_idx}", rail.id),
-                            disc_at,
-                            env.parting - spec.pocket_depth,
-                            spec.pocket_depth,
-                            rail.channel_width,
-                            Some(FeatureSemantic::MagnetRail),
-                        );
-                        let upper_idx = top_features.len();
-                        ShellBuilder::push_round_seat(
-                            top_features,
-                            format!("magnet-rail-disc-upper:{}:{index}:{upper_idx}", rail.id),
-                            disc_at,
-                            env.parting,
-                            spec.pocket_depth,
-                            rail.channel_width,
-                            Some(FeatureSemantic::MagnetRail),
-                        );
+                        for (side, features, z) in [
+                            (
+                                "lower",
+                                &mut *bottom_features,
+                                env.parting - spec.pocket_depth,
+                            ),
+                            ("upper", &mut *top_features, env.parting),
+                        ] {
+                            let op_index = features.len();
+                            ShellBuilder::push_round_seat(
+                                features,
+                                format!("magnet-rail-disc-{side}:{}:{index}:{op_index}", rail.id),
+                                disc_at,
+                                z,
+                                spec.pocket_depth,
+                                rail.channel_width,
+                                Some(FeatureSemantic::MagnetRail),
+                            );
+                        }
                     }
-                    out
-                        .generated_materials
-                        .push(MechanicalMaterialSpecification {
-                            adhesive_thickness: 0.0,
-                            id: format!("magnet-rail:{}", rail.id),
-                            feature_id: rail.id.clone(),
-                            quantity: (rail.disc_centers.len() as u32) * 2,
-                            size: Vec3 {
-                                x: spec.strip_width_mm,
-                                y: spec.strip_width_mm,
-                                z: (spec.pocket_depth - spec.recess_clearance_mm).max(0.5),
-                            },
-                            preset_id: None,
-                            material: Some("Sintered NdFeB disc magnet".into()),
-                            notes: "Opposed blind disc-array closure magnets; bond into rail pockets with alternating polarity.".into(),
-                        });
+                    (
+                        (rail.disc_centers.len() as u32) * 2,
+                        spec.strip_width_mm,
+                        "Sintered NdFeB disc magnet",
+                        "Opposed blind disc-array closure magnets; bond into rail pockets with alternating polarity.",
+                    )
                 }
-            }
+            };
+            out.generated_materials
+                .push(MechanicalMaterialSpecification {
+                    adhesive_thickness: 0.0,
+                    id: format!("magnet-rail:{}", rail.id),
+                    feature_id: rail.id.clone(),
+                    quantity,
+                    size: Vec3 {
+                        x: width,
+                        y: spec.strip_width_mm,
+                        z: (spec.pocket_depth - spec.recess_clearance_mm).max(0.5),
+                    },
+                    preset_id: None,
+                    material: Some(material.into()),
+                    notes: notes.into(),
+                });
         }
         Ok(())
     }
@@ -1157,6 +1048,25 @@ pub(super) fn bar_channel_ring(
 
 fn project_anchor_on_region(region: &Region, at: Vec2) -> Option<f64> {
     project_anchor_on_tracks(&region.tracks, at).map(|(_, anchor)| anchor)
+}
+
+fn anchor_on_straight_run(runs: &[Run], anchor: f64, length: f64, min_wall: f64) -> bool {
+    runs.iter().any(|run| {
+        let a = if anchor < run.start_anchor {
+            anchor + 1.0
+        } else {
+            anchor
+        };
+        if a < run.start_anchor - 1e-9
+            || a > run.end_anchor + 1e-9
+            || run.end_anchor <= run.start_anchor
+        {
+            return false;
+        }
+        let s = (a - run.start_anchor) / (run.end_anchor - run.start_anchor) * run.span;
+        let half = length / 2.0;
+        s - half >= min_wall - 1e-6 && s + half <= run.span - min_wall + 1e-6
+    })
 }
 
 fn rail_on_straight_run(runs: &[Run], at: Vec2, tangent: Vec2, length: f64, min_wall: f64) -> bool {

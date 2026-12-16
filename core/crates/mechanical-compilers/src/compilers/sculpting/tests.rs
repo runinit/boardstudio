@@ -1,5 +1,5 @@
 use super::*;
-use crate::compilers::tests::set_cnc_process;
+use crate::compilers::tests::{Harness, set_cnc_process};
 use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::resolve;
@@ -271,28 +271,8 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
         .expect("lid stock band");
     let plate = plate_builder.build();
     assert!(plate.body.is_lid_shell(), "seed must be a lid-like plate");
-    let datums = crate::mechanical::datums::EnclosureDatums::solve(
-        crate::mechanical::datums::DatumSolveInput::new(&config, 3.5),
-    );
-    let keepouts = crate::mechanical::keepouts::KeepoutMap::from_configuration(&config);
-    let ctx = CompileContext {
-        document: &doc,
-        config: &config,
-        contours: &contours,
-        plate_contours: &contours,
-        frame_contours: &contours,
-        plate_foam_contours: &[],
-        bottom_foam_contours: &[],
-        profile_openings: &[],
-        auto_openings: &[],
-        component_volumes: &[],
-        keepouts: &keepouts,
-        datums: &datums,
-        suspension_bosses: &[],
-        battery_mount: None,
-        prior_blocked: false,
-        underside_tilt: None,
-    };
+    let harness = Harness::with_inputs(doc, config, contours, 3.5);
+    let ctx = harness.context(&[]);
     let mut bodies = vec![plate];
     let mut diagnostics = Vec::new();
     apply_exterior_chamfers(&ctx, &mut bodies, &mut diagnostics);
@@ -866,74 +846,30 @@ fn gasket_fixture_doc(
     (document, contours)
 }
 
-/// Exact typing-wedge contract shared by every architecture: the wedge
-/// plane passes through the front base (`z_front == flat_base`) and drops
-/// Owned inputs for a wedge [`CompileContext`]; every slice borrows from here.
-struct WedgeHarness {
-    document: ProjectDoc,
-    config: MechanicalConfiguration,
-    contours: Vec<Contour>,
-    datums: crate::mechanical::datums::EnclosureDatums,
-    keepouts: crate::mechanical::keepouts::KeepoutMap,
-}
-
-impl WedgeHarness {
-    /// Harness for the wedged `doc` whose nominal base/floor are the flat
-    /// shell scalars: the wedge resolves the tilt from these datums while the
-    /// seeded shell already carries the tilted stock.
-    fn new(doc: ProjectDoc, flat_bottom: &CaseIR) -> Self {
-        let config = doc.mechanical.clone().expect("mechanical config");
-        let flat_base = flat_bottom.body.z.unwrap();
-        let flat_top = flat_base + flat_bottom.body.thickness;
-        let mut datums = crate::mechanical::datums::EnclosureDatums::solve(
-            crate::mechanical::datums::DatumSolveInput::new(&config, flat_top),
-        );
-        datums.bottom_z = flat_base;
-        datums.floor_z = flat_top;
-        datums.bottom_thickness = flat_top - flat_base;
-        let contours: Vec<Contour> = flat_bottom
-            .contours
-            .iter()
-            .filter(|contour| !contour.hole)
-            .cloned()
-            .collect();
-        let keepouts = crate::mechanical::keepouts::KeepoutMap::from_configuration(&config);
-        Self {
-            document: doc,
-            config,
-            contours,
-            datums,
-            keepouts,
-        }
-    }
-
-    fn context(&self) -> CompileContext<'_> {
-        CompileContext {
-            document: &self.document,
-            config: &self.config,
-            contours: &self.contours,
-            plate_contours: &self.contours,
-            frame_contours: &self.contours,
-            plate_foam_contours: &[],
-            bottom_foam_contours: &[],
-            profile_openings: &[],
-            auto_openings: &[],
-            component_volumes: &[],
-            keepouts: &self.keepouts,
-            datums: &self.datums,
-            suspension_bosses: &[],
-            battery_mount: None,
-            prior_blocked: false,
-            underside_tilt: None,
-        }
-    }
+/// Harness for the wedged `doc` whose nominal base/floor are the flat
+/// shell scalars: the wedge resolves the tilt from these datums while the
+/// seeded shell already carries the tilted stock.
+fn wedge_harness(doc: ProjectDoc, flat_bottom: &CaseIR) -> Harness {
+    let config = doc.mechanical.clone().expect("mechanical config");
+    let flat_base = flat_bottom.body.z.unwrap();
+    let flat_top = flat_base + flat_bottom.body.thickness;
+    let contours: Vec<Contour> = flat_bottom
+        .contours
+        .iter()
+        .filter(|contour| !contour.hole)
+        .cloned()
+        .collect();
+    let mut harness = Harness::with_inputs(doc, config, contours, flat_top);
+    harness.datums.bottom_z = flat_base;
+    harness.datums.floor_z = flat_top;
+    harness.datums.bottom_thickness = flat_top - flat_base;
+    harness
 }
 
 /// Tilted bottom shell over the harness frame: stock pre-extends to
 /// `z_deepest - 1.0` with `body.z` at `z_deepest`, exactly as Stage 2 builds it.
 /// Flat-sheet bottoms (Sandwich) seed as wall-less slabs like their flat shells.
-fn wedge_bottom_seed(harness: &WedgeHarness, flat_bottom: &CaseIR) -> CaseIR {
-    use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
+fn wedge_bottom_seed(harness: &Harness, flat_bottom: &CaseIR) -> CaseIR {
     let mut scratch = Vec::new();
     let resolved = crate::mechanical::tilt::ResolvedUnderside::resolve(
         &harness.config,
@@ -948,23 +884,10 @@ fn wedge_bottom_seed(harness: &WedgeHarness, flat_bottom: &CaseIR) -> CaseIR {
     .expect("wedge resolves");
     assert!(scratch.is_empty(), "{scratch:?}");
     let wall_top = harness.datums.floor_z + flat_bottom.body.wall_height_from_ops();
-    ShellBuilder::walled_tub(
-        harness.document.revision,
-        "bottom",
-        "bottom",
-        "board",
-        harness.datums.bottom_z,
-        harness.datums.floor_z,
-        wall_top,
-        2.0,
-        None,
-        Some(resolved),
-        harness.contours.clone(),
-    )
-    .expect("seed bottom shell")
-    .build()
+    harness.bottom_shell(wall_top, Some(resolved))
 }
 
+/// Exact typing-wedge contract shared by every architecture.
 /// The clip normal matches the typing angle, `z_front` stays on the flat base
 /// datum while the plane drops to `z_rear` at the rear edge, the floor/mating
 /// interface (`body.z + thickness == flat_top`) never moves, the front floor
@@ -1057,8 +980,8 @@ fn assert_typing_wedge(
 }
 
 fn apply_wedge(doc: ProjectDoc, flat_bottom: &CaseIR) -> (CaseAssemblyIR, Vec<Finding>) {
-    let harness = WedgeHarness::new(doc, flat_bottom);
-    let ctx = harness.context();
+    let harness = wedge_harness(doc, flat_bottom);
+    let ctx = harness.context(&[]);
     let mut bodies = vec![wedge_bottom_seed(&harness, flat_bottom)];
     let mut diagnostics = Vec::new();
     let _pose = apply_typing_wedge(&ctx, &mut bodies, &mut diagnostics);

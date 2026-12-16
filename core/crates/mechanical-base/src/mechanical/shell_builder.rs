@@ -53,26 +53,10 @@ impl ShellBuilder {
         } else {
             Self::grouped_extrude_ops(&contours, &id, z, z + thickness, "plate")?
         };
-        let body = CaseBody {
-            id,
-            name: name.into(),
-            board_id: board_id.into(),
-            role,
-            explosion_group: None,
-            pose: Pose3::IDENTITY,
-            ops: Vec::new(),
-            allow_multi_shell: contours.iter().filter(|c| !c.hole).count() > 1,
-            thickness,
-            material_id: None,
-            z: Some(z),
-            pcb_source: None,
-        };
-        Ok(Self {
-            revision,
-            body,
-            contours,
-            ops,
-        })
+        let mut shell =
+            Self::multi_band_shell(revision, id, name, board_id, role, z, thickness, contours);
+        shell.ops = ops;
+        Ok(shell)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -92,8 +76,8 @@ impl ShellBuilder {
         let id = id.into();
         let stock_z_min = underside.map(|u| u.stock_z_min).unwrap_or(z_bottom);
         let (body_z, body_thickness) = match underside {
-            Some(u) => (Some(u.z_deepest), floor_z - u.z_deepest),
-            None => (Some(z_bottom), (floor_z - z_bottom).max(0.0)),
+            Some(u) => (u.z_deepest, floor_z - u.z_deepest),
+            None => (z_bottom, (floor_z - z_bottom).max(0.0)),
         };
         let mut ops = Vec::new();
         for (i, (outer, holes)) in group_outer_and_holes(&outer_contours, &id)?
@@ -134,26 +118,18 @@ impl ShellBuilder {
                 }
             }
         }
-        let body = CaseBody {
-            id,
-            name: name.into(),
-            board_id: board_id.into(),
-            role: BodyRole::BottomCase,
-            explosion_group: None,
-            pose: Pose3::IDENTITY,
-            ops: Vec::new(),
-            allow_multi_shell: outer_contours.iter().filter(|c| !c.hole).count() > 1,
-            thickness: body_thickness,
-            material_id: None,
-            z: body_z,
-            pcb_source: None,
-        };
-        Ok(Self {
+        let mut shell = Self::multi_band_shell(
             revision,
-            body,
-            contours: outer_contours,
-            ops,
-        })
+            id,
+            name,
+            board_id,
+            BodyRole::BottomCase,
+            body_z,
+            body_thickness,
+            outer_contours,
+        );
+        shell.ops = ops;
+        Ok(shell)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -199,22 +175,8 @@ impl ShellBuilder {
         if z_max <= z_min {
             return Ok(self);
         }
-        for op in crate::case::grouped_extrude_ops(contours, id_prefix, id_prefix, z_min, z_max)? {
-            let BodyOp::Extrude {
-                id, outer, holes, ..
-            } = op
-            else {
-                continue;
-            };
-            let base = unique_op_id_in_ops(&self.ops, &id);
-            self.ops.push(BodyOp::Extrude {
-                id: base,
-                outer,
-                holes,
-                z_min,
-                z_max,
-                semantic: None,
-            });
+        for op in Self::grouped_extrude_ops(contours, id_prefix, z_min, z_max, id_prefix)? {
+            self.push_op(op);
         }
         Ok(self)
     }
@@ -527,13 +489,14 @@ impl ShellBuilder {
         height: f64,
         semantic: Option<FeatureSemantic>,
     ) {
-        ops.push(BodyOp::SubtractPrism {
-            semantic,
+        Self::push_prism_pocket(
+            ops,
             id,
-            ring: ExactRing::from_polygon(&points),
-            z_min: z,
-            z_max: z + height,
-        });
+            ExactRing::from_polygon(&points),
+            z,
+            height,
+            semantic,
+        );
     }
 }
 
@@ -544,21 +507,15 @@ mod tests {
     use super::*;
     use crate::test_support::rectangle;
 
+    fn plate(id: &str, contours: Vec<Contour>) -> ShellBuilder {
+        ShellBuilder::flat_plate(1, id, "plate", "board", BodyRole::Plate, 0.0, 2.0, contours)
+            .unwrap()
+    }
+
     #[test]
     fn flat_plate_emits_extrude() {
         let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
-        let builder = ShellBuilder::flat_plate(
-            1,
-            "p",
-            "plate",
-            "board",
-            BodyRole::Plate,
-            0.0,
-            2.0,
-            contours.clone(),
-        )
-        .unwrap();
-        let ir = builder.build();
+        let ir = plate("p", contours).build();
         assert!(!ir.body.ops.is_empty());
         assert!(
             ir.body
@@ -576,18 +533,7 @@ mod tests {
         let nominal = rectangle(0.0, 0.0, 10.0, 10.0);
         let mut hole = rectangle(2.0, 2.0, 4.0, 4.0);
         hole.hole = true;
-        let builder = ShellBuilder::flat_plate(
-            1,
-            "plate",
-            "plate",
-            "board",
-            BodyRole::Plate,
-            0.0,
-            2.0,
-            vec![widened.clone(), hole.clone()],
-        )
-        .unwrap();
-        let mut ir = builder.build();
+        let mut ir = plate("plate", vec![widened.clone(), hole.clone()]).build();
         let mut grown_hole = rectangle(1.5, 1.5, 5.0, 5.0);
         grown_hole.hole = true;
         ShellBuilder::rewrite_extrude_holes(&mut ir, &[nominal, grown_hole.clone()]).unwrap();
@@ -693,17 +639,10 @@ mod tests {
         let mut disjoint_hole = rectangle(102.0, 2.0, 106.0, 6.0);
         disjoint_hole.hole = true;
 
-        let ir = ShellBuilder::flat_plate(
-            1,
+        let ir = plate(
             "plate",
-            "plate",
-            "board",
-            BodyRole::Plate,
-            0.0,
-            2.0,
             vec![left.clone(), left_hole.clone(), right.clone()],
         )
-        .unwrap()
         .build();
         let original = ir.clone();
         let mut candidate = ir;
@@ -768,17 +707,7 @@ mod tests {
     #[test]
     fn tongue_and_rabbet_emit_step_rabbet() {
         let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
-        let mut builder = ShellBuilder::flat_plate(
-            1,
-            "p",
-            "plate",
-            "board",
-            BodyRole::Plate,
-            0.0,
-            2.0,
-            contours.clone(),
-        )
-        .unwrap();
+        let mut builder = plate("p", contours.clone());
         let lip = LipStepSpec {
             seam_z: 1.0,
             height: 1.0,
@@ -799,17 +728,7 @@ mod tests {
     #[test]
     fn rebuild_flat_extrudes_preserves_non_extrude() {
         let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
-        let mut builder = ShellBuilder::flat_plate(
-            1,
-            "p",
-            "plate",
-            "board",
-            BodyRole::Plate,
-            0.0,
-            2.0,
-            contours.clone(),
-        )
-        .unwrap();
+        let mut builder = plate("p", contours);
         builder.subtract_cylinder("hole", Vec2 { x: 5.0, y: 5.0 }, 1.0, 0.0, 2.0, None);
         let mut ir = builder.build();
         let new_contours = vec![rectangle(0.0, 0.0, 12.0, 12.0)];

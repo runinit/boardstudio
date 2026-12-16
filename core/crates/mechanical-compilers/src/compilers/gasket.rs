@@ -55,18 +55,7 @@ pub(super) fn compile(ctx: &CompileContext<'_>, spec: GasketSpec<'_>) -> Compile
 
     build_base_enclosure(ctx, integrated, sheet_bottom, middle_frame, &mut out);
 
-    let mut plate_contours = ctx.plate_contours.to_vec();
-    let mut nominal_plate_contours = Vec::new();
-    crate::mechanical_checks::apply_allowance_to(
-        ctx.config,
-        &mut plate_contours,
-        &mut nominal_plate_contours,
-        &mut out.bodies,
-        &mut out.diagnostics,
-        &mut out.generation_blocked,
-    );
-    out.plate_contours = Some(plate_contours);
-    out.nominal_plate_contours = Some(nominal_plate_contours);
+    super::shared::apply_opening_allowance(ctx, &mut out);
 
     // Capture shell openings before the shells are re-planned: the
     // replacement bottom/top are rebuilt from scratch, so the input can

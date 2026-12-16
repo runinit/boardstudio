@@ -266,19 +266,8 @@ fn top_mount_screw_emits_insert_or_tap_and_counterbore_semantics() {
     assert!((radius * 2.0 - 1.7).abs() < 1e-9);
 }
 
-#[test]
-fn downward_axis_and_flat_head_emit_upper_face_countersink_cone_and_hardware() {
-    let cfg = config();
-    let bodies = vec![ops_plate("plate", 3.5, 2.5), ops_bottom(-6.0, -4.0, 2.0)];
-    let mut joint = base_joint(JointKind::BottomMountScrew, "bm-1", "bottom", vec!["plate"]);
-    joint.axis = Vec3 {
-        x: 0.0,
-        y: 0.0,
-        z: -1.0,
-    };
-    joint.z_from = 3.5;
-    joint.z_to = -4.0;
-    joint.hardware = Some(JointHardwareSpec {
+fn countersunk_hardware() -> JointHardwareSpec {
+    JointHardwareSpec {
         designation: "M2 × 6 flat head".into(),
         thread: "M2 × 0.4".into(),
         thread_diameter: 2.0,
@@ -293,7 +282,22 @@ fn downward_axis_and_flat_head_emit_upper_face_countersink_cone_and_hardware() {
         seat_semantic: None,
         insert_length: None,
         hardware_notes: None,
-    });
+    }
+}
+
+#[test]
+fn downward_axis_and_flat_head_emit_upper_face_countersink_cone_and_hardware() {
+    let cfg = config();
+    let bodies = vec![ops_plate("plate", 3.5, 2.5), ops_bottom(-6.0, -4.0, 2.0)];
+    let mut joint = base_joint(JointKind::BottomMountScrew, "bm-1", "bottom", vec!["plate"]);
+    joint.axis = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: -1.0,
+    };
+    joint.z_from = 3.5;
+    joint.z_to = -4.0;
+    joint.hardware = Some(countersunk_hardware());
     let compiled = compile_joints(&[joint], &bodies, &cfg);
     let cone = find_op(&compiled.ops_by_body["plate"], "countersink:bm-1");
     let BodyOp::SubtractCone {
@@ -332,22 +336,7 @@ fn upward_countersink_cone_flares_toward_the_lower_entry_face() {
     let mut joint = base_joint(JointKind::BottomMountScrew, "up-1", "bottom", vec!["plate"]);
     joint.z_from = -4.0;
     joint.z_to = 3.5;
-    joint.hardware = Some(JointHardwareSpec {
-        designation: "M2 × 6 flat head".into(),
-        thread: "M2 × 0.4".into(),
-        thread_diameter: 2.0,
-        pilot_diameter: 1.6,
-        seat_depth: 3.0,
-        head_diameter: 4.0,
-        head_height: 1.2,
-        head_profile: ScrewHeadProfile::Countersunk,
-        screw_length: 6.0,
-        seat_lead: None,
-        seat_entry_z: None,
-        seat_semantic: None,
-        insert_length: None,
-        hardware_notes: None,
-    });
+    joint.hardware = Some(countersunk_hardware());
     let compiled = compile_joints(&[joint], &bodies, &cfg);
     let cone = find_op(&compiled.ops_by_body["plate"], "countersink:up-1");
     let BodyOp::SubtractCone {
@@ -661,9 +650,7 @@ fn ops_mounts_sharing_joint_id_emit_unique_op_ids() {
     );
 }
 
-#[test]
-fn tilted_bottom_extends_holes_and_seats_to_stock_z_min() {
-    let cfg = config();
+fn tilted_bottom() -> (CaseIR, f64, f64) {
     // 6° typing wedge over y = [0, 40]: plane anchored at the flat base
     // (-6.0) drops to z_deepest at the rear; stock pre-extends 1 mm below.
     let plane = SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 30.0, y: 0.0 }, -6.0).unwrap();
@@ -694,6 +681,13 @@ fn tilted_bottom_extends_holes_and_seats_to_stock_z_min() {
     )
     .unwrap()
     .build();
+    (bottom, z_deepest, stock_z_min)
+}
+
+#[test]
+fn tilted_bottom_extends_holes_and_seats_to_stock_z_min() {
+    let cfg = config();
+    let (bottom, z_deepest, stock_z_min) = tilted_bottom();
     assert_eq!(bottom.body.z, Some(z_deepest));
     let bodies = vec![bottom];
 
@@ -728,34 +722,7 @@ fn tilted_bottom_extends_holes_and_seats_to_stock_z_min() {
 #[test]
 fn tilted_bottom_countersink_gains_downward_clearance_cylinder() {
     let cfg = config();
-    let plane = SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 30.0, y: 0.0 }, -6.0).unwrap();
-    let lo = Vec2 { x: 0.0, y: 0.0 };
-    let hi = Vec2 { x: 60.0, y: 40.0 };
-    let z_deepest = plane.min_height_over_bounds(lo, hi);
-    let stock_z_min = z_deepest - 1.0;
-    let resolved = ResolvedUnderside {
-        plane,
-        lo,
-        hi,
-        z_front: -6.0,
-        z_deepest,
-        stock_z_min,
-    };
-    let bottom = ShellBuilder::walled_tub(
-        0,
-        "bottom",
-        "bottom",
-        "board",
-        -6.0,
-        -4.0,
-        2.0,
-        2.0,
-        None,
-        Some(resolved),
-        vec![rectangle(0.0, 0.0, 60.0, 40.0)],
-    )
-    .unwrap()
-    .build();
+    let (bottom, z_deepest, stock_z_min) = tilted_bottom();
     let bodies = vec![bottom];
 
     // Bottom-entry countersunk screw through the tilted bottom shell.
@@ -763,22 +730,7 @@ fn tilted_bottom_countersink_gains_downward_clearance_cylinder() {
     joint.z_from = z_deepest;
     joint.z_to = 0.0;
     joint.needs_pcb_hole = false;
-    joint.hardware = Some(JointHardwareSpec {
-        designation: "M2 × 6 flat head".into(),
-        thread: "M2 × 0.4".into(),
-        thread_diameter: 2.0,
-        pilot_diameter: 1.6,
-        seat_depth: 3.0,
-        head_diameter: 4.0,
-        head_height: 1.2,
-        head_profile: ScrewHeadProfile::Countersunk,
-        screw_length: 6.0,
-        seat_lead: None,
-        seat_entry_z: None,
-        seat_semantic: None,
-        insert_length: None,
-        hardware_notes: None,
-    });
+    joint.hardware = Some(countersunk_hardware());
     let compiled = compile_joints(&[joint], &bodies, &cfg);
     let ops = &compiled.ops_by_body["bottom"];
     let cone = find_op(ops, "countersink:cs");

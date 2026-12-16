@@ -1401,6 +1401,23 @@ mod tests {
         let oring_shell = oring_lp.magnetic_shell.as_ref().expect("oring shell");
         assert!(!oring_shell.gasket_grooves.is_empty());
         assert!(oring_shell.lower_bar_rounded && oring_shell.upper_bar_rounded);
+        assert!(!oring.magnetic_rails.is_empty(), "{:?}", oring.diagnostics);
+        for (shell, upper) in [("bottom", false), ("top-case", true)] {
+            let pockets: Vec<_> = prism_cuts(body(&oring, shell))
+                .into_iter()
+                .filter(|cut| cut.3 == Some(FeatureSemantic::MagnetRail))
+                .collect();
+            assert_eq!(pockets.len(), oring.magnetic_rails.len(), "{shell}");
+            for ((ring, lo, hi, _), rail) in pockets.into_iter().zip(&oring.magnetic_rails) {
+                let band = if upper {
+                    rail.upper_z_band
+                } else {
+                    rail.lower_z_band
+                };
+                assert_eq!((lo, hi), band, "{shell}");
+                assert!(crate::case::has_arcs(ring));
+            }
+        }
 
         // 3. Tadpole emits tadpole_stem explosion group and band.
         cfg.architecture = plated(GasketStyle::Tadpole, CaseClosureSpec::default_screws());
@@ -1723,6 +1740,10 @@ mod exterior_tests {
     use super::tests::centered_cell;
     use super::*;
     use crate::test_support::*;
+
+    fn preview_cell(doc: &ProjectDoc, board: &[Contour]) -> Option<MechanicalBattery> {
+        outline_prep::preview_automatic_battery(doc, doc.mechanical.as_ref().unwrap(), board, None)
+    }
 
     fn obstacle_part(id: &str, kind: PartKind, half: f64, z: f64, height: f64) -> PartDefinition {
         let mut def = definition(id, "custom", None);
@@ -2526,30 +2547,25 @@ mod exterior_tests {
         // 1. Back-mounted button with TopInterfaceFace::Top (physical bottom!) and Front pinhole
         //    with TopInterfaceFace::Bottom, plus shallow Connector/Utility: even though a lowered
         //    cell under SW9 passes strictly below z = -2.0, lowering MUST NOT bypass them.
+        let interface = |id: &str, label: &str, face| TopInterface {
+            id: id.into(),
+            label: label.into(),
+            face,
+            body: rectangle(-1.5, -1.5, 1.5, 1.5).points,
+            aperture: None,
+            z_bottom: 0.0,
+            height: 0.4,
+            max_proud_mm: 0.0,
+            recess: None,
+        };
         let mut back_btn = obstacle_part("back-btn", PartKind::Passive, 3.0, -2.0, 0.4);
-        back_btn.top_interfaces.push(TopInterface {
-            id: "boot".into(),
-            label: "Boot".into(),
-            face: TopInterfaceFace::Top,
-            body: rectangle(-1.5, -1.5, 1.5, 1.5).points,
-            aperture: None,
-            z_bottom: 0.0,
-            height: 0.4,
-            max_proud_mm: 0.0,
-            recess: None,
-        });
+        back_btn
+            .top_interfaces
+            .push(interface("boot", "Boot", TopInterfaceFace::Top));
         let mut front_pinhole = obstacle_part("front-pin", PartKind::Passive, 3.0, -2.0, 0.4);
-        front_pinhole.top_interfaces.push(TopInterface {
-            id: "rst".into(),
-            label: "Reset".into(),
-            face: TopInterfaceFace::Bottom,
-            body: rectangle(-1.5, -1.5, 1.5, 1.5).points,
-            aperture: None,
-            z_bottom: 0.0,
-            height: 0.4,
-            max_proud_mm: 0.0,
-            recess: None,
-        });
+        front_pinhole
+            .top_interfaces
+            .push(interface("rst", "Reset", TopInterfaceFace::Bottom));
         let shallow_conn = obstacle_part("shallow-conn", PartKind::Connector, 3.0, -2.0, 0.4);
 
         for (part, def) in [
@@ -2976,13 +2992,7 @@ mod exterior_tests {
             "cap above baseline deep_h ({deep_h}) must admit automatic battery"
         );
         assert!(
-            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
-                &wireless_doc,
-                &wireless_cfg,
-                &board,
-                None,
-            )
-            .is_some(),
+            preview_cell(&wireless_doc, &board).is_some(),
             "preview_automatic_battery must match resolve when cap >= deep_h"
         );
 
@@ -2995,13 +3005,7 @@ mod exterior_tests {
             deep_h - 0.2
         );
         assert!(
-            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
-                &wireless_doc,
-                &wireless_cfg,
-                &board,
-                None,
-            )
-            .is_none(),
+            preview_cell(&wireless_doc, &board).is_none(),
             "preview_automatic_battery must agree with resolve and omit cell when cap < deep_h"
         );
 
@@ -3164,13 +3168,7 @@ mod exterior_tests {
             "unexpanded frame must admit automatic battery at mid_cap {mid_cap}"
         );
         assert!(
-            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
-                &thin_doc,
-                &thin_cfg,
-                &snug_board,
-                None,
-            )
-            .is_some(),
+            preview_cell(&thin_doc, &snug_board).is_some(),
             "unexpanded preview_automatic_battery must admit automatic battery at {mid_cap}"
         );
 
@@ -3181,27 +3179,13 @@ mod exterior_tests {
             "resolve must omit cell when cap {mid_cap} is below expanded minimum {exp_lo}"
         );
         assert!(
-            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
-                &tilt_doc,
-                &tilt_cfg,
-                &snug_board,
-                None,
-            )
-            .is_none(),
+            preview_cell(&tilt_doc, &snug_board).is_none(),
             "preview_automatic_battery must share expanded bezel and also omit cell at {mid_cap}"
         );
 
         tilt_cfg.exterior_profile.max_height_mm = Some(exp_hi + 0.05);
         tilt_doc.mechanical = Some(tilt_cfg.clone());
         assert!(resolve(&tilt_doc, &snug_board).battery.is_some());
-        assert!(
-            boardstudio_core_mechanical_base::mechanical::outline_prep::preview_automatic_battery(
-                &tilt_doc,
-                &tilt_cfg,
-                &snug_board,
-                None,
-            )
-            .is_some()
-        );
+        assert!(preview_cell(&tilt_doc, &snug_board).is_some());
     }
 }
