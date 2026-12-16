@@ -41,14 +41,7 @@ pub fn CompanionPlacementInspector(props: CompanionPlacementInspectorProps) -> E
         }
     };
     let p = &props.projection;
-    let (mode, set_mode) = use_placement_field(
-        owner,
-        if p.mixed_mode {
-            String::new()
-        } else {
-            p.mode.map(mode_value).unwrap_or_default()
-        },
-    );
+    let (mode, set_mode) = use_placement_field(owner, p.mode.map(mode_value).unwrap_or_default());
     let (pair_default, set_pair_default) = use_placement_field(owner, false);
     let accepted_tweak = |value| if p.mixed_tweak { f64::NAN } else { value };
     let (x, set_x) = use_placement_field(owner, accepted_tweak(p.tweak.map_or(0.0, |t| t.x)));
@@ -71,17 +64,11 @@ pub fn CompanionPlacementInspector(props: CompanionPlacementInspectorProps) -> E
         && selected_mode.is_some()
         && valid_tweak
         && !pair_tweak_refusal;
-    let summary = match selected_mode {
-        Some(MirroredCompanionMode::LiteralMirror) if !props.projection.mixed_mode => {
-            "Literal mirror"
-        }
-        Some(MirroredCompanionMode::DuplicatePosition) if !props.projection.mixed_mode => {
-            "Duplicate position"
-        }
-        Some(MirroredCompanionMode::LiteralMirrorWithTweak) if !props.projection.mixed_mode => {
-            "Mirror with tweak"
-        }
-        _ => "Mixed",
+    let summary = match selected_mode.filter(|_| p.mode.is_some()) {
+        Some(MirroredCompanionMode::LiteralMirror) => "Literal mirror",
+        Some(MirroredCompanionMode::DuplicatePosition) => "Duplicate position",
+        Some(MirroredCompanionMode::LiteralMirrorWithTweak) => "Mirror with tweak",
+        None => "Mixed",
     };
     let (proj, on_apply) = (props.projection.clone(), props.on_apply);
     rsx! {

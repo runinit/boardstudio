@@ -111,7 +111,6 @@ pub struct LayoutChoice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompanionPlacementOwner {
-    pub scope: boardstudio_application::Scope,
     pub context: boardstudio_web_ui_model::tree::ScopedTreeContext,
     pub selected_part_ids: Vec<String>,
     pub snapshot_token: boardstudio_application::SnapshotToken,
@@ -124,8 +123,8 @@ pub struct CompanionPlacementProjection {
     pub owner: CompanionPlacementOwner,
     pub pair_id: String,
     pub targets: Vec<CompanionPlacementTarget>,
+    /// None when the selected companions use different modes.
     pub mode: Option<MirroredCompanionMode>,
-    pub mixed_mode: bool,
     pub tweak: Option<MirroredCompanionTweak>,
     pub mixed_tweak: bool,
     pub disabled_reason: Option<&'static str>,

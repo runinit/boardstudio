@@ -81,8 +81,12 @@ pub fn companion_placement_owner_is_current(
     submitted_targets: &[CompanionPlacementTarget],
 ) -> bool {
     let model = runtime.model();
-    let scoped = ScopedOwner::new(owner.scope.clone(), owner.snapshot_token, owner.revision)
-        .with_workspace(Workspace::Layout);
+    let scoped = ScopedOwner::new(
+        owner.context.scope.clone(),
+        owner.snapshot_token,
+        owner.revision,
+    )
+    .with_workspace(Workspace::Layout);
     if !scoped.matches_model(&model, runtime.scope().as_ref(), Some(workspace())) {
         return false;
     }
@@ -91,7 +95,7 @@ pub fn companion_placement_owner_is_current(
     };
     if selected != owner.context
         || model.selected_part_ids != owner.selected_part_ids
-        || !selection::context_is_current(&model, &owner.scope, &owner.context.context)
+        || !selection::context_is_current(&model, &owner.context.scope, &owner.context.context)
     {
         return false;
     }

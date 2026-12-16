@@ -311,7 +311,6 @@ fn companion_placement_projection_normalizes_layout_selections() {
     );
     // The first companion inherits the pair default (LiteralMirror) while the
     // second carries a sparse CompanionPose tweak (LiteralMirrorWithTweak).
-    assert!(projection.mixed_mode);
     assert!(projection.mode.is_none());
     assert!(projection.mixed_tweak);
     assert!(projection.tweak.is_none());
@@ -341,7 +340,6 @@ fn companion_placement_projection_normalizes_layout_selections() {
     };
     let single = companion_placement_projection(&model, Some(&tweaked_only), 7)
         .expect("single tweaked companion projects");
-    assert!(!single.mixed_mode);
     assert_eq!(
         single.mode,
         Some(boardstudio_core::model::MirroredCompanionMode::LiteralMirrorWithTweak)

@@ -111,10 +111,8 @@ fn pair_source_matrix<'a>(
     selected_matrix_id: &str,
 ) -> Option<&'a boardstudio_model::model::Matrix> {
     let source_matrix_id =
-        match mirrored_half::pair_matrix_derivation(document, pair, selected_matrix_id) {
-            Some((source, _)) => source.to_owned(),
-            None => selected_matrix_id.to_owned(),
-        };
+        mirrored_half::pair_matrix_derivation(document, pair, selected_matrix_id)
+            .map_or(selected_matrix_id, |(source, _)| source);
     document
         .matrices
         .iter()
@@ -139,7 +137,6 @@ fn match_matrix_pair<'a>(
     row: Option<u32>,
     column: Option<u32>,
 ) -> Option<PairMatch<'a>> {
-    pair_source_matrix(document, pair, matrix_id)?;
     let (eligible, disabled_reason) =
         companion_links_for_selection(document, pair, matrix_id, row, column);
     if eligible.is_empty() && disabled_reason.is_none() {
@@ -190,7 +187,6 @@ fn match_component_pair<'a>(
     column: Option<u32>,
 ) -> Option<PairMatch<'a>> {
     let mut eligible = Vec::new();
-    let mut targets = Vec::new();
     let mut disabled_reason = None;
     for part_id in selected_parts {
         let Some(source_id) = resolve_pair_part_source(document, pair, part_id) else {
@@ -212,29 +208,24 @@ fn match_component_pair<'a>(
         {
             eligible.push(CompanionLink {
                 source_id: source_id.to_owned(),
-                mirror_id: mirror_id.clone(),
-            });
-            targets.push(CompanionPlacementTarget::Item {
-                item_kind: MirroredItemKind::Part,
                 mirror_id,
             });
         }
     }
     if let (Some(matrix_id), Some(row), Some(column)) = (matrix_id, row, column)
-        && targets.is_empty()
+        && eligible.is_empty()
     {
         let (cell_links, cell_reason) =
             companion_links_for_selection(document, pair, matrix_id, Some(row), Some(column));
         eligible = cell_links;
-        targets.extend(item_targets(&eligible));
         disabled_reason = disabled_reason.or(cell_reason);
     }
-    if targets.is_empty() && disabled_reason.is_none() {
+    if eligible.is_empty() && disabled_reason.is_none() {
         return None;
     }
     Some(PairMatch {
         pair,
-        targets,
+        targets: item_targets(&eligible),
         eligible,
         disabled_reason,
     })
@@ -246,36 +237,30 @@ fn build_companion_projection(
     snapshot_token: boardstudio_application::SnapshotToken,
     selected: &objects::ScopedTreeContext,
     context_generation: u64,
-    matched: &PairMatch<'_>,
+    matched: PairMatch<'_>,
 ) -> inspector::CompanionPlacementProjection {
     let default_mode = pair_default_mode(document, matched.pair);
-    let modes: Vec<_> = if matched.eligible.is_empty() {
-        vec![default_mode]
-    } else {
-        matched
-            .eligible
-            .iter()
-            .map(|link| {
-                if item_tweak(matched.pair, &link.source_id).is_some() {
-                    MirroredCompanionMode::LiteralMirrorWithTweak
-                } else {
-                    default_mode
-                }
-            })
-            .collect()
-    };
-    let first_mode = modes.first().copied();
-    let mixed_mode = modes.iter().any(|mode| Some(*mode) != first_mode);
-    let tweaks: Vec<_> = matched
-        .eligible
-        .iter()
-        .map(|link| item_tweak(matched.pair, &link.source_id))
-        .collect();
-    let first_tweak = tweaks.first().copied().unwrap_or(None);
-    let mixed_tweak = tweaks.iter().any(|tweak| *tweak != first_tweak);
+    let mut mode = Some(default_mode);
+    let mut first_tweak = None;
+    let mut mixed_tweak = false;
+    for (index, link) in matched.eligible.iter().enumerate() {
+        let tweak = item_tweak(matched.pair, &link.source_id);
+        let current = if tweak.is_some() {
+            MirroredCompanionMode::LiteralMirrorWithTweak
+        } else {
+            default_mode
+        };
+        if index == 0 {
+            first_tweak = tweak;
+            mode = Some(current);
+        }
+        mixed_tweak |= tweak != first_tweak;
+        if mode != Some(current) {
+            mode = None;
+        }
+    }
     inspector::CompanionPlacementProjection {
         owner: inspector::CompanionPlacementOwner {
-            scope: selected.scope.clone(),
             context: selected.clone(),
             selected_part_ids: model.selected_part_ids.clone(),
             snapshot_token,
@@ -283,9 +268,8 @@ fn build_companion_projection(
             context_generation,
         },
         pair_id: matched.pair.id.clone(),
-        targets: matched.targets.clone(),
-        mode: if mixed_mode { None } else { first_mode },
-        mixed_mode,
+        targets: matched.targets,
+        mode,
         tweak: if mixed_tweak { None } else { first_tweak },
         mixed_tweak,
         disabled_reason: if matched.eligible.is_empty() {
@@ -308,7 +292,7 @@ pub fn companion_placement_projection(
     let snapshot = model.accepted.as_ref()?;
     let document = &snapshot.document;
     let scope = selection_scope(&selected.context)?;
-    let matches: Vec<_> = document
+    let mut matches = document
         .mirrored_pairs
         .iter()
         .filter_map(|pair| match scope {
@@ -329,11 +313,11 @@ pub fn companion_placement_projection(
                 row,
                 column,
             ),
-        })
-        .collect();
-    let [matched] = matches.as_slice() else {
+        });
+    let matched = matches.next()?;
+    if matches.next().is_some() {
         return None;
-    };
+    }
     Some(build_companion_projection(
         model,
         document,
