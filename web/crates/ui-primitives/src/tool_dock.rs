@@ -85,25 +85,10 @@ impl DockEdge {
 
 fn load_dock_edge() -> DockEdge {
     #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-            && let Ok(Some(value)) = storage.get_item(DOCK_EDGE_STORAGE_KEY)
-        {
-            return DockEdge::from_storage(&value);
-        }
+    if let Some(value) = crate::dom::storage_get(DOCK_EDGE_STORAGE_KEY) {
+        return DockEdge::from_storage(&value);
     }
     DockEdge::Bottom
-}
-
-fn save_dock_edge(edge: DockEdge) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item(DOCK_EDGE_STORAGE_KEY, edge.as_str());
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = edge;
 }
 
 /// Shared context provided by [`ToolDock`] so nested [`DockMenu`] slots
@@ -131,7 +116,8 @@ impl ToolDockContext {
 
     pub fn set_edge(&mut self, edge: DockEdge) {
         self.edge.set(edge);
-        save_dock_edge(edge);
+        #[cfg(target_arch = "wasm32")]
+        crate::dom::storage_set(DOCK_EDGE_STORAGE_KEY, edge.as_str());
     }
 
     pub fn cycle_edge(&mut self) {
@@ -522,16 +508,13 @@ mod tests {
 
     #[test]
     fn dock_edge_cycle_and_storage_roundtrip() {
-        assert_eq!(DockEdge::Bottom.next(), DockEdge::Left);
-        assert_eq!(DockEdge::Left.next(), DockEdge::Top);
-        assert_eq!(DockEdge::Top.next(), DockEdge::Right);
-        assert_eq!(DockEdge::Right.next(), DockEdge::Bottom);
-        for edge in [
-            DockEdge::Bottom,
-            DockEdge::Left,
-            DockEdge::Top,
-            DockEdge::Right,
+        for (edge, next) in [
+            (DockEdge::Bottom, DockEdge::Left),
+            (DockEdge::Left, DockEdge::Top),
+            (DockEdge::Top, DockEdge::Right),
+            (DockEdge::Right, DockEdge::Bottom),
         ] {
+            assert_eq!(edge.next(), next);
             assert_eq!(DockEdge::from_storage(edge.as_str()), edge);
         }
         assert_eq!(DockEdge::from_storage("unknown"), DockEdge::Bottom);
@@ -539,18 +522,13 @@ mod tests {
 
     #[test]
     fn dock_edge_nearest_picks_closest_stage_side() {
-        assert_eq!(
-            DockEdge::nearest(500.0, 580.0, 1000.0, 600.0),
-            DockEdge::Bottom
-        );
-        assert_eq!(
-            DockEdge::nearest(30.0, 300.0, 1000.0, 600.0),
-            DockEdge::Left
-        );
-        assert_eq!(DockEdge::nearest(500.0, 20.0, 1000.0, 600.0), DockEdge::Top);
-        assert_eq!(
-            DockEdge::nearest(970.0, 300.0, 1000.0, 600.0),
-            DockEdge::Right
-        );
+        for (x, y, expected) in [
+            (500.0, 580.0, DockEdge::Bottom),
+            (30.0, 300.0, DockEdge::Left),
+            (500.0, 20.0, DockEdge::Top),
+            (970.0, 300.0, DockEdge::Right),
+        ] {
+            assert_eq!(DockEdge::nearest(x, y, 1000.0, 600.0), expected);
+        }
     }
 }

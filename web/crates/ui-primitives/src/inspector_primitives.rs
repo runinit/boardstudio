@@ -593,7 +593,10 @@ pub fn CompactStepper(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dioxus::core::{AttributeValue, Mutation};
+    use dioxus::core::{
+        AttributeValue::{self, Bool, Text},
+        Mutation,
+    };
 
     #[test]
     fn optional_choice_value_supports_disabled_options() {
@@ -611,37 +614,21 @@ mod tests {
         }
 
         let edits = render_edits(fixture);
-        assert_eq!(bool_attr_count(&edits, "disabled", true), 2);
-        assert_eq!(text_attr_count(&edits, "title", "Placement is busy"), 2);
+        assert_eq!(attr_count(&edits, "disabled", Bool(true)), 2);
+        assert_eq!(
+            attr_count(&edits, "title", Text("Placement is busy".into())),
+            2
+        );
     }
 
-    fn text_attr_count(edits: &[Mutation], attr_name: &str, expected: &str) -> usize {
+    fn attr_count(edits: &[Mutation], attr_name: &str, expected: AttributeValue) -> usize {
         edits
             .iter()
             .filter(|edit| {
                 matches!(
                     edit,
-                    Mutation::SetAttribute {
-                        name,
-                        value: AttributeValue::Text(value),
-                        ..
-                    } if *name == attr_name && value == expected
-                )
-            })
-            .count()
-    }
-
-    fn bool_attr_count(edits: &[Mutation], attr_name: &str, expected: bool) -> usize {
-        edits
-            .iter()
-            .filter(|edit| {
-                matches!(
-                    edit,
-                    Mutation::SetAttribute {
-                        name,
-                        value: AttributeValue::Bool(value),
-                        ..
-                    } if *name == attr_name && *value == expected
+                    Mutation::SetAttribute { name, value, .. }
+                        if *name == attr_name && value == &expected
                 )
             })
             .count()
@@ -672,8 +659,14 @@ mod tests {
         }
 
         let edits = render_edits(fixture);
-        assert_eq!(text_attr_count(&edits, "data-choice-style", "mode"), 1);
-        assert_eq!(text_attr_count(&edits, "data-choice-style", "filter"), 1);
+        assert_eq!(
+            attr_count(&edits, "data-choice-style", Text("mode".into())),
+            1
+        );
+        assert_eq!(
+            attr_count(&edits, "data-choice-style", Text("filter".into())),
+            1
+        );
     }
 
     #[test]
@@ -693,8 +686,8 @@ mod tests {
         }
 
         let edits = render_edits(fixture);
-        assert_eq!(bool_attr_count(&edits, "aria-pressed", true), 2);
-        assert_eq!(bool_attr_count(&edits, "aria-pressed", false), 1);
+        assert_eq!(attr_count(&edits, "aria-pressed", Bool(true)), 2);
+        assert_eq!(attr_count(&edits, "aria-pressed", Bool(false)), 1);
     }
 
     #[test]
@@ -711,7 +704,7 @@ mod tests {
         }
 
         let edits = render_edits(fixture);
-        assert_eq!(text_attr_count(&edits, "aria-current", "true"), 2);
+        assert_eq!(attr_count(&edits, "aria-current", Text("true".into())), 2);
         let serialized = format!("{edits:?}");
         assert!(serialized.contains("od-net-row is-selected"));
         assert!(serialized.contains("od-finding-row is-error is-selected"));
@@ -743,8 +736,8 @@ mod tests {
         }
 
         let edits = render_edits(fixture);
-        assert!(text_attr_count(&edits, "data-case-finding", "battery") > 0);
-        assert!(text_attr_count(&edits, "data-marker", "eager") > 0);
-        assert_eq!(text_attr_count(&edits, "data-marker", "lazy"), 0);
+        assert!(attr_count(&edits, "data-case-finding", Text("battery".into())) > 0);
+        assert!(attr_count(&edits, "data-marker", Text("eager".into())) > 0);
+        assert_eq!(attr_count(&edits, "data-marker", Text("lazy".into())), 0);
     }
 }

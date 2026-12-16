@@ -95,7 +95,6 @@ impl WorkspacePanelTabs {
     const fn of(
         first: (PanelSide, &'static str, &'static str),
         second: (PanelSide, &'static str, &'static str),
-        default_side: PanelSide,
     ) -> Self {
         Self {
             tabs: [
@@ -110,7 +109,7 @@ impl WorkspacePanelTabs {
                     aria_label: second.2,
                 },
             ],
-            default_side,
+            default_side: first.0,
         }
     }
 
@@ -118,7 +117,6 @@ impl WorkspacePanelTabs {
         Self::of(
             (PanelSide::Objects, "Objects", "Objects"),
             (PanelSide::Inspector, "Inspect", "Inspector"),
-            PanelSide::Objects,
         )
     }
 
@@ -126,7 +124,6 @@ impl WorkspacePanelTabs {
         Self::of(
             (PanelSide::Inspector, "Inspect", "Layout inspector"),
             (PanelSide::Objects, "Board", "Layout board"),
-            PanelSide::Inspector,
         )
     }
 
@@ -134,7 +131,6 @@ impl WorkspacePanelTabs {
         Self::of(
             (PanelSide::Inspector, "Wiring", "PCB wiring"),
             (PanelSide::Objects, "Nets", "PCB nets"),
-            PanelSide::Inspector,
         )
     }
 
@@ -142,7 +138,6 @@ impl WorkspacePanelTabs {
         Self::of(
             (PanelSide::Objects, "Catalog", "Parts catalog"),
             (PanelSide::Inspector, "Customize", "Parts customization"),
-            PanelSide::Objects,
         )
     }
 
@@ -150,7 +145,6 @@ impl WorkspacePanelTabs {
         Self::of(
             (PanelSide::Inspector, "Bindings", "Keymap bindings"),
             (PanelSide::Objects, "Layers", "Keymap layers"),
-            PanelSide::Inspector,
         )
     }
 
@@ -158,7 +152,6 @@ impl WorkspacePanelTabs {
         Self::of(
             (PanelSide::Inspector, "Style", "Keycap style"),
             (PanelSide::Objects, "Fit", "Keycap fit"),
-            PanelSide::Inspector,
         )
     }
 
@@ -166,16 +159,11 @@ impl WorkspacePanelTabs {
         Self::of(
             (PanelSide::Inspector, "Settings", "Case settings"),
             (PanelSide::Objects, "Case parts", "Case parts"),
-            PanelSide::Inspector,
         )
     }
 
     pub const fn slot_for(self, side: PanelSide) -> PanelTabSlot {
-        if self.tabs[0].side as u8 == side as u8 {
-            self.tabs[0]
-        } else {
-            self.tabs[1]
-        }
+        self.tabs[self.slot_index(side)]
     }
 
     pub const fn slot_index(self, side: PanelSide) -> usize {
@@ -201,8 +189,7 @@ pub enum PanelMode {
 impl PanelMode {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "pinned" => Some(Self::Pinned),
-            "autohide" => Some(Self::Pinned),
+            "pinned" | "autohide" => Some(Self::Pinned),
             "collapsed" => Some(Self::Collapsed),
             _ => None,
         }

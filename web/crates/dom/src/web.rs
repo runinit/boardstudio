@@ -403,23 +403,33 @@ pub fn observe_mutations(
     })
 }
 
+fn local_storage() -> Result<web_sys::Storage, super::StorageError> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .ok_or(super::StorageError)
+}
+
 /// Fallible `localStorage` read: `Err` when storage is missing or throws, so
 /// callers can raise the preference-storage warning.
 pub fn storage_get_checked(key: &str) -> Result<Option<String>, super::StorageError> {
-    let storage = web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .ok_or(super::StorageError)?;
-    storage.get_item(key).map_err(|_| super::StorageError)
+    local_storage()?
+        .get_item(key)
+        .map_err(|_| super::StorageError)
 }
 
 /// Fallible `localStorage` write: `Err` when storage is missing or throws.
 pub fn storage_set_checked(key: &str, value: &str) -> Result<(), super::StorageError> {
-    let storage = web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .ok_or(super::StorageError)?;
-    storage
+    local_storage()?
         .set_item(key, value)
         .map_err(|_| super::StorageError)
+}
+
+pub fn storage_get(key: &str) -> Option<String> {
+    storage_get_checked(key).ok().flatten()
+}
+
+pub fn storage_set(key: &str, value: &str) {
+    let _ = storage_set_checked(key, value);
 }
 
 /// Bounding client rect as `(x, y, width, height)`.
@@ -463,20 +473,6 @@ pub fn svg_point(element: &Element, client_x: f64, client_y: f64) -> Option<(f64
 pub fn query(selector: &str) -> Option<Element> {
     let document = web_sys::window()?.document()?;
     document.query_selector(selector).ok()?.map(Element)
-}
-
-pub fn storage_get(key: &str) -> Option<String> {
-    let window = web_sys::window()?;
-    let storage = window.local_storage().ok()??;
-    storage.get_item(key).ok()?
-}
-
-pub fn storage_set(key: &str, value: &str) {
-    if let Some(window) = web_sys::window()
-        && let Ok(Some(storage)) = window.local_storage()
-    {
-        let _ = storage.set_item(key, value);
-    }
 }
 
 fn page_location() -> Result<web_sys::Location, String> {
@@ -533,14 +529,7 @@ pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn prefers_reduced_motion() -> bool {
-    web_sys::window()
-        .and_then(|window| {
-            window
-                .match_media("(prefers-reduced-motion: reduce)")
-                .ok()
-                .flatten()
-        })
-        .is_some_and(|query| query.matches())
+    match_media("(prefers-reduced-motion: reduce)")
 }
 
 /// `crypto.randomUUID()` when the browser offers it; `None` otherwise.
