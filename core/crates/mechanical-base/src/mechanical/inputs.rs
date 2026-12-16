@@ -482,28 +482,8 @@ fn placed_battery(
     instance_id: Option<&str>,
     fit: Option<&super::placement::BatteryFit>,
 ) -> Option<MechanicalBattery> {
-    let mut projected = document.clone();
-    projected.physical_instance_id = instance_id.map(str::to_owned);
+    let mut projected = physical_document(document, &configuration.board_id, flipped, instance_id);
     projected.mechanical = Some(configuration.clone());
-    if flipped {
-        mirror_document_parts(&mut projected, document, &configuration.board_id);
-        for reference in &mut projected.board_references {
-            if reference.board_id == configuration.board_id {
-                reference.enabled = false;
-            }
-        }
-        projected.mirrored_pairs.clear();
-    } else {
-        // Match `effective_document_with_contours`: preserve `SameBoardLayout`
-        // mirror pairs so `gasket_board_outline` keeps the split axis instead of
-        // bridging split halves into one contour during battery search.
-        projected.mirrored_pairs.retain(|pair| {
-            matches!(
-                pair.destination,
-                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(_)
-            )
-        });
-    }
     super::outline_prep::preview_automatic_battery(&projected, configuration, contours, fit)
 }
 
@@ -577,9 +557,13 @@ pub fn effective_document_with_contours(
         recomputed = board_contours(document, &cache).0;
         &recomputed
     };
-    let mut effective = document.clone();
     let flipped = instance.is_some_and(|instance| instance.flipped);
-    effective.physical_instance_id = instance.map(|instance| instance.id.clone());
+    let mut effective = physical_document(
+        document,
+        &board_id,
+        flipped,
+        instance.map(|instance| instance.id.as_str()),
+    );
     let contours = match effective_inputs_base(document, per_board, target, false) {
         Ok(inputs) => {
             effective.mechanical_auto = inputs.automatic;
@@ -598,22 +582,29 @@ pub fn effective_document_with_contours(
         }
     };
 
+    Ok((effective, contours))
+}
+
+fn physical_document(
+    document: &ProjectDoc,
+    board_id: &str,
+    flipped: bool,
+    instance_id: Option<&str>,
+) -> ProjectDoc {
+    let mut effective = document.clone();
+    effective.physical_instance_id = instance_id.map(str::to_owned);
     if flipped {
-        mirror_document_parts(&mut effective, document, &board_id);
+        mirror_document_parts(&mut effective, document, board_id);
         for reference in &mut effective.board_references {
             if reference.board_id == board_id {
                 reference.enabled = false;
             }
         }
-    }
 
-    // Preserve `SameBoardLayout` mirror pairs on non-flipped effective documents
-    // so downstream `PartEnvelope` outline recomputation (such as separating
-    // pre-tab base contours from PCB gasket tabs) retains the split axis and does
-    // not bridge the two halves into one contour.
-    if flipped {
         effective.mirrored_pairs.clear();
     } else {
+        // Keep the SameBoardLayout split axis for PartEnvelope recomputation
+        // so both battery search and assembly preserve separate half contours.
         effective.mirrored_pairs.retain(|pair| {
             matches!(
                 pair.destination,
@@ -621,5 +612,5 @@ pub fn effective_document_with_contours(
             )
         });
     }
-    Ok((effective, contours))
+    effective
 }
