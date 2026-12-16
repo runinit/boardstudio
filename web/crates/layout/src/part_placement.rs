@@ -28,7 +28,7 @@ use boardstudio_model::model::{
     EditOperation, MatrixAssembly, MatrixCell, Part, PartDefinition, PartKind, ProjectDoc, Vec2,
 };
 use boardstudio_web_catalogue::matrix_input::matrix_input_available;
-use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext, matrix_visible_on_board};
+use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext, matrices_on_board};
 use boardstudio_web_ui_model::{AppStore, Workspace};
 use dioxus::prelude::{Memo, ReadableExt, use_memo};
 use plan::placement_operation_for_intent;
@@ -234,17 +234,10 @@ pub fn selected_key_component_operation(
     else {
         return Err("Select a matrix key before applying this component.".into());
     };
-    let mut matrix = accepted
-        .matrices
-        .iter()
-        .find(|m| {
-            m.id == *matrix_id && matrix_visible_on_board(accepted, &scope.board_id, matrix_id)
-        })
-        .filter(|m| {
-            m.board_id.as_deref().is_none_or(|id| id == scope.board_id)
-                && *row < m.rows
-                && *column < m.columns
-        })
+    let mut matrix = matrices_on_board(accepted, &scope.board_id)
+        .into_iter()
+        .find(|m| m.id == *matrix_id)
+        .filter(|m| *row < m.rows && *column < m.columns)
         .cloned()
         .ok_or_else(|| "The selected matrix key is no longer available.".to_string())?;
     let mut cell = matrix

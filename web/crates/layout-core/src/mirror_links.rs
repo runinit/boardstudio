@@ -4,7 +4,7 @@
 //! carries `mirror_link` (pointing at its source), and the source layout is
 //! referenced back by the linked layout's `source_id`.
 use boardstudio_model::model::{Layout, ProjectDoc};
-use boardstudio_web_ui_model::tree::matrix_visible_on_board;
+use boardstudio_web_ui_model::tree::matrices_on_board;
 
 /// Find the layout that owns `matrix_id` on `board_id`.
 pub fn layout_for_matrix<'a>(
@@ -54,11 +54,7 @@ pub fn matrix_is_linked(layouts: &[Layout], board_id: &str, matrix_id: &str) -> 
 /// (including matrices that have no `Layout` yet).
 pub fn unlinked_board_matrices(document: &ProjectDoc, board_id: &str) -> Vec<(String, String)> {
     let mut options = Vec::new();
-    for matrix in document
-        .matrices
-        .iter()
-        .filter(|matrix| matrix_visible_on_board(document, board_id, &matrix.id))
-    {
+    for matrix in matrices_on_board(document, board_id) {
         if !matrix_is_linked(&document.layouts, board_id, &matrix.id) {
             options.push((
                 matrix.id.clone(),

@@ -194,12 +194,6 @@ pub fn matrices_on_board<'a>(document: &'a ProjectDoc, board_id: &str) -> Vec<&'
     visible_matrices(document, board_id, &board_parts)
 }
 
-pub fn matrix_visible_on_board(document: &ProjectDoc, board_id: &str, matrix_id: &str) -> bool {
-    matrices_on_board(document, board_id)
-        .iter()
-        .any(|matrix| matrix.id == matrix_id)
-}
-
 pub fn default_disclosures(document: &ProjectDoc, board_id: &str) -> BTreeSet<String> {
     let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
         return BTreeSet::new();
@@ -1120,13 +1114,9 @@ fn matrix_for_board<'a>(
     board: &Board,
     matrix_id: &str,
 ) -> Option<(&'a Matrix, &'a MatrixScene)> {
-    let item = document
-        .matrices
-        .iter()
+    let item = matrices_on_board(document, &board.id)
+        .into_iter()
         .find(|matrix| matrix.id == matrix_id)?;
-    if !matrix_visible_on_board(document, &board.id, matrix_id) {
-        return None;
-    }
     let projected = scene
         .matrix_scenes
         .iter()

@@ -1,13 +1,13 @@
 //! Shared selection/tree types and helpers used across `objects` and `workspace`.
 use crate::runtime::Runtime;
-use boardstudio_application::{ReadModel, Scope, SelectionMode};
+use boardstudio_application::{Scope, SelectionMode};
 use boardstudio_web_layout_core::mirror_links;
-use boardstudio_web_ui_model::tree;
 use boardstudio_web_ui_shared::dom;
 use dioxus::prelude::*;
 
 pub use boardstudio_web_ui_model::tree::{
-    ScopedTreeContext, TreeContext, TreeNudgeRequest, matrix_visible_on_board,
+    ScopedTreeContext, TreeContext, TreeNudgeRequest, component_context_for_finding_part,
+    context_for_cell, context_for_part, context_label, matrix_id_for_context, resolve_selection,
 };
 /// Keep Space activation on controls from starting canvas pan: native control
 /// activation must not become the canvas's Space-pan shortcut.
@@ -29,47 +29,6 @@ pub struct TreeSelectRequest {
     pub context: TreeContext,
     pub mode: SelectionMode,
     pub outline_action: Option<crate::outline_lifecycle::OutlineAction>,
-}
-
-pub fn resolve_selection(model: &ReadModel, context: &TreeContext) -> Option<Vec<String>> {
-    tree::resolve_selection(model, context)
-}
-
-pub fn context_for_part(model: &ReadModel, part_id: &str) -> Option<TreeContext> {
-    tree::context_for_part(model, part_id)
-}
-
-pub fn component_context_for_finding_part(model: &ReadModel, part_id: &str) -> Option<TreeContext> {
-    tree::component_context_for_finding_part(model, part_id)
-}
-
-pub fn context_for_cell(
-    model: &ReadModel,
-    matrix_id: &str,
-    row: u32,
-    column: u32,
-) -> Option<TreeContext> {
-    tree::context_for_cell(model, matrix_id, row, column)
-}
-
-/// The matrix a tree selection belongs to, when it names one. Matrix, row,
-/// column, key and component selections all carry their matrix identity.
-pub fn matrix_id_for_context(context: &TreeContext) -> Option<&str> {
-    match context {
-        TreeContext::Matrix { matrix_id }
-        | TreeContext::Row { matrix_id, .. }
-        | TreeContext::Column { matrix_id, .. }
-        | TreeContext::Key { matrix_id, .. } => Some(matrix_id),
-        TreeContext::Component {
-            matrix_id: Some(matrix_id),
-            ..
-        } => Some(matrix_id),
-        _ => None,
-    }
-}
-
-pub fn context_label(model: &ReadModel, context: &TreeContext) -> Option<String> {
-    tree::context_label(model, context)
 }
 
 pub(super) fn focus_add_object() {
