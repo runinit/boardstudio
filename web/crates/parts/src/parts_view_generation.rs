@@ -76,40 +76,27 @@ mod tests {
 
         let mut workspace = probe.workspace.borrow().unwrap();
         let generation = probe.generation.borrow().unwrap();
-        assert_eq!(
-            *generation.peek(),
-            1,
-            "initial workspace owner is observed once"
-        );
-        settle(&mut dom).await;
-        assert_eq!(
-            *generation.peek(),
-            1,
-            "generation writes do not rerun the effect"
-        );
-
-        workspace.set(Workspace::Layout);
-        settle(&mut dom).await;
-        assert_eq!(
-            *generation.peek(),
-            2,
-            "one workspace transition advances once"
-        );
-        settle(&mut dom).await;
-        assert_eq!(
-            *generation.peek(),
-            2,
-            "settled workspace does not advance again"
-        );
-
-        workspace.set(Workspace::Parts);
-        settle(&mut dom).await;
-        assert_eq!(
-            *generation.peek(),
-            3,
-            "returning to Parts is another transition"
-        );
-        settle(&mut dom).await;
-        assert_eq!(*generation.peek(), 3);
+        for (next, expected, message) in [
+            (None, 1, "initial workspace owner is observed once"),
+            (None, 1, "generation writes do not rerun the effect"),
+            (
+                Some(Workspace::Layout),
+                2,
+                "one workspace transition advances once",
+            ),
+            (None, 2, "settled workspace does not advance again"),
+            (
+                Some(Workspace::Parts),
+                3,
+                "returning to Parts is another transition",
+            ),
+            (None, 3, "settled return does not advance again"),
+        ] {
+            if let Some(next) = next {
+                workspace.set(next);
+            }
+            settle(&mut dom).await;
+            assert_eq!(*generation.peek(), expected, "{message}");
+        }
     }
 }

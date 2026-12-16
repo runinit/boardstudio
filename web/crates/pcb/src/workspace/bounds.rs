@@ -42,6 +42,25 @@ mod tests {
     };
     use std::sync::Arc;
 
+    fn part(id: &str, reference: &str, x: f64, y: f64) -> Part {
+        Part {
+            id: id.into(),
+            definition_id: "sw".into(),
+            reference: reference.into(),
+            pose: Pose2 {
+                at: Vec2 { x, y },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
     #[test]
     fn pcb_bounds_combines_board_contours_and_transformed_member_parts() {
         let mut doc = ProjectDoc::empty("doc-1", "PCB Bounds");
@@ -55,38 +74,9 @@ mod tests {
             traces: vec![],
             vias: vec![],
         });
-        doc.parts.push(Part {
-            id: "p1".into(),
-            definition_id: "sw".into(),
-            reference: "SW1".into(),
-            pose: Pose2 {
-                at: Vec2 { x: 1.0, y: 2.0 },
-                rotation: 0.0,
-            },
-            side: Side::Front,
-            keycap: None,
-            outline: None,
-            anchor: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        });
-        doc.parts.push(Part {
-            id: "other-board-part".into(),
-            definition_id: "sw".into(),
-            reference: "SW2".into(),
-            pose: Pose2 {
-                at: Vec2 { x: 500.0, y: 500.0 },
-                rotation: 0.0,
-            },
-            side: Side::Front,
-            keycap: None,
-            outline: None,
-            anchor: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        });
+        doc.parts.push(part("p1", "SW1", 1.0, 2.0));
+        doc.parts
+            .push(part("other-board-part", "SW2", 500.0, 500.0));
         let mut scene: SceneDelta = serde_json::from_value(serde_json::json!({
             "revision": 0, "transactionId": "bounds", "changedIds": [],
             "transforms": [], "matrixScenes": [], "contours": [],

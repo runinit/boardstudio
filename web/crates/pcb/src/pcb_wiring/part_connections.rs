@@ -226,20 +226,29 @@ mod tests {
             .collect()
     }
 
+    fn assign_pads(
+        document: &ProjectDoc,
+        part_id: &str,
+        generator_source: bool,
+        pad_ids: &[&str],
+        net_id: &str,
+    ) -> Result<ProjectDoc, String> {
+        propose(
+            document,
+            "left",
+            part_id,
+            generator_source,
+            PartNetIntent::AssignPads {
+                pad_ids: pad_ids.iter().map(|id| id.to_string()).collect(),
+                net_id: Some(net_id.to_owned()),
+            },
+        )
+    }
+
     #[test]
     fn terminal_mapping_moves_only_target_pins_and_preserves_other_boards() {
         let before = fixture();
-        let proposal = propose(
-            &before,
-            "left",
-            "left-J2",
-            false,
-            PartNetIntent::AssignPads {
-                pad_ids: vec!["r1".into(), "r2".into()],
-                net_id: Some("net-power".into()),
-            },
-        )
-        .unwrap();
+        let proposal = assign_pads(&before, "left-J2", false, &["r1", "r2"], "net-power").unwrap();
 
         assert_eq!(
             pin_pairs(&proposal, "net-rx"),
@@ -291,33 +300,9 @@ mod tests {
     fn mapping_rejects_hidden_or_inherited_targets() {
         let before = fixture();
         for pad_id in ["npth", "blank", "not-a-pad"] {
-            assert!(
-                propose(
-                    &before,
-                    "left",
-                    "left-J2",
-                    false,
-                    PartNetIntent::AssignPads {
-                        pad_ids: vec![pad_id.into()],
-                        net_id: Some("net-rx".into()),
-                    },
-                )
-                .is_err()
-            );
+            assert!(assign_pads(&before, "left-J2", false, &[pad_id], "net-rx").is_err());
         }
-        assert!(
-            propose(
-                &before,
-                "left",
-                "left-SW1",
-                false,
-                PartNetIntent::AssignPads {
-                    pad_ids: vec!["r1".into()],
-                    net_id: Some("net-rx".into()),
-                },
-            )
-            .is_err()
-        );
+        assert!(assign_pads(&before, "left-SW1", false, &["r1"], "net-rx").is_err());
     }
 
     #[test]
@@ -333,17 +318,7 @@ mod tests {
         document.parts[0].definition_id = "project-owned-connector".into();
 
         assert!(
-            propose(
-                &document,
-                "left",
-                "left-J2",
-                true,
-                PartNetIntent::AssignPads {
-                    pad_ids: vec!["signal".into()],
-                    net_id: Some("net-power".into()),
-                },
-            )
-            .is_err(),
+            assign_pads(&document, "left-J2", true, &["signal"], "net-power").is_err(),
             "recognized generator source hides standalone pads even with a project-owned ID"
         );
 
@@ -351,17 +326,7 @@ mod tests {
         document.definitions[0].generator = None;
         document.parts[0].definition_id = "generator:project-connector".into();
         assert!(
-            propose(
-                &document,
-                "left",
-                "left-J2",
-                false,
-                PartNetIntent::AssignPads {
-                    pad_ids: vec!["signal".into()],
-                    net_id: Some("net-power".into()),
-                },
-            )
-            .is_ok(),
+            assign_pads(&document, "left-J2", false, &["signal"], "net-power").is_ok(),
             "an generator-looking ID without a supported generator source keeps ordinary pads editable"
         );
     }
@@ -369,37 +334,13 @@ mod tests {
     #[test]
     fn mapping_rejects_net_from_another_board() {
         let before = fixture();
-        assert!(
-            propose(
-                &before,
-                "left",
-                "left-J2",
-                false,
-                PartNetIntent::AssignPads {
-                    pad_ids: vec!["signal".into()],
-                    net_id: Some("right-net".into()),
-                },
-            )
-            .is_err()
-        );
+        assert!(assign_pads(&before, "left-J2", false, &["signal"], "right-net").is_err());
     }
 
     #[test]
     fn legacy_net_with_selected_board_part_pin_is_selectable() {
         let mut before = fixture();
         before.boards[0].net_ids.retain(|id| id != "net-power");
-        assert!(
-            propose(
-                &before,
-                "left",
-                "left-J2",
-                false,
-                PartNetIntent::AssignPads {
-                    pad_ids: vec!["signal".into()],
-                    net_id: Some("net-power".into()),
-                },
-            )
-            .is_ok()
-        );
+        assert!(assign_pads(&before, "left-J2", false, &["signal"], "net-power").is_ok());
     }
 }

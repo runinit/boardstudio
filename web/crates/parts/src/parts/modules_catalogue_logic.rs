@@ -128,6 +128,16 @@ mod tests {
         .unwrap()
     }
 
+    fn index_entry(id: &str, row: &str, variant: &str) -> ModuleIndexEntry {
+        let short = id.rsplit('/').next().unwrap_or(id);
+        ModuleIndexEntry {
+            id: id.into(),
+            row: row.into(),
+            asset: format!("assets/modules/{short}.json"),
+            variant: variant.into(),
+        }
+    }
+
     #[test]
     fn module_catalogue_refresh_projects_the_accepted_definition_over_cached_source() {
         let bundled = ModuleEntry {
@@ -136,24 +146,9 @@ mod tests {
             source: EntrySource::Bundled,
         };
         let index = [
-            ModuleIndexEntry {
-                id: "module/test".into(),
-                row: "test".into(),
-                asset: "assets/modules/test.json".into(),
-                variant: "bundled variant".into(),
-            },
-            ModuleIndexEntry {
-                id: "module/sibling".into(),
-                row: "test".into(),
-                asset: "assets/modules/sibling.json".into(),
-                variant: "sibling variant".into(),
-            },
-            ModuleIndexEntry {
-                id: "module/other".into(),
-                row: "other".into(),
-                asset: "assets/modules/other.json".into(),
-                variant: "other variant".into(),
-            },
+            index_entry("module/test", "test", "bundled variant"),
+            index_entry("module/sibling", "test", "sibling variant"),
+            index_entry("module/other", "other", "other variant"),
         ];
         let mut accepted = definition("accepted");
         accepted.variant = "edited variant".into();

@@ -564,7 +564,7 @@ pub(crate) mod ui {
                                             (super::LibrarySocketChoice::AssemblyCustom, "Custom assembly".to_owned()),
                                         ],
                                         on_commit: move |choice: super::LibrarySocketChoice| {
-                                            draft.with_mut(|profile| profile.socket = choice.to_socket(socket_draft, profile.socket));
+                                            commit_socket(draft, choice, socket_draft);
                                         },
                                     }
                                     if socket_choice == super::LibrarySocketChoice::Custom {
@@ -576,12 +576,14 @@ pub(crate) mod ui {
                                             step: Some(0.5),
                                             disabled_reason: read_only.clone(),
                                             on_commit: move |height| {
-                                                draft.with_mut(|profile| {
-                                                    profile.socket = super::LibrarySocketChoice::Custom.to_socket(
-                                                        super::LibrarySocketDraft { height_mm: height, ..socket_draft },
-                                                        profile.socket,
-                                                    );
-                                                });
+                                                commit_socket(
+                                                    draft,
+                                                    super::LibrarySocketChoice::Custom,
+                                                    super::LibrarySocketDraft {
+                                                        height_mm: height,
+                                                        ..socket_draft
+                                                    },
+                                                );
                                             },
                                         }
                                     }
@@ -592,12 +594,11 @@ pub(crate) mod ui {
                                             disabled_reason: read_only.clone(),
                                             options: boardstudio_web_ui_model::socket::pin_options(),
                                             on_commit: move |pin: McuPinPreset| {
-                                                draft.with_mut(|profile| {
-                                                    profile.socket = socket_choice.to_socket(
-                                                        super::LibrarySocketDraft { pin, ..socket_draft },
-                                                        profile.socket,
-                                                    );
-                                                });
+                                                commit_socket(
+                                                    draft,
+                                                    socket_choice,
+                                                    super::LibrarySocketDraft { pin, ..socket_draft },
+                                                );
                                             },
                                         }
                                     }
@@ -610,12 +611,14 @@ pub(crate) mod ui {
                                             step: Some(0.1),
                                             disabled_reason: read_only.clone(),
                                             on_commit: move |housing| {
-                                                draft.with_mut(|profile| {
-                                                    profile.socket = super::LibrarySocketChoice::AssemblyCustom.to_socket(
-                                                        super::LibrarySocketDraft { housing_mm: housing, ..socket_draft },
-                                                        profile.socket,
-                                                    );
-                                                });
+                                                commit_socket(
+                                                    draft,
+                                                    super::LibrarySocketChoice::AssemblyCustom,
+                                                    super::LibrarySocketDraft {
+                                                        housing_mm: housing,
+                                                        ..socket_draft
+                                                    },
+                                                );
                                             },
                                         }
                                         NumericField {
@@ -626,12 +629,14 @@ pub(crate) mod ui {
                                             step: Some(0.1),
                                             disabled_reason: read_only.clone(),
                                             on_commit: move |datum| {
-                                                draft.with_mut(|profile| {
-                                                    profile.socket = super::LibrarySocketChoice::AssemblyCustom.to_socket(
-                                                        super::LibrarySocketDraft { datum_mm: datum, ..socket_draft },
-                                                        profile.socket,
-                                                    );
-                                                });
+                                                commit_socket(
+                                                    draft,
+                                                    super::LibrarySocketChoice::AssemblyCustom,
+                                                    super::LibrarySocketDraft {
+                                                        datum_mm: datum,
+                                                        ..socket_draft
+                                                    },
+                                                );
                                             },
                                         }
                                     }
@@ -725,6 +730,31 @@ pub(crate) mod ui {
         )
     }
 
+    /// Commit a socket-draft edit for the selected socket choice.
+    fn commit_socket(
+        mut draft: Signal<MechanicalPartProfile>,
+        choice: LibrarySocketChoice,
+        socket_draft: LibrarySocketDraft,
+    ) {
+        draft.with_mut(|profile| {
+            profile.socket = choice.to_socket(socket_draft, profile.socket);
+        });
+    }
+
+    /// Apply a contact-group edit to the customized socket layout draft, if any.
+    fn edit_socket_layout(
+        mut draft: Signal<MechanicalPartProfile>,
+        edit: impl FnOnce(&SocketLayout) -> Option<SocketLayout>,
+    ) {
+        draft.with_mut(|profile| {
+            if let Some(layout) = profile.socket_layout.clone()
+                && let Some(next) = edit(&layout)
+            {
+                profile.socket_layout = Some(next);
+            }
+        });
+    }
+
     /// Socket contact-group editor: read-only effective groups with a
     /// customize action, or explicit per-group construction, requirement,
     /// population and pad membership once customized.
@@ -795,12 +825,8 @@ pub(crate) mod ui {
                                 on_commit: {
                                     let group_id = group.id.clone();
                                     move |value: SocketConstruction| {
-                                        draft.with_mut(|profile| {
-                                            if let Some(layout) = profile.socket_layout.clone() {
-                                                profile.socket_layout = Some(set_group_construction(
-                                                    &layout, &group_id, value,
-                                                ));
-                                            }
+                                        edit_socket_layout(draft, |layout| {
+                                            Some(set_group_construction(layout, &group_id, value))
                                         });
                                     }
                                 },
@@ -816,12 +842,8 @@ pub(crate) mod ui {
                                 on_commit: {
                                     let group_id = group.id.clone();
                                     move |value: SocketRequirement| {
-                                        draft.with_mut(|profile| {
-                                            if let Some(layout) = profile.socket_layout.clone() {
-                                                profile.socket_layout = Some(set_group_requirement(
-                                                    &layout, &group_id, value,
-                                                ));
-                                            }
+                                        edit_socket_layout(draft, |layout| {
+                                            Some(set_group_requirement(layout, &group_id, value))
                                         });
                                     }
                                 },
@@ -837,14 +859,10 @@ pub(crate) mod ui {
                                 on_commit: {
                                     let group_id = group.id.clone();
                                     move |value: f64| {
-                                        draft.with_mut(|profile| {
-                                            if let Some(layout) = profile.socket_layout.clone() {
-                                                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                                                let count = value.round().max(0.0) as u32;
-                                                profile.socket_layout = Some(set_group_populated(
-                                                    &layout, &group_id, count,
-                                                ));
-                                            }
+                                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                                        let count = value.round().max(0.0) as u32;
+                                        edit_socket_layout(draft, |layout| {
+                                            Some(set_group_populated(layout, &group_id, count))
                                         });
                                     }
                                 },
@@ -865,12 +883,8 @@ pub(crate) mod ui {
                                         onclick: {
                                             let (group_id, pad_id) = (group.id.clone(), pad_id.clone());
                                             move |_| {
-                                                draft.with_mut(|profile| {
-                                                    if let Some(layout) = profile.socket_layout.clone()
-                                                        && let Some(next) = remove_pad_from_group(&layout, &group_id, &pad_id)
-                                                    {
-                                                        profile.socket_layout = Some(next);
-                                                    }
+                                                edit_socket_layout(draft, |layout| {
+                                                    remove_pad_from_group(layout, &group_id, &pad_id)
                                                 });
                                             }
                                         },
@@ -896,12 +910,8 @@ pub(crate) mod ui {
                                             .iter()
                                             .find(|pad| pad.id == pad_id)
                                         {
-                                            draft.with_mut(|profile| {
-                                                if let Some(layout) = profile.socket_layout.clone()
-                                                    && let Some(next) = add_pad_to_group(&layout, &group_id, pad)
-                                                {
-                                                    profile.socket_layout = Some(next);
-                                                }
+                                            edit_socket_layout(draft, |layout| {
+                                                add_pad_to_group(layout, &group_id, pad)
                                             });
                                         }
                                     }
@@ -915,11 +925,8 @@ pub(crate) mod ui {
                                 onclick: {
                                     let group_id = group.id.clone();
                                     move |_| {
-                                        draft.with_mut(|profile| {
-                                            if let Some(layout) = profile.socket_layout.clone() {
-                                                profile.socket_layout =
-                                                    Some(remove_group(&layout, &group_id));
-                                            }
+                                        edit_socket_layout(draft, |layout| {
+                                            Some(remove_group(layout, &group_id))
                                         });
                                     }
                                 },
@@ -934,16 +941,11 @@ pub(crate) mod ui {
                             onclick: {
                                 let pads_definition = definition.clone();
                                 move |_| {
-                                    draft.with_mut(|profile| {
-                                        if let Some(layout) = profile.socket_layout.clone()
-                                            && let Some(pad) = ungrouped_pads(&pads_definition, &layout)
-                                                .into_iter()
-                                                .next()
-                                            && let Some(next) =
-                                                add_group_for_pad(&layout, &next_group_id(&layout), pad)
-                                        {
-                                            profile.socket_layout = Some(next);
-                                        }
+                                    edit_socket_layout(draft, |layout| {
+                                        let pad = ungrouped_pads(&pads_definition, layout)
+                                            .into_iter()
+                                            .next()?;
+                                        add_group_for_pad(layout, &next_group_id(layout), pad)
                                     });
                                 }
                             },
@@ -958,6 +960,37 @@ pub(crate) mod ui {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// One USB-cable dimension field committing through [`update_cable`].
+    #[allow(clippy::too_many_arguments)]
+    fn cable_numeric_field(
+        label: &'static str,
+        value: f64,
+        step: f64,
+        read_only: Option<String>,
+        shown: Vec<PortInterface>,
+        interface_id: String,
+        mut ports: Signal<Option<Vec<PortInterface>>>,
+        edit: impl Fn(&mut CableAccessSpec, f64) + 'static,
+    ) -> Element {
+        rsx! {
+            NumericField {
+                label: label.to_owned(),
+                unit: "mm",
+                value,
+                min: Some(0.1),
+                step: Some(step),
+                disabled_reason: read_only,
+                on_commit: move |value: f64| {
+                    if let Some(next) = update_cable(&shown, &interface_id, |cable| {
+                        edit(cable, value);
+                    }) {
+                        ports.set(Some(next));
+                    }
+                },
             }
         }
     }
@@ -1027,90 +1060,58 @@ pub(crate) mod ui {
                             }
                         }
                         if let Some(cable) = row.interface.cable_access {
-                            NumericField {
-                                label: "Plug nose width",
-                                unit: "mm",
-                                value: cable.plug_nose_width_mm,
-                                min: Some(0.1),
-                                step: Some(0.1),
-                                disabled_reason: read_only.clone(),
-                                on_commit: {
-                                    let (interface_id, shown) =
-                                        (row.interface.id.clone(), shown_ports.clone());
-                                    move |value: f64| {
-                                        if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                                            cable.plug_nose_width_mm = value;
-                                        }) {
-                                            ports.set(Some(next));
-                                        }
-                                    }
+                            {cable_numeric_field(
+                                "Plug nose width",
+                                cable.plug_nose_width_mm,
+                                0.1,
+                                read_only.clone(),
+                                shown_ports.clone(),
+                                row.interface.id.clone(),
+                                ports,
+                                |cable, value| cable.plug_nose_width_mm = value,
+                            )}
+                            {cable_numeric_field(
+                                "Plug nose height",
+                                cable.plug_nose_height_mm,
+                                0.1,
+                                read_only.clone(),
+                                shown_ports.clone(),
+                                row.interface.id.clone(),
+                                ports,
+                                |cable, value| cable.plug_nose_height_mm = value,
+                            )}
+                            {cable_numeric_field(
+                                "Overmold width",
+                                cable.effective_overmold_mm().0,
+                                0.1,
+                                read_only.clone(),
+                                shown_ports.clone(),
+                                row.interface.id.clone(),
+                                ports,
+                                |cable, value| {
+                                    let (_, height) = cable.effective_overmold_mm();
+                                    cable.overmold = Some(CableOvermoldSpec {
+                                        width_mm: value,
+                                        height_mm: height,
+                                    });
                                 },
-                            }
-                            NumericField {
-                                label: "Plug nose height",
-                                unit: "mm",
-                                value: cable.plug_nose_height_mm,
-                                min: Some(0.1),
-                                step: Some(0.1),
-                                disabled_reason: read_only.clone(),
-                                on_commit: {
-                                    let (interface_id, shown) =
-                                        (row.interface.id.clone(), shown_ports.clone());
-                                    move |value: f64| {
-                                        if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                                            cable.plug_nose_height_mm = value;
-                                        }) {
-                                            ports.set(Some(next));
-                                        }
-                                    }
+                            )}
+                            {cable_numeric_field(
+                                "Overmold height",
+                                cable.effective_overmold_mm().1,
+                                0.1,
+                                read_only.clone(),
+                                shown_ports.clone(),
+                                row.interface.id.clone(),
+                                ports,
+                                |cable, value| {
+                                    let (width, _) = cable.effective_overmold_mm();
+                                    cable.overmold = Some(CableOvermoldSpec {
+                                        width_mm: width,
+                                        height_mm: value,
+                                    });
                                 },
-                            }
-                            NumericField {
-                                label: "Overmold width",
-                                unit: "mm",
-                                value: cable.effective_overmold_mm().0,
-                                min: Some(0.1),
-                                step: Some(0.1),
-                                disabled_reason: read_only.clone(),
-                                on_commit: {
-                                    let (interface_id, shown) =
-                                        (row.interface.id.clone(), shown_ports.clone());
-                                    move |value: f64| {
-                                        if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                                            let (_, height) = cable.effective_overmold_mm();
-                                            cable.overmold = Some(CableOvermoldSpec {
-                                                width_mm: value,
-                                                height_mm: height,
-                                            });
-                                        }) {
-                                            ports.set(Some(next));
-                                        }
-                                    }
-                                },
-                            }
-                            NumericField {
-                                label: "Overmold height",
-                                unit: "mm",
-                                value: cable.effective_overmold_mm().1,
-                                min: Some(0.1),
-                                step: Some(0.1),
-                                disabled_reason: read_only.clone(),
-                                on_commit: {
-                                    let (interface_id, shown) =
-                                        (row.interface.id.clone(), shown_ports.clone());
-                                    move |value: f64| {
-                                        if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                                            let (width, _) = cable.effective_overmold_mm();
-                                            cable.overmold = Some(CableOvermoldSpec {
-                                                width_mm: width,
-                                                height_mm: value,
-                                            });
-                                        }) {
-                                            ports.set(Some(next));
-                                        }
-                                    }
-                                },
-                            }
+                            )}
                             if cable.overmold.is_some() {
                                 Button {
                                     variant: ButtonVariant::Secondary,
@@ -1128,44 +1129,26 @@ pub(crate) mod ui {
                                     "Reset overmold to default"
                                 }
                             }
-                            NumericField {
-                                label: "Seating offset",
-                                unit: "mm",
-                                value: cable.seating_offset_mm,
-                                min: Some(0.1),
-                                step: Some(0.1),
-                                disabled_reason: read_only.clone(),
-                                on_commit: {
-                                    let (interface_id, shown) =
-                                        (row.interface.id.clone(), shown_ports.clone());
-                                    move |value: f64| {
-                                        if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                                            cable.seating_offset_mm = value;
-                                        }) {
-                                            ports.set(Some(next));
-                                        }
-                                    }
-                                },
-                            }
-                            NumericField {
-                                label: "Max recess",
-                                unit: "mm",
-                                value: cable.max_recess_mm,
-                                min: Some(0.1),
-                                step: Some(0.5),
-                                disabled_reason: read_only.clone(),
-                                on_commit: {
-                                    let (interface_id, shown) =
-                                        (row.interface.id.clone(), shown_ports.clone());
-                                    move |value: f64| {
-                                        if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                                            cable.max_recess_mm = value;
-                                        }) {
-                                            ports.set(Some(next));
-                                        }
-                                    }
-                                },
-                            }
+                            {cable_numeric_field(
+                                "Seating offset",
+                                cable.seating_offset_mm,
+                                0.1,
+                                read_only.clone(),
+                                shown_ports.clone(),
+                                row.interface.id.clone(),
+                                ports,
+                                |cable, value| cable.seating_offset_mm = value,
+                            )}
+                            {cable_numeric_field(
+                                "Max recess",
+                                cable.max_recess_mm,
+                                0.5,
+                                read_only.clone(),
+                                shown_ports.clone(),
+                                row.interface.id.clone(),
+                                ports,
+                                |cable, value| cable.max_recess_mm = value,
+                            )}
                         }
                     }
                 }

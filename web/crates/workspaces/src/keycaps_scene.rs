@@ -7,6 +7,12 @@ use boardstudio_model::model::{
     PartKind, Pose2, ProjectDoc, Vec2,
 };
 use boardstudio_web_ui_model::PtrArc;
+use boardstudio_web_ui_model::state::{CompactPanelState, LayerVisibility};
+use boardstudio_web_ui_model::use_app_store;
+use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
+use boardstudio_web_ui_shared::tool_dock::{DockIcon, DockMenu, DockMenuItem};
+use boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention;
+use boardstudio_web_ui_shared::workbench_actions::toggle_footprints;
 use dioxus::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -94,6 +100,56 @@ impl<'a> BoardKeys<'a> {
                     || self.matrix_keys.contains(part.id.as_str())))
             .then_some((part, definition))
         })
+    }
+}
+
+/// Mounted scope for the Keymap/Keycaps design workspaces: keeps the canonical
+/// Layout preview warm and pairs the render scope with its accepted snapshot.
+pub(crate) fn use_design_workspace_scope() -> Option<(Scope, AcceptedSnapshot)> {
+    let store = use_app_store();
+    // Keep the canonical Layout preview warm across this workspace's 2D <-> 3D toggles.
+    use_layout_preview_retention(store.runtime());
+    store.scope.read().clone().zip(store.accepted_snapshot())
+}
+
+/// Shared `View` ToolDock lane for the Keymap/Keycaps design workspaces: 2D/3D
+/// mode, footprint visibility, and the Layers panel shortcut.
+pub(crate) fn use_view_dock_menu(
+    panels: CompactPanelState,
+    layers: LayerVisibility,
+    is_3d: bool,
+    on_view_mode: EventHandler<bool>,
+) -> Element {
+    let on_toggle_footprints = toggle_footprints(layers);
+    let footprints_visible = (layers.footprints)() && !(layers.hidden)().contains("Footprints");
+    let on_open_layers = use_callback(move |()| {
+        select_panel(panels, Some(PanelSide::Objects));
+    });
+    rsx! {
+        DockMenu { id: "view", label: "View".to_owned(), icon: DockIcon::Eye,
+            DockMenuItem {
+                label: "2D".to_owned(), icon: Some(DockIcon::Grid),
+                checked: Some(!is_3d),
+                onclick: move |_| on_view_mode.call(false),
+            }
+            DockMenuItem {
+                label: "3D".to_owned(), icon: Some(DockIcon::Cube),
+                checked: Some(is_3d),
+                onclick: move |_| on_view_mode.call(true),
+            }
+            if !is_3d {
+                DockMenuItem {
+                    label: "Footprints".to_owned(), icon: Some(DockIcon::Layers),
+                    checked: Some(footprints_visible),
+                    keep_open: true,
+                    onclick: move |_| on_toggle_footprints.call(()),
+                }
+            }
+            DockMenuItem {
+                label: "Layers…".to_owned(), icon: Some(DockIcon::Layers),
+                onclick: move |_| on_open_layers.call(()),
+            }
+        }
     }
 }
 

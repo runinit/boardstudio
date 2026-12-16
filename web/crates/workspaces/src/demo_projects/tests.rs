@@ -82,6 +82,104 @@ fn resolve_prepared(
     (assembly, prepared)
 }
 
+fn commit_board_edit(
+    builder: &mut DemoBuilder,
+    target: &MechanicalTarget,
+    change: MechanicalChange,
+) -> Result<(ProjectDoc, Vec<Transform>), String> {
+    builder.commit(board_edit(target, change))
+}
+
+fn commit_battery_edit(
+    builder: &mut DemoBuilder,
+    target: &MechanicalTarget,
+    change: BatteryChange,
+) -> Result<(ProjectDoc, Vec<Transform>), String> {
+    commit_board_edit(builder, target, MechanicalChange::Battery(change))
+}
+
+fn error_findings(
+    findings: &[boardstudio_model::model::Finding],
+) -> Vec<&boardstudio_model::model::Finding> {
+    findings
+        .iter()
+        .filter(|finding| finding.severity == boardstudio_model::model::Severity::Error)
+        .collect()
+}
+
+fn error_ids(findings: &[boardstudio_model::model::Finding]) -> Vec<String> {
+    error_findings(findings)
+        .into_iter()
+        .map(|finding| finding.id.clone())
+        .collect()
+}
+
+fn error_messages(findings: &[boardstudio_model::model::Finding]) -> Vec<&str> {
+    error_findings(findings)
+        .into_iter()
+        .map(|finding| finding.message.as_str())
+        .collect()
+}
+
+fn assembly_floor(assembly: &boardstudio_model::model::MechanicalAssembly) -> f64 {
+    assembly
+        .stack
+        .iter()
+        .map(|layer| layer.z)
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn part_by_id<'a>(doc: &'a ProjectDoc, id: &str) -> Option<&'a Part> {
+    doc.parts.iter().find(|part| part.id == id)
+}
+
+fn resolved_switch_ids(resolved: &boardstudio_core::ResolvedDoc) -> BTreeSet<&str> {
+    let switch_defs = resolved
+        .geometry()
+        .definitions
+        .iter()
+        .filter(|def| def.kind == PartKind::Switch)
+        .map(|def| def.id.as_str())
+        .collect::<BTreeSet<_>>();
+    resolved
+        .geometry()
+        .parts
+        .iter()
+        .filter(|part| switch_defs.contains(part.definition_id.as_str()))
+        .map(|part| part.id.as_str())
+        .collect()
+}
+
+fn stack_layer(
+    id: &str,
+    name: &str,
+    kind: boardstudio_model::model::StackLayerKind,
+    thickness: f64,
+    inset: Option<f64>,
+) -> boardstudio_model::model::StackLayerSpec {
+    boardstudio_model::model::StackLayerSpec {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        thickness,
+        inset,
+    }
+}
+
+fn case_body_ops(
+    case: &boardstudio_model::model::CaseAssemblyIR,
+) -> impl Iterator<Item = &boardstudio_model::model::BodyOp> {
+    case.bodies.iter().flat_map(|body| &body.body.ops)
+}
+
+fn prepared_cuts(prepared: &boardstudio_model::model::PreparedCaseAssemblyIR) -> Vec<TaggedCut> {
+    prepared
+        .bodies
+        .iter()
+        .flat_map(|entry| tagged_cuts(&entry.body))
+        .collect()
+}
+
 #[test]
 fn all_demos_build_through_core_with_expected_key_counts_and_invariants() {
     for (name, expected_keys) in [("Split 42", 42), ("Studio 60", 60), ("Macro 12", 12)] {
@@ -90,20 +188,7 @@ fn all_demos_build_through_core_with_expected_key_counts_and_invariants() {
         assert_eq!((doc.boards.len(), doc.materials.len()), (1, 1));
         assert!(doc.hardware.is_none() && doc.nets.is_empty() && doc.modules.is_empty());
         let resolved = boardstudio_core::project_document(&doc);
-        let switch_defs = resolved
-            .geometry()
-            .definitions
-            .iter()
-            .filter(|def| def.kind == PartKind::Switch)
-            .map(|def| def.id.as_str())
-            .collect::<BTreeSet<_>>();
-        let switch_ids = resolved
-            .geometry()
-            .parts
-            .iter()
-            .filter(|part| switch_defs.contains(part.definition_id.as_str()))
-            .map(|part| part.id.as_str())
-            .collect::<BTreeSet<_>>();
+        let switch_ids = resolved_switch_ids(&resolved);
         assert_eq!(switch_ids.len(), expected_keys);
         if name == "Split 42" {
             let controller_defs = resolved
@@ -205,12 +290,7 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
     );
     let mut engine = CoreEngine::new();
     let opened = engine.open(doc.clone()).expect("open Split 42");
-    let outline_errors: Vec<_> = opened
-        .scene
-        .findings
-        .iter()
-        .filter(|f| f.severity == boardstudio_model::model::Severity::Error)
-        .collect();
+    let outline_errors = error_findings(&opened.scene.findings);
     assert!(
         outline_errors.is_empty(),
         "Split 42 should open with zero outline errors: {outline_errors:?}"
@@ -246,11 +326,7 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
         "Split 42 case generation must not be blocked: {:?}",
         assembly.diagnostics
     );
-    let case_errors: Vec<_> = assembly
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == boardstudio_model::model::Severity::Error)
-        .collect();
+    let case_errors = error_findings(&assembly.diagnostics);
     assert!(
         case_errors.is_empty(),
         "Split 42 gasket case should resolve with zero errors: {case_errors:?}"
@@ -303,11 +379,7 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
             "Split 42 plate cutouts must clear both MCUs without warnings: {:?}",
             assembly.diagnostics
         );
-        let mcu_left = eff_doc
-            .parts
-            .iter()
-            .find(|p| p.id == "mcu-left")
-            .expect("mcu-left");
+        let mcu_left = part_by_id(&eff_doc, "mcu-left").expect("mcu-left");
         for x in [mcu_left.pose.at.x, -mcu_left.pose.at.x] {
             let at = Vec2 {
                 x,
@@ -426,7 +498,7 @@ fn mcu_left_usb_ray(doc: &ProjectDoc) -> (Vec2, Vec2) {
 fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery() {
     use boardstudio_model::model::{
         BodyRole, FeatureSemantic, GasketCarrier, HardwareConfiguration, HardwareTopology,
-        HardwareTransport, PartStackSpec, Severity, SocketKind,
+        HardwareTransport, PartStackSpec, SocketKind,
     };
     // The wireless-complete fixture builds on the flagship demo without
     // changing it: a Mill-Max socketed MCU, a display stacked over it,
@@ -434,14 +506,12 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     let mut doc = split42("Split 42 Wireless");
     {
         let mut wireless_builder = DemoBuilder::open(doc).expect("open split42 for wireless");
-        (doc, _) = wireless_builder
-            .commit(board_edit(
-                &board_target("demo-board"),
-                MechanicalChange::SetArchitecture(
-                    EnclosureArchitecture::floating_pcb_gasket_default(),
-                ),
-            ))
-            .expect("switch wireless fixture to floating PCB gasket");
+        (doc, _) = commit_board_edit(
+            &mut wireless_builder,
+            &board_target("demo-board"),
+            MechanicalChange::SetArchitecture(EnclosureArchitecture::floating_pcb_gasket_default()),
+        )
+        .expect("switch wireless fixture to floating PCB gasket");
     }
     let display_def =
         (*load_generator_definition("ceoloide/display_nice_view", false).expect("display")).clone();
@@ -454,12 +524,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     let reset_def_id = reset_def.id.clone();
     doc.definitions.extend([display_def, power_def, reset_def]);
 
-    let mcu_pose = doc
-        .parts
-        .iter()
-        .find(|part| part.id == "mcu-left")
-        .expect("demo mcu")
-        .pose;
+    let mcu_pose = part_by_id(&doc, "mcu-left").expect("demo mcu").pose;
     doc.parts
         .iter_mut()
         .find(|part| part.id == "mcu-left")
@@ -469,62 +534,28 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     // Seat the nice!view 6.0 mm back from the USB-C jack face so the cable
     // hood has unobstructed access along +Y.
     display_pose.at.y -= 6.0;
-    let mut display = Part {
-        id: "display-left".into(),
-        reference: "DSP1".into(),
-        definition_id: display_def_id,
-        pose: display_pose,
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        anchor: None,
-        locked: None,
-        generator_parameters: Default::default(),
-        properties: Default::default(),
-    };
+    let mut display = demo_part(
+        "display-left",
+        "DSP1",
+        display_def_id,
+        display_pose.at,
+        display_pose.rotation,
+    );
     display.set_stacked_on(Some(PartStackSpec {
         parent_part_id: "mcu-left".into(),
         clearance_z_mm: 1.0,
     }));
     // Side-actuated edge switches above the key field, ports exiting +Y
     // through the top wall (rotation 90 maps the local +X exit to +Y).
-    let switch_part = |id: &str, reference: &str, definition_id: String, x: f64| Part {
-        id: id.into(),
-        reference: reference.into(),
-        definition_id,
-        pose: Pose2 {
-            at: Vec2 { x, y: 41.0 },
-            rotation: 90.0,
-        },
-        side: Side::Front,
-        keycap: None,
-        outline: None,
-        anchor: None,
-        locked: None,
-        generator_parameters: Default::default(),
-        properties: Default::default(),
+    let switch_part = |id: &str, reference: &str, definition_id: String, x: f64| {
+        demo_part(id, reference, definition_id, Vec2 { x, y: 41.0 }, 90.0)
     };
     doc.parts.extend([
         display,
         switch_part("power-left", "PW1", power_def_id, -70.0),
         switch_part("reset-edge-left", "RS1", reset_def_id, -95.0),
     ]);
-    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
-        board.part_ids.extend(
-            ["display-left", "power-left", "reset-edge-left"]
-                .into_iter()
-                .map(str::to_owned),
-        );
-    }
-    for feature in &mut doc.outline {
-        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature {
-            for id in ["display-left", "power-left", "reset-edge-left"] {
-                if !part_ids.iter().any(|existing| existing == id) {
-                    part_ids.push(id.into());
-                }
-            }
-        }
-    }
+    attach_demo_parts(&mut doc, &["display-left", "power-left", "reset-edge-left"]);
     doc.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Unibody,
         transport: HardwareTransport::Wireless,
@@ -533,17 +564,9 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         pairs: vec![],
     });
 
-    let mcu = doc
-        .parts
-        .iter()
-        .find(|part| part.id == "mcu-left")
-        .expect("mcu");
+    let mcu = part_by_id(&doc, "mcu-left").expect("mcu");
     assert_eq!(mcu.socket_kind(), Some(SocketKind::Direct));
-    let display = doc
-        .parts
-        .iter()
-        .find(|part| part.id == "display-left")
-        .expect("display");
+    let display = part_by_id(&doc, "display-left").expect("display");
     assert_eq!(
         display.stacked_on(),
         Some(PartStackSpec {
@@ -595,12 +618,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
 
     let mut engine = CoreEngine::new();
     let opened = engine.open(doc.clone()).expect("open wireless fixture");
-    let outline_errors: Vec<_> = opened
-        .scene
-        .findings
-        .iter()
-        .filter(|f| f.severity == Severity::Error)
-        .collect();
+    let outline_errors = error_findings(&opened.scene.findings);
     assert!(
         outline_errors.is_empty(),
         "wireless fixture should open with zero outline errors: {outline_errors:?}"
@@ -618,11 +636,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         "wireless fixture resolution must not be blocked: {:?}",
         assembly.diagnostics
     );
-    let errors: Vec<_> = assembly
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
+    let errors = error_findings(&assembly.diagnostics);
     assert!(
         errors.is_empty(),
         "wireless fixture should resolve with zero errors: {errors:?}"
@@ -753,7 +767,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
 
 #[test]
 fn split42_switches_cleanly_across_all_five_curated_presets() {
-    use boardstudio_model::model::{StackLayerKind, StackLayerSpec, TwoPieceSpec};
+    use boardstudio_model::model::{StackLayerKind, TwoPieceSpec};
     let presets: Vec<(&str, EnclosureArchitecture)> = vec![
         (
             "Floating-PCB Gasket",
@@ -788,34 +802,34 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
             "Sandwich (Framed)",
             EnclosureArchitecture::Sandwich {
                 layers: vec![
-                    StackLayerSpec {
-                        id: "bottom-plate".into(),
-                        name: "Bottom plate".into(),
-                        kind: StackLayerKind::ClosedPlate,
-                        thickness: 3.0,
-                        inset: None,
-                    },
-                    StackLayerSpec {
-                        id: "mid-frame".into(),
-                        name: "Mid frame".into(),
-                        kind: StackLayerKind::OpenMidFrame,
-                        thickness: 8.1,
-                        inset: Some(2.0),
-                    },
-                    StackLayerSpec {
-                        id: "switch-plate".into(),
-                        name: "Switch plate".into(),
-                        kind: StackLayerKind::SwitchPlate,
-                        thickness: 1.5,
-                        inset: None,
-                    },
-                    StackLayerSpec {
-                        id: "top-bezel".into(),
-                        name: "Top bezel".into(),
-                        kind: StackLayerKind::OpenMidFrame,
-                        thickness: 3.0,
-                        inset: Some(2.0),
-                    },
+                    stack_layer(
+                        "bottom-plate",
+                        "Bottom plate",
+                        StackLayerKind::ClosedPlate,
+                        3.0,
+                        None,
+                    ),
+                    stack_layer(
+                        "mid-frame",
+                        "Mid frame",
+                        StackLayerKind::OpenMidFrame,
+                        8.1,
+                        Some(2.0),
+                    ),
+                    stack_layer(
+                        "switch-plate",
+                        "Switch plate",
+                        StackLayerKind::SwitchPlate,
+                        1.5,
+                        None,
+                    ),
+                    stack_layer(
+                        "top-bezel",
+                        "Top bezel",
+                        StackLayerKind::OpenMidFrame,
+                        3.0,
+                        Some(2.0),
+                    ),
                 ],
             },
         ),
@@ -868,27 +882,15 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
 #[test]
 fn demo_battery_toggle_regenerates_a_deeper_case() {
     use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_inputs;
-    use boardstudio_model::model::Severity;
     let target = board_target("demo-board");
     for demo in DEMO_PROJECTS {
         let name = demo.name;
         let mut builder =
             DemoBuilder::open(demo.document().expect("build demo")).expect("open demo");
         let accepted = accepted_contours(&demo.document().expect("build demo"));
-        let floor = |assembly: &boardstudio_model::model::MechanicalAssembly| {
-            assembly
-                .stack
-                .iter()
-                .map(|layer| layer.z)
-                .fold(f64::INFINITY, f64::min)
-        };
         let before =
             resolve_effective_with(&demo.document().expect("build demo"), &target, &accepted);
-        let (doc, _) = builder
-            .commit(board_edit(
-                &target,
-                MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
-            ))
+        let (doc, _) = commit_battery_edit(&mut builder, &target, BatteryChange::SetEnabled(true))
             .expect("enable battery");
         let battery = effective_inputs(&doc, &accepted, &target)
             .expect("inputs")
@@ -896,11 +898,7 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
             .battery
             .expect("battery envelope");
         let after = resolve_effective_with(&doc, &target, &accepted);
-        let errors: Vec<_> = after
-            .diagnostics
-            .iter()
-            .filter(|finding| finding.severity == Severity::Error)
-            .collect();
+        let errors = error_findings(&after.diagnostics);
         assert!(
             errors.is_empty() && !after.generation_blocked,
             "{name} battery {battery:?} must resolve cleanly: {errors:?}"
@@ -910,10 +908,10 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
             "{name} must regenerate enclosure bodies"
         );
         assert!(
-            floor(&after) < floor(&before),
+            assembly_floor(&after) < assembly_floor(&before),
             "{name} floor must drop for the battery: {} -> {}",
-            floor(&before),
-            floor(&after)
+            assembly_floor(&before),
+            assembly_floor(&after)
         );
     }
 }
@@ -926,32 +924,22 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
 /// stacking wider cells beneath hotswap sockets / switch pins and deepening the
 /// case cavity accordingly.
 fn assert_demo_battery_presets_fit_or_explain(name: &str, indices: impl Iterator<Item = usize>) {
-    use boardstudio_model::model::Severity;
     let target = board_target("demo-board");
     let doc_base = build_demo(name);
     let accepted = accepted_contours(&doc_base);
     for index in indices {
         let preset = &BATTERY_PRESETS[index];
         let mut builder = DemoBuilder::open(doc_base.clone()).expect("open demo");
-        builder
-            .commit(board_edit(
-                &target,
-                MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
-            ))
+        commit_battery_edit(&mut builder, &target, BatteryChange::SetEnabled(true))
             .expect("enable battery");
-        let (doc, _) = builder
-            .commit(board_edit(
-                &target,
-                MechanicalChange::Battery(BatteryChange::SetPreset(Some(preset.id.into()))),
-            ))
-            .expect("a preset is always selectable");
+        let (doc, _) = commit_battery_edit(
+            &mut builder,
+            &target,
+            BatteryChange::SetPreset(Some(preset.id.into())),
+        )
+        .expect("a preset is always selectable");
         let assembly = resolve_effective_with(&doc, &target, &accepted);
-        let errors: Vec<String> = assembly
-            .diagnostics
-            .into_iter()
-            .filter(|finding| finding.severity == Severity::Error)
-            .map(|finding| finding.id)
-            .collect();
+        let errors = error_ids(&assembly.diagnostics);
         if errors.is_empty() {
             assert!(
                 assembly.battery.is_some(),
@@ -967,11 +955,7 @@ fn assert_demo_battery_presets_fit_or_explain(name: &str, indices: impl Iterator
             "{name} {} reports non-battery errors: {errors:?}",
             preset.id
         );
-        let refused = builder
-            .commit(board_edit(
-                &target,
-                MechanicalChange::Battery(BatteryChange::AutoPlace),
-            ))
+        let refused = commit_battery_edit(&mut builder, &target, BatteryChange::AutoPlace)
             .expect_err("auto-place must explain a misfit");
         assert!(
             format!("{refused:?}").contains("No clear underside fits"),
@@ -1038,76 +1022,60 @@ fn demo_battery_presets_fit_or_explain_covers_all_demos() {
 
 #[test]
 fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_error() {
-    use boardstudio_model::model::{ManufacturingProcessProfile, Severity};
+    use boardstudio_model::model::ManufacturingProcessProfile;
     let target = board_target("demo-board");
     let doc = split42("Split 42");
     let accepted = accepted_contours(&doc);
-    let floor = |assembly: &boardstudio_model::model::MechanicalAssembly| {
-        assembly
-            .stack
-            .iter()
-            .map(|layer| layer.z)
-            .fold(f64::INFINITY, f64::min)
-    };
     let mut builder = DemoBuilder::open(doc).expect("open Split 42");
-    builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
-        ))
+    commit_battery_edit(&mut builder, &target, BatteryChange::SetEnabled(true))
         .expect("enable battery");
-    let (thin_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::Battery(BatteryChange::SetPreset(Some("301230".into()))),
-        ))
-        .expect("301230");
+    let (thin_doc, _) = commit_battery_edit(
+        &mut builder,
+        &target,
+        BatteryChange::SetPreset(Some("301230".into())),
+    )
+    .expect("301230");
     let thin = resolve_effective_with(&thin_doc, &target, &accepted);
     assert!(!thin.generation_blocked, "{:?}", thin.diagnostics);
     assert!(thin.battery.is_some());
 
     // 503450 (5.0 x 34 x 50 mm) is wider than the MCU bay, so it stacks below
     // the Kailh hotswap sockets inside a split half and drops the case floor.
-    let (wide_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::Battery(BatteryChange::SetPreset(Some("503450".into()))),
-        ))
-        .expect("503450");
+    let (wide_doc, _) = commit_battery_edit(
+        &mut builder,
+        &target,
+        BatteryChange::SetPreset(Some("503450".into())),
+    )
+    .expect("503450");
     let wide = resolve_effective_with(&wide_doc, &target, &accepted);
     assert!(!wide.generation_blocked, "{:?}", wide.diagnostics);
     assert!(wide.battery.is_some());
     assert!(
-        floor(&wide) < floor(&thin),
+        assembly_floor(&wide) < assembly_floor(&thin),
         "503450 below hotswap sockets must drop the floor below 301230: {} vs {}",
-        floor(&wide),
-        floor(&thin)
+        assembly_floor(&wide),
+        assembly_floor(&thin)
     );
 
     // Oversized YDL546280 under CNC metal must report only battery containment
     // errors, never a spurious cascade `dfm:web:bottom` on an un-fitted port.
-    builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::Process(ProcessChange::SetPreset {
-                part_id: "bottom".into(),
-                profile: ManufacturingProcessProfile::JlcCncMetal,
-            }),
-        ))
-        .expect("cnc preset");
-    let (oversized_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::Battery(BatteryChange::SetPreset(Some("YDL546280".into()))),
-        ))
-        .expect("YDL546280");
+    commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::Process(ProcessChange::SetPreset {
+            part_id: "bottom".into(),
+            profile: ManufacturingProcessProfile::JlcCncMetal,
+        }),
+    )
+    .expect("cnc preset");
+    let (oversized_doc, _) = commit_battery_edit(
+        &mut builder,
+        &target,
+        BatteryChange::SetPreset(Some("YDL546280".into())),
+    )
+    .expect("YDL546280");
     let ov = resolve_effective_with(&oversized_doc, &target, &accepted);
-    let errors: Vec<String> = ov
-        .diagnostics
-        .iter()
-        .filter(|f| f.severity == Severity::Error)
-        .map(|f| f.id.clone())
-        .collect();
+    let errors = error_ids(&ov.diagnostics);
     assert!(!errors.is_empty());
     assert!(
         errors.iter().all(|id| id.contains("battery")),
@@ -1272,7 +1240,6 @@ fn export_case_demo_mechanical_bench_inputs() {
 
 #[test]
 fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
-    use boardstudio_model::model::Severity;
     assert_eq!(
         DEMO_PROJECTS.len(),
         3,
@@ -1311,12 +1278,7 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
         let opened = engine
             .open(doc.clone())
             .unwrap_or_else(|err| panic!("open {name}: {err}"));
-        let outline_errors: Vec<_> = opened
-            .scene
-            .findings
-            .iter()
-            .filter(|f| f.severity == Severity::Error)
-            .collect();
+        let outline_errors = error_findings(&opened.scene.findings);
         assert!(
             outline_errors.is_empty(),
             "{name} should open with zero outline errors: {outline_errors:?}"
@@ -1329,20 +1291,7 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
         );
 
         let resolved = boardstudio_core::project_document(&doc);
-        let switch_defs = resolved
-            .geometry()
-            .definitions
-            .iter()
-            .filter(|def| def.kind == PartKind::Switch)
-            .map(|def| def.id.as_str())
-            .collect::<BTreeSet<_>>();
-        let switch_ids = resolved
-            .geometry()
-            .parts
-            .iter()
-            .filter(|part| switch_defs.contains(part.definition_id.as_str()))
-            .map(|part| part.id.as_str())
-            .collect::<BTreeSet<_>>();
+        let switch_ids = resolved_switch_ids(&resolved);
         assert_eq!(switch_ids.len(), expected_keys);
 
         let keymap = doc.keymap.as_ref().expect("stress demo keymap");
@@ -1387,11 +1336,7 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
             "{name} case generation must not be blocked: {:?}",
             assembly.diagnostics
         );
-        let case_errors: Vec<_> = assembly
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
+        let case_errors = error_findings(&assembly.diagnostics);
         assert!(
             case_errors.is_empty(),
             "{name} gasket case should resolve with zero errors: {case_errors:?}"
@@ -1545,11 +1490,7 @@ fn split42_diodes_are_key_assemblies_that_follow_moves_and_swap_cleanly() {
         .document;
 
     let key_rotated = part_pose(&swapped, &key_id);
-    let diode_swapped = swapped
-        .parts
-        .iter()
-        .find(|p| p.id == diode_id)
-        .expect("swapped diode part");
+    let diode_swapped = part_by_id(&swapped, &diode_id).expect("swapped diode part");
     assert_eq!(diode_swapped.definition_id, "custom-smd-diode");
     let rad = key_rotated.rotation.to_radians();
     let expected_x = key_rotated.at.x + 6.5 * rad.sin();
@@ -1584,16 +1525,16 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
         let accepted = accepted_contours(&doc_base);
         let target = board_target(&doc_base.boards[0].id);
         let mut builder = DemoBuilder::open(doc_base).expect("open builder");
-        let (doc, _) = builder
-            .commit(board_edit(
-                &target,
-                MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
-                    top_chamfer_mm: 1.0,
-                    bottom_chamfer_mm: 1.0,
-                    ..ExteriorProfileSpec::default()
-                }),
-            ))
-            .expect("apply top/bottom chamfers");
+        let (doc, _) = commit_board_edit(
+            &mut builder,
+            &target,
+            MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                top_chamfer_mm: 1.0,
+                bottom_chamfer_mm: 1.0,
+                ..ExteriorProfileSpec::default()
+            }),
+        )
+        .expect("apply top/bottom chamfers");
 
         let assembly = resolve_effective_with(&doc, &target, &accepted);
         assert!(
@@ -1605,11 +1546,7 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
             .unwrap_or_else(|error| panic!("{name} failed case preparation: {error}"));
         assert!(!prepared.bodies.is_empty());
 
-        let top_chamfers: Vec<_> = assembly
-            .case
-            .bodies
-            .iter()
-            .flat_map(|body| &body.body.ops)
+        let top_chamfers: Vec<_> = case_body_ops(&assembly.case)
             .filter_map(|op| match op {
                 BodyOp::PerimeterChamfer {
                     top: true,
@@ -1620,11 +1557,7 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
                 _ => None,
             })
             .collect();
-        let bottom_chamfers: Vec<_> = assembly
-            .case
-            .bodies
-            .iter()
-            .flat_map(|body| &body.body.ops)
+        let bottom_chamfers: Vec<_> = case_body_ops(&assembly.case)
             .filter_map(|op| match op {
                 BodyOp::PerimeterChamfer {
                     top: false,
@@ -1658,28 +1591,24 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
     let accepted = accepted_contours(&doc_base);
     let target = board_target(&doc_base.boards[0].id);
     let mut builder = DemoBuilder::open(doc_base).expect("open builder");
-    let (doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
-                typing_angle_deg: 6.0,
-                top_chamfer_mm: 1.0,
-                bottom_chamfer_mm: 1.0,
-                ..ExteriorProfileSpec::default()
-            }),
-        ))
-        .expect("apply wedged chamfers");
+    let (doc, _) = commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+            typing_angle_deg: 6.0,
+            top_chamfer_mm: 1.0,
+            bottom_chamfer_mm: 1.0,
+            ..ExteriorProfileSpec::default()
+        }),
+    )
+    .expect("apply wedged chamfers");
     let assembly = resolve_effective_with(&doc, &target, &accepted);
     assert!(
         !assembly.generation_blocked,
         "Studio 60 blocked with wedged chamfers: {:?}",
         assembly.diagnostics
     );
-    let top_chamfer_normal = assembly
-        .case
-        .bodies
-        .iter()
-        .flat_map(|body| &body.body.ops)
+    let top_chamfer_normal = case_body_ops(&assembly.case)
         .find_map(|op| match op {
             BodyOp::PerimeterChamfer {
                 top: true,
@@ -1690,11 +1619,7 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
             _ => None,
         })
         .expect("Studio 60 wedged top PerimeterChamfer");
-    let bottom_chamfer_normal = assembly
-        .case
-        .bodies
-        .iter()
-        .flat_map(|body| &body.body.ops)
+    let bottom_chamfer_normal = case_body_ops(&assembly.case)
         .find_map(|op| match op {
             BodyOp::PerimeterChamfer {
                 top: false,
@@ -1820,7 +1745,7 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
 
 #[test]
 fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_cutouts() {
-    use boardstudio_model::model::{ExteriorProfileSpec, Severity, TrayProfile};
+    use boardstudio_model::model::{ExteriorProfileSpec, TrayProfile};
 
     let target = board_target("demo-board");
     for (label, typing, tenting, follow, make_tray) in [
@@ -1833,43 +1758,39 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
         let accepted = accepted_contours(&doc);
         let mut builder = DemoBuilder::open(doc).expect("open");
         if make_tray {
-            builder
-                .commit(board_edit(
-                    &target,
-                    MechanicalChange::SetArchitecture(
-                        boardstudio_model::model::EnclosureArchitecture::Tray {
-                            profile: TrayProfile::default(),
-                            rim_height_mm: None,
-                        },
-                    ),
-                ))
-                .expect("tray");
+            commit_board_edit(
+                &mut builder,
+                &target,
+                MechanicalChange::SetArchitecture(
+                    boardstudio_model::model::EnclosureArchitecture::Tray {
+                        profile: TrayProfile::default(),
+                        rim_height_mm: None,
+                    },
+                ),
+            )
+            .expect("tray");
         }
         if typing > 0.0 || tenting != 0.0 {
-            builder
-                .commit(board_edit(
-                    &target,
-                    MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
-                        typing_angle_deg: typing,
-                        tenting_angle_deg: tenting,
-                        ..ExteriorProfileSpec::default()
-                    }),
-                ))
-                .expect("tilt");
-        }
-        builder
-            .commit(board_edit(
+            commit_board_edit(
+                &mut builder,
                 &target,
-                MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
-            ))
+                MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                    typing_angle_deg: typing,
+                    tenting_angle_deg: tenting,
+                    ..ExteriorProfileSpec::default()
+                }),
+            )
+            .expect("tilt");
+        }
+        commit_battery_edit(&mut builder, &target, BatteryChange::SetEnabled(true))
             .expect("enable battery");
         if follow {
-            let (nudged_doc, _) = builder
-                .commit(board_edit(
-                    &target,
-                    MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
-                ))
-                .expect("enable follow_underside");
+            let (nudged_doc, _) = commit_battery_edit(
+                &mut builder,
+                &target,
+                BatteryChange::SetFollowUnderside(true),
+            )
+            .expect("enable follow_underside");
             let after_toggle = resolve_effective_with(&nudged_doc, &target, &accepted);
             assert!(
                 !after_toggle.generation_blocked,
@@ -1877,18 +1798,10 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
                 after_toggle.diagnostics
             );
         }
-        let (final_doc, _) = builder
-            .commit(board_edit(
-                &target,
-                MechanicalChange::Battery(BatteryChange::AutoPlace),
-            ))
+        let (final_doc, _) = commit_battery_edit(&mut builder, &target, BatteryChange::AutoPlace)
             .expect("auto-place must succeed");
         let assembly = resolve_effective_with(&final_doc, &target, &accepted);
-        let errors: Vec<_> = assembly
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
+        let errors = error_findings(&assembly.diagnostics);
         assert!(
             !assembly.generation_blocked && errors.is_empty(),
             "[{label}] auto-placed sloped battery must resolve cleanly: {errors:?}"
@@ -1938,13 +1851,7 @@ fn split42_rounded_corners_never_cut_into_the_flush_controller_body() {
             }
             let mut engine = CoreEngine::new();
             let opened = engine.open(doc).expect("open Split 42");
-            let errors: Vec<_> = opened
-                .scene
-                .findings
-                .iter()
-                .filter(|f| f.severity == boardstudio_model::model::Severity::Error)
-                .map(|f| f.message.as_str())
-                .collect();
+            let errors = error_messages(&opened.scene.findings);
             assert!(
                 errors.is_empty(),
                 "{corners} corners, nudge {nudge:?}: {errors:?}"
@@ -1996,13 +1903,7 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
         };
         let mut engine = CoreEngine::new();
         let opened = engine.open(doc.clone()).expect("open Split 42");
-        let pcb_errors: Vec<_> = opened
-            .scene
-            .findings
-            .iter()
-            .filter(|f| f.severity == Severity::Error)
-            .map(|f| f.message.as_str())
-            .collect();
+        let pcb_errors = error_messages(&opened.scene.findings);
         assert!(
             pcb_errors.is_empty(),
             "seam {parting_seam_z:?}: PCB errors: {pcb_errors:?}"
@@ -2034,13 +1935,6 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, Severity, SocketKind};
 
     let target = board_target("demo-board");
-    let port_cuts = |prepared: &boardstudio_model::model::PreparedCaseAssemblyIR| {
-        prepared
-            .bodies
-            .iter()
-            .flat_map(|entry| tagged_cuts(&entry.body))
-            .collect::<Vec<_>>()
-    };
 
     let doc = build_demo("Split 42");
     let (from, out) = mcu_left_usb_ray(&doc);
@@ -2054,7 +1948,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
         "baseline Split 42 must resolve cleanly: {:?}",
         baseline_assembly.diagnostics
     );
-    let baseline_z = cut_z_along_ray(&port_cuts(&baseline_prepared), from, out, 30.0);
+    let baseline_z = cut_z_along_ray(&prepared_cuts(&baseline_prepared), from, out, 30.0);
     assert!(
         !baseline_z.is_empty(),
         "baseline Split 42 must cut USB along the mcu-left ray"
@@ -2065,34 +1959,26 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
         mcu_pin: McuPinPreset::MachinedRoundPin,
     };
     let mut builder = DemoBuilder::open(doc).expect("open");
-    let (seated_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::PartMounting(PartMountingChange::SetSocket {
-                part_id: "mcu-left".into(),
-                socket: Some(socket),
-            }),
-        ))
-        .expect("seat mcu-left on Mill-Max 315");
-    let seated_part = seated_doc
-        .parts
-        .iter()
-        .find(|part| part.id == "mcu-left")
-        .expect("mcu-left");
+    let (seated_doc, _) = commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::PartMounting(PartMountingChange::SetSocket {
+            part_id: "mcu-left".into(),
+            socket: Some(socket),
+        }),
+    )
+    .expect("seat mcu-left on Mill-Max 315");
+    let seated_part = part_by_id(&seated_doc, "mcu-left").expect("mcu-left");
     assert_eq!(seated_part.socket_kind(), Some(socket));
 
     let (seated_assembly, seated_prepared) = resolve_prepared(&seated_doc, &target);
-    let seated_errors: Vec<_> = seated_assembly
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
+    let seated_errors = error_findings(&seated_assembly.diagnostics);
     assert!(
         !seated_assembly.generation_blocked && seated_errors.is_empty(),
         "socketed Split 42 must resolve cleanly: {:?}",
         seated_assembly.diagnostics
     );
-    let seated_z = cut_z_along_ray(&port_cuts(&seated_prepared), from, out, 30.0);
+    let seated_z = cut_z_along_ray(&prepared_cuts(&seated_prepared), from, out, 30.0);
     assert_eq!(
         seated_z.len(),
         baseline_z.len(),
@@ -2125,11 +2011,7 @@ fn split42_socketed_mcu_shares_its_seating_datum_with_usb_cutouts() {
     let reloaded: ProjectDoc =
         serde_json::from_value(serde_json::to_value(&seated_doc).expect("serialize"))
             .expect("deserialize");
-    let reloaded_part = reloaded
-        .parts
-        .iter()
-        .find(|part| part.id == "mcu-left")
-        .expect("mcu-left");
+    let reloaded_part = part_by_id(&reloaded, "mcu-left").expect("mcu-left");
     assert_eq!(reloaded_part.socket_kind(), Some(socket));
     let (reloaded_assembly, _) = resolve_prepared(&reloaded, &target);
     assert!(
@@ -2192,12 +2074,12 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
 
     let overlap_arch = gasket_with_overlap(&doc, overlap);
     let mut builder = DemoBuilder::open(doc).expect("open");
-    let (overlapped_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::SetArchitecture(overlap_arch),
-        ))
-        .expect("overlap");
+    let (overlapped_doc, _) = commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::SetArchitecture(overlap_arch),
+    )
+    .expect("overlap");
     assert!(
         matches!(
             &overlapped_doc.mechanical.as_ref().expect("mech").architecture,
@@ -2209,11 +2091,7 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
         "overlap switch must persist the skirt spec"
     );
     let (overlapped_assembly, overlapped_prepared) = resolve_prepared(&overlapped_doc, &target);
-    let overlap_errors: Vec<_> = overlapped_assembly
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
+    let overlap_errors = error_findings(&overlapped_assembly.diagnostics);
     assert!(
         !overlap_errors.is_empty()
             && overlap_errors
@@ -2231,11 +2109,7 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
         baseline_json,
         "the overlapping shroud must expand the exterior bodies"
     );
-    let port_cuts: Vec<TaggedCut> = overlapped_prepared
-        .bodies
-        .iter()
-        .flat_map(|entry| tagged_cuts(&entry.body))
-        .collect();
+    let port_cuts = prepared_cuts(&overlapped_prepared);
     assert!(
         !has_cut_along_ray(&port_cuts, from, out, 30.0),
         "a recess-blocked opening must be withheld, not cut: {port_cuts:?}"
@@ -2251,18 +2125,14 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
         ..overlap
     };
     let sealed_arch = gasket_with_overlap(&overlapped_doc, sealed_overlap);
-    let (sealed_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::SetArchitecture(sealed_arch),
-        ))
-        .expect("seam gasket");
+    let (sealed_doc, _) = commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::SetArchitecture(sealed_arch),
+    )
+    .expect("seam gasket");
     let (sealed_assembly, _) = resolve_prepared(&sealed_doc, &target);
-    let sealed_errors: Vec<_> = sealed_assembly
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
+    let sealed_errors = error_findings(&sealed_assembly.diagnostics);
     assert!(
         sealed_errors.len() == 1 && sealed_errors[0].id == "mechanical:gasket-layout",
         "the seam gasket must report only the min-wall DFM conflict: {:?}",
@@ -2278,12 +2148,12 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
         seam_gasket: None,
     };
     let tight_arch = gasket_with_overlap(&overlapped_doc, tight_overlap);
-    let (tight_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::SetArchitecture(tight_arch),
-        ))
-        .expect("tight skirt");
+    let (tight_doc, _) = commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::SetArchitecture(tight_arch),
+    )
+    .expect("tight skirt");
     let (tight_assembly, tight_prepared) = resolve_prepared(&tight_doc, &target);
     assert!(
         !tight_assembly.generation_blocked
@@ -2298,11 +2168,7 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
         tight_assembly.plate_contours, baseline_assembly.plate_contours,
         "the tighter shroud must preserve the interior cavity exactly"
     );
-    let tight_cuts: Vec<TaggedCut> = tight_prepared
-        .bodies
-        .iter()
-        .flat_map(|entry| tagged_cuts(&entry.body))
-        .collect();
+    let tight_cuts = prepared_cuts(&tight_prepared);
     assert!(
         has_cut_along_ray(&tight_cuts, from, out, 30.0),
         "the tighter shell must still cut USB along the mcu-left ray"
@@ -2314,53 +2180,47 @@ fn split42_overlapping_gasket_shell_preserves_interior_and_cuts_usb() {
 /// raising the bezel clears the warning with an enclosed USB cutout.
 #[test]
 fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb() {
-    use boardstudio_model::model::{Severity, StackLayerKind, StackLayerSpec};
+    use boardstudio_model::model::{Severity, StackLayerKind};
 
     let target = board_target("demo-board");
     let layers_with_bezel = |thickness: f64| {
         vec![
-            StackLayerSpec {
-                id: "bottom".into(),
-                name: "Bottom plate".into(),
-                kind: StackLayerKind::ClosedPlate,
-                thickness: 3.0,
-                inset: None,
-            },
-            StackLayerSpec {
-                id: "mid".into(),
-                name: "Mid frame".into(),
-                kind: StackLayerKind::OpenMidFrame,
-                thickness: 8.1,
-                inset: None,
-            },
-            StackLayerSpec {
-                id: "plate".into(),
-                name: "Switch plate".into(),
-                kind: StackLayerKind::SwitchPlate,
-                thickness: 1.5,
-                inset: None,
-            },
-            StackLayerSpec {
-                id: "bezel".into(),
-                name: "Upper bezel".into(),
-                kind: StackLayerKind::OpenMidFrame,
+            stack_layer(
+                "bottom",
+                "Bottom plate",
+                StackLayerKind::ClosedPlate,
+                3.0,
+                None,
+            ),
+            stack_layer("mid", "Mid frame", StackLayerKind::OpenMidFrame, 8.1, None),
+            stack_layer(
+                "plate",
+                "Switch plate",
+                StackLayerKind::SwitchPlate,
+                1.5,
+                None,
+            ),
+            stack_layer(
+                "bezel",
+                "Upper bezel",
+                StackLayerKind::OpenMidFrame,
                 thickness,
-                inset: None,
-            },
+                None,
+            ),
         ]
     };
 
     let doc = build_demo("Split 42");
     let (from, out) = mcu_left_usb_ray(&doc);
     let mut builder = DemoBuilder::open(doc).expect("open");
-    let (thin_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::SetArchitecture(EnclosureArchitecture::Sandwich {
-                layers: layers_with_bezel(1.0),
-            }),
-        ))
-        .expect("thin bezel");
+    let (thin_doc, _) = commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Sandwich {
+            layers: layers_with_bezel(1.0),
+        }),
+    )
+    .expect("thin bezel");
     let (thin_assembly, thin_prepared) = resolve_prepared(&thin_doc, &target);
     let headroom: Vec<_> = thin_assembly
         .diagnostics
@@ -2383,24 +2243,20 @@ fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb(
         "a thin bezel must warn, not error: {:?}",
         thin_assembly.diagnostics
     );
-    let thin_cuts: Vec<TaggedCut> = thin_prepared
-        .bodies
-        .iter()
-        .flat_map(|entry| tagged_cuts(&entry.body))
-        .collect();
+    let thin_cuts = prepared_cuts(&thin_prepared);
     assert!(
         has_cut_along_ray(&thin_cuts, from, out, 30.0),
         "a thin bezel must keep the USB opening (notch path)"
     );
 
-    let (thick_doc, _) = builder
-        .commit(board_edit(
-            &target,
-            MechanicalChange::SetArchitecture(EnclosureArchitecture::Sandwich {
-                layers: layers_with_bezel(8.0),
-            }),
-        ))
-        .expect("thick bezel");
+    let (thick_doc, _) = commit_board_edit(
+        &mut builder,
+        &target,
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Sandwich {
+            layers: layers_with_bezel(8.0),
+        }),
+    )
+    .expect("thick bezel");
     let (thick_assembly, thick_prepared) = resolve_prepared(&thick_doc, &target);
     assert!(
         thick_assembly
@@ -2410,11 +2266,7 @@ fn split42_sandwich_thin_bezels_warn_with_raise_guidance_and_thick_encloses_usb(
         "raising the bezel must enclose USB with no headroom warning: {:?}",
         thick_assembly.diagnostics
     );
-    let thick_cuts: Vec<TaggedCut> = thick_prepared
-        .bodies
-        .iter()
-        .flat_map(|entry| tagged_cuts(&entry.body))
-        .collect();
+    let thick_cuts = prepared_cuts(&thick_prepared);
     assert!(
         has_cut_along_ray(&thick_cuts, from, out, 30.0),
         "a raised bezel must keep the enclosed USB cutout"

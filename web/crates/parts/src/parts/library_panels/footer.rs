@@ -106,6 +106,28 @@ pub(super) fn placement_counts(
     (by_def, total)
 }
 
+/// Handoff destination summary plus its layout-target override select.
+fn destination_block(
+    snapshot: &AcceptedSnapshot,
+    scope: &Option<Scope>,
+    handoff: &PartsPlacementHandoff,
+    on_override: Callback<Option<String>>,
+) -> Element {
+    rsx! {
+        boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
+            label: "Destination".to_owned(),
+            value: destination_label(&snapshot.document, handoff),
+            wrap: true,
+        }
+        {placement_layout_select(
+            snapshot,
+            scope,
+            handoff.layout_target().map(str::to_owned),
+            move |value| on_override.call(value),
+        )}
+    }
+}
+
 /// Everything the sticky footer reads or fires, borrowed from one catalog render.
 pub(super) struct CatalogFooter<'a> {
     pub(super) snapshot: &'a AcceptedSnapshot,
@@ -191,20 +213,12 @@ impl CatalogFooter<'_> {
             .unwrap_or(0);
         let title = footer_title(info.name, placed_count);
         let destination = self.handoff.map(|handoff| {
-            let on_override = self.on_override_destination;
-            rsx! {
-                boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
-                    label: "Destination".to_owned(),
-                    value: destination_label(&self.snapshot.document, handoff),
-                    wrap: true,
-                }
-                {placement_layout_select(
-                    self.snapshot,
-                    self.scope,
-                    handoff.layout_target().map(str::to_owned),
-                    move |value| on_override.call(value),
-                )}
-            }
+            destination_block(
+                self.snapshot,
+                self.scope,
+                handoff,
+                self.on_override_destination,
+            )
         });
         let target_layout = self
             .handoff
@@ -307,20 +321,12 @@ impl CatalogFooter<'_> {
             .handoff
             .filter(|_| !apply_to_key || place_controller)
             .map(|handoff| {
-                let on_override = self.on_override_destination;
-                rsx! {
-                    boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
-                        label: "Destination".to_owned(),
-                        value: destination_label(&self.snapshot.document, handoff),
-                        wrap: true,
-                    }
-                    {placement_layout_select(
-                        self.snapshot,
-                        self.scope,
-                        handoff.layout_target().map(str::to_owned),
-                        move |value| on_override.call(value),
-                    )}
-                }
+                destination_block(
+                    self.snapshot,
+                    self.scope,
+                    handoff,
+                    self.on_override_destination,
+                )
             });
         let target_layout = self
             .handoff

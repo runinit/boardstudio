@@ -12,7 +12,7 @@ use crate::{
         use_macro_operations,
     },
 };
-use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     finding_navigation::KeycapsFitState,
@@ -26,16 +26,14 @@ use boardstudio_web_ui_shared::{
     canvas_surface::{
         CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
-    panels::{PanelSide, WorkspacePanelTabs, select_panel},
+    panels::WorkspacePanelTabs,
     pcb_wiring::SharedPcbWiring,
     tool_dock::{DockDivider, DockIcon, DockMenu, DockMenuItem, ToolDock},
     viewport_3d::{
         assembly_viewer::AssemblyViewer3d,
         morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
     },
-    workbench_actions::{
-        design_consumer_view_mode_handler, design_key_select_handler, toggle_footprints,
-    },
+    workbench_actions::{design_consumer_view_mode_handler, design_key_select_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
@@ -57,13 +55,8 @@ pub fn use_active_layer_provider() -> ActiveLayer {
 
 #[component]
 pub fn KeymapWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
-    let store = use_app_store();
-    // Keep the canonical Layout preview warm across this workspace's 2D <-> 3D toggles.
-    boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention(store.runtime());
-    let render_scope = store.scope.read().clone();
-    let snapshot = store.accepted_snapshot();
-    match (render_scope, snapshot) {
-        (Some(render_scope), Some(snapshot)) => rsx! {
+    match crate::keycaps_scene::use_design_workspace_scope() {
+        Some((render_scope, snapshot)) => rsx! {
             KeymapWorkspaceBody { render_scope, snapshot, guide }
         },
         _ => rsx! {},
@@ -173,9 +166,6 @@ fn KeymapWorkspaceBody(
         layout_owner.clone(),
         assembly_3d,
     );
-    let on_toggle_footprints = toggle_footprints(store.layers);
-    let footprints_visible =
-        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
     let active_layer_id = layer_id();
     let is_3d = assembly_3d();
 
@@ -228,10 +218,8 @@ fn KeymapWorkspaceBody(
     });
     let binding_commit = binding_actions.on_commit;
     let behavior_enabled = binding_actions.enabled;
-    let panels = store.panels;
-    let on_open_layers = use_callback(move |()| {
-        select_panel(panels, Some(PanelSide::Objects));
-    });
+    let view_menu =
+        crate::keycaps_scene::use_view_dock_menu(store.panels, store.layers, is_3d, on_view_mode);
     let keymap_dock = rsx! {
         ToolDock { aria_label: "Keymap tools",
             DockMenu { id: "layer", label: "Layer".to_owned(), icon: DockIcon::Grid,
@@ -307,30 +295,7 @@ fn KeymapWorkspaceBody(
                 }
             }
             DockDivider {}
-            DockMenu { id: "view", label: "View".to_owned(), icon: DockIcon::Eye,
-                DockMenuItem {
-                    label: "2D".to_owned(), icon: Some(DockIcon::Grid),
-                    checked: Some(!is_3d),
-                    onclick: move |_| on_view_mode.call(false),
-                }
-                DockMenuItem {
-                    label: "3D".to_owned(), icon: Some(DockIcon::Cube),
-                    checked: Some(is_3d),
-                    onclick: move |_| on_view_mode.call(true),
-                }
-                if !is_3d {
-                    DockMenuItem {
-                        label: "Footprints".to_owned(), icon: Some(DockIcon::Layers),
-                        checked: Some(footprints_visible),
-                        keep_open: true,
-                        onclick: move |_| on_toggle_footprints.call(()),
-                    }
-                }
-                DockMenuItem {
-                    label: "Layers…".to_owned(), icon: Some(DockIcon::Layers),
-                    onclick: move |_| on_open_layers.call(()),
-                }
-            }
+            {view_menu}
         }
     };
     let firmware_export_enabled = view.as_ref().is_some_and(|view| !view.keys.is_empty())
@@ -544,23 +509,29 @@ fn KeymapStage2d(
     }
 }
 
+/// The live model for a Keymap toolbar action, admitted against the rendered
+/// workspace, scope, and active board.
+fn keymap_action_model(store: AppStore, scope: &Scope) -> Option<ReadModel> {
+    let runtime = store.runtime();
+    if *store.workspace.peek() != Workspace::Keymap
+        || store.scope.peek().as_ref() != Some(scope)
+        || runtime.scope().as_ref() != Some(scope)
+    {
+        return None;
+    }
+    let model = runtime.model();
+    active_board_scope_matches(&model, scope).then_some(model)
+}
+
 fn use_keymap_layer_handler(
     store: AppStore,
     scope: Scope,
     mut active_layer: Signal<String>,
 ) -> EventHandler<String> {
     use_callback(move |layer_id: String| {
-        let runtime = store.runtime();
-        if *store.workspace.peek() != Workspace::Keymap
-            || store.scope.peek().as_ref() != Some(&scope)
-            || runtime.scope().as_ref() != Some(&scope)
-        {
+        let Some(model) = keymap_action_model(store, &scope) else {
             return;
-        }
-        let model = runtime.model();
-        if !active_board_scope_matches(&model, &scope) {
-            return;
-        }
+        };
         let Some(snapshot) = model.accepted.as_ref() else {
             return;
         };
@@ -585,13 +556,9 @@ fn use_keymap_export_handler(
     revision: u64,
 ) -> EventHandler<()> {
     use_callback(move |()| {
-        let runtime = store.runtime();
-        if *store.workspace.peek() != Workspace::Keymap
-            || store.scope.peek().as_ref() != Some(&scope)
-            || runtime.scope().as_ref() != Some(&scope)
-        {
+        let Some(model) = keymap_action_model(store, &scope) else {
             return;
-        }
+        };
         if store
             .snapshot_meta
             .peek()
@@ -599,10 +566,7 @@ fn use_keymap_export_handler(
         {
             return;
         }
-        let model = runtime.model();
-        if !active_board_scope_matches(&model, &scope)
-            || !store.instance_selection.is_current(&model)
-        {
+        if !store.instance_selection.is_current(&model) {
             return;
         }
         if model.accepted.as_ref().is_none_or(|accepted| {
@@ -612,7 +576,7 @@ fn use_keymap_export_handler(
         }) {
             return;
         }
-        runtime.export_firmware();
+        store.runtime().export_firmware();
     })
 }
 
