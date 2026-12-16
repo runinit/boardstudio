@@ -6,8 +6,8 @@
 //! their document, scene, and placement setup.
 use super::*;
 use boardstudio_model::model::{
-    Board, EditCommand, EditOperation, EditPhase, MatrixAssembly, MatrixCell, MatrixColumnBasis,
-    MatrixSceneCell, Mirror, Part, Pose2, Side,
+    Board, EditCommand, EditOperation, EditPhase, Layout, MatrixAssembly, MatrixCell,
+    MatrixColumnBasis, MatrixSceneCell, Mirror, Part, Pose2, Side,
 };
 
 /// The diode/LED membership the assembly variants share. The history seam
@@ -217,7 +217,6 @@ fn plan_for(
         document,
         matrices: std::slice::from_ref(matrix),
         scenes: std::slice::from_ref(scene),
-        layouts: &[],
         placements,
         selected_ids: selected,
         units,
@@ -392,7 +391,6 @@ fn invalid_units_and_unchanged_selection_create_no_plan() {
                 document: &document,
                 matrices: std::slice::from_ref(&matrix),
                 scenes: &[scene()],
-                layouts: &[],
                 placements: &placements,
                 selected_ids: &selected,
                 units,
@@ -596,7 +594,6 @@ fn accepted_rotated_and_mirrored_resize_preserves_assemblies_through_history() {
             document: &accepted,
             matrices: &accepted.matrices,
             scenes: &scene.matrix_scenes,
-            layouts: &accepted.layouts,
             placements: &placements,
             selected_ids: &selected,
             units: point(1.0, 2.0),
@@ -659,4 +656,160 @@ fn accepted_rotated_and_mirrored_resize_preserves_assemblies_through_history() {
         assert_eq!(redone.parts, saved.parts);
         assert_eq!(redone.matrices, saved.matrices);
     }
+}
+
+#[test]
+fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair, mirrored_part_id};
+
+    let mut initial = ProjectDoc::empty("project", "Paired resize");
+    initial.boards = document(&matrix()).boards;
+    initial.boards[0].part_ids.clear();
+    initial.definitions.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "switch", "name": "Switch", "kind": "switch",
+            "courtyard": [{"x": -3.0, "y": -3.0}, {"x": 3.0, "y": -3.0}, {"x": 3.0, "y": 3.0}],
+            "pads": []
+        }))
+        .unwrap(),
+    );
+    let mut engine = boardstudio_core::CoreEngine::new();
+    engine.open(initial).expect("open doc");
+    let mut source_matrix = tall_column_matrix(false);
+    source_matrix.rows = 1;
+    source_matrix.columns = 1;
+    source_matrix.cells.truncate(1);
+    source_matrix.part_ids.clear();
+    let created = engine
+        .commit_edit(EditCommand {
+            base_revision: 0,
+            transaction_id: "create".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![source_matrix.id.clone()],
+            operation: EditOperation::SetMatrix {
+                matrix: source_matrix,
+                definitions: None,
+            },
+        })
+        .expect("create matrix");
+    let mut paired = created.document;
+    paired.layouts = vec![
+        Layout {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["m".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+        Layout {
+            id: "right".into(),
+            name: "Right".into(),
+            board_id: "board".into(),
+            matrix_ids: vec![],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+    ];
+    paired.mirrored_pairs.push(MirroredPair {
+        id: "pair-1".into(),
+        source: MirrorDestination::SameBoardLayout("left".into()),
+        destination: MirrorDestination::SameBoardLayout("right".into()),
+        mapping: Pose2 {
+            at: point(200.0, 0.0),
+            rotation: 0.0,
+        },
+        overrides: vec![],
+    });
+    let opened = engine.open(paired).expect("reopen paired");
+    let resolved = boardstudio_application::resolved_document(&opened.document);
+    let source_key_id = opened.document.matrices[0].part_ids[0].clone();
+    let partner_key_id = mirrored_part_id(
+        &opened.document,
+        &opened.document.mirrored_pairs[0],
+        &source_key_id,
+    );
+
+    // Selecting either the authored source key or the resolved partner key must
+    // yield an edit targeting only the authored source key so CoreEngine admits it.
+    let resolved_placements =
+        crate::keycap_size_logic::placements(&resolved, &opened.scene.matrix_scenes, "board");
+    assert!(resolved_placements.iter().any(|p| p.id == partner_key_id));
+    let accepted_placements = crate::keycap_size_logic::placements(
+        &opened.document,
+        &opened.scene.matrix_scenes,
+        "board",
+    );
+    for (docs_matrices, place_list, selected_id) in [
+        (&opened.document, &accepted_placements, &source_key_id),
+        (&resolved, &resolved_placements, &partner_key_id),
+    ] {
+        let plan = plan_resize(KeycapResizeInput {
+            document: docs_matrices,
+            matrices: &docs_matrices.matrices,
+            scenes: &opened.scene.matrix_scenes,
+            placements: place_list,
+            selected_ids: &BTreeSet::from([selected_id.clone()]),
+            units: point(2.0, 1.0),
+            axis: Some(ResizeAxis::X),
+        })
+        .expect("resize plan");
+        assert_eq!(plan.sizes.keys().collect::<Vec<_>>(), vec![&source_key_id]);
+        assert!(
+            !plan.target_ids.iter().any(|id| id == &partner_key_id),
+            "edit must never target derived partner {partner_key_id}"
+        );
+    }
+
+    let plan = plan_resize(KeycapResizeInput {
+        document: &opened.document,
+        matrices: &opened.document.matrices,
+        scenes: &opened.scene.matrix_scenes,
+        placements: &accepted_placements,
+        selected_ids: &BTreeSet::from([source_key_id.clone()]),
+        units: point(2.0, 1.0),
+        axis: Some(ResizeAxis::X),
+    })
+    .unwrap();
+    let saved = engine
+        .commit_edit(EditCommand {
+            base_revision: opened.document.revision,
+            transaction_id: "resize-paired".into(),
+            phase: EditPhase::Commit,
+            target_ids: plan.target_ids,
+            operation: EditOperation::SetKeycapSize {
+                sizes: plan.sizes,
+                moves: plan.moves,
+                offsets: plan.offsets,
+            },
+        })
+        .expect("Core admits source-only paired keycap resize");
+
+    let resolved_saved = boardstudio_application::resolved_document(&saved.document);
+    let source_part = resolved_saved
+        .parts
+        .iter()
+        .find(|p| p.id == source_key_id)
+        .unwrap();
+    let partner_part = resolved_saved
+        .parts
+        .iter()
+        .find(|p| p.id == partner_key_id)
+        .unwrap();
+    assert_eq!(source_part.keycap, Some(point(37.0, 18.0)));
+    assert_eq!(partner_part.keycap, Some(point(37.0, 18.0)));
+
+    let undone = engine.undo().expect("undo");
+    let resolved_undone = boardstudio_application::resolved_document(&undone.document);
+    assert_eq!(
+        resolved_undone
+            .parts
+            .iter()
+            .find(|p| p.id == partner_key_id)
+            .unwrap()
+            .keycap,
+        None
+    );
+    let redone = engine.redo().expect("redo");
+    assert_eq!(redone.document.parts, saved.document.parts);
 }

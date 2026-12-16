@@ -150,3 +150,162 @@ fn locked_parts_block_alignment_and_a_selection_needs_members_to_link() {
         "board"
     ));
 }
+
+#[test]
+fn linked_partner_parts_excludes_mirrored_pair_counterparts_and_keeps_unpaired() {
+    use boardstudio_model::mirrored_half::{
+        MirrorDestination, MirroredPair, mirrored_matrix_id, mirrored_part_id,
+    };
+    use boardstudio_model::model::{Layout, Matrix, MatrixCell, Pose2};
+
+    let mut doc = TestDoc::new("paired-align")
+        .board("board", &["free-key"])
+        .part("free-key", 120.0, 0.0)
+        .build();
+    doc.definitions.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "switch", "name": "Switch", "kind": "switch",
+            "courtyard": [{"x": -3.0, "y": -3.0}, {"x": 3.0, "y": -3.0}, {"x": 3.0, "y": 3.0}],
+            "pads": []
+        }))
+        .unwrap(),
+    );
+    let mut engine = CoreEngine::new();
+    engine.open(doc).expect("open doc");
+    let created = engine
+        .commit_edit(boardstudio_model::model::EditCommand {
+            base_revision: 0,
+            transaction_id: "add-matrix".into(),
+            phase: boardstudio_model::model::EditPhase::Commit,
+            target_ids: vec!["m-left".into()],
+            operation: EditOperation::SetMatrix {
+                matrix: Matrix {
+                    id: "m-left".into(),
+                    name: None,
+                    rows: 1,
+                    columns: 1,
+                    pitch: Vec2 { x: 19.0, y: 19.0 },
+                    origin: Vec2::default(),
+                    definition_id: "switch".into(),
+                    part_ids: vec![],
+                    board_id: Some("board".into()),
+                    mirror: None,
+                    rotation: None,
+                    edge_gap: None,
+                    diode_direction: None,
+                    column_layout: vec![],
+                    row_layout: vec![],
+                    anchor: None,
+                    cells: vec![MatrixCell {
+                        shift: None,
+                        bend: None,
+                        deleted: false,
+                        row: 0,
+                        column: 0,
+                        enabled: true,
+                        definition_id: None,
+                        variant: None,
+                        offset: None,
+                        rotation: None,
+                        assemblies: vec![],
+                        assemblies_local: None,
+                    }],
+                },
+                definitions: None,
+            },
+        })
+        .expect("create matrix");
+    let mut paired = created.document;
+    paired.layouts = vec![
+        Layout {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["m-left".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+        Layout {
+            id: "right".into(),
+            name: "Right".into(),
+            board_id: "board".into(),
+            matrix_ids: vec![],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+    ];
+    paired.mirrored_pairs.push(MirroredPair {
+        id: "pair-1".into(),
+        source: MirrorDestination::SameBoardLayout("left".into()),
+        destination: MirrorDestination::SameBoardLayout("right".into()),
+        mapping: Pose2 {
+            at: Vec2 { x: 200.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        overrides: vec![],
+    });
+    let opened = engine.open(paired).expect("reopen paired");
+    let resolved = boardstudio_application::resolved_document(&opened.document);
+    let source_part = opened
+        .document
+        .matrices
+        .iter()
+        .find(|m| m.id == "m-left")
+        .unwrap()
+        .part_ids[0]
+        .clone();
+    let partner_matrix = mirrored_matrix_id("pair-1", "m-left");
+    let partner_part = mirrored_part_id(
+        &opened.document,
+        &opened.document.mirrored_pairs[0],
+        &source_part,
+    );
+    let scope = Scope {
+        session_epoch: SessionEpoch(1),
+        scope_epoch: 0,
+        document_id: opened.document.id.clone(),
+        board_id: "board".into(),
+        instance_id: None,
+    };
+
+    assert_eq!(
+        linked_partner_parts(
+            &resolved,
+            &opened.scene.matrix_scenes,
+            &scope,
+            &TreeContext::Matrix {
+                matrix_id: "m-left".into(),
+            },
+            std::slice::from_ref(&source_part),
+        ),
+        BTreeSet::from([partner_part.clone()])
+    );
+    assert_eq!(
+        linked_partner_parts(
+            &resolved,
+            &opened.scene.matrix_scenes,
+            &scope,
+            &TreeContext::Matrix {
+                matrix_id: partner_matrix,
+            },
+            std::slice::from_ref(&partner_part),
+        ),
+        BTreeSet::from([source_part])
+    );
+    assert!(
+        linked_partner_parts(
+            &resolved,
+            &opened.scene.matrix_scenes,
+            &scope,
+            &TreeContext::Component {
+                part_id: Some("free-key".into()),
+                matrix_id: None,
+                row: None,
+                column: None,
+                assembly_id: None,
+            },
+            &["free-key".into()],
+        )
+        .is_empty()
+    );
+}

@@ -146,7 +146,6 @@ pub fn resize_resolver(
             document,
             matrices: &document.matrices,
             scenes: &accepted.scene.matrix_scenes,
-            layouts: &document.layouts,
             placements: &placements,
             selected_ids: &selected,
             units,

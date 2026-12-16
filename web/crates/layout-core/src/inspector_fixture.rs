@@ -1,9 +1,9 @@
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core::model::{
-    Board, Layout, LayoutLinkPair, LayoutMirrorLink, MirroredItemKind, Part, PartDefinition,
-    PartKind, PartOutline, Pose2, ProjectDoc, Side, Vec2,
+    Board, Layout, Part, PartDefinition, PartKind, PartOutline, Pose2, ProjectDoc, Side, Vec2,
 };
 use boardstudio_core::model::{Readiness, SceneDelta};
+use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use std::sync::Arc;
 
 /// The document the fixture and the mounted runtime share: a board, two positioned
@@ -75,20 +75,19 @@ pub(super) fn fixture_document(configure: impl FnOnce(&mut ProjectDoc)) -> Proje
         id: "paired-layout".into(),
         name: "Right half".into(),
         board_id: "board".into(),
-        matrix_ids: vec!["paired-matrix".into()],
+        matrix_ids: vec![],
         part_ids: vec![],
-        mirror_link: Some(LayoutMirrorLink {
-            correspondences: vec![LayoutLinkPair {
-                kind: MirroredItemKind::Matrix,
-                source_id: "matrix".into(),
-                mirror_id: "paired-matrix".into(),
-            }],
-            exceptions: vec![],
-            source_id: "source-layout".into(),
-            axis_x: 0.0,
-            split_gap: None,
-            spacing: None,
-        }),
+        mirror_link: None,
+    });
+    document.mirrored_pairs.push(MirroredPair {
+        id: "pair-1".into(),
+        source: MirrorDestination::SameBoardLayout("source-layout".into()),
+        destination: MirrorDestination::SameBoardLayout("paired-layout".into()),
+        mapping: Pose2 {
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        overrides: vec![],
     });
     configure(&mut document);
     document

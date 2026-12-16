@@ -208,8 +208,8 @@ impl LayoutGroupSummaryView {
             _ => "Split half".to_owned(),
         };
         let partner_name = layouts.iter().find_map(|active| {
-            boardstudio_web_layout_core::mirror_links::partner_layout(&document.layouts, active)
-                .map(|p| p.name.clone())
+            boardstudio_model::mirrored_half::same_board_layout_pair(document, &active.id)
+                .map(|(_, partner)| partner.name.clone())
         });
         let matrices = layouts
             .iter()
@@ -386,5 +386,77 @@ mod tests {
         let summary = LayoutGroupSummaryView::new(&document, "board", &ids);
 
         assert_eq!(summary.map(|s| s.heading), Some("Split half".to_owned()));
+    }
+
+    #[test]
+    fn group_summary_projects_partner_name_for_canonical_same_board_pair() {
+        use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+        use boardstudio_model::model::{Board, Matrix, Pose2, Vec2};
+
+        let mut document = ProjectDoc::empty("doc", "Doc");
+        document.boards.push(Board {
+            id: "board".into(),
+            name: "Board".into(),
+            outline_ids: vec![],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        document.matrices.push(Matrix {
+            id: "matrix-left".into(),
+            name: Some("Left Matrix".into()),
+            rows: 1,
+            columns: 1,
+            pitch: Vec2 { x: 19.0, y: 19.0 },
+            origin: Vec2::default(),
+            definition_id: "switch".into(),
+            part_ids: vec![],
+            board_id: Some("board".into()),
+            mirror: None,
+            rotation: None,
+            edge_gap: None,
+            diode_direction: None,
+            column_layout: vec![],
+            row_layout: vec![],
+            anchor: None,
+            cells: vec![],
+        });
+        let mut left = layout("left", "board");
+        left.matrix_ids = vec!["matrix-left".into()];
+        left.part_ids.clear();
+        let mut right = layout("right", "board");
+        right.matrix_ids.clear();
+        right.part_ids.clear();
+        let mut free = layout("free", "board");
+        free.matrix_ids.clear();
+        free.part_ids.clear();
+        document.layouts = vec![left, right, free];
+        document.mirrored_pairs.push(MirroredPair {
+            id: "pair-1".into(),
+            source: MirrorDestination::SameBoardLayout("left".into()),
+            destination: MirrorDestination::SameBoardLayout("right".into()),
+            mapping: Pose2 {
+                at: Vec2 { x: 100.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            overrides: vec![],
+        });
+
+        let resolved = boardstudio_application::resolved_document(&document);
+        let left_summary = LayoutGroupSummaryView::new(&resolved, "board", &["left".into()])
+            .expect("left half summary");
+        assert_eq!(left_summary.partner_name.as_deref(), Some("Half right"));
+        assert_eq!(left_summary.matrices.len(), 1);
+
+        let right_summary = LayoutGroupSummaryView::new(&resolved, "board", &["right".into()])
+            .expect("right half summary");
+        assert_eq!(right_summary.partner_name.as_deref(), Some("Half left"));
+        assert_eq!(right_summary.matrices.len(), 1);
+
+        let free_summary = LayoutGroupSummaryView::new(&resolved, "board", &["free".into()])
+            .expect("unpaired summary");
+        assert_eq!(free_summary.partner_name, None);
     }
 }

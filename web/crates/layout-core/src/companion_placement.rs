@@ -410,23 +410,9 @@ pub fn layout_relationship_summary(
     active_part: Option<&Part>,
 ) -> String {
     let paired_layout = active_layout.and_then(|layout| {
-        layout
-            .mirror_link
-            .as_ref()
-            .and_then(|link| {
-                document.layouts.iter().find(|candidate| {
-                    candidate.board_id == board.id && candidate.id == link.source_id
-                })
-            })
-            .or_else(|| {
-                document.layouts.iter().find(|candidate| {
-                    candidate.board_id == board.id
-                        && candidate
-                            .mirror_link
-                            .as_ref()
-                            .is_some_and(|link| link.source_id == layout.id)
-                })
-            })
+        boardstudio_model::mirrored_half::same_board_layout_pair(document, &layout.id)
+            .map(|(_, partner)| partner)
+            .filter(|partner| partner.board_id == board.id)
     });
     if let Some(partner) = paired_layout {
         return format!(

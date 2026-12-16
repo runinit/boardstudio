@@ -4,6 +4,7 @@ use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
+use boardstudio_model::mirrored_half::matrix_counterparts;
 use boardstudio_model::model::{MatrixScene, Part, ProjectDoc, Vec2};
 use boardstudio_web_layout_core::layout_align_geometry::reference_choice;
 pub use boardstudio_web_layout_core::layout_align_geometry::{
@@ -11,7 +12,6 @@ pub use boardstudio_web_layout_core::layout_align_geometry::{
 };
 use boardstudio_web_layout_core::layout_align_logic::{make_edit, workspace_route_matches};
 use boardstudio_web_layout_core::matrix_by_id;
-use boardstudio_web_layout_core::mirror_links::{layout_for_matrix, partner_layout};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::ui::toast::{ToastOptions, use_toast};
 use dioxus::prelude::*;
@@ -286,7 +286,10 @@ fn linked_partner_parts(
     context: &TreeContext,
     moving_ids: &[String],
 ) -> BTreeSet<String> {
-    super::matrix_id_for_context(context)
+    if !linked_selection(context, moving_ids, doc, scenes, &scope.board_id) {
+        return BTreeSet::new();
+    }
+    let Some(mid) = super::matrix_id_for_context(context)
         .map(str::to_owned)
         .or_else(|| {
             moving_ids
@@ -294,21 +297,15 @@ fn linked_partner_parts(
                 .find_map(|id| doc.matrices.iter().find(|m| m.part_ids.contains(id)))
                 .map(|m| m.id.clone())
         })
-        .and_then(|mid| {
-            let layout = layout_for_matrix(&doc.layouts, &scope.board_id, &mid)?;
-            let partner =
-                partner_layout(&doc.layouts, layout).filter(|p| p.board_id == scope.board_id)?;
-            let pid = layout
-                .mirror_link
-                .as_ref()
-                .or(partner.mirror_link.as_ref())?
-                .partner_matrix(&mid)?;
-            linked_selection(context, moving_ids, doc, scenes, &scope.board_id)
-                .then(|| matrix_by_id(doc, pid))
-                .flatten()
-        })
-        .map(|m| m.part_ids.iter().cloned().collect())
-        .unwrap_or_default()
+    else {
+        return BTreeSet::new();
+    };
+    matrix_counterparts(doc, &mid)
+        .into_iter()
+        .filter_map(|pid| matrix_by_id(doc, &pid))
+        .filter(|m| m.board_id.as_deref() == Some(scope.board_id.as_str()))
+        .flat_map(|m| m.part_ids.iter().cloned())
+        .collect()
 }
 
 type AlignEnvelopes = (Vec<Vec2>, Vec<Vec<Vec2>>);

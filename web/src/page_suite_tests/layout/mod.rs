@@ -15,4 +15,5 @@ pub(crate) use std::sync::Arc;
 
 mod layout_canvas;
 mod layout_input_tests;
+mod mirror_workflow_browser_tests;
 mod test_mount_helpers;

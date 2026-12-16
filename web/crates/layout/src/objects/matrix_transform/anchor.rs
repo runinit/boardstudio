@@ -5,8 +5,8 @@ use crate::matrix_transform_operation::{
 };
 use crate::objects::TreeContext;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_model::mirrored_half::{layout_for_matrix, same_board_layout_pair};
 use boardstudio_model::model::{AggregateMethod, EditOperation, MatrixAnchor};
-use boardstudio_web_layout_core::mirror_links::partner_layout;
 use boardstudio_web_ui_shared::inspector_fields::SelectField;
 use boardstudio_web_ui_shared::inspector_primitives::{
     PanelSection, RelationCard, RelationLine, SubSection,
@@ -69,16 +69,13 @@ pub(super) fn anchor_controls(
         .scope()
         .zip(controller.runtime.0.model().accepted)
         .and_then(|(scope, snapshot)| {
-            let active = snapshot.document.layouts.iter().find(|layout| {
-                layout.board_id == scope.board_id && layout.matrix_ids.contains(&owner.matrix_id)
-            })?;
-            let partner = partner_layout(&snapshot.document.layouts, active)?;
-            let carrier = if active.mirror_link.is_some() {
-                active.id.clone()
-            } else {
-                partner.id.clone()
-            };
-            Some((scope.board_id, carrier, partner.name.clone()))
+            let active = layout_for_matrix(
+                &snapshot.document.layouts,
+                &scope.board_id,
+                &owner.matrix_id,
+            )?;
+            let (pair, partner) = same_board_layout_pair(&snapshot.document, &active.id)?;
+            Some((pair.id.clone(), partner.name.clone()))
         });
     rsx! {
         PanelSection { title: "Relations".to_owned(),
@@ -99,7 +96,7 @@ pub(super) fn anchor_controls(
                         }
                     }),
                 }
-                if let Some((board_id, link_id, partner_name)) = linked {
+                if let Some((pair_id, partner_name)) = linked {
                     RelationLine {
                         label: "Mirror link".to_owned(),
                         value: format!("Linked to {partner_name}"),
@@ -107,7 +104,7 @@ pub(super) fn anchor_controls(
                         on_action: EventHandler::new({
                             let runtime = controller.runtime.0.clone();
                             move |()| {
-                                let (board_id, link_id) = (board_id.clone(), link_id.clone());
+                                let pair_id = pair_id.clone();
                                 error.set(
                                     runtime
                                         .commit(
@@ -115,25 +112,22 @@ pub(super) fn anchor_controls(
                                             EditResolver::new(
                                                 "layout-matrix-unlink",
                                                 move |accepted: &AcceptedSnapshot| {
-                                                    let Some(mut layout) = accepted
+                                                    if !accepted
                                                         .document
-                                                        .layouts
+                                                        .mirrored_pairs
                                                         .iter()
-                                                        .find(|l| {
-                                                            l.id == link_id
-                                                                && l.board_id == board_id
-                                                        })
-                                                        .cloned()
-                                                    else {
+                                                        .any(|pair| pair.id == pair_id)
+                                                    {
                                                         return Resolution::Retire(
-                                                            "The selected layout no longer exists."
+                                                            "The mirrored pair no longer exists."
                                                                 .into(),
                                                         );
-                                                    };
-                                                    layout.mirror_link = None;
+                                                    }
                                                     Resolution::submit(
-                                                        vec![link_id.clone()],
-                                                        EditOperation::SetLayout { layout },
+                                                        vec![pair_id.clone()],
+                                                        EditOperation::UnlinkHalves {
+                                                            pair_id: pair_id.clone(),
+                                                        },
                                                     )
                                                 },
                                             ),

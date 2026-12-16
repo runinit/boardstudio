@@ -1,6 +1,27 @@
 //! Prepare canonical pairs from existing authored matrices.
-use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+use boardstudio_model::mirrored_half::{
+    MirrorDestination, MirroredPair, layout_for_matrix, matrix_in_same_board_pair,
+};
 use boardstudio_model::model::{Layout, Pose2, ProjectDoc, Vec2};
+
+/// Active-board matrices not participating in any same-board [`MirroredPair`],
+/// preserving canonical order for the existing-half setup picker.
+pub fn unlinked_board_matrices(document: &ProjectDoc, board_id: &str) -> Vec<(String, String)> {
+    boardstudio_web_ui_model::tree::matrices_on_board(document, board_id)
+        .into_iter()
+        .filter(|matrix| !matrix_in_same_board_pair(document, board_id, &matrix.id))
+        .map(|matrix| {
+            let label = matrix
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&matrix.id)
+                .to_owned();
+            (matrix.id.clone(), label)
+        })
+        .collect()
+}
 
 #[derive(Clone)]
 pub struct PreparedExistingHalf {
@@ -50,21 +71,10 @@ pub fn prepare_existing_half(
         {
             return Err("Remove key placement constraints before linking this layout.".into());
         }
-        let existing = next
-            .layouts
-            .iter()
-            .find(|layout| {
-                layout.matrix_ids.iter().any(|id| id == &source.id) && layout.board_id == board_id
-            })
-            .cloned();
-        if existing.as_ref().is_some_and(|layout| {
-            let location = MirrorDestination::SameBoardLayout(layout.id.clone());
-            next.mirrored_pairs
-                .iter()
-                .any(|pair| pair.source == location || pair.destination == location)
-        }) {
+        if matrix_in_same_board_pair(&next, board_id, &source.id) {
             return Err("This layout already belongs to a linked pair.".into());
         }
+        let existing = layout_for_matrix(&next.layouts, board_id, &source.id).cloned();
         let source_layout = if let Some(layout) = existing {
             layout
         } else {
@@ -223,5 +233,84 @@ mod tests {
                 assert_eq!(source, "layout-source");
             }
         }
+    }
+
+    #[test]
+    fn unlinked_board_matrices_excludes_paired_sources_and_derived_partners() {
+        let mut matrix = matrix_fixture();
+        matrix.id = "source".into();
+        matrix.name = Some("Source Half".into());
+        let mut document = document_fixture(true);
+        document.matrices[0] = matrix;
+        document.layouts[0].matrix_ids = vec!["source".into()];
+
+        let mut counter = 0u32;
+        let mut next_id = || {
+            counter += 1;
+            Ok(format!("new-{counter}"))
+        };
+        let paired =
+            prepare_existing_half(&document, "board", &["source".into()], 50.0, &mut next_id)
+                .expect("pair source matrix")
+                .document;
+        let pair_id = paired.mirrored_pairs[0].id.clone();
+        let derived_partner_id =
+            boardstudio_model::mirrored_half::mirrored_matrix_id(&pair_id, "source");
+
+        let mut mixed = paired;
+        mixed.matrices.extend([
+            boardstudio_model::model::Matrix {
+                id: "no-layout".into(),
+                name: Some("Free Matrix".into()),
+                ..matrix_fixture()
+            },
+            boardstudio_model::model::Matrix {
+                id: "unlinked".into(),
+                name: Some("Standalone Layout".into()),
+                ..matrix_fixture()
+            },
+            boardstudio_model::model::Matrix {
+                id: "other-board".into(),
+                name: Some("Other Board".into()),
+                board_id: Some("other".into()),
+                ..matrix_fixture()
+            },
+        ]);
+        mixed.layouts.push(Layout {
+            id: "layout-unlinked".into(),
+            name: "Standalone".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["unlinked".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        });
+
+        let expected = vec![
+            ("no-layout".into(), "Free Matrix".into()),
+            ("unlinked".into(), "Standalone Layout".into()),
+        ];
+        assert_eq!(unlinked_board_matrices(&mixed, "board"), expected);
+
+        let resolved = boardstudio_application::resolved_document(&mixed);
+        assert!(resolved.matrices.iter().any(|m| m.id == derived_partner_id));
+        assert_eq!(unlinked_board_matrices(&resolved, "board"), expected);
+
+        assert!(
+            prepare_existing_half(&mixed, "board", &["source".into()], 50.0, &mut next_id).is_err()
+        );
+        assert!(
+            prepare_existing_half(
+                &resolved,
+                "board",
+                std::slice::from_ref(&derived_partner_id),
+                50.0,
+                &mut next_id,
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_existing_half(&mixed, "board", &["unlinked".into()], 50.0, &mut next_id)
+                .is_ok()
+        );
     }
 }

@@ -5,7 +5,9 @@ pub const SYMMETRIC_DEFINITIONS: [&str; 2] = [
     "kicad:marbastlib/STAB_MX_6.25u",
 ];
 
-use crate::model::{Matrix, MirroredExceptionState, MirroredItemKind, Part, Pose2, ProjectDoc};
+use crate::model::{
+    Layout, Matrix, MirroredExceptionState, MirroredItemKind, Part, Pose2, ProjectDoc,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -267,5 +269,208 @@ pub fn derived_override_state(
         None | Some(MirrorOverride::CompanionPose(_)) => None,
         Some(MirrorOverride::Local(_)) => Some(MirroredExceptionState::Local),
         Some(MirrorOverride::Omitted) => Some(MirroredExceptionState::Omitted),
+    }
+}
+
+/// The layout on `board_id` owning `matrix_id`, if any.
+pub fn layout_for_matrix<'a>(
+    layouts: &'a [Layout],
+    board_id: &str,
+    matrix_id: &str,
+) -> Option<&'a Layout> {
+    layouts.iter().find(|layout| {
+        layout.board_id == board_id && layout.matrix_ids.iter().any(|id| id == matrix_id)
+    })
+}
+
+/// The same-board [`MirroredPair`] containing `layout_id` together with its partner layout.
+pub fn same_board_layout_pair<'a>(
+    doc: &'a ProjectDoc,
+    layout_id: &str,
+) -> Option<(&'a MirroredPair, &'a Layout)> {
+    doc.mirrored_pairs.iter().find_map(|pair| {
+        let (
+            MirrorDestination::SameBoardLayout(source_id),
+            MirrorDestination::SameBoardLayout(dest_id),
+        ) = (&pair.source, &pair.destination)
+        else {
+            return None;
+        };
+        let partner_id = if source_id == layout_id {
+            dest_id
+        } else if dest_id == layout_id {
+            source_id
+        } else {
+            return None;
+        };
+        let partner = doc.layouts.iter().find(|layout| layout.id == *partner_id)?;
+        Some((pair, partner))
+    })
+}
+
+/// Whether `matrix_id` on `board_id` participates in a same-board [`MirroredPair`],
+/// whether as the authored source matrix or as a derived partner matrix.
+pub fn matrix_in_same_board_pair(doc: &ProjectDoc, board_id: &str, matrix_id: &str) -> bool {
+    if layout_for_matrix(&doc.layouts, board_id, matrix_id)
+        .and_then(|layout| same_board_layout_pair(doc, &layout.id))
+        .is_some()
+    {
+        return true;
+    }
+    let Some((pair, source_id, _)) = derived_matrix(doc, matrix_id) else {
+        return false;
+    };
+    matches!(
+        (&pair.source, &pair.destination),
+        (
+            MirrorDestination::SameBoardLayout(_),
+            MirrorDestination::SameBoardLayout(_)
+        )
+    ) && layout_for_matrix(&doc.layouts, board_id, source_id).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Board, Vec2};
+
+    fn board(id: &str) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            outline_ids: vec![],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        }
+    }
+
+    fn matrix(id: &str, board_id: &str) -> Matrix {
+        Matrix {
+            id: id.into(),
+            name: None,
+            rows: 1,
+            columns: 1,
+            pitch: Vec2 { x: 19.0, y: 19.0 },
+            origin: Vec2::default(),
+            definition_id: "switch".into(),
+            part_ids: vec![],
+            board_id: Some(board_id.into()),
+            mirror: None,
+            rotation: None,
+            edge_gap: None,
+            diode_direction: None,
+            column_layout: vec![],
+            row_layout: vec![],
+            anchor: None,
+            cells: vec![],
+        }
+    }
+
+    fn layout(id: &str, board_id: &str, matrix_ids: Vec<&str>) -> Layout {
+        Layout {
+            id: id.into(),
+            name: id.into(),
+            board_id: board_id.into(),
+            matrix_ids: matrix_ids.into_iter().map(str::to_owned).collect(),
+            part_ids: vec![],
+            mirror_link: None,
+        }
+    }
+
+    fn same_board_doc(resolved_partner_populated: bool) -> (ProjectDoc, String) {
+        let mut doc = ProjectDoc::empty("doc", "Doc");
+        doc.boards = vec![board("b1"), board("b2")];
+        let partner_id = mirrored_matrix_id("pair-1", "m-left");
+        doc.matrices = vec![
+            matrix("m-left", "b1"),
+            matrix("m-free-layout", "b1"),
+            matrix("m-free-bare", "b1"),
+            matrix("m-cross", "b1"),
+            matrix("m-other", "b2"),
+        ];
+        if resolved_partner_populated {
+            doc.matrices.push(matrix(&partner_id, "b1"));
+        }
+        doc.layouts = vec![
+            layout("left", "b1", vec!["m-left"]),
+            layout(
+                "right",
+                "b1",
+                if resolved_partner_populated {
+                    vec![partner_id.as_str()]
+                } else {
+                    vec![]
+                },
+            ),
+            layout("free", "b1", vec!["m-free-layout"]),
+            layout("cross", "b1", vec!["m-cross"]),
+            layout("other", "b2", vec!["m-other"]),
+        ];
+        doc.mirrored_pairs = vec![
+            MirroredPair {
+                id: "pair-1".into(),
+                source: MirrorDestination::SameBoardLayout("left".into()),
+                destination: MirrorDestination::SameBoardLayout("right".into()),
+                mapping: Pose2 {
+                    at: Vec2 { x: 200.0, y: 0.0 },
+                    rotation: 0.0,
+                },
+                overrides: vec![],
+            },
+            MirroredPair {
+                id: "pair-cross".into(),
+                source: MirrorDestination::SecondBoard("b1".into()),
+                destination: MirrorDestination::SecondBoard("b2".into()),
+                mapping: Pose2 {
+                    at: Vec2 { x: 200.0, y: 0.0 },
+                    rotation: 0.0,
+                },
+                overrides: vec![],
+            },
+        ];
+        (doc, partner_id)
+    }
+
+    #[test]
+    fn same_board_pair_helpers_handle_accepted_and_resolved_states() {
+        for resolved in [false, true] {
+            let (doc, partner_id) = same_board_doc(resolved);
+
+            assert_eq!(
+                layout_for_matrix(&doc.layouts, "b1", "m-left").map(|l| l.id.as_str()),
+                Some("left")
+            );
+            assert_eq!(layout_for_matrix(&doc.layouts, "b1", "m-free-bare"), None);
+            assert_eq!(layout_for_matrix(&doc.layouts, "b2", "m-left"), None);
+
+            assert_eq!(
+                same_board_layout_pair(&doc, "left")
+                    .map(|(p, partner)| (p.id.as_str(), partner.id.as_str())),
+                Some(("pair-1", "right"))
+            );
+            assert_eq!(
+                same_board_layout_pair(&doc, "right")
+                    .map(|(p, partner)| (p.id.as_str(), partner.id.as_str())),
+                Some(("pair-1", "left"))
+            );
+            assert_eq!(same_board_layout_pair(&doc, "free"), None);
+
+            assert!(matrix_in_same_board_pair(&doc, "b1", "m-left"));
+            assert!(matrix_in_same_board_pair(&doc, "b1", &partner_id));
+            assert!(!matrix_in_same_board_pair(&doc, "b1", "m-free-layout"));
+            assert!(!matrix_in_same_board_pair(&doc, "b1", "m-free-bare"));
+            assert!(!matrix_in_same_board_pair(&doc, "b1", "m-cross"));
+            assert!(!matrix_in_same_board_pair(
+                &doc,
+                "b1",
+                &mirrored_matrix_id("pair-cross", "m-cross"),
+            ));
+            assert!(!matrix_in_same_board_pair(&doc, "b2", "m-other"));
+            assert!(!matrix_in_same_board_pair(&doc, "b2", "m-left"));
+            assert!(!matrix_in_same_board_pair(&doc, "b2", &partner_id));
+        }
     }
 }

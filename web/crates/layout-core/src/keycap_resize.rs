@@ -1,6 +1,6 @@
 //! Private accepted-document planner for the Layout key-size interaction.
 use boardstudio_model::model::{
-    KeycapCellOffset, Layout, Matrix, MatrixCell, MatrixScene, Position, ProjectDoc, Vec2,
+    KeycapCellOffset, Matrix, MatrixCell, MatrixScene, Position, ProjectDoc, Vec2,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,7 +101,6 @@ pub struct KeycapResizeInput<'a> {
     pub document: &'a ProjectDoc,
     pub matrices: &'a [Matrix],
     pub scenes: &'a [MatrixScene],
-    pub layouts: &'a [Layout],
     pub placements: &'a [KeycapPlacement],
     pub selected_ids: &'a BTreeSet<String>,
     pub units: Vec2,
@@ -114,7 +113,6 @@ pub fn plan_resize(input: KeycapResizeInput<'_>) -> Option<KeycapResizePlan> {
         document,
         matrices,
         scenes,
-        layouts,
         placements,
         selected_ids,
         units,
@@ -138,16 +136,10 @@ pub fn plan_resize(input: KeycapResizeInput<'_>) -> Option<KeycapResizePlan> {
         .iter()
         .filter(|placement| selected_ids.contains(&placement.id))
     {
-        let owner = layouts
-            .iter()
-            .find(|layout| layout.matrix_ids.contains(&placement.matrix_id));
-        let canonical_layout = owner
-            .and_then(|owner| super::mirror_links::link_source(layouts, owner))
-            .or(owner);
-        let matrix_id = owner
-            .and_then(|owner| owner.mirror_link.as_ref())
-            .and_then(|link| link.partner_matrix(&placement.matrix_id))
-            .unwrap_or(placement.matrix_id.as_str());
+        let matrix_id =
+            boardstudio_model::mirrored_half::derived_matrix(document, &placement.matrix_id)
+                .map(|(_, source_id, _)| source_id)
+                .unwrap_or(placement.matrix_id.as_str());
         let Some(matrix) = matrix_by_id.get(matrix_id).copied() else {
             continue;
         };
@@ -212,19 +204,6 @@ pub fn plan_resize(input: KeycapResizeInput<'_>) -> Option<KeycapResizePlan> {
             resize,
         );
         updated_sizes.insert(source.id.clone(), next_size);
-
-        if let Some(canonical_layout) = canonical_layout
-            && let Some(paired) = super::mirror_links::partner_layout(layouts, canonical_layout)
-            && let Some(paired_matrix_id) = paired
-                .mirror_link
-                .as_ref()
-                .and_then(|link| link.partner_matrix(matrix_id))
-            && let Some(paired_id) =
-                scene_member(scenes, paired_matrix_id, placement.row, placement.column)
-            && placements.iter().any(|candidate| candidate.id == paired_id)
-        {
-            updated_sizes.insert(paired_id.to_owned(), next_size);
-        }
     }
     if updated_sizes.is_empty() {
         return None;
