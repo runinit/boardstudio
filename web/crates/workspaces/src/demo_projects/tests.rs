@@ -133,21 +133,45 @@ fn part_by_id<'a>(doc: &'a ProjectDoc, id: &str) -> Option<&'a Part> {
     doc.parts.iter().find(|part| part.id == id)
 }
 
-fn resolved_switch_ids(resolved: &boardstudio_core::ResolvedDoc) -> BTreeSet<&str> {
-    let switch_defs = resolved
-        .geometry()
-        .definitions
-        .iter()
-        .filter(|def| def.kind == PartKind::Switch)
-        .map(|def| def.id.as_str())
-        .collect::<BTreeSet<_>>();
-    resolved
-        .geometry()
-        .parts
-        .iter()
-        .filter(|part| switch_defs.contains(part.definition_id.as_str()))
-        .map(|part| part.id.as_str())
-        .collect()
+fn assert_demo_keymap(doc: &ProjectDoc, name: &str, expected_keys: usize) {
+    let resolved = boardstudio_core::project_document(doc);
+    let geometry = resolved.geometry();
+    let ids_for = |kind| {
+        let definitions = geometry
+            .definitions
+            .iter()
+            .filter(|def| def.kind == kind)
+            .map(|def| def.id.as_str())
+            .collect::<BTreeSet<_>>();
+        geometry
+            .parts
+            .iter()
+            .filter(move |part| definitions.contains(part.definition_id.as_str()))
+            .map(|part| part.id.as_str())
+    };
+    let switch_ids = ids_for(PartKind::Switch).collect::<BTreeSet<_>>();
+    assert_eq!(switch_ids.len(), expected_keys, "{name}");
+    if name == "Split 42" {
+        assert_eq!(
+            ids_for(PartKind::Controller).count(),
+            2,
+            "Split 42 has left + mirrored right MCU"
+        );
+    }
+    let keymap = doc.keymap.as_ref().expect("demo keymap");
+    assert!(
+        boardstudio_model::keymap::validate(keymap).is_ok(),
+        "{name} keymap should validate"
+    );
+    assert_eq!(
+        keymap.layers[0]
+            .bindings
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        switch_ids,
+        "{name} base layer should bind exactly the resolved switches"
+    );
 }
 
 fn stack_layer(
@@ -187,42 +211,7 @@ fn all_demos_build_through_core_with_expected_key_counts_and_invariants() {
         assert_eq!(doc.format_version, CURRENT_VERSION);
         assert_eq!((doc.boards.len(), doc.materials.len()), (1, 1));
         assert!(doc.hardware.is_none() && doc.nets.is_empty() && doc.modules.is_empty());
-        let resolved = boardstudio_core::project_document(&doc);
-        let switch_ids = resolved_switch_ids(&resolved);
-        assert_eq!(switch_ids.len(), expected_keys);
-        if name == "Split 42" {
-            let controller_defs = resolved
-                .geometry()
-                .definitions
-                .iter()
-                .filter(|def| def.kind == PartKind::Controller)
-                .map(|def| def.id.as_str())
-                .collect::<BTreeSet<_>>();
-            let controller_count = resolved
-                .geometry()
-                .parts
-                .iter()
-                .filter(|part| controller_defs.contains(part.definition_id.as_str()))
-                .count();
-            assert_eq!(
-                controller_count, 2,
-                "Split 42 has left + mirrored right MCU"
-            );
-        }
-        let keymap = doc.keymap.as_ref().expect("default demo keymap");
-        assert!(
-            boardstudio_model::keymap::validate(keymap).is_ok(),
-            "{name} default keymap should validate"
-        );
-        assert_eq!(
-            keymap.layers[0]
-                .bindings
-                .keys()
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>(),
-            switch_ids,
-            "{name} base layer should bind exactly the resolved switches"
-        );
+        assert_demo_keymap(&doc, name, expected_keys);
         for m in &doc.matrices {
             assert_eq!((m.pitch, m.edge_gap), (DEMO_PITCH, Some(DEMO_GAP)));
         }
@@ -1310,25 +1299,7 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
             "{name} should form 1 clean outer contour"
         );
 
-        let resolved = boardstudio_core::project_document(&doc);
-        let switch_ids = resolved_switch_ids(&resolved);
-        assert_eq!(switch_ids.len(), expected_keys);
-
-        let keymap = doc.keymap.as_ref().expect("stress demo keymap");
-        assert!(
-            boardstudio_model::keymap::validate(keymap).is_ok(),
-            "{name} keymap should validate"
-        );
-        assert_eq!(
-            keymap.layers[0]
-                .bindings
-                .keys()
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>(),
-            switch_ids,
-            "{name} base layer should bind all switches"
-        );
-
+        assert_demo_keymap(&doc, name, expected_keys);
         let mut keycap_doc = doc.clone();
         keycap_doc
             .keycaps
@@ -1540,6 +1511,18 @@ fn split42_diodes_are_key_assemblies_that_follow_moves_and_swap_cleanly() {
 fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
     use boardstudio_model::model::{BodyOp, ExteriorProfileSpec, FeatureSemantic};
 
+    let chamfer_normal = |is_top| {
+        move |op: &BodyOp| match op {
+            BodyOp::PerimeterChamfer {
+                top,
+                target_normal,
+                semantic: Some(FeatureSemantic::ExteriorChamfer),
+                ..
+            } if *top == is_top => Some(*target_normal),
+            _ => None,
+        }
+    };
+
     for name in ["Split 42", "Studio 60", "Macro 12"] {
         let doc_base = build_demo(name);
         let accepted = accepted_contours(&doc_base);
@@ -1567,26 +1550,10 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
         assert!(!prepared.bodies.is_empty());
 
         let top_chamfers: Vec<_> = case_body_ops(&assembly.case)
-            .filter_map(|op| match op {
-                BodyOp::PerimeterChamfer {
-                    top: true,
-                    target_normal,
-                    semantic: Some(FeatureSemantic::ExteriorChamfer),
-                    ..
-                } => Some(*target_normal),
-                _ => None,
-            })
+            .filter_map(chamfer_normal(true))
             .collect();
         let bottom_chamfers: Vec<_> = case_body_ops(&assembly.case)
-            .filter_map(|op| match op {
-                BodyOp::PerimeterChamfer {
-                    top: false,
-                    target_normal,
-                    semantic: Some(FeatureSemantic::ExteriorChamfer),
-                    ..
-                } => Some(*target_normal),
-                _ => None,
-            })
+            .filter_map(chamfer_normal(false))
             .collect();
         assert!(
             !top_chamfers.is_empty(),
@@ -1629,26 +1596,10 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
         assembly.diagnostics
     );
     let top_chamfer_normal = case_body_ops(&assembly.case)
-        .find_map(|op| match op {
-            BodyOp::PerimeterChamfer {
-                top: true,
-                target_normal,
-                semantic: Some(FeatureSemantic::ExteriorChamfer),
-                ..
-            } => Some(*target_normal),
-            _ => None,
-        })
+        .find_map(chamfer_normal(true))
         .expect("Studio 60 wedged top PerimeterChamfer");
     let bottom_chamfer_normal = case_body_ops(&assembly.case)
-        .find_map(|op| match op {
-            BodyOp::PerimeterChamfer {
-                top: false,
-                target_normal,
-                semantic: Some(FeatureSemantic::ExteriorChamfer),
-                ..
-            } => Some(*target_normal),
-            _ => None,
-        })
+        .find_map(chamfer_normal(false))
         .expect("Studio 60 wedged bottom PerimeterChamfer");
     assert!(top_chamfer_normal.is_none());
     assert!(bottom_chamfer_normal.is_some());

@@ -65,11 +65,8 @@ fn visual_key_rows(document: &ProjectDoc, transforms: &[Transform]) -> Vec<Vec<S
         .collect()
 }
 
-fn assign_row_bindings(
-    bindings: &mut BTreeMap<String, KeyBinding>,
-    rows: &[Vec<String>],
-    spec: &[&[KeyBinding]],
-) {
+fn demo_layer(id: &str, name: &str, rows: &[Vec<String>], spec: &[&[KeyBinding]]) -> KeymapLayer {
+    let mut bindings = BTreeMap::new();
     assert_eq!(rows.len(), spec.len(), "demo keymap row count");
     for (index, (row_ids, row_keys)) in rows.iter().zip(spec).enumerate() {
         assert_eq!(
@@ -81,6 +78,16 @@ fn assign_row_bindings(
             bindings.insert(id.clone(), binding.clone());
         }
     }
+    layer(id, name, bindings)
+}
+
+fn layer(id: &str, name: &str, bindings: BTreeMap<String, KeyBinding>) -> KeymapLayer {
+    KeymapLayer {
+        id: id.into(),
+        name: name.into(),
+        bindings,
+        sensors: BTreeMap::new(),
+    }
 }
 
 pub(super) fn default_split42_keymap(
@@ -88,53 +95,23 @@ pub(super) fn default_split42_keymap(
     transforms: &[Transform],
 ) -> KeymapConfiguration {
     let rows = visual_key_rows(document, transforms);
-    let mut base = BTreeMap::new();
-    assign_row_bindings(
-        &mut base,
+    let base = demo_layer(
+        "base",
+        "Base",
         &rows,
         &[
             &[
-                kp("TAB"),
-                kp("Q"),
-                kp("W"),
-                kp("E"),
-                kp("R"),
-                kp("T"),
-                kp("Y"),
-                kp("U"),
-                kp("I"),
-                kp("O"),
-                kp("P"),
-                kp("BSPC"),
-            ],
+                "TAB", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "BSPC",
+            ]
+            .map(kp),
             &[
-                kp("ESC"),
-                kp("A"),
-                kp("S"),
-                kp("D"),
-                kp("F"),
-                kp("G"),
-                kp("H"),
-                kp("J"),
-                kp("K"),
-                kp("L"),
-                kp("SEMI"),
-                kp("SQT"),
-            ],
+                "ESC", "A", "S", "D", "F", "G", "H", "J", "K", "L", "SEMI", "SQT",
+            ]
+            .map(kp),
             &[
-                kp("LSHFT"),
-                kp("Z"),
-                kp("X"),
-                kp("C"),
-                kp("V"),
-                kp("B"),
-                kp("N"),
-                kp("M"),
-                kp("COMMA"),
-                kp("DOT"),
-                kp("FSLH"),
-                kp("RSHFT"),
-            ],
+                "LSHFT", "Z", "X", "C", "V", "B", "N", "M", "COMMA", "DOT", "FSLH", "RSHFT",
+            ]
+            .map(kp),
             &[
                 kp("LGUI"),
                 mo("lower"),
@@ -146,25 +123,15 @@ pub(super) fn default_split42_keymap(
         ],
     );
     // Overlay layers bind only their leading rows. The other keys fall through.
-    let mut lower = BTreeMap::new();
-    assign_row_bindings(
-        &mut lower,
+    let lower = demo_layer(
+        "lower",
+        "Lower",
         &rows[..2],
         &[
             &[
-                kp("GRAVE"),
-                kp("N1"),
-                kp("N2"),
-                kp("N3"),
-                kp("N4"),
-                kp("N5"),
-                kp("N6"),
-                kp("N7"),
-                kp("N8"),
-                kp("N9"),
-                kp("N0"),
-                kp("DEL"),
-            ],
+                "GRAVE", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N0", "DEL",
+            ]
+            .map(kp),
             &[
                 KeyBinding::Transparent,
                 kp("LEFT"),
@@ -181,46 +148,17 @@ pub(super) fn default_split42_keymap(
             ],
         ],
     );
-    let mut raise = BTreeMap::new();
-    assign_row_bindings(
-        &mut raise,
+    let raise = demo_layer(
+        "raise",
+        "Raise",
         &rows[..1],
         &[&[
-            kp("ESC"),
-            kp("F1"),
-            kp("F2"),
-            kp("F3"),
-            kp("F4"),
-            kp("F5"),
-            kp("F6"),
-            kp("LBKT"),
-            kp("RBKT"),
-            kp("BSLH"),
-            kp("MINUS"),
-            kp("EQUAL"),
-        ]],
+            "ESC", "F1", "F2", "F3", "F4", "F5", "F6", "LBKT", "RBKT", "BSLH", "MINUS", "EQUAL",
+        ]
+        .map(kp)],
     );
     KeymapConfiguration {
-        layers: vec![
-            KeymapLayer {
-                id: "base".into(),
-                name: "Base".into(),
-                bindings: base,
-                sensors: BTreeMap::new(),
-            },
-            KeymapLayer {
-                id: "lower".into(),
-                name: "Lower".into(),
-                bindings: lower,
-                sensors: BTreeMap::new(),
-            },
-            KeymapLayer {
-                id: "raise".into(),
-                name: "Raise".into(),
-                bindings: raise,
-                sensors: BTreeMap::new(),
-            },
-        ],
+        layers: vec![base, lower, raise],
         macros: vec![],
     }
 }
@@ -230,90 +168,36 @@ pub(super) fn default_studio60_keymap(
     transforms: &[Transform],
 ) -> KeymapConfiguration {
     let rows = visual_key_rows(document, transforms);
-    let mut base = BTreeMap::new();
-    assign_row_bindings(
-        &mut base,
+    let base = demo_layer(
+        "base",
+        "Base",
         &rows,
         &[
             &[
-                kp("ESC"),
-                kp("N1"),
-                kp("N2"),
-                kp("N3"),
-                kp("N4"),
-                kp("N5"),
-                kp("N6"),
-                kp("N7"),
-                kp("N8"),
-                kp("N9"),
-                kp("N0"),
-                kp("BSPC"),
-            ],
+                "ESC", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N0", "BSPC",
+            ]
+            .map(kp),
             &[
-                kp("TAB"),
-                kp("Q"),
-                kp("W"),
-                kp("E"),
-                kp("R"),
-                kp("T"),
-                kp("Y"),
-                kp("U"),
-                kp("I"),
-                kp("O"),
-                kp("P"),
-                kp("DEL"),
-            ],
+                "TAB", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "DEL",
+            ]
+            .map(kp),
             &[
-                kp("LCTRL"),
-                kp("A"),
-                kp("S"),
-                kp("D"),
-                kp("F"),
-                kp("G"),
-                kp("H"),
-                kp("J"),
-                kp("K"),
-                kp("L"),
-                kp("SEMI"),
-                kp("ENTER"),
-            ],
+                "LCTRL", "A", "S", "D", "F", "G", "H", "J", "K", "L", "SEMI", "ENTER",
+            ]
+            .map(kp),
             &[
-                kp("LSHFT"),
-                kp("Z"),
-                kp("X"),
-                kp("C"),
-                kp("V"),
-                kp("B"),
-                kp("N"),
-                kp("M"),
-                kp("COMMA"),
-                kp("DOT"),
-                kp("FSLH"),
-                kp("RSHFT"),
-            ],
+                "LSHFT", "Z", "X", "C", "V", "B", "N", "M", "COMMA", "DOT", "FSLH", "RSHFT",
+            ]
+            .map(kp),
             &[
-                kp("LGUI"),
-                kp("LALT"),
-                kp("LCTRL"),
-                kp("MINUS"),
-                kp("SPACE"),
-                kp("SPACE"),
-                kp("EQUAL"),
-                kp("LEFT"),
-                kp("DOWN"),
-                kp("UP"),
-                kp("RIGHT"),
-                kp("RALT"),
-            ],
+                "LGUI", "LALT", "LCTRL", "MINUS", "SPACE", "SPACE", "EQUAL", "LEFT", "DOWN", "UP",
+                "RIGHT", "RALT",
+            ]
+            .map(kp),
         ],
     );
     KeymapConfiguration {
-        layers: vec![KeymapLayer {
-            id: "base".into(),
-            name: "Base".into(),
-            bindings: base,
-            sensors: BTreeMap::new(),
-        }],
+        layers: vec![base],
         macros: vec![],
     }
 }
@@ -323,23 +207,18 @@ pub(super) fn default_macro12_keymap(
     transforms: &[Transform],
 ) -> KeymapConfiguration {
     let rows = visual_key_rows(document, transforms);
-    let mut base = BTreeMap::new();
-    assign_row_bindings(
-        &mut base,
+    let base = demo_layer(
+        "base",
+        "Base",
         &rows,
         &[
-            &[kp("N7"), kp("N8"), kp("N9"), kp("BSPC")],
-            &[kp("N4"), kp("N5"), kp("N6"), kp("TAB")],
-            &[kp("N1"), kp("N2"), kp("N3"), kp("ENTER")],
+            &["N7", "N8", "N9", "BSPC"].map(kp),
+            &["N4", "N5", "N6", "TAB"].map(kp),
+            &["N1", "N2", "N3", "ENTER"].map(kp),
         ],
     );
     KeymapConfiguration {
-        layers: vec![KeymapLayer {
-            id: "base".into(),
-            name: "Base".into(),
-            bindings: base,
-            sensors: BTreeMap::new(),
-        }],
+        layers: vec![base],
         macros: vec![],
     }
 }
@@ -357,21 +236,14 @@ pub(super) fn default_stress_keymap(
     transforms: &[Transform],
 ) -> KeymapConfiguration {
     let rows = visual_key_rows(document, transforms);
-    let mut base = BTreeMap::new();
-    let mut code_index = 0usize;
-    for row in rows {
-        for id in row {
-            base.insert(id, kp(STRESS_KEYCODES[code_index % STRESS_KEYCODES.len()]));
-            code_index += 1;
-        }
-    }
+    let base = rows
+        .into_iter()
+        .flatten()
+        .zip(STRESS_KEYCODES.iter().cycle())
+        .map(|(id, code)| (id, kp(code)))
+        .collect();
     KeymapConfiguration {
-        layers: vec![KeymapLayer {
-            id: "base".into(),
-            name: "Base".into(),
-            bindings: base,
-            sensors: BTreeMap::new(),
-        }],
+        layers: vec![layer("base", "Base", base)],
         macros: vec![],
     }
 }

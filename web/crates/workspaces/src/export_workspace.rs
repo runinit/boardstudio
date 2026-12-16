@@ -513,35 +513,32 @@ fn export_rows(
     let needs_pcb_holes = mechanical.is_some_and(|options| options.needs_pcb_holes());
     let holes_msg = "Review and save the proposed mounting-hole locations in PCB.";
     let keycaps_ready = scene.revision == doc.revision && doc.boards.iter().any(|b| b.id == bid);
+    let (pcb_status, pcb_reason, pcb_blocker) = if needs_pcb_holes {
+        (
+            "Needs mounting holes",
+            holes_msg,
+            Some(ExportBlocker::PcbMountingHoles),
+        )
+    } else if !wiring_ready {
+        (
+            "Needs controller wiring",
+            wire_msg,
+            Some(ExportBlocker::PcbControllerWiring),
+        )
+    } else {
+        ("Needs board review", outline_msg, None)
+    };
     let mut rows = vec![
         ExportRow::new(
             (ExportGroup::Pcb, "kicad-board", "KiCad board"),
             "Placements, resolved wiring, and board edges for KiCad",
             "Export KiCad",
-            pcb_ready && wiring_ready && !needs_pcb_holes,
-            if needs_pcb_holes {
-                "Needs mounting holes"
-            } else if !wiring_ready {
-                "Needs controller wiring"
-            } else {
-                "Needs board review"
-            },
-            if needs_pcb_holes {
-                holes_msg
-            } else if wiring_ready {
-                outline_msg
-            } else {
-                wire_msg
-            },
+            pcb_ready && pcb_blocker.is_none(),
+            pcb_status,
+            pcb_reason,
             Some(callbacks.kicad),
         )
-        .with_blocker(if needs_pcb_holes {
-            Some(ExportBlocker::PcbMountingHoles)
-        } else if !wiring_ready {
-            Some(ExportBlocker::PcbControllerWiring)
-        } else {
-            None
-        }),
+        .with_blocker(pcb_blocker),
         ExportRow::new(
             (ExportGroup::Pcb, "draft-kicad-board", "Draft KiCad board"),
             "Incomplete wiring with a findings report",

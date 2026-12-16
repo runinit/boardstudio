@@ -85,85 +85,51 @@ fn initial_model(definition: &PartDefinition) -> Option<PartModel> {
     definition.models.as_ref()?.first().cloned()
 }
 
-fn submit_model_transform(
-    live: bool,
-    original: &PartDefinition,
-    project_owned_at_start: bool,
-    asset_id: &str,
-    field: ModelVector,
-    axis: ModelAxis,
-    value: f64,
-) -> Result<EditResolver, String> {
-    if !live {
-        return Err(
-            "The selected component changed. Re-select it before editing its model.".to_owned(),
-        );
-    }
-    let asset_id = asset_id.to_owned();
-    let resolver = model_resolver(
-        original.clone(),
-        project_owned_at_start,
-        move |definition, _document| {
-            let models = definition
-                .models
-                .as_mut()
-                .ok_or_else(|| "The attached model is no longer available.".to_owned())?;
-            let model = models
-                .first_mut()
-                .filter(|model| model.asset_id == asset_id)
-                .ok_or_else(|| {
-                    "The attached model changed. Reopen its alignment controls.".to_owned()
-                })?;
-            if !valid_transform_value(field, value) {
-                return Err(if field == ModelVector::Scale {
-                    "Model scale must be a positive finite number.".into()
-                } else {
-                    "Model alignment values must be finite numbers.".into()
-                });
+fn model_edit_resolver(
+    original: PartDefinition,
+    project_owned: bool,
+    asset_id: String,
+    intent: ModelEditIntent,
+) -> EditResolver {
+    model_resolver(original, project_owned, move |definition, _| {
+        let models = definition
+            .models
+            .as_mut()
+            .ok_or_else(|| "The attached model is no longer available.".to_owned())?;
+        let model = models
+            .first_mut()
+            .filter(|model| model.asset_id == asset_id)
+            .ok_or_else(|| {
+                match intent {
+                    ModelEditIntent::Transform(..) => {
+                        "The attached model changed. Reopen its alignment controls."
+                    }
+                    ModelEditIntent::Remove => {
+                        "The attached model changed. Reopen the Inspector before removing it."
+                    }
+                }
+                .to_owned()
+            })?;
+        match intent {
+            ModelEditIntent::Transform(field, axis, value) => {
+                if !valid_transform_value(field, value) {
+                    return Err(if field == ModelVector::Scale {
+                        "Model scale must be a positive finite number.".into()
+                    } else {
+                        "Model alignment values must be finite numbers.".into()
+                    });
+                }
+                set_model_axis(model, field, axis, value);
             }
-            set_model_axis(model, field, axis, value);
-            Ok(())
-        },
-    );
-    Ok(resolver)
-}
-
-fn submit_remove_model(
-    live: bool,
-    original: &PartDefinition,
-    project_owned_at_start: bool,
-    asset_id: &str,
-) -> Result<EditResolver, String> {
-    if !live {
-        return Err(
-            "The selected component changed. Re-select it before removing its model.".to_owned(),
-        );
-    }
-    let asset_id = asset_id.to_owned();
-    let resolver = model_resolver(
-        original.clone(),
-        project_owned_at_start,
-        move |definition, _document| {
-            let models = definition
-                .models
-                .as_mut()
-                .ok_or_else(|| "The attached model is no longer available.".to_owned())?;
-            if models
-                .first()
-                .is_none_or(|model| model.asset_id != asset_id)
-            {
-                return Err(
-                    "The attached model changed. Reopen the Inspector before removing it.".into(),
-                );
+            ModelEditIntent::Remove => {
+                models.remove(0);
+                if models.is_empty() {
+                    definition.models = None;
+                }
             }
-            models.remove(0);
-            if models.is_empty() {
-                definition.models = None;
-            }
-            Ok(())
-        },
-    );
-    Ok(resolver)
+        }
+        Ok(())
+    })
 }
 
 #[component]
@@ -382,33 +348,28 @@ pub fn ComponentModelEditor(
                 &workspace,
             )
             .is_some();
-            let result = match intent {
-                ModelEditIntent::Transform(field, axis, value) => submit_model_transform(
-                    live,
-                    &original,
-                    project_owned,
-                    asset_id,
-                    field,
-                    axis,
-                    value,
-                ),
-                ModelEditIntent::Remove => {
-                    submit_remove_model(live, &original, project_owned, asset_id)
-                }
-            };
-            match result {
-                Ok(resolver) => {
-                    error.set(None);
-                    commit.commit_for(
-                        &scoped,
-                        LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
-                        "parts-component-model",
-                        Some(&generation.to_string()),
-                        || resolver,
-                    );
-                }
-                Err(message) => error.set(Some((generation, message))),
+            if !live {
+                let message = match intent {
+                    ModelEditIntent::Transform(..) => {
+                        "The selected component changed. Re-select it before editing its model."
+                    }
+                    ModelEditIntent::Remove => {
+                        "The selected component changed. Re-select it before removing its model."
+                    }
+                };
+                error.set(Some((generation, message.to_owned())));
+                return;
             }
+            error.set(None);
+            let resolver =
+                model_edit_resolver(original.clone(), project_owned, asset_id.to_owned(), intent);
+            commit.commit_for(
+                &scoped,
+                LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
+                "parts-component-model",
+                Some(&generation.to_string()),
+                || resolver,
+            );
         }
     });
     let transform_commit = submit_model_edit;

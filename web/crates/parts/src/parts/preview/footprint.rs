@@ -139,7 +139,7 @@ pub(super) fn footprint_content(
                                     }
                                     for pad in &member.definition.pads {
                                         { let pad_copper = copper_id(pad, &member.definition, &member.side);
-                                          let pad_visible = !hidden.contains(&pad_copper);
+                                          let pad_visible = !hidden.contains(pad_copper);
                                           rsx! {
                                             if pad_visible {
                                                 { render_pad(

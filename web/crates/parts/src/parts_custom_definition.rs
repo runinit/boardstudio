@@ -397,6 +397,13 @@ fn apply_definition_edit(
     if definition.generator.is_some() {
         return Err(GENERATOR_LOCKED.into());
     }
+    let instance_ids = || {
+        doc.parts
+            .iter()
+            .filter(|part| part.definition_id == definition_id)
+            .map(|part| part.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
     match edit {
         DefinitionEdit::Name(name) if name.trim().is_empty() => {
             return Err("Name is required.".into());
@@ -448,15 +455,10 @@ fn apply_definition_edit(
             if let Some(pad) = definition.pads.iter_mut().find(|pad| pad.id == *pad_id) {
                 pad.id = value.clone();
             }
-            let part_ids = doc
-                .parts
-                .iter()
-                .filter(|part| part.definition_id == definition.id)
-                .map(|part| part.id.clone())
-                .collect::<std::collections::BTreeSet<_>>();
+            let part_ids = instance_ids();
             for net in &mut doc.nets {
                 for pin in &mut net.pins {
-                    if part_ids.contains(&pin.part_id) && pin.pad_id == *pad_id {
+                    if part_ids.contains(pin.part_id.as_str()) && pin.pad_id == *pad_id {
                         pin.pad_id = value.clone();
                     }
                 }
@@ -483,26 +485,20 @@ fn apply_definition_edit(
             pad_id,
             axis,
             value,
-        } => {
-            imported_pads_retire(definition)?;
-            let number = valid_number(*value, false, PAD_NUMBERS)?;
-            let pad = find_pad(definition, pad_id)?;
-            match axis {
-                Axis::X => pad.at.x = number,
-                Axis::Y => pad.at.y = number,
-            }
         }
-        DefinitionEdit::PadSize {
+        | DefinitionEdit::PadSize {
             pad_id,
             axis,
             value,
         } => {
             imported_pads_retire(definition)?;
-            let number = valid_number(*value, true, PAD_NUMBERS)?;
+            let sizing = matches!(edit, DefinitionEdit::PadSize { .. });
+            let number = valid_number(*value, sizing, PAD_NUMBERS)?;
             let pad = find_pad(definition, pad_id)?;
+            let vector = if sizing { &mut pad.size } else { &mut pad.at };
             match axis {
-                Axis::X => pad.size.x = number,
-                Axis::Y => pad.size.y = number,
+                Axis::X => vector.x = number,
+                Axis::Y => vector.y = number,
             }
         }
         DefinitionEdit::PadDrill { pad_id, value } => {
@@ -524,15 +520,11 @@ fn apply_definition_edit(
                 return Err(PAD_GONE.into());
             }
             definition.pads.retain(|pad| pad.id != *pad_id);
-            let part_ids = doc
-                .parts
-                .iter()
-                .filter(|part| part.definition_id == definition.id)
-                .map(|part| part.id.clone())
-                .collect::<std::collections::BTreeSet<_>>();
+            let part_ids = instance_ids();
             for net in &mut doc.nets {
-                net.pins
-                    .retain(|pin| !part_ids.contains(&pin.part_id) || pin.pad_id != *pad_id);
+                net.pins.retain(|pin| {
+                    !part_ids.contains(pin.part_id.as_str()) || pin.pad_id != *pad_id
+                });
             }
             target_ids.push(pad_id.clone());
         }
