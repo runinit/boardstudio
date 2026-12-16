@@ -634,6 +634,20 @@ pub(crate) fn manual_battery(
     }
 }
 
+/// Open `doc` on a fresh native runtime, as Case settings tests do before mounting.
+pub(crate) fn open_test_runtime(doc: ProjectDoc) -> Rc<crate::runtime::Runtime> {
+    let runtime = crate::runtime::Runtime::new().unwrap();
+    runtime.open_project(doc).unwrap();
+    runtime
+}
+
+/// Start a single-board `TestDoc` with a centered `size` rectangle outline on `"board"`.
+pub(crate) fn rect_board_doc(id: &str, size: Vec2) -> TestDoc {
+    TestDoc::new(id)
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), size)
+}
+
 /// A gasket architecture with default Poron compression and tuning.
 pub(crate) fn gasket_architecture(
     style: GasketStyle,

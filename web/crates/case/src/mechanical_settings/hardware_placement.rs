@@ -279,6 +279,20 @@ fn BatteryFitSummaryCard(summary: BatteryPlacementSummary) -> Element {
     }
 }
 
+/// Ghost "Dismiss" action shared by every battery-proposal card state.
+#[component]
+fn ProposalDismissButton(on_dismiss: EventHandler<()>) -> Element {
+    rsx! {
+        Button {
+            variant: ButtonVariant::Ghost,
+            size: ButtonSize::Sm,
+            attributes: testid("battery-proposal-dismiss"),
+            onclick: move |_| on_dismiss.call(()),
+            "Dismiss"
+        }
+    }
+}
+
 #[component]
 fn BatteryProposalCard(
     state: BatteryProposalState,
@@ -294,13 +308,7 @@ fn BatteryProposalCard(
                         strong { "No thinner placement found" }
                         p { class: "m-0 text-xs text-muted-foreground", "{reason}" }
                         div { class: "flex flex-wrap items-center gap-1.5",
-                            Button {
-                                variant: ButtonVariant::Ghost,
-                                size: ButtonSize::Sm,
-                                attributes: testid("battery-proposal-dismiss"),
-                                onclick: move |_| on_dismiss.call(()),
-                                "Dismiss"
-                            }
+                            ProposalDismissButton { on_dismiss }
                         }
                     }
                 }
@@ -314,13 +322,7 @@ fn BatteryProposalCard(
                         strong { "No feasible fit found" }
                         p { class: "m-0 text-xs", "{reason}" }
                         div { class: "flex flex-wrap items-center gap-1.5",
-                            Button {
-                                variant: ButtonVariant::Ghost,
-                                size: ButtonSize::Sm,
-                                attributes: testid("battery-proposal-dismiss"),
-                                onclick: move |_| on_dismiss.call(()),
-                                "Dismiss"
-                            }
+                            ProposalDismissButton { on_dismiss }
                         }
                     }
                 }
@@ -396,13 +398,7 @@ fn BatteryProposalCard(
                             onclick: move |_| on_accept.call(()),
                             "Accept into draft"
                         }
-                        Button {
-                            variant: ButtonVariant::Ghost,
-                            size: ButtonSize::Sm,
-                            attributes: testid("battery-proposal-dismiss"),
-                            onclick: move |_| on_dismiss.call(()),
-                            "Dismiss"
-                        }
+                        ProposalDismissButton { on_dismiss }
                     }
                 }
             }
@@ -762,6 +758,7 @@ mod tests {
         GasketPlacement, MagneticRailEndCap, MagneticRailProfile, Mount, MountKind,
         ResolvedMagneticRail,
     };
+    use dioxus::core::Mutation;
 
     fn rail(id: &str, x: f64, length: f64) -> PlacementCandidate {
         PlacementCandidate {
@@ -835,6 +832,45 @@ mod tests {
             }],
             mirrored: None,
             battery_fit: None,
+        }
+    }
+
+    fn selected(
+        item_id: &str,
+        x: f64,
+        y: f64,
+        pinned: bool,
+        rail: Option<PlacementRailSelection>,
+        gasket: Option<PlacementGasketSelection>,
+    ) -> PlacementSelection {
+        PlacementSelection {
+            item_id: item_id.into(),
+            at: Vec2 { x, y },
+            pinned,
+            rail,
+            gasket,
+        }
+    }
+
+    fn rail_sel(length_mm: f64, error: Option<&str>) -> PlacementRailSelection {
+        PlacementRailSelection {
+            length_mm,
+            min_mm: Some(15.0),
+            max_mm: Some(60.0),
+            length_error: error.map(str::to_owned),
+        }
+    }
+
+    fn assert_has_testids(edits: &[Mutation], ids: &[&str]) {
+        let found = attribute_values(edits, "data-testid");
+        for id in ids {
+            assert!(found.iter().any(|value| value == id), "missing {id}");
+        }
+    }
+
+    fn assert_rendered_testids(dom: &VirtualDom, ids: &[&str]) {
+        for id in ids {
+            assert!(has_rendered_attr(dom, "data-testid", id), "missing {id}");
         }
     }
 
@@ -932,13 +968,7 @@ mod tests {
                 deficit_mm: 0.4,
                 blocked: true,
             }]),
-            selected: Some(PlacementSelection {
-                item_id: "m1".into(),
-                at: Vec2 { x: 1.0, y: 2.0 },
-                pinned: true,
-                rail: None,
-                gasket: None,
-            }),
+            selected: Some(selected("m1", 1.0, 2.0, true, None, None)),
             battery_summary: None,
             diff: PlacementDiffSummary {
                 added: vec!["a".into()],
@@ -971,15 +1001,16 @@ mod tests {
         for id in [SUGGEST_ID, "placement-apply", "placement-cancel"] {
             assert!(!test_ids.iter().any(|value| value == id), "duplicate {id}");
         }
-        for id in [
-            "placement-nudge-left",
-            "placement-nudge-right",
-            "placement-nudge-up",
-            "placement-nudge-down",
-            "placement-toggle-pin",
-        ] {
-            assert!(test_ids.iter().any(|value| value == id), "missing {id}");
-        }
+        assert_has_testids(
+            &edits,
+            &[
+                "placement-nudge-left",
+                "placement-nudge-right",
+                "placement-nudge-up",
+                "placement-nudge-down",
+                "placement-toggle-pin",
+            ],
+        );
     }
 
     #[test]
@@ -1037,18 +1068,14 @@ mod tests {
 
     fn rail_panel_view() -> HardwarePlacementView {
         HardwarePlacementView {
-            selected: Some(PlacementSelection {
-                item_id: "r1".into(),
-                at: Vec2 { x: 42.0, y: 0.0 },
-                pinned: false,
-                rail: Some(PlacementRailSelection {
-                    length_mm: 30.0,
-                    min_mm: Some(15.0),
-                    max_mm: Some(60.0),
-                    length_error: None,
-                }),
-                gasket: None,
-            }),
+            selected: Some(selected(
+                "r1",
+                42.0,
+                0.0,
+                false,
+                Some(rail_sel(30.0, None)),
+                None,
+            )),
             ..Default::default()
         }
     }
@@ -1059,15 +1086,15 @@ mod tests {
         assert!(contains_rendered_text(&dom, "Fill run"));
         assert!(contains_rendered_text(&dom, "Remove"));
         assert!(contains_rendered_text(&dom, "Pin"));
-        let test_ids = attribute_values(&edits, "data-testid");
-        for id in [
-            "placement-rail-length",
-            "placement-rail-fill-run",
-            "placement-rail-remove",
-            "placement-toggle-pin",
-        ] {
-            assert!(test_ids.iter().any(|value| value == id), "missing {id}");
-        }
+        assert_has_testids(
+            &edits,
+            &[
+                "placement-rail-length",
+                "placement-rail-fill-run",
+                "placement-rail-remove",
+                "placement-toggle-pin",
+            ],
+        );
     }
 
     fn gasket_support(id: &str, length: f64, unlinked: bool) -> PlacementCandidate {
@@ -1110,17 +1137,18 @@ mod tests {
     fn gasket_selection_renders_length_error_and_unlink_action() {
         let item = gasket_support("g1", 30.0, false).item;
         let view = HardwarePlacementView {
-            selected: Some(PlacementSelection {
-                item_id: "g1".into(),
-                at: Vec2 { x: 20.0, y: 0.0 },
-                pinned: true,
-                rail: None,
-                gasket: PlacementGasketSelection::for_item(
+            selected: Some(selected(
+                "g1",
+                20.0,
+                0.0,
+                true,
+                None,
+                PlacementGasketSelection::for_item(
                     &item,
                     false,
                     Some("Cut length must be at least 20 mm in 10 mm increments.".to_owned()),
                 ),
-            }),
+            )),
             ..Default::default()
         };
         let (dom, edits) = mount_placement_panel(view);
@@ -1130,34 +1158,23 @@ mod tests {
             "Cut length must be at least 20 mm in 10 mm increments."
         ));
         assert!(contains_rendered_text(&dom, "Unlink from pair"));
-        let test_ids = attribute_values(&edits, "data-testid");
-        assert!(
-            test_ids
-                .iter()
-                .any(|value| value == "placement-gasket-length")
-        );
-        assert!(
-            test_ids
-                .iter()
-                .any(|value| value == "placement-gasket-unlink")
+        assert_has_testids(
+            &edits,
+            &["placement-gasket-length", "placement-gasket-unlink"],
         );
     }
 
     #[test]
     fn panel_renders_controller_error_alert_and_rail_length_error() {
         let view = HardwarePlacementView {
-            selected: Some(PlacementSelection {
-                item_id: "r1".into(),
-                at: Vec2 { x: 42.0, y: 0.0 },
-                pinned: false,
-                rail: Some(PlacementRailSelection {
-                    length_mm: 30.0,
-                    min_mm: Some(15.0),
-                    max_mm: Some(60.0),
-                    length_error: Some("Rail length must be positive.".to_owned()),
-                }),
-                gasket: None,
-            }),
+            selected: Some(selected(
+                "r1",
+                42.0,
+                0.0,
+                false,
+                Some(rail_sel(30.0, Some("Rail length must be positive."))),
+                None,
+            )),
             error: Some("Scope changed; reopen placement.".to_owned()),
             ..Default::default()
         };
@@ -1170,11 +1187,7 @@ mod tests {
             &dom,
             "Rail length must be positive."
         ));
-        assert!(
-            attribute_values(&edits, "data-testid")
-                .iter()
-                .any(|value| value == "placement-error-banner")
-        );
+        assert_has_testids(&edits, &["placement-error-banner"]);
     }
 
     #[test]
@@ -1460,13 +1473,7 @@ mod tests {
         };
         let render = |open: bool| {
             let view = HardwarePlacementView {
-                selected: Some(PlacementSelection {
-                    item_id: "battery".into(),
-                    at: Vec2 { x: 35.0, y: 25.0 },
-                    pinned: true,
-                    rail: None,
-                    gasket: None,
-                }),
+                selected: Some(selected("battery", 35.0, 25.0, true, None, None)),
                 battery_proposal: BatteryProposalState::Candidate(preview.clone()),
                 battery_height_map: Some(BatteryHeightMapLegendView {
                     enabled: true,
@@ -1495,34 +1502,19 @@ mod tests {
         };
 
         let closed_dom = render(false);
-        assert!(has_rendered_attr(
+        assert_rendered_testids(
             &closed_dom,
-            "data-testid",
-            "battery-proposal-card"
-        ));
-        assert!(has_rendered_attr(
-            &closed_dom,
-            "data-testid",
-            "battery-proposal-accept"
-        ));
-        assert!(has_rendered_attr(
-            &closed_dom,
-            "data-testid",
-            "battery-proposal-dismiss"
-        ));
+            &[
+                "battery-proposal-card",
+                "battery-proposal-accept",
+                "battery-proposal-dismiss",
+                "battery-height-map-legend",
+                "battery-section-toggle",
+            ],
+        );
         assert!(contains_rendered_text(
             &closed_dom,
             "Save 2.5 mm · 18.0 mm case"
-        ));
-        assert!(has_rendered_attr(
-            &closed_dom,
-            "data-testid",
-            "battery-height-map-legend"
-        ));
-        assert!(has_rendered_attr(
-            &closed_dom,
-            "data-testid",
-            "battery-section-toggle"
         ));
         assert!(!has_rendered_attr(
             &closed_dom,
@@ -1531,16 +1523,7 @@ mod tests {
         ));
 
         let open_dom = render(true);
-        assert!(has_rendered_attr(
-            &open_dom,
-            "data-testid",
-            "battery-section-svg"
-        ));
-        assert!(has_rendered_attr(
-            &open_dom,
-            "data-testid",
-            "battery-section-text"
-        ));
+        assert_rendered_testids(&open_dom, &["battery-section-svg", "battery-section-text"]);
         assert!(contains_rendered_text(&open_dom, "18.0 mm (-2.0 mm)"));
     }
 }

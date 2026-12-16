@@ -228,14 +228,14 @@ pub fn BatterySectionCard(
                     attributes: vec![Attribute::new("data-testid", "battery-section-toggle", None, false)],
                     span { class: "flex min-w-0 items-center gap-1.5",
                         span { "Vertical section" }
-                        if let Some(target) = cut_badge {
-                            Badge { variant: BadgeVariant::Secondary, size: BadgeSize::Sm,
-                                "{target}"
-                            }
-                        }
-                        if section.is_schematic {
-                            Badge { variant: BadgeVariant::Warning, size: BadgeSize::Sm,
-                                "Schematic"
+                        for (text, variant) in [
+                            (cut_badge, BadgeVariant::Secondary),
+                            (section.is_schematic.then_some("Schematic"), BadgeVariant::Warning),
+                        ] {
+                            if let Some(text) = text {
+                                Badge { variant: variant, size: BadgeSize::Sm,
+                                    "{text}"
+                                }
                             }
                         }
                     }
@@ -556,21 +556,15 @@ fn SectionSvgDiagram(
                     stroke: "var(--foreground)",
                     stroke_width: "1.1",
                 }
-                line {
-                    x1: "{(bracket_x - 3.0):.2}",
-                    y1: "{ty:.2}",
-                    x2: "{(bracket_x + 3.0):.2}",
-                    y2: "{ty:.2}",
-                    stroke: "var(--foreground)",
-                    stroke_width: "1.1",
-                }
-                line {
-                    x1: "{(bracket_x - 3.0):.2}",
-                    y1: "{by:.2}",
-                    x2: "{(bracket_x + 3.0):.2}",
-                    y2: "{by:.2}",
-                    stroke: "var(--foreground)",
-                    stroke_width: "1.1",
+                for y in [ty, by] {
+                    line {
+                        x1: "{(bracket_x - 3.0):.2}",
+                        y1: "{y:.2}",
+                        x2: "{(bracket_x + 3.0):.2}",
+                        y2: "{y:.2}",
+                        stroke: "var(--foreground)",
+                        stroke_width: "1.1",
+                    }
                 }
                 text {
                     x: "{(bracket_x + 5.0):.2}",

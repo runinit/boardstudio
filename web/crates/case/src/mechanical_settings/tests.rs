@@ -533,8 +533,8 @@ mod render_tests {
     use super::*;
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
     use crate::test_support::{
-        load_mounting_hole, manual_battery, mount_full_settings, mount_section,
-        use_case_settings_shell, use_case_test_actions, use_test_sender,
+        load_mounting_hole, manual_battery, mount_full_settings, mount_section, open_test_runtime,
+        rect_board_doc, use_case_settings_shell, use_case_test_actions, use_test_sender,
     };
     use boardstudio_core_mechanical::mechanical::change::{
         BatteryChange, MountChange, PartMountingChange, ProcessChange,
@@ -572,9 +572,7 @@ mod render_tests {
         let mut configuration = default_mech_config("board");
         configuration.closure_mounts = Some(vec![]);
         configuration.opening_allowance = blocked.then_some(2.0);
-        let document = TestDoc::new("mechanical-settings")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        let document = rect_board_doc("mechanical-settings", Vec2 { x: 80.0, y: 60.0 })
             .with(|document| {
                 document.hardware = Some(HardwareConfiguration {
                     transport,
@@ -611,13 +609,10 @@ mod render_tests {
 
     #[test]
     fn mounting_hole_load_leaves_the_accepted_resolution_memo_warm() {
-        let document = TestDoc::new("hole-load")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        let document = rect_board_doc("hole-load", Vec2 { x: 80.0, y: 60.0 })
             .with(|document| document.mechanical = Some(default_mech_config("board")))
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
+        let runtime = open_test_runtime(document);
         let hole_loaded = Rc::new(Cell::new(false));
         let mut dom = VirtualDom::new(settings_host);
         dom.provide_root_context(runtime);
@@ -657,8 +652,7 @@ mod render_tests {
                 })).unwrap());
             })
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
+        let runtime = open_test_runtime(document);
         let before = runtime.model().accepted.unwrap();
         assert!(!before.scene.readiness.pcb);
         assert!(runtime.cad_scene().is_none());
@@ -710,8 +704,7 @@ mod render_tests {
                 });
             })
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
+        let runtime = open_test_runtime(document);
         let apply = |edit| {
             let accepted = runtime.model().accepted.unwrap();
             let scope: Scope = runtime.scope().unwrap();
@@ -828,13 +821,10 @@ mod render_tests {
             });
             mech.exterior_profile.typing_angle_deg = typing_angle_deg;
             mech.exterior_profile.tenting_angle_deg = tenting_angle_deg;
-            let document = TestDoc::new("battery-inspector")
-                .board("board", &[])
-                .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            let document = rect_board_doc("battery-inspector", Vec2 { x: 120.0, y: 80.0 })
                 .with(|doc| doc.mechanical = Some(mech))
                 .build();
-            let runtime = Runtime::new().unwrap();
-            runtime.open_project(document).unwrap();
+            let runtime = open_test_runtime(document);
 
             mount_full_settings(&runtime)
         }
@@ -895,13 +885,10 @@ mod render_tests {
                 Vec2 { x: 20.0, y: 15.0 },
                 Vec2 { x: 37.0, y: 15.0 },
             ));
-            let thin_doc = TestDoc::new("flat-thin")
-                .board("board", &[])
-                .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            let thin_doc = rect_board_doc("flat-thin", Vec2 { x: 120.0, y: 80.0 })
                 .with(|doc| doc.mechanical = Some(thin_mech))
                 .build();
-            let runtime = Runtime::new().unwrap();
-            runtime.open_project(thin_doc).unwrap();
+            let runtime = open_test_runtime(thin_doc);
             let dom = mount_full_settings(&runtime);
             assert!(contains_rendered_text(
                 &dom,
@@ -932,13 +919,10 @@ mod render_tests {
                         Vec2 { x: 37.0, y: 15.0 },
                     )
                 });
-                let sw_doc = TestDoc::new("flat-sandwich")
-                    .board("board", &[])
-                    .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+                let sw_doc = rect_board_doc("flat-sandwich", Vec2 { x: 120.0, y: 80.0 })
                     .with(|doc| doc.mechanical = Some(sw_mech))
                     .build();
-                let sw_rt = Runtime::new().unwrap();
-                sw_rt.open_project(sw_doc).unwrap();
+                let sw_rt = open_test_runtime(sw_doc);
                 let sw_dom = mount_full_settings(&sw_rt);
                 assert_eq!(
                     contains_rendered_text(&sw_dom, "Recess into flat bottom floor"),
@@ -983,15 +967,12 @@ mod render_tests {
     fn ordinary_settings_edits_omit_the_mounting_hole_template() {
         use boardstudio_application::Scope;
 
-        let document = TestDoc::new("hole-gating")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        let document = rect_board_doc("hole-gating", Vec2 { x: 80.0, y: 60.0 })
             .with(|doc| {
                 doc.mechanical = Some(default_mech_config("board"));
             })
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
+        let runtime = open_test_runtime(document);
         let accepted = runtime.model().accepted.unwrap();
         let scope: Scope = runtime.scope().unwrap();
         let hole = load_mounting_hole();
@@ -1581,24 +1562,20 @@ fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
 #[test]
 fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
     use crate::cad_presentation::test_support::find_in_vnode;
-    use crate::test_support::{use_case_settings_shell, use_case_test_actions};
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use crate::test_support::{
+        open_test_runtime, rect_board_doc, use_case_settings_shell, use_case_test_actions,
+    };
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::test_support::default_mech_config;
     use dioxus::core::{AttributeValue, Mutation, TemplateAttribute};
 
     fn mount_with(basics_only: bool) -> (VirtualDom, Vec<Mutation>) {
         let mut config = default_mech_config("board");
         config.closure_mounts = Some(vec![]);
-        let document = TestDoc::new("unified-case")
-            .board("board", &[])
-            .rect_outline(
-                "board",
-                boardstudio_model::model::Vec2::default(),
-                boardstudio_model::model::Vec2 { x: 80.0, y: 60.0 },
-            )
+        let document = rect_board_doc("unified-case", Vec2 { x: 80.0, y: 60.0 })
             .with(|doc| doc.mechanical = Some(config))
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
+        let runtime = open_test_runtime(document);
         crate::test_support::mount_section(Some(runtime), basics_only, |basics_only| {
             use_case_settings_shell();
             use_case_test_actions(true);
@@ -1705,21 +1682,19 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
     use super::architecture::*;
     use super::gasket::with_carrier;
     use super::tray::tray_with_profile;
+    use crate::test_support::{open_test_runtime, rect_board_doc};
     use boardstudio_model::model::{EnclosureArchitecture, GasketCarrier, TrayProfile, Vec2};
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_runtime::test_support::default_mech_config;
 
     let mut config = default_mech_config("board");
     config.architecture = EnclosureArchitecture::Tray {
         profile: TrayProfile::LowProfile,
         rim_height_mm: Some(6.0),
     };
-    let document = TestDoc::new("draft-preview")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+    let document = rect_board_doc("draft-preview", Vec2 { x: 80.0, y: 60.0 })
         .with(|doc| doc.mechanical = Some(config.clone()))
         .build();
-    let runtime = Runtime::new().unwrap();
-    runtime.open_project(document).unwrap();
+    let runtime = open_test_runtime(document);
     let accepted = runtime.model().accepted.unwrap();
     let scope = runtime.scope().unwrap();
 
@@ -2245,16 +2220,13 @@ fn placement_case_fixture(
     id: &str,
     config: MechanicalConfiguration,
 ) -> (Rc<Runtime>, MechanicalConfiguration, Rc<MechanicalAssembly>) {
+    use crate::test_support::{open_test_runtime, rect_board_doc};
     use boardstudio_model::model::Vec2;
-    use boardstudio_web_runtime::test_support::TestDoc;
 
-    let document = TestDoc::new(id)
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+    let document = rect_board_doc(id, Vec2 { x: 80.0, y: 60.0 })
         .with(|doc| doc.mechanical = Some(config))
         .build();
-    let runtime = Runtime::new().unwrap();
-    runtime.open_project(document).unwrap();
+    let runtime = open_test_runtime(document);
     let (assembly, configuration) = runtime
         .resolve_accepted_mechanical_settings(
             runtime.model().accepted.unwrap(),
@@ -2935,7 +2907,8 @@ mod magnetic_rail_placement_case {
 fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
     use crate::test_support::{
-        gasket_architecture, use_case_settings_shell, use_case_test_actions,
+        gasket_architecture, open_test_runtime, rect_board_doc, use_case_settings_shell,
+        use_case_test_actions,
     };
     use boardstudio_model::model::{
         CaseClosureSpec, ClosureMount, ClosureMountKind, GasketCarrier, GasketCompressionSpec,
@@ -2967,13 +2940,10 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
                 },
             )]);
         }
-        let document = boardstudio_web_runtime::test_support::TestDoc::new("inspector-closure")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+        let document = rect_board_doc("inspector-closure", Vec2 { x: 120.0, y: 80.0 })
             .with(|doc| doc.mechanical = Some(mech))
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(document).unwrap();
+        let runtime = open_test_runtime(document);
 
         crate::test_support::mount_section(Some(runtime), (), |_| {
             let state = use_case_settings_shell();
@@ -3109,6 +3079,7 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
 #[test]
 fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_apply() {
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use crate::test_support::{open_test_runtime, rect_board_doc};
     use boardstudio_model::model::Vec2;
 
     let mut mech = boardstudio_web_runtime::test_support::default_mech_config("board");
@@ -3120,13 +3091,10 @@ fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_ap
         boss_diameter: Some(4.5),
         height: Some(3.0),
     }];
-    let doc = boardstudio_web_runtime::test_support::TestDoc::new("dock-scope-mismatch")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+    let doc = rect_board_doc("dock-scope-mismatch", Vec2 { x: 80.0, y: 60.0 })
         .with(|doc| doc.mechanical = Some(mech))
         .build();
-    let runtime = Runtime::new().unwrap();
-    runtime.open_project(doc).unwrap();
+    let runtime = open_test_runtime(doc);
     let scope = runtime.scope().unwrap();
 
     let (mut dom, placement, _) =
@@ -3201,22 +3169,20 @@ fn default_sandwich_clears_pcb_and_has_upper_bezel() {
 #[test]
 fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thickness() {
     use crate::cad_presentation::test_support::contains_rendered_text;
+    use crate::test_support::{open_test_runtime, rect_board_doc};
     use boardstudio_model::model::{BodyRole, HardwareConfiguration, ProjectDoc, Vec2};
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_runtime::test_support::default_mech_config;
     use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
 
     fn render_with_height(enclosure_height_mm: Option<f64>) -> VirtualDom {
         let mech = default_mech_config("board");
-        let doc: ProjectDoc = TestDoc::new("height-divergence")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        let doc: ProjectDoc = rect_board_doc("height-divergence", Vec2 { x: 80.0, y: 60.0 })
             .with(|d| {
                 d.hardware = Some(HardwareConfiguration::default());
                 d.mechanical = Some(mech.clone());
             })
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(doc).unwrap();
+        let runtime = open_test_runtime(doc);
         let scope = runtime.scope().unwrap();
         let accepted = runtime.model().accepted.unwrap();
         let (base_assembly, _) = runtime
@@ -3341,8 +3307,9 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
     use super::exterior_profile::ExteriorProfileSection;
     use super::sections::CaseBuildSummary;
     use crate::cad_presentation::test_support::contains_rendered_text;
+    use crate::test_support::{open_test_runtime, rect_board_doc};
     use boardstudio_model::model::{ExteriorProfileSpec, HardwareTransport, ProjectDoc, Vec2};
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_runtime::test_support::default_mech_config;
     use boardstudio_web_ui_model::{
         ScopedOwner, state::use_reactive_slot, store::use_app_store_test_provider,
     };
@@ -3356,13 +3323,10 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
     fn render_case(max_height_mm: Option<f64>, resolved_height_mm: Option<f64>) -> VirtualDom {
         let mut mech = default_mech_config("board");
         mech.exterior_profile.max_height_mm = max_height_mm;
-        let doc: ProjectDoc = TestDoc::new("max-height-ui")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        let doc: ProjectDoc = rect_board_doc("max-height-ui", Vec2 { x: 80.0, y: 60.0 })
             .with(|d| d.mechanical = Some(mech.clone()))
             .build();
-        let runtime = Runtime::new().unwrap();
-        runtime.open_project(doc).unwrap();
+        let runtime = open_test_runtime(doc);
 
         crate::test_support::mount_section(
             Some(runtime),
@@ -4074,7 +4038,9 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
-    use crate::test_support::{manual_battery, split_pair_instances};
+    use crate::test_support::{
+        manual_battery, open_test_runtime, rect_board_doc, split_pair_instances,
+    };
     use boardstudio_application::{Scope, SnapshotToken};
     use boardstudio_core_mechanical::mechanical::features;
     use boardstudio_model::model::{
@@ -4099,14 +4065,27 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
             let op = plan_patch(&request, None, &accepted)?;
             runtime.commit("mechanical-settings", op)
         };
+    let profile_cap = |doc: &ProjectDoc| {
+        doc.mechanical
+            .as_ref()
+            .and_then(|m| m.exterior_profile.max_height_mm)
+    };
+    let pair_cap = |doc: &ProjectDoc| {
+        doc.hardware.as_ref().and_then(|h| {
+            h.pairs
+                .first()
+                .and_then(|p| p.construction.exterior_profile.max_height_mm)
+        })
+    };
+    let capped = |cap: Option<f64>| ExteriorProfileSpec {
+        max_height_mm: cap,
+        ..ExteriorProfileSpec::default()
+    };
 
     // 1. Single-board create -> modify -> remove with full Undo/Redo round-trip.
-    let single_doc: ProjectDoc = TestDoc::new("max-height-undo-redo")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-        .build();
-    let single_rt = Runtime::new().unwrap();
-    single_rt.open_project(single_doc).unwrap();
+    let single_doc: ProjectDoc =
+        rect_board_doc("max-height-undo-redo", Vec2 { x: 80.0, y: 60.0 }).build();
+    let single_rt = open_test_runtime(single_doc);
     let single_scope = single_rt.scope().unwrap();
     let single_accepted = single_rt.model().accepted.unwrap();
     let base_h = resolved_mechanical_cached(&single_accepted, &single_scope)
@@ -4116,132 +4095,32 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
         .expect("single-board height");
     let cap = super::exterior_profile::default_max_height_mm(Some(base_h)) + 1.0;
 
-    let created = commit_profile(
-        &single_rt,
-        &single_scope,
-        ExteriorProfileSpec {
-            max_height_mm: Some(cap),
-            ..ExteriorProfileSpec::default()
-        },
-    )
-    .expect("create cap");
-    assert_eq!(
-        created
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
-        Some(cap)
-    );
+    let created = commit_profile(&single_rt, &single_scope, capped(Some(cap))).expect("create cap");
+    assert_eq!(profile_cap(&created.document), Some(cap));
 
-    let modified = commit_profile(
-        &single_rt,
-        &single_scope,
-        ExteriorProfileSpec {
-            max_height_mm: Some(cap + 2.0),
-            ..ExteriorProfileSpec::default()
-        },
-    )
-    .expect("modify cap");
-    assert_eq!(
-        modified
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
-        Some(cap + 2.0)
-    );
+    let modified =
+        commit_profile(&single_rt, &single_scope, capped(Some(cap + 2.0))).expect("modify cap");
+    assert_eq!(profile_cap(&modified.document), Some(cap + 2.0));
 
     let removed = commit_profile(&single_rt, &single_scope, ExteriorProfileSpec::default())
         .expect("remove cap");
-    assert_eq!(
-        removed
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
-        None
-    );
+    assert_eq!(profile_cap(&removed.document), None);
 
     // 3x Undo -> Some(cap + 2.0) -> Some(cap) -> None.
     assert_eq!(
-        single_rt
-            .undo()
-            .unwrap()
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
+        profile_cap(&single_rt.undo().unwrap().document),
         Some(cap + 2.0)
     );
-    assert_eq!(
-        single_rt
-            .undo()
-            .unwrap()
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
-        Some(cap)
-    );
-    assert_eq!(
-        single_rt
-            .undo()
-            .unwrap()
-            .document
-            .mechanical
-            .as_ref()
-            .and_then(|m| m.exterior_profile.max_height_mm),
-        None
-    );
+    assert_eq!(profile_cap(&single_rt.undo().unwrap().document), Some(cap));
+    assert_eq!(profile_cap(&single_rt.undo().unwrap().document), None);
 
     // 3x Redo -> Some(cap) -> Some(cap + 2.0) -> None.
+    assert_eq!(profile_cap(&single_rt.redo().unwrap().document), Some(cap));
     assert_eq!(
-        single_rt
-            .redo()
-            .unwrap()
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
-        Some(cap)
-    );
-    assert_eq!(
-        single_rt
-            .redo()
-            .unwrap()
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
+        profile_cap(&single_rt.redo().unwrap().document),
         Some(cap + 2.0)
     );
-    assert_eq!(
-        single_rt
-            .redo()
-            .unwrap()
-            .document
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .exterior_profile
-            .max_height_mm,
-        None
-    );
+    assert_eq!(profile_cap(&single_rt.redo().unwrap().document), None);
 
     // 2. Asymmetric Pair split seeding + Undo/Redo when shorter half enables cap.
     let shared_template = default_mech_config("left-board");
@@ -4256,17 +4135,10 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
         Vec2::default(),
         Vec2 { x: 10.0, y: 0.0 },
     ));
+    let mut right_battery = left_mech.battery.clone().unwrap();
+    right_battery.size.z = 3.0;
     let mut right_mech = default_mech_config("right-board");
-    right_mech.battery = Some(manual_battery(
-        None,
-        Vec3 {
-            x: 20.0,
-            y: 20.0,
-            z: 3.0,
-        },
-        Vec2::default(),
-        Vec2 { x: 10.0, y: 0.0 },
-    ));
+    right_mech.battery = Some(right_battery);
     let mut pair_doc: ProjectDoc = TestDoc::new("max-height-pair-seeding")
         .board("left-board", &[])
         .rect_outline("left-board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -4298,8 +4170,7 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
     });
     features::validate(&pair_doc).expect("valid asymmetric pair doc");
 
-    let pair_rt = Runtime::new().unwrap();
-    pair_rt.open_project(pair_doc).unwrap();
+    let pair_rt = open_test_runtime(pair_doc);
     let pair_accepted = pair_rt.model().accepted.unwrap();
     let base_scope = pair_rt.scope().unwrap();
     let left_scope = Scope {
@@ -4339,63 +4210,20 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
     );
 
     let right_only_cap = super::exterior_profile::default_max_height_mm(Some(right_h));
-    let rejected = commit_profile(
-        &pair_rt,
-        &right_scope,
-        ExteriorProfileSpec {
-            max_height_mm: Some(right_only_cap),
-            ..ExteriorProfileSpec::default()
-        },
-    )
-    .expect_err("right-only cap must fail against taller Left half");
+    let rejected = commit_profile(&pair_rt, &right_scope, capped(Some(right_only_cap)))
+        .expect_err("right-only cap must fail against taller Left half");
     assert!(
         rejected.to_ascii_lowercase().contains("left"),
         "expected limiting half 'Left' in error: {rejected}"
     );
 
     let shared_cap = super::exterior_profile::default_max_height_mm(Some(shared_seed));
-    let pair_committed = commit_profile(
-        &pair_rt,
-        &right_scope,
-        ExteriorProfileSpec {
-            max_height_mm: Some(shared_cap),
-            ..ExteriorProfileSpec::default()
-        },
-    )
-    .expect("shared seed cap from Right must apply cleanly");
+    let pair_committed = commit_profile(&pair_rt, &right_scope, capped(Some(shared_cap)))
+        .expect("shared seed cap from Right must apply cleanly");
+    assert_eq!(pair_cap(&pair_committed.document), Some(shared_cap));
+    assert_eq!(pair_cap(&pair_rt.undo().unwrap().document), None);
     assert_eq!(
-        pair_committed.document.hardware.as_ref().unwrap().pairs[0]
-            .construction
-            .exterior_profile
-            .max_height_mm,
-        Some(shared_cap)
-    );
-    assert_eq!(
-        pair_rt
-            .undo()
-            .unwrap()
-            .document
-            .hardware
-            .as_ref()
-            .unwrap()
-            .pairs[0]
-            .construction
-            .exterior_profile
-            .max_height_mm,
-        None
-    );
-    assert_eq!(
-        pair_rt
-            .redo()
-            .unwrap()
-            .document
-            .hardware
-            .as_ref()
-            .unwrap()
-            .pairs[0]
-            .construction
-            .exterior_profile
-            .max_height_mm,
+        pair_cap(&pair_rt.redo().unwrap().document),
         Some(shared_cap)
     );
 }
@@ -4405,8 +4233,9 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
 fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
     use super::exterior_profile::ExteriorProfileSection;
     use crate::cad_presentation::test_support::contains_rendered_text;
+    use crate::test_support::{open_test_runtime, rect_board_doc};
     use boardstudio_model::model::{ExteriorProfileSpec, ProjectDoc, Vec2};
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, settle_vdom};
+    use boardstudio_web_runtime::test_support::{default_mech_config, settle_vdom};
     use boardstudio_web_ui_model::{
         ScopedOwner, state::use_reactive_slot, store::use_app_store_test_provider,
     };
@@ -4502,13 +4331,10 @@ fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
 
     set_event_converter(Box::new(MouseEventConverter));
 
-    let doc: ProjectDoc = TestDoc::new("max-height-rejected-toggle")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+    let doc: ProjectDoc = rect_board_doc("max-height-rejected-toggle", Vec2 { x: 80.0, y: 60.0 })
         .with(|d| d.mechanical = Some(default_mech_config("board")))
         .build();
-    let runtime = Runtime::new().unwrap();
-    runtime.open_project(doc).unwrap();
+    let runtime = open_test_runtime(doc);
     let accepted = runtime.model().accepted.unwrap();
     let scope = runtime.scope().unwrap();
     let expected_runtime_seed = super::exterior_profile::default_max_height_mm(
