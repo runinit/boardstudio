@@ -313,4 +313,13 @@ fn catalog_search_only_offers_available_matching_parts() {
         .flat_map(|(_, _, group)| group.iter().map(|(id, _, _)| id.as_ref()))
         .collect();
     assert_eq!(visible, ["battery"]);
+
+    let rows = CatalogRows::build(&entries, CatalogFilter::Assemblies, "hotswap rgb");
+    use assembly_editor::MatrixPresetId::{ChocHotswapRgb, MxHotswapRgb};
+    assert_eq!(rows.assemblies, [MxHotswapRgb, ChocHotswapRgb]);
+    for id in rows.assemblies {
+        let preset = assembly_editor::preset_info(id);
+        assert!(preset.hotswap && preset.led);
+        assert_eq!(preset.with_hotswap(true), id);
+    }
 }

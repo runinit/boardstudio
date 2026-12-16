@@ -23,29 +23,15 @@ mod tests {
     use super::PartsViewGenerationOwner;
     use boardstudio_web_ui_model::Workspace;
     use dioxus::prelude::*;
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
-    #[derive(Clone)]
-    struct Probe {
-        workspace: Rc<RefCell<Option<Signal<Workspace>>>>,
-        generation: Rc<RefCell<Option<Signal<u64>>>>,
-    }
-
-    impl PartialEq for Probe {
-        fn eq(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.workspace, &other.workspace)
-                && Rc::ptr_eq(&self.generation, &other.generation)
-        }
-    }
-
-    impl Eq for Probe {}
+    type Probe = Rc<Cell<Option<(Signal<Workspace>, Signal<u64>)>>>;
 
     fn host() -> Element {
         let probe = use_context::<Probe>();
         let workspace = use_signal(|| Workspace::Parts);
         let generation = use_signal(|| 0_u64);
-        *probe.workspace.borrow_mut() = Some(workspace);
-        *probe.generation.borrow_mut() = Some(generation);
+        probe.set(Some((workspace, generation)));
         rsx! {
             PartsViewGenerationOwner { workspace, view_generation: generation }
         }
@@ -65,16 +51,12 @@ mod tests {
 
     #[tokio::test]
     async fn mounted_workspace_generation_advances_once_without_self_subscribing() {
-        let probe = Probe {
-            workspace: Rc::new(RefCell::new(None)),
-            generation: Rc::new(RefCell::new(None)),
-        };
+        let probe = Probe::default();
         let mut dom = VirtualDom::new(host);
         dom.provide_root_context(probe.clone());
         dom.rebuild_in_place();
 
-        let mut workspace = probe.workspace.borrow().unwrap();
-        let generation = probe.generation.borrow().unwrap();
+        let (mut workspace, generation) = probe.get().unwrap();
         for (next, expected, message) in [
             (None, 1, "initial workspace owner is observed once"),
             (None, 1, "generation writes do not rerun the effect"),

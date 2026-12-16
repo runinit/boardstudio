@@ -90,96 +90,47 @@ impl Preset {
     }
 }
 
-pub fn preset_info(id: MatrixPresetId) -> Preset {
-    *preset(id)
+pub const fn preset_info(id: MatrixPresetId) -> Preset {
+    use MatrixPresetId::*;
+    let mx = ("mx", "generator:ceoloide/switch_mx");
+    let choc = ("choc", "generator:ceoloide/switch_choc_v1_v2");
+    let (name, (family, definition_id), hotswap, led) = match id {
+        MxSolder => ("MX Solder", mx, false, false),
+        MxHotswap => ("MX Hotswap", mx, true, false),
+        ChocSolder => ("Choc V1 Solder", choc, false, false),
+        ChocHotswap => ("Choc V1 Hotswap", choc, true, false),
+        MxRgb => ("MX RGB", mx, false, true),
+        ChocRgb => ("Choc V1 RGB", choc, false, true),
+        MxHotswapRgb => ("MX Hotswap RGB", mx, true, true),
+        ChocHotswapRgb => ("Choc V1 Hotswap RGB", choc, true, true),
+    };
+    Preset {
+        id,
+        name,
+        definition_id,
+        family,
+        hotswap,
+        led,
+    }
 }
 
+// Catalogue display order is independent of recipe lookup.
 pub const PRESETS: [Preset; 8] = [
-    Preset {
-        id: MatrixPresetId::MxSolder,
-        name: "MX Solder",
-        definition_id: "generator:ceoloide/switch_mx",
-        family: "mx",
-        hotswap: false,
-        led: false,
-    },
-    Preset {
-        id: MatrixPresetId::MxHotswap,
-        name: "MX Hotswap",
-        definition_id: "generator:ceoloide/switch_mx",
-        family: "mx",
-        hotswap: true,
-        led: false,
-    },
-    Preset {
-        id: MatrixPresetId::ChocSolder,
-        name: "Choc V1 Solder",
-        definition_id: "generator:ceoloide/switch_choc_v1_v2",
-        family: "choc",
-        hotswap: false,
-        led: false,
-    },
-    Preset {
-        id: MatrixPresetId::ChocHotswap,
-        name: "Choc V1 Hotswap",
-        definition_id: "generator:ceoloide/switch_choc_v1_v2",
-        family: "choc",
-        hotswap: true,
-        led: false,
-    },
-    Preset {
-        id: MatrixPresetId::MxRgb,
-        name: "MX RGB",
-        definition_id: "generator:ceoloide/switch_mx",
-        family: "mx",
-        hotswap: false,
-        led: true,
-    },
-    Preset {
-        id: MatrixPresetId::ChocRgb,
-        name: "Choc V1 RGB",
-        definition_id: "generator:ceoloide/switch_choc_v1_v2",
-        family: "choc",
-        hotswap: false,
-        led: true,
-    },
-    Preset {
-        id: MatrixPresetId::MxHotswapRgb,
-        name: "MX Hotswap RGB",
-        definition_id: "generator:ceoloide/switch_mx",
-        family: "mx",
-        hotswap: true,
-        led: true,
-    },
-    Preset {
-        id: MatrixPresetId::ChocHotswapRgb,
-        name: "Choc V1 Hotswap RGB",
-        definition_id: "generator:ceoloide/switch_choc_v1_v2",
-        family: "choc",
-        hotswap: true,
-        led: true,
-    },
+    preset_info(MatrixPresetId::MxSolder),
+    preset_info(MatrixPresetId::MxHotswap),
+    preset_info(MatrixPresetId::ChocSolder),
+    preset_info(MatrixPresetId::ChocHotswap),
+    preset_info(MatrixPresetId::MxRgb),
+    preset_info(MatrixPresetId::ChocRgb),
+    preset_info(MatrixPresetId::MxHotswapRgb),
+    preset_info(MatrixPresetId::ChocHotswapRgb),
 ];
 
 pub fn name(id: MatrixPresetId) -> &'static str {
-    preset(id).name
+    preset_info(id).name
 }
 
-fn preset(id: MatrixPresetId) -> &'static Preset {
-    let index = match id {
-        MatrixPresetId::MxSolder => 0,
-        MatrixPresetId::MxHotswap => 1,
-        MatrixPresetId::ChocSolder => 2,
-        MatrixPresetId::ChocHotswap => 3,
-        MatrixPresetId::MxRgb => 4,
-        MatrixPresetId::ChocRgb => 5,
-        MatrixPresetId::MxHotswapRgb => 6,
-        MatrixPresetId::ChocHotswapRgb => 7,
-    };
-    &PRESETS[index]
-}
-
-// `preset` indexes `PRESETS` by position; reordering the array fails the build.
+// Pin the existing catalogue order independently of recipe lookup.
 const _: () = assert!(
     matches!(PRESETS[0].id, MatrixPresetId::MxSolder)
         && matches!(PRESETS[1].id, MatrixPresetId::MxHotswap)
@@ -198,9 +149,8 @@ pub async fn resolve(
     orientation: SwitchOrientation,
     preview_definition: Option<PartDefinition>,
 ) -> Result<Vec<crate::parts_preview::PartsPreviewRecipeMember>, String> {
-    let preset = preset(id);
     let mut members = recipe_members(
-        preset,
+        &preset_info(id),
         &|source| {
             entries
                 .iter()
@@ -239,7 +189,7 @@ pub fn customization_recipe(
     orientation: SwitchOrientation,
 ) -> Result<Vec<crate::parts_preview::PartsPreviewRecipeMember>, String> {
     recipe_members(
-        preset(id),
+        &preset_info(id),
         &|source| {
             definitions
                 .iter()

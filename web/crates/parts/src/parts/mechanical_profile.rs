@@ -53,24 +53,17 @@ pub fn merge_standard_profile(
 ) {
     // Core's optional fields are sparse: a missing value means retain the
     // user's current draft, including manually entered provenance and details.
-    if loaded.source_geometry.is_some() {
-        draft.source_geometry = loaded.source_geometry;
+    fn apply<T>(draft: &mut Option<T>, loaded: Option<T>) {
+        if loaded.is_some() {
+            *draft = loaded;
+        }
     }
-    if loaded.pcb_holes.is_some() {
-        draft.pcb_holes = loaded.pcb_holes;
-    }
-    if loaded.clearance_volumes.is_some() {
-        draft.clearance_volumes = loaded.clearance_volumes;
-    }
-    if loaded.openings.is_some() {
-        draft.openings = loaded.openings;
-    }
-    if loaded.clearances.is_some() {
-        draft.clearances = loaded.clearances;
-    }
-    if loaded.supported_thickness.is_some() {
-        draft.supported_thickness = loaded.supported_thickness;
-    }
+    apply(&mut draft.source_geometry, loaded.source_geometry);
+    apply(&mut draft.pcb_holes, loaded.pcb_holes);
+    apply(&mut draft.clearance_volumes, loaded.clearance_volumes);
+    apply(&mut draft.openings, loaded.openings);
+    apply(&mut draft.clearances, loaded.clearances);
+    apply(&mut draft.supported_thickness, loaded.supported_thickness);
     draft.cutouts = loaded.cutouts;
     draft.source = loaded.source;
     draft.definition_id = loaded.definition_id;
@@ -632,8 +625,8 @@ pub(crate) mod ui {
                     draft,
                 )}
                 {cable_openings_section(
-                    cable_interface_rows.clone(),
-                    shown_ports.clone(),
+                    cable_interface_rows,
+                    shown_ports,
                     read_only.clone(),
                     ports,
                 )}
@@ -940,34 +933,61 @@ pub(crate) mod ui {
         }
     }
 
-    /// One USB-cable dimension field committing through [`update_cable`].
-    #[allow(clippy::too_many_arguments)]
-    fn cable_numeric_field(
-        label: &'static str,
-        value: f64,
-        step: f64,
-        read_only: Option<String>,
-        shown: Vec<PortInterface>,
-        interface_id: String,
+    fn cable_dimensions(
+        cable: CableAccessSpec,
+        interface_id: &str,
+        shown: &Rc<[PortInterface]>,
+        read_only: Option<&str>,
         mut ports: Signal<Option<Vec<PortInterface>>>,
-        edit: impl Fn(&mut CableAccessSpec, f64) + 'static,
     ) -> Element {
-        rsx! {
-            NumericField {
-                label: label.to_owned(),
-                unit: "mm",
-                value,
-                min: Some(0.1),
-                step: Some(step),
-                disabled_reason: read_only,
-                on_commit: move |value: f64| {
-                    if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                        edit(cable, value);
-                    }) {
-                        ports.set(Some(next));
-                    }
-                },
+        let dimension = |label: &'static str,
+                         value: f64,
+                         step: f64,
+                         edit: fn(&mut CableAccessSpec, f64)| {
+            let shown = shown.clone();
+            let interface_id = interface_id.to_owned();
+            rsx! {
+                NumericField {
+                    label: label.to_owned(),
+                    unit: "mm",
+                    value,
+                    min: Some(0.1),
+                    step: Some(step),
+                    disabled_reason: read_only.map(str::to_owned),
+                    on_commit: move |value: f64| {
+                        if let Some(next) = update_cable(&shown, &interface_id, |cable| edit(cable, value)) {
+                            ports.set(Some(next));
+                        }
+                    },
+                }
             }
+        };
+        let (width, height) = cable.effective_overmold_mm();
+        rsx! {
+            {dimension("Plug nose width", cable.plug_nose_width_mm, 0.1, |c, v| c.plug_nose_width_mm = v)}
+            {dimension("Plug nose height", cable.plug_nose_height_mm, 0.1, |c, v| c.plug_nose_height_mm = v)}
+            {dimension("Overmold width", width, 0.1, |c, width_mm| {
+                c.overmold = Some(CableOvermoldSpec { width_mm, height_mm: c.effective_overmold_mm().1 });
+            })}
+            {dimension("Overmold height", height, 0.1, |c, height_mm| {
+                c.overmold = Some(CableOvermoldSpec { width_mm: c.effective_overmold_mm().0, height_mm });
+            })}
+            if cable.overmold.is_some() {
+                Button {
+                    variant: ButtonVariant::Secondary,
+                    onclick: {
+                        let (interface_id, shown) = (interface_id.to_owned(), shown.clone());
+                        move |_| {
+                            if let Some(next) = update_cable(&shown, &interface_id, |c| c.overmold = None) {
+                                ports.set(Some(next));
+                            }
+                        }
+                    },
+                    "Reset overmold to default"
+                }
+            }
+            {dimension("Seating offset", cable.seating_offset_mm, 0.1, |c, v| c.seating_offset_mm = v)}
+            {dimension("Max recess", cable.max_recess_mm, 0.5, |c, v| c.max_recess_mm = v)}
         }
     }
 
@@ -979,6 +999,7 @@ pub(crate) mod ui {
         read_only: Option<String>,
         mut ports: Signal<Option<Vec<PortInterface>>>,
     ) -> Element {
+        let shown_ports: Rc<[PortInterface]> = shown_ports.into();
         if shown_ports.is_empty() {
             return rsx! {};
         }
@@ -1036,95 +1057,7 @@ pub(crate) mod ui {
                             }
                         }
                         if let Some(cable) = row.interface.cable_access {
-                            {cable_numeric_field(
-                                "Plug nose width",
-                                cable.plug_nose_width_mm,
-                                0.1,
-                                read_only.clone(),
-                                shown_ports.clone(),
-                                row.interface.id.clone(),
-                                ports,
-                                |cable, value| cable.plug_nose_width_mm = value,
-                            )}
-                            {cable_numeric_field(
-                                "Plug nose height",
-                                cable.plug_nose_height_mm,
-                                0.1,
-                                read_only.clone(),
-                                shown_ports.clone(),
-                                row.interface.id.clone(),
-                                ports,
-                                |cable, value| cable.plug_nose_height_mm = value,
-                            )}
-                            {cable_numeric_field(
-                                "Overmold width",
-                                cable.effective_overmold_mm().0,
-                                0.1,
-                                read_only.clone(),
-                                shown_ports.clone(),
-                                row.interface.id.clone(),
-                                ports,
-                                |cable, value| {
-                                    let (_, height) = cable.effective_overmold_mm();
-                                    cable.overmold = Some(CableOvermoldSpec {
-                                        width_mm: value,
-                                        height_mm: height,
-                                    });
-                                },
-                            )}
-                            {cable_numeric_field(
-                                "Overmold height",
-                                cable.effective_overmold_mm().1,
-                                0.1,
-                                read_only.clone(),
-                                shown_ports.clone(),
-                                row.interface.id.clone(),
-                                ports,
-                                |cable, value| {
-                                    let (width, _) = cable.effective_overmold_mm();
-                                    cable.overmold = Some(CableOvermoldSpec {
-                                        width_mm: width,
-                                        height_mm: value,
-                                    });
-                                },
-                            )}
-                            if cable.overmold.is_some() {
-                                Button {
-                                    variant: ButtonVariant::Secondary,
-                                    onclick: {
-                                        let (interface_id, shown) =
-                                            (row.interface.id.clone(), shown_ports.clone());
-                                        move |_| {
-                                            if let Some(next) = update_cable(&shown, &interface_id, |cable| {
-                                                cable.overmold = None;
-                                            }) {
-                                                ports.set(Some(next));
-                                            }
-                                        }
-                                    },
-                                    "Reset overmold to default"
-                                }
-                            }
-                            {cable_numeric_field(
-                                "Seating offset",
-                                cable.seating_offset_mm,
-                                0.1,
-                                read_only.clone(),
-                                shown_ports.clone(),
-                                row.interface.id.clone(),
-                                ports,
-                                |cable, value| cable.seating_offset_mm = value,
-                            )}
-                            {cable_numeric_field(
-                                "Max recess",
-                                cable.max_recess_mm,
-                                0.5,
-                                read_only.clone(),
-                                shown_ports.clone(),
-                                row.interface.id.clone(),
-                                ports,
-                                |cable, value| cable.max_recess_mm = value,
-                            )}
+                            {cable_dimensions(cable, &row.interface.id, &shown_ports, read_only.as_deref(), ports)}
                         }
                     }
                 }
