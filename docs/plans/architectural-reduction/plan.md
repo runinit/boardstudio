@@ -2,16 +2,9 @@
 
 Start on local dev at `11eae8aed`, including the methodology change. The [audit](../../investigations/2026-12-15-architectural-reduction.md) supplies candidates and counterexamples. Its gross estimates and the former two batches are not implementation targets.
 
-## Sequence and stop conditions
-
-1. Trace Layout and PCB Apply through the shared position inspector. Protect transaction identity, membership, delta and no-op handling there. Prove a wrong ID fails, restore and rerun before removing the unused optional-axis resolver. Keep typed-axis and nudge controls in Layout.
-2. Share the linked, local and omitted pair construction inside the two Case peer tests. Keep poses, clearance inputs, mounted state and outcome assertions in the callers.
-3. Compare closure adoption with replacement through real edits. Check wrong kinds, rails, absent and explicit empty collections, pins and rejection atomicity. Separate characterization from any acceptance change. Keep append and live versus saved magnet recovery independent.
-4. Trace one Core draft comparison through materialization, partner effects, edit generation and preview. Share only equivalent decisions on the current base. Preserve asymmetric peers, removals, pins, exact spans, unrelated edits and Undo. Reassess before widening to battery inputs.
+## Verification and holds
 
 Hold the rail, mirror exceptions, pair review and firmware surfaces pending product evidence. Cache eviction, asynchronous settlement and renderer or CAD work need separate lifecycle and performance evidence.
-
-## Verification
 
 Use the shared lock, compare matching nextest discovery, run affected tests and inspect mutation failures and byte restoration. Review each bounded diff and run integration gates against the combined changes. Count production, tests including helpers, and scripts from the baseline, reporting correctness separately. Stop a refactor if controls weaken, ownership becomes unclear or total code grows. Retain logs under `.evidence/reduction-11eae8aed/`.
 
@@ -217,3 +210,9 @@ All 492 native and 39 renderer Chrome IDs matched and passed. Three mutations be
 All 409 grids and finished textures matched the base bit for bit, including 273 full-raster comparisons. The optimized package fell from 1,086,524 to 1,086,203 bytes. Across eight Chrome sessions, starting with the 400-hole raw board cost 2.1% more and starting with a small raw board put the same dense case 2.4% below baseline. The largest increase was 23 µs on a small U8 fixture after warming another source. These timings isolate cap accumulation and grid reset.
 
 All 492 native and 39 renderer Chrome IDs matched and passed. Three mutations before and six after failed as intended, restored exactly and passed on rerun. Scoped quick, 51 page tests and 49 mounted Case checkpoints passed. See `.evidence/reduction-11eae8aed/d4-61d94ead6/`.
+
+## D5 generated KiCad arcs from `a1ddf012f`
+
+`aac7cc627` removed the second lexer. The footprints crate returns normalized trees grouped by kind. Core identifies real arc heads, serializes once per form and retains source-span upgrades and final validation. Net code was −36 production, −6 tests and support, 0 scripts, −42 total.
+
+All 1,120 active tests passed before and after, with four skipped. `generated_arcs_follow_their_forms_through_export` replaced `arc_scan_matches_upgrade_triggers`. The byte check keeps label and near-match exclusions. Seven scanner and twelve tree mutations failed as intended before retirement. All twelve failed again after removal. Restorations were exact and reruns passed. All 808 successful recorded exports matched the result of upgrading every form. All 113 jobs matched the base byte for byte. Page and worker WASM, KiCad 10 and scoped quick passed. Logs are in `.evidence/reduction-11eae8aed/d5-a1ddf012f/`.
