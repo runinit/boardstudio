@@ -2123,16 +2123,14 @@ fn instant_split_mount_drag_validates_partner_battery_without_companion_half() {
         Vec2 { x: -9.0, y: 10.0 },
     ));
 
-    let mut doc = TestDoc::new("split-instant-partner-battery")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-        .build();
-    doc.mechanical = Some(left_mech.clone());
-    doc.hardware = Some(HardwareConfiguration {
-        instances: split_pair_instances("board", Some(left_mech), "board", Some(right_mech)),
-        pairs: vec![pair],
-        ..Default::default()
-    });
+    let doc = split_placement_doc(
+        "split-instant-partner-battery",
+        Vec2 { x: 80.0, y: 60.0 },
+        left_mech,
+        "board",
+        right_mech,
+        pair,
+    );
     features::validate(&doc).expect("valid split pair fixture");
 
     let (runtime, left_scope, accepted) = open_left_project(doc);
@@ -2276,18 +2274,14 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
         split_mount_pair(Vec2 { x: 25.0, y: -15.0 }, Vec2 { x: -25.0, y: -15.0 });
     let right_mech = missing_clearance_partner(&left_mech);
 
-    let mut doc = TestDoc::new("split-missing-partner-clearance")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-        .board("board-right", &[])
-        .rect_outline("board-right", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-        .build();
-    doc.mechanical = Some(left_mech.clone());
-    doc.hardware = Some(HardwareConfiguration {
-        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
-        pairs: vec![pair],
-        ..Default::default()
-    });
+    let doc = split_placement_doc(
+        "split-missing-partner-clearance",
+        Vec2 { x: 80.0, y: 60.0 },
+        left_mech,
+        "board-right",
+        right_mech,
+        pair,
+    );
     features::validate(&doc).expect("valid split pair fixture");
 
     let (runtime, left_scope, accepted) = open_left_project(doc);
@@ -2369,16 +2363,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
             assert!(s.commit_block_reason().is_some());
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false when touched linked item lacks partner clearance",
-    );
-    let deferred_err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("deferred Apply must reject linked edit when partner clearance is unavailable");
-    assert!(deferred_err.contains("Partner half"), "{deferred_err}");
-    assert_eq!(accepted_revision(&runtime), initial_rev + 3);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev + 3);
 
     controller.cancel(Some(view), None, None);
     controller
@@ -2431,20 +2416,14 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
     ));
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
-    let mut doc = TestDoc::new("split-removal-only-closure")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 70.0 })
-        .build();
-    doc.mechanical = Some(left_mech.clone());
-    doc.hardware = Some(HardwareConfiguration {
-        instances: split_pair_instances("board", Some(left_mech), "board", Some(right_mech)),
-        pairs: vec![split_pair_shell(
-            construction,
-            Vec2 { x: 0.0, y: 0.0 },
-            vec![],
-        )],
-        ..Default::default()
-    });
+    let doc = split_placement_doc(
+        "split-removal-only-closure",
+        Vec2 { x: 140.0, y: 70.0 },
+        left_mech,
+        "board",
+        right_mech,
+        split_pair_shell(construction, Vec2 { x: 0.0, y: 0.0 }, vec![]),
+    );
     features::validate(&doc).expect("valid split closure fixture");
 
     let (runtime, left_scope, accepted) = open_left_project(doc);
@@ -2493,16 +2472,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
             assert!(reason.contains("Partner half"), "{reason}");
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false for removal-only asymmetric unauthored closure materialization",
-    );
-    let err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("deferred apply must reject removal-only asymmetric closure materialization");
-    assert!(err.contains("Partner half"), "{err}");
-    assert_eq!(accepted_revision(&runtime), initial_rev);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
 }
 
 #[test]
@@ -2542,16 +2512,13 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
 
     let construction = SharedEnclosureSpec::from_configuration(&left_mech);
     let right_mech = missing_clearance_partner(&left_mech);
-    let mut doc = TestDoc::new("split-rail-partner-missing")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
-        .board("board-right", &[])
-        .rect_outline("board-right", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
-        .build();
-    doc.mechanical = Some(left_mech.clone());
-    doc.hardware = Some(HardwareConfiguration {
-        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
-        pairs: vec![split_pair_shell(
+    let doc = split_placement_doc(
+        "split-rail-partner-missing",
+        Vec2 { x: 100.0, y: 70.0 },
+        left_mech,
+        "board-right",
+        right_mech,
+        split_pair_shell(
             construction,
             Vec2 { x: 0.0, y: 0.0 },
             vec![MechanicalFeature {
@@ -2574,9 +2541,8 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
                     },
                 ],
             }],
-        )],
-        ..Default::default()
-    });
+        ),
+    );
     features::validate(&doc).expect("valid split magnetic-rail fixture");
 
     let (runtime, left_scope, accepted) = open_left_project(doc);
@@ -2613,16 +2579,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             assert!(reason.contains("Partner half"), "{reason}");
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false for pin-only linked rail edit when partner clearance is unavailable",
-    );
-    let pin_err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("apply must reject pin-only linked rail edit without partner clearance");
-    assert!(pin_err.contains("Partner half"), "{pin_err}");
-    assert_eq!(accepted_revision(&runtime), initial_rev);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
 
     // 2. Remove-only change on linked magnetic rail blocks Apply + can_apply when partner clearance is unavailable.
     controller.cancel(Some(view), None, None);
@@ -2640,16 +2597,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             assert!(reason.contains("Partner half"), "{reason}");
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false for removed linked rail when partner clearance is unavailable",
-    );
-    let remove_err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("apply must reject removed linked rail without partner clearance");
-    assert!(remove_err.contains("Partner half"), "{remove_err}");
-    assert_eq!(accepted_revision(&runtime), initial_rev);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
 
     // 3. Unpinning and removing an existing Linked rail record both block Apply + can_apply when partner clearance is unavailable.
     controller.cancel(Some(view), None, None);
@@ -2667,19 +2615,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             assert!(reason.contains("Partner half"), "{reason}");
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false for unpinning existing linked rail when partner clearance is unavailable",
-    );
-    let existing_unpin_err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("apply must reject unpinning existing linked rail without partner clearance");
-    assert!(
-        existing_unpin_err.contains("Partner half"),
-        "{existing_unpin_err}"
-    );
-    assert_eq!(accepted_revision(&runtime), initial_rev);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
 
     controller.cancel(Some(view), None, None);
     controller
@@ -2698,19 +2634,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             assert!(reason.contains("Partner half"), "{reason}");
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false for removing existing linked rail when partner clearance is unavailable",
-    );
-    let existing_remove_err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("apply must reject removing existing linked rail without partner clearance");
-    assert!(
-        existing_remove_err.contains("Partner half"),
-        "{existing_remove_err}"
-    );
-    assert_eq!(accepted_revision(&runtime), initial_rev);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
 }
 
 #[test]
@@ -3243,22 +3167,14 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
         y: target_rail.channel_center.y,
     })];
 
-    let mut doc = TestDoc::new("split-rail-pin-partner-collision")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
-        .board("board-right", &[])
-        .rect_outline("board-right", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
-        .build();
-    doc.mechanical = Some(left_mech.clone());
-    doc.hardware = Some(HardwareConfiguration {
-        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
-        pairs: vec![split_pair_shell(
-            construction,
-            Vec2 { x: 0.0, y: 0.0 },
-            vec![],
-        )],
-        ..Default::default()
-    });
+    let doc = split_placement_doc(
+        "split-rail-pin-partner-collision",
+        Vec2 { x: 100.0, y: 70.0 },
+        left_mech,
+        "board-right",
+        right_mech,
+        split_pair_shell(construction, Vec2 { x: 0.0, y: 0.0 }, vec![]),
+    );
     features::validate(&doc).expect("valid split rail collision fixture");
 
     let (runtime, left_scope, accepted) = open_left_project(doc);
@@ -3292,16 +3208,7 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
             assert!(reason.contains("Partner half"), "{reason}");
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false for pin-only rail edit colliding on loaded partner",
-    );
-    let err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("apply must reject pin-only rail edit colliding on loaded partner");
-    assert!(err.contains("Partner half"), "{err}");
-    assert_eq!(accepted_revision(&runtime), initial_rev);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev);
 }
 
 #[test]
@@ -3396,22 +3303,14 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
     right_mech.pinned_closure_mount_ids = Some(right_pinned_ids);
     right_mech.mounts = vec![partner_blocker(mirrored_blocked_at)];
 
-    let mut doc = TestDoc::new("split-magnet-pin-filter")
-        .board("board", &[])
-        .rect_outline("board", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
-        .board("board-right", &[])
-        .rect_outline("board-right", Vec2::default(), Vec2 { x: 100.0, y: 70.0 })
-        .build();
-    doc.mechanical = Some(left_mech.clone());
-    doc.hardware = Some(HardwareConfiguration {
-        instances: split_pair_instances("board", Some(left_mech), "board-right", Some(right_mech)),
-        pairs: vec![split_pair_shell(
-            construction,
-            Vec2 { x: 0.0, y: 0.0 },
-            vec![],
-        )],
-        ..Default::default()
-    });
+    let doc = split_placement_doc(
+        "split-magnet-pin-filter",
+        Vec2 { x: 100.0, y: 70.0 },
+        left_mech,
+        "board-right",
+        right_mech,
+        split_pair_shell(construction, Vec2 { x: 0.0, y: 0.0 }, vec![]),
+    );
     features::validate(&doc).expect("valid split discrete magnet fixture");
 
     let (runtime, left_scope, accepted) = open_left_project(doc);
@@ -3483,16 +3382,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
             assert!(reason.contains("Partner half"), "{reason}");
         })
         .unwrap();
-    assert_can_apply(
-        &placement_view,
-        false,
-        "can_apply must be false when pinning conflicting magnet",
-    );
-    let err = controller
-        .apply(&runtime, Some(view), None, None)
-        .expect_err("apply must reject pinning conflicting magnet");
-    assert!(err.contains("Partner half"), "{err}");
-    assert_eq!(accepted_revision(&runtime), initial_rev + 1);
+    assert_partner_rejection(controller, &runtime, view, &placement_view, initial_rev + 1);
 }
 
 #[test]
@@ -3625,6 +3515,23 @@ fn accepted_revision(runtime: &Rc<Runtime>) -> u64 {
     runtime.model().accepted.as_ref().unwrap().document.revision
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[track_caller]
+fn assert_partner_rejection(
+    controller: PlacementDraftController,
+    runtime: &Rc<Runtime>,
+    view: Signal<TransientView>,
+    placement_view: &crate::mechanical_settings::PlacementView,
+    revision: u64,
+) {
+    assert_can_apply(placement_view, false, "partner conflict must disable Apply");
+    let err = controller
+        .apply(runtime, Some(view), None, None)
+        .expect_err("partner conflict must block Apply");
+    assert!(err.contains("Partner half"), "{err}");
+    assert_eq!(accepted_revision(runtime), revision);
+}
+
 /// Assert the projected placement view's `can_apply` with a scenario message.
 #[cfg(not(target_arch = "wasm32"))]
 fn assert_can_apply(
@@ -3641,6 +3548,31 @@ fn assert_can_apply(
         expected,
         "{message}"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn split_placement_doc(
+    id: &str,
+    size: Vec2,
+    left: MechanicalConfiguration,
+    right_board: &str,
+    right: MechanicalConfiguration,
+    pair: MechanicalMirrorPair,
+) -> ProjectDoc {
+    let mut builder = rect_board_doc(id, size);
+    if right_board != "board" {
+        builder = builder
+            .board(right_board, &[])
+            .rect_outline(right_board, Vec2::default(), size);
+    }
+    let mut doc = builder.build();
+    doc.mechanical = Some(left.clone());
+    doc.hardware = Some(HardwareConfiguration {
+        instances: split_pair_instances("board", Some(left), right_board, Some(right)),
+        pairs: vec![pair],
+        ..Default::default()
+    });
+    doc
 }
 
 /// Left/right split-pair shell: fixed pair identity with caller mapping and features.

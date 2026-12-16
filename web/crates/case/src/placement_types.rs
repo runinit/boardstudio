@@ -412,17 +412,11 @@ fn pocket_floor_stock_line(fit: &BatteryFitResult) -> Option<String> {
         .map(|stock| format!("Remaining solid pocket floor: {stock:.2} mm (flat outer bottom)."))
 }
 
-/// Spacer-increase detail line shared by the sandwich-layer conflict arms.
-fn push_spacer_suggestion(
-    detail_lines: &mut Vec<String>,
-    architecture: &EnclosureArchitecture,
-    suggestion: Option<&SandwichSpacerSuggestion>,
-) {
-    if let Some(suggestion) = suggestion {
-        push_unique(
-            detail_lines,
-            format_spacer_suggestion(architecture, suggestion),
-        );
+fn mount_headline(name: &str) -> String {
+    if name.is_empty() {
+        "Mount blocks cell · move battery".to_owned()
+    } else {
+        format!("Mount {name} blocks cell · move battery")
     }
 }
 
@@ -452,12 +446,7 @@ fn obstacle_headline(
     };
     match obstacle.kind {
         PlacementObstacleKind::SiblingMount => {
-            let name = part_ref.unwrap_or_else(|| obstacle.blocker_id.trim());
-            if name.is_empty() {
-                "Mount blocks cell · move battery".to_owned()
-            } else {
-                format!("Mount {name} blocks cell · move battery")
-            }
+            mount_headline(part_ref.unwrap_or_else(|| obstacle.blocker_id.trim()))
         }
         PlacementObstacleKind::PortOpening => "Cable corridor blocked".to_owned(),
         PlacementObstacleKind::Component | PlacementObstacleKind::Controller => {
@@ -498,12 +487,17 @@ fn project_battery_conflict(
     part_references: &BTreeMap<String, String>,
     architecture: &EnclosureArchitecture,
 ) -> Option<BatteryPlacementSummary> {
-    let mut headlines: Vec<String> = Vec::new();
+    let mut status_label = None;
     let mut detail_lines: Vec<String> = Vec::new();
     let mut covered_blockers: BTreeSet<String> = BTreeSet::new();
 
     for finding in &fit.findings {
-        match &finding.reason {
+        let stack_action = if finding.suggestion.is_some() {
+            "review spacer"
+        } else {
+            "adjust stack"
+        };
+        let (headline, detail) = match &finding.reason {
             BatteryBlockReason::SandwichLayer(layer_id)
             | BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
                 let occupied =
@@ -512,47 +506,22 @@ fn project_battery_conflict(
                 let layer_name = sandwich_layer_info(architecture, layer_id)
                     .map(|(name, _)| name)
                     .unwrap_or(layer_id.as_str());
-                let action = if finding.suggestion.is_some() {
-                    "review spacer"
-                } else {
-                    "adjust stack"
-                };
                 let (headline_target, detail_target) = if occupied {
                     ("PCB/components", "the PCB or component stack")
                 } else {
                     ("cell", "the battery cell")
                 };
-                push_unique(
-                    &mut headlines,
-                    format!("{layer_name} intersects {headline_target} · {action}"),
-                );
-                push_unique(
-                    &mut detail_lines,
+                (
+                    format!("{layer_name} intersects {headline_target} · {stack_action}"),
                     format!("Solid layer '{layer_name}' intersects {detail_target}."),
-                );
-                push_spacer_suggestion(
-                    &mut detail_lines,
-                    architecture,
-                    finding.suggestion.as_ref(),
-                );
+                )
             }
             BatteryBlockReason::BelowBottom => {
                 covered_blockers.insert("sandwich-bottom".to_owned());
-                let headline = if finding.suggestion.is_some() {
-                    "Cell extends below bottom · review spacer".to_owned()
-                } else {
-                    "Cell extends below bottom · adjust stack".to_owned()
-                };
-                push_unique(&mut headlines, headline);
-                push_unique(
-                    &mut detail_lines,
+                (
+                    format!("Cell extends below bottom · {stack_action}"),
                     "Battery extends below the current sandwich bottom.".to_owned(),
-                );
-                push_spacer_suggestion(
-                    &mut detail_lines,
-                    architecture,
-                    finding.suggestion.as_ref(),
-                );
+                )
             }
             BatteryBlockReason::MountOverlap(mount_id) => {
                 covered_blockers.insert(mount_id.clone());
@@ -560,20 +529,14 @@ fn project_battery_conflict(
                     .get(mount_id)
                     .map(String::as_str)
                     .unwrap_or(mount_id.as_str());
-                let headline = if name.is_empty() {
-                    "Mount blocks cell · move battery".to_owned()
-                } else {
-                    format!("Mount {name} blocks cell · move battery")
-                };
-                push_unique(&mut headlines, headline);
-                push_unique(
-                    &mut detail_lines,
+                (
+                    mount_headline(name),
                     if name.is_empty() {
                         "Mount overlaps battery or cable corridor.".to_owned()
                     } else {
                         format!("Mount {name} overlaps battery or cable corridor.")
                     },
-                );
+                )
             }
             BatteryBlockReason::UnknownObstacle {
                 owner_id,
@@ -601,11 +564,7 @@ fn project_battery_conflict(
                         )
                     }
                 };
-                push_unique(
-                    &mut headlines,
-                    format!("{target} uncharacterized · move battery"),
-                );
-                push_unique(&mut detail_lines, detail);
+                (format!("{target} uncharacterized · move battery"), detail)
             }
             BatteryBlockReason::ExceedsMaxHeight {
                 limit_mm,
@@ -614,27 +573,17 @@ fn project_battery_conflict(
             } => {
                 covered_blockers.insert("max-height".to_owned());
                 let excess = (required_mm - limit_mm).max(0.0);
-                let excess_txt =
-                    format_mm_with_violation_precision(excess, *required_mm, *limit_mm);
-                let req_txt =
-                    format_mm_with_violation_precision(*required_mm, *required_mm, *limit_mm);
-                let lim_txt =
-                    format_mm_with_violation_precision(*limit_mm, *required_mm, *limit_mm);
-                let headline = format!("Exceeds limit by {excess_txt} mm · needs {req_txt} mm");
-                push_unique(&mut headlines, headline);
-                let detail = match limiting_half {
-                    Some(half) => {
-                        format!(
-                            "{half} requires {req_txt} mm (limit {lim_txt} mm). Move the battery or raise the maximum height limit in Exterior profile."
-                        )
-                    }
-                    None => {
-                        format!(
-                            "Enclosure requires {req_txt} mm (limit {lim_txt} mm). Move the battery or raise the maximum height limit in Exterior profile."
-                        )
-                    }
-                };
-                push_unique(&mut detail_lines, detail);
+                let format =
+                    |value| format_mm_with_violation_precision(value, *required_mm, *limit_mm);
+                let (excess_txt, req_txt, lim_txt) =
+                    (format(excess), format(*required_mm), format(*limit_mm));
+                let target = limiting_half.as_deref().unwrap_or("Enclosure");
+                (
+                    format!("Exceeds limit by {excess_txt} mm · needs {req_txt} mm"),
+                    format!(
+                        "{target} requires {req_txt} mm (limit {lim_txt} mm). Move the battery or raise the maximum height limit in Exterior profile."
+                    ),
+                )
             }
             BatteryBlockReason::ObstacleIntersection(hit) => {
                 let normalized_id = normalized_owner_id(&hit.owner_id, hit.kind);
@@ -668,22 +617,20 @@ fn project_battery_conflict(
                     };
                     format!("{kind_label} intersects cell")
                 };
-                push_unique(&mut headlines, headline);
                 let detail_target = part_ref.or(eval_label).unwrap_or(hit.owner_id.as_str());
-                push_unique(
-                    &mut detail_lines,
+                (
+                    headline,
                     format!(
                         "{detail_target} intersects cell ({:.1}..{:.1} mm).",
                         hit.z_range.0, hit.z_range.1
                     ),
-                );
+                )
             }
             BatteryBlockReason::PocketFloor {
                 stock_mm,
                 required_mm,
             } => {
                 covered_blockers.insert("pocket-floor".to_owned());
-                push_unique(&mut headlines, "Pocket floor too thin".to_owned());
                 let detail = if stock_mm.is_finite() {
                     format!(
                         "Remaining pocket floor is {stock_mm:.2} mm (needs {required_mm:.1} mm)."
@@ -691,7 +638,7 @@ fn project_battery_conflict(
                 } else {
                     format!("Pocket floor falls below {required_mm:.1} mm minimum.")
                 };
-                push_unique(&mut detail_lines, detail);
+                ("Pocket floor too thin".to_owned(), detail)
             }
             BatteryBlockReason::WeightOverlap {
                 weight_id,
@@ -701,7 +648,7 @@ fn project_battery_conflict(
                 required_mm,
             } => {
                 covered_blockers.insert(format!("weight:{weight_id}"));
-                let (headline, detail) = if *fastener_overlap {
+                if *fastener_overlap {
                     (
                         format!("Weight bay {weight_id} fasteners hit pocket · move battery"),
                         format!(
@@ -720,9 +667,7 @@ fn project_battery_conflict(
                         format!("Weight bay {weight_id} overlaps pocket · move battery"),
                         format!("Recessed battery pocket overlaps weight bay '{weight_id}'."),
                     )
-                };
-                push_unique(&mut headlines, headline);
-                push_unique(&mut detail_lines, detail);
+                }
             }
             BatteryBlockReason::BadgeOverlap {
                 badge_id,
@@ -730,8 +675,7 @@ fn project_battery_conflict(
                 required_mm,
             } => {
                 covered_blockers.insert(format!("badge:{badge_id}"));
-                let (headline, detail) = if remaining_web_mm.is_finite() && *remaining_web_mm <= 0.0
-                {
+                if remaining_web_mm.is_finite() && *remaining_web_mm <= 0.0 {
                     (
                         format!("Bottom badge {badge_id} breaks into pocket · move battery"),
                         format!(
@@ -750,14 +694,11 @@ fn project_battery_conflict(
                         format!("Bottom badge {badge_id} overlaps pocket · move battery"),
                         format!("Recessed battery pocket overlaps bottom badge '{badge_id}'."),
                     )
-                };
-                push_unique(&mut headlines, headline);
-                push_unique(&mut detail_lines, detail);
+                }
             }
             BatteryBlockReason::ClosureReach(message) => {
                 covered_blockers.insert("closure-reach".to_owned());
-                push_unique(&mut headlines, "Closure screws cannot reach".to_owned());
-                push_unique(&mut detail_lines, message.clone());
+                ("Closure screws cannot reach".to_owned(), message.clone())
             }
             reason @ (BatteryBlockReason::Containment
             | BatteryBlockReason::ExitContainment
@@ -786,26 +727,37 @@ fn project_battery_conflict(
                         "Recessed CNC battery pocket extends outside the allowed cavity.",
                     )
                 };
-                push_unique(&mut headlines, headline.to_owned());
-                push_unique(&mut detail_lines, detail.to_owned());
+                (headline.to_owned(), detail.to_owned())
             }
             BatteryBlockReason::InvalidDimensions => {
                 covered_blockers.insert("battery-dimensions".to_owned());
-                push_unique(&mut headlines, "Invalid battery dimensions".to_owned());
-                push_unique(
-                    &mut detail_lines,
+                (
+                    "Invalid battery dimensions".to_owned(),
                     "Battery dimensions, coordinates, and angle must be finite and positive."
                         .to_owned(),
-                );
+                )
             }
             BatteryBlockReason::InvalidDatums => {
                 covered_blockers.insert("datums".to_owned());
-                push_unique(&mut headlines, "Invalid enclosure stack datums".to_owned());
-                push_unique(
-                    &mut detail_lines,
+                (
+                    "Invalid enclosure stack datums".to_owned(),
                     "Enclosure stack datums are invalid for battery placement.".to_owned(),
-                );
+                )
             }
+        };
+        status_label.get_or_insert(headline);
+        push_unique(&mut detail_lines, detail);
+        if matches!(
+            finding.reason,
+            BatteryBlockReason::SandwichLayer(_)
+                | BatteryBlockReason::SandwichOccupiedLayer(_)
+                | BatteryBlockReason::BelowBottom
+        ) && let Some(suggestion) = &finding.suggestion
+        {
+            push_unique(
+                &mut detail_lines,
+                format_spacer_suggestion(architecture, suggestion),
+            );
         }
     }
 
@@ -813,17 +765,18 @@ fn project_battery_conflict(
         if covered_blockers.contains(&obstacle.blocker_id) {
             continue;
         }
-        let headline = obstacle_headline(obstacle, part_references);
-        push_unique(&mut headlines, headline);
+        if status_label.is_none() {
+            let headline = obstacle_headline(obstacle, part_references);
+            status_label = (!headline.is_empty()).then_some(headline);
+        }
         push_unique(
             &mut detail_lines,
             crate::case_live_preview::format_obstacle_summary(obstacle),
         );
     }
 
-    let status_label = headlines.into_iter().next()?;
     Some(BatteryPlacementSummary {
-        status_label,
+        status_label: status_label?,
         detail_lines,
         tone: StatusBadgeTone::Blocked,
         blocked: true,
