@@ -36,13 +36,13 @@ impl ProjectedStagePoint {
 
 type PointOnPlane = Rc<dyn Fn(f64, f64, f32) -> Option<[f32; 3]>>;
 type ProjectStagePoints = Rc<dyn Fn(&[[f32; 3]]) -> Vec<ProjectedStagePoint>>;
-type PickStagePart = Rc<dyn Fn(f64, f64) -> Option<String>>;
+type PickStageReference = Rc<dyn Fn(f64, f64) -> Option<String>>;
 type PartTop = Rc<dyn Fn(&str) -> Option<f32>>;
 type ProjectLayoutParts = Callback<Vec<(String, Vec2)>, Vec<Option<(f64, f64)>>>;
 type LayoutStagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
 
-/// Pass 4D supplies the live viewer hooks for the active Layout board. Picks are resolved
-/// part IDs; both the ray-plane and projection functions use the Layout world XY axes.
+/// The stage returns renderer references. Layout resolves both click and retry
+/// against the same accepted board. Plane and projection use Layout world XY.
 pub(crate) struct Stage3dBridge {
     pub project_points: ProjectStagePoints,
     pub canvas_css_size: Callback<(), Option<(f64, f64)>>,
@@ -51,7 +51,7 @@ pub(crate) struct Stage3dBridge {
     pub part_top_z: PartTop,
     pub board_plane_z: f32,
     pub point_on_plane_at_client: PointOnPlane,
-    pub pick_at_client: PickStagePart,
+    pub pick_at_client: PickStageReference,
     pub render_viewer: Callback<Layout3dViewerInput, Element>,
 }
 
@@ -144,7 +144,6 @@ pub(crate) fn layout_part_top_z(
 
 pub(crate) fn use_live_stage_3d_bridge(
     viewport_bridge: boardstudio_web_ui_shared::viewport_3d::Viewport3dControlBridge,
-    runtime: Rc<crate::runtime::Runtime>,
     document: Arc<ProjectDoc>,
     scene: Arc<SceneDelta>,
     board_id: &str,
@@ -206,14 +205,9 @@ pub(crate) fn use_live_stage_3d_bridge(
                 .map(|world| board_transform.world_to_local(world))
         })
     };
-    let pick_at_client: PickStagePart = {
+    let pick_at_client: PickStageReference = {
         let bridge = viewport_bridge.clone();
-        let runtime = runtime.clone();
-        let document = document.clone();
-        Rc::new(move |x, y| {
-            let reference = bridge.pick_at_client(x, y)?;
-            layout_part_for_pick(&runtime, &runtime.model(), &document, &reference)
-        })
+        Rc::new(move |x, y| bridge.pick_at_client(x, y))
     };
     let render_viewer = {
         let bridge = viewport_bridge.clone();
@@ -538,39 +532,24 @@ pub(super) fn use_layout_assembly(
     let inspector = input.bundle.matrix_transform_inspector.clone();
     let workspace = input.store.workspace;
     let store = input.store;
-    let live_pick = use_hook(|| {
-        Rc::new(RefCell::new((
-            None::<PickStagePart>,
-            None::<(PointOnPlane, f32)>,
-            owner.clone(),
-            scope.clone(),
-            on_mounted_module_pick,
-        )))
+    let pick_stage = bridge.map(|stage| {
+        (
+            stage.pick_at_client.clone(),
+            stage.point_on_plane_at_client.clone(),
+            stage.board_plane_z,
+        )
     });
-    *live_pick.borrow_mut() = (
-        bridge.map(|bridge| bridge.pick_at_client.clone()),
-        bridge.map(|bridge| {
-            (
-                bridge.point_on_plane_at_client.clone(),
-                bridge.board_plane_z,
-            )
-        }),
-        owner,
-        scope,
-        on_mounted_module_pick,
-    );
     let on_pick_at_client = use_callback(move |(raw_ref, x, y, modifiers): AssemblyClientPick| {
-        let (pick, plane, owner, scope, on_mounted_module_pick) = live_pick.borrow().clone();
-        if pick.is_none() || !layout_owner_is_current(&runtime, workspace, &owner) {
+        let Some((pick, plane, z)) = &pick_stage else {
+            return;
+        };
+        if !layout_owner_is_current(&runtime, workspace, &owner) {
             return;
         }
-        let clicked = Some((x, y));
         let pick_owner = (&*runtime, workspace, &adapter, &owner);
         let mode = interaction.current();
         if mode == Some(CanvasMode::PickingSplayOrigin) {
             if state.pending_splay_origin_pick().peek().is_some()
-                && let Some((x, y)) = clicked
-                && let Some((plane, z)) = &plane
                 && let Some([x, y, _]) = plane(x, y, *z)
             {
                 interaction.end(CanvasMode::PickingSplayOrigin);
@@ -593,13 +572,26 @@ pub(super) fn use_layout_assembly(
             return;
         }
         let model = runtime.model();
+        let Some(accepted) = model.accepted.as_ref() else {
+            return;
+        };
+        // During a reentrant publication the store may still hold the preceding document.
+        let resolved = if store
+            .document
+            .peek()
+            .as_ref()
+            .is_some_and(|raw| Arc::ptr_eq(&raw.0, &accepted.document))
+        {
+            store.resolved_document_or(accepted)
+        } else {
+            boardstudio_application::resolved_document_arc(&accepted.document)
+        };
         // Mounted-module clicks route only when idle (never hijacking active pick modes).
         if mode.is_none()
             && let Some(reference) = raw_ref.as_deref()
-            && let Some(accepted) = model.accepted.as_ref()
             && let Some(module_id) =
                 boardstudio_web_runtime::layout_viewer_source::mounted_module_for_pick(
-                    &store.resolved_document_or(accepted),
+                    &resolved,
                     &accepted.scene.module_scenes,
                     &scope.board_id,
                     reference,
@@ -623,21 +615,20 @@ pub(super) fn use_layout_assembly(
             }
             return;
         }
-        let resolved_from_ref =
-            raw_ref
-                .as_deref()
-                .zip(model.accepted.as_ref())
-                .and_then(|(reference, accepted)| {
-                    let resolved = store.resolved_document_or(accepted);
-                    layout_part_for_pick(&runtime, &model, &resolved, reference)
-                });
-        let Some(part_id) = resolved_from_ref.or_else(|| {
-            let (x, y) = clicked?;
-            pick.as_ref()?(x, y)
-        }) else {
+        let resolve = |id: &str| layout_part_for_pick(&runtime, &model, &resolved, id);
+        // The original reference is from pointer-down. Retry at release on a miss.
+        let Some(part_id) = raw_ref
+            .as_deref()
+            .and_then(resolve)
+            .or_else(|| pick(x, y).as_deref().and_then(resolve))
+        else {
             return;
         };
-        let Some(source) = SelectionSource::new(&model) else {
+        let Some(source) = SelectionSource::from_geometry(
+            std::borrow::Cow::Borrowed(&resolved),
+            &accepted.scene,
+            &model.active_board_id,
+        ) else {
             return;
         };
         let retained_anchor = tree_cell_anchor_for_owner(&retained, &owner);
@@ -678,9 +669,7 @@ pub(super) fn use_layout_assembly(
             return;
         }
         source.update_tree_cell_anchor(&retained, &owner, &model, &hit);
-        if let Some(accepted) = model.accepted.as_ref()
-            && let Some(half) =
-                split_focus::context_half(&store.resolved_document_or(accepted), &hit)
+        if let Some(half) = split_focus::context_half(&resolved, &hit)
             && half != state.split_focus()()
         {
             state.split_focus().set(half);

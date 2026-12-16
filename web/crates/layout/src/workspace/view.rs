@@ -225,7 +225,6 @@ fn LayoutWorkspaceBody(
     use_context_provider(|| viewport_3d_bridge.clone());
     let live_stage_3d = use_live_stage_3d_bridge(
         viewport_3d_bridge,
-        runtime.clone(),
         document.clone(),
         canvas_out.scene_bounds.canvas_source.scene.clone(),
         &render_scope.board_id,
