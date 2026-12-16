@@ -9,17 +9,10 @@
 //! Every module compiles on every target behind the `host::dom` and
 //! `runtime::platform` facades; unit tests run under native `cargo test`.
 
-// Modules keep the page bin's paths: `super::InstanceSelection`, `super::objects::TreeContext`,
-// `crate::presentation::model_delivery`, `crate::runtime`.
 pub(crate) use boardstudio_web_runtime::case_generation_lifecycle;
 pub(crate) use boardstudio_web_runtime::{case_preview, model_delivery, runtime};
 pub(crate) use boardstudio_web_ui_model::selection;
 pub(crate) use boardstudio_web_ui_model::state::*;
-
-pub(crate) mod objects {
-    pub use boardstudio_web_ui_model::tree::context_for_part;
-    pub use boardstudio_web_ui_model::tree::{TreeContext, resolve_selection};
-}
 
 pub(crate) mod parts {
     pub use boardstudio_web_catalogue::bundled::load_mounting_hole_definition;

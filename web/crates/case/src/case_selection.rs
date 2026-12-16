@@ -1,6 +1,8 @@
 //! The Case Inspector's summary of the tree-owned PCB part selection.
 use boardstudio_application::ReadModel;
-use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext, active_board_scope_matches};
+use boardstudio_web_ui_model::tree::{
+    ScopedTreeContext, TreeContext, active_board_scope_matches, resolve_selection,
+};
 
 pub struct SelectedPartSummary {
     pub title: String,
@@ -24,7 +26,7 @@ pub fn selected_part_summary(
     if !active_board_scope_matches(model, &selected.scope) {
         return None;
     }
-    let ids = crate::objects::resolve_selection(model, &selected.context)?;
+    let ids = resolve_selection(model, &selected.context)?;
     if ids.is_empty() || ids != model.selected_part_ids {
         return None;
     }
@@ -154,7 +156,7 @@ mod tests {
     fn component_selection() -> ScopedTreeContext {
         ScopedTreeContext {
             scope: scope(),
-            context: crate::objects::TreeContext::Component {
+            context: TreeContext::Component {
                 part_id: Some("part-1".into()),
                 matrix_id: None,
                 row: None,
@@ -184,17 +186,17 @@ mod tests {
 
         // Non-key contexts, a wrong board scope, and an unknown part stay silent.
         for context in [
-            crate::objects::TreeContext::Matrix {
+            TreeContext::Matrix {
                 matrix_id: "m".into(),
             },
-            crate::objects::TreeContext::Board {
+            TreeContext::Board {
                 board_id: "board-1".into(),
             },
-            crate::objects::TreeContext::Row {
+            TreeContext::Row {
                 matrix_id: "m".into(),
                 row: 0,
             },
-            crate::objects::TreeContext::Component {
+            TreeContext::Component {
                 part_id: Some("missing".into()),
                 matrix_id: None,
                 row: None,

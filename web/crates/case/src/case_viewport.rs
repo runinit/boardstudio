@@ -1294,7 +1294,7 @@ fn select_native_preview_model(
             &identity.scope,
             model_reference,
         )?;
-        crate::objects::context_for_part(model, &part_id)
+        boardstudio_web_ui_model::tree::context_for_part(model, &part_id)
     });
     let Some(context) = part_context else {
         return false;
