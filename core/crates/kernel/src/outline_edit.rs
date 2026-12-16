@@ -15,7 +15,7 @@
 //! untouched.
 use crate::geometry;
 use crate::model::*;
-use crate::outline_versions::{self, state_mut};
+use crate::outline_versions::{self, identity_taken, state_mut};
 pub use boardstudio_model::outline_edit::*;
 /// The settlement disposition of a submitted outline edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,64 +236,15 @@ fn belongs_to_generated(doc: &ProjectDoc, board_id: &str, id: &str) -> bool {
         .is_some_and(|board| board.outline_ids.iter().any(|outline_id| outline_id == id))
 }
 
-/// Every persisted outline identity: the single-namespace collision set.
-pub fn persisted_identities(doc: &ProjectDoc) -> Vec<String> {
-    let mut ids: Vec<String> = doc
-        .outline
-        .iter()
-        .map(|feature| feature.id().to_owned())
-        .collect();
-    for feature in &doc.outline {
-        if let OutlineFeature::PartEnvelope { connections, .. } = feature {
-            ids.extend(connections.iter().map(|connection| connection.id.clone()));
-        }
-    }
-    for state in &doc.board_outlines {
-        ids.extend(state.retired_version_ids.iter().cloned());
-        for version in &state.versions {
-            ids.push(version.id.clone());
-            ids.extend(
-                version
-                    .geometry
-                    .settings
-                    .repair
-                    .iter()
-                    .flat_map(|repair| repair.keep_gaps.iter().map(|gap| gap.id.clone())),
-            );
-            ids.extend(
-                version
-                    .geometry
-                    .protected_gaps
-                    .iter()
-                    .map(|gap| gap.id.clone()),
-            );
-            ids.extend(
-                version
-                    .geometry
-                    .bridges
-                    .iter()
-                    .map(|bridge| bridge.id.clone()),
-            );
-            for feature in &version.geometry.features {
-                ids.push(feature.id().to_owned());
-                if let OutlineFeature::PartEnvelope { connections, .. } = feature {
-                    ids.extend(connections.iter().map(|connection| connection.id.clone()));
-                }
-            }
-        }
-    }
-    ids
-}
-
-fn unique_id(prefix: &str, seed: u64, existing: &[String]) -> String {
+fn unique_id(doc: &ProjectDoc, prefix: &str, seed: u64) -> String {
     let base = format!("{prefix}-{seed}");
-    if !existing.iter().any(|id| id == &base) {
+    if !identity_taken(doc, &base) {
         return base;
     }
     let mut index = 2;
     loop {
         let candidate = format!("{base}-{index}");
-        if !existing.iter().any(|id| id == &candidate) {
+        if !identity_taken(doc, &candidate) {
             return candidate;
         }
         index += 1;
@@ -598,12 +549,7 @@ fn set_protected_gap(
     let gap_id = if target_holds_gap(doc, &target, gap_id) {
         gap_id.to_owned()
     } else {
-        let identities = persisted_identities(doc);
-        if identities.iter().any(|id| id == gap_id) {
-            unique_id("outline-gap", edit.seed, &identities)
-        } else {
-            gap_id.to_owned()
-        }
+        allocated_id(doc, "outline-gap", edit.seed, gap_id)
     };
     let gap = ProtectedOutlineGap {
         id: gap_id.clone(),

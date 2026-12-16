@@ -281,6 +281,10 @@ pub fn version_identity_problem(doc: &ProjectDoc, version_id: &str) -> Option<St
     if version_id.trim().is_empty() || version_id == "generated" {
         return Some("A fixed outline needs a unique version ID".into());
     }
+    identity_conflict(doc, version_id)
+}
+
+fn identity_conflict(doc: &ProjectDoc, version_id: &str) -> Option<String> {
     if doc.board_outlines.iter().any(|state| {
         state
             .versions
@@ -301,6 +305,18 @@ pub fn version_identity_problem(doc: &ProjectDoc, version_id: &str) -> Option<St
     }
     identity_namespace(doc, version_id)
         .map(|namespace| format!("Outline version {version_id} would collide with {namespace}"))
+}
+
+/// Automatic allocation also reserves repair gap IDs that have no projected gap yet.
+/// Explicit version IDs retain their own eligibility rules.
+pub(super) fn identity_taken(doc: &ProjectDoc, id: &str) -> bool {
+    identity_conflict(doc, id).is_some()
+        || doc
+            .board_outlines
+            .iter()
+            .flat_map(|state| &state.versions)
+            .filter_map(|version| version.geometry.settings.repair.as_ref())
+            .any(|repair| repair.keep_gaps.iter().any(|gap| gap.id == id))
 }
 
 pub fn snapshot(doc: &ProjectDoc, board_id: &str, prefix: &str) -> Result<OutlineSnapshot, String> {

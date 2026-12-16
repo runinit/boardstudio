@@ -47,10 +47,9 @@ fn drop_stale_same_board_mirror_sibling(
     });
 }
 
-pub(super) fn allocated_feature_id(doc: &ProjectDoc, seed: u64, requested: &str) -> String {
-    let identities = persisted_identities(doc);
-    if identities.iter().any(|id| id == requested) {
-        unique_id("outline-feature", seed, &identities)
+pub(super) fn allocated_id(doc: &ProjectDoc, prefix: &str, seed: u64, requested: &str) -> String {
+    if identity_taken(doc, requested) {
+        unique_id(doc, prefix, seed)
     } else {
         requested.to_owned()
     }
@@ -88,14 +87,14 @@ pub(super) fn add_feature(
             board_id,
             version_id,
         } => {
-            let id = allocated_feature_id(doc, edit.seed, feature.id());
+            let id = allocated_id(doc, "outline-feature", edit.seed, feature.id());
             let feature = named_polygon(feature, id.clone())?;
             let version = version_mut(doc, board_id, version_id)?;
             version.geometry.features.push(feature);
             Ok(vec![board_id.clone(), version_id.clone(), id])
         }
         OutlineEditTarget::Board { board_id } => {
-            let id = allocated_feature_id(doc, edit.seed, feature.id());
+            let id = allocated_id(doc, "outline-feature", edit.seed, feature.id());
             let feature = named_polygon(feature, id.clone())?;
             if let Some(version_id) = active_version_id(doc, board_id) {
                 let version = version_mut(doc, board_id, &version_id)?;
@@ -104,7 +103,7 @@ pub(super) fn add_feature(
             }
             // Adding a feature without a fixed active version creates and selects the
             // version in the same accepted edit: one revision and one Undo step.
-            let version_id = unique_id("outline-version", edit.seed, &persisted_identities(doc));
+            let version_id = unique_id(doc, "outline-version", edit.seed);
             let prefix = format!("board:{board_id}:version:{version_id}");
             let mut geometry =
                 outline_versions::snapshot(&super::resolved_doc(doc), board_id, &prefix)?;
@@ -223,14 +222,7 @@ pub(super) fn add_connection(
             crate::outline_controls::point(&resolved, point)?;
         }
     }
-    let connection_id = {
-        let identities = persisted_identities(doc);
-        if identities.iter().any(|identity| identity == &connection.id) {
-            unique_id("outline-connection", edit.seed, &identities)
-        } else {
-            connection.id.clone()
-        }
-    };
+    let connection_id = allocated_id(doc, "outline-connection", edit.seed, &connection.id);
     let feature = generated_feature_mut(doc, board_id)?;
     let OutlineFeature::PartEnvelope {
         connections, id, ..
@@ -345,7 +337,7 @@ pub(super) fn create_generated(
     let feature_id = format!("board:{board_id}:automatic:outline:{}", edit.seed);
     // The same captured seed is the same creation intent, so an already-authored
     // identity settles Unchanged rather than colliding.
-    if persisted_identities(doc).iter().any(|id| id == &feature_id) {
+    if identity_taken(doc, &feature_id) {
         return Ok(vec![]);
     }
     doc.outline.push(OutlineFeature::PartEnvelope {
@@ -557,7 +549,7 @@ pub(super) fn freeze(
     let source = version(doc, &board_id, &version_id)
         .ok_or_else(|| format!("Outline version {version_id} is missing"))?
         .clone();
-    let new_id = unique_id("outline-version", edit.seed, &persisted_identities(doc));
+    let new_id = unique_id(doc, "outline-version", edit.seed);
     // Freeze copies the version's *current resolved projection* into a fixed copy and
     // retains the source version, so a linked refinement keeps its link.
     let mut geometry = source.geometry.clone();
@@ -589,7 +581,7 @@ pub(super) fn edit_generated_perimeter(
     if active_version_id(doc, board_id).is_some() {
         return Err("The outline version changed before the perimeter was edited".into());
     }
-    let version_id = unique_id("outline-version", edit.seed, &persisted_identities(doc));
+    let version_id = unique_id(doc, "outline-version", edit.seed);
     let prefix = format!("board:{board_id}:version:{version_id}");
     let mut geometry = outline_versions::snapshot(&super::resolved_doc(doc), board_id, &prefix)?;
     let (target_index, target_points) = if (contour as usize) < geometry.features.len() {
@@ -683,7 +675,7 @@ pub(super) fn edit_feature_perimeter(
     }
     // Manual perimeter editing of a linked refinement creates a fixed edited copy and
     // retains the linked version.
-    let new_id = unique_id("outline-version", edit.seed, &persisted_identities(doc));
+    let new_id = unique_id(doc, "outline-version", edit.seed);
     let mut geometry = source.geometry.clone();
     geometry.features =
         outline_versions::resolved_features(&super::resolved_doc(doc), &board_id, &source);
