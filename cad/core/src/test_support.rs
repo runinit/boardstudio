@@ -90,6 +90,22 @@ pub fn rectangle_region(x: f64, y: f64, width: f64, height: f64) -> ProfileRegio
     }
 }
 
+#[cfg(test)]
+pub(crate) fn circle_tracer() -> PreparedCaseIR {
+    serde_json::from_str(include_str!(
+        "../tests/fixtures/pcb-source/circle-tracer.json"
+    ))
+    .unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn line_arc_tracer() -> PreparedCaseIR {
+    serde_json::from_str(include_str!(
+        "../tests/fixtures/pcb-source/line-arc-tracer.json"
+    ))
+    .unwrap()
+}
+
 /// A 20x16x4 plate with one central through-hole, the layered-case fixture.
 pub fn plate() -> PreparedCaseIR {
     let mut case = ops_case(

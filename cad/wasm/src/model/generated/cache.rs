@@ -47,45 +47,31 @@ pub(super) struct CachedBody {
 }
 
 fn same_body(a: &CaseBody, b: &CaseBody) -> bool {
-    // Exhaustive destructure of both sides: a new `CaseBody` field fails to
+    // Exhaustive destructure: a new `CaseBody` field fails to
     // compile until it is compared here or explicitly bound to `_` as
     // caller-visible identity (id/name/board_id/material_id).
     let CaseBody {
-        role: a_role,
-        explosion_group: a_explosion_group,
-        pose: a_pose,
-        ops: a_ops,
-        allow_multi_shell: a_allow_multi_shell,
+        role,
+        explosion_group,
+        pose,
+        ops,
+        allow_multi_shell,
         id: _,
         name: _,
         board_id: _,
-        thickness: a_thickness,
+        thickness,
         material_id: _,
-        z: a_z,
-        pcb_source: a_pcb_source,
+        z,
+        pcb_source,
     } = a;
-    let CaseBody {
-        role: b_role,
-        explosion_group: b_explosion_group,
-        pose: b_pose,
-        ops: b_ops,
-        allow_multi_shell: b_allow_multi_shell,
-        id: _,
-        name: _,
-        board_id: _,
-        thickness: b_thickness,
-        material_id: _,
-        z: b_z,
-        pcb_source: b_pcb_source,
-    } = b;
-    a_role == b_role
-        && a_explosion_group == b_explosion_group
-        && a_pose == b_pose
-        && a_ops == b_ops
-        && a_allow_multi_shell == b_allow_multi_shell
-        && a_thickness == b_thickness
-        && a_z == b_z
-        && a_pcb_source == b_pcb_source
+    *role == b.role
+        && *explosion_group == b.explosion_group
+        && *pose == b.pose
+        && *ops == b.ops
+        && *allow_multi_shell == b.allow_multi_shell
+        && *thickness == b.thickness
+        && *z == b.z
+        && *pcb_source == b.pcb_source
 }
 
 /// Zero-clone structural equality: the same geometry the stripped
@@ -94,10 +80,10 @@ pub(super) fn same_geometry(a: &PreparedCaseIR, b: &PreparedCaseIR) -> bool {
     // Exhaustive: a new `PreparedCaseIR` field must be compared or skipped here.
     let PreparedCaseIR {
         revision: _,
-        body: _,
-        regions: _,
+        body,
+        regions,
     } = a;
-    same_body(&a.body, &b.body) && a.regions == b.regions
+    same_body(body, &b.body) && *regions == b.regions
 }
 
 fn vec_bytes<T>(vec: &Vec<T>) -> usize {
@@ -161,18 +147,8 @@ const CACHE_SOLIDS: usize = 256;
 const CACHE_TOPOLOGY: usize = 65_536;
 const CACHE_ENTRY_TOPOLOGY: usize = 32_768;
 thread_local! {
-    static CACHE: RefCell<CacheState> = const {
-        RefCell::new(CacheState {
-            entries: VecDeque::new(),
-            totals: [0; 3],
-        })
-    };
-    static EXPORT_CACHE: RefCell<CacheState> = const {
-        RefCell::new(CacheState {
-            entries: VecDeque::new(),
-            totals: [0; 3],
-        })
-    };
+    static CACHE: RefCell<CacheState> = const { RefCell::new(CacheState::EMPTY) };
+    static EXPORT_CACHE: RefCell<CacheState> = const { RefCell::new(CacheState::EMPTY) };
 }
 
 fn geometry_key(ir: &PreparedCaseIR) -> PreparedCaseIR {
@@ -187,6 +163,11 @@ fn geometry_key(ir: &PreparedCaseIR) -> PreparedCaseIR {
 }
 
 impl CacheState {
+    const EMPTY: Self = Self {
+        entries: VecDeque::new(),
+        totals: [0; 3],
+    };
+
     fn remember(&mut self, entry: Rc<CachedBody>) {
         if entry.complexity.1 > CACHE_ENTRY_TOPOLOGY || exceeds_budget(entry.cost()) {
             return;
@@ -242,6 +223,9 @@ pub(super) fn body_timed(
 }
 
 pub(super) fn analysis_body(ir: &PreparedCaseIR) -> Result<Rc<CachedBody>, String> {
+    if ir.revision > MAX_REVISION || ir.body.id.trim().is_empty() {
+        return Err("Invalid generated analysis body identity or revision".into());
+    }
     // Analysis can consume identical exact geometry warmed under any preview scope.
     load_timed(ir, None, false, &mut |_| Ok(())).map(|(entry, _)| entry)
 }

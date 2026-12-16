@@ -1,7 +1,4 @@
-use crate::layered::{
-    brep::{Point3, Support},
-    tessellation,
-};
+use crate::layered::{brep::Support, tessellation};
 pub use crate::model::{ExactModel, GeneratedAnalysisMesh, GeneratedSourceFace};
 pub(crate) use crate::model::{closed_oriented_shell_triangles, shell_signed_volume};
 use crate::{mesh::MeshBuffers, mesh::push_generated_triangle};
@@ -88,11 +85,6 @@ pub(crate) fn mesh_profile_for_analysis_local(
     emit_analysis(model, target_deflection_mm, None)
 }
 
-struct EmittedFace<T> {
-    support_kind: &'static str,
-    triangles: T,
-}
-
 fn emit_analysis(
     model: &ExactModel,
     target_deflection_mm: Option<f64>,
@@ -115,26 +107,28 @@ fn emit_analysis(
     let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
     let mut mesh_closed_oriented = true;
 
-    type Triangles = tessellation::FaceMesh;
-    let mut emit_shell = |solid_index,
-                          shell_index,
-                          faces: Vec<EmittedFace<Triangles>>|
-     -> Result<(bool, f64), String> {
+    for (solid_index, (topology, shell)) in model.shells().enumerate() {
+        let generated = tessellation::tessellate(
+            topology,
+            shell,
+            deflection_mm,
+            PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
+        )?;
         let mut shell_triangles = Vec::new();
-        for (face_index, face) in faces.into_iter().enumerate() {
-            let EmittedFace {
-                triangles,
-                support_kind,
-            } = face;
+        for (face_index, (face, triangles)) in shell.iter().zip(generated).enumerate() {
             let occurrence_index = source_faces.len();
             source_faces.push(GeneratedSourceFace {
                 solid_index,
-                shell_index,
+                shell_index: 0,
                 face_index,
-                support_kind: support_kind.into(),
+                support_kind: match face.support {
+                    Support::Plane { .. } => "PLANE",
+                    Support::Round { .. } => "REVOLUTION_SURFACE",
+                }
+                .into(),
             });
             let count_before = triangle_face_occurrence_indices.len();
-            let mut emit_triangle = |points: [Point3; 3]| -> Result<(), String> {
+            for points in triangles.triangle_points() {
                 let points = crate::mesh::place_triangle(points, pose);
                 push_generated_triangle(&mut mesh, points)?;
                 shell_triangles.push(points);
@@ -151,10 +145,6 @@ fn emit_analysis(
                     }
                 }
                 triangle_face_occurrence_indices.push(occurrence_index);
-                Ok(())
-            };
-            for points in triangles.triangle_points() {
-                emit_triangle(points)?;
             }
             if triangle_face_occurrence_indices.len() == count_before {
                 return Err(format!(
@@ -162,32 +152,10 @@ fn emit_analysis(
                 ));
             }
         }
-        let closed = closed_oriented_shell_triangles(&shell_triangles);
-        Ok((closed, shell_signed_volume(shell_triangles.into_iter())))
-    };
-
-    for (solid_index, (topology, shell)) in model.shells().enumerate() {
-        let generated = tessellation::tessellate(
-            topology,
-            shell,
-            deflection_mm,
-            PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
-        )?;
-        let faces = shell
-            .iter()
-            .zip(generated)
-            .map(|(face, mesh)| EmittedFace {
-                support_kind: match face.support {
-                    Support::Plane { .. } => "PLANE",
-                    Support::Round { .. } => "REVOLUTION_SURFACE",
-                },
-                triangles: mesh,
-            })
-            .collect();
-        let (closed, volume) = emit_shell(solid_index, 0, faces)?;
-        mesh_closed_oriented &= closed;
+        mesh_closed_oriented &= closed_oriented_shell_triangles(&shell_triangles);
         // Native shells already have exact oriented incidence; still check
         // positive volume on the emitted triangles.
+        let volume = shell_signed_volume(shell_triangles.into_iter());
         if !volume.is_finite() || volume <= 0. {
             return Err("Generated case has nonpositive mesh volume".into());
         }
@@ -214,6 +182,7 @@ fn emit_analysis(
 #[cfg(test)]
 mod analysis_tests {
     use super::*;
+    use crate::layered::brep::Point3;
 
     #[test]
     fn generated_topology_does_not_weld_an_open_submicron_gap() {
