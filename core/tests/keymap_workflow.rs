@@ -230,4 +230,28 @@ fn source_qualified_vik_module_cannot_export_without_matching_encoder_node() {
         message.contains("matching configured rotary encoder"),
         "{message}"
     );
+
+    let mut value = configured_vik_rotary_request();
+    value["encoder_ids"] = json!(["panel-knob", "module/left-encoder"]);
+    value["encoders"] = json!([{
+        "id": "panel-knob",
+        "profile": {
+            "a": "A",
+            "b": "B",
+            "common": "C",
+            "steps": 24,
+            "triggersPerRotation": 4,
+            "driver": "ec11"
+        },
+        "aGpio": "P0.09",
+        "bGpio": "P0.10"
+    }]);
+    let request: FirmwareRequest = serde_json::from_value(value).unwrap();
+    let Err(message) = CoreEngine::generate_firmware(&request) else {
+        panic!("An unrelated configured encoder must not mask a missing VIK encoder node")
+    };
+    assert!(
+        message.contains("matching configured rotary encoder"),
+        "{message}"
+    );
 }

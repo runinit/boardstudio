@@ -321,9 +321,9 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
     let accuracy = js_get(&value, "accuracy")?;
     let accuracy = strict_step_accuracy(accuracy)?;
     Ok(CadVendorStep {
-        analysis_ref: optional_strict_field(&value, "analysisRef")?,
-        analysis_mesh: optional_strict_field(&value, "analysisMesh")?,
-        source_qualification: optional_strict_field(&value, "sourceQualification")?,
+        analysis_ref: Some(strict_metadata(js_get(&value, "analysisRef")?)?),
+        analysis_mesh: Some(strict_metadata(js_get(&value, "analysisMesh")?)?),
+        source_qualification: Some(strict_metadata(js_get(&value, "sourceQualification")?)?),
         source_sha256: meta.source_sha256,
         import_options,
         surface_positions_mm_f64,

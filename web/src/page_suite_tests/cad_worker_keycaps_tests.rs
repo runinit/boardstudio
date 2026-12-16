@@ -311,12 +311,15 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
                   fallbackMeshedFaces: 0,
                   discardedDisplayTriangles: 0,
                 },
-                analysisMesh: __ANALYSIS_MESH__,
-                sourceQualification: {
-                  state: "unknown",
-                  reasons: ["controlled-vendor-source-unavailable"],
-                },
-                analysisRef: __ANALYSIS_REF__,
+                analysisMesh: input.requestId === "step-missing-qual" ? undefined : __ANALYSIS_MESH__,
+                sourceQualification:
+                  input.requestId === "step-missing-qual"
+                    ? undefined
+                    : {
+                        state: "unknown",
+                        reasons: ["controlled-vendor-source-unavailable"],
+                      },
+                analysisRef: input.requestId === "step-missing-qual" ? undefined : __ANALYSIS_REF__,
               },
             };
             self.postMessage({ kind: "reply", frame, result });
@@ -466,5 +469,13 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
         }
         other => panic!("unexpected observation {other:?}"),
     }
+    let mut missing_qual_req = step_req.clone();
+    missing_qual_req.request_id = "step-missing-qual".into();
+    missing_qual_req.job_id = "step-job-missing-qual".into();
+    let err = worker
+        .request(missing_qual_req)
+        .await
+        .expect_err("vendorStep reply with undefined v2 qualification fields must be rejected");
+    assert!(!err.to_string().contains("closed"), "{err}");
     worker.close();
 }

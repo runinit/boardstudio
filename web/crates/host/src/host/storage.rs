@@ -227,10 +227,10 @@ impl BrowserStore {
                 return Ok(None);
             };
             let json = serde_wasm_bindgen::from_value(stored).map_err(js_decode_error)?;
+            let document = decode_project_json(json)?;
             let Some(token) = decode_nonce(nonce)? else {
                 return Err(invalid_project("missing stored project token"));
             };
-            let document = decode_project_json(json)?;
             Ok(Some(SavedProject { document, token }))
         })
         .await

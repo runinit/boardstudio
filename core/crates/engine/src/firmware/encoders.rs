@@ -9,18 +9,18 @@ fn label(id: &str) -> String {
     )
 }
 
-fn is_source_vik_rotary_id(request: &FirmwareRequest, id: &str) -> bool {
-    super::halves(request)
-        .filter_map(|half| half.hardware.as_ref())
-        .flat_map(|hardware| {
-            hardware.modules.iter().filter(|module| {
+fn has_unconfigured_vik_rotary(half: &FirmwareRequest, id: &str) -> bool {
+    half.encoder_ids.iter().any(|eid| eid == id)
+        && half.hardware.as_ref().is_some_and(|hardware| {
+            hardware.modules.iter().any(|module| {
                 module
                     .host_instance_id
                     .as_ref()
                     .is_none_or(|host| hardware.physical_instance_id.as_ref() == Some(host))
+                    && module.id == id
+                    && super::is_source_vik_rotary(module)
             })
         })
-        .any(|module| module.id == id && super::is_source_vik_rotary(module))
 }
 
 pub(super) fn prepare(request: &mut FirmwareRequest) -> Result<(), String> {
@@ -39,8 +39,14 @@ pub(super) fn prepare(request: &mut FirmwareRequest) -> Result<(), String> {
     if all.is_empty() {
         // VIK source-rotary modules without a matching encoder node are rejected
         // with their module-specific message later by `validate_half`.
-        if let Some(id) = ids.iter().find(|id| !is_source_vik_rotary_id(request, id)) {
-            return Err(format!("Missing rotary profile for {id}"));
+        for half in super::halves(request) {
+            if let Some(id) = half
+                .encoder_ids
+                .iter()
+                .find(|id| !has_unconfigured_vik_rotary(half, id))
+            {
+                return Err(format!("Missing rotary profile for {id}"));
+            }
         }
         return Ok(());
     }
@@ -56,10 +62,12 @@ pub(super) fn prepare(request: &mut FirmwareRequest) -> Result<(), String> {
         .iter()
         .enumerate()
         .map(|(i, id)| {
-            let encoder = all
-                .iter()
-                .find(|e| &e.id == id)
-                .ok_or_else(|| format!("Missing rotary profile for {id}"))?;
+            let Some(encoder) = all.iter().find(|e| &e.id == id) else {
+                if super::halves(request).any(|half| has_unconfigured_vik_rotary(half, id)) {
+                    return Ok(String::new());
+                }
+                return Err(format!("Missing rotary profile for {id}"));
+            };
             let triggers = encoder
                 .profile
                 .triggers_per_rotation
@@ -69,8 +77,15 @@ pub(super) fn prepare(request: &mut FirmwareRequest) -> Result<(), String> {
                 "sensor_{i} {{ triggers-per-rotation = <{triggers}>; }};"
             ))
         })
-        .collect::<Result<Vec<_>, String>>()?
-        .join(" ");
+        .collect::<Result<Vec<_>, String>>()?;
+    if super::halves(request).any(|half| {
+        half.encoder_ids
+            .iter()
+            .any(|id| !all.iter().any(|e| &e.id == id) && has_unconfigured_vik_rotary(half, id))
+    }) {
+        return Ok(());
+    }
+    let sensor_settings = sensor_settings.join(" ");
     fn half(request: &mut FirmwareRequest, ids: &[String], settings: &str) -> Result<(), String> {
         let controller = crate::electrical_profiles::profile(&request.controller_profile)
             .ok_or("Unsupported encoder controller")?;

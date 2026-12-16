@@ -90,13 +90,12 @@ Appearance is light, dark or system; system follows the browser's color-scheme
 preference. The Settings/Theme menu offers separate Appearance and Theme
 choices. The resolved Appearance and chosen Theme are applied to `<html>` as
 `data-appearance` and `data-theme`. Browser preferences use
-`boardstudio:v2:appearance` and `boardstudio:v2:workbench-theme`;
-the former falls back to the legacy `boardstudio:v2:theme` until saved.
+`boardstudio:v2:appearance` and `boardstudio:v2:workbench-theme`.
 The 3D renderer receives Appearance, not Theme, so its default palettes are
 shared between Themes. First paint is resolved synchronously: the packaged
 `<head>` carries an inline script (before any stylesheet) that reads
-`boardstudio:v2:appearance` (falling back to the legacy `boardstudio:v2:theme`,
-then to `matchMedia('(prefers-color-scheme: dark)')`) and
+`boardstudio:v2:appearance` (falling back to
+`matchMedia('(prefers-color-scheme: dark)')`) and
 `boardstudio:v2:workbench-theme` (defaulting to `original`), applies the
 matching `data-appearance`/`data-theme` attributes, `colorScheme`, and desk
 background on `<html>`, and degrades to the Original light desk when storage
