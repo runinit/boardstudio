@@ -41,16 +41,24 @@ pub fn selected_matrix_cells(
     cells
 }
 
-/// Map `ids` to `(matrix_id -> [(row, column)])` when every selected ID is a
-/// live primary matrix key across more than one matrix on the active board.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CrossMatrixKeys {
+    pub cells: BTreeMap<String, Vec<(u32, u32)>>,
+    // A resize invalidates a retained action even if the selected coordinates survive.
+    shapes: BTreeMap<String, (u32, u32)>,
+}
+
+/// Require primary keys on at least two matrices. Disabled cells retain their
+/// generated IDs so the same selection can re-enable them.
 pub fn cross_matrix_key_targets(
-    model: &ReadModel,
+    accepted: &AcceptedSnapshot,
+    board_id: &str,
     ids: &[String],
-) -> Option<BTreeMap<String, Vec<(u32, u32)>>> {
+) -> Option<CrossMatrixKeys> {
     if ids.len() < 2 {
         return None;
     }
-    let accepted = model.accepted.as_ref()?;
+    let mut shapes = BTreeMap::new();
     let mut by_matrix: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
     for id in ids {
         let (scene, cell) = accepted.scene.matrix_scenes.iter().find_map(|scene| {
@@ -66,8 +74,7 @@ pub fn cross_matrix_key_targets(
                 .map(|cell| (scene, cell))
         })?;
         let matrix = accepted.document.matrices.iter().find(|matrix| {
-            matrix.id == scene.matrix_id
-                && matrix.board_id.as_deref() == Some(model.active_board_id.as_str())
+            matrix.id == scene.matrix_id && matrix.board_id.as_deref() == Some(board_id)
         })?;
         if matrix
             .cells
@@ -76,6 +83,7 @@ pub fn cross_matrix_key_targets(
         {
             return None;
         }
+        shapes.insert(matrix.id.clone(), (matrix.rows, matrix.columns));
         by_matrix
             .entry(matrix.id.clone())
             .or_default()
@@ -88,7 +96,10 @@ pub fn cross_matrix_key_targets(
         cells.sort_unstable();
         cells.dedup();
     }
-    Some(by_matrix)
+    Some(CrossMatrixKeys {
+        cells: by_matrix,
+        shapes,
+    })
 }
 
 fn board_matrix<'a>(
@@ -145,10 +156,21 @@ pub fn plan_layout_delete(
     model: &ReadModel,
     selected_context: Option<&TreeContext>,
 ) -> Option<LayoutDeletePlan> {
-    let accepted = model.accepted.as_ref()?;
-    let board_id = model.active_board_id.as_str();
+    plan_delete_at(
+        model.accepted.as_ref()?,
+        &model.active_board_id,
+        &model.selected_part_ids,
+        selected_context,
+    )
+}
 
-    if let Some(cells) = cross_matrix_key_targets(model, &model.selected_part_ids) {
+pub fn plan_delete_at(
+    accepted: &AcceptedSnapshot,
+    board_id: &str,
+    ids: &[String],
+    selected_context: Option<&TreeContext>,
+) -> Option<LayoutDeletePlan> {
+    if let Some(CrossMatrixKeys { cells, .. }) = cross_matrix_key_targets(accepted, board_id, ids) {
         return Some(LayoutDeletePlan {
             label: "Delete keys",
             targets: cells.keys().cloned().collect(),
@@ -198,22 +220,18 @@ pub fn plan_layout_delete(
             if *row >= matrix.rows || *column >= matrix.columns {
                 return None;
             }
-            let cells: Vec<(u32, u32)> = selected_matrix_cells(
-                accepted,
-                matrix_id,
-                &model.selected_part_ids,
-                Some((*row, *column)),
-            )
-            .into_iter()
-            .filter(|&(r, c)| {
-                r < matrix.rows
-                    && c < matrix.columns
-                    && !matrix
-                        .cells
-                        .iter()
-                        .any(|saved| saved.row == r && saved.column == c && saved.deleted)
-            })
-            .collect();
+            let cells: Vec<(u32, u32)> =
+                selected_matrix_cells(accepted, matrix_id, ids, Some((*row, *column)))
+                    .into_iter()
+                    .filter(|&(r, c)| {
+                        r < matrix.rows
+                            && c < matrix.columns
+                            && !matrix
+                                .cells
+                                .iter()
+                                .any(|saved| saved.row == r && saved.column == c && saved.deleted)
+                    })
+                    .collect();
             if cells.is_empty() {
                 return None;
             }
@@ -234,13 +252,8 @@ pub fn plan_layout_delete(
         Some(TreeContext::Component {
             part_id: Some(part_id),
             ..
-        }) => plan_part_deletion(
-            accepted,
-            board_id,
-            &model.selected_part_ids,
-            Some(part_id.as_str()),
-        ),
-        None => plan_part_deletion(accepted, board_id, &model.selected_part_ids, None),
+        }) => plan_part_deletion(accepted, board_id, ids, Some(part_id.as_str())),
+        None => plan_part_deletion(accepted, board_id, ids, None),
         Some(_) => None,
     }
 }

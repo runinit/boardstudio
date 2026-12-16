@@ -4,6 +4,10 @@ use crate::runtime::Runtime;
 use crate::selection::SelectionAdapter;
 use boardstudio_application::{EditResolver, ReadModel, Resolution, Scope, SelectionMode};
 use boardstudio_model::model::EditOperation;
+use boardstudio_web_layout_core::{
+    canonical_matrix_member,
+    layout_delete::{CrossMatrixKeys, cross_matrix_key_targets},
+};
 use boardstudio_web_ui_model::{Workspace, state::WorkspaceState};
 use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::scoped_commit::use_scoped_commit;
@@ -13,11 +17,8 @@ use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     rc::Rc,
 };
-
-type Cells = BTreeMap<String, Vec<(u32, u32)>>;
 
 #[derive(Clone, PartialEq)]
 struct Owner {
@@ -27,8 +28,7 @@ struct Owner {
 
 #[derive(Clone)]
 struct Targets {
-    cells: Cells,
-    shapes: BTreeMap<String, (u32, u32)>,
+    keys: CrossMatrixKeys,
     ids: Vec<String>,
 }
 
@@ -90,72 +90,27 @@ fn owner(
     Some(Owner { scope, context })
 }
 
-/// Only actual primary MatrixScene members participate. A companion or independent
-/// part in the selection makes the entire bulk action ineligible.
-fn targets(model: &ReadModel, ids: &[String]) -> Option<Targets> {
-    if ids.is_empty() {
-        return None;
-    }
-    let accepted = model.accepted.as_ref()?;
-    let mut result = Targets {
-        cells: BTreeMap::new(),
-        shapes: BTreeMap::new(),
-        ids: ids.to_vec(),
-    };
-    for id in ids {
-        let (scene, cell) = accepted.scene.matrix_scenes.iter().find_map(|scene| {
-            scene
-                .cells
-                .iter()
-                .find(|cell| {
-                    cell.member_id.as_ref() == Some(id)
-                        || (!cell.enabled
-                            && *id
-                                == format!(
-                                    "matrix/{}/r{}c{}",
-                                    scene.matrix_id, cell.row, cell.column
-                                ))
-                })
-                .map(|cell| (scene, cell))
-        })?;
-        let matrix = accepted.document.matrices.iter().find(|matrix| {
-            matrix.id == scene.matrix_id
-                && matrix.board_id.as_deref() == Some(model.active_board_id.as_str())
-        })?;
-        if matrix
-            .cells
-            .iter()
-            .any(|saved| saved.row == cell.row && saved.column == cell.column && saved.deleted)
-        {
-            return None;
-        }
-        result
-            .cells
-            .entry(matrix.id.clone())
-            .or_default()
-            .push((cell.row, cell.column));
-        result
-            .shapes
-            .insert(matrix.id.clone(), (matrix.rows, matrix.columns));
-    }
-    for cells in result.cells.values_mut() {
-        cells.sort_unstable();
-        cells.dedup();
-    }
-    Some(result)
+fn targets(model: &ReadModel) -> Option<Targets> {
+    let keys = cross_matrix_key_targets(
+        model.accepted.as_ref()?,
+        &model.active_board_id,
+        &model.selected_part_ids,
+    )?;
+    Some(Targets {
+        keys,
+        ids: model.selected_part_ids.clone(),
+    })
 }
 
 fn topology_is_current(model: &ReadModel, captured: &Targets) -> bool {
-    let Some(accepted) = model.accepted.as_ref() else {
-        return false;
-    };
-    captured.shapes.iter().all(|(id, shape)| {
-        accepted.document.matrices.iter().any(|matrix| {
-            matrix.id == *id
-                && (matrix.rows, matrix.columns) == *shape
-                && matrix.board_id.as_deref() == Some(model.active_board_id.as_str())
+    model
+        .accepted
+        .as_ref()
+        .and_then(|accepted| {
+            cross_matrix_key_targets(accepted, &model.active_board_id, &captured.ids)
         })
-    }) && targets(model, &captured.ids).is_some_and(|current| current.cells == captured.cells)
+        .as_ref()
+        == Some(&captured.keys)
 }
 
 fn retained_is_current(model: &ReadModel, captured: &Targets) -> bool {
@@ -174,9 +129,10 @@ fn retained_is_current(model: &ReadModel, captured: &Targets) -> bool {
                         scene.cells.iter().any(|cell| {
                             !cell.enabled
                                 && *id
-                                    == format!(
-                                        "matrix/{}/r{}c{}",
-                                        scene.matrix_id, cell.row, cell.column
+                                    == canonical_matrix_member(
+                                        &scene.matrix_id,
+                                        cell.row,
+                                        cell.column,
                                     )
                         })
                     })
@@ -225,27 +181,18 @@ pub fn SelectedKeysActions() -> Element {
     {
         retained.borrow_mut().take();
     }
-    let projected = current_owner
+    let projected = retained
+        .borrow()
         .as_ref()
-        .and_then(|current| {
-            let held = retained.borrow();
-            if let Some((held_owner, held_targets, held_write)) = held.as_ref()
-                && *held_write == current_write
-                && held_owner == current
-                && retained_is_current(&model, held_targets)
-            {
-                return Some(held_targets.clone());
-            }
-            targets(&model, &model.selected_part_ids)
-        })
-        .filter(|selection| selection.cells.len() > 1);
+        .map(|(_, held, _)| held.clone())
+        .or_else(|| targets(&model));
     let (Some(current_owner), Some(projected)) = (current_owner, projected) else {
         #[cfg(test)]
         stash_probe(None, None);
         return rsx! {};
     };
-    let count = projected.cells.values().map(Vec::len).sum::<usize>();
-    let matrix_count = projected.cells.len();
+    let count = projected.keys.cells.values().map(Vec::len).sum::<usize>();
+    let matrix_count = projected.keys.cells.len();
     #[cfg(test)]
     let projected_counts = Some((matrix_count, count));
     let on_action = EventHandler::new({
@@ -265,9 +212,9 @@ pub fn SelectedKeysActions() -> Element {
                         && retained_is_current(&model, held)
                 })
                 .map(|(_, held, _)| held.clone())
-                .or_else(|| targets(&model, &model.selected_part_ids));
+                .or_else(|| targets(&model));
             if !topology_is_current(&model, &captured)
-                || current_targets.is_none_or(|current| current.cells != captured.cells)
+                || current_targets.is_none_or(|current| current.keys.cells != captured.keys.cells)
             {
                 return;
             }
@@ -275,26 +222,23 @@ pub fn SelectedKeysActions() -> Element {
             let selected_ids = captured.ids.clone();
             let board_id = current_owner.scope.board_id.clone();
             let resolver = EditResolver::new("selected-keys-action", move |accepted| {
-                let accepted_model = ReadModel {
-                    accepted: Some(accepted.clone()),
-                    active_board_id: board_id.clone(),
-                    ..ReadModel::default()
-                };
-                if !topology_is_current(&accepted_model, &captured) {
+                if cross_matrix_key_targets(accepted, &board_id, &captured.ids).as_ref()
+                    != Some(&captured.keys)
+                {
                     return Resolution::Retire(
                         "The selected matrix structure changed before this edit ran.".into(),
                     );
                 }
                 let operation = match action {
                     Action::Enable | Action::Disable => EditOperation::SetMatrixCellsEnabled {
-                        cells: captured.cells.clone(),
+                        cells: captured.keys.cells.clone(),
                         enabled: action == Action::Enable,
                     },
                     Action::Delete => EditOperation::RemoveSelectedMatrixCells {
-                        cells: captured.cells.clone(),
+                        cells: captured.keys.cells.clone(),
                     },
                 };
-                Resolution::submit(captured.cells.keys().cloned().collect(), operation)
+                Resolution::submit(captured.keys.cells.keys().cloned().collect(), operation)
             });
             let Ok(accepted) = commit.commit(
                 "selected-keys-action",

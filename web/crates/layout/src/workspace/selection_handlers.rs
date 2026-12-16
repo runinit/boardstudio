@@ -5,7 +5,7 @@ use crate::objects::{
 use crate::runtime::Runtime;
 use crate::workspace::canvas::SceneSource;
 use boardstudio_application::{EditResolver, ReadModel, Resolution, SelectionMode};
-use boardstudio_web_layout_core::layout_delete::plan_layout_delete;
+use boardstudio_web_layout_core::layout_delete::{plan_delete_at, plan_layout_delete};
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
@@ -259,20 +259,20 @@ pub(crate) fn use_layout_delete_action(
                 return;
             }
             let board_id = scope.board_id.clone();
-            let resolver = EditResolver::new("layout-delete", move |accepted| {
-                let accepted_model = ReadModel {
-                    accepted: Some(accepted.clone()),
-                    active_board_id: board_id.clone(),
-                    selected_part_ids: expected_ids.clone(),
-                    ..ReadModel::default()
-                };
-                match plan_layout_delete(&accepted_model, expected_context.as_ref()) {
-                    Some(plan) => Resolution::submit(plan.targets, plan.operation),
-                    None => Resolution::Retire(
-                        "The selected item is no longer available to delete.".into(),
-                    ),
-                }
-            });
+            let resolver =
+                EditResolver::new("layout-delete", move |accepted| {
+                    match plan_delete_at(
+                        accepted,
+                        &board_id,
+                        &expected_ids,
+                        expected_context.as_ref(),
+                    ) {
+                        Some(plan) => Resolution::submit(plan.targets, plan.operation),
+                        None => Resolution::Retire(
+                            "The selected item is no longer available to delete.".into(),
+                        ),
+                    }
+                });
             match runtime.commit("layout-delete", resolver) {
                 Ok(_) => {
                     let mut selected_context = adapter.selected_context;
