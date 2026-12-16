@@ -385,6 +385,7 @@ pub enum ComponentPlacementAction {
     PartsInspector {
         definition_id: String,
         kind: boardstudio_model::model::PartKind,
+        mirror_only: bool,
     },
 }
 

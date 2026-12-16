@@ -838,7 +838,18 @@ mod browser {
             ComponentPlacementAction::PartsInspector {
                 definition_id,
                 kind,
-            } => (definition_id, kind, true, None, PlacementIntent::Existing),
+                mirror_only,
+            } => (
+                definition_id,
+                kind,
+                !mirror_only,
+                None,
+                if mirror_only {
+                    PlacementIntent::MirrorOnly
+                } else {
+                    PlacementIntent::LinkedCatalogueDefault
+                },
+            ),
         };
         start_placement(
             c,
@@ -1305,7 +1316,7 @@ mod browser {
                             .ok_or_else(|| format!("Unknown part definition {id}"))
                     })
                 }),
-                workspace: use_signal(|| Workspace::Layout),
+                workspace: use_signal(|| Workspace::Parts),
                 adapter,
                 layout_selection_kind: use_signal(Default::default),
                 guide_preferences: use_signal(|| None),
@@ -1330,6 +1341,15 @@ mod browser {
 
         #[test]
         fn placement_reads_the_live_canvas_center_once_and_only_on_start() {
+            for (mirror_only, intent) in [
+                (false, PlacementIntent::LinkedCatalogueDefault),
+                (true, PlacementIntent::MirrorOnly),
+            ] {
+                check_catalogue_start(mirror_only, intent);
+            }
+        }
+
+        fn check_catalogue_start(mirror_only: bool, intent: PlacementIntent) {
             let runtime = project_name_test_support::new_runtime();
             block_on(project_name_test_support::open_document(
                 &runtime,
@@ -1366,7 +1386,8 @@ mod browser {
                 .unwrap()
                 .on_place_component;
             dom.in_runtime(|| {
-                place.call(ComponentPlacementAction::AddObject {
+                place.call(ComponentPlacementAction::PartsInspector {
+                    mirror_only,
                     definition_id: SWITCH_DEFINITION.into(),
                     kind: PartKind::Switch,
                 })
@@ -1376,6 +1397,7 @@ mod browser {
             let active = placement.as_ref().unwrap().projection.as_ref().unwrap();
             assert_eq!(active.pending.at, Vec2 { x: 22.0, y: -6.0 });
             assert_eq!(probe.center_reads.get(), 1);
+            assert_eq!(active.owner.intent, intent);
         }
     }
 }

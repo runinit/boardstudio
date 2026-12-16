@@ -333,6 +333,26 @@ impl CatalogFooter<'_> {
             }
         };
         let mut sync_controller = sync_destination.clone();
+        let offer_mirror_only = !apply_to_key
+            && !place_controller
+            && self.scope.as_ref().is_some_and(|scope| {
+                has_unique_mirror_board_pair(&self.snapshot.document, &scope.board_id)
+            });
+        let component_id = definition_id.clone();
+        let mut place = move |mirror_only| {
+            if !apply_to_key {
+                sync_destination();
+            }
+            on_place_component.call(
+                crate::part_placement::ComponentPlacementAction::PartsInspector {
+                    definition_id: component_id.clone(),
+                    kind,
+                    mirror_only,
+                },
+            );
+        };
+        let mut place_mirror = place.clone();
+
         let quick_options_pending = self.quick_options_pending;
         let quick_options = quick_options::offers_quick_options(def).then(|| {
             rsx! {
@@ -383,18 +403,17 @@ impl CatalogFooter<'_> {
                         variant: ButtonVariant::Default,
                         class: TOUCH_CLS,
                         disabled: placement_busy || quick_options_pending() || apply_unavailable,
-                        onclick: move |_| {
-                            if !apply_to_key {
-                                sync_destination();
-                            }
-                            on_place_component.call(
-                                crate::part_placement::ComponentPlacementAction::PartsInspector {
-                                    definition_id: definition_id.clone(),
-                                    kind,
-                                }
-                            );
-                        },
+                        onclick: move |_| place(false),
                         if apply_to_key { "Apply to selected key" } else { "+ Place on board" }
+                    }
+                    if offer_mirror_only {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            class: TOUCH_CLS,
+                            disabled: placement_busy || quick_options_pending(),
+                            onclick: move |_| place_mirror(true),
+                            "Only this half"
+                        }
                     }
                 }
                 button {
