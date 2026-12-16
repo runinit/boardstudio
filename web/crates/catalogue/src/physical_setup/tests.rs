@@ -23,6 +23,21 @@ pub(super) fn document() -> ProjectDoc {
     doc
 }
 
+fn two_board_document() -> ProjectDoc {
+    let mut doc = document();
+    doc.boards.push(Board {
+        id: "board-b".into(),
+        name: "Board B".into(),
+        outline_ids: vec![],
+        part_ids: vec![],
+        net_ids: vec![],
+        thickness: 1.6,
+        traces: vec![],
+        vias: vec![],
+    });
+    doc
+}
+
 pub(super) fn mechanical(doc: &ProjectDoc, thickness: f64) -> MechanicalConfiguration {
     let mut value = crate::case_settings::initial_settings(doc, "board-a").unwrap();
     value.plate_thickness = thickness;

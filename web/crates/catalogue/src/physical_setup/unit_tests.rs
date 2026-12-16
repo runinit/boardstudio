@@ -122,17 +122,7 @@ fn a_fresh_setup_half_owns_its_configuration_instead_of_the_legacy_overlay() {
 
     // A split whose retained primary sits on another board is never pair-linked
     // either, so the half it creates must still own its configuration.
-    let mut off_board = document();
-    off_board.boards.push(Board {
-        id: "board-b".into(),
-        name: "Board B".into(),
-        outline_ids: vec![],
-        part_ids: vec![],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    let mut off_board = two_board_document();
     let mut foreign = instance(&off_board, "foreign", "left", false);
     foreign.board_id = "board-b".into();
     off_board.hardware = Some(HardwareConfiguration {

@@ -81,16 +81,10 @@ impl<'a> BodyPatch<'a> {
             .map(|body| body.id.as_str())
             .filter(|id| !seen.contains(id))
             .collect();
-        let old_stack_empty = old_input["mechanicalStack"]
-            .as_array()
-            .is_some_and(Vec::is_empty);
-        let next_stack_empty = input["mechanicalStack"]
-            .as_array()
-            .is_some_and(Vec::is_empty);
         // The renderer places the board, print layers, models and module
         // bodies under one PCB transform, so the shift moves all of them.
-        let pcb_z_shift =
-            (old_stack_empty && !next_stack_empty).then_some(-(base.preview.thickness as f32));
+        let pcb_z_shift = (empty_stack(old_input) && !empty_stack(input))
+            .then_some(-(base.preview.thickness as f32));
         Some(Self {
             upserts,
             removals,
@@ -99,6 +93,12 @@ impl<'a> BodyPatch<'a> {
                 .then_some(&next.legends),
         })
     }
+}
+
+fn empty_stack(input: &Value) -> bool {
+    input["mechanicalStack"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
 }
 
 pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
@@ -114,16 +114,12 @@ pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
         "hidden",
         "assemblyRoles",
     ];
-    let old_stack_empty = old["mechanicalStack"].as_array().is_some_and(Vec::is_empty);
-    let next_stack_empty = next["mechanicalStack"]
-        .as_array()
-        .is_some_and(Vec::is_empty);
     matches!(
         next["view"].as_str(),
         Some("assembled" | "exploded" | "section")
     ) && next["keepCamera"] == true
         && next["hidden"].is_array()
-        && (old_stack_empty || !next_stack_empty)
+        && (empty_stack(old) || !empty_stack(next))
         && [old, next].into_iter().all(|input| {
             input["mechanicalStack"].is_array()
                 && input.as_object().is_some_and(|fields| {
@@ -144,21 +140,29 @@ pub(super) fn same_buffer(a: &Rc<[f32]>, b: &Rc<[f32]>) -> bool {
                 .all(|(a, b)| a.to_bits() == b.to_bits()))
 }
 
+pub(super) fn same_optional(
+    old: &Option<Rc<[f32]>>,
+    next: &Option<Rc<[f32]>>,
+    same: impl FnOnce(&Rc<[f32]>, &Rc<[f32]>) -> bool,
+) -> bool {
+    match (old, next) {
+        (Some(old), Some(next)) => same(old, next),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn same_mesh(a: &SceneMeshEntry, b: &SceneMeshEntry) -> bool {
-    let optional_match = |a: &Option<Rc<[f32]>>, b: &Option<Rc<[f32]>>| match (a, b) {
-        (Some(a), Some(b)) => same_buffer(a, b),
-        _ => a.is_none() && b.is_none(),
-    };
     a.id == b.id
         && a.name == b.name
         && a.color == b.color
         && a.explosion_group == b.explosion_group
         && same_buffer(&a.positions, &b.positions)
         && same_buffer(&a.normals, &b.normals)
-        && optional_match(&a.colors, &b.colors)
-        && optional_match(&a.lines, &b.lines)
-        && optional_match(&a.edge_starts, &b.edge_starts)
-        && optional_match(&a.edge_ends, &b.edge_ends)
+        && same_optional(&a.colors, &b.colors, same_buffer)
+        && same_optional(&a.lines, &b.lines, same_buffer)
+        && same_optional(&a.edge_starts, &b.edge_starts, same_buffer)
+        && same_optional(&a.edge_ends, &b.edge_ends, same_buffer)
 }
 
 #[cfg(test)]

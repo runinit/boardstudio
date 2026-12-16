@@ -1,6 +1,6 @@
 use super::{
     SceneMeshBuffers,
-    body_patch::{authored_scene_matches, same_buffer},
+    body_patch::{authored_scene_matches, same_buffer, same_optional},
 };
 use boardstudio_model::model::PcbModel;
 use serde_json::Value;
@@ -65,18 +65,6 @@ fn model_descriptors(models: &[PcbModel]) -> Option<HashMap<&str, &PcbModel>> {
         }
     }
     Some(by_id)
-}
-
-fn same_optional(
-    old: &Option<Rc<[f32]>>,
-    next: &Option<Rc<[f32]>>,
-    same: impl FnOnce(&Rc<[f32]>, &Rc<[f32]>) -> bool,
-) -> bool {
-    match (old, next) {
-        (Some(old), Some(next)) => same(old, next),
-        (None, None) => true,
-        _ => false,
-    }
 }
 
 #[cfg(test)]

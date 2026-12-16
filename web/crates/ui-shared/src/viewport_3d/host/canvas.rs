@@ -4,8 +4,19 @@ use super::interaction::{
 };
 use super::*;
 use boardstudio_web_host::renderer_host::{
-    CanvasAttributes, RendererModule, RendererStatus, cached_renderer_module, renderer_module,
+    CanvasAttributes, CaseSceneBase, RendererModule, RendererStatus, cached_renderer_module,
+    renderer_module,
 };
+
+impl RendererSceneProjection {
+    fn pending_board(&self) -> Option<&Rc<CaseSceneBase>> {
+        self.payload
+            .meshes
+            .base_scene
+            .as_ref()
+            .filter(|base| base.board_meshes_pending())
+    }
+}
 
 #[derive(Props, Clone, PartialEq)]
 pub(super) struct ViewportCanvas {
@@ -441,12 +452,7 @@ fn use_renderer_mount(
                     || projection
                         .case_scene()
                         .is_some_and(boardstudio_web_host::renderer_host::has_parked_case_scene),
-                projection
-                    .payload
-                    .meshes
-                    .base_scene
-                    .as_ref()
-                    .is_some_and(|base| base.board_meshes_pending()),
+                projection.pending_board().is_some(),
             )
         };
         let mount = PendingMount {
@@ -500,15 +506,8 @@ impl PendingMount {
         // the latest projection after each wait, in case the source changed.
         if loaded.is_ok() {
             while owner.active.get() {
-                let base = self
-                    .live
-                    .borrow()
-                    .projection
-                    .payload
-                    .meshes
-                    .base_scene
-                    .clone();
-                let Some(base) = base.filter(|base| base.board_meshes_pending()) else {
+                let pending = self.live.borrow().projection.pending_board().cloned();
+                let Some(base) = pending else {
                     break;
                 };
                 base.wait_for_board_meshes().await;
@@ -815,17 +814,11 @@ fn renderer_update_plan(
     source_current: bool,
     board_meshes_pending: bool,
 ) -> RendererUpdatePlan {
-    if !mounted || !owner_current {
-        return RendererUpdatePlan {
-            submit_scene: false,
-            apply_display: false,
-            apply_handles: false,
-        };
-    }
-    let scene_ready = source_current && !board_meshes_pending;
+    let apply_display = mounted && owner_current;
+    let scene_ready = apply_display && source_current && !board_meshes_pending;
     RendererUpdatePlan {
         submit_scene: scene_ready,
-        apply_display: true,
+        apply_display,
         apply_handles: scene_ready,
     }
 }
@@ -841,9 +834,9 @@ fn use_renderer_updates(
         projection
     }));
     let board_ready = use_resource(move || {
-        let base = board_projection().payload.meshes.base_scene.clone();
+        let pending = board_projection().pending_board().cloned();
         async move {
-            if let Some(base) = base.filter(|base| base.board_meshes_pending()) {
+            if let Some(base) = pending {
                 base.wait_for_board_meshes().await;
             }
         }
@@ -896,12 +889,7 @@ fn use_renderer_updates(
                     mounted,
                     interaction.current(),
                     current,
-                    projection
-                        .payload
-                        .meshes
-                        .base_scene
-                        .as_ref()
-                        .is_some_and(|base| base.board_meshes_pending()),
+                    projection.pending_board().is_some(),
                 );
                 if !(plan.submit_scene || plan.apply_display || plan.apply_handles) {
                     return;
@@ -1151,22 +1139,13 @@ mod tests {
 
     #[test]
     fn display_updates_stay_enabled_when_source_or_board_meshes_defer_scene_upload() {
-        assert_eq!(
-            renderer_update_plan(false, true, true, false),
-            RendererUpdatePlan {
-                submit_scene: false,
-                apply_display: false,
-                apply_handles: false,
-            }
-        );
-        assert_eq!(
-            renderer_update_plan(true, false, true, false),
-            RendererUpdatePlan {
-                submit_scene: false,
-                apply_display: false,
-                apply_handles: false,
-            }
-        );
+        let expected = RendererUpdatePlan {
+            submit_scene: false,
+            apply_display: false,
+            apply_handles: false,
+        };
+        assert_eq!(renderer_update_plan(false, true, true, false), expected);
+        assert_eq!(renderer_update_plan(true, false, true, false), expected);
         assert_eq!(
             renderer_update_plan(true, true, true, false),
             RendererUpdatePlan {
@@ -1177,21 +1156,12 @@ mod tests {
         );
         // Superseded source or pending board meshes defer scene/handle uploads
         // without blocking display controls (Assembled/Exploded, explode amount).
-        assert_eq!(
-            renderer_update_plan(true, true, false, false),
-            RendererUpdatePlan {
-                submit_scene: false,
-                apply_display: true,
-                apply_handles: false,
-            }
-        );
-        assert_eq!(
-            renderer_update_plan(true, true, true, true),
-            RendererUpdatePlan {
-                submit_scene: false,
-                apply_display: true,
-                apply_handles: false,
-            }
-        );
+        let expected = RendererUpdatePlan {
+            submit_scene: false,
+            apply_display: true,
+            apply_handles: false,
+        };
+        assert_eq!(renderer_update_plan(true, true, false, false), expected);
+        assert_eq!(renderer_update_plan(true, true, true, true), expected);
     }
 }

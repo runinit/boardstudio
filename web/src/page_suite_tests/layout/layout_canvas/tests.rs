@@ -59,20 +59,21 @@ fn render_fixture() -> Element {
     }
 }
 
+fn click(root: &web_sys::Element, selector: &str) {
+    root.query_selector(selector)
+        .unwrap()
+        .unwrap()
+        .dyn_into::<web_sys::HtmlElement>()
+        .unwrap()
+        .click()
+}
+
 #[wasm_bindgen_test]
 async fn canvas_skips_unrelated_updates_but_refreshes_callbacks_preview_selection_and_layers() {
     let root = test_mount_helpers::mount(VirtualDom::new(render_fixture), None);
     gloo_timers::future::TimeoutFuture::new(5).await;
     let renders = render_count();
-    let click = |selector: &str| {
-        root.query_selector(selector)
-            .unwrap()
-            .unwrap()
-            .dyn_into::<web_sys::HtmlElement>()
-            .unwrap()
-            .click()
-    };
-    click("#canvas-unrelated");
+    click(&root, "#canvas-unrelated");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert_eq!(
         render_count(),
@@ -98,7 +99,7 @@ async fn canvas_skips_unrelated_updates_but_refreshes_callbacks_preview_selectio
         Some("1"),
         "memoized canvas callbacks must use the latest parent capture"
     );
-    click("#canvas-highlight");
+    click(&root, "#canvas-highlight");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert!(
         root.query_selector("[data-geometry='part-outline'][data-relation-highlight='true']")
@@ -111,7 +112,7 @@ async fn canvas_skips_unrelated_updates_but_refreshes_callbacks_preview_selectio
         "relation children remain reactive without rebuilding the canvas"
     );
     let part_renders = part_content_render_count();
-    click("#canvas-preview");
+    click(&root, "#canvas-preview");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert_eq!(
         part_content_render_count(),
@@ -126,14 +127,14 @@ async fn canvas_skips_unrelated_updates_but_refreshes_callbacks_preview_selectio
             .as_deref(),
         Some("translate(9,4) rotate(0) ")
     );
-    click("#canvas-select");
+    click(&root, "#canvas-select");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert!(
         root.query_selector("[data-geometry='keycap'][data-selected='true']")
             .unwrap()
             .is_some()
     );
-    click("#canvas-accepted");
+    click(&root, "#canvas-accepted");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert_eq!(
         root.query_selector("[data-geometry='part-hit-area']")
@@ -144,7 +145,7 @@ async fn canvas_skips_unrelated_updates_but_refreshes_callbacks_preview_selectio
         Some("30"),
         "accepted geometry must refresh cached graphics"
     );
-    click("#canvas-hide");
+    click(&root, "#canvas-hide");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert!(
         root.query_selector("[data-geometry='scene-part']")
@@ -159,15 +160,7 @@ async fn canvas_skips_unrelated_updates_but_refreshes_callbacks_preview_selectio
 async fn selected_part_outline_turns_accent_while_unselected_stays_violet() {
     let root = test_mount_helpers::mount(VirtualDom::new(render_fixture), None);
     gloo_timers::future::TimeoutFuture::new(5).await;
-    let click = |selector: &str| {
-        root.query_selector(selector)
-            .unwrap()
-            .unwrap()
-            .dyn_into::<web_sys::HtmlElement>()
-            .unwrap()
-            .click()
-    };
-    click("#canvas-select");
+    click(&root, "#canvas-select");
     gloo_timers::future::TimeoutFuture::new(5).await;
     let outlines = root
         .query_selector_all("[data-geometry='part-outline']")
@@ -189,21 +182,13 @@ async fn selected_part_outline_turns_accent_while_unselected_stays_violet() {
 async fn transform_preview_marks_the_scene_amber_until_it_clears() {
     let root = test_mount_helpers::mount(VirtualDom::new(render_fixture), None);
     gloo_timers::future::TimeoutFuture::new(5).await;
-    let click = |selector: &str| {
-        root.query_selector(selector)
-            .unwrap()
-            .unwrap()
-            .dyn_into::<web_sys::HtmlElement>()
-            .unwrap()
-            .click()
-    };
     assert!(
         root.query_selector("[data-scene-preview='true']")
             .unwrap()
             .is_none(),
         "the settled scene carries no preview mark"
     );
-    click("#canvas-preview");
+    click(&root, "#canvas-preview");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert!(
         root.query_selector("[data-scene-preview='true']")
@@ -211,7 +196,7 @@ async fn transform_preview_marks_the_scene_amber_until_it_clears() {
             .is_some(),
         "the preview marks its effective poses amber"
     );
-    click("#canvas-preview-off");
+    click(&root, "#canvas-preview-off");
     gloo_timers::future::TimeoutFuture::new(5).await;
     assert!(
         root.query_selector("[data-scene-preview='true']")
