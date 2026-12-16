@@ -340,6 +340,24 @@ fn sync_commands_report_exact_dirty_slices() {
         "re-selecting identical state is a no-op"
     );
 
+    let added = session.select_parts(
+        vec!["b".into(), "a".into(), "b".into()],
+        vec![],
+        SelectionMode::Add,
+    );
+    assert_eq!(added.dirty, DirtySlices::SELECTION);
+    assert_eq!(session.read_model().selected_part_ids, ["a", "b"]);
+    let range = session.select_parts(
+        vec!["a".into()],
+        vec!["b".into(), "missing".into(), "a".into()],
+        SelectionMode::Range,
+    );
+    assert_eq!(range.result, Ok(()));
+    assert_eq!(session.read_model().selected_part_ids, ["b", "a"]);
+    let toggled = session.select_parts(vec!["b".into()], vec![], SelectionMode::Toggle);
+    assert_eq!(toggled.result, Ok(()));
+    assert_eq!(session.read_model().selected_part_ids, ["a"]);
+
     let camera = session.set_camera(Vec2 { x: 10.0, y: 20.0 }, 2.0);
     assert_no_settled(&camera);
     assert_eq!(camera.result, Ok(()));

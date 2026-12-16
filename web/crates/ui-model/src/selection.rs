@@ -351,25 +351,7 @@ fn additive_inspector_context(
         return requested.clone();
     }
     let mut resulting_ids = model.selected_part_ids.clone();
-    match mode {
-        SelectionMode::Add => {
-            for id in incoming_ids {
-                if !resulting_ids.contains(id) {
-                    resulting_ids.push(id.clone());
-                }
-            }
-        }
-        SelectionMode::Toggle => {
-            for id in incoming_ids {
-                if let Some(index) = resulting_ids.iter().position(|selected| selected == id) {
-                    resulting_ids.remove(index);
-                } else {
-                    resulting_ids.push(id.clone());
-                }
-            }
-        }
-        SelectionMode::Replace | SelectionMode::Range => unreachable!(),
-    }
+    boardstudio_application::update_selection(&mut resulting_ids, incoming_ids.to_vec(), mode);
     if resulting_ids.is_empty() {
         return requested.clone();
     }

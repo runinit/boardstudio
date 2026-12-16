@@ -15,6 +15,7 @@ use boardstudio_model::model::{
 };
 use gesture::Gesture;
 use persistence::{PendingOpen, PendingSave};
+pub use selection::update_selection;
 use std::sync::Arc;
 pub use types::*;
 

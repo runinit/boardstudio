@@ -22,51 +22,34 @@ impl Session {
         if self.model.lifecycle == Lifecycle::Closed {
             return Err("session is closed".into());
         }
-        if let Some(snapshot) = &self.model.accepted {
-            let (incoming, valid_order) = {
-                let document = crate::resolved_document(&snapshot.document);
-                let valid = document
-                    .parts
-                    .iter()
-                    .map(|part| part.id.as_str())
-                    .collect::<HashSet<_>>();
-                let incoming = part_ids
-                    .into_iter()
-                    .filter(|id| valid.contains(id.as_str()))
-                    .collect::<Vec<_>>();
-                let valid_order = if mode == SelectionMode::Range {
-                    range_part_ids
-                        .iter()
-                        .filter(|id| valid.contains(id.as_str()))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                (incoming, valid_order)
-            };
-            match mode {
-                SelectionMode::Range => {
-                    let anchor = self.model.selection_anchor_id.as_ref().or(incoming.first());
-                    if let (Some(anchor), Some(last)) = (anchor, incoming.last())
-                        && let (Some(a), Some(b)) = (
-                            valid_order.iter().position(|id| id == anchor),
-                            valid_order.iter().position(|id| id == last),
-                        )
-                    {
-                        self.model.selected_part_ids = valid_order[a.min(b)..=a.max(b)].to_vec();
-                    }
-                }
-                _ => update_selection(&mut self.model.selected_part_ids, incoming.clone(), mode),
+        let Some(snapshot) = &self.model.accepted else {
+            return Err("no accepted document is open".into());
+        };
+        let document = crate::resolved_document(&snapshot.document);
+        let valid: HashSet<_> = document.parts.iter().map(|part| part.id.as_str()).collect();
+        let mut incoming = part_ids;
+        incoming.retain(|id| valid.contains(id.as_str()));
+        let first = incoming.first().cloned();
+        if mode == SelectionMode::Range {
+            let mut order = range_part_ids;
+            order.retain(|id| valid.contains(id.as_str()));
+            let anchor = self.model.selection_anchor_id.as_ref().or(first.as_ref());
+            if let (Some(anchor), Some(last)) = (anchor, incoming.last())
+                && let (Some(a), Some(b)) = (
+                    order.iter().position(|id| id == anchor),
+                    order.iter().position(|id| id == last),
+                )
+            {
+                self.model.selected_part_ids = order.drain(a.min(b)..=a.max(b)).collect();
             }
-            self.model.selection_mode = mode;
-            if let Some(anchor) = incoming.first() {
-                self.model.selection_anchor_id = Some(anchor.clone());
-            }
-            Ok(())
         } else {
-            Err("no accepted document is open".into())
+            update_selection(&mut self.model.selected_part_ids, incoming, mode);
         }
+        self.model.selection_mode = mode;
+        if first.is_some() {
+            self.model.selection_anchor_id = first;
+        }
+        Ok(())
     }
 
     pub fn select_matrix_cell(&mut self, selection: MatrixCellSelection) -> CommandOutcome<bool> {
@@ -220,7 +203,8 @@ impl Session {
     }
 }
 
-fn update_selection(selection: &mut Vec<String>, incoming: Vec<String>, mode: SelectionMode) {
+/// Apply validated IDs in order. Range callers supply the already expanded range.
+pub fn update_selection(selection: &mut Vec<String>, incoming: Vec<String>, mode: SelectionMode) {
     if matches!(mode, SelectionMode::Replace | SelectionMode::Range) {
         *selection = incoming;
         return;
