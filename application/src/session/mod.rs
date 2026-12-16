@@ -212,16 +212,25 @@ impl Session {
         }
     }
 
-    fn finish_step(
-        &mut self,
-        before: &ReadModel,
-        effects: Vec<Effect>,
-        explicit: DirtySlices,
-    ) -> SessionStep {
-        SessionStep {
-            dirty: self.finish_transition(before).union(explicit),
-            effects,
+    fn step(&mut self, run: impl FnOnce(&mut Self, &mut Vec<Effect>)) -> SessionStep {
+        let before = self.model.clone();
+        let epoch = self.epoch();
+        let mut effects = Vec::new();
+        run(self, &mut effects);
+        let mut dirty = self.finish_transition(&before);
+        // Only an installed open advances the session epoch. Reset every document-owned
+        // slice even when a value (e.g. an already-empty selection) compares equal.
+        if self.epoch() != epoch {
+            dirty.insert(
+                DirtySlices::DOCUMENT
+                    | DirtySlices::SCENE
+                    | DirtySlices::SELECTION
+                    | DirtySlices::SCOPE
+                    | DirtySlices::DURABILITY
+                    | DirtySlices::INTERACTION,
+            );
         }
+        SessionStep { dirty, effects }
     }
 }
 
@@ -591,23 +600,15 @@ impl Session {
     /// Apply an async host-I/O completion. Keeps `Effect::Settled` inside
     /// `effects` for async lifecycle observation.
     pub fn complete(&mut self, completion: Completion) -> SessionStep {
-        let before = self.model.clone();
-        let completes_open = matches!(
-            &completion,
-            Completion::Persist {
-                save_attempt_id,
-                result: SaveResult::Committed,
-            } if self
-                .pending_open
-                .as_ref()
-                .is_some_and(|pending| pending.save_attempt_id == *save_attempt_id)
-        );
-        let mut effects = Vec::new();
+        self.step(|session, effects| session.complete_inner(completion, effects))
+    }
+
+    fn complete_inner(&mut self, completion: Completion, effects: &mut Vec<Effect>) {
         match completion {
             Completion::Persist {
                 save_attempt_id,
                 result,
-            } => self.persist_completed(save_attempt_id, result, &mut effects),
+            } => self.persist_completed(save_attempt_id, result, effects),
             Completion::GenerationFinished {
                 job_id,
                 scope,
@@ -618,7 +619,7 @@ impl Session {
                     &scope,
                     GenerationStatus::Ready { job_id, exact },
                     TerminalOutcome::Completed,
-                    &mut effects,
+                    effects,
                 );
             }
             Completion::GenerationFailed {
@@ -644,31 +645,18 @@ impl Session {
                         TerminalOutcome::ExecutorFailed(reason),
                     )
                 };
-                self.finish_generation(job_id, &scope, status, outcome, &mut effects);
+                self.finish_generation(job_id, &scope, status, outcome, effects);
             }
             Completion::Export {
                 operation_id,
                 result,
-            } => self.complete_export(operation_id, result, &mut effects),
+            } => self.complete_export(operation_id, result, effects),
         }
         if self.pending_save.is_none()
             && let Some(operation_id) = self.close_operation.take()
         {
-            self.finish_close(operation_id, &mut effects);
+            self.finish_close(operation_id, effects);
         }
-        // Publishing a pending open resets every document-owned slice, even
-        // when a slice (e.g. an already-empty selection) compares equal.
-        let explicit = if completes_open {
-            DirtySlices::DOCUMENT
-                | DirtySlices::SCENE
-                | DirtySlices::SELECTION
-                | DirtySlices::SCOPE
-                | DirtySlices::DURABILITY
-                | DirtySlices::INTERACTION
-        } else {
-            DirtySlices::NONE
-        };
-        self.finish_step(&before, effects, explicit)
     }
 
     fn reject(&mut self, operation: OperationId, reason: &str, effects: &mut Vec<Effect>) {

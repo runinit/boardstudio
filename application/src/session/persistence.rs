@@ -9,7 +9,7 @@ pub(super) struct PendingSave {
 
 pub(super) struct PendingOpen {
     operation_id: OperationId,
-    pub(super) save_attempt_id: SaveAttemptId,
+    save_attempt_id: SaveAttemptId,
     document: Arc<ProjectDoc>,
     scene: Arc<SceneDelta>,
     core: CoreEngine,
@@ -29,24 +29,15 @@ impl Session {
         operation_id: OperationId,
         document: ProjectDoc,
     ) -> SessionStep {
-        let before = self.model.clone();
-        let mut effects = Vec::new();
-        self.open(operation_id, document, &mut effects);
-        self.finish_step(&before, effects, DirtySlices::NONE)
+        self.step(|session, effects| session.open(operation_id, document, effects))
     }
 
     pub fn retry_save_op(&mut self, operation_id: OperationId) -> SessionStep {
-        let before = self.model.clone();
-        let mut effects = Vec::new();
-        self.retry_save(operation_id, &mut effects);
-        self.finish_step(&before, effects, DirtySlices::NONE)
+        self.step(|session, effects| session.retry_save(operation_id, effects))
     }
 
     pub fn close_session(&mut self, operation_id: OperationId) -> SessionStep {
-        let before = self.model.clone();
-        let mut effects = Vec::new();
-        self.close(operation_id, &mut effects);
-        self.finish_step(&before, effects, DirtySlices::NONE)
+        self.step(|session, effects| session.close(operation_id, effects))
     }
 
     pub(super) fn close(&mut self, operation_id: OperationId, effects: &mut Vec<Effect>) {
@@ -90,10 +81,8 @@ impl Session {
             );
             return;
         }
-        // Validate once and commit the prepared document: `open` would
-        // otherwise repeat the full `prepare_open` (clone, layout and
-        // constraint resolution, generator and keymap checks, projection).
-        let prepared = match CoreEngine::prepare_open(&document) {
+        // Admission failures reject the operation without replacing the current project error.
+        let prepared = match CoreEngine::prepare_open(std::borrow::Cow::Owned(document)) {
             Ok(prepared) => prepared,
             Err(reason) => {
                 self.settle(operation_id, TerminalOutcome::Rejected(reason), effects);

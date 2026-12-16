@@ -61,17 +61,11 @@ impl Session {
     }
 
     pub fn start_generation(&mut self, operation_id: OperationId, scope: Scope) -> SessionStep {
-        let before = self.model.clone();
-        let mut effects = Vec::new();
-        self.start_generation_now(operation_id, scope, &mut effects);
-        self.finish_step(&before, effects, DirtySlices::NONE)
+        self.step(|session, effects| session.start_generation_now(operation_id, scope, effects))
     }
 
     pub fn start_export(&mut self, operation_id: OperationId, scope: Scope) -> SessionStep {
-        let before = self.model.clone();
-        let mut effects = Vec::new();
-        self.start_export_now(operation_id, scope, &mut effects);
-        self.finish_step(&before, effects, DirtySlices::NONE)
+        self.step(|session, effects| session.start_export_now(operation_id, scope, effects))
     }
     pub(super) fn start_generation_now(
         &mut self,

@@ -91,16 +91,13 @@ pub(crate) fn reject_layout_mirror_links(document: &ProjectDoc) -> Result<(), St
 impl CoreEngine {
     /// Validate a typed Open candidate before retiring editor work, without changing Core.
     pub fn validate_open(document: &ProjectDoc) -> Result<(), String> {
-        Self::prepare_open(document).map(|_| ())
+        Self::prepare_open(Cow::Borrowed(document)).map(|_| ())
     }
 
     /// Validate and canonicalize an Open candidate without committing it.
     /// Pair with [`CoreEngine::open_prepared`] to run validation once.
-    pub fn prepare_open(document: &ProjectDoc) -> Result<PreparedOpen, String> {
-        Self::prepare_open_document(Cow::Borrowed(document))
-    }
-
-    fn prepare_open_document(document: Cow<'_, ProjectDoc>) -> Result<PreparedOpen, String> {
+    /// Pass an owned document when opening a project so canonicalization can reuse it.
+    pub fn prepare_open(document: Cow<'_, ProjectDoc>) -> Result<PreparedOpen, String> {
         if document.format != "boardstudio/v2" {
             return Err("Unsupported document format".into());
         }
@@ -157,7 +154,7 @@ impl CoreEngine {
 
     pub fn open(&mut self, document: ProjectDoc) -> Result<CommittedScene, String> {
         self.move_preview = None;
-        let prepared = Self::prepare_open_document(Cow::Owned(document))?;
+        let prepared = Self::prepare_open(Cow::Owned(document))?;
         self.open_prepared(prepared)
     }
 
@@ -1974,7 +1971,7 @@ mod open_regression_tests {
             let direct = CoreEngine::new()
                 .open(doc.clone())
                 .unwrap_or_else(|message| panic!("{name} open: {message}"));
-            let prepared = CoreEngine::prepare_open(&doc)
+            let prepared = CoreEngine::prepare_open(Cow::Borrowed(&doc))
                 .unwrap_or_else(|message| panic!("{name} prepare_open: {message}"));
             assert_eq!(
                 prepared.resolved.is_none(),
@@ -1991,7 +1988,7 @@ mod open_regression_tests {
         invalid.format = "boardstudio/v1".into();
         assert_eq!(
             CoreEngine::new().open(invalid.clone()).unwrap_err(),
-            CoreEngine::prepare_open(&invalid).unwrap_err(),
+            CoreEngine::prepare_open(Cow::Borrowed(&invalid)).unwrap_err(),
         );
         // A failed open leaves the engine untouched.
         let mut engine = CoreEngine::new();
