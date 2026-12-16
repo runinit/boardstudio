@@ -279,3 +279,45 @@ fn test_gasket() -> MechanicalGasketSupport {
         unlinked: false,
     }
 }
+
+#[test]
+fn selecting_an_assembly_clears_only_its_own_layer() {
+    let runtime = boardstudio_web_runtime::test_support::new_native_runtime();
+    runtime.open_project(split_document()).unwrap();
+    runtime
+        .navigate("main".into(), Some("left".into()))
+        .unwrap();
+    let scope = runtime.scope().unwrap();
+    let mut dom = VirtualDom::new(|| {
+        let runtime = use_context::<Rc<Runtime>>();
+        let mut store =
+            boardstudio_web_ui_model::store::use_app_store_test_provider(runtime.clone());
+        use_hook(move || store.workspace.set(Workspace::Case));
+        let state = crate::workspace::use_case_workspace_state();
+        let adapter = SelectionAdapter::new(use_signal(|| None), use_signal(|| None));
+        let navigate = use_callback(|_| {});
+        let select = use_callback(move |action| {
+            apply_tree_action(action, store, &runtime, &adapter, state, navigate)
+        });
+        use_context_provider(|| select);
+        rsx! {}
+    });
+    dom.provide_root_context(runtime);
+    dom.rebuild_in_place();
+    let state: CaseWorkspaceState = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let select: EventHandler<TreeAction> = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let action = TreeAction::SelectAssembly {
+        board_id: scope.board_id.clone(),
+        instance_id: scope.instance_id.clone(),
+        scope: scope.clone(),
+    };
+    let mut peer = scope.clone();
+    peer.instance_id = Some("right".into());
+    let target = state.target_selection();
+    target.select_layer(peer.clone(), "plate".into());
+    select.call(action.clone());
+    assert_eq!(target.layer_id(&peer), "plate");
+    target.select_layer(scope, "pcb".into());
+    select.call(action);
+    assert!(target.layer.peek().is_none());
+}

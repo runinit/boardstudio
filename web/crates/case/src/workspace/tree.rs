@@ -392,14 +392,14 @@ pub(super) fn apply_tree_action(
     if action_scope != &live_scope {
         return;
     }
-    let mut cs = case_state.selection();
+    let cs = case_state.selection();
     match action {
         TreeAction::SelectAssembly {
             scope,
             board_id,
             instance_id,
         } if root_exists(&snap.document, &board_id, instance_id.as_deref()) => {
-            cs.layer.set(None);
+            cs.clear_layer_for_scope(&scope);
             selection::clear_selection(runtime, adapter);
             on_navigate.call((scope, board_id, instance_id));
         }
