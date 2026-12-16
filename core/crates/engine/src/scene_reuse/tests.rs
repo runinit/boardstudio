@@ -1,4 +1,13 @@
 use super::*;
+use crate::test_support::{board, synthetic_outline};
+
+fn pos(id: &str, x: f64, y: f64) -> Position {
+    Position {
+        id: id.into(),
+        at: Vec2 { x, y },
+    }
+}
+
 fn fixture() -> ProjectDoc {
     let mut doc = synthetic_outline();
     // Stagger accumulates across columns: edit the last column so one cutout moves while the first stays reusable.
@@ -18,16 +27,6 @@ fn fixture() -> ProjectDoc {
         doc.boards[0].outline_ids.push(id.into());
     }
     doc
-}
-fn synthetic_outline() -> ProjectDoc {
-    let mut document: ProjectDoc = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/synthetic-outline.json"
-    ))
-    .unwrap();
-    // The fixture file stays v9 (Lane 2A-2 owns the bump); satisfy the v10
-    // open gate in memory so these scene-reuse tests keep opening it.
-    document.format_version = document_format::CURRENT_VERSION;
-    document
 }
 fn stagger_document(columns: Option<u32>) -> ProjectDoc {
     // Matches the release Chrome profile's authored 5 × 12 fixture.
@@ -264,10 +263,7 @@ fn plain_move_commit_reuses_only_a_matching_preview() {
     ] {
         let document = fixture();
         let (mut engine, mut cold) = open_preview_fixture(document);
-        let request = preview_move(vec![Position {
-            id: "matrix/matrix/r0c1".into(),
-            at: Vec2 { x: 22.0, y: 4.0 },
-        }]);
+        let request = preview_move(vec![pos("matrix/matrix/r0c1", 22.0, 4.0)]);
         assert!(matches!(
             apply_op(&mut engine, &request),
             Ok(EditOutcome::Preview(_))
@@ -322,16 +318,7 @@ fn matched_preview_of_a_mirrored_move_reprojects_the_commit() {
 
     let mut document = fixture();
     let source = document.boards[0].id.clone();
-    document.boards.push(Board {
-        id: "other-half".into(),
-        name: "Other half".into(),
-        outline_ids: vec![],
-        part_ids: vec![],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    document.boards.push(board("other-half", "Other half"));
     document.mirrored_pairs.push(MirroredPair {
         id: "pair".into(),
         source: MirrorDestination::SecondBoard(source),
@@ -358,10 +345,7 @@ fn matched_preview_of_a_mirrored_move_reprojects_the_commit() {
         .next()
         .unwrap()
         .clone();
-    let request = preview_move(vec![Position {
-        id: source_id.clone(),
-        at: Vec2 { x: 22.0, y: 4.0 },
-    }]);
+    let request = preview_move(vec![pos(&source_id, 22.0, 4.0)]);
     assert!(matches!(
         apply_op(&mut engine, &request),
         Ok(EditOutcome::Preview(_))
@@ -456,10 +440,7 @@ fn anchored_drag_preview_does_not_rewrite_accepted_spread() {
         .outline_ids
         .push("controller-cutout".into());
     let (mut engine, mut cold) = open_preview_fixture(document);
-    let position = Position {
-        id: "main/U1".into(),
-        at: Vec2 { x: 23.0, y: 34.0 },
-    };
+    let position = pos("main/U1", 23.0, 34.0);
     let Ok(EditOutcome::Preview(preview)) =
         apply_op(&mut engine, &preview_move(vec![position.clone()]))
     else {
@@ -490,17 +471,14 @@ fn anchored_drag_preview_does_not_rewrite_accepted_spread() {
     assert!(matches!(
         apply_op(&mut engine, &preview_move(vec![
             position,
-            Position { id: "missing".into(), at: Vec2::default() },
+            pos("missing", 0.0, 0.0),
         ])),
         Err(message) if message == "Unknown part missing"
     ));
     assert_preview_preserves_snapshot(&mut engine, &mut cold);
 
     // Drag the anchor key: the cutout must follow U1's evaluated pose.
-    let positions = vec![Position {
-        id: "matrix/matrix/r0c0".into(),
-        at: Vec2 { x: 0.0, y: 5.0 },
-    }];
+    let positions = vec![pos("matrix/matrix/r0c0", 0.0, 5.0)];
     let Ok(EditOutcome::Preview(preview)) = apply_op(&mut engine, &preview_move(positions.clone()))
     else {
         panic!("anchor key drag should preview");
@@ -648,10 +626,7 @@ fn stagger_preview_commit_and_invalidation_match_cold_projection() {
     let _ = compare(&mut engine, &mut cold, ReuseOp::Undo);
     let _ = compare(&mut engine, &mut cold, ReuseOp::Redo);
 
-    let position = Position {
-        id: "main/U1".into(),
-        at: Vec2 { x: 19.0, y: 32.0 },
-    };
+    let position = pos("main/U1", 19.0, 32.0);
     let _ = compare(
         &mut engine,
         &mut cold,

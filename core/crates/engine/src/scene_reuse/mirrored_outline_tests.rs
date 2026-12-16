@@ -1,16 +1,10 @@
 use super::*;
-use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
-};
+use crate::test_support::{assert_same, board, synthetic_outline, wall_thickness_edit};
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair, mirrored_part_id};
 use boardstudio_model::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
 
 fn fixture() -> ProjectDoc {
-    let mut doc: ProjectDoc = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/synthetic-outline.json"
-    ))
-    .unwrap();
-    doc.format_version = document_format::CURRENT_VERSION;
+    let mut doc = synthetic_outline();
     doc.matrices.clear();
     doc.layouts.clear();
     let ids = ["main/SW1".to_owned(), "main/SW2".to_owned()];
@@ -29,16 +23,7 @@ fn fixture() -> ProjectDoc {
     *part_ids = ids.to_vec();
     *margin = 1.0;
     settings.bridge_width = 10.0;
-    doc.boards.push(Board {
-        id: "other".into(),
-        name: "Other".into(),
-        outline_ids: vec![],
-        part_ids: vec![],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    doc.boards.push(board("other", "Other"));
     doc.mirrored_pairs.push(MirroredPair {
         id: "pair".into(),
         source: MirrorDestination::SecondBoard("main".into()),
@@ -53,21 +38,6 @@ fn fixture() -> ProjectDoc {
     doc
 }
 
-fn wall(value: f64, mounting_hole: Option<Box<PartDefinition>>) -> EditOperation {
-    EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: "main".into(),
-            },
-            change: MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value,
-            },
-            mounting_hole,
-        }),
-    }
-}
-
 fn command(revision: u64, operation: EditOperation) -> EditCommand {
     EditCommand {
         base_revision: revision,
@@ -76,15 +46,6 @@ fn command(revision: u64, operation: EditOperation) -> EditCommand {
         target_ids: vec![],
         operation,
     }
-}
-
-fn assert_same(a: &CommittedScene, b: &CommittedScene) {
-    assert_eq!(a.scene, b.scene);
-    assert_eq!(a.document, b.document);
-    assert_eq!(
-        serde_json::to_vec(&(&a.scene, &a.document)).unwrap(),
-        serde_json::to_vec(&(&b.scene, &b.document)).unwrap(),
-    );
 }
 
 fn independent_open(doc: &ProjectDoc) -> (CoreEngine, CoreEngine, CommittedScene) {
@@ -121,7 +82,8 @@ fn mirrored_wall_commit_matches_forced_full_scene_and_history() {
     let rev = opened.document.revision;
     let same = command(
         rev,
-        wall(
+        wall_thickness_edit(
+            "main",
             opened.document.mechanical.as_ref().unwrap().wall_thickness,
             None,
         ),
@@ -130,7 +92,7 @@ fn mirrored_wall_commit_matches_forced_full_scene_and_history() {
     assert_eq!(repeated.document.revision, rev);
     assert!(warm.undo().is_err());
 
-    let cmd = command(rev, wall(2.6, None));
+    let cmd = command(rev, wall_thickness_edit("main", 2.6, None));
     assert!(guard(&warm, &cmd));
     let mut preview = cmd.clone();
     preview.phase = EditPhase::Preview;
@@ -228,7 +190,10 @@ fn check_mirrored_closure_projection(mut doc: ProjectDoc, projects_holes: bool) 
         .find(|definition| definition.id == "generator:ceoloide/mounting_hole_npth")
         .unwrap();
     let (mut warm, mut full, opened) = independent_open(&doc);
-    let cmd = command(opened.document.revision, wall(2.6, Some(Box::new(hole))));
+    let cmd = command(
+        opened.document.revision,
+        wall_thickness_edit("main", 2.6, Some(Box::new(hole))),
+    );
     assert_eq!(guard(&warm, &cmd), !projects_holes);
     let after = compare_commit(&mut warm, &mut full, cmd);
     let mechanical = after.document.mechanical.as_ref().unwrap();
@@ -289,7 +254,7 @@ fn mirrored_wall_preserves_protected_and_linked_outline_recovery() {
     // must exclude reuse, even before publication writes a saved snapshot.
     assert!(doc.board_outlines.is_empty());
     assert!(!can_reuse_mirrored_outline(
-        &command(0, wall(2.6, None)),
+        &command(0, wall_thickness_edit("main", 2.6, None)),
         &doc,
         &doc
     ));
@@ -343,7 +308,10 @@ fn mirrored_wall_preserves_protected_and_linked_outline_recovery() {
         } else {
             finding.id.contains("keep-gap:")
         }));
-        let cmd = command(broken.document.revision, wall(2.6, None));
+        let cmd = command(
+            broken.document.revision,
+            wall_thickness_edit("main", 2.6, None),
+        );
         assert!(!guard(&warm, &cmd));
         let after = compare_commit(&mut warm, &mut full, cmd);
         assert_eq!(

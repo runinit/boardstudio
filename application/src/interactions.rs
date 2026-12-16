@@ -1,8 +1,8 @@
 //! Application-owned part interaction geometry copied from the accepted editor policy.
-use boardstudio_core_engine::{evaluated_part, ports};
+use boardstudio_core_engine::{evaluated_part, part_to_world, ports};
 use boardstudio_model::model::{
     Contour, OutlineFeature, Part, PartDefinition, PartKind, Pose2, Position, ProjectDoc,
-    SceneDelta, Side, Vec2, polygon_signed_area,
+    SceneDelta, Vec2, polygon_signed_area,
 };
 use std::collections::HashSet;
 
@@ -332,19 +332,6 @@ fn screen_distance(a: Vec2, b: Vec2, pixels_per_world: f64) -> f64 {
     (a.x - b.x).hypot(a.y - b.y) * pixels_per_world
 }
 
-fn part_to_world(point: Vec2, pose: &Pose2, side: &Side) -> Vec2 {
-    let x = if *side == Side::Back {
-        -point.x
-    } else {
-        point.x
-    };
-    let (sin, cos) = pose.rotation.to_radians().sin_cos();
-    Vec2 {
-        x: pose.at.x + x * cos - point.y * sin,
-        y: pose.at.y + x * sin + point.y * cos,
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Bounds {
     min_x: f64,
@@ -393,7 +380,7 @@ fn selection_outline(parts: &[Part], definitions: &[PartDefinition]) -> Vec<Vec2
             let side = part.side.clone();
             corners
                 .into_iter()
-                .map(move |point| part_to_world(point, &pose, &side))
+                .map(move |point| part_to_world(point, &pose, side.clone()))
         })
         .collect::<Vec<_>>();
     points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
@@ -756,6 +743,13 @@ fn angle_mod_90(deg: f64) -> f64 {
 
 fn dot(a: Vec2, b: Vec2) -> f64 {
     a.x * b.x + a.y * b.y
+}
+
+fn add(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 {
+        x: a.x + b.x,
+        y: a.y + b.y,
+    }
 }
 
 fn plan_port_and_board_edges(
@@ -1242,10 +1236,7 @@ fn resolve_single_shot_plan(
     is_non_axis_rotated: bool,
 ) -> Option<SnapGuide> {
     let single_guide = |delta: Vec2, line| {
-        let at = Vec2 {
-            x: origin_at.x + delta.x,
-            y: origin_at.y + delta.y,
-        };
+        let at = add(origin_at, delta);
         make_snap_guide(at, vec![line])
     };
     if let Some(priority) = plan.priority() {
@@ -1488,24 +1479,29 @@ pub fn normalize_drag_with_contours(
     (positions, guide)
 }
 
-fn grid_delta(raw_delta: Vec2, pitch: Vec2, fraction: f64) -> Option<Vec2> {
+/// Drag-relative grid step shared by the magnetic and stepped drag paths. A zero
+/// fraction disables snapping; a negative one is an absolute step in millimetres.
+fn grid_step(pitch: Vec2, fraction: f64) -> Option<Vec2> {
     (fraction != 0.0).then(|| {
-        let sx = (if fraction < 0.0 {
-            -fraction
-        } else {
-            pitch.x * fraction
-        })
-        .max(0.001);
-        let sy = (if fraction < 0.0 {
-            -fraction
-        } else {
-            pitch.y * fraction
-        })
-        .max(0.001);
+        let step = |pitch: f64| {
+            (if fraction < 0.0 {
+                -fraction
+            } else {
+                pitch * fraction
+            })
+            .max(0.001)
+        };
         Vec2 {
-            x: (raw_delta.x / sx).round() * sx,
-            y: (raw_delta.y / sy).round() * sy,
+            x: step(pitch.x),
+            y: step(pitch.y),
         }
+    })
+}
+
+fn grid_delta(raw_delta: Vec2, pitch: Vec2, fraction: f64) -> Option<Vec2> {
+    grid_step(pitch, fraction).map(|step| Vec2 {
+        x: (raw_delta.x / step.x).round() * step.x,
+        y: (raw_delta.y / step.y).round() * step.y,
     })
 }
 
@@ -1580,10 +1576,7 @@ fn resolve_drag_snap(
                 },
                 port_flush: active.port_flush,
             });
-            let guide_at = Vec2 {
-                x: origin_at.x + delta.x,
-                y: origin_at.y + delta.y,
-            };
+            let guide_at = add(origin_at, delta);
             return (delta, Some(make_snap_guide(guide_at, vec![line])));
         }
     }
@@ -1610,10 +1603,7 @@ fn resolve_drag_snap(
         } else {
             smoothstep_pull_weight(dist_px)
         };
-        let guide_at = Vec2 {
-            x: origin_at.x + raw_delta.x + angled.delta.x,
-            y: origin_at.y + raw_delta.y + angled.delta.y,
-        };
+        let guide_at = add(add(origin_at, raw_delta), angled.delta);
         return (
             Vec2 {
                 x: raw_delta.x + angled.delta.x * weight,
@@ -1637,10 +1627,7 @@ fn resolve_drag_snap(
         ) {
             state.x.clear();
             state.y.clear();
-            let guide_at = Vec2 {
-                x: origin_at.x + delta.x,
-                y: origin_at.y + delta.y,
-            };
+            let guide_at = add(origin_at, delta);
             return (delta, Some(make_snap_guide(guide_at, lines)));
         }
     } else {
@@ -1671,14 +1658,8 @@ fn resolve_drag_snap(
             (None, None) => None,
         };
         if axes_dist.is_none_or(|d| point.dist < d - 1e-6) {
-            let target_at = Vec2 {
-                x: raw_delta.x + point.delta.x,
-                y: raw_delta.y + point.delta.y,
-            };
-            let guide_at = Vec2 {
-                x: origin_at.x + target_at.x,
-                y: origin_at.y + target_at.y,
-            };
+            let target_at = add(raw_delta, point.delta);
+            let guide_at = add(origin_at, target_at);
             state.clear_axes();
             return magnetic_snap(
                 raw_delta,
@@ -1804,22 +1785,12 @@ fn normalize_drag_stepped(
         .into_iter()
         .map(|mut position| {
             if let Some(origin) = start.iter().find(|origin| origin.id == position.id)
-                && fraction != 0.0
+                && let Some(step) = grid_step(pitch, fraction)
             {
-                let sx = (if fraction < 0.0 {
-                    -fraction
-                } else {
-                    pitch.x * fraction
-                })
-                .max(0.001);
-                let sy = (if fraction < 0.0 {
-                    -fraction
-                } else {
-                    pitch.y * fraction
-                })
-                .max(0.001);
-                position.at.x = origin.at.x + ((position.at.x - origin.at.x) / sx).round() * sx;
-                position.at.y = origin.at.y + ((position.at.y - origin.at.y) / sy).round() * sy;
+                position.at.x =
+                    origin.at.x + ((position.at.x - origin.at.x) / step.x).round() * step.x;
+                position.at.y =
+                    origin.at.y + ((position.at.y - origin.at.y) / step.y).round() * step.y;
             }
             position
         })
@@ -1851,6 +1822,7 @@ fn normalize_drag_stepped(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boardstudio_model::model::Side;
     use serde_json::json;
 
     fn rect_courtyard(w: f64, h: f64) -> Vec<Vec2> {

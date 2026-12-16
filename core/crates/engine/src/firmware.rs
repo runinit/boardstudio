@@ -462,13 +462,14 @@ fn overlay(
     let split_node = match transport {
         Some("wired-uart") => {
             let pins = match (&request.uart_tx, &request.uart_rx) {
-                (Some(tx), Some(rx)) => format!(
-                    "\n&pinctrl {{ uart0_default: uart0_default {{ group1 {{ psels = <NRF_PSEL(UART_TX, {}, {})>, <NRF_PSEL(UART_RX, {}, {})>; }}; }}; }};\n&uart0 {{ pinctrl-0 = <&uart0_default>; pinctrl-names = \"default\"; status = \"okay\"; }};",
-                    nrf_port(&tx.gpio),
-                    nrf_pin(&tx.gpio),
-                    nrf_port(&rx.gpio),
-                    nrf_pin(&rx.gpio)
-                ),
+                (Some(tx), Some(rx)) => {
+                    let (tx_port, tx_pin) = nrf_psel(&tx.gpio);
+                    let (rx_port, rx_pin) = nrf_psel(&rx.gpio);
+                    format!(
+                        "\n&pinctrl {{ uart0_default: uart0_default {{ group1 {{ psels = <NRF_PSEL(UART_TX, {}, {})>, <NRF_PSEL(UART_RX, {}, {})>; }}; }}; }};\n&uart0 {{ pinctrl-0 = <&uart0_default>; pinctrl-names = \"default\"; status = \"okay\"; }};",
+                        tx_port, tx_pin, rx_port, rx_pin
+                    )
+                }
                 _ => "".into(),
             };
             format!(
@@ -517,19 +518,11 @@ fn overlay(
     )
 }
 
-fn nrf_port(gpio: &str) -> String {
-    gpio.split('.')
-        .next()
-        .and_then(|p| p.strip_prefix('P'))
-        .unwrap_or("0")
-        .to_string()
-}
-fn nrf_pin(gpio: &str) -> String {
-    gpio.split('.')
-        .nth(1)
-        .and_then(|pin| pin.parse::<u32>().ok())
-        .unwrap_or(0)
-        .to_string()
+fn nrf_psel(gpio: &str) -> (String, String) {
+    let mut parts = gpio.split('.');
+    let port = parts.next().and_then(|p| p.strip_prefix('P'));
+    let pin = parts.next().and_then(|pin| pin.parse::<u32>().ok());
+    (port.unwrap_or("0").into(), pin.unwrap_or(0).to_string())
 }
 
 fn gpio_node(gpio: &str, suffix: &str) -> String {

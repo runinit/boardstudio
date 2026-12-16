@@ -399,6 +399,7 @@ fn bottleneck_marker(pair: &[&Vec<Path>], width: f64) -> Option<Contour> {
 #[cfg(test)]
 mod port_face_tests {
     use super::*;
+    use crate::test_support::ring;
 
     /// A barrel-style edge-access part: the courtyard protrudes to y = 12 while the
     /// port datum sits mid-body at y = 2, so a flush outline leaves port-forward
@@ -433,13 +434,6 @@ mod port_face_tests {
         doc.definitions.push(definition);
         doc.parts.push(part);
         doc
-    }
-
-    fn rect(points: &[[f64; 2]]) -> Contour {
-        Contour {
-            points: points.iter().map(|&[x, y]| Vec2 { x, y }).collect(),
-            hole: false,
-        }
     }
 
     fn check_against(doc: &ProjectDoc, material: &Material) -> Vec<Finding> {
@@ -477,12 +471,10 @@ mod port_face_tests {
     fn port_face_overhang_is_non_blocking_when_pads_are_supported() {
         let doc = port_doc(true);
         // Outline flush at the port datum: the barrel protrudes by design.
-        let flush = Material::new(&[rect(&[
-            [-20.0, -20.0],
-            [20.0, -20.0],
-            [20.0, 2.0],
-            [-20.0, 2.0],
-        ])]);
+        let flush = Material::new(&[ring(
+            &[[-20.0, -20.0], [20.0, -20.0], [20.0, 2.0], [-20.0, 2.0]],
+            false,
+        )]);
         let findings = check_against(&doc, &flush);
         assert!(
             findings
@@ -499,12 +491,10 @@ mod port_face_tests {
         // off-grid datum; the full-width body sliver must not read as overhang. The
         // datum sits 0.0007 mm past the grid edge at y = 2 (the pad top stays inside).
         doc.definitions[0].port_interfaces[0].at.y = 2.0007;
-        let snapped = Material::new(&[rect(&[
-            [-20.0, -20.0],
-            [20.0, -20.0],
-            [20.0, 2.0],
-            [-20.0, 2.0],
-        ])]);
+        let snapped = Material::new(&[ring(
+            &[[-20.0, -20.0], [20.0, -20.0], [20.0, 2.0], [-20.0, 2.0]],
+            false,
+        )]);
         let findings = check_against(&doc, &snapped);
         assert!(
             body_errors(&findings).is_empty(),
@@ -516,14 +506,17 @@ mod port_face_tests {
     fn non_port_overhang_still_blocks_with_port_interfaces() {
         let doc = port_doc(true);
         // Same flush top, but a side notch exposes the body away from the port face.
-        let notched = Material::new(&[rect(&[
-            [-20.0, -20.0],
-            [20.0, -20.0],
-            [20.0, -9.0],
-            [5.0, -9.0],
-            [5.0, 2.0],
-            [-20.0, 2.0],
-        ])]);
+        let notched = Material::new(&[ring(
+            &[
+                [-20.0, -20.0],
+                [20.0, -20.0],
+                [20.0, -9.0],
+                [5.0, -9.0],
+                [5.0, 2.0],
+                [-20.0, 2.0],
+            ],
+            false,
+        )]);
         let findings = check_against(&doc, &notched);
         assert_eq!(body_errors(&findings).len(), 1);
     }
@@ -531,12 +524,10 @@ mod port_face_tests {
     #[test]
     fn flush_overhang_blocks_without_port_interfaces() {
         let doc = port_doc(false);
-        let flush = Material::new(&[rect(&[
-            [-20.0, -20.0],
-            [20.0, -20.0],
-            [20.0, 2.0],
-            [-20.0, 2.0],
-        ])]);
+        let flush = Material::new(&[ring(
+            &[[-20.0, -20.0], [20.0, -20.0], [20.0, 2.0], [-20.0, 2.0]],
+            false,
+        )]);
         let findings = check_against(&doc, &flush);
         assert_eq!(body_errors(&findings).len(), 1);
     }
@@ -563,12 +554,15 @@ mod port_face_tests {
         doc.parts.push(part);
         // Outline flush at the USB-C datum: the full-face courtyard sliver past it
         // is the intended fit, not a fabrication blocker.
-        let flush = Material::new(&[rect(&[
-            [-20.0, -20.0],
-            [20.0, -20.0],
-            [20.0, 18.034],
-            [-20.0, 18.034],
-        ])]);
+        let flush = Material::new(&[ring(
+            &[
+                [-20.0, -20.0],
+                [20.0, -20.0],
+                [20.0, 18.034],
+                [-20.0, 18.034],
+            ],
+            false,
+        )]);
         let findings = check_against(&doc, &flush);
         assert!(
             body_errors(&findings).is_empty(),
@@ -576,12 +570,10 @@ mod port_face_tests {
         );
         // Pull the board edge behind the datum: every pad (y <= 13.55) stays inside
         // and supported, but the recessed body cut now blocks.
-        let recessed = Material::new(&[rect(&[
-            [-20.0, -20.0],
-            [20.0, -20.0],
-            [20.0, 15.0],
-            [-20.0, 15.0],
-        ])]);
+        let recessed = Material::new(&[ring(
+            &[[-20.0, -20.0], [20.0, -20.0], [20.0, 15.0], [-20.0, 15.0]],
+            false,
+        )]);
         let findings = check_against(&doc, &recessed);
         assert_eq!(body_errors(&findings).len(), 1);
     }

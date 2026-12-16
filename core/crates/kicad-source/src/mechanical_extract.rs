@@ -318,41 +318,28 @@ fn tessellate_drill(
     let half_center = (major - minor) / 2.0;
     let segments = sexpr::arc_subdivision_count(std::f64::consts::PI, radius, deviation, 4);
     let mut points = Vec::with_capacity(2 * (segments + 1));
-    for index in 0..=segments {
-        let theta =
-            -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * index as f64 / segments as f64;
-        let mut local = Vec2 {
-            x: half_center + radius * theta.cos(),
-            y: radius * theta.sin(),
-        };
-        if !horizontal {
-            local = Vec2 {
-                x: -local.y,
-                y: local.x,
+    // Both semicircular slot ends share one sweep; only the cap offset and base angle differ.
+    for (offset, base) in [
+        (half_center, -std::f64::consts::FRAC_PI_2),
+        (-half_center, std::f64::consts::FRAC_PI_2),
+    ] {
+        for index in 0..=segments {
+            let theta = base + std::f64::consts::PI * index as f64 / segments as f64;
+            let mut local = Vec2 {
+                x: offset + radius * theta.cos(),
+                y: radius * theta.sin(),
             };
+            if !horizontal {
+                local = Vec2 {
+                    x: -local.y,
+                    y: local.x,
+                };
+            }
+            points.push(Vec2 {
+                x: center.x + local.x * cos - local.y * sin,
+                y: center.y + local.x * sin + local.y * cos,
+            });
         }
-        points.push(Vec2 {
-            x: center.x + local.x * cos - local.y * sin,
-            y: center.y + local.x * sin + local.y * cos,
-        });
-    }
-    for index in 0..=segments {
-        let theta =
-            std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * index as f64 / segments as f64;
-        let mut local = Vec2 {
-            x: -half_center + radius * theta.cos(),
-            y: radius * theta.sin(),
-        };
-        if !horizontal {
-            local = Vec2 {
-                x: -local.y,
-                y: local.x,
-            };
-        }
-        points.push(Vec2 {
-            x: center.x + local.x * cos - local.y * sin,
-            y: center.y + local.x * sin + local.y * cos,
-        });
     }
     Ok(points)
 }
@@ -460,17 +447,16 @@ fn parse_drill(pad: &Node, drill: &Node) -> Result<MechanicalShape, ArtifactErro
     let values = sexpr::items(drill).ok_or_else(|| validation("Invalid drill"))?;
     let oval = values.get(1).and_then(sexpr::atom) == Some("oval");
     let number_start = if oval { 2 } else { 1 };
-    let x = values
-        .get(number_start)
-        .and_then(sexpr::atom)
-        .ok_or_else(|| validation("Drill needs a diameter"))
-        .and_then(parse_finite)?;
-    let y = if oval {
+    let dimension = |index, missing| {
         values
-            .get(number_start + 1)
+            .get(index)
             .and_then(sexpr::atom)
-            .ok_or_else(|| validation("Oval drill needs two dimensions"))
-            .and_then(parse_finite)?
+            .ok_or_else(|| validation(missing))
+            .and_then(parse_finite)
+    };
+    let x = dimension(number_start, "Drill needs a diameter")?;
+    let y = if oval {
+        dimension(number_start + 1, "Oval drill needs two dimensions")?
     } else {
         x
     };

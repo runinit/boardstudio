@@ -83,7 +83,11 @@ impl StaggerPreview {
         envelopes: geometry::EnvelopeCache,
     ) -> Self {
         Self {
-            poses: draft.parts.iter().map(pose_bits).collect(),
+            poses: draft
+                .parts
+                .iter()
+                .map(|part| pose_bits(part.pose))
+                .collect(),
             outline,
             board,
             envelopes,
@@ -95,7 +99,7 @@ impl StaggerPreview {
         self.poses
             .iter()
             .copied()
-            .eq(draft.parts.iter().map(pose_bits))
+            .eq(draft.parts.iter().map(|part| pose_bits(part.pose)))
     }
 
     pub fn projection(self) -> (geometry::OutlineProjection, Option<ValidatedBoardScene>) {
@@ -107,11 +111,11 @@ impl StaggerPreview {
     }
 }
 
-fn pose_bits(part: &Part) -> [u64; 3] {
+pub(super) fn pose_bits(pose: Pose2) -> [u64; 3] {
     [
-        part.pose.at.x.to_bits(),
-        part.pose.at.y.to_bits(),
-        part.pose.rotation.to_bits(),
+        pose.at.x.to_bits(),
+        pose.at.y.to_bits(),
+        pose.rotation.to_bits(),
     ]
 }
 
@@ -166,7 +170,7 @@ pub(super) fn settled_outline_changes(
         if before.id != after.id || before.anchor.is_some() || after.anchor.is_some() {
             return None;
         }
-        if before != after || pose_bits(before) != pose_bits(after) {
+        if before != after || pose_bits(before.pose) != pose_bits(after.pose) {
             changed.push(after.id.clone());
         }
     }

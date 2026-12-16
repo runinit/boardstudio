@@ -195,17 +195,34 @@ fn validate_outline_inventory(root: &Node) -> Result<(), ArtifactError> {
     Ok(())
 }
 
-fn stable_source_id(node: &Node, description: &str) -> Result<String, ArtifactError> {
-    ["tstamp", "uuid"]
-        .into_iter()
+fn stamped_id(node: &Node, keys: &[&str]) -> Option<String> {
+    keys.iter()
         .filter_map(|key| sexpr::child(node, key).and_then(scalar))
         .find(|id| !id.trim().is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| {
-            validation(format!(
-                "{description} is missing its stable tstamp or uuid"
-            ))
-        })
+}
+
+fn stable_source_id(node: &Node, description: &str) -> Result<String, ArtifactError> {
+    stamped_id(node, &["tstamp", "uuid"]).ok_or_else(|| {
+        validation(format!(
+            "{description} is missing its stable tstamp or uuid"
+        ))
+    })
+}
+
+/// A round drilled feature translated into the shared module frame.
+fn round_mount(id: String, at: Vec2, center: Vec2, diameter: f64) -> Mount {
+    Mount {
+        id,
+        at: Vec2 {
+            x: at.x - center.x,
+            y: at.y - center.y,
+        },
+        kind: MountKind::Hole,
+        hole_diameter: diameter,
+        boss_diameter: None,
+        height: None,
+    }
 }
 
 fn normalize_outline_shape(
@@ -641,10 +658,7 @@ fn extract_drills(
         .filter(|node| matches!(sexpr::head(node), Some("footprint" | "module")))
         .enumerate()
     {
-        let footprint_id = sexpr::child(footprint, "tstamp")
-            .and_then(scalar)
-            .filter(|id| !id.trim().is_empty())
-            .map(str::to_owned)
+        let footprint_id = stamped_id(footprint, &["tstamp"])
             .unwrap_or_else(|| format!("footprint-{footprint_index}"));
         let footprint_at = sexpr::child(footprint, "at")
             .map(point)
@@ -661,11 +675,8 @@ fn extract_drills(
             let Some(drill_node) = sexpr::child(pad, "drill") else {
                 continue;
             };
-            let pad_stamp = sexpr::child(pad, "tstamp")
-                .and_then(scalar)
-                .filter(|id| !id.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("pad-{pad_index}"));
+            let pad_stamp =
+                stamped_id(pad, &["tstamp"]).unwrap_or_else(|| format!("pad-{pad_index}"));
             let id = format!("{footprint_id}/{pad_stamp}");
             if !ids.insert(id.clone()) {
                 return Err(validation("PCB source has duplicate drilled feature IDs"));
@@ -693,17 +704,7 @@ fn extract_drills(
                 y: board_anchor.y + rotated_offset.y,
             };
             if matches!(shape, DrillShape::Circle) && (size.x - size.y).abs() <= 1e-9 {
-                round_drills.push(Mount {
-                    id,
-                    at: Vec2 {
-                        x: drill_center.x - center.x,
-                        y: drill_center.y - center.y,
-                    },
-                    kind: MountKind::Hole,
-                    hole_diameter: size.x,
-                    boss_diameter: None,
-                    height: None,
-                });
+                round_drills.push(round_mount(id, drill_center, center, size.x));
             } else {
                 let resolved = MechanicalShape::Drill {
                     at: Vec2 {
@@ -724,12 +725,7 @@ fn extract_drills(
         }
     }
     for (via_index, via) in sexpr::children(root, "via").enumerate() {
-        let id = ["tstamp", "uuid"]
-            .into_iter()
-            .filter_map(|key| sexpr::child(via, key).and_then(scalar))
-            .find(|id| !id.trim().is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("via-{via_index}"));
+        let id = stamped_id(via, &["tstamp", "uuid"]).unwrap_or_else(|| format!("via-{via_index}"));
         if !ids.insert(id.clone()) {
             return Err(validation("PCB source has duplicate drilled feature IDs"));
         }
@@ -769,17 +765,7 @@ fn extract_drills(
             .map(point)
             .transpose()?
             .ok_or_else(|| validation("PCB via is missing its authored centre"))?;
-        round_drills.push(Mount {
-            id,
-            at: Vec2 {
-                x: at.x - center.x,
-                y: at.y - center.y,
-            },
-            kind: MountKind::Hole,
-            hole_diameter: drill,
-            boss_diameter: None,
-            height: None,
-        });
+        round_drills.push(round_mount(id, at, center, drill));
     }
     round_drills.sort_unstable_by(|left, right| left.id.cmp(&right.id));
     slots.sort_unstable_by(|left, right| left.id.cmp(&right.id));
