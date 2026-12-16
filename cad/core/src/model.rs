@@ -126,5 +126,12 @@ pub(crate) fn closed_oriented_shell_triangle_iter(
         // Exact coordinate identity, with signed zero canonicalized; never weld a gap.
         Some([p.x, p.y, p.z].map(crate::vec3::canonical_f64_bits))
     };
-    crate::mesh::closed_oriented_edges_iter(triangles, triangle_hint, point)
+    // FxHash keeps exact generated-shell incidence off the STL critical path on
+    // multi-hundred-hole plates. Imported STEP retains randomized hashing.
+    crate::mesh::closed_oriented_edges_iter(
+        triangles,
+        triangle_hint,
+        point,
+        std::hash::BuildHasherDefault::<crate::fx_hash::FxHasher>::default(),
+    )
 }

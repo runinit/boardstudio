@@ -19,7 +19,7 @@ impl Scene<'_> {
                 }
             }
         }
-        for (&id, parts) in &self.records {
+        for (&id, parts) in self.records {
             for record in parts {
                 if styled(&record.name) {
                     self.require_retained_target(id, retained, &mut HashSet::new())?;

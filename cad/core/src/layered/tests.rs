@@ -4,8 +4,8 @@ use crate::export_tests::{StepRecords, assert_step_round_trip, id, list, num, st
 use crate::test_support::{
     assert_rejected, assert_rejected_all, clip_plane, cross_bore, exact_rect, exact_ring,
     exact_rounded_rect, extrude, extrude_holed, ops_case, perimeter_chamfer,
-    perimeter_chamfer_with_normal, plate, rectangle, step_rabbet, subtract_cone, subtract_cylinder,
-    subtract_prism, union_cylinder, union_prism,
+    perimeter_chamfer_with_normal, plate, rectangle, stadium_ring, step_rabbet, subtract_cone,
+    subtract_cylinder, subtract_prism, union_cylinder, union_prism,
 };
 use crate::{mesh::MeshBuffers, profile::ExactModel};
 use boardstudio_contracts::*;
@@ -1994,86 +1994,6 @@ fn step_rabbet_inner_hole_matches_exact() {
             &crate::profile::mesh_profile(&model).unwrap(),
             mesh.volume(),
         );
-    }
-}
-
-pub(super) fn stadium_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: bool) -> ExactRing {
-    let radius = width / 2.0;
-    if !rounded {
-        return exact_rect(
-            cx - length / 2.0,
-            cy - radius,
-            cx + length / 2.0,
-            cy + radius,
-        );
-    }
-    let half_straight = ((length - width) / 2.0).max(0.0);
-    if half_straight <= 1e-6 {
-        let p0 = Vec2 {
-            x: cx,
-            y: cy + radius,
-        };
-        let p1 = Vec2 {
-            x: cx,
-            y: cy - radius,
-        };
-        let center = Vec2 { x: cx, y: cy };
-        return ExactRing {
-            start: p0,
-            segments: vec![
-                RingSegment::Arc {
-                    end: p1,
-                    center,
-                    ccw: true,
-                },
-                RingSegment::Arc {
-                    end: p0,
-                    center,
-                    ccw: true,
-                },
-            ],
-        };
-    }
-    let c_neg = Vec2 {
-        x: cx - half_straight,
-        y: cy,
-    };
-    let c_pos = Vec2 {
-        x: cx + half_straight,
-        y: cy,
-    };
-    let p0 = Vec2 {
-        x: c_neg.x,
-        y: cy + radius,
-    };
-    let p1 = Vec2 {
-        x: c_neg.x,
-        y: cy - radius,
-    };
-    let p2 = Vec2 {
-        x: c_pos.x,
-        y: cy - radius,
-    };
-    let p3 = Vec2 {
-        x: c_pos.x,
-        y: cy + radius,
-    };
-    ExactRing {
-        start: p0,
-        segments: vec![
-            RingSegment::Arc {
-                end: p1,
-                center: c_neg,
-                ccw: true,
-            },
-            RingSegment::Line { end: p2 },
-            RingSegment::Arc {
-                end: p3,
-                center: c_pos,
-                ccw: true,
-            },
-            RingSegment::Line { end: p0 },
-        ],
     }
 }
 

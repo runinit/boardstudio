@@ -1,5 +1,19 @@
 use super::*;
 
+fn full_assembly_data(
+    ir: &PreparedCaseAssemblyIR,
+    keys: &[String],
+) -> Result<CaseResultData, String> {
+    assembly_data_timed(ir, keys, false).map(|(result, _)| result)
+}
+
+fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, Vec<u8>), String> {
+    assembly_data_timed(ir, keys, true).map(|(result, _)| {
+        assert!(result.bodies.is_none());
+        (result.revision, result.step)
+    })
+}
+
 #[test]
 fn stl_export_uses_requested_tolerances_and_keeps_warm_preview() {
     use boardstudio_contracts::ExportMeshQuality;
@@ -188,6 +202,17 @@ fn sign_flip_zero(ir: &mut PreparedCaseIR) {
     outer.start.x = -0.;
 }
 
+fn mesh_bounds(mesh: &MeshData) -> [[f32; 3]; 2] {
+    let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+    for point in mesh.positions.as_chunks::<3>().0 {
+        for axis in 0..3 {
+            bounds[0][axis] = bounds[0][axis].min(point[axis]);
+            bounds[1][axis] = bounds[1][axis].max(point[axis]);
+        }
+    }
+    bounds
+}
+
 fn mesh_volume(mesh: &MeshData) -> f64 {
     mesh.positions
         .as_chunks::<9>()
@@ -355,28 +380,7 @@ fn generated_case_facade_preserves_holed_plate_analytic_material_and_step() {
     assert_eq!(result.revision, 1);
     assert!((mesh_volume(&result.mesh) - 14400.).abs() < 1e-5);
     assert_eq!(result.mesh.positions.len(), result.mesh.normals.len());
-    let bounds: [[_; 3]; 2] = [
-        std::array::from_fn(|axis| {
-            result
-                .mesh
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| p[axis])
-                .fold(f32::INFINITY, f32::min)
-        }),
-        std::array::from_fn(|axis| {
-            result
-                .mesh
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| p[axis])
-                .fold(f32::NEG_INFINITY, f32::max)
-        }),
-    ];
+    let bounds = mesh_bounds(&result.mesh);
     assert_eq!(bounds, [[0., 0., 0.], [120., 80., 2.]]);
     let step = String::from_utf8(result.step).unwrap();
     assert_eq!(
@@ -449,23 +453,7 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
     );
     for (body, expected_z) in bodies.iter().zip([[0., 8.], [12., 20.]]) {
         assert!((mesh_volume(&body.mesh) - 9122.).abs() < 1e-5);
-        let low = body
-            .mesh
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|p| p[2])
-            .fold(f32::INFINITY, f32::min);
-        let high = body
-            .mesh
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|p| p[2])
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!([low, high], expected_z);
+        assert_eq!(mesh_bounds(&body.mesh).map(|p| p[2]), expected_z);
     }
     assert_eq!(
         result.mesh.positions.len(),
@@ -970,10 +958,10 @@ fn repeat_manufacturing_exports_hit_export_cache_without_rebuilding() {
         bodies: vec![body.clone()],
     };
     let keys = ["export-cache-key".to_string()];
-    let (rev_a, step_a, step_timing_a) = step_only_data_timed(&assembly, &keys).unwrap();
-    let (rev_b, step_b, step_timing_b) = step_only_data_timed(&assembly, &keys).unwrap();
-    assert_eq!(rev_a, rev_b);
-    assert_eq!(step_a, step_b);
+    let (first, step_timing_a) = assembly_data_timed(&assembly, &keys, true).unwrap();
+    let (second, step_timing_b) = assembly_data_timed(&assembly, &keys, true).unwrap();
+    assert_eq!(first.revision, second.revision);
+    assert_eq!(first.step, second.step);
     assert!(step_timing_a.bodies[0].cache_hit);
     assert_eq!(step_timing_a.bodies[0].build_ms, 0.0);
     assert!(step_timing_b.bodies[0].cache_hit);

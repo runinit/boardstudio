@@ -29,6 +29,10 @@ pub(super) fn closed_edges<K: Copy + Ord>(
     Ok(edges)
 }
 
+pub(super) fn buffer_bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+
 pub(super) fn assert_finite_mesh(mesh: &MeshData) {
     assert!(
         mesh.positions

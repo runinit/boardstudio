@@ -38,11 +38,14 @@ impl<V> BoundedCache<V> {
         }
     }
 
-    pub(super) fn take(&mut self, key: &str) -> Option<V> {
-        let index = self
-            .entries
+    fn index(&self, key: &str) -> Option<usize> {
+        self.entries
             .iter()
-            .position(|(cached_key, _, _)| cached_key == key)?;
+            .position(|(cached_key, _, _)| cached_key == key)
+    }
+
+    pub(super) fn take(&mut self, key: &str) -> Option<V> {
+        let index = self.index(key)?;
         let (_, value, cost) = self.entries.remove(index)?;
         self.total_cost = self.total_cost.saturating_sub(cost);
         Some(value)
@@ -52,10 +55,7 @@ impl<V> BoundedCache<V> {
     where
         V: Clone,
     {
-        let index = self
-            .entries
-            .iter()
-            .position(|(cached_key, _, _)| cached_key == key)?;
+        let index = self.index(key)?;
         let entry = self.entries.remove(index)?;
         let value = entry.1.clone();
         self.entries.push_back(entry);
@@ -66,14 +66,7 @@ impl<V> BoundedCache<V> {
         if cost > self.max_cost || self.max_entries == 0 {
             return;
         }
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|(cached_key, _, _)| cached_key == &key)
-            && let Some((_, _, old_cost)) = self.entries.remove(index)
-        {
-            self.total_cost = self.total_cost.saturating_sub(old_cost);
-        }
+        self.take(&key);
         self.total_cost = self.total_cost.saturating_add(cost);
         self.entries.push_back((key, value, cost));
         while self.entries.len() > self.max_entries || self.total_cost > self.max_cost {
@@ -98,23 +91,12 @@ impl<V> BoundedCache<V> {
 
     #[cfg(test)]
     pub(super) fn contains(&self, key: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|(cached_key, _, _)| cached_key == key)
+        self.index(key).is_some()
     }
 
     #[cfg(test)]
     pub(super) fn total_cost(&self) -> usize {
         self.total_cost
-    }
-}
-
-fn empty_mesh() -> MeshData {
-    MeshData {
-        positions: Vec::new(),
-        normals: Vec::new(),
-        edge_starts: None,
-        edge_ends: None,
     }
 }
 
@@ -175,7 +157,7 @@ fn build(request: Request) -> Result<CaseResultData, String> {
     Ok(CaseResultData {
         revision: request.revision,
         step: Vec::new(),
-        mesh: empty_mesh(),
+        mesh: MeshData::default(),
         bodies: Some(bodies),
     })
 }

@@ -2,7 +2,7 @@
 
 use super::super::common::{BodyMeshData, MeshData};
 use super::{
-    BoundedCache, empty_mesh, mesh_bytes,
+    BoundedCache, mesh_bytes,
     mesh_template::{KeycapMeshTemplate, add_triangle, build_keycap_mesh_template},
     validate,
 };
@@ -44,39 +44,25 @@ fn build_mode(specs: &[Spec], printable: bool) -> Result<Vec<BodyMeshData>, Stri
         validate(spec)?;
         let geom_key = geometry_key(spec);
 
-        if printable {
+        let cap_mesh = if printable {
             let printed = super::printing::mesh_for_spec(spec, &geom_key)
                 .map_err(|error| format!("Keycap '{}' print failed: {error}", spec.id))?;
-            let cap_mesh = placed_mesh(&printed, spec)?;
-            bodies.push(BodyMeshData {
-                id: format!("keycap:{}", spec.id),
-                name: spec.reference.clone(),
-                mesh: Rc::new(cap_mesh),
-            });
-            continue;
-        }
-
-        let template = match CACHE.with(|cache| cache.borrow_mut().take(&geom_key)) {
-            Some(template) => template,
-            None => build_keycap_mesh_template(spec)?,
+            placed_mesh(&printed, spec)?
+        } else {
+            let template = match CACHE.with(|cache| cache.borrow_mut().take(&geom_key)) {
+                Some(template) => template,
+                None => build_keycap_mesh_template(spec)?,
+            };
+            let placed = placed_mesh(&display_cap_mesh(&template), spec);
+            // The red/cache-retention-red.log regression pins reinsertion even on failure.
+            cache_template(geom_key, template);
+            placed?
         };
-
-        let cap_mesh = match placed_mesh(&display_cap_mesh(&template), spec) {
-            Ok(mesh) => mesh,
-            Err(error) => {
-                // The red/cache-retention-red.log regression pins this cache reinsert.
-                cache_template(geom_key, template);
-                return Err(error);
-            }
-        };
-
         bodies.push(BodyMeshData {
             id: format!("keycap:{}", spec.id),
             name: spec.reference.clone(),
             mesh: Rc::new(cap_mesh),
         });
-
-        cache_template(geom_key, template);
     }
     Ok(bodies)
 }
@@ -109,16 +95,12 @@ fn cache_template(key: String, template: KeycapMeshTemplate) {
 /// Keep shell, stems and socket floors as separate triangle components. They
 /// share one existing preview body identity, but are never joined as a print mesh.
 fn display_cap_mesh(template: &KeycapMeshTemplate) -> MeshData {
-    let mut output = empty_mesh();
-    append_mesh(&mut output, &template.shell);
-    append_mesh(&mut output, &template.stem);
-    append_mesh(&mut output, &template.socket);
+    let mut output = MeshData::default();
+    for part in [&template.shell, &template.stem, &template.socket] {
+        output.positions.extend_from_slice(&part.positions);
+        output.normals.extend_from_slice(&part.normals);
+    }
     output
-}
-
-fn append_mesh(output: &mut MeshData, input: &MeshData) {
-    output.positions.extend_from_slice(&input.positions);
-    output.normals.extend_from_slice(&input.normals);
 }
 
 fn placed_mesh(mesh: &MeshData, spec: &Spec) -> Result<MeshData, String> {
@@ -149,7 +131,7 @@ fn placed_mesh(mesh: &MeshData, spec: &Spec) -> Result<MeshData, String> {
         edge_starts: None,
         edge_ends: None,
     };
-    let mut checked = empty_mesh();
+    let mut checked = MeshData::default();
     for (positions, normals) in mesh
         .positions
         .as_chunks::<9>()
@@ -195,7 +177,7 @@ fn placed_mesh(mesh: &MeshData, spec: &Spec) -> Result<MeshData, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::assert_finite_mesh;
+    use super::super::test_support::{assert_finite_mesh, buffer_bits};
     use super::*;
     use boardstudio_contracts::{KeycapMount, KeycapProfile, Pose2, Vec2};
 
@@ -422,34 +404,13 @@ mod tests {
         clear_caches();
         assert!(!super::super::printing::cache_contains(&key));
         let uncached_second = build_printable(&[second]).expect("uncached second cap");
+        let cached = &batch[1].mesh;
+        let uncached = &uncached_second[0].mesh;
         assert_eq!(
-            batch[1]
-                .mesh
-                .positions
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-            uncached_second[0]
-                .mesh
-                .positions
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
+            buffer_bits(&cached.positions),
+            buffer_bits(&uncached.positions)
         );
-        assert_eq!(
-            batch[1]
-                .mesh
-                .normals
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-            uncached_second[0]
-                .mesh
-                .normals
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-        );
+        assert_eq!(buffer_bits(&cached.normals), buffer_bits(&uncached.normals));
     }
 
     #[test]

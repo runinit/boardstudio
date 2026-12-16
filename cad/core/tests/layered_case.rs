@@ -4,7 +4,7 @@ use boardstudio_cad::{
     qualification::prepare_vendor_analysis,
     test_support::{
         exact_rect, exact_rounded_rect, extrude_polygon as extrude, rectangle_bounds as rectangle,
-        subtract_cylinder, subtract_prism, union_cylinder,
+        stadium_ring, subtract_cylinder, subtract_prism, union_cylinder,
     },
 };
 use boardstudio_contracts::{
@@ -630,60 +630,6 @@ fn planar_multi_ring_step_round_trips_and_qualifies() {
     }
 }
 
-fn stadium_channel_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: bool) -> ExactRing {
-    let radius = width / 2.0;
-    if !rounded {
-        return exact_rect(
-            cx - length / 2.0,
-            cy - radius,
-            cx + length / 2.0,
-            cy + radius,
-        );
-    }
-    let half_straight = ((length - width) / 2.0).max(0.0);
-    let c_neg = Vec2 {
-        x: cx - half_straight,
-        y: cy,
-    };
-    let c_pos = Vec2 {
-        x: cx + half_straight,
-        y: cy,
-    };
-    let p0 = Vec2 {
-        x: c_neg.x,
-        y: cy + radius,
-    };
-    let p1 = Vec2 {
-        x: c_neg.x,
-        y: cy - radius,
-    };
-    let p2 = Vec2 {
-        x: c_pos.x,
-        y: cy - radius,
-    };
-    let p3 = Vec2 {
-        x: c_pos.x,
-        y: cy + radius,
-    };
-    ExactRing {
-        start: p0,
-        segments: vec![
-            RingSegment::Arc {
-                end: p1,
-                center: c_neg,
-                ccw: true,
-            },
-            RingSegment::Line { end: p2 },
-            RingSegment::Arc {
-                end: p3,
-                center: c_pos,
-                ccw: true,
-            },
-            RingSegment::Line { end: p0 },
-        ],
-    }
-}
-
 fn ops_body_ir(
     id: &str,
     role: boardstudio_contracts::BodyRole,
@@ -834,7 +780,7 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
         });
         b_ops.push(BodyOp::SubtractPrism {
             id: "magnet-rail-lower:0".into(),
-            ring: stadium_channel_ring(60., 6.1, 40., 3.2, rounded),
+            ring: stadium_ring(60., 6.1, 40., 3.2, rounded),
             z_min: -0.4,
             z_max: 1.7,
             semantic: Some(FeatureSemantic::MagnetRail),
@@ -848,7 +794,7 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
         let mut t_ops = top_shell();
         t_ops.push(BodyOp::SubtractPrism {
             id: "magnet-rail-upper:0".into(),
-            ring: stadium_channel_ring(60., 6.1, 40., 3.2, rounded),
+            ring: stadium_ring(60., 6.1, 40., 3.2, rounded),
             z_min: 1.7,
             z_max: 3.8,
             semantic: Some(FeatureSemantic::MagnetRail),

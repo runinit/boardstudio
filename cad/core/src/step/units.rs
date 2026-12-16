@@ -1,11 +1,10 @@
 mod decode;
 pub(super) mod precision;
-use super::records::Matrix4;
+use super::records::{Matrix4, SourceRecords};
 use cgmath::SquareMatrix;
 pub(in crate::step) use decode::decode_step_bytes;
 use decode::{
-    UnitKind, checked_records, entity_ref, is_shape_representation_kind, list_params,
-    unit_factor_mm, unit_kind,
+    UnitKind, entity_ref, is_shape_representation_kind, list_params, unit_factor_mm, unit_kind,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -32,21 +31,13 @@ fn resolve_mm_per_unit(step: &str) -> Result<f64, String> {
 #[cfg(test)]
 fn resolve_mm_per_unit_by_representation(step: &str) -> Result<HashMap<u64, f64>, String> {
     let exchange = parser::parse(step).map_err(|error| format!("STEP AST parse: {error}"))?;
-    length_factors(&exchange)
+    length_factors(&super::records::source_records(&exchange)?)
 }
 
-pub(super) fn length_factors(exchange: &Exchange) -> Result<HashMap<u64, f64>, String> {
-    if exchange.data.len() != 1 {
-        return Err(format!(
-            "unit resolver requires exactly one DATA section, got {}",
-            exchange.data.len()
-        ));
-    }
-    let records = checked_records(exchange)?;
-
+pub(super) fn length_factors(records: &SourceRecords<'_>) -> Result<HashMap<u64, f64>, String> {
     let mut assignments = HashMap::<u64, Vec<u64>>::new();
     let mut units = HashMap::<u64, f64>::new();
-    for (id, entity_records) in &records {
+    for (id, entity_records) in records {
         let assignment_records = entity_records
             .iter()
             .filter(|record| record.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT")
@@ -97,7 +88,7 @@ pub(super) fn length_factors(exchange: &Exchange) -> Result<HashMap<u64, f64>, S
         }
     }
     let mut representation_contexts = Vec::new();
-    for (id, entity_records) in &records {
+    for (id, entity_records) in records {
         for record in entity_records {
             if is_shape_representation_kind(&record.name) {
                 let params = match &record.parameter {
@@ -120,7 +111,7 @@ pub(super) fn length_factors(exchange: &Exchange) -> Result<HashMap<u64, f64>, S
         return Err("no typed shape representation contexts found".into());
     }
 
-    let mut resolved = Vec::new();
+    let mut resolved = HashMap::new();
     for (representation_id, context_id) in representation_contexts {
         let context_entity = records.get(&context_id).ok_or_else(|| {
             format!(
@@ -161,33 +152,24 @@ pub(super) fn length_factors(exchange: &Exchange) -> Result<HashMap<u64, f64>, S
         }
         let Some(unit_id) = length_ids.first().copied() else {
             // A missing length assignment means coordinates are already millimetres.
-            resolved.push((representation_id, context_id, 0, 1.0));
+            resolved.insert(representation_id, 1.0);
             continue;
         };
         let factor = if let Some(factor) = units.get(&unit_id) {
             *factor
         } else {
             let mut stack = HashSet::new();
-            let factor = unit_factor_mm(unit_id, &records, &mut stack)?;
+            let factor = unit_factor_mm(unit_id, records, &mut stack)?;
             units.insert(unit_id, factor);
             factor
         };
-        resolved.push((representation_id, context_id, unit_id, factor));
+        resolved.insert(representation_id, factor);
     }
 
-    Ok(resolved
-        .into_iter()
-        .map(|(representation_id, _, _, factor)| (representation_id, factor))
-        .collect())
+    Ok(resolved)
 }
 
 pub(super) fn representation_items(exchange: &Exchange) -> Result<HashMap<u64, Vec<u64>>, String> {
-    if exchange.data.len() != 1 {
-        return Err(format!(
-            "representation item resolver requires exactly one DATA section, got {}",
-            exchange.data.len()
-        ));
-    }
     let mut item_lists = HashMap::new();
     for instance in &exchange.data[0].entities {
         let (id, entity_records) = match instance {
@@ -260,13 +242,19 @@ pub fn solid_representation_units(
     Ok(result)
 }
 
-pub fn validate_placement_matrix(matrix: Matrix4) -> Result<(), String> {
-    let values = [
+pub(super) fn placement_columns(matrix: Matrix4) -> [f64; 16] {
+    [
         matrix.x.x, matrix.x.y, matrix.x.z, matrix.x.w, matrix.y.x, matrix.y.y, matrix.y.z,
         matrix.y.w, matrix.z.x, matrix.z.y, matrix.z.z, matrix.z.w, matrix.w.x, matrix.w.y,
         matrix.w.z, matrix.w.w,
-    ];
-    if values.iter().any(|value| !value.is_finite()) {
+    ]
+}
+
+pub fn validate_placement_matrix(matrix: Matrix4) -> Result<(), String> {
+    if placement_columns(matrix)
+        .iter()
+        .any(|value| !value.is_finite())
+    {
         return Err("non-finite placement matrix".into());
     }
     let determinant = matrix.determinant();

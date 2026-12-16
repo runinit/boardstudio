@@ -347,13 +347,11 @@ fn context_links(records: &SourceRecords<'_>) -> HashMap<u64, usize> {
 }
 
 pub(super) fn occurrences(
-    records: &SourceRecords<'_>,
     scene: &scene::Scene<'_>,
-    items: &HashMap<u64, Vec<u64>>,
-    representation_units: &HashMap<u64, f64>,
     source_ids: &HashSet<u64>,
 ) -> Result<Vec<(u64, Matrix4<f64>, u64)>, String> {
-    let graph = graph(records, items)?;
+    let records = scene.records;
+    let graph = graph(records, scene.items)?;
     let standalone = graph.nodes.is_empty()
         && entities_named(records, "PRODUCT_DEFINITION_SHAPE").is_empty()
         && source_ids.is_empty();
@@ -365,21 +363,21 @@ pub(super) fn occurrences(
         &occurrence_pds_links(records)?,
         &context_links(records),
     )?;
-    let mut instances = Vec::new();
+    let mut path = HashSet::new();
     let mut traversed = HashSet::new();
     let mut budget = OccurrenceBudget::default();
     if standalone {
         for root in scene.roots()? {
-            instances.extend(scene.instances(root, Matrix4::identity(), &mut budget)?);
+            scene.walk(root, Matrix4::identity(), &mut path, &mut budget)?;
         }
     } else {
-        let factor = |node: usize| -> Result<f64, String> {
-            let representation = graph.nodes[node].representation;
-            representation_units
-                .get(&representation)
-                .copied()
-                .ok_or_else(|| format!("representation #{representation} lacks a resolved unit"))
-        };
+        let factor =
+            |node: usize| -> Result<f64, String> {
+                let representation = graph.nodes[node].representation;
+                scene.units.get(&representation).copied().ok_or_else(|| {
+                    format!("representation #{representation} lacks a resolved unit")
+                })
+            };
         for top in (0..graph.nodes.len()).filter(|node| graph.nodes[*node].parents == 0) {
             // Pre-order walk over every path prefix: (node, placement, path length).
             let mut stack = vec![(top, Matrix4::identity(), 0usize)];
@@ -388,11 +386,12 @@ pub(super) fn occurrences(
                 for _ in 0..depth {
                     budget.traverse()?;
                 }
-                instances.extend(scene.instances(
+                scene.walk(
                     graph.nodes[node].representation,
                     transform,
+                    &mut path,
                     &mut budget,
-                )?);
+                )?;
                 for &edge in graph.nodes[node].edges.iter().rev() {
                     traversed.insert(edge);
                     let child = graph.edges[edge].child;
@@ -410,5 +409,5 @@ pub(super) fn occurrences(
     }
     validate_assembly_completeness(source_ids.len(), graph.edges.len(), traversed.len())?;
     scene.require_complete_mappings(&budget.seen_mappings)?;
-    Ok(instances)
+    Ok(budget.instances)
 }

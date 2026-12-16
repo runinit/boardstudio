@@ -2,7 +2,7 @@ use js_sys::{Float32Array, Object, Reflect, Uint8Array};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct MeshData {
     pub(crate) positions: Vec<f32>,
     pub(crate) normals: Vec<f32>,
@@ -24,6 +24,7 @@ pub(crate) struct CaseResultData {
     pub(crate) revision: u64,
     pub(crate) step: Vec<u8>,
     pub(crate) mesh: MeshData,
+    /// STEP-only results omit both the legacy mesh and per-body payloads.
     pub(crate) bodies: Option<Vec<BodyMeshData>>,
 }
 
@@ -47,7 +48,17 @@ pub(crate) fn set(target: &Object, key: &str, value: &JsValue) -> Result<(), JsV
     Ok(())
 }
 
-fn set_edge_arrays(value: &Object, mesh: &MeshData) -> Result<(), JsValue> {
+fn set_mesh(value: &Object, mesh: &MeshData) -> Result<(), JsValue> {
+    set(
+        value,
+        "positions",
+        &Float32Array::from(mesh.positions.as_slice()),
+    )?;
+    set(
+        value,
+        "normals",
+        &Float32Array::from(mesh.normals.as_slice()),
+    )?;
     // Both halves travel together (or both stay omitted); an empty pair is a
     // valid "precomputed: 0 feature edges" signal.
     if let (Some(starts), Some(ends)) = (mesh.edge_starts.as_ref(), mesh.edge_ends.as_ref()) {
@@ -59,17 +70,7 @@ fn set_edge_arrays(value: &Object, mesh: &MeshData) -> Result<(), JsValue> {
 
 pub(crate) fn mesh_to_js(mesh: &MeshData) -> Result<JsValue, JsValue> {
     let value = Object::new();
-    set(
-        &value,
-        "positions",
-        &Float32Array::from(mesh.positions.as_slice()),
-    )?;
-    set(
-        &value,
-        "normals",
-        &Float32Array::from(mesh.normals.as_slice()),
-    )?;
-    set_edge_arrays(&value, mesh)?;
+    set_mesh(&value, mesh)?;
     Ok(value.into())
 }
 
@@ -81,25 +82,14 @@ pub(crate) fn case_result_to_js(result: CaseResultData) -> Result<JsValue, JsVal
         &JsValue::from_f64(result.revision as f64),
     )?;
     set(&value, "step", &Uint8Array::from(result.step.as_slice()))?;
-    set(&value, "mesh", &mesh_to_js(&result.mesh)?)?;
-
     if let Some(body_data) = result.bodies {
+        set(&value, "mesh", &mesh_to_js(&result.mesh)?)?;
         let bodies = js_sys::Array::new();
         for body in body_data {
             let value = Object::new();
             set(&value, "id", &JsValue::from_str(&body.id))?;
             set(&value, "name", &JsValue::from_str(&body.name))?;
-            set(
-                &value,
-                "positions",
-                &Float32Array::from(body.mesh.positions.as_slice()),
-            )?;
-            set(
-                &value,
-                "normals",
-                &Float32Array::from(body.mesh.normals.as_slice()),
-            )?;
-            set_edge_arrays(&value, &body.mesh)?;
+            set_mesh(&value, &body.mesh)?;
             bodies.push(&value);
         }
         set(&value, "bodies", &bodies)?;

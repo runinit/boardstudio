@@ -23,10 +23,7 @@ pub fn mesh_imported_step(model: &ImportedStep) -> Result<MeshBuffers, String> {
     if !model.wireframe.is_empty() {
         return Err("STEP source curves require line-capable presentation".into());
     }
-    Ok(MeshBuffers {
-        positions: model.mesh.positions.clone(),
-        normals: model.mesh.normals.clone(),
-    })
+    Ok(model.mesh.clone())
 }
 
 pub fn import_step(bytes: Vec<u8>) -> Result<ImportedStep, String> {
@@ -60,21 +57,7 @@ fn import(bytes: Vec<u8>, options: StepImportOptions) -> Result<ImportedStep, St
     };
     let exchange = parser::parse(&units::decode_step_bytes(&bytes))
         .map_err(|error| format!("source AST: {error}"))?;
-    if exchange.data.len() != 1 {
-        return Err("STEP input requires exactly one DATA section".into());
-    }
-    let precision = units::precision::resolve(&exchange)?;
-    let representation_units = units::length_factors(&exchange)?;
-    let shape_items = units::representation_items(&exchange)?;
-    cadmpeg::build(
-        bytes,
-        exchange,
-        shape_items,
-        representation_units,
-        precision,
-        options,
-        deflection_mm,
-    )
+    cadmpeg::build(bytes, exchange, options, deflection_mm)
 }
 
 #[cfg(test)]

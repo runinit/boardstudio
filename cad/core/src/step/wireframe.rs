@@ -1,33 +1,22 @@
 //! Finite source LINE presentation, kept separate from surface triangles.
 use super::assembly;
 use super::records::{
-    Matrix4, SourceRecords, named_record, parameters as record_parameters, reference,
-    simple_record, source_records,
+    Matrix4, SourceRecords, named_record, parameters as record_parameters, reference, simple_record,
 };
 use super::units;
 use super::units::precision::StepPrecision;
 use crate::layered::brep::{Point3, Vector3};
 use cgmath::{InnerSpace, Transform};
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{Exchange, Parameter};
+use step_p21::ast::Parameter;
 
 // The original typed point/vector frame and scalar trim are retained. An
 // endpoint-pair line would lose that frame when q - p cancels at a large origin.
-#[derive(Clone)]
 struct SourceLine {
-    _basis_id: u64,
+    basis_id: u64,
     _interval: (f64, f64),
     _sense_agreement: bool,
     endpoints: [Point3; 2],
-}
-
-struct CurveOccurrence {
-    _curve_id: u64,
-    _set_id: u64,
-    _representation_id: u64,
-    _mm_per_unit: f64,
-    _placement: Matrix4,
-    _declared_uncertainty_mm: Option<f64>,
 }
 
 /// Source identity and composed placement for one finite line occurrence.
@@ -51,40 +40,7 @@ pub struct StepLinePresentation<'a> {
 
 impl StepLinePresentation<'_> {
     pub fn occurrences(&self) -> impl ExactSizeIterator<Item = StepLineOccurrence> + '_ {
-        self.wireframe
-            .occurrences
-            .iter()
-            .enumerate()
-            .map(|(index, occurrence)| {
-                let placement = occurrence._placement;
-                StepLineOccurrence {
-                    line_occurrence_index: index,
-                    trimmed_curve_id: occurrence._curve_id,
-                    source_line_id: self.wireframe._definitions[&occurrence._curve_id]._basis_id,
-                    curve_set_id: occurrence._set_id,
-                    representation_id: occurrence._representation_id,
-                    source_unit_to_mm: occurrence._mm_per_unit,
-                    placement_f64: [
-                        placement.x.x,
-                        placement.x.y,
-                        placement.x.z,
-                        placement.x.w,
-                        placement.y.x,
-                        placement.y.y,
-                        placement.y.z,
-                        placement.y.w,
-                        placement.z.x,
-                        placement.z.y,
-                        placement.z.z,
-                        placement.z.w,
-                        placement.w.x,
-                        placement.w.y,
-                        placement.w.z,
-                        placement.w.w,
-                    ],
-                    declared_uncertainty_mm: occurrence._declared_uncertainty_mm,
-                }
-            })
+        self.wireframe.occurrences.iter().cloned()
     }
 
     pub fn segments_mm(&self) -> impl ExactSizeIterator<Item = [[f64; 3]; 2]> + '_ {
@@ -111,11 +67,10 @@ enum CurveSetMember {
 /// Retained source data; delivery borrows a view without exposing its storage.
 #[derive(Default)]
 pub(super) struct Wireframe {
-    _definitions: HashMap<u64, SourceLine>,
     _members: HashMap<u64, CurveSetMember>,
     _sets: HashMap<u64, Vec<u64>>,
     retained_ids: HashSet<u64>,
-    occurrences: Vec<CurveOccurrence>,
+    occurrences: Vec<StepLineOccurrence>,
     segments: Vec<[Point3; 2]>,
     points: Vec<Point3>,
     render_positions: Vec<[f32; 3]>,
@@ -128,13 +83,12 @@ impl Wireframe {
     }
 
     pub(super) fn build(
-        exchange: &Exchange,
+        records: &SourceRecords<'_>,
         occurrences: &[(u64, Matrix4, u64)],
         units: &HashMap<u64, f64>,
         precision: &[StepPrecision],
     ) -> Result<Self, String> {
-        let records = source_records(exchange);
-        let curve_sets = assembly::curve_sets(&records);
+        let curve_sets = assembly::curve_sets(records);
         if curve_sets.is_empty() && occurrences.is_empty() {
             return Ok(Self::default());
         }
@@ -148,7 +102,7 @@ impl Wireframe {
                 return Err("invalid wireframe representation unit".into());
             }
             if !result._sets.contains_key(set_id) {
-                result.retain_curve_set(&records, *set_id)?;
+                result.retain_curve_set(records, *set_id)?;
             }
             let owner = precision
                 .iter()
@@ -189,9 +143,6 @@ impl Wireframe {
             {
                 let member = curve_set_member(records, curve_id)
                     .map_err(|error| format!("source curve #{curve_id}: {error}"))?;
-                if let CurveSetMember::Line(line) = &member {
-                    self._definitions.insert(curve_id, line.clone());
-                }
                 entry.insert(member);
             }
             ids.push(curve_id);
@@ -216,13 +167,15 @@ impl Wireframe {
                     let endpoints = line.endpoints.map(|p| world.transform_point(p));
                     let rendered = render_segment(endpoints)?;
                     let index = self.occurrences.len();
-                    self.occurrences.push(CurveOccurrence {
-                        _curve_id: *curve_id,
-                        _set_id: set_id,
-                        _representation_id: representation_id,
-                        _mm_per_unit: factor,
-                        _placement: placement,
-                        _declared_uncertainty_mm: uncertainty,
+                    self.occurrences.push(StepLineOccurrence {
+                        line_occurrence_index: index,
+                        trimmed_curve_id: *curve_id,
+                        source_line_id: line.basis_id,
+                        curve_set_id: set_id,
+                        representation_id,
+                        source_unit_to_mm: factor,
+                        placement_f64: units::placement_columns(placement),
+                        declared_uncertainty_mm: uncertainty,
                     });
                     self.segments.push(endpoints);
                     self.render_positions.extend(rendered);
@@ -353,7 +306,7 @@ fn source_line(records: &SourceRecords<'_>, id: u64) -> Result<SourceLine, Strin
         return Err("nonfinite or zero-extent source LINE trim".into());
     }
     Ok(SourceLine {
-        _basis_id: basis_id,
+        basis_id,
         _interval: interval,
         _sense_agreement: sense,
         endpoints,

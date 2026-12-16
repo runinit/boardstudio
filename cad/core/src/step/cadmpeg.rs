@@ -15,7 +15,6 @@ use super::types::{
     fallback_triangle_has_representable_area, push_render_degraded_triangle, repair_allowance,
 };
 use super::units;
-use super::units::precision::StepPrecision;
 use super::wireframe;
 use crate::layered::brep::Point3;
 use crate::mesh::MeshBuffers;
@@ -372,28 +371,28 @@ fn map_decoded_faces(
 pub(super) fn build(
     bytes: Vec<u8>,
     exchange: Exchange,
-    items: HashMap<u64, Vec<u64>>,
-    factors: HashMap<u64, f64>,
-    precision: Vec<StepPrecision>,
     options: StepImportOptions,
     deflection: f64,
 ) -> Result<ImportedStep, String> {
-    let records = source_records(&exchange);
+    let records = source_records(&exchange)?;
+    let precision = units::precision::resolve(&records)?;
+    let factors = units::length_factors(&records)?;
+    let items = units::representation_items(&exchange)?;
     assembly::validate_pds_definition_targets(&records)?;
     let ids = assembly::solids(&records);
     let solid_set: HashSet<_> = ids.iter().copied().collect();
     units::solid_representation_units(&ids, &items, &factors)?;
-    let scene = scene::Scene::new(&exchange, &items, &factors, &ids);
+    let scene = scene::Scene {
+        records: &records,
+        items: &items,
+        units: &factors,
+        solids: &ids,
+    };
     scene.validate()?;
-    let (instances, curves): (Vec<_>, Vec<_>) = assembly::occurrences(
-        &records,
-        &scene,
-        &items,
-        &factors,
-        &source_occurrence_ids(&exchange),
-    )?
-    .into_iter()
-    .partition(|(id, _, _)| solid_set.contains(id));
+    let (instances, curves): (Vec<_>, Vec<_>) =
+        assembly::occurrences(&scene, &source_occurrence_ids(&exchange))?
+            .into_iter()
+            .partition(|(id, _, _)| solid_set.contains(id));
     if instances.is_empty()
         || ids
             .iter()
@@ -401,7 +400,7 @@ pub(super) fn build(
     {
         return Err("empty or unreferenced exact geometry".into());
     }
-    let wireframe = wireframe::Wireframe::build(&exchange, &curves, &factors, &precision)?;
+    let wireframe = wireframe::Wireframe::build(&records, &curves, &factors, &precision)?;
     let mut retained = solid_set;
     let (closed, shells) = validate_authored_shells(&records, &ids, &mut retained)?;
     let decoded = StepCodec::default()
