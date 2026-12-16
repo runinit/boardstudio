@@ -150,6 +150,13 @@ fn direction_from_battery(centroid: Vec2, battery_at: Vec2) -> Option<Vec2> {
     })
 }
 
+fn perp(dir: Vec2) -> Vec2 {
+    Vec2 {
+        x: -dir.y,
+        y: dir.x,
+    }
+}
+
 fn point_inside_or_near_edge(points: &[Vec2], pt: Vec2, perp: Vec2) -> bool {
     polygon_contains(points, pt)
         || polygon_contains(
@@ -174,10 +181,7 @@ pub fn clip_polygon_to_line(points: &[Vec2], origin: Vec2, dir: Vec2) -> Vec<(f6
     if points.len() < 3 || !origin.is_finite() || !dir.is_finite() {
         return Vec::new();
     }
-    let perp = Vec2 {
-        x: -dir.y,
-        y: dir.x,
-    };
+    let perp = perp(dir);
     let mut hits: Vec<f64> = Vec::new();
     for i in 0..points.len() {
         let a = points[i];
@@ -232,10 +236,7 @@ fn clip_circle_to_line(center: Vec2, radius: f64, origin: Vec2, dir: Vec2) -> Ve
     if !radius.is_finite() || radius <= 0.0 || !center.is_finite() {
         return Vec::new();
     }
-    let perp = Vec2 {
-        x: -dir.y,
-        y: dir.x,
-    };
+    let perp = perp(dir);
     let d = (center.x - origin.x) * perp.x + (center.y - origin.y) * perp.y;
     if d.abs() >= radius - 1e-6 {
         return Vec::new();
@@ -351,10 +352,7 @@ fn inclined_battery_outline_sz(
             z: hz,
         }),
     ];
-    let perp = Vec2 {
-        x: -dir.y,
-        y: dir.x,
-    };
+    let perp = perp(dir);
     let signed_dist = |p: Vec3| (p.x - origin.x) * perp.x + (p.y - origin.y) * perp.y;
     let proj_s = |p: Vec3| (p.x - origin.x) * dir.x + (p.y - origin.y) * dir.y;
 
@@ -771,10 +769,7 @@ pub fn project_battery_section(
                 }
             }
         } else if relevant_to_battery && off_cut_seen.insert((cand.id.clone(), cand.role)) {
-            let perp = Vec2 {
-                x: -direction.y,
-                y: direction.x,
-            };
+            let perp = perp(direction);
             let plane_dist = ((cand.centroid.x - origin.x) * perp.x
                 + (cand.centroid.y - origin.y) * perp.y)
                 .abs();
