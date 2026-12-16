@@ -71,10 +71,10 @@ fn wasm_constraint_depth_boundary_is_conservative() {
         document["constraints"] = json!(
             (0..count.saturating_sub(1))
                 .map(|index| json!({
-                    "kind": "offset", "id": format!("c{index:05}"),
-                    "sourcePartId": format!("p{:05}", index + 1),
-                    "targetPartId": format!("p{index:05}"),
-                    "offset": {"x": 10.0, "y": 0.0}, "rotation": 0.0
+                    "kind": "framed", "id": format!("c{index:05}"),
+                    "source": {"kind": "part", "partId": format!("p{:05}", index + 1)},
+                    "target": {"kind": "part", "partId": format!("p{index:05}")},
+                    "relation": {"kind": "offset", "offset": {"x": 10.0, "y": 0.0}, "rotation": 0.0}
                 }))
                 .collect::<Vec<_>>()
         );

@@ -201,11 +201,15 @@ fn offset_constrained_key_moves_its_companions_and_keeps_constraint() {
     let (mut engine, before) = constraint_source_fixture();
     let after = edit(&mut engine, &before, move_key("matrix/main/r0c0", 7.0, 9.0));
     assert_companions_follow(&before, &after);
-    let Constraint::Offset { offset, .. } = after.constraints[0] else {
+    let Constraint::Framed {
+        relation: ConstraintRelation::Offset { offset, .. },
+        ..
+    } = &after.constraints[0]
+    else {
         panic!("expected offset constraint")
     };
-    assert_eq!(offset, Vec2 { x: 7.0, y: 9.0 });
-    assert_eq!(after.matrices[0].cells[0].offset, Some(offset));
+    assert_eq!(*offset, Vec2 { x: 7.0, y: 9.0 });
+    assert_eq!(after.matrices[0].cells[0].offset, Some(*offset));
 }
 
 fn constraint_source_fixture() -> (CoreEngine, ProjectDoc) {
@@ -319,12 +323,18 @@ fn constrained_key_propagation_respects_companions_own_constraint() {
     fixed.id = "fixed".into();
     fixed.reference = "FIXED".into();
     doc.parts.push(fixed);
-    doc.constraints.push(Constraint::Offset {
+    doc.constraints.push(Constraint::Framed {
         id: "diode-fixed".into(),
-        source_part_id: "fixed".into(),
-        target_part_id: "matrix/main/r0c0/diode".into(),
-        offset: Vec2 { x: 2.0, y: 5.0 },
-        rotation: 0.0,
+        source: ConstraintEndpoint::Part {
+            part_id: "fixed".into(),
+        },
+        target: ConstraintEndpoint::Part {
+            part_id: "matrix/main/r0c0/diode".into(),
+        },
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 2.0, y: 5.0 },
+            rotation: 0.0,
+        },
     });
     let mut engine = CoreEngine::new();
     let before = scene(engine.open(doc));

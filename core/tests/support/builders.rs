@@ -2,11 +2,15 @@
 
 use boardstudio_core::CoreEngine;
 use boardstudio_core::model::{
-    ColumnLayout, Constraint, EditOperation, Matrix, MatrixAssembly, MatrixCell,
-    MechanicalCriticalFit, MechanicalHardwareSpecification, MechanicalOpening,
-    MechanicalOpeningVertex, Mount, MountKind, Operation, OutlineFeature, Position, ProjectDoc,
-    RowLayout, SceneDelta, Vec2,
+    ColumnLayout, Constraint, ConstraintEndpoint, ConstraintRelation, EditOperation, Matrix,
+    MatrixAssembly, MatrixCell, MechanicalCriticalFit, MechanicalHardwareSpecification,
+    MechanicalOpening, MechanicalOpeningVertex, Mount, MountKind, Operation, OutlineFeature,
+    Position, ProjectDoc, RowLayout, SceneDelta, Vec2,
 };
+
+fn part_endpoint(id: &str) -> ConstraintEndpoint {
+    ConstraintEndpoint::Part { part_id: id.into() }
+}
 use serde_json::{Value, json};
 
 pub(crate) fn rect(id: &str, center: Vec2, size: Vec2, operation: Operation) -> OutlineFeature {
@@ -73,12 +77,14 @@ pub(crate) fn offset_constraint(
     x: f64,
     y: f64,
 ) -> Constraint {
-    Constraint::Offset {
+    Constraint::Framed {
         id: id.into(),
-        source_part_id: source_part_id.into(),
-        target_part_id: target_part_id.into(),
-        offset: Vec2 { x, y },
-        rotation: 0.0,
+        source: part_endpoint(source_part_id),
+        target: part_endpoint(target_part_id),
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x, y },
+            rotation: 0.0,
+        },
     }
 }
 
@@ -415,12 +421,14 @@ pub(crate) fn companion_fixture() -> (CoreEngine, SceneDelta, ProjectDoc) {
         ..fixture::cell(0, 0)
     }];
     let (_, mut doc) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
-    doc.constraints.push(Constraint::Offset {
+    doc.constraints.push(Constraint::Framed {
         id: "sensor-anchor".into(),
-        source_part_id: "anchor".into(),
-        target_part_id: "matrix/main/r0c0/sensor".into(),
-        offset: Vec2 { x: 1.0, y: -4.0 },
-        rotation: 0.0,
+        source: part_endpoint("anchor"),
+        target: part_endpoint("matrix/main/r0c0/sensor"),
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 1.0, y: -4.0 },
+            rotation: 0.0,
+        },
     });
     let (mut engine, _, doc) = open_engine(doc);
     let (scene, doc) = commit_edit(

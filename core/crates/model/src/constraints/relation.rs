@@ -1,55 +1,9 @@
-use crate::model::{Constraint, MirrorAxis, Pose2, Vec2};
+use crate::model::{Pose2, Vec2};
 
 pub use crate::model::ConstraintRelation;
 
 /// A directional relation evaluated between the source and target endpoint views.
 impl ConstraintRelation {
-    /// The relation a stored record states, so every record kind is compiled by one path.
-    /// A vertical mirror at `c` is the line through `(c, 0)` heading 90; a horizontal one is
-    /// the line through `(0, c)` heading 0.
-    ///
-    /// Bit-exact against the stored solver: `apply` takes the stored arithmetic for a line whose
-    /// angle is exactly 90 (position `2c - x`, `y` untouched, heading `180 - r`) or exactly 0
-    /// (`x` untouched, `2c - y`, heading `-r`, keeping a zero heading's sign), which is every
-    /// line this compiles. Any other angle uses the general reflection, which is equal to the
-    /// literal reflection only within rounding, and is never produced from a stored record.
-    // `from_legacy` has no production caller yet: the compile-all-records pass and the drag seam land with 114/115.
-    pub fn from_legacy(constraint: &Constraint) -> Self {
-        match constraint {
-            Constraint::Offset {
-                offset, rotation, ..
-            } => Self::Offset {
-                offset: *offset,
-                rotation: *rotation,
-            },
-            Constraint::PartOffset {
-                offset, rotation, ..
-            } => Self::PartOffset {
-                offset: *offset,
-                rotation: *rotation,
-            },
-            Constraint::Mirror {
-                axis, coordinate, ..
-            } => match axis {
-                MirrorAxis::Vertical => Self::MirrorLine {
-                    at: Vec2 {
-                        x: *coordinate,
-                        y: 0.0,
-                    },
-                    angle: 90.0,
-                },
-                MirrorAxis::Horizontal => Self::MirrorLine {
-                    at: Vec2 {
-                        x: 0.0,
-                        y: *coordinate,
-                    },
-                    angle: 0.0,
-                },
-            },
-            Constraint::Framed { relation, .. } => relation.clone(),
-        }
-    }
-
     pub fn apply(&self, source: Pose2) -> Result<Pose2, String> {
         self.validate()?;
         validate_pose(source)?;
@@ -69,7 +23,7 @@ impl ConstraintRelation {
                     rotation: *rotation,
                 },
             ),
-            // Axis-aligned lines keep the stored solver's arithmetic exactly (see `from_legacy`).
+            // Axis-aligned lines keep the stored solver's arithmetic exactly.
             Self::MirrorLine { at, angle } if *angle == 90.0 => Pose2 {
                 at: Vec2 {
                     x: 2.0 * at.x - source.at.x,

@@ -49,12 +49,18 @@ fn fixture() -> (CoreEngine, ProjectDoc) {
     let mut engine = CoreEngine::new();
     let (_, doc) = scene(engine.open(doc));
     let (_, mut doc) = edit(&mut engine, &doc, fixture::set_matrix(matrix()));
-    doc.constraints.push(Constraint::Offset {
+    doc.constraints.push(Constraint::Framed {
         id: "held-key".into(),
-        source_part_id: "matrix/m/r0c1".into(),
-        target_part_id: "matrix/m/r0c1/held".into(),
-        offset: Vec2 { x: 1.0, y: -4.0 },
-        rotation: 0.0,
+        source: ConstraintEndpoint::Part {
+            part_id: "matrix/m/r0c1".into(),
+        },
+        target: ConstraintEndpoint::Part {
+            part_id: "matrix/m/r0c1/held".into(),
+        },
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 1.0, y: -4.0 },
+            rotation: 0.0,
+        },
     });
     let (mut engine, _) = {
         let mut engine = CoreEngine::new();

@@ -34,12 +34,11 @@ fn chain_document(count: usize, with_board: bool) -> Value {
     let constraints: Vec<Value> = (0..count.saturating_sub(1))
         .map(|index| {
             json!({
-                "kind": "offset",
+                "kind": "framed",
                 "id": format!("c{index:05}"),
-                "sourcePartId": format!("p{:05}", index + 1),
-                "targetPartId": format!("p{index:05}"),
-                "offset": {"x": 10.0, "y": 0.0},
-                "rotation": 0.0
+                "source": {"kind": "part", "partId": format!("p{:05}", index + 1)},
+                "target": {"kind": "part", "partId": format!("p{index:05}")},
+                "relation": {"kind": "offset", "offset": {"x": 10.0, "y": 0.0}, "rotation": 0.0}
             })
         })
         .collect();
@@ -102,8 +101,10 @@ fn at_budget_open_succeeds_and_an_edit_above_budget_is_refused_atomically() {
             "kind":"edit","id":"deep-edit","command":{
                 "baseRevision":1,"transactionId":"deep-edit","phase":"commit","targetIds":["extra"],
                 "operation":{"kind":"set-constraint","constraint":{
-                    "kind":"offset","id":"deep","sourcePartId":"p00000","targetPartId":"extra",
-                    "offset":{"x":10,"y":0},"rotation":0
+                    "kind":"framed","id":"deep",
+                    "source":{"kind":"part","partId":"p00000"},
+                    "target":{"kind":"part","partId":"extra"},
+                    "relation":{"kind":"offset","offset":{"x":10,"y":0},"rotation":0}
                 }}
             }
         }),
@@ -167,9 +168,10 @@ fn cycle_detection_keeps_precedence_over_the_depth_budget() {
     let mut document = chain_document(count, false);
     let constraints = document["constraints"].as_array_mut().unwrap();
     constraints.push(json!({
-        "kind":"offset","id":"cycle","sourcePartId":format!("p{:05}", 0),
-        "targetPartId":format!("p{:05}", count - 1),
-        "offset":{"x":10,"y":0},"rotation":0
+        "kind":"framed","id":"cycle",
+        "source":{"kind":"part","partId":format!("p{:05}", 0)},
+        "target":{"kind":"part","partId":format!("p{:05}", count - 1)},
+        "relation":{"kind":"offset","offset":{"x":10,"y":0},"rotation":0}
     }));
     let mut engine = CoreEngine::new();
     let reply = open(&mut engine, "cycle", &document);

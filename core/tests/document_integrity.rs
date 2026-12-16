@@ -29,8 +29,10 @@ fn baseline() -> Value {
     }]);
     document["nets"] = json!([{"id":"net","name":"Net","pins":[]}]);
     document["constraints"] = json!([{
-        "kind":"offset","id":"constraint","sourcePartId":"a","targetPartId":"b",
-        "offset":{"x":19,"y":0},"rotation":0
+        "kind":"framed","id":"constraint",
+        "source":{"kind":"part","partId":"a"},
+        "target":{"kind":"part","partId":"b"},
+        "relation":{"kind":"offset","offset":{"x":19,"y":0},"rotation":0}
     }]);
     document
 }
@@ -777,8 +779,10 @@ fn anchor_keys_stay_free_of_constraints_and_self_anchors_are_refused() {
         rename_id(&mut constrained, old, new);
     }
     constrained["constraints"] = json!([{
-        "kind":"offset","id":"constraint","sourcePartId":"matrix/matrix/r0c0",
-        "targetPartId":"matrix/matrix/r0c1","offset":{"x":19,"y":0},"rotation":0
+        "kind":"framed","id":"constraint",
+        "source":{"kind":"part","partId":"matrix/matrix/r0c0"},
+        "target":{"kind":"part","partId":"matrix/matrix/r0c1"},
+        "relation":{"kind":"offset","offset":{"x":19,"y":0},"rotation":0}
     }]);
     let mut itself = document.clone();
     itself["matrices"][1]["anchor"] = json!({"matrixId": "second", "row": 0, "column": 0});

@@ -22,18 +22,14 @@ pub fn driving_constraint<'a>(
     let authority = endpoints::authoritative_part(doc, part_id).to_owned();
     let mut driving = None;
     for constraint in &doc.constraints {
-        let owns_authority = match constraint {
-            Constraint::Framed {
-                id, source, target, ..
-            } => {
-                // Stored framed endpoints are authored bindings. Validate them against the live
-                // correspondence instead of silently inferring a replacement from visible IDs.
-                endpoints::resolve_endpoint(doc, id, Side::Source, source)?;
-                let resolved_target = endpoints::resolve_endpoint(doc, id, Side::Target, target)?;
-                resolved_target.authoritative_id == authority
-            }
-            _ => endpoints::authoritative_part(doc, constraint.target()) == authority,
-        };
+        let Constraint::Framed {
+            id, source, target, ..
+        } = constraint;
+        // Stored framed endpoints are authored bindings. Validate them against the live
+        // correspondence instead of silently inferring a replacement from visible IDs.
+        endpoints::resolve_endpoint(doc, id, Side::Source, source)?;
+        let resolved_target = endpoints::resolve_endpoint(doc, id, Side::Target, target)?;
+        let owns_authority = resolved_target.authoritative_id == authority;
         if owns_authority && driving.replace(constraint).is_some() {
             return Err(multiple_constraints(&authority));
         }

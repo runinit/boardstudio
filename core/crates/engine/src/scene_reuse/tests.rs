@@ -420,12 +420,18 @@ fn anchored_drag_preview_does_not_rewrite_accepted_spread() {
         stagger: 32.0,
         ..Default::default()
     });
-    document.constraints.push(Constraint::Offset {
+    document.constraints.push(Constraint::Framed {
         id: "controller-dependent".into(),
-        source_part_id: "main/U1".into(),
-        target_part_id: "main/SW2".into(),
-        offset: Vec2 { x: 18.0, y: 0.0 },
-        rotation: 0.0,
+        source: ConstraintEndpoint::Part {
+            part_id: "main/U1".into(),
+        },
+        target: ConstraintEndpoint::Part {
+            part_id: "main/SW2".into(),
+        },
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 18.0, y: 0.0 },
+            rotation: 0.0,
+        },
     });
     document.outline.push(OutlineFeature::Rect {
         id: "controller-cutout".into(),

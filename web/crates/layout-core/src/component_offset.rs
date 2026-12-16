@@ -2,7 +2,7 @@
 //! drafts a part's constraint form shows, and the position-commit rules. Compiled natively
 //! so the rules are tested under `cargo test`.
 
-use boardstudio_model::model::{Constraint, ConstraintRelation, MirrorAxis, OffsetAxes, Vec2};
+use boardstudio_model::model::{Constraint, ConstraintRelation, OffsetAxes, Vec2};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardPartChoice {
@@ -16,7 +16,6 @@ pub struct BoardPartChoice {
 pub enum LayoutConstraintValues {
     Offset { offset: Vec2, rotation: f64 },
     PartOffset { offset: Vec2, rotation: f64 },
-    Mirror { axis: MirrorAxis, coordinate: f64 },
     Framed { relation: ConstraintRelation },
 }
 
@@ -29,24 +28,16 @@ impl LayoutConstraintValues {
             Self::PartOffset { offset, rotation } => {
                 ConstraintRelation::PartOffset { offset, rotation }
             }
-            Self::Mirror { axis, coordinate } => match axis {
-                MirrorAxis::Vertical => ConstraintRelation::MirrorLine {
-                    at: Vec2 {
-                        x: coordinate,
-                        y: 0.0,
-                    },
-                    angle: 90.0,
-                },
-                MirrorAxis::Horizontal => ConstraintRelation::MirrorLine {
-                    at: Vec2 {
-                        x: 0.0,
-                        y: coordinate,
-                    },
-                    angle: 0.0,
-                },
-            },
         };
         Self::Framed { relation }
+    }
+
+    /// The framed relation this draft carries.
+    pub fn relation(self) -> ConstraintRelation {
+        match self.framed() {
+            Self::Framed { relation } => relation,
+            _ => unreachable!("framing always yields a framed relation"),
+        }
     }
 }
 
@@ -96,10 +87,10 @@ pub struct OffsetDrafts {
     pub rotation: String,
 }
 
-/// The drafts for `part_id` given the constraint that drives it, if any. A saved Framed
-/// constraint keeps its endpoint source, even when that part is on the paired board. A legacy
-/// constraint with an off-board source falls back to the first other part. Saved offset axes
-/// and numbers are preserved; otherwise axes follow the source and numbers are zero.
+/// The drafts for `part_id` given the constraint that drives it, if any. A saved framed
+/// constraint keeps its endpoint source, even when that part is on the paired board.
+/// Saved offset axes and numbers are preserved; otherwise axes follow the source
+/// and numbers are zero.
 pub fn offset_drafts(
     constraint: Option<&Constraint>,
     board_parts: &[BoardPartChoice],
@@ -160,27 +151,37 @@ mod tests {
     use super::*;
     use boardstudio_model::model::ConstraintEndpoint;
 
+    fn part_endpoint(id: &str) -> ConstraintEndpoint {
+        ConstraintEndpoint::Part { part_id: id.into() }
+    }
+
     fn offsets() -> (Constraint, Constraint, Constraint) {
-        let board = Constraint::Offset {
+        let board = Constraint::Framed {
             id: "c".into(),
-            source_part_id: "a".into(),
-            target_part_id: "b".into(),
-            offset: Vec2 { x: 1.0, y: -4.0 },
-            rotation: 5.0,
+            source: part_endpoint("a"),
+            target: part_endpoint("b"),
+            relation: ConstraintRelation::Offset {
+                offset: Vec2 { x: 1.0, y: -4.0 },
+                rotation: 5.0,
+            },
         };
-        let part = Constraint::PartOffset {
+        let part = Constraint::Framed {
             id: "c".into(),
-            source_part_id: "a".into(),
-            target_part_id: "b".into(),
-            offset: Vec2 { x: 1.0, y: -4.0 },
-            rotation: 5.0,
+            source: part_endpoint("a"),
+            target: part_endpoint("b"),
+            relation: ConstraintRelation::PartOffset {
+                offset: Vec2 { x: 1.0, y: -4.0 },
+                rotation: 5.0,
+            },
         };
-        let mirror = Constraint::Mirror {
+        let mirror = Constraint::Framed {
             id: "m".into(),
-            source_part_id: "a".into(),
-            target_part_id: "b".into(),
-            axis: MirrorAxis::Vertical,
-            coordinate: 0.0,
+            source: part_endpoint("a"),
+            target: part_endpoint("b"),
+            relation: ConstraintRelation::MirrorLine {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                angle: 90.0,
+            },
         };
         (board, part, mirror)
     }
@@ -273,20 +274,20 @@ mod tests {
     }
 
     #[test]
-    fn a_mirror_constraint_or_an_off_board_source_shows_the_default_and_zeros() {
+    fn a_framed_mirror_keeps_its_source_and_shows_the_default_and_zeros() {
         let (_, _, mirror) = offsets();
         assert_eq!(
             offset_drafts(Some(&mirror), &board(), "diode"),
-            zero_drafts("key", OffsetAxes::Part)
+            zero_drafts("a", OffsetAxes::Board)
         );
-        // `a` is not on this board, so the form falls back to the first other part.
+        // A framed source is kept even when it is not on this board.
         let (off_board, _, _) = offsets();
         let drafts = offset_drafts(Some(&off_board), &board(), "key");
-        assert_eq!(drafts.source_part_id, "diode");
+        assert_eq!(drafts.source_part_id, "a");
         assert_eq!(
             drafts,
             OffsetDrafts {
-                source_part_id: "diode".into(),
+                source_part_id: "a".into(),
                 axes: OffsetAxes::Board,
                 offset_x: "1".into(),
                 offset_y: "-4".into(),
@@ -296,12 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn an_off_board_part_offset_keeps_saved_axes_instead_of_the_fallback_default() {
+    fn an_off_board_framed_part_offset_keeps_its_source_and_saved_axes() {
         let (_, off_board, _) = offsets();
         assert_eq!(
             offset_drafts(Some(&off_board), &board(), "key"),
             OffsetDrafts {
-                source_part_id: "diode".into(),
+                source_part_id: "a".into(),
                 axes: OffsetAxes::Part,
                 offset_x: "1".into(),
                 offset_y: "-4".into(),
@@ -354,14 +355,13 @@ mod tests {
                 rotation: 7.0
             }
         );
-        for (axis, at, angle) in [
-            (MirrorAxis::Vertical, Vec2 { x: 4.5, y: 0.0 }, 90.0),
-            (MirrorAxis::Horizontal, Vec2 { x: 0.0, y: 4.5 }, 0.0),
+        for (at, angle) in [
+            (Vec2 { x: 4.5, y: 0.0 }, 90.0),
+            (Vec2 { x: 0.0, y: 4.5 }, 0.0),
         ] {
             assert_eq!(
-                LayoutConstraintValues::Mirror {
-                    axis,
-                    coordinate: 4.5
+                LayoutConstraintValues::Framed {
+                    relation: ConstraintRelation::MirrorLine { at, angle }
                 }
                 .framed(),
                 LayoutConstraintValues::Framed {

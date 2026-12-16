@@ -1,6 +1,6 @@
 use crate::common::pose_at;
 use boardstudio_model::constraints::relation::*;
-use boardstudio_model::model::{Constraint, MirrorAxis, Pose2, Vec2};
+use boardstudio_model::model::{Pose2, Vec2};
 use serde_json::json;
 
 const TOLERANCE: f64 = 1e-9;
@@ -148,14 +148,11 @@ fn part_offset_turns_the_offset_by_the_source_heading_before_adding_it() {
 }
 
 #[test]
-fn legacy_records_compile_to_relations_with_literal_results() {
+fn framed_relations_apply_with_literal_results() {
     let source = pose_at(2.0, 5.0, 25.0);
     let cases = [
         (
-            Constraint::Offset {
-                id: "o".into(),
-                source_part_id: "a".into(),
-                target_part_id: "b".into(),
+            ConstraintRelation::Offset {
                 offset: Vec2 { x: 10.0, y: 2.0 },
                 rotation: 5.0,
             },
@@ -163,45 +160,35 @@ fn legacy_records_compile_to_relations_with_literal_results() {
         ),
         (
             // Heading 25 turns (10, 2) to (10cos25 - 2sin25, 10sin25 + 2cos25).
-            Constraint::PartOffset {
-                id: "p".into(),
-                source_part_id: "a".into(),
-                target_part_id: "b".into(),
+            ConstraintRelation::PartOffset {
                 offset: Vec2 { x: 10.0, y: 2.0 },
                 rotation: 5.0,
             },
             pose_at(10.2178413468851, 11.038798191480295, 30.0),
         ),
         (
-            Constraint::Mirror {
-                id: "v".into(),
-                source_part_id: "a".into(),
-                target_part_id: "b".into(),
-                axis: MirrorAxis::Vertical,
-                coordinate: 10.0,
+            ConstraintRelation::MirrorLine {
+                at: Vec2 { x: 10.0, y: 0.0 },
+                angle: 90.0,
             },
             pose_at(18.0, 5.0, 155.0),
         ),
         (
-            Constraint::Mirror {
-                id: "h".into(),
-                source_part_id: "a".into(),
-                target_part_id: "b".into(),
-                axis: MirrorAxis::Horizontal,
-                coordinate: 3.0,
+            ConstraintRelation::MirrorLine {
+                at: Vec2 { x: 0.0, y: 3.0 },
+                angle: 0.0,
             },
             pose_at(2.0, 1.0, -25.0),
         ),
     ];
-    for (constraint, expected) in cases {
-        let relation = ConstraintRelation::from_legacy(&constraint);
+    for (relation, expected) in cases {
         assert_pose_close(relation.apply(source).unwrap(), expected);
     }
 }
 
-/// An axis-aligned mirror compiles to the stored arithmetic bit for bit: position
-/// `2c - x` (or `2c - y`) with the other coordinate untouched, and heading `180 - r`
-/// (or `-r`, which keeps the sign of a zero heading).
+/// An axis-aligned mirror line keeps the stored solver arithmetic bit for bit:
+/// position `2c - x` (or `2c - y`) with the other coordinate untouched, and heading
+/// `180 - r` (or `-r`, which keeps the sign of a zero heading).
 #[test]
 fn axis_aligned_mirrors_reproduce_the_stored_solver_bit_for_bit() {
     let sources = [
@@ -212,22 +199,25 @@ fn axis_aligned_mirrors_reproduce_the_stored_solver_bit_for_bit() {
         (1e-300, -1e300, 360.0),
         (13.37, -0.1, 179.999),
     ];
-    for axis in [MirrorAxis::Vertical, MirrorAxis::Horizontal] {
-        for coordinate in [26.377, -3.5, 0.0, -0.0, 4.25, 1e-308, -1e15] {
-            let stored = Constraint::Mirror {
-                id: "m".into(),
-                source_part_id: "a".into(),
-                target_part_id: "b".into(),
-                axis: axis.clone(),
-                coordinate,
+    for angle in [90.0, 0.0] {
+        for c in [26.377, -3.5, 0.0, -0.0, 4.25, 1e-308, -1e15] {
+            let relation = if angle == 90.0 {
+                ConstraintRelation::MirrorLine {
+                    at: Vec2 { x: c, y: 0.0 },
+                    angle,
+                }
+            } else {
+                ConstraintRelation::MirrorLine {
+                    at: Vec2 { x: 0.0, y: c },
+                    angle,
+                }
             };
-            let relation = ConstraintRelation::from_legacy(&stored);
             for (x, y, rotation) in sources {
                 let source = Pose2 {
                     at: Vec2 { x, y },
                     rotation,
                 };
-                let expected = constraint_pose(&stored, source);
+                let expected = mirror_oracle(angle, c, source);
                 let actual = relation.apply(source).unwrap();
                 assert_eq!(
                     (
@@ -240,7 +230,7 @@ fn axis_aligned_mirrors_reproduce_the_stored_solver_bit_for_bit() {
                         expected.at.y.to_bits(),
                         expected.rotation.to_bits()
                     ),
-                    "{axis:?} at {coordinate} from {source:?}"
+                    "{angle} at {c} from {source:?}"
                 );
             }
         }
@@ -287,45 +277,23 @@ fn part_offset_relation_serializes_with_its_own_kind() {
     );
 }
 
-/// The pre-Framed arithmetic retained as the exact oracle for stored legacy documents.
-fn constraint_pose(constraint: &Constraint, source: Pose2) -> Pose2 {
-    match constraint {
-        Constraint::Offset {
-            offset, rotation, ..
-        } => Pose2 {
+/// The axis-aligned solver arithmetic as the exact oracle for framed mirror lines.
+fn mirror_oracle(angle: f64, coordinate: f64, source: Pose2) -> Pose2 {
+    if angle == 90.0 {
+        Pose2 {
             at: Vec2 {
-                x: source.at.x + offset.x,
-                y: source.at.y + offset.y,
+                x: 2.0 * coordinate - source.at.x,
+                y: source.at.y,
             },
-            rotation: source.rotation + rotation,
-        },
-        Constraint::PartOffset {
-            offset, rotation, ..
-        } => boardstudio_model::constraints::follow_pose(
-            source,
-            Pose2 {
-                at: *offset,
-                rotation: *rotation,
+            rotation: 180.0 - source.rotation,
+        }
+    } else {
+        Pose2 {
+            at: Vec2 {
+                x: source.at.x,
+                y: 2.0 * coordinate - source.at.y,
             },
-        ),
-        Constraint::Mirror {
-            axis, coordinate, ..
-        } => Pose2 {
-            at: match axis {
-                MirrorAxis::Vertical => Vec2 {
-                    x: 2.0 * coordinate - source.at.x,
-                    y: source.at.y,
-                },
-                MirrorAxis::Horizontal => Vec2 {
-                    x: source.at.x,
-                    y: 2.0 * coordinate - source.at.y,
-                },
-            },
-            rotation: match axis {
-                MirrorAxis::Vertical => 180.0 - source.rotation,
-                MirrorAxis::Horizontal => -source.rotation,
-            },
-        },
-        Constraint::Framed { .. } => unreachable!("the oracle only accepts legacy records"),
+            rotation: -source.rotation,
+        }
     }
 }

@@ -222,7 +222,9 @@ fn routed_copper_and_constraints_block_omission_and_pose_overrides_are_sparse() 
 
     doc.boards[1].traces.clear();
     doc.constraints = serde_json::from_value(json!([{
-        "kind":"offset","id":"held-target","sourcePartId":"switch","targetPartId":target,"offset":{"x":0,"y":0},"rotation":0
+        "kind":"framed","id":"held-target",
+        "source":{"kind":"part","partId":"switch"},"target":{"kind":"part","partId":target},
+        "relation":{"kind":"offset","offset":{"x":0,"y":0},"rotation":0}
     }]))
     .unwrap();
     let error = set_exception(&mut doc, "pair", target, HalfExceptionState::Omitted).unwrap_err();

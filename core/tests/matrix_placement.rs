@@ -236,12 +236,18 @@ fn internal_constraint_translation(column: Option<u32>) {
         },
     ];
     let (_, mut document) = commit_edit(&mut engine, &document, fixture::set_matrix(matrix));
-    document.constraints.push(Constraint::Offset {
+    document.constraints.push(Constraint::Framed {
         id: "internal".into(),
-        source_part_id: member("main", 0, 1),
-        target_part_id: member("main", 1, 1),
-        offset: Vec2 { x: 2.0, y: 18.0 },
-        rotation: 0.0,
+        source: ConstraintEndpoint::Part {
+            part_id: member("main", 0, 1),
+        },
+        target: ConstraintEndpoint::Part {
+            part_id: member("main", 1, 1),
+        },
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 2.0, y: 18.0 },
+            rotation: 0.0,
+        },
     });
     let (mut engine, _, before) = open_engine(document);
     let requested = Vec2 { x: 4.0, y: -3.0 };

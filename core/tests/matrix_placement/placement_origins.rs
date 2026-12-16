@@ -328,12 +328,18 @@ fn carried_bend_carries_authored_companions_and_keeps_constraint_precedence() {
 #[test]
 fn exact_column_align_refuses_external_constraint_without_retuning_it() {
     let (_, _, mut document) = fixture(2, 2);
-    document.constraints.push(Constraint::Offset {
+    document.constraints.push(Constraint::Framed {
         id: "held".into(),
-        source_part_id: member("main", 0, 0),
-        target_part_id: member("main", 1, 1),
-        offset: Vec2 { x: 19.0, y: 19.0 },
-        rotation: 0.0,
+        source: ConstraintEndpoint::Part {
+            part_id: member("main", 0, 0),
+        },
+        target: ConstraintEndpoint::Part {
+            part_id: member("main", 1, 1),
+        },
+        relation: ConstraintRelation::Offset {
+            offset: Vec2 { x: 19.0, y: 19.0 },
+            rotation: 0.0,
+        },
     });
     let (mut engine, _, before) = open_engine(document);
     for phase in [EditPhase::Preview, EditPhase::Commit] {

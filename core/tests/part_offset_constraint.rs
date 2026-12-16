@@ -220,11 +220,13 @@ fn dragging_a_companion_retunes_its_offset_on_its_own_axes() {
             .iter()
             .find(|constraint| constraint.target() == HELD)
         {
-            Some(Constraint::PartOffset {
-                offset, rotation, ..
+            Some(Constraint::Framed {
+                relation: ConstraintRelation::PartOffset { offset, rotation },
+                ..
             }) if part => (*offset, *rotation),
-            Some(Constraint::Offset {
-                offset, rotation, ..
+            Some(Constraint::Framed {
+                relation: ConstraintRelation::Offset { offset, rotation },
+                ..
             }) if !part => (*offset, *rotation),
             other => panic!("{label}: the held constraint was lost: {other:?}"),
         };
@@ -326,11 +328,13 @@ fn converting_between_board_and_part_axes_moves_no_part_and_keeps_the_id() {
         let (_, after) = scene(convert(&mut engine, &before, "held-key", to));
         assert_every_part_kept(&before, &after);
         let (offset, rotation) = match held_constraint(&after) {
-            Constraint::PartOffset {
-                offset, rotation, ..
+            Constraint::Framed {
+                relation: ConstraintRelation::PartOffset { offset, rotation },
+                ..
             } if to == OffsetAxes::Part => (*offset, *rotation),
-            Constraint::Offset {
-                offset, rotation, ..
+            Constraint::Framed {
+                relation: ConstraintRelation::Offset { offset, rotation },
+                ..
             } if to == OffsetAxes::Board => (*offset, *rotation),
             other => panic!("{label}: the constraint did not convert: {other:?}"),
         };
@@ -357,24 +361,36 @@ fn converting_unknown_or_mirror_constraints_is_refused_without_mutation() {
             "held-key",
             OffsetAxes::Board,
             "mirror",
-            (|| Constraint::Mirror {
+            (|| Constraint::Framed {
                 id: "held-key".into(),
-                source_part_id: KEY.into(),
-                target_part_id: HELD.into(),
-                axis: MirrorAxis::Vertical,
-                coordinate: 5.0,
+                source: ConstraintEndpoint::Part {
+                    part_id: KEY.into(),
+                },
+                target: ConstraintEndpoint::Part {
+                    part_id: HELD.into(),
+                },
+                relation: ConstraintRelation::MirrorLine {
+                    at: Vec2 { x: 5.0, y: 0.0 },
+                    angle: 90.0,
+                },
             }) as fn() -> Constraint,
         ),
         (
             "held-key",
             OffsetAxes::Part,
             "mirror",
-            (|| Constraint::Mirror {
+            (|| Constraint::Framed {
                 id: "held-key".into(),
-                source_part_id: KEY.into(),
-                target_part_id: HELD.into(),
-                axis: MirrorAxis::Vertical,
-                coordinate: 5.0,
+                source: ConstraintEndpoint::Part {
+                    part_id: KEY.into(),
+                },
+                target: ConstraintEndpoint::Part {
+                    part_id: HELD.into(),
+                },
+                relation: ConstraintRelation::MirrorLine {
+                    at: Vec2 { x: 5.0, y: 0.0 },
+                    angle: 90.0,
+                },
             }) as fn() -> Constraint,
         ),
     ] {
@@ -437,8 +453,12 @@ fn held_by(
     Constraint::offset(
         axes,
         id.to_owned(),
-        source.to_owned(),
-        target.to_owned(),
+        ConstraintEndpoint::Part {
+            part_id: source.to_owned(),
+        },
+        ConstraintEndpoint::Part {
+            part_id: target.to_owned(),
+        },
         offset,
         rotation,
     )
@@ -460,11 +480,14 @@ fn dragging_a_held_companion_keeps_the_exact_stored_rotation_of_either_kind() {
                 )
             });
             let kept = |doc: &ProjectDoc| match held_constraint(doc) {
-                Constraint::Offset { rotation, .. } | Constraint::PartOffset { rotation, .. } => {
-                    rotation.to_bits()
-                }
-                Constraint::Mirror { .. } | Constraint::Framed { .. } => {
-                    panic!("the constraint changed relation kind")
+                Constraint::Framed {
+                    relation:
+                        ConstraintRelation::Offset { rotation, .. }
+                        | ConstraintRelation::PartOffset { rotation, .. },
+                    ..
+                } => rotation.to_bits(),
+                other => {
+                    panic!("the constraint changed relation kind: {other:?}")
                 }
             };
             assert_eq!(kept(&before), stored.to_bits(), "{axes:?} precondition");
