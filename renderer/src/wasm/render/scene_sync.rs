@@ -22,6 +22,18 @@ struct PreviousScene {
 }
 
 impl PreviousScene {
+    fn take_matching(
+        &mut self,
+        id: &str,
+        matches: impl Fn(&RenderObject) -> bool,
+    ) -> Option<RenderObject> {
+        let bucket = self.by_id.get_mut(id)?;
+        let hit = bucket
+            .iter()
+            .rposition(|&i| self.previous[i].as_ref().is_some_and(&matches))?;
+        self.previous[bucket.swap_remove(hit)].take()
+    }
+
     fn take(
         renderer: &mut Renderer,
         reservations: Vec<(usize, RetainedTarget)>,
@@ -313,51 +325,25 @@ impl Renderer {
             .into_iter()
             .zip(unbatched_fps)
             .map(|((slot, item), fingerprint)| {
-                if let Some(old) = prev.retained.remove(&slot) {
-                    let mut placed = accepted_placement(old, item);
-                    placed.scene_order = slot;
-                    return placed;
-                }
-                let reuse = prev.by_id.get_mut(item.id.as_str()).and_then(|bucket| {
-                    bucket
-                        .iter()
-                        .rposition(|&index| {
-                            prev.previous[index].as_ref().is_some_and(|old| {
-                                old.groups == item.groups
-                                    && old.fingerprint.same_upload(fingerprint)
-                            })
-                        })
-                        .map(|position| bucket.swap_remove(position))
-                        .and_then(|index| prev.previous[index].take())
-                });
-                if let Some(mut old) = reuse {
+                let mut placed = if let Some(old) = prev.retained.remove(&slot) {
+                    accepted_placement(old, item)
+                } else if let Some(mut old) =
+                    prev.take_matching(&item.id, |old| old.can_reuse_upload(&item, fingerprint))
+                {
                     update_reused_material(&self.gpu.context, &mut old, &item, fingerprint);
-                    let mut placed = accepted_placement(old, item);
-                    placed.scene_order = slot;
-                    placed
+                    accepted_placement(old, item)
                 } else {
                     let mut uploaded = self.upload(item, fingerprint);
-                    uploaded.scene_order = slot;
-                    // A changed vertex buffer can still reuse feature edges
-                    // when its positions and topology match.
                     if uploaded.edges_pending
-                        && let Some(bucket) = prev.by_id.get_mut(uploaded.id.as_str())
+                        && let Some(mut old) =
+                            prev.take_matching(&uploaded.id, |old| uploaded.can_reuse_edges(old))
                     {
-                        let hit = bucket.iter().rposition(|&index| {
-                            prev.previous[index]
-                                .as_ref()
-                                .is_some_and(|old| can_reuse_edges(old, &uploaded, fingerprint))
-                        });
-                        if let Some(position) = hit {
-                            let index = bucket.swap_remove(position);
-                            if let Some(old) = prev.previous[index].take() {
-                                uploaded.edges = old.edges;
-                                uploaded.edges_pending = old.edges_pending;
-                            }
-                        }
+                        uploaded.take_edges(&mut old);
                     }
                     uploaded
-                }
+                };
+                placed.scene_order = slot;
+                placed
             })
             .collect()
     }
@@ -505,12 +491,8 @@ impl Renderer {
             let fingerprint = mesh_fingerprint(&item);
             if let Some(&index) = body_index.get(item.id.as_str()) {
                 touched_ids.insert(item.id.clone());
-                let same_upload = {
-                    let old = &self.scene.objects[index];
-                    old.groups == item.groups && old.fingerprint.same_upload(fingerprint)
-                };
-                if same_upload {
-                    let old = &mut self.scene.objects[index];
+                let old = &mut self.scene.objects[index];
+                if old.can_reuse_upload(&item, fingerprint) {
                     update_reused_material(&self.gpu.context, old, &item, fingerprint);
                     old.body = item.body;
                     reconcile_precomputed_edges(old, item.precomputed_edges);
@@ -519,17 +501,13 @@ impl Renderer {
                     }
                     continue;
                 }
-                // Same geometry, changed appearance: the fresh mesh upload
-                // still carries the right colours, but the extracted edges
-                // move over instead of rebuilding on the next hybrid frame.
                 let mut uploaded = self.upload(item, fingerprint);
                 let old = &mut self.scene.objects[index];
                 uploaded.scene_order = old.scene_order;
-                if uploaded.edges_pending && can_reuse_edges(old, &uploaded, fingerprint) {
-                    uploaded.edges = old.edges.take();
-                    uploaded.edges_pending = false;
+                if uploaded.edges_pending && uploaded.can_reuse_edges(old) {
+                    uploaded.take_edges(old);
                 }
-                self.scene.objects[index] = uploaded;
+                *old = uploaded;
             } else if let Some(&(b_idx, m_idx)) = batch_body_index.get(item.id.as_str()) {
                 let can_keep_in_batch = {
                     let batch = &self.scene.batches[b_idx];
@@ -1181,14 +1159,25 @@ fn retained_model_indices(
         .collect()
 }
 
-fn can_reuse_edges(
-    old: &RenderObject,
-    uploaded: &RenderObject,
-    fingerprint: MeshFingerprint,
-) -> bool {
-    old.edges.is_some()
-        && old.fingerprint.geometry == fingerprint.geometry
-        && same_precomputed_edges(&old.precomputed_edges, &uploaded.precomputed_edges)
+impl RenderObject {
+    fn can_reuse_upload(&self, item: &SceneObject, fingerprint: MeshFingerprint) -> bool {
+        self.groups == item.groups && self.fingerprint.same_upload(fingerprint)
+    }
+
+    // A fresh vertex buffer can keep the old feature edges when positions,
+    // topology and both split buffers match, even if vertex colours changed.
+    fn can_reuse_edges(&self, old: &Self) -> bool {
+        old.edges.is_some()
+            && old.fingerprint.geometry == self.fingerprint.geometry
+            && same_precomputed_edges(&old.precomputed_edges, &self.precomputed_edges)
+    }
+
+    fn take_edges(&mut self, old: &mut Self) {
+        // ensure_edges clears pending before installing an edge buffer.
+        debug_assert!(!old.edges_pending);
+        self.edges = old.edges.take();
+        self.edges_pending = false;
+    }
 }
 
 fn reconcile_precomputed_edges(old: &mut RenderObject, next: Option<BoardEdges>) {
