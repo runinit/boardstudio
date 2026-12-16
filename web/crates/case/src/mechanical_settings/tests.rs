@@ -1690,14 +1690,38 @@ fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn construction_sender(
+    owner: ScopedOwner,
+    patch: MechanicalSettingsPatch,
+) -> impl FnMut(u64) -> MechanicalSettingsRequest {
+    let (dom, _) = crate::test_support::mount_section(None, owner, |owner| {
+        let mut request = use_signal(|| None);
+        let send = Sender {
+            identity: use_signal(|| owner).into(),
+            sequence: use_hook(|| CopyValue::new(0)),
+            on_request: use_callback(move |req| request.set(Some(req))),
+        };
+        use_context_provider(|| (send, request));
+        rsx! {}
+    });
+    let (send, mut request): (Sender, Signal<Option<MechanicalSettingsRequest>>) = dom
+        .runtime()
+        .consume_context(dioxus::core::ScopeId::APP)
+        .unwrap();
+    move |revision| {
+        dom.in_runtime(|| {
+            architecture::submit_draft_patch(send, patch.clone(), revision);
+            request.write().take().expect("one construction request")
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
     use super::architecture::*;
     use super::gasket::with_carrier;
     use super::tray::tray_with_profile;
-    use boardstudio_application::{Scope, SnapshotToken};
-    use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
-    use boardstudio_core_mechanical::mechanical::edit::preview_edits;
     use boardstudio_model::model::{EnclosureArchitecture, GasketCarrier, TrayProfile, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
@@ -1714,8 +1738,7 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
     let runtime = Runtime::new().unwrap();
     runtime.open_project(document).unwrap();
     let accepted = runtime.model().accepted.unwrap();
-    let scope: Scope = runtime.scope().unwrap();
-    let token: SnapshotToken = accepted.token;
+    let scope = runtime.scope().unwrap();
 
     // Switching profile clears the custom rim height; helper flags side effects.
     let reset_draft = ConstructionDraft {
@@ -1729,26 +1752,9 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
             rim_height_mm: None,
         }
     );
-    let reset_patches: Vec<_> = draft_patch(&config, &reset_draft).into_iter().collect();
-    assert_eq!(reset_patches.len(), 1);
-    let reset_edits: Vec<_> = reset_patches
-        .iter()
-        .cloned()
-        .map(|change| MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: scope.board_id.clone(),
-            },
-            change,
-            mounting_hole: None,
-        })
-        .collect();
-    let reset_preview = preview_edits(
-        &accepted.document,
-        &accepted.scene.board_contours,
-        accepted.document.revision,
-        &reset_edits,
-    )
-    .unwrap();
+    let patch = draft_patch(&config, &reset_draft).unwrap();
+    let reset_preview =
+        preview_construction_patch(&accepted, &scope, reset_draft.base_revision, &patch).unwrap();
     assert!(has_dependent_side_effects(&reset_preview));
     assert!(reset_preview.dependent_changes.iter().any(|c| {
         dependent_change_summary(c, &reset_draft.architecture).contains("tray rim height")
@@ -1768,33 +1774,47 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
         Some(MechanicalSettingsPatch::SetArchitecture(next)) if next == gasket_arch
     ));
 
-    // Single-patch commit applies the Tray transition cleanly.
-    let mut current_identity = ScopedOwner::new(scope, token, accepted.document.revision);
-    for patch in reset_patches {
-        let req = MechanicalSettingsRequest {
-            identity: current_identity.clone(),
-            request_id: 1,
-            field_id: patch.field_id(),
-            edit: MechanicalSettingsEdit::Change(patch),
-        };
-        let next = runtime
-            .commit(
-                "mechanical-settings",
-                plan_patch(&req, None, &runtime.model().accepted.unwrap()).unwrap(),
-            )
-            .unwrap();
-        current_identity =
-            ScopedOwner::new(current_identity.scope, next.token, next.document.revision);
-    }
-    let updated_model = runtime.model();
-    let updated = updated_model
-        .accepted
-        .as_ref()
-        .unwrap()
-        .document
-        .mechanical
-        .as_ref()
+    // The sender has the live token after the rename. Only the staged revision is stale.
+    let renamed = runtime
+        .commit(
+            "rename",
+            EditResolver::rename_project("rename", "renamed".into()),
+        )
         .unwrap();
+    assert_ne!(renamed.document.revision, reset_draft.base_revision);
+    let current = ScopedOwner::capture(&renamed, scope);
+    let mut submit = construction_sender(current.clone(), patch.clone());
+    let stale = submit(reset_draft.base_revision);
+    assert_eq!(
+        stale.edit,
+        MechanicalSettingsEdit::Change(MechanicalSettingsPatch::SetArchitecture(
+            reset_draft.architecture
+        ))
+    );
+    assert_eq!(stale.field_id, patch.field_id());
+    assert_eq!(stale.request_id, 1);
+    assert_eq!(
+        plan_patch(&stale, None, &renamed).expect_err("stale construction must fail at planning"),
+        "The keyboard changed; review the settings and try again."
+    );
+    assert_eq!(stale.identity.token, current.token);
+    assert_eq!(stale.identity.revision, reset_draft.base_revision);
+    let unchanged = runtime.model().accepted.unwrap();
+    assert_eq!(unchanged.document, renamed.document);
+    assert_eq!(unchanged.document.revision, renamed.document.revision);
+
+    let fresh = submit(renamed.document.revision);
+    assert_eq!(fresh.identity, current);
+    assert_eq!(fresh.request_id, 2);
+    let next = runtime
+        .commit(
+            "mechanical-settings",
+            plan_patch(&fresh, None, &renamed).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(next.document.revision, renamed.document.revision + 1);
+    assert_eq!(next.document.name, renamed.document.name);
+    let updated = next.document.mechanical.as_ref().unwrap();
     assert_eq!(
         updated.architecture,
         EnclosureArchitecture::Tray {
@@ -1958,9 +1978,8 @@ fn gasket_tab_preview_summary_formats_mirrored_single_and_multi_region_counts() 
 fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal() {
     use super::architecture::{
         ConstructionDraft, dependent_change_summary, draft_patch, has_dependent_side_effects,
+        preview_construction_patch,
     };
-    use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
-    use boardstudio_core_mechanical::mechanical::edit::preview_edits;
     use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
     use boardstudio_model::model::{
         EnclosureArchitecture, Layout, Matrix, Operation, OutlineFeature, Pose2, ProjectDoc, Vec2,
@@ -2021,56 +2040,29 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
             )
         });
         let scope = runtime.scope().unwrap();
-        let config = accepted.document.mechanical.clone().unwrap();
+        let config = accepted.document.mechanical.as_ref().unwrap();
         let draft = ConstructionDraft {
             base_revision: accepted.document.revision,
-            architecture: next_arch.clone(),
+            architecture: next_arch,
         };
-        let patches: Vec<_> = draft_patch(&config, &draft).into_iter().collect();
-        assert!(!patches.is_empty());
-        let edits: Vec<MechanicalEdit> = patches
-            .iter()
-            .cloned()
-            .map(|change| MechanicalEdit {
-                target: MechanicalTarget::Board {
-                    board_id: scope.board_id.clone(),
-                },
-                change,
-                mounting_hole: None,
-            })
-            .collect();
-        let preview = preview_edits(
-            &accepted.document,
-            &accepted.scene.board_contours,
-            accepted.document.revision,
-            &edits,
-        )
-        .unwrap();
+        let patch = draft_patch(config, &draft).unwrap();
+        let preview =
+            preview_construction_patch(&accepted, &scope, draft.base_revision, &patch).unwrap();
         let side_effects = has_dependent_side_effects(&preview);
         let summaries: Vec<String> = preview
             .dependent_changes
             .iter()
-            .map(|change| dependent_change_summary(change, &next_arch))
+            .map(|change| dependent_change_summary(change, &draft.architecture))
             .collect();
 
-        let mut current_identity =
-            ScopedOwner::new(scope, accepted.token, accepted.document.revision);
-        for patch in patches {
-            let req = MechanicalSettingsRequest {
-                identity: current_identity.clone(),
-                request_id: 1,
-                field_id: patch.field_id(),
-                edit: MechanicalSettingsEdit::Change(patch),
-            };
-            let next = runtime
-                .commit(
-                    "mechanical-settings",
-                    plan_patch(&req, None, &runtime.model().accepted.unwrap()).unwrap(),
-                )
-                .unwrap();
-            current_identity =
-                ScopedOwner::new(current_identity.scope, next.token, next.document.revision);
-        }
+        let mut submit = construction_sender(ScopedOwner::capture(&accepted, scope), patch);
+        let request = submit(draft.base_revision);
+        runtime
+            .commit(
+                "mechanical-settings",
+                plan_patch(&request, None, &accepted).unwrap(),
+            )
+            .unwrap();
         (summaries, side_effects)
     }
 
@@ -2306,7 +2298,6 @@ fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> Placem
 // `EditOperation::ApplyMechanicalEdits` batch: one revision, one Undo step.
 #[cfg(not(target_arch = "wasm32"))]
 mod placement_draft_case {
-    use super::super::state::{MechanicalSettingsEdit, MechanicalSettingsRequest, plan_patch};
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
     use boardstudio_core_mechanical::mechanical::edit::MechanicalIdentityLedger;
@@ -2431,36 +2422,6 @@ mod placement_draft_case {
             "{error}"
         );
         assert_eq!(document, snapshot_before);
-
-        // The settings Sequence guard (the same ApplyMechanicalEdits path the
-        // placement tool submits through `plan_patch`) refuses a
-        // snapshot-moved identity instead of silently applying.
-        let scope = runtime.scope().unwrap();
-        let stale_identity =
-            ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision);
-        let renamed = runtime
-            .commit(
-                "placement-stale-bump",
-                EditResolver::rename_project("placement-stale-bump", "placement-moved".to_string()),
-            )
-            .expect("an unrelated edit moves the snapshot");
-        assert_ne!(
-            renamed.document.revision, accepted.document.revision,
-            "the bump really moved the snapshot"
-        );
-        let request = MechanicalSettingsRequest {
-            identity: stale_identity,
-            request_id: 1,
-            field_id: "placement-apply".into(),
-            edit: MechanicalSettingsEdit::Sequence(
-                edits.iter().map(|edit| edit.change.clone()).collect(),
-            ),
-        };
-        let error = plan_patch(&request, None, &renamed).expect_err("stale Apply is refused");
-        assert_eq!(
-            error,
-            "The keyboard changed; review the settings and try again."
-        );
     }
 
     #[test]

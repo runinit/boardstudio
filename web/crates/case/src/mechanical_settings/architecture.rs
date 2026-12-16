@@ -624,7 +624,7 @@ pub(crate) fn dependent_change_summary(
     }
 }
 
-fn preview_construction_patch(
+pub(super) fn preview_construction_patch(
     accepted: &AcceptedSnapshot,
     scope: &Scope,
     base_revision: u64,
@@ -644,7 +644,7 @@ fn preview_construction_patch(
 }
 
 /// Submit against the revision the draft was staged on, not the current one.
-fn submit_draft_patch(send: Sender, patch: MechanicalSettingsPatch, base_revision: u64) {
+pub(super) fn submit_draft_patch(send: Sender, patch: MechanicalSettingsPatch, base_revision: u64) {
     let mut identity = send.identity.peek().clone();
     identity.revision = base_revision;
     let field_id = super::MechanicalSettingsPatchExt::field_id(&patch);

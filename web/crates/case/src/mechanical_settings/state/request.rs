@@ -40,20 +40,6 @@ fn dispatch_request(
     hole: Signal<Option<Rc<PartDefinition>>>,
     request: &MechanicalSettingsRequest,
 ) -> Result<(), String> {
-    if let MechanicalSettingsEdit::Sequence(patches) = &request.edit
-        && patches.is_empty()
-    {
-        return Ok(());
-    }
-    dispatch_single_request(runtime, commit, hole, request)
-}
-
-fn dispatch_single_request(
-    runtime: &Rc<Runtime>,
-    commit: &ScopedCommit,
-    hole: Signal<Option<Rc<PartDefinition>>>,
-    request: &MechanicalSettingsRequest,
-) -> Result<(), String> {
     let field = Some(request.field_id.as_str());
     // Read-only projection: clone only the accepted snapshot,
     // not the whole `ReadModel`.
@@ -108,9 +94,8 @@ fn dispatch_single_request(
 /// reviewed fingerprint across unrelated edits instead of the snapshot.
 fn is_reviewed_link(edit: &MechanicalSettingsEdit) -> bool {
     let change = match edit {
-        MechanicalSettingsEdit::Change(change) => change,
-        MechanicalSettingsEdit::Sequence(_) => return false,
-        MechanicalSettingsEdit::Reviewed { change, .. } => change,
+        MechanicalSettingsEdit::Change(change)
+        | MechanicalSettingsEdit::Reviewed { change, .. } => change,
     };
     matches!(
         change,
@@ -130,53 +115,8 @@ pub(in crate::mechanical_settings) fn plan_patch(
     accepted: &AcceptedSnapshot,
 ) -> Result<EditResolver, String> {
     let identity = &request.identity;
-    if let MechanicalSettingsEdit::Sequence(patches) = &request.edit {
-        if !identity.matches_snapshot(accepted) {
-            return Err("The keyboard changed; review the settings and try again.".into());
-        }
-        let (target, owner) = crate::mechanical_target_for_scope(&identity.scope);
-        let edits: Vec<MechanicalEdit> = patches
-            .iter()
-            .map(|change| MechanicalEdit {
-                target: target.clone(),
-                change: change.clone(),
-                mounting_hole: requires_projection(change)
-                    .then(|| hole.clone())
-                    .flatten()
-                    .map(|definition| Box::new((*definition).clone())),
-            })
-            .collect();
-        let expected_revision = identity.revision;
-        let resolver =
-            EditResolver::new("mechanical-settings", move |accepted: &AcceptedSnapshot| {
-                match boardstudio_core_mechanical::mechanical::edit::preview_edits(
-                    &accepted.document,
-                    &accepted.scene.board_contours,
-                    expected_revision,
-                    &edits,
-                ) {
-                    Ok(preview) if preview.disposition == MechanicalEditDisposition::Unchanged => {
-                        return Resolution::Unchanged;
-                    }
-                    Ok(preview) if preview.disposition == MechanicalEditDisposition::Retire => {
-                        return Resolution::Retire(
-                            "The mechanical target is no longer available.".into(),
-                        );
-                    }
-                    Ok(_) | Err(_) => {}
-                }
-                Resolution::submit(
-                    vec![owner.clone()],
-                    EditOperation::ApplyMechanicalEdits {
-                        edits: edits.clone(),
-                    },
-                )
-            });
-        return Ok(resolver);
-    }
     let (change, review) = match &request.edit {
         MechanicalSettingsEdit::Change(change) => (change, None),
-        MechanicalSettingsEdit::Sequence(_) => unreachable!("handled above"),
         MechanicalSettingsEdit::Reviewed {
             change,
             fingerprint,
