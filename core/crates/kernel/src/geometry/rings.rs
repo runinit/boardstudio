@@ -1,7 +1,7 @@
 use crate::geometry2d::{
     BooleanOverlayRule, SCALE, aabbs_overlap, check_persisted_path_size, closest_point_on_segment,
-    cross, distance, inside_outline, iter_bounds, overlaps, persisted_simple, point_ring_distance,
-    points_bounds, polygon_within_contours, winding_step,
+    cross, distance, edge_bounds, inside_outline, iter_bounds, overlaps, persisted_simple,
+    point_ring_distance, points_bounds, polygon_within_contours, ring_edge_segments, winding_step,
 };
 use crate::model::{Contour, ExactRing, Part, ProjectDoc, RingSegment, Vec2};
 use boardstudio_contracts::polygon_contains;
@@ -448,6 +448,39 @@ fn segment_circle_intersections(p0: Vec2, p1: Vec2, center: Vec2, radius: f64) -
     [keep(t0), keep(t1)]
 }
 
+/// Return both the segment parameter and the angular distance along the arc.
+fn segment_arc_intersections(
+    a: Vec2,
+    b: Vec2,
+    center: Vec2,
+    radius: f64,
+    start: f64,
+    sweep: f64,
+    ccw: bool,
+) -> impl Iterator<Item = (f64, f64)> {
+    segment_circle_intersections(a, b, center, radius)
+        .into_iter()
+        .flatten()
+        .filter_map(move |t| {
+            let x = a.x + t * (b.x - a.x);
+            let y = a.y + t * (b.y - a.y);
+            let theta = (y - center.y).atan2(x - center.x);
+            angle_on_arc(theta, start, sweep, ccw).map(|delta| (t, delta))
+        })
+}
+
+fn sort_params(params: &mut Vec<f64>) {
+    params.sort_by(f64::total_cmp);
+    params.dedup_by(|a, b| (*a - *b).abs() <= 1e-10);
+}
+
+fn interval_midpoints(params: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    params
+        .windows(2)
+        .filter(|pair| pair[1] - pair[0] > 1e-10)
+        .map(|pair| 0.5 * (pair[0] + pair[1]))
+}
+
 fn point_strictly_inside_polygon(poly: &[Vec2], p: Vec2) -> bool {
     polygon_contains(poly, p) && point_ring_distance(p, poly) > EXACT_RING_EPS
 }
@@ -486,11 +519,11 @@ pub fn exact_ring_overlaps_polygon(ring: &ExactRing, poly: &[Vec2]) -> bool {
     }
     let mut from = ring.start;
     for segment in &ring.segments {
+        if point_strictly_inside_polygon(poly, from) {
+            return true;
+        }
         match *segment {
             RingSegment::Line { end } => {
-                if point_strictly_inside_polygon(poly, from) {
-                    return true;
-                }
                 let mid = Vec2 {
                     x: 0.5 * (from.x + end.x),
                     y: 0.5 * (from.y + end.y),
@@ -501,41 +534,21 @@ pub fn exact_ring_overlaps_polygon(ring: &ExactRing, poly: &[Vec2]) -> bool {
                 from = end;
             }
             RingSegment::Arc { end, center, ccw } => {
-                if point_strictly_inside_polygon(poly, from) {
-                    return true;
-                }
                 if let Some((radius, start_ang, sweep)) = arc_params(from, end, center, ccw) {
                     let mut deltas = vec![0.0, 0.5 * sweep, sweep];
-                    for (i, &e0) in poly.iter().enumerate() {
-                        let e1 = poly[(i + 1) % poly.len()];
-                        for t in segment_circle_intersections(e0, e1, center, radius)
-                            .into_iter()
-                            .flatten()
-                        {
-                            let pt = Vec2 {
-                                x: e0.x + t * (e1.x - e0.x),
-                                y: e0.y + t * (e1.y - e0.y),
-                            };
-                            let theta = (pt.y - center.y).atan2(pt.x - center.x);
-                            if let Some(delta) = angle_on_arc(theta, start_ang, sweep, ccw) {
-                                deltas.push(delta);
-                            }
-                        }
+                    for (a, b) in ring_edge_segments(poly) {
+                        deltas.extend(
+                            segment_arc_intersections(a, b, center, radius, start_ang, sweep, ccw)
+                                .map(|(_, delta)| delta),
+                        );
                     }
-                    deltas.sort_by(f64::total_cmp);
-                    deltas.dedup_by(|a, b| (*a - *b).abs() <= 1e-10);
-                    for pair in deltas.windows(2) {
-                        if pair[1] - pair[0] > 1e-10 {
-                            let pt = arc_point(
-                                center,
-                                radius,
-                                start_ang,
-                                ccw,
-                                0.5 * (pair[0] + pair[1]),
-                            );
-                            if point_strictly_inside_polygon(poly, pt) {
-                                return true;
-                            }
+                    sort_params(&mut deltas);
+                    for d in interval_midpoints(&deltas) {
+                        if point_strictly_inside_polygon(
+                            poly,
+                            arc_point(center, radius, start_ang, ccw, d),
+                        ) {
+                            return true;
                         }
                     }
                 }
@@ -543,8 +556,7 @@ pub fn exact_ring_overlaps_polygon(ring: &ExactRing, poly: &[Vec2]) -> bool {
             }
         }
     }
-    for (i, &e0) in poly.iter().enumerate() {
-        let e1 = poly[(i + 1) % poly.len()];
+    for (e0, e1) in ring_edge_segments(poly) {
         let mut params = vec![0.0_f64, 1.0_f64];
         let mut rfrom = ring.start;
         for segment in &ring.segments {
@@ -557,36 +569,25 @@ pub fn exact_ring_overlaps_polygon(ring: &ExactRing, poly: &[Vec2]) -> bool {
                 }
                 RingSegment::Arc { end, center, ccw } => {
                     if let Some((radius, start_ang, sweep)) = arc_params(rfrom, end, center, ccw) {
-                        for t in segment_circle_intersections(e0, e1, center, radius)
-                            .into_iter()
-                            .flatten()
-                        {
-                            let pt = Vec2 {
-                                x: e0.x + t * (e1.x - e0.x),
-                                y: e0.y + t * (e1.y - e0.y),
-                            };
-                            let theta = (pt.y - center.y).atan2(pt.x - center.x);
-                            if angle_on_arc(theta, start_ang, sweep, ccw).is_some() {
-                                params.push(t);
-                            }
-                        }
+                        params.extend(
+                            segment_arc_intersections(
+                                e0, e1, center, radius, start_ang, sweep, ccw,
+                            )
+                            .map(|(t, _)| t),
+                        );
                     }
                     rfrom = end;
                 }
             }
         }
-        params.sort_by(f64::total_cmp);
-        params.dedup_by(|a, b| (*a - *b).abs() <= 1e-10);
-        for pair in params.windows(2) {
-            if pair[1] - pair[0] > 1e-10 {
-                let t = 0.5 * (pair[0] + pair[1]);
-                let mid = Vec2 {
-                    x: e0.x + t * (e1.x - e0.x),
-                    y: e0.y + t * (e1.y - e0.y),
-                };
-                if exact_ring_contains_strict(ring, mid) {
-                    return true;
-                }
+        sort_params(&mut params);
+        for t in interval_midpoints(&params) {
+            let mid = Vec2 {
+                x: e0.x + t * (e1.x - e0.x),
+                y: e0.y + t * (e1.y - e0.y),
+            };
+            if exact_ring_contains_strict(ring, mid) {
+                return true;
             }
         }
     }
@@ -642,16 +643,8 @@ pub fn exact_ring_within_contours(
                     };
                     let mut deltas = vec![0.0, 0.5 * sweep, sweep];
                     for contour in contours {
-                        for (i, &e0) in contour.points.iter().enumerate() {
-                            let e1 = contour.points[(i + 1) % contour.points.len()];
-                            let emin = Vec2 {
-                                x: e0.x.min(e1.x),
-                                y: e0.y.min(e1.y),
-                            };
-                            let emax = Vec2 {
-                                x: e0.x.max(e1.x),
-                                y: e0.y.max(e1.y),
-                            };
+                        for (e0, e1) in ring_edge_segments(&contour.points) {
+                            let (emin, emax) = edge_bounds(e0, e1);
                             if !aabbs_overlap(arc_min, arc_max, emin, emax, 1e-6) {
                                 continue;
                             }
@@ -665,41 +658,24 @@ pub fn exact_ring_within_contours(
                                     }
                                 }
                             }
-                            for t in segment_circle_intersections(e0, e1, center, radius)
-                                .into_iter()
-                                .flatten()
-                            {
-                                let pt = Vec2 {
-                                    x: e0.x + t * (e1.x - e0.x),
-                                    y: e0.y + t * (e1.y - e0.y),
-                                };
-                                let theta = (pt.y - center.y).atan2(pt.x - center.x);
-                                if let Some(delta) = angle_on_arc(theta, start_ang, sweep, ccw) {
-                                    deltas.push(delta);
-                                }
-                            }
+                            deltas.extend(
+                                segment_arc_intersections(
+                                    e0, e1, center, radius, start_ang, sweep, ccw,
+                                )
+                                .map(|(_, delta)| delta),
+                            );
                         }
                     }
-                    deltas.sort_by(f64::total_cmp);
-                    deltas.dedup_by(|a, b| (*a - *b).abs() <= 1e-10);
+                    sort_params(&mut deltas);
                     for &d in &deltas {
                         let pt = arc_point(center, radius, start_ang, ccw, d);
                         if point_outside_contours(pt) {
                             return false;
                         }
                     }
-                    for pair in deltas.windows(2) {
-                        if pair[1] - pair[0] > 1e-10 {
-                            let pt = arc_point(
-                                center,
-                                radius,
-                                start_ang,
-                                ccw,
-                                0.5 * (pair[0] + pair[1]),
-                            );
-                            if point_outside_contours(pt) {
-                                return false;
-                            }
+                    for d in interval_midpoints(&deltas) {
+                        if point_outside_contours(arc_point(center, radius, start_ang, ccw, d)) {
+                            return false;
                         }
                     }
                 }

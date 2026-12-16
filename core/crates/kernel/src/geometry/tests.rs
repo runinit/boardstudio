@@ -537,33 +537,12 @@ fn mirror_deviation(mapping: Pose2, source: &[[f64; 2]], ring: &[[f64; 2]]) -> f
 #[test]
 fn same_board_mirror_is_vertex_exact_and_lists_source_gaps_once() {
     use boardstudio_model::mechanical::pair;
-    for (mapping, stagger, splay) in [
-        (
-            Pose2 {
-                at: Vec2 { x: 200.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            6.0,
-            0.0,
-        ),
-        (
-            Pose2 {
-                at: Vec2 { x: 200.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            6.0,
-            12.0,
-        ),
-        (
-            Pose2 {
-                at: Vec2 { x: 200.0, y: 0.0 },
-                rotation: 30.0,
-            },
-            6.0,
-            12.0,
-        ),
-    ] {
-        let doc = mirrored_pair_doc(mapping, stagger, splay);
+    for (rotation, splay) in [(0.0, 0.0), (0.0, 12.0), (30.0, 12.0)] {
+        let mapping = Pose2 {
+            at: Vec2 { x: 200.0, y: 0.0 },
+            rotation,
+        };
+        let doc = mirrored_pair_doc(mapping, 6.0, splay);
         let solved = feature_geometry(&doc, &doc.outline[0]).unwrap();
         assert_eq!(solved.shapes.len(), 2, "halves must not bridge");
         let source = &solved.shapes[0][0];
@@ -622,25 +601,12 @@ fn same_board_mirror_is_vertex_exact_and_lists_source_gaps_once() {
 #[test]
 fn mirrored_automatic_bridge_ids_survive_the_per_half_fallback() {
     use boardstudio_model::mirrored_half::{MirrorOverride, PartOverride, mirrored_part_id};
-    for (mapping, stagger, splay) in [
-        (
-            Pose2 {
-                at: Vec2 { x: 200.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            6.0,
-            0.0,
-        ),
-        (
-            Pose2 {
-                at: Vec2 { x: 200.0, y: 0.0 },
-                rotation: 30.0,
-            },
-            6.0,
-            12.0,
-        ),
-    ] {
-        let doc = mirrored_pair_doc(mapping, stagger, splay);
+    for (rotation, splay) in [(0.0, 0.0), (30.0, 12.0)] {
+        let mapping = Pose2 {
+            at: Vec2 { x: 200.0, y: 0.0 },
+            rotation,
+        };
+        let doc = mirrored_pair_doc(mapping, 6.0, splay);
         assert!(shares_mirrored_gaps(&doc, "board"));
         let pair = &doc.mirrored_pairs[0];
         let mut wanted = [

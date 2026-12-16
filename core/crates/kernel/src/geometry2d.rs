@@ -484,23 +484,12 @@ fn overlaps_fast(
         (b_bounds, b, a)
     };
     let mut near = false;
-    for (index, &l0) in large.iter().enumerate() {
-        let l1 = large[(index + 1) % large.len()];
-        let (emin, emax) = (
-            Vec2 {
-                x: l0.x.min(l1.x),
-                y: l0.y.min(l1.y),
-            },
-            Vec2 {
-                x: l0.x.max(l1.x),
-                y: l0.y.max(l1.y),
-            },
-        );
+    for (l0, l1) in ring_edge_segments(large) {
+        let (emin, emax) = edge_bounds(l0, l1);
         if !aabbs_overlap(emin, emax, smin, smax, CONTAINMENT_EPS) {
             continue;
         }
-        for (j, &s0) in small.iter().enumerate() {
-            let s1 = small[(j + 1) % small.len()];
+        for (s0, s1) in ring_edge_segments(small) {
             if segments_cross(l0, l1, s0, s1) {
                 return Some(true);
             }
@@ -610,36 +599,16 @@ pub fn polygon_within_contours(points: &[Vec2], contours: &[Contour]) -> bool {
             return false;
         }
     }
-    for (index, &o0) in outer.iter().enumerate() {
-        let o1 = outer[(index + 1) % outer.len()];
-        let (emin, emax) = (
-            Vec2 {
-                x: o0.x.min(o1.x),
-                y: o0.y.min(o1.y),
-            },
-            Vec2 {
-                x: o0.x.max(o1.x),
-                y: o0.y.max(o1.y),
-            },
-        );
+    for (o0, o1) in ring_edge_segments(outer) {
+        let (emin, emax) = edge_bounds(o0, o1);
         if !aabbs_overlap(emin, emax, pmin, pmax, CONTAINMENT_EPS) {
             continue;
         }
-        for (j, &s0) in points.iter().enumerate() {
-            let s1 = points[(j + 1) % points.len()];
+        for (s0, s1) in ring_edge_segments(points) {
             if segments_cross(o0, o1, s0, s1) {
                 // An exited lobe is only covered when another outer reaches
                 // this edge; otherwise the lobe area decides `false`.
-                let (gmin, gmax) = (
-                    Vec2 {
-                        x: s0.x.min(s1.x),
-                        y: s0.y.min(s1.y),
-                    },
-                    Vec2 {
-                        x: s0.x.max(s1.x),
-                        y: s0.y.max(s1.y),
-                    },
-                );
+                let (gmin, gmax) = edge_bounds(s0, s1);
                 let rescued = outers.iter().enumerate().any(|(oi, (_, omin, omax))| {
                     oi != selected && aabbs_overlap(*omin, *omax, gmin, gmax, CONTAINMENT_EPS)
                 });
@@ -730,8 +699,7 @@ fn point_near_aabb(point: Vec2, a_min: Vec2, a_max: Vec2, eps: f64) -> bool {
 /// Minimum distance from `point` to any edge of `ring` (`INFINITY` when empty).
 pub fn point_ring_distance(point: Vec2, ring: &[Vec2]) -> f64 {
     let mut best = f64::INFINITY;
-    for (index, &a) in ring.iter().enumerate() {
-        let b = ring[(index + 1) % ring.len()];
+    for (a, b) in ring_edge_segments(ring) {
         best = best.min(point_segment_distance(point, a, b));
     }
     best
@@ -752,12 +720,8 @@ pub fn closest_point_on_segment(point: Vec2, from: Vec2, to: Vec2) -> Vec2 {
 /// Closest point on a closed `ring` to `point`, with its distance.
 pub fn closest_point_on_ring(ring: &[Vec2], point: Vec2) -> (Vec2, f64) {
     let mut best = (point, f64::INFINITY);
-    for (from, to) in ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .take(ring.len())
-    {
-        let candidate = closest_point_on_segment(point, *from, *to);
+    for (from, to) in ring_edge_segments(ring) {
+        let candidate = closest_point_on_segment(point, from, to);
         let gap = distance(point, candidate);
         if gap < best.1 {
             best = (candidate, gap);
@@ -996,30 +960,28 @@ pub fn offset_convex_rectangle(points: &[Vec2], amount: f64) -> Option<Vec<Vec2>
     Some(expanded)
 }
 
+pub(crate) fn edge_bounds(a: Vec2, b: Vec2) -> (Vec2, Vec2) {
+    (
+        Vec2 {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+        },
+        Vec2 {
+            x: a.x.max(b.x),
+            y: a.y.max(b.y),
+        },
+    )
+}
+
 pub fn ring_distance(a: &[Vec2], b: &[Vec2]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return f64::INFINITY;
     }
     let mut gap = f64::INFINITY;
-    for (&a0, &a1) in a.iter().zip(a.iter().cycle().skip(1)).take(a.len()) {
-        for (&b0, &b1) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
-            let a_min = Vec2 {
-                x: a0.x.min(a1.x),
-                y: a0.y.min(a1.y),
-            };
-            let a_max = Vec2 {
-                x: a0.x.max(a1.x),
-                y: a0.y.max(a1.y),
-            };
-            let b_min = Vec2 {
-                x: b0.x.min(b1.x),
-                y: b0.y.min(b1.y),
-            };
-            let b_max = Vec2 {
-                x: b0.x.max(b1.x),
-                y: b0.y.max(b1.y),
-            };
-            if bounds_min_distance((a_min, a_max), (b_min, b_max)) >= gap {
+    for (a0, a1) in ring_edge_segments(a) {
+        let bounds = edge_bounds(a0, a1);
+        for (b0, b1) in ring_edge_segments(b) {
+            if bounds_min_distance(bounds, edge_bounds(b0, b1)) >= gap {
                 continue;
             }
             if segments_cross(a0, a1, b0, b1) {
@@ -1172,11 +1134,8 @@ pub fn compass_side(normal: Vec2) -> usize {
 
 /// Per-edge lengths and total perimeter of a closed contour ring.
 pub fn ring_edge_lengths(ring: &Contour) -> (Vec<f64>, f64) {
-    let lengths: Vec<f64> = ring
-        .points
-        .iter()
-        .enumerate()
-        .map(|(i, a)| distance(*a, ring.points[(i + 1) % ring.points.len()]))
+    let lengths: Vec<f64> = ring_edge_segments(&ring.points)
+        .map(|(a, b)| distance(a, b))
         .collect();
     let perimeter = lengths.iter().sum::<f64>();
     (lengths, perimeter)

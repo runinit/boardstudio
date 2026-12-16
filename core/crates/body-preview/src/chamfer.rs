@@ -6,7 +6,7 @@ use crate::PreviewOptions;
 use crate::clip;
 use crate::face::{
     AREA_EPS, Edge, PLANE_EPS, Tri, TriMesh, V3, normalize, polygon_normal, signed_area_2d,
-    split_poly_halfspace, v_add, v_dot, v_lerp, v_scale, v_sub,
+    split_poly_halfspace, v_dot, v_lerp, v_scale, v_sub,
 };
 use crate::inset::{
     PolygonInset, box_hit, box2, in_poly, inset_ccw_polygon, poly_dist, seg_dist,
@@ -200,17 +200,6 @@ fn emit_bevel(
     let m = reg.orig.len();
     let seam: Vec<V3> = reg.orig.iter().map(|&p| lift(p, dz)).collect();
     let cap_v: Vec<V3> = reg.inset.points.iter().map(|&p| lift(p, 0.0)).collect();
-    let smooth: Vec<bool> = (0..m)
-        .map(|i| {
-            let (p, c, q) = (
-                reg.orig[(i + m - 1) % m],
-                reg.orig[i],
-                reg.orig[(i + 1) % m],
-            );
-            let (ax, ay, bx, by) = (c[0] - p[0], c[1] - p[1], q[0] - c[0], q[1] - c[1]);
-            (ax * by - ay * bx).atan2(ax * bx + ay * by).abs() <= crease
-        })
-        .collect();
     let seg_n: Vec<Option<V3>> = (0..m)
         .map(|i| {
             let j = (i + 1) % m;
@@ -223,13 +212,7 @@ fn emit_bevel(
             if top { n } else { n.map(|v| v_scale(v, -1.0)) }
         })
         .collect();
-    let vn: Vec<Option<V3>> = (0..m)
-        .map(|i| {
-            smooth[i]
-                .then(|| normalize(v_add(seg_n[(i + m - 1) % m]?, seg_n[i]?)))
-                .flatten()
-        })
-        .collect();
+    let (smooth, vn) = crate::bands::wall_corners(&seam, &seg_n, crease);
     for i in 0..m {
         let Some(face_n) = seg_n[i] else { continue };
         let j = (i + 1) % m;
@@ -366,6 +349,15 @@ mod tests {
         }
     }
 
+    fn wedge_clip(z: f64, normal: Vec3) -> BodyOp {
+        BodyOp::ClipPlane {
+            id: "w".into(),
+            origin: vec(0.0, 0.0, z),
+            normal,
+            semantic: None,
+        }
+    }
+
     fn wedge_normal(deg: f64) -> Vec3 {
         let rad = deg.to_radians();
         vec(0.0, -rad.sin(), -rad.cos())
@@ -382,12 +374,7 @@ mod tests {
 
         let plain = mesh(vec![
             extrude(rect(0.0, 0.0, 40.0, 30.0), vec![], -5.0, 12.0),
-            BodyOp::ClipPlane {
-                id: "w".into(),
-                origin: vec(0.0, 0.0, 2.0),
-                normal: n,
-                semantic: None,
-            },
+            wedge_clip(2.0, n),
             chamfer("cb", s, false, Some(n)),
         ]);
         assert_solid(&plain, unchamfered_vol - bevel_vol, 1e-4);
@@ -417,12 +404,7 @@ mod tests {
                 z_max: z_mid + 1.0,
                 semantic: None,
             },
-            BodyOp::ClipPlane {
-                id: "w".into(),
-                origin: vec(0.0, 0.0, 2.0),
-                normal: n,
-                semantic: None,
-            },
+            wedge_clip(2.0, n),
         ];
         let unchamfered_hole = mesh(hole_base_ops.clone());
         let unchamfered_hole_vol: f64 = unchamfered_hole
@@ -450,12 +432,7 @@ mod tests {
                 z_max: 12.0,
                 semantic: None,
             },
-            BodyOp::ClipPlane {
-                id: "w".into(),
-                origin: vec(0.0, 0.0, 2.0),
-                normal: n,
-                semantic: None,
-            },
+            wedge_clip(2.0, n),
             chamfer("ct", 1.0, true, None),
             chamfer("cb", 1.0, false, Some(n)),
         ]);
@@ -470,12 +447,7 @@ mod tests {
         let n = wedge_normal(8.0);
         let base_wedged = vec![
             extrude(rect(0.0, 0.0, 40.0, 30.0), vec![], -5.0, 12.0),
-            BodyOp::ClipPlane {
-                id: "w".into(),
-                origin: vec(0.0, 0.0, 2.0),
-                normal: n,
-                semantic: None,
-            },
+            wedge_clip(2.0, n),
         ];
         let cases: Vec<(&str, Vec<BodyOp>)> = vec![
             ("no target_normal on tilted cap", {
@@ -492,12 +464,7 @@ mod tests {
                 "exceeds wall height",
                 vec![
                     extrude(rect(0.0, 0.0, 40.0, 30.0), vec![], -5.0, 2.0),
-                    BodyOp::ClipPlane {
-                        id: "w".into(),
-                        origin: vec(0.0, 0.0, 0.5),
-                        normal: n,
-                        semantic: None,
-                    },
+                    wedge_clip(0.5, n),
                     chamfer("cb", 3.0, false, Some(n)),
                 ],
             ),
@@ -505,12 +472,7 @@ mod tests {
                 "exact wall height equal to size",
                 vec![
                     extrude(rect(0.0, 0.0, 40.0, 30.0), vec![], 0.0, 2.0),
-                    BodyOp::ClipPlane {
-                        id: "w".into(),
-                        origin: vec(0.0, 0.0, 1.0),
-                        normal: wedge_normal(0.0),
-                        semantic: None,
-                    },
+                    wedge_clip(1.0, wedge_normal(0.0)),
                     chamfer("cb", 1.0, false, Some(wedge_normal(0.0))),
                 ],
             ),
@@ -523,12 +485,7 @@ mod tests {
                         -5.0,
                         12.0,
                     ),
-                    BodyOp::ClipPlane {
-                        id: "w".into(),
-                        origin: vec(0.0, 0.0, 2.0),
-                        normal: n,
-                        semantic: None,
-                    },
+                    wedge_clip(2.0, n),
                     chamfer("cb", 1.2, false, Some(n)),
                 ],
             ),

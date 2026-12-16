@@ -516,46 +516,30 @@ fn pose(
     // (docs/plans/typed-core-edits/design/139-generalized-mirrored-constraint-model.md) keeps
     // "explicit constraints ... current precedence over following-assembly placement", and
     // `companion_mode` in matrix/layout.rs documents the stored rule.
-    let framed = matches!(constraints.get(id), Some(Driver::Framed(_)));
-    let next = if let Some(assembly) = assemblies.get(id).filter(|_| !framed) {
-        // The classification already resolved explicit-constraint precedence, so
-        // a constrained companion settles from its constraint and the others
-        // follow the key (an authored pose only while the key is unchanged).
-        match &assembly.mode {
-            MatrixCompanionMode::Constrained { .. } => {
-                let driver = constraints
-                    .get(id)
-                    .ok_or_else(|| format!("Constraint for companion {id} is missing"))?;
-                drive(
-                    id,
-                    driver,
-                    parts,
-                    constraints,
-                    assemblies,
-                    resolved,
-                    visiting,
-                )?
-            }
-            MatrixCompanionMode::Authored | MatrixCompanionMode::Follows => {
-                let source = pose(
-                    &assembly.parent_id,
-                    parts,
-                    constraints,
-                    assemblies,
-                    resolved,
-                    visiting,
-                )?;
-                if matches!(assembly.mode, MatrixCompanionMode::Authored)
-                    && let Some(authored) = assembly.authored_pose
-                    && parts.get(&assembly.parent_id) == Some(&source)
-                {
-                    authored
-                } else {
-                    follow_pose(source, assembly.local_pose)
-                }
-            }
+    let driver = constraints.get(id);
+    let assembly = assemblies
+        .get(id)
+        .filter(|_| !matches!(driver, Some(Driver::Framed(_))));
+    let next = if let Some(assembly) = assembly
+        && !matches!(assembly.mode, MatrixCompanionMode::Constrained { .. })
+    {
+        let source = pose(
+            &assembly.parent_id,
+            parts,
+            constraints,
+            assemblies,
+            resolved,
+            visiting,
+        )?;
+        if matches!(assembly.mode, MatrixCompanionMode::Authored)
+            && let Some(authored) = assembly.authored_pose
+            && parts.get(&assembly.parent_id) == Some(&source)
+        {
+            authored
+        } else {
+            follow_pose(source, assembly.local_pose)
         }
-    } else if let Some(driver) = constraints.get(id) {
+    } else if let Some(driver) = driver {
         drive(
             id,
             driver,
@@ -565,6 +549,8 @@ fn pose(
             resolved,
             visiting,
         )?
+    } else if assembly.is_some() {
+        return Err(format!("Constraint for companion {id} is missing"));
     } else {
         *parts
             .get(id)

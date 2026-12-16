@@ -325,6 +325,14 @@ mod tests {
 
     #[test]
     fn north_facing_preset_orientation_does_not_rotate_anchors() {
+        let north_cells = serde_json::json!([{
+            "deleted": false,
+            "row": 0,
+            "column": 0,
+            "enabled": true,
+            "rotation": 180.0,
+            "variant": "preset/mx-hotswap-rgb/north"
+        }]);
         let main = json_matrix(serde_json::json!({
             "id": "left-main",
             "rows": 1,
@@ -335,14 +343,7 @@ mod tests {
             "definitionId": "switch_mx",
             "partIds": ["matrix/left-main/r0c0"],
             "boardId": "b1",
-            "cells": [{
-                "deleted": false,
-                "row": 0,
-                "column": 0,
-                "enabled": true,
-                "rotation": 180.0,
-                "variant": "preset/mx-hotswap-rgb/north"
-            }]
+            "cells": north_cells
         }));
         let thumb = json_matrix(serde_json::json!({
             "id": "left-thumb",
@@ -371,14 +372,7 @@ mod tests {
             "definitionId": "switch_mx",
             "partIds": [],
             "boardId": "b1",
-            "cells": [{
-                "deleted": false,
-                "row": 0,
-                "column": 0,
-                "enabled": true,
-                "rotation": 180.0,
-                "variant": "preset/mx-hotswap-rgb/north"
-            }]
+            "cells": north_cells
         }));
         let mirror_thumb = json_matrix(serde_json::json!({
             "id": "right-thumb",
