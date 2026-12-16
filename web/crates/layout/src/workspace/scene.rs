@@ -1,4 +1,4 @@
-//! Layout 2D SVG scene composition, rails, outline overlays, spacing ghost, and 3D toggle.
+//! Layout 2D SVG scene composition, rails, outline overlays, and 3D toggle.
 
 use crate::objects::{self, TreeContext};
 use crate::outline::{OutlineInspectorData, OutlinePointCanvasOverlay, OutlineRuntimeHandle};
@@ -227,7 +227,6 @@ fn render_layout_svg(
                             .display_preview
                             .as_ref()
                             .map(|_| input.snapshot.scene.clone()),
-                        spacing_ghost: input.selection.spacing_ghost_prop.clone(),
                     },
                     viewport: SceneViewport {
                         view_width_world: stable_world_width,

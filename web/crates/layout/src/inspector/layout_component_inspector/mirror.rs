@@ -6,7 +6,6 @@ pub(super) fn mirror_controls(
     relations: &ComponentRelations,
     on_action: EventHandler<LayoutComponentInspectorAction>,
 ) -> Element {
-    let part_id = owner.part_id.clone();
     let mirrored_half_action = |state| {
         let mirrored_half = relations.mirrored_half.clone();
         let owner = owner.clone();
@@ -24,35 +23,7 @@ pub(super) fn mirror_controls(
     };
 
     rsx! {
-        if let Some(mirrored) = relations.part_mirror {
-            SubSection {
-                title: "Mirrored half".to_owned(),
-                badge: if mirrored { "Both halves" } else { "Local" },
-                badge_tone: if mirrored { StatusBadgeTone::Ready } else { StatusBadgeTone::Neutral },
-                CheckboxField {
-                    inline: true,
-                    id: "component-inspector-part-mirror",
-                    label: "Mirror on both halves",
-                    aria_label: "Mirror on both halves",
-                    checked: if mirrored { CheckboxState::Checked } else { CheckboxState::Unchecked },
-                    on_checked_change: {
-                        let action = on_action;
-                        let owner = owner.clone();
-                        move |next| {
-                            action
-                                .call(LayoutComponentInspectorAction::SetPartMirrored {
-                                    owner: owner.clone(),
-                                    part_id: part_id.clone(),
-                                    mirrored: next == CheckboxState::Checked,
-                                })
-                        }
-                    },
-                }
-                p { class: "od-hint m-0",
-                    "A mirrored part edits both halves together and stops at the split axis."
-                }
-            }
-        } else if let Some(mirrored_half) = relations.mirrored_half.as_ref() {
+        if let Some(mirrored_half) = relations.mirrored_half.as_ref() {
             SubSection {
                 title: "Mirrored half".to_owned(),
                 badge: match mirrored_half.state {

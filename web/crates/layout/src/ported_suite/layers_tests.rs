@@ -66,7 +66,7 @@ fn RenderLayersCase(props: LayersCaseProps) -> Element {
         svg {
             LayoutCanvasScene {
                 source: SceneSource { document: props.document, scene: props.scene, board_id: "board".into() },
-                highlights: SceneHighlights { preview_active: false, accepted_scene: None, spacing_ghost: None },
+                highlights: SceneHighlights { preview_active: false, accepted_scene: None },
                 viewport: SceneViewport { view_width_world: 200.0, surface_width_px: 800.0, focused_half: None, anchor_badge: None },
                 layers: scene_layers(&props.hidden, false),
                 selected_ids: Vec::new(), selected_context: None,

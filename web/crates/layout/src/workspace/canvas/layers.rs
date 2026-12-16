@@ -101,34 +101,21 @@ pub(super) fn render_ghosts_and_labels_layer(
     prepared: &PreparedScene<'_>,
     ghosts: &[GhostRect],
 ) -> Element {
-    let ghost_class = if prepared.is_spacing_ghost {
-        "pointer-events-none fill-none stroke-border-strong stroke-[0.3] [stroke-dasharray:0.8_0.8]"
-    } else {
-        "pointer-events-none fill-none stroke-foreground stroke-[0.3] [stroke-dasharray:3_2] opacity-60"
-    };
+    let ghost_class = "pointer-events-none fill-none stroke-foreground stroke-[0.3] [stroke-dasharray:3_2] opacity-60";
+    // Dynamic so the rendered-mutation assertions keep reading the ghost kind.
+    let ghost_kind = "scene";
     let label_font = prepared.label_font;
     rsx! {
         for ghost in ghosts {
             rect {
                 key: "ghost-{ghost.matrix_id}-{ghost.row}-{ghost.column}",
                 class: "{ghost_class}",
-                "data-ghost": if prepared.is_spacing_ghost { "spacing" } else { "scene" },
+                "data-ghost": "{ghost_kind}",
                 x: "{-ghost.size.x / 2.0}",
                 y: "{-ghost.size.y / 2.0}",
                 width: "{ghost.size.x}",
                 height: "{ghost.size.y}",
                 transform: "translate({ghost.pose.at.x} {ghost.pose.at.y}) rotate({ghost.pose.rotation})",
-            }
-        }
-        if let Some((axis_x, note_y, note)) = &prepared.spacing_note_anchor {
-            text {
-                key: "spacing-ghost-note-{axis_x}",
-                transform: crate::workspace::scene::upright_svg_text_transform(*axis_x, *note_y),
-                text_anchor: "middle",
-                class: "pointer-events-none fill-warning font-sans [font-variant-numeric:tabular-nums]",
-                "data-ghost-note": "spacing",
-                style: "font-size:{label_font}px",
-                "{note}"
             }
         }
         if let Some((dimmed, label_x, label_top)) = prepared.dim_label_anchor {

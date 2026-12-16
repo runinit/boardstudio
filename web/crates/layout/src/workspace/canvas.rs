@@ -15,23 +15,6 @@ use std::sync::Arc;
 pub use boardstudio_web_ui_shared::canvas_surface::CanvasSceneSource as SceneSource;
 pub use prepare::snap_origins;
 
-/// Ghost of the previous spacing. After a committed edit changes a split pair's evaluated
-/// spacing, this carries the pre-commit scene plus the spacing delta and pair axis.
-#[derive(Clone, Debug)]
-pub struct SpacingGhost {
-    pub scene: Arc<SceneDelta>,
-    pub delta_mm: f64,
-    pub axis_x: f64,
-}
-
-impl PartialEq for SpacingGhost {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.scene, &other.scene)
-            && self.delta_mm == other.delta_mm
-            && self.axis_x == other.axis_x
-    }
-}
-
 #[derive(Clone, PartialEq)]
 pub struct SceneViewport {
     pub view_width_world: f64,
@@ -52,7 +35,6 @@ pub struct SceneLayers {
 pub struct SceneHighlights {
     pub preview_active: bool,
     pub accepted_scene: Option<Arc<SceneDelta>>,
-    pub spacing_ghost: Option<SpacingGhost>,
 }
 
 impl PartialEq for SceneHighlights {
@@ -63,7 +45,6 @@ impl PartialEq for SceneHighlights {
                 (None, None) => true,
                 _ => false,
             }
-            && self.spacing_ghost == other.spacing_ghost
     }
 }
 

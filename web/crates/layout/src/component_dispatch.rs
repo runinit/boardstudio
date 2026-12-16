@@ -21,7 +21,6 @@ enum InspectorField {
     Constraint,
     RemoveConstraint,
     MirroredHalfState,
-    PartMirror,
     PartAnchorValue,
     PartAnchorFollow,
     PartAnchorPick,
@@ -217,7 +216,6 @@ pub fn dispatch_layout_component_inspector_action(
             F::Constraint => "layout-inspector-constraint",
             F::RemoveConstraint => "layout-inspector-remove-constraint",
             F::MirroredHalfState => "layout-mirrored-half-state",
-            F::PartMirror => "layout-part-mirror",
             F::PartAnchorValue => "layout-part-anchor-value",
             F::PartAnchorFollow => "layout-part-anchor-follow",
             F::PartAnchorPick => "layout-part-anchor-pick",
@@ -324,12 +322,6 @@ pub fn dispatch_layout_component_inspector_action(
         } => Some((
             F::MirroredHalfState,
             edits::mirrored_half_state_resolver(pair_id, mirror_id, state),
-        )),
-        A::SetPartMirrored {
-            part_id, mirrored, ..
-        } => Some((
-            F::PartMirror,
-            edits::part_mirror_resolver(part_id, mirrored),
         )),
         A::SetPartAnchorValue { owner, change } if part_anchor_value_finite(&change) => Some((
             F::PartAnchorValue,

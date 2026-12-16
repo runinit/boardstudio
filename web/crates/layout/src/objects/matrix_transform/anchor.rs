@@ -42,16 +42,6 @@ pub(super) fn anchor_controls(
         .filter(|(o, _)| o == owner)
         .map_or_else(Vec::new, |(_, p)| p);
     picked.retain(|p| aggregate.is_none_or(|a| !a.parts.contains(p)));
-    // A refused detach names the linked partner; the next press confirms it.
-    let partner = error().and_then(|msg| {
-        let prefix = format!(
-            "Detaching {} would move its linked partner ",
-            owner.matrix_id
-        );
-        let (p, tail) = msg.split_once(&prefix)?.1.split_once(';')?;
-        let need = format!("make {p} Local to keep its pose and confirm the detach");
-        (tail.trim_start() == need).then(|| p.to_owned())
-    });
     let anchor_summary = if let Some(anchor) = anchor {
         if let Some(aggregate) = aggregate {
             format!("Aggregate ({} parts)", aggregate.parts.len())
@@ -188,8 +178,7 @@ pub(super) fn anchor_controls(
                         {toggle(controller, Field::MatrixFollowRotation, "Rotation", anchor.follow.rotation, error)}
                     }
                 }
-                if let Some(partner) = partner { {action(controller, Field::MatrixDetachConfirm, "Confirm detach", Value::Text(partner), error)} }
-                else { {action(controller, Field::MatrixDetach, "Detach", Value::Bool(true), error)} }
+                {action(controller, Field::MatrixDetach, "Detach", Value::Bool(true), error)}
             }
         }
     }

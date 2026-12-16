@@ -48,7 +48,7 @@ fn render_fixture() -> Element {
         svg {
             Scene {
                 source: SceneSource { document: accepted_document(), scene: displayed(), board_id: "board".into() },
-                highlights: SceneHighlights { preview_active: preview(), accepted_scene: None, spacing_ghost: None },
+                highlights: SceneHighlights { preview_active: preview(), accepted_scene: None },
                 viewport: SceneViewport { view_width_world: 200.0, surface_width_px: 800.0, focused_half: None, anchor_badge: None },
                 layers: SceneLayers { keys: keys(), components: true, keycaps: keys(), footprints: false },
                 selected_ids: selected(), selected_context: None,

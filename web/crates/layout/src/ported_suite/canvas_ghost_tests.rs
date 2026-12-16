@@ -1,9 +1,8 @@
-//! Port of `spacing_ghost_render_tests.rs` and `ghost_tests.rs`: the
-//! spacing ghost and axis note plus the drag-preview scene ghost, through
+//! Port of `ghost_tests.rs`: the drag-preview scene ghost, through
 //! the real Scene with rendered-mutation assertions instead of DOM queries.
 use super::rendered;
 use crate::workspace::test_support::{
-    LayoutCanvasScene, SceneHighlights, SceneSource, SceneViewport, SpacingGhost, column_at_origin,
+    LayoutCanvasScene, SceneHighlights, SceneSource, SceneViewport, column_at_origin,
     one_key_matrix, one_key_scene, scene, switch_document,
 };
 use boardstudio_core::model::{ProjectDoc, SceneDelta};
@@ -45,23 +44,22 @@ fn ghost_fixture() -> (Arc<ProjectDoc>, Arc<SceneDelta>, Arc<SceneDelta>) {
 }
 
 #[derive(Props, Clone, PartialEq)]
-struct SpacingCaseProps {
+struct GhostCaseProps {
     document: Arc<ProjectDoc>,
     displayed: Arc<SceneDelta>,
     accepted: Option<Arc<SceneDelta>>,
-    ghost: Option<SpacingGhost>,
     preview: bool,
 }
 
 #[component]
-fn RenderSpacingCase(props: SpacingCaseProps) -> Element {
+fn RenderGhostCase(props: GhostCaseProps) -> Element {
     let highlight = use_signal(|| None::<Vec<String>>);
     use_context_provider(|| RelationHighlight(highlight));
     rsx! {
         svg {
             LayoutCanvasScene {
                 source: SceneSource { document: props.document, scene: props.displayed, board_id: "board".into() },
-                highlights: SceneHighlights { preview_active: props.preview, accepted_scene: props.accepted, spacing_ghost: props.ghost },
+                highlights: SceneHighlights { preview_active: props.preview, accepted_scene: props.accepted },
                 viewport: SceneViewport { view_width_world: 200.0, surface_width_px: 800.0, focused_half: None, anchor_badge: None },
                 layers: crate::workspace::test_support::SceneLayers { keys: true, components: true, keycaps: true, footprints: false },
                 selected_ids: Vec::new(), selected_context: None,
@@ -75,103 +73,31 @@ fn render_case(
     document: Arc<ProjectDoc>,
     displayed: Arc<SceneDelta>,
     accepted: Option<Arc<SceneDelta>>,
-    ghost: Option<SpacingGhost>,
     preview: bool,
 ) -> String {
     let mut dom = VirtualDom::new_with_props(
-        RenderSpacingCase,
-        SpacingCaseProps {
+        RenderGhostCase,
+        GhostCaseProps {
             document,
             displayed,
             accepted,
-            ghost,
             preview,
         },
     );
     rendered(&mut dom)
 }
 
-/// Ghost rects carry the dynamic `data-ghost` attribute (`spacing` or
-/// `scene`); static `data-ghost-note` lives in templates, so the axis note
-/// reads through its dynamic text instead.
+/// Ghost rects carry the dynamic `data-ghost` attribute (`scene`).
 fn ghost_count(view: &str, kind: &str) -> usize {
     view.matches(&format!("value: Text(\"{kind}\")")).count()
 }
 
 #[test]
-fn widening_ghosts_the_narrow_keys_with_a_plus_note() {
-    let (document, narrow, wide) = spacing_fixture();
-    let view = render_case(
-        document,
-        wide,
-        None,
-        Some(SpacingGhost {
-            scene: narrow,
-            delta_mm: 10.0,
-            axis_x: 0.0,
-        }),
-        false,
-    );
-    assert_eq!(
-        ghost_count(&view, "spacing"),
-        2,
-        "both halves ghost at the previous spacing: {view}"
-    );
-    assert!(
-        view.contains("translate(-30 0)"),
-        "the left ghost sits on its narrow pose: {view}"
-    );
-    assert!(
-        view.contains("translate(30 0)"),
-        "the right ghost sits on its narrow pose: {view}"
-    );
-    assert!(
-        view.contains("+10.0 mm"),
-        "the axis carries the widening delta: {view}"
-    );
-    // The 110% UI scale makes the 14 px gap 15.4 px, or 3.85 world units
-    // above the top key edge at 9.025 for this viewport.
-    assert!(
-        view.contains("translate(0 12.875)"),
-        "the note sits on the axis above the keys: {view}"
-    );
-}
-
-#[test]
-fn narrowing_ghosts_the_wide_keys_with_a_minus_note() {
-    let (document, narrow, wide) = spacing_fixture();
-    let view = render_case(
-        document,
-        narrow,
-        None,
-        Some(SpacingGhost {
-            scene: wide,
-            delta_mm: -6.0,
-            axis_x: 0.0,
-        }),
-        false,
-    );
-    assert_eq!(
-        ghost_count(&view, "spacing"),
-        2,
-        "both halves ghost at the wide poses: {view}"
-    );
-    assert!(
-        view.contains("translate(-35 0)"),
-        "the left ghost sits on its wide pose: {view}"
-    );
-    assert!(
-        view.contains("−6.0 mm"),
-        "the axis carries the narrowing delta: {view}"
-    );
-}
-
-#[test]
 fn settled_scene_without_ghost_draws_nothing() {
     let (document, _, wide) = spacing_fixture();
-    let view = render_case(document, wide, None, None, false);
+    let view = render_case(document, wide, None, false);
     assert_eq!(
-        ghost_count(&view, "spacing"),
+        ghost_count(&view, "scene"),
         0,
         "no ghost prop means no ghost rects: {view}"
     );
@@ -181,42 +107,12 @@ fn settled_scene_without_ghost_draws_nothing() {
     );
 }
 
-#[test]
-fn drag_preview_preempts_the_spacing_ghost() {
-    let (document, narrow, wide) = spacing_fixture();
-    let view = render_case(
-        document,
-        wide,
-        Some(narrow.clone()),
-        Some(SpacingGhost {
-            scene: narrow,
-            delta_mm: 10.0,
-            axis_x: 0.0,
-        }),
-        true,
-    );
-    assert_eq!(
-        ghost_count(&view, "scene"),
-        2,
-        "the preview still ghosts the pre-drag pose: {view}"
-    );
-    assert_eq!(
-        ghost_count(&view, "spacing"),
-        0,
-        "the spacing ghost hides while a preview is up: {view}"
-    );
-    assert!(
-        !view.contains(" mm"),
-        "the axis note hides while a preview is up: {view}"
-    );
-}
-
 /// Ticket 23 slice 10: a transform preview ghosts the pre-drag pose
 /// of every moved matrix key until the preview clears.
 #[test]
 fn transform_preview_ghosts_the_pre_drag_pose() {
     let (document, initial_scene, preview_scene) = ghost_fixture();
-    let settled = render_case(document.clone(), initial_scene.clone(), None, None, false);
+    let settled = render_case(document.clone(), initial_scene.clone(), None, false);
     assert_eq!(
         ghost_count(&settled, "scene"),
         0,
@@ -226,7 +122,6 @@ fn transform_preview_ghosts_the_pre_drag_pose() {
         document.clone(),
         preview_scene,
         Some(initial_scene.clone()),
-        None,
         false,
     );
     assert_eq!(
@@ -238,7 +133,7 @@ fn transform_preview_ghosts_the_pre_drag_pose() {
         previewed.contains("translate(0 0)"),
         "the ghost sits on the pre-drag pose: {previewed}"
     );
-    let cleared = render_case(document, initial_scene, None, None, false);
+    let cleared = render_case(document, initial_scene, None, false);
     assert_eq!(
         ghost_count(&cleared, "scene"),
         0,

@@ -36,7 +36,7 @@ impl SplitHalf {
     }
 }
 
-/// The split axis, if any mirrored pair or layout mirror link defines a same-board split.
+/// The split axis, if any mirrored pair defines a same-board split.
 pub fn split_axis_x(document: &ProjectDoc) -> Option<f64> {
     document
         .mirrored_pairs
@@ -48,16 +48,10 @@ pub fn split_axis_x(document: &ProjectDoc) -> Option<f64> {
             )
         })
         .map(|pair| pair.mapping.at.x / 2.0)
-        .or_else(|| {
-            document
-                .layouts
-                .iter()
-                .find_map(|layout| layout.mirror_link.as_ref().map(|link| link.axis_x))
-        })
 }
 
 /// Whether the document has a linked split pair at all. Same definition as the
-/// tree's half grouping: a same-board mirrored pair or mirror link exists.
+/// tree's half grouping: a same-board mirrored pair exists.
 pub fn has_split(document: &ProjectDoc) -> bool {
     split_axis_x(document).is_some()
 }
@@ -148,10 +142,8 @@ pub fn context_half(document: &ProjectDoc, context: &TreeContext) -> Option<Spli
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_model::model::{
-        Board, Layout, LayoutLinkPair, LayoutMirrorLink, Matrix, MirroredItemKind, Part, Pose2,
-        Side, Vec2,
-    };
+    use boardstudio_model::mirrored_half::{MirrorDestination::SameBoardLayout, MirroredPair};
+    use boardstudio_model::model::{Board, Layout, Matrix, Part, Pose2, Side, Vec2};
 
     fn matrix(id: &str, origin_x: f64, part_ids: Vec<&str>) -> Matrix {
         serde_json::from_value(serde_json::json!({
@@ -216,24 +208,23 @@ mod tests {
             board_id: "board".into(),
             matrix_ids: vec!["paired".into()],
             part_ids: vec![],
-            mirror_link: Some(LayoutMirrorLink {
-                correspondences: vec![LayoutLinkPair {
-                    kind: MirroredItemKind::Matrix,
-                    source_id: "matrix".into(),
-                    mirror_id: "paired".into(),
-                }],
-                exceptions: vec![],
-                source_id: "source-layout".into(),
-                axis_x: 0.0,
-                split_gap: None,
-                spacing: None,
-            }),
+            mirror_link: None,
+        });
+        document.mirrored_pairs.push(MirroredPair {
+            id: "split".into(),
+            source: SameBoardLayout("source-layout".into()),
+            destination: SameBoardLayout("paired-layout".into()),
+            mapping: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            overrides: vec![],
         });
         document
     }
 
     #[test]
-    fn split_halves_resolve_from_the_mirror_link_axis() {
+    fn split_halves_resolve_from_the_mirrored_pair_axis() {
         let document = split_document();
         assert_eq!(split_axis_x(&document), Some(0.0));
         assert!(has_split(&document));
@@ -307,11 +298,9 @@ mod tests {
     }
 
     #[test]
-    fn documents_without_a_mirror_link_have_no_halves() {
+    fn documents_without_a_mirrored_pair_have_no_halves() {
         let mut document = split_document();
-        document
-            .layouts
-            .retain(|layout| layout.mirror_link.is_none());
+        document.mirrored_pairs.clear();
         assert_eq!(split_axis_x(&document), None);
         assert!(!has_split(&document));
         assert_eq!(matrix_half(&document, "matrix"), None);

@@ -52,10 +52,6 @@ pub struct ComponentRelations {
     pub active_constraint: Option<Constraint>,
     pub relationship_summary: String,
     pub mirrored_half: Option<MirroredHalfProjection>,
-    /// Ticket 12: an independent part on a stored-gap half shows a
-    /// "Mirror on both halves" toggle instead of the member exception
-    /// buttons. `Some(true)` mirrors it today; `Some(false)` keeps it local.
-    pub part_mirror: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

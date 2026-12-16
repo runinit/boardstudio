@@ -106,11 +106,6 @@ pub enum LayoutComponentInspectorAction {
         mirror_id: String,
         state: HalfExceptionState,
     },
-    SetPartMirrored {
-        owner: LayoutComponentInspectorOwner,
-        part_id: String,
-        mirrored: bool,
-    },
     /// Ticket 13: edit one carried (Spread/Stagger/Splay) or local
     /// (Offset/Rotation) anchor value of an anchored part.
     SetPartAnchorValue {
@@ -150,7 +145,6 @@ impl LayoutComponentInspectorAction {
             | LayoutComponentInspectorAction::ConvertOffsetAxes { owner, .. }
             | LayoutComponentInspectorAction::NavigateElectrical { owner }
             | LayoutComponentInspectorAction::SetMirroredHalfState { owner, .. }
-            | LayoutComponentInspectorAction::SetPartMirrored { owner, .. }
             | LayoutComponentInspectorAction::SetPartAnchorValue { owner, .. }
             | LayoutComponentInspectorAction::SetPartAnchorFollow { owner, .. }
             | LayoutComponentInspectorAction::SetPartAnchor { owner, .. }
@@ -347,7 +341,6 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         StatusBadgeTone::Neutral
     };
     let has_placement = (!group_selection && !layout_binding.layouts.is_empty())
-        || relations.part_mirror.is_some()
         || relations.mirrored_half.is_some();
     rsx! {
         div {

@@ -198,7 +198,6 @@ pub fn layout_component_inspector_projection(
             active_constraint,
             relationship_summary,
             mirrored_half,
-            part_mirror: part_mirror_projection(document, part_id, active_layout, is_matrix_member),
         },
     })
 }
@@ -255,37 +254,6 @@ pub fn part_anchor_choices(
                 })
         })
         .collect()
-}
-
-/// Ticket 12: the "Mirror on both halves" toggle for an independent part on a
-/// stored-gap half. `Some(true)` while a live Part correspondence mirrors it;
-/// `Some(false)` while it stays local. Members keep the exception buttons.
-pub fn part_mirror_projection(
-    document: &boardstudio_model::model::ProjectDoc,
-    part_id: &str,
-    active_layout: Option<&boardstudio_model::model::Layout>,
-    is_matrix_member: bool,
-) -> Option<bool> {
-    if is_matrix_member {
-        return None;
-    }
-    let layout = active_layout?;
-    boardstudio_core_kernel::matrix::layout::layout_half_offset(document, &layout.id)?;
-    // Ticket 12: Part correspondences live on the layout mirror links, next
-    // to the matrices they mirror — not on the hardware halves. The toggle
-    // reads mirrored only while both ends of the record still exist.
-    let mirrored = boardstudio_core_kernel::matrix::layout::part_correspondence(document, part_id)
-        .is_some_and(|(_, record)| {
-            document
-                .parts
-                .iter()
-                .any(|part| part.id == record.source_id)
-                && document
-                    .parts
-                    .iter()
-                    .any(|part| part.id == record.mirror_id)
-        });
-    Some(mirrored)
 }
 
 pub fn mirrored_half_projection(

@@ -578,12 +578,7 @@ fn layout_halves<'a>(
 ) -> Vec<(&'static str, Vec<&'a Layout>)> {
     let axis = layouts
         .iter()
-        .find_map(|layout| same_board_pair_axis(document, layout))
-        .or_else(|| {
-            layouts
-                .iter()
-                .find_map(|layout| layout.mirror_link.as_ref().map(|link| link.axis_x))
-        });
+        .find_map(|layout| same_board_pair_axis(document, layout));
     let Some(axis) = axis else {
         return vec![("", layouts.to_vec())];
     };
@@ -605,15 +600,8 @@ fn layout_halves<'a>(
     vec![("Left half", left), ("Right half", right)]
 }
 
-fn layout_is_linked(document: &ProjectDoc, layout: &Layout, layouts: &[&Layout]) -> bool {
-    layout.mirror_link.is_some()
-        || layouts.iter().any(|other| {
-            other
-                .mirror_link
-                .as_ref()
-                .is_some_and(|link| link.source_id == layout.id)
-        })
-        || same_board_pair_axis(document, layout).is_some()
+fn layout_is_linked(document: &ProjectDoc, layout: &Layout) -> bool {
+    same_board_pair_axis(document, layout).is_some()
 }
 
 fn same_board_pair_axis(document: &ProjectDoc, layout: &Layout) -> Option<f64> {
@@ -696,7 +684,7 @@ impl LayoutTree<'_> {
                 continue;
             }
             for layout in half {
-                self.append_layout(tree, layout, layouts, components, split);
+                self.append_layout(tree, layout, components, split);
             }
         }
     }
@@ -764,14 +752,13 @@ impl LayoutTree<'_> {
         &self,
         tree: &mut Vec<TreeItem>,
         layout: &Layout,
-        layouts: &[&Layout],
         components: &LayoutComponents<'_>,
         split: bool,
     ) {
         let id = format!("half:{}", layout.id);
         let open = self.expanded.contains(&id);
         let level = 1 + usize::from(split);
-        let linked = layout_is_linked(self.document, layout, layouts);
+        let linked = layout_is_linked(self.document, layout);
         tree.push(
             TreeRow {
                 id: id.clone(),
