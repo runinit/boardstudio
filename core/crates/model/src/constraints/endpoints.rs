@@ -649,20 +649,16 @@ pub fn resolve_endpoint(
                     "{mirror_part_id} is not the derived mirror of {source_part_id} in pair {pair_id}"
                 )));
             }
-            match mirrored_half::override_of(mirror, source_part_id) {
-                Some(MirrorOverride::Omitted) => {
-                    return Err(located(format!(
-                        "mirror {mirror_part_id} is {} and is not a linked endpoint",
-                        state_name(MirroredExceptionState::Omitted)
-                    )));
-                }
-                Some(MirrorOverride::Local(_)) => {
-                    return Err(located(format!(
-                        "mirror {mirror_part_id} is {} and is not a linked endpoint",
-                        state_name(MirroredExceptionState::Local)
-                    )));
-                }
-                None | Some(MirrorOverride::CompanionPose(_)) => {}
+            let exception = match mirrored_half::override_of(mirror, source_part_id) {
+                Some(MirrorOverride::Omitted) => Some(MirroredExceptionState::Omitted),
+                Some(MirrorOverride::Local(_)) => Some(MirroredExceptionState::Local),
+                None | Some(MirrorOverride::CompanionPose(_)) => None,
+            };
+            if let Some(exception) = exception {
+                return Err(located(format!(
+                    "mirror {mirror_part_id} is {} and is not a linked endpoint",
+                    state_name(exception)
+                )));
             }
             // The mirror side is derived, never authored: only the source must
             // be present.

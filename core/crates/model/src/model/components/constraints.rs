@@ -69,6 +69,17 @@ pub enum Constraint {
     },
 }
 
+impl ConstraintEndpoint {
+    /// The part id the author sees: the part itself, or the derived mirror half
+    /// of a linked endpoint.
+    pub fn visible_part_id(&self) -> &str {
+        match self {
+            Self::Part { part_id } => part_id,
+            Self::LinkedMirror { mirror_part_id, .. } => mirror_part_id,
+        }
+    }
+}
+
 impl Constraint {
     /// An offset constraint whose numbers run along `axes`: `Board` builds `offset`, `Part`
     /// builds `part-offset`.
@@ -112,10 +123,7 @@ impl Constraint {
             Self::Offset { source_part_id, .. }
             | Self::PartOffset { source_part_id, .. }
             | Self::Mirror { source_part_id, .. } => source_part_id,
-            Self::Framed { source, .. } => match source {
-                ConstraintEndpoint::Part { part_id } => part_id,
-                ConstraintEndpoint::LinkedMirror { mirror_part_id, .. } => mirror_part_id,
-            },
+            Self::Framed { source, .. } => source.visible_part_id(),
         }
     }
 
@@ -124,10 +132,7 @@ impl Constraint {
             Self::Offset { target_part_id, .. }
             | Self::PartOffset { target_part_id, .. }
             | Self::Mirror { target_part_id, .. } => target_part_id,
-            Self::Framed { target, .. } => match target {
-                ConstraintEndpoint::Part { part_id } => part_id,
-                ConstraintEndpoint::LinkedMirror { mirror_part_id, .. } => mirror_part_id,
-            },
+            Self::Framed { target, .. } => target.visible_part_id(),
         }
     }
 

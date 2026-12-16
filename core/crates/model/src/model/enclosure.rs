@@ -51,7 +51,7 @@ pub enum MagneticRailEndCap {
 
 impl MagneticRailEndCap {
     fn is_default(&self) -> bool {
-        matches!(self, Self::Auto)
+        *self == Self::default()
     }
 }
 
@@ -82,12 +82,7 @@ pub enum MagneticRailProfile {
 
 impl MagneticRailProfile {
     fn is_default(&self) -> bool {
-        matches!(
-            self,
-            Self::Bar {
-                end_cap: MagneticRailEndCap::Auto
-            }
-        )
+        *self == Self::default()
     }
 }
 
@@ -340,10 +335,6 @@ fn default_gasket_support_count() -> usize {
     4
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_gasket_pad_length() -> f64 {
     80.0
 }
@@ -362,7 +353,7 @@ pub struct GasketTuningSpec {
     pub support_clearance_mm: Option<f64>,
     #[serde(default = "default_gasket_support_count")]
     pub support_count: usize,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::model::components::default_true")]
     pub auto_count: bool,
 }
 
@@ -402,7 +393,7 @@ impl GasketTuningSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GasketPadSpec {
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::model::components::default_true")]
     pub auto_size: bool,
     #[serde(default = "default_gasket_pad_length")]
     pub length_mm: f64,
@@ -797,13 +788,7 @@ pub struct ExteriorProfileSpec {
 
 impl ExteriorProfileSpec {
     pub fn is_default(&self) -> bool {
-        self.typing_angle_deg == 0.0
-            && self.tenting_angle_deg == 0.0
-            && self.front_chin_height_mm.is_none()
-            && self.top_chamfer_mm == 0.0
-            && self.bottom_chamfer_mm == 0.0
-            && self.cherry_lip.is_none()
-            && self.max_height_mm.is_none()
+        *self == Self::default()
     }
 
     pub fn validate(&self) -> Result<(), String> {

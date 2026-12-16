@@ -506,7 +506,9 @@ pub fn attach_board_supports(
             }
             let [outer, drill] = support_annulus(support);
             pcb_reference.contours.push(drill.clone());
-            rebuild_pcb_reference_ops(pcb_reference);
+            // Rebuild the host PCB reference Extrude ops after a new drill contour is
+            // pushed so contact checks see the current material.
+            assign_extrude_ops(pcb_reference, "plate");
             let mut standoff = crate::case::plate_case_ir(
                 doc.revision,
                 format!("module-standoff/{}/{}", module.id, support.mount_id),
@@ -519,19 +521,7 @@ pub fn attach_board_supports(
             standoff.body.role = BodyRole::Spacer;
             // Standoffs are preparable BodyOp solids: carry the annulus as an
             // Extrude so kernel preparation accepts them.
-            let z = standoff.body.z.unwrap_or(0.0);
-            if let Ok(ops) = crate::case::grouped_extrude_ops(
-                &standoff.contours,
-                &standoff.body.id,
-                "standoff",
-                z,
-                z + standoff.body.thickness,
-            ) {
-                standoff.body.ops = ops;
-                if standoff.body.ops.len() > 1 {
-                    standoff.body.allow_multi_shell = true;
-                }
-            }
+            assign_extrude_ops(&mut standoff, "standoff");
             bodies.push(standoff);
         }
     }
@@ -601,22 +591,21 @@ fn support_contact_area(body: &CaseIR, support: &ModuleSupportGeometry) -> f64 {
     )
 }
 
-/// Rebuild the host PCB reference Extrude ops after a new drill contour is
-/// pushed so contact checks see the current material.
-fn rebuild_pcb_reference_ops(pcb_reference: &mut CaseIR) {
-    let z = pcb_reference.body.z.unwrap_or(0.0);
-    let thickness = pcb_reference.body.thickness;
+/// Assign grouped Extrude ops over the settled contours; a grouping failure
+/// keeps the existing ops.
+fn assign_extrude_ops(body: &mut CaseIR, tag: &str) {
+    let z = body.body.z.unwrap_or(0.0);
     if let Ok(ops) = crate::case::grouped_extrude_ops(
-        &pcb_reference.contours,
-        &pcb_reference.body.id,
-        "plate",
+        &body.contours,
+        &body.body.id,
+        tag,
         z,
-        z + thickness,
+        z + body.body.thickness,
     ) {
-        pcb_reference.body.ops = ops;
+        body.body.ops = ops;
     }
-    if pcb_reference.body.ops.len() > 1 {
-        pcb_reference.body.allow_multi_shell = true;
+    if body.body.ops.len() > 1 {
+        body.body.allow_multi_shell = true;
     }
 }
 

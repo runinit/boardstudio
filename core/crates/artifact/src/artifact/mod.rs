@@ -150,6 +150,18 @@ pub fn request(json: &str) -> String {
 }
 
 #[cfg(feature = "wire-json")]
+fn reply<T>(
+    id: String,
+    result: Result<T, ArtifactError>,
+    ok: impl FnOnce(String, T) -> ArtifactReply,
+) -> ArtifactReply {
+    match result {
+        Ok(result) => ok(id, result),
+        Err(error) => ArtifactReply::Error { id, error },
+    }
+}
+
+#[cfg(feature = "wire-json")]
 pub fn handle(request: ArtifactRequest) -> ArtifactReply {
     match request {
         ArtifactRequest::ReadBoardSource {
@@ -157,10 +169,11 @@ pub fn handle(request: ArtifactRequest) -> ArtifactReply {
             source,
             placement,
             flipped,
-        } => match read_board_source(&source, placement, flipped) {
-            Ok(result) => ArtifactReply::ReadBoardSource { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
+        } => reply(
+            id,
+            read_board_source(&source, placement, flipped),
+            |id, result| ArtifactReply::ReadBoardSource { id, result },
+        ),
         ArtifactRequest::ImportModuleBoard {
             id,
             definition_id,
@@ -170,73 +183,80 @@ pub fn handle(request: ArtifactRequest) -> ArtifactReply {
             family,
             variant,
             repair,
-        } => match import_module_board(
-            &source,
-            &definition_id,
-            &name,
-            provenance,
-            family,
-            variant,
-            repair,
-        ) {
-            Ok(result) => ArtifactReply::ImportModuleBoard {
+        } => reply(
+            id,
+            import_module_board(
+                &source,
+                &definition_id,
+                &name,
+                provenance,
+                family,
+                variant,
+                repair,
+            ),
+            |id, result| ArtifactReply::ImportModuleBoard {
                 id,
                 result: Box::new(result),
             },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
+        ),
         ArtifactRequest::ExportMechanicalPlate {
             id,
             document,
             contours,
-        } => match export_mechanical_plate(&document, &contours) {
-            Ok(result) => ArtifactReply::ExportMechanicalPlate { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
+        } => reply(
+            id,
+            export_mechanical_plate(&document, &contours),
+            |id, result| ArtifactReply::ExportMechanicalPlate { id, result },
+        ),
         ArtifactRequest::ExtractMechanical {
             id,
             source,
             mappings,
             max_deviation_mm,
-        } => match extract_mechanical(&source, &mappings, max_deviation_mm) {
-            Ok(result) => ArtifactReply::ExtractMechanical { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
+        } => reply(
+            id,
+            extract_mechanical(&source, &mappings, max_deviation_mm),
+            |id, result| ArtifactReply::ExtractMechanical { id, result },
+        ),
         ArtifactRequest::PreviewBoard {
             id,
             source,
             revision,
-        } => match preview_board(&source, revision) {
-            Ok(result) => ArtifactReply::PreviewBoard { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
-        ArtifactRequest::CompileFootprints { id, jobs } => match compile_footprints(&jobs) {
-            Ok(result) => ArtifactReply::CompileFootprints { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
+        } => reply(id, preview_board(&source, revision), |id, result| {
+            ArtifactReply::PreviewBoard { id, result }
+        }),
+        ArtifactRequest::CompileFootprints { id, jobs } => {
+            reply(id, compile_footprints(&jobs), |id, result| {
+                ArtifactReply::CompileFootprints { id, result }
+            })
+        }
         ArtifactRequest::ImportFootprint {
             id,
             definition_id,
             source,
-        } => match import_footprint(&source, &definition_id) {
-            Ok(result) => ArtifactReply::ImportFootprint {
+        } => reply(
+            id,
+            import_footprint(&source, &definition_id),
+            |id, result| ArtifactReply::ImportFootprint {
                 id,
                 result: Box::new(result),
             },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
-        ArtifactRequest::PreviewPcb { id, request } => match preview_pcb(request) {
-            Ok(result) => ArtifactReply::PreviewBoard { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
-        ArtifactRequest::ExportPcb { id, request } => match export_pcb(request) {
-            Ok(result) => ArtifactReply::ExportPcb { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
-        ArtifactRequest::ExportOutline { id, request } => match export_outline(request) {
-            Ok(result) => ArtifactReply::ExportOutline { id, result },
-            Err(error) => ArtifactReply::Error { id, error },
-        },
+        ),
+        ArtifactRequest::PreviewPcb { id, request } => {
+            reply(id, preview_pcb(request), |id, result| {
+                ArtifactReply::PreviewBoard { id, result }
+            })
+        }
+        ArtifactRequest::ExportPcb { id, request } => {
+            reply(id, export_pcb(request), |id, result| {
+                ArtifactReply::ExportPcb { id, result }
+            })
+        }
+        ArtifactRequest::ExportOutline { id, request } => {
+            reply(id, export_outline(request), |id, result| {
+                ArtifactReply::ExportOutline { id, result }
+            })
+        }
     }
 }
 
