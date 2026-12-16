@@ -11,7 +11,7 @@ use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 #[cfg(test)]
 use boardstudio_model::model::{Asset, ExportTarget};
 use boardstudio_model::model::{
-    BoardReference, Contour, KeycapSpec, PcbPreview, ProjectDoc, ResolvedModule, Transform,
+    BoardReference, Contour, PcbPreview, ProjectDoc, ResolvedModule, Transform,
 };
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
@@ -65,15 +65,6 @@ pub struct LayoutPreviewSnapshot {
     pub preview: PcbPreview,
 }
 
-/// Keycap metadata from the exact mesh generation supplied to the current viewer.
-pub struct LayoutKeycapPickSource<'a> {
-    pub scope: &'a Scope,
-    pub generation: u64,
-    pub rendered_generation: u64,
-    pub specs: &'a [KeycapSpec],
-    pub body_ids: &'a [String],
-}
-
 impl LayoutSourceIdentity {
     pub fn from_accepted(
         snapshot: &AcceptedSnapshot,
@@ -86,18 +77,6 @@ impl LayoutSourceIdentity {
 
             source_generation,
         }
-    }
-
-    pub fn matches_current(
-        &self,
-        snapshot: &AcceptedSnapshot,
-        scope: &Scope,
-        source_generation: u64,
-    ) -> bool {
-        self.scope == *scope
-            && self.source_generation == source_generation
-            && snapshot.token == self.snapshot_token
-            && accepted_matches_scope(snapshot, scope)
     }
 }
 
@@ -220,15 +199,12 @@ pub fn mounted_module_for_pick(
 }
 
 impl LayoutPreviewSnapshot {
-    fn is_current_for_pick(
-        &self,
-        snapshot: &AcceptedSnapshot,
-        scope: &Scope,
-        source_generation: u64,
-    ) -> bool {
-        self.owner
-            .matches_current(snapshot, scope, source_generation)
-            && self.document.id == scope.document_id
+    // The lease binds the complete scope and generation. Compare the accepted
+    // snapshot independently, including its canonical document identity.
+    fn is_current_for_pick(&self, snapshot: &AcceptedSnapshot) -> bool {
+        snapshot.token == self.owner.snapshot_token
+            && accepted_matches_scope(snapshot, &self.owner.scope)
+            && self.document.id == self.owner.scope.document_id
             && Arc::ptr_eq(&self.document, &snapshot.document)
             && self.preview.revision == self.document.revision
             && self.lease.matches(&self.owner)
@@ -239,17 +215,15 @@ impl LayoutPreviewSnapshot {
     pub fn module_for_current_pick(
         &self,
         snapshot: &AcceptedSnapshot,
-        scope: &Scope,
-        source_generation: u64,
         renderer_id: &str,
     ) -> Option<String> {
-        if !self.is_current_for_pick(snapshot, scope, source_generation) {
+        if !self.is_current_for_pick(snapshot) {
             return None;
         }
         mounted_module_for_pick(
             &self.resolved_document,
             &self.module_scenes,
-            &scope.board_id,
+            &self.owner.scope.board_id,
             renderer_id,
         )
     }
@@ -259,23 +233,21 @@ impl LayoutPreviewSnapshot {
     pub fn part_for_current_pick(
         &self,
         snapshot: &AcceptedSnapshot,
-        scope: &Scope,
-        source_generation: u64,
         model_reference: &str,
-        keycaps: Option<&LayoutKeycapPickSource<'_>>,
+        keycaps: Option<&crate::runtime::KeycapsCadPreview>,
     ) -> Option<String> {
-        if !self.is_current_for_pick(snapshot, scope, source_generation) {
+        let scope = &self.owner.scope;
+        if !self.is_current_for_pick(snapshot) {
             return None;
         }
         if let Some(id) = model_reference.strip_prefix("keycap:") {
             let keycaps = keycaps?;
-            if keycaps.scope != scope
+            if &keycaps.scope != scope
                 || keycaps.generation == 0
-                || keycaps.generation != keycaps.rendered_generation
                 || keycaps
-                    .body_ids
+                    .bodies
                     .iter()
-                    .filter(|id| id.as_str() == model_reference)
+                    .filter(|body| body.id == model_reference)
                     .count()
                     != 1
             {

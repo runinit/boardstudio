@@ -234,13 +234,7 @@ fn layout_part_for_pick(
         return None;
     }
     preview
-        .part_for_current_pick(
-            accepted,
-            &preview.owner.scope,
-            preview.owner.source_generation,
-            reference,
-            None,
-        )
+        .part_for_current_pick(accepted, reference, None)
         .or_else(|| {
             procedural_part_for_pick(
                 &preview.resolved_document,

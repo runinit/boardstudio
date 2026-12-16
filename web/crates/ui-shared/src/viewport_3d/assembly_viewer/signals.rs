@@ -6,9 +6,7 @@ use super::scene::{resolved_document_for, retained_pick_part};
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode, SnapshotToken};
 use boardstudio_web_runtime::{
-    layout_viewer_source::{
-        LayoutKeycapPickSource, LayoutPreviewSnapshot, mounted_module_for_pick,
-    },
+    layout_viewer_source::{LayoutPreviewSnapshot, mounted_module_for_pick},
     runtime::{KeycapsCadPreview, Runtime},
 };
 use boardstudio_web_ui_model::{
@@ -33,7 +31,6 @@ pub(super) struct AssemblySignalContext {
     pub(super) procedural_fallback: Option<Rc<ProceduralLayoutSnapshot>>,
     pub(super) source: Option<ViewportSource>,
     pub(super) keycaps_preview: Option<Rc<KeycapsCadPreview>>,
-    pub(super) rendered_keycaps_generation: Option<u64>,
     pub(super) retained: bool,
     pub(super) on_mounted_module_pick: Option<EventHandler<String>>,
     pub(super) on_pick_at_client: Option<EventHandler<AssemblyClientPick>>,
@@ -67,36 +64,8 @@ fn resolve_pick_part_id(
         );
         return procedural_part_for_pick(&resolved, board_id, reference);
     };
-    let body_ids = ctx
-        .keycaps_preview
-        .as_ref()
-        .map(|keycaps| {
-            keycaps
-                .bodies
-                .iter()
-                .map(|body| body.id.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let pick_source = ctx
-        .keycaps_preview
-        .as_ref()
-        .zip(ctx.rendered_keycaps_generation)
-        .map(|(keycaps, rendered_generation)| LayoutKeycapPickSource {
-            scope: &keycaps.scope,
-            generation: keycaps.generation,
-            rendered_generation,
-            specs: &keycaps.specs,
-            body_ids: &body_ids,
-        });
     preview
-        .part_for_current_pick(
-            accepted,
-            &preview.owner.scope,
-            preview.owner.source_generation,
-            reference,
-            pick_source.as_ref(),
-        )
+        .part_for_current_pick(accepted, reference, ctx.keycaps_preview.as_deref())
         .or_else(|| procedural_part_for_pick(&preview.resolved_document, board_id, reference))
 }
 
@@ -195,12 +164,7 @@ pub(super) fn handle_assembly_signal(ctx: &AssemblySignalContext, event: ScopedV
                         &reference,
                     )
                 } else {
-                    preview.module_for_current_pick(
-                        accepted,
-                        &preview.owner.scope,
-                        preview.owner.source_generation,
-                        &reference,
-                    )
+                    preview.module_for_current_pick(accepted, &reference)
                 }
             {
                 if let Some(on_pick) = ctx.on_mounted_module_pick {

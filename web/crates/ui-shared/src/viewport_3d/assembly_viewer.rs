@@ -102,7 +102,6 @@ pub fn AssemblyViewer3d(
         retained_canonical: &retained_canonical,
         live_cache: &live_cache,
     });
-    let rendered_keycaps_generation = keycaps_preview.as_ref().map(|preview| preview.generation);
 
     let signal_ctx = AssemblySignalContext {
         runtime: runtime.clone(),
@@ -112,7 +111,6 @@ pub fn AssemblyViewer3d(
         procedural_fallback: procedural_fallback.clone(),
         source: source.clone(),
         keycaps_preview: keycaps_preview.clone(),
-        rendered_keycaps_generation,
         retained,
         on_mounted_module_pick,
         on_pick_at_client,

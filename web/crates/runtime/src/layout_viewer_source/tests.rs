@@ -163,24 +163,50 @@ fn retained_module_bodies_and_models_resolve_against_current_membership() {
         }]
     }))
     .unwrap();
-    let retained = [resolved];
+    let mut snapshot = snapshot;
+    snapshot.document = Arc::new(document.clone());
+    Arc::make_mut(&mut snapshot.scene)
+        .module_scenes
+        .push(resolved);
+    let preview = source_capture(&snapshot, &scope)
+        .accept_preview(PcbPreview {
+            revision: snapshot.document.revision,
+            thickness: 1.6,
+            contours: vec![],
+            surfaces: vec![],
+            holes: vec![],
+            models: vec![],
+            diagnostics: vec![],
+        })
+        .unwrap();
+    let retained = preview.module_scenes.as_slice();
     for id in ["module:daughter/1:pcb:0", "module-model/daughter/1/0"] {
         assert_eq!(
-            mounted_module_for_pick(&document, &retained, &scope.board_id, id).as_deref(),
+            preview.module_for_current_pick(&snapshot, id).as_deref(),
             Some("daughter/1")
         );
         assert_eq!(
-            mounted_module_for_pick(&document, &retained, "right", id),
+            mounted_module_for_pick(&document, retained, &scope.board_id, id).as_deref(),
+            Some("daughter/1")
+        );
+        assert_eq!(
+            mounted_module_for_pick(&document, retained, "right", id),
             None
         );
     }
     assert_eq!(
-        mounted_module_for_pick(&document, &retained, "left", "module-model/daughter/1/1"),
+        mounted_module_for_pick(&document, retained, "left", "module-model/daughter/1/1"),
         None
     );
+    let id = "module-model/daughter/1/0";
+    let mut replaced = snapshot.clone();
+    replaced.document = Arc::new(document.clone());
+    assert_eq!(preview.module_for_current_pick(&replaced, id), None);
+    preview.lease.invalidate();
+    assert_eq!(preview.module_for_current_pick(&snapshot, id), None);
     document.modules.clear();
     assert_eq!(
-        mounted_module_for_pick(&document, &retained, "left", "module:daughter/1:pcb:0"),
+        mounted_module_for_pick(&document, retained, "left", "module:daughter/1:pcb:0"),
         None
     );
 }
