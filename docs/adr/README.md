@@ -38,13 +38,12 @@ gets the next number and a row here; `scripts/check-adr-index.py` (part of
 | [0034](0034-adopt-rust-ui-components-with-two-themes.md) | Take workbench control styling from copied rust-ui source with Original and shadcn Themes, keep `dioxus-primitives` for behaviour, and drop the `Board*` wrappers. | shared controls, theming, frontend migration |
 | [0035](0035-rebuild-the-workbench-shell-on-rust-ui-patterns.md) | Rebuild the header, docks, menus and narrow-screen behaviour on rust-ui patterns; drop dock auto-hide. | workbench shell, docks, header, command palette |
 | [0036](0036-matrices-follow-ergogen-point-layout.md) | Matrices follow ergogen's point-layout model with deliberate exceptions; saved projects are not migrated. | matrix layout parameters, ergogen parity, format version |
-| [0037](0037-split-half-frame-and-stored-gap.md) | Split halves share one stored gap and each half keeps its own frame; legacy boards open unchanged and adopt on first edit. | mirrored pair links, split gap, half-frame origins |
-| [0038](0038-adaptive-split-spacing-on-commit.md) | After every committed edit each stored-gap pair spaces to max(stored gap, minimum) in the same Undo; touching legacy pairs space on first edit. | adaptive spacing, current spacing, split minimum |
 | [0040](0040-part-anchoring-column-vocabulary.md) | Independent parts anchor to a key of their own layout with Follow plus carried Spread/Stagger/Splay and local Offset/Rotation; mirrors share values through a mapped target. | part anchor, anchored part, counterpart key, carried values |
 | [0041](0041-auto-buildable-case-and-process-dfm.md) | Synthesize Case inputs for incomplete boards and verify exports against process and mesh requirements. | Case lifecycle, fallback outlines, DFM and STL export |
 | [0042](0042-extensible-enclosure-ir-and-format-v9.md) | Adopt typed enclosure/body/feature IR and format v9; retire legacy `OuterGasket` and manual `case_bodies`. | Mechanical IR, Case bodies, DFM semantics, format version |
 | [0043](0043-enclosure-architecture-only-and-format-v10.md) | Make `EnclosureArchitecture` the only construction authority, type closure mounts, drop legacy pair ownership, and bump to format v10. | Mechanical configuration, split-pair construction, closure mounts, format version |
 | [0044](0044-single-bodyop-case-ir.md) | Make the `BodyOp` IR the only case representation: single-`Extrude` ops sources move into `cad/core`, authored `pcb_source` stays exact, and legacy region writers move to `BodyOp`. | Case IR, body ops, CAD build routing, PCB source exactness |
+| [0045](0045-canonical-mirrored-pairs-and-part-overrides.md) | Consolidate same-board Layout mirroring on canonical `MirroredPair` (`mirrored_pairs`), retire omitted-matrix handling, and preserve Local matrix poses across Unlink/Undo/Redo via `LAYOUT_OVERRIDE`. | mirrored pairs, layout mirror rejection, matrix unlink, part overrides |
 
 ## Superseded and deprecated records
 
@@ -54,6 +53,8 @@ gets the next number and a row here; `scripts/check-adr-index.py` (part of
 | [0011](0011-part-offset-is-its-own-constraint-kind.md) | Superseded by [ADR-0036](0036-matrices-follow-ergogen-point-layout.md) and [ADR-0040](0040-part-anchoring-column-vocabulary.md). | legacy constraint format compatibility |
 | [0012](0012-bounded-outline-validation.md) | Retired; the 0.001 mm grid and 1024-point path budget live in code and tests. | outline validation constants |
 | [0029](0029-constrain-geometry-scripts-and-apply-results-atomically.md) | Deprecated; user-authored `rhai` geometry scripting is out of product scope and has been removed from the workspace. | saved-script deserialization compatibility |
+| [0037](0037-split-half-frame-and-stored-gap.md) | Superseded by [ADR-0045](0045-canonical-mirrored-pairs-and-part-overrides.md); persisted `layout.mirror_link` is rejected. | legacy split-gap notes |
+| [0038](0038-adaptive-split-spacing-on-commit.md) | Superseded by [ADR-0045](0045-canonical-mirrored-pairs-and-part-overrides.md); persisted `LayoutMirrorLink` spacing is retired. | legacy spacing notes |
 | [0039](0039-half-frame-parts-mirrored-controller.md) | Superseded by [ADR-0040](0040-part-anchoring-column-vocabulary.md) and derived bilateral symmetry work. | legacy substitute-pin controller mirroring |
 
 ## Notes

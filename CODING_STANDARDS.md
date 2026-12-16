@@ -137,7 +137,12 @@ file holds the judgement calls that no check can make.
   with different shapes, architectures, and model loads.
 - **Maintain single-owner async guards and hook teardown.** Exactly one armed `Pending*` guard
   may own `pending` across await points (with zero awaits between disarm and handoff), and every
-  delayed task in a shell/router hook must cancel on workspace change and in `use_drop`.
+  delayed task in a shell/router hook must cancel on workspace change and in `use_drop`. UI action
+  callbacks must validate captured `Scope` (`session_epoch`, `document_id`, `board_id`) and live
+  target ownership inside their `EditResolver`, and reopenable async UI forms must tag each opening
+  with a monotonic ID so cancelled loads cannot revive reopened state. Export cancellation releases
+  worker resources immediately while keeping lease metadata until terminal `Settled` handling finishes
+  so stale `"Cancelled."` banners stay suppressed after navigation.
 
 ## Cargo & build performance
 

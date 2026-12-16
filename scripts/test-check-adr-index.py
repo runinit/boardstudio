@@ -4,7 +4,9 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -76,6 +78,59 @@ class AdrIndexTests(unittest.TestCase):
             "---\nstatus: superseded\ntouches:\n  - src/deleted.rs\n---\n# First\n",
         )
         self.assertEqual(check.missing_anchors(self.root), [])
+
+    def test_touched_adrs_matches_directory_and_exact_file_and_ignores_unrelated_or_superseded(self):
+        self.write(
+            "docs/adr/0001-first.md",
+            "---\nstatus: accepted\ntouches:\n  - src/live.rs\n  - src/area/\n---\n# First Decision\n",
+        )
+        self.write(
+            "docs/adr/0002-second.md",
+            "---\nstatus: superseded\ntouches:\n  - src/area/\n---\n# Superseded Decision\n",
+        )
+        hits = check.touched_adrs(
+            self.root,
+            ["src/area/mod.rs", "src/live.rs", "src/other.rs"],
+        )
+        self.assertEqual(
+            hits,
+            [
+                {
+                    "path": "docs/adr/0001-first.md",
+                    "title": "First Decision",
+                    "files": ["src/area/mod.rs", "src/live.rs"],
+                }
+            ],
+        )
+        self.assertEqual(check.touched_adrs(self.root, ["src/other.rs"]), [])
+
+    def test_cli_touched_by_reads_git_diff_and_stays_quiet_for_negative_commits(self):
+        subprocess.run(["git", "-C", str(self.root), "init", "-b", "dev"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.root), "config", "user.email", "t@e.com"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "config", "user.name", "Test"], check=True)
+        self.write(
+            "docs/adr/0001-first.md",
+            "---\nstatus: accepted\ntouches:\n  - src/area/\n---\n# Area Rule\n",
+        )
+        self.write("src/area/a.rs", "fn a() {}\n")
+        self.write("other.txt", "0\n")
+        subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.root), "commit", "-m", "base"], check=True, capture_output=True)
+
+        self.write("other.txt", "1\n")
+        subprocess.run(["git", "-C", str(self.root), "commit", "-am", "unrelated"], check=True, capture_output=True)
+        out_clean = io.StringIO()
+        with contextlib.redirect_stdout(out_clean):
+            self.assertEqual(check.main([str(self.root), "--touched-by", "HEAD~1", "--json"]), 0)
+        self.assertEqual(json.loads(out_clean.getvalue())["touched_adrs"], [])
+
+        self.write("src/area/a.rs", "fn a() { 1; }\n")
+        subprocess.run(["git", "-C", str(self.root), "commit", "-am", "touch area"], check=True, capture_output=True)
+        out_hit = io.StringIO()
+        with contextlib.redirect_stdout(out_hit):
+            self.assertEqual(check.main([str(self.root), "--touched-by", "HEAD~1"]), 0)
+        self.assertIn("docs/adr/0001-first.md: Area Rule", out_hit.getvalue())
+        self.assertIn("src/area/a.rs", out_hit.getvalue())
 
 
 if __name__ == "__main__":

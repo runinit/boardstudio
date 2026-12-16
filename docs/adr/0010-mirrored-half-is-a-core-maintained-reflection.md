@@ -222,3 +222,7 @@ acceptance; it does not claim production implementation.
 ## Update (2026-11-21)
 
 The domain reflection rules and explicit `Local`/`Omitted` exceptions remain active, while post-hoc `before`/`after` tree-diff reconciliation is being replaced by derived bilateral symmetry over `MirroredHalves` and sparse `MirroredException` overrides.
+
+## Update (2026-12-16)
+
+Amended by [ADR-0045](0045-canonical-mirrored-pairs-and-part-overrides.md): canonical `MirroredPair` (`mirrored_pairs`) with part-level `Local`/`Omitted` exceptions supersedes same-board `LayoutMirrorLink` storage and retires omitted-matrix handling while keeping `Unlink` pose preservation via `LAYOUT_OVERRIDE`.

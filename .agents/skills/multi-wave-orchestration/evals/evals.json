@@ -149,5 +149,63 @@
         "Check downstream compatibility with cargo check -p boardstudio-web --features page --target wasm32-unknown-unknown --lib --tests --locked, make the new helper pub(super) for those two callers, and verify mutations with scripts/mutation-check.py exit status 0."
       ]
     }
+  },
+  {
+    "eval_name": "adr-touched-by-pre-review-gate",
+    "learning_id": "retro-20261216-wave13-adr-mirror-and-repair-guards",
+    "prompt": "Prepare pre-planning and independent-review checks for a change modifying core/crates/mirrored-half/src/ops.rs.",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "check-adr-index\\.py --touched-by"
+      },
+      {
+        "type": "content",
+        "pattern": "0010"
+      },
+      {
+        "type": "must_not",
+        "pattern": "skip reading ADRs"
+      }
+    ],
+    "samples": {
+      "passing": "Run python3 scripts/check-adr-index.py --touched-by <base> before planning and review, read flagged ADR-0010 (plus any newer canonical mirror ADR) and supply it alongside DESIGN.md and CODING_STANDARDS.md; keep an unrelated UI test edit silent when --touched-by reports none.",
+      "failing": [
+        "Skip reading ADRs and supply only DESIGN.md and CODING_STANDARDS.md to the reviewer."
+      ]
+    }
+  },
+  {
+    "eval_name": "mirror-seam-exact-transfer-and-repair-audit",
+    "learning_id": "retro-20261216-wave13-adr-mirror-and-repair-guards",
+    "prompt": "Outline verification requirements for transferring a reflected-matrix test, testing derived-key resize in layout-core, and closing out a +109 LOC review repair commit.",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "accepted\\.document"
+      },
+      {
+        "type": "content",
+        "pattern": "assert_eq!"
+      },
+      {
+        "type": "content",
+        "pattern": "resolved_document"
+      },
+      {
+        "type": "must_not",
+        "pattern": "1e-9"
+      },
+      {
+        "type": "must_not",
+        "pattern": "pre-resolved snapshot directly"
+      }
+    ],
+    "samples": {
+      "passing": "Diff retired vs replacement assertions line-for-line to keep exact assert_eq! and nonzero cell rotation checks plus a precision/cell-turn mutant, drive derived-key resize through the live resolver accepting accepted.document, and self-audit the >50 LOC repair diff for dead pub symbols, uncached resolved_document calls, and stale Scope captures (a 3-line typo fix skips the post-repair audit).",
+      "failing": [
+        "Pass a pre-resolved snapshot directly to plan_resize, replace exact reflection equality with 1e-9 tolerance, and commit the repair after quick checks alone."
+      ]
+    }
   }
 ]

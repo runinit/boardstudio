@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 touches:
   - core/crates/kernel/src/matrix/layout/
 ---
+
+> **Superseded (2026-12-16):** `LayoutMirrorLink` persisted pair storage is rejected and superseded by canonical `MirroredPair` ownership in [ADR-0045](0045-canonical-mirrored-pairs-and-part-overrides.md).
 
 # Split halves share one stored gap and each half keeps its own frame
 

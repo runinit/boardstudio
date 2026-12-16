@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -80,15 +81,43 @@ def inspect_worktrees(repo: Path, base: str) -> dict[str, Any]:
                 "subject": subject,
             }
         )
-    return {
+    repo_stat = os.stat(repo)
+    known_devs = {repo_stat.st_dev}
+    out: dict[str, Any] = {
         "base": base,
         "free_gib": round(usage.free / (1024**3), 1),
         "worktrees": rows,
     }
+    tmp_dir = Path("/tmp")
+    if tmp_dir.is_dir():
+        try:
+            tmp_stat = os.stat(tmp_dir)
+            known_devs.add(tmp_stat.st_dev)
+            out["tmp_free_gib"] = round(shutil.disk_usage(tmp_dir).free / (1024**3), 1)
+        except OSError:
+            pass
+    cache_tmp_env = os.environ.get("HOME")
+    if cache_tmp_env:
+        cache_tmp = Path(cache_tmp_env) / ".cache/tmp"
+        if cache_tmp.is_dir():
+            try:
+                if os.stat(cache_tmp).st_dev not in known_devs:
+                    out["cache_tmp_free_gib"] = round(
+                        shutil.disk_usage(cache_tmp).free / (1024**3), 1
+                    )
+            except OSError:
+                pass
+    return out
 
 
 def format_report(data: dict[str, Any]) -> str:
-    lines = [f"base={data['base']}  free={data['free_gib']} GiB  worktrees={len(data['worktrees'])}"]
+    parts = [f"base={data['base']}", f"free={data['free_gib']} GiB"]
+    if "tmp_free_gib" in data and data["tmp_free_gib"] is not None:
+        parts.append(f"tmp={data['tmp_free_gib']} GiB")
+    if "cache_tmp_free_gib" in data and data["cache_tmp_free_gib"] is not None:
+        parts.append(f"cache_tmp={data['cache_tmp_free_gib']} GiB")
+    parts.append(f"worktrees={len(data['worktrees'])}")
+    lines = ["  ".join(parts)]
     for row in data["worktrees"]:
         dirty = "clean" if row["dirty"] == 0 else f"dirty({row['dirty']})"
         lines.append(

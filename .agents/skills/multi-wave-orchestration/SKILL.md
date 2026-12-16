@@ -30,7 +30,10 @@ and review requests read-only with respect to the product.
 
 ## Brief the owners
 
-Use the existing brief or campaign plan. Record the base **before** preparation.
+Use the existing brief or campaign plan. Record the base **before** preparation,
+and run `python3 scripts/check-adr-index.py --touched-by <base>` before planning
+or review so crossed accepted ADRs ([check-adr-index.py](../../../scripts/check-adr-index.py))
+are read and passed to delegates and reviewers.
 For parallel waves, commit the shared plan and required contract changes before
 branching so the worktrees inherit them. Keep optional features separate.
 
@@ -65,6 +68,13 @@ branching so the worktrees inherit them. Keep optional features separate.
 - State the exact functions in and out of scope for persisted math. Before
   extraction pin a non-axis angle (30° or 37°), non-zero origin and exact
   `assert_eq!` result per [coding standards](../../../CODING_STANDARDS.md).
+  When transferring reflected-matrix or layout-projection tests, diff retired vs
+  replacement assertions line-for-line so exact `assert_eq!` checks and nonzero
+  cell rotations are never downgraded to tolerance bounds, and pair structural
+  mutants with a precision or cell-turn mutant. Exercise mirrored/derived
+  selections through the live `accepted.document` controller/resolver rather than
+  passing pre-resolved snapshots directly to inner helpers, and pin
+  `Local`/`Omitted` overrides across Unlink, Undo, and Redo.
   Copy only the plan's actual file caps. Avoid formatting tricks or weaker checks.
 
 ## Run independent lanes
@@ -117,7 +127,8 @@ branching so the worktrees inherit them. Keep optional features separate.
    production and fixture files over 500 lines, and check byte sizes for minified
    data. Inspect host and contract changes for unintended visibility or behavior
    changes. Apply the plan's symbol, file and pattern gates with anchored matches.
-   Use `--check-formatted` with `check_reduction.py`. For mixed feature work
+   Use `--check-formatted` with
+   [check_reduction.py](../../../docs/plans/clean-slate-reduction/check_reduction.py). For mixed feature work
    with required deletions, use `--relocation-mode same-dir --advisory-test`
    and inspect moves outside the directory as well.
 4. Before review run `cargo fmt --all --check`, `python3 scripts/check.py repo tooling`,
@@ -132,8 +143,9 @@ branching so the worktrees inherit them. Keep optional features separate.
 ## Independent review and closeout
 
 1. Request an independent read-only review of the integrated diff per model
-   routing. Supply the original base, outcome, boundaries, `DESIGN.md` and
-   `CODING_STANDARDS.md`. For multi-track changes include a fresh architectural
+   routing. Supply the original base, outcome, boundaries, `DESIGN.md`,
+   `CODING_STANDARDS.md`, and any ADRs flagged by
+   `python3 scripts/check-adr-index.py --touched-by <base>`. For multi-track changes include a fresh architectural
    review across the seams after domain reviews. Check for an obsolete path
    protected only by tests, stale state, duplicated decisions and lost controls.
    Each finding should identify the triggering input, expected and observed
@@ -150,7 +162,10 @@ branching so the worktrees inherit them. Keep optional features separate.
    - **Intermediate non-browser/non-CAD waves:** `cargo fmt --all --check`,
      `python3 scripts/check.py repo tooling`, and `python3 scripts/check.py quick`
      (plus any wave-specific targeted checks).
-3. Recheck the final diff including review fixes. Record verification, risks
+3. Recheck the final diff including review fixes; after any non-trivial repair
+   commit (`>50` prod LOC), run a diff self-audit for dead `pub` constants or
+   helpers, uncached `resolved_document` calls in UI controllers, and stale
+   `Scope` captures before closeout. Record verification, risks
    and net changes from the original base in the existing brief or plan.
    Use the [refactor gates](../../../AGENTS.md#editing--verification) even
    when tests are advisory. Report the refactor delta and full delivered total.

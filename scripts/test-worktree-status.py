@@ -79,6 +79,9 @@ class WorktreeStatusTests(unittest.TestCase):
             self.assertEqual(by_branch["feat/conflict"]["merge"], "conflict")
             self.assertEqual(by_branch["feat/conflict"]["dirty"], 1)
             self.assertGreater(data["free_gib"], 0.0)
+            if Path("/tmp").is_dir():
+                self.assertGreater(data["tmp_free_gib"], 0.0)
+                self.assertIn("tmp=", MOD.format_report(data))
             self.assertIn("feat/clean", MOD.format_report(data))
 
 

@@ -4,13 +4,17 @@
 The index is how a reader (or an agent) sees the whole set of decisions; an ADR that only a
 plan happens to link is effectively hidden.
 
-Usage: check-adr-index.py [ROOT]
+Usage: check-adr-index.py [ROOT] [--touched-by REV] [--json]
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+import argparse
+from collections.abc import Iterable
+import json
+from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
 
 ADRS = Path("docs/adr")
@@ -73,9 +77,100 @@ def missing_anchors(root: Path) -> list[str]:
     return issues
 
 
+def _adr_title(text: str, fallback: str) -> str:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            return stripped[2:].strip()
+    return fallback
+
+
+def _normalize_rel(rel: str) -> str:
+    return PurePosixPath(rel.replace("\\", "/").lstrip("./")).as_posix().rstrip("/")
+
+
+def _anchor_matches(root: Path, anchor: str, changed: str) -> bool:
+    is_dir = anchor.endswith("/") or (root / anchor).is_dir()
+    norm_anchor = _normalize_rel(anchor)
+    norm_changed = _normalize_rel(changed)
+    if not norm_anchor or norm_anchor == ".":
+        return False
+    if is_dir:
+        return norm_changed == norm_anchor or norm_changed.startswith(f"{norm_anchor}/")
+    return norm_changed == norm_anchor
+
+
+def touched_adrs(root: Path, changed_files: Iterable[str]) -> list[dict[str, object]]:
+    files = sorted({_normalize_rel(item) for item in changed_files if _normalize_rel(item)})
+    if not files:
+        return []
+    hits: list[dict[str, object]] = []
+    for file in sorted((root / ADRS).glob("*.md")):
+        if not NAME.match(file.name):
+            continue
+        text = file.read_text(encoding="utf-8")
+        status, touches = _frontmatter_status_and_touches(text)
+        if status != "accepted" or not touches:
+            continue
+        matched = [
+            changed
+            for changed in files
+            if any(_anchor_matches(root, anchor, changed) for anchor in touches)
+        ]
+        if matched:
+            hits.append(
+                {
+                    "path": f"{ADRS.as_posix()}/{file.name}",
+                    "title": _adr_title(text, file.name),
+                    "files": matched,
+                }
+            )
+    return hits
+
+
+def _changed_files_since(root: Path, rev: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(root), "diff", "--name-only", f"{rev}..HEAD"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"git diff --name-only {rev}..HEAD failed")
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
 def main(argv: list[str] | None = None) -> int:
-    arguments = sys.argv[1:] if argv is None else argv
-    root = Path(arguments[0]).resolve() if arguments else Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", type=Path, default=None, help="Repository root")
+    parser.add_argument(
+        "--touched-by",
+        metavar="REV",
+        help="List accepted ADRs whose touches anchors overlap REV..HEAD changes",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON for --touched-by")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    root = (args.root if args.root is not None else Path(__file__).resolve().parents[1]).resolve()
+
+    if args.touched_by is not None:
+        try:
+            changed = _changed_files_since(root, args.touched_by)
+        except RuntimeError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        hits = touched_adrs(root, changed)
+        if args.json:
+            print(json.dumps({"base": args.touched_by, "touched_adrs": hits}, indent=2))
+        elif not hits:
+            print(f"No accepted ADRs touched by {args.touched_by}..HEAD.")
+        else:
+            print(f"Accepted ADRs touched by {args.touched_by}..HEAD ({len(hits)}):")
+            for item in hits:
+                print(f"  {item['path']}: {item['title']}")
+                for path in item["files"]:
+                    print(f"    - {path}")
+        return 0
+
     messages = unlisted(root) + missing_anchors(root)
     for message in messages:
         print(message, file=sys.stderr)
