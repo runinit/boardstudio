@@ -284,7 +284,7 @@ mod tests {
                 clearances: None,
                 supported_thickness: None,
                 switch_family: None,
-                socket: Some(SocketKind::PinHeader),
+                socket: Some(SocketKind::Custom { height_mm: 5.0 }),
                 socket_layout: None,
                 underside_purpose: None,
                 definition_id: "mcu-def".into(),

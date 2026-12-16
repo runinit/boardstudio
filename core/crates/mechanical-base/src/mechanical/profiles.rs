@@ -84,19 +84,6 @@ pub fn effective_family(
     assigned_family(config, part).or_else(|| inferred_switch_family(part, definition))
 }
 
-/// Earlier saved catalogue profiles stored the MX mounting datum as a gap. Recognize only the
-/// exact reviewed sources and original value; custom profiles and user-specified engagement
-/// distances retain their meaning.
-pub fn is_legacy_mx_stabilizer(profile: &MechanicalPartProfile) -> bool {
-    profile.plate_to_pcb == 5.0
-        && profile.source_geometry.as_ref().is_some_and(|source| {
-            source.text
-                == include_str!("../../../../tests/fixtures/mechanical/STAB_MX_2u.kicad_mod")
-                || source.text
-                    == include_str!("../../../../tests/fixtures/mechanical/STAB_MX_6.25u.kicad_mod")
-        })
-}
-
 pub fn is_switch_position(part: &Part, definition: &PartDefinition) -> bool {
     rules::is_switch_definition(definition, part.generator_parameters.as_ref())
 }

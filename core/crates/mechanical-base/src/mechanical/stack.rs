@@ -2,8 +2,8 @@
 
 use super::foam::subtract_foam_exclusions;
 use super::profiles::{
-    inferred_switch_family, is_legacy_mx_stabilizer, is_switch_position, normalized_processes,
-    supports_both_choc_versions, switch_mounting_datum,
+    inferred_switch_family, is_switch_position, normalized_processes, supports_both_choc_versions,
+    switch_mounting_datum,
 };
 use super::types::builtin_profile;
 use crate::model::*;
@@ -93,9 +93,6 @@ pub fn resolve_profiles(
         }
     }
     for profile in &mut effective_config.profiles {
-        if profile.switch_family.is_none() && is_legacy_mx_stabilizer(profile) {
-            profile.switch_family = Some(MechanicalSwitchFamily::Mx);
-        }
         // Family compatibility also applies to separate stabilizer definitions.
         if let Some(family) = profile.switch_family {
             profile.plate_to_pcb = switch_mounting_datum(family) - effective_config.plate_thickness;

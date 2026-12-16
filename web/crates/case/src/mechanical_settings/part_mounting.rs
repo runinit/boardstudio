@@ -223,8 +223,6 @@ pub(crate) fn socket_short_label(socket: SocketKind) -> String {
     let height = socket.standoff_height_mm();
     match socket {
         SocketKind::Direct => "Direct (0 mm)".to_owned(),
-        SocketKind::MillMaxLow => "Mill-Max low (2.5 mm)".to_owned(),
-        SocketKind::PinHeader => "Pin header (5.0 mm)".to_owned(),
         SocketKind::Custom { .. } => format!("Custom ({height:.1} mm)"),
         SocketKind::Assembly { pcb, .. } => match pcb {
             PcbSocketPreset::MillMax315 => "Mill-Max 315 (2.41 mm)".to_owned(),
@@ -280,14 +278,6 @@ pub(crate) mod ui {
         vec![
             (SocketKindChoice::Inherit, inherit),
             (SocketKindChoice::Direct, "Direct solder (0 mm)".to_owned()),
-            (
-                SocketKindChoice::MillMaxLow,
-                "Mill-Max low-profile, legacy (2.5 mm)".to_owned(),
-            ),
-            (
-                SocketKindChoice::PinHeader,
-                "Pin header, legacy (5.0 mm)".to_owned(),
-            ),
             (SocketKindChoice::Custom, "Custom height".to_owned()),
             (
                 SocketKindChoice::AssemblyMillMax315,

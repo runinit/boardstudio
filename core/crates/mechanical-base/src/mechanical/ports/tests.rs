@@ -385,8 +385,8 @@ fn mcu_usb_c_standoff_uses_the_effective_mounting_face() {
     let config = recessed_tray(Some(14.0));
     for (socket, standoff) in [
         (SocketKind::Direct, 0.0),
-        (SocketKind::MillMaxLow, 2.5),
-        (SocketKind::PinHeader, 5.0),
+        (SocketKind::Custom { height_mm: 2.5 }, 2.5),
+        (SocketKind::Custom { height_mm: 5.0 }, 5.0),
     ] {
         for (side, reverse, back) in [
             (Side::Front, false, false),
@@ -969,8 +969,14 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
 #[test]
 fn unset_socket_uses_the_bare_board_datum_for_usb_access() {
     assert_eq!(SocketKind::Direct.standoff_height_mm(), 0.0);
-    assert_eq!(SocketKind::MillMaxLow.standoff_height_mm(), 2.5);
-    assert_eq!(SocketKind::PinHeader.standoff_height_mm(), 5.0);
+    assert_eq!(
+        SocketKind::Custom { height_mm: 2.5 }.standoff_height_mm(),
+        2.5
+    );
+    assert_eq!(
+        SocketKind::Custom { height_mm: 5.0 }.standoff_height_mm(),
+        5.0
+    );
     for source in ["ceoloide/mcu_nice_nano", "ceoloide/mcu_supermini_nrf52840"] {
         let def = definition("mcu-def", "controller", Some((source, json!({}))));
         let part = part_at("mcu", "mcu-def", 36.0, 30.0);

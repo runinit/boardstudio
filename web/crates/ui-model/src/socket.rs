@@ -2,14 +2,12 @@
 use boardstudio_core_mechanical_base::mechanical::part_mount;
 use boardstudio_model::model::{McuPinPreset, PcbSocketPreset, SocketKind};
 
-/// Socket selector value: inherit the library default, legacy presets,
+/// Socket selector value: inherit the library default, direct solder,
 /// custom heights, and paired PCB/pin assemblies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SocketKindChoice {
     Inherit,
     Direct,
-    MillMaxLow,
-    PinHeader,
     Custom,
     AssemblyMillMax315,
     AssemblyLowProfile45,
@@ -63,8 +61,6 @@ pub fn socket_choice(socket: Option<SocketKind>) -> (SocketKindChoice, SocketDra
     };
     let choice = match kind {
         SocketKind::Direct => SocketKindChoice::Direct,
-        SocketKind::MillMaxLow => SocketKindChoice::MillMaxLow,
-        SocketKind::PinHeader => SocketKindChoice::PinHeader,
         SocketKind::Custom { .. } => SocketKindChoice::Custom,
         SocketKind::Assembly { pcb, .. } => match pcb {
             PcbSocketPreset::MillMax315 => SocketKindChoice::AssemblyMillMax315,
@@ -83,8 +79,6 @@ pub fn socket_patch(choice: SocketKindChoice, draft: SocketDraft) -> Option<Sock
     match choice {
         SocketKindChoice::Inherit => None,
         SocketKindChoice::Direct => Some(SocketKind::Direct),
-        SocketKindChoice::MillMaxLow => Some(SocketKind::MillMaxLow),
-        SocketKindChoice::PinHeader => Some(SocketKind::PinHeader),
         SocketKindChoice::Custom => Some(SocketKind::Custom {
             height_mm: draft.height_mm,
         }),
@@ -167,8 +161,6 @@ fn socket_choice_and_patch_round_trip_presets_assemblies_and_custom() {
     for (socket, expected) in [
         (None, Inherit),
         (Some(SocketKind::Direct), Direct),
-        (Some(SocketKind::MillMaxLow), MillMaxLow),
-        (Some(SocketKind::PinHeader), PinHeader),
         (Some(SocketKind::Custom { height_mm: 3.5 }), Custom),
         (assembly(PcbSocketPreset::MillMax315), AssemblyMillMax315),
         (
@@ -218,8 +210,6 @@ fn socket_choice_and_patch_round_trip_presets_assemblies_and_custom() {
     for socket in [
         None,
         Some(SocketKind::Direct),
-        Some(SocketKind::MillMaxLow),
-        Some(SocketKind::PinHeader),
         Some(SocketKind::Custom { height_mm: 3.5 }),
         assembly(PcbSocketPreset::MillMax315),
         assembly(PcbSocketPreset::LowProfile45),

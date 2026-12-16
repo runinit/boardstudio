@@ -1333,7 +1333,7 @@ fn part_mounting_rows_cover_controllers_top_interfaces_and_mounted_parts() {
         .iter_mut()
         .find(|part| part.id == "socketed")
         .unwrap()
-        .set_socket_kind(Some(SocketKind::MillMaxLow));
+        .set_socket_kind(Some(SocketKind::Custom { height_mm: 2.5 }));
     doc.boards.push(Board {
         id: "board".into(),
         name: "Board".into(),
@@ -1372,9 +1372,9 @@ fn part_mounting_rows_cover_controllers_top_interfaces_and_mounted_parts() {
         ["socketed", "display", "mcu"]
     );
     assert_eq!(rows[1].label, "U1 · nice!view");
-    assert_eq!(rows[0].socket, Some(SocketKind::MillMaxLow));
+    assert_eq!(rows[0].socket, Some(SocketKind::Custom { height_mm: 2.5 }));
     assert!(rows[1].socket.is_none() && rows[1].stacked_on.is_none());
-    // Legacy standoffs resolve exactly; library defaults ride along for the
+    // Custom standoffs resolve exactly; library defaults ride along for the
     // inherit selector label.
     assert_eq!(rows[0].summary.standoff_mm, 2.5);
     assert_eq!(rows[1].summary.standoff_mm, 0.0);

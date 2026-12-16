@@ -178,7 +178,7 @@ mod plate_clearance_tests {
 
         let mut socketed_mcu =
             part_full("mcu-socketed", "nano", "U2", 55.0, 35.0, 0.0, Side::Front);
-        socketed_mcu.set_socket_kind(Some(SocketKind::PinHeader));
+        socketed_mcu.set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
 
         let mut document = switch_document(
             vec![
@@ -222,7 +222,7 @@ mod plate_clearance_tests {
         );
         for (label, at) in [
             ("direct MCU", Vec2 { x: 32.0, y: 35.0 }),
-            ("PinHeader MCU", Vec2 { x: 55.0, y: 35.0 }),
+            ("custom-socket MCU", Vec2 { x: 55.0, y: 35.0 }),
             ("rotary encoder", Vec2 { x: 80.0, y: 35.0 }),
             ("TRRS jack", Vec2 { x: 98.0, y: 35.0 }),
         ] {

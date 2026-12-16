@@ -740,7 +740,7 @@ fn wave4_cad_fixtures(update: bool) {
         let contours = vec![rect_contour(0.0, 0.0, 73.0, 52.0)];
         for (name, socket) in [
             ("mcu-direct", SocketKind::Direct),
-            ("mcu-header", SocketKind::PinHeader),
+            ("mcu-header", SocketKind::Custom { height_mm: 5.0 }),
         ] {
             let mut part = part_at("mcu", "nano", 36.0, 30.0);
             part.set_socket_kind(Some(socket));
@@ -798,7 +798,7 @@ fn socketed_mcu_usb_datum_follows_resolved_stack_not_hardcoded_5mm() {
         resolve(&doc, &contours)
     };
     let direct = resolve_with_socket(Some(SocketKind::Direct));
-    let header = resolve_with_socket(Some(SocketKind::PinHeader));
+    let header = resolve_with_socket(Some(SocketKind::Custom { height_mm: 5.0 }));
     assert!(!direct.generation_blocked, "{:?}", direct.diagnostics);
     assert!(!header.generation_blocked, "{:?}", header.diagnostics);
     let usb_z = |assembly: &MechanicalAssembly| {
@@ -815,7 +815,7 @@ fn socketed_mcu_usb_datum_follows_resolved_stack_not_hardcoded_5mm() {
             .expect("mcu usb cut")
     };
     let (z_direct, z_header) = (usb_z(&direct), usb_z(&header));
-    // PinHeader elevates the MCU + USB 5 mm above Direct; a hardcoded 5 mm
+    // The 5.0 mm custom socket elevates the MCU + USB 5 mm above Direct; a hardcoded 5 mm
     // model offset (or a 0 mm datum) collapses this to ~0 and must fail.
     assert!(
         (z_header - z_direct - 5.0).abs() < 0.35,

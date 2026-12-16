@@ -17,8 +17,8 @@
 //! Socket precedence mirrors [`crate::mechanical::clearance::part_z_offset_mm`]:
 //! part `properties["socket"]` wins, else the definition default, else `Direct`
 //! (0.0 mm, no hardware). Explicit `Direct` overrides a socketed definition to
-//! zero without hardware; legacy `MillMaxLow`/`PinHeader`/`Custom` keep exact Z
-//! datums without inventing hardware for existing projects.
+//! zero without hardware; `Custom` keeps its exact Z datum without
+//! inventing hardware for existing projects.
 //!
 //! # Geometry nominals
 //!
@@ -190,10 +190,7 @@ impl ResolvedPartMount {
 /// Nominal PCB housing height (mm) before accounting for a retained carrier.
 pub fn housing_height_mm(socket: SocketKind) -> f64 {
     match socket {
-        SocketKind::Direct
-        | SocketKind::MillMaxLow
-        | SocketKind::PinHeader
-        | SocketKind::Custom { .. } => 0.0,
+        SocketKind::Direct | SocketKind::Custom { .. } => 0.0,
         SocketKind::Assembly { pcb, .. } => match pcb {
             PcbSocketPreset::MillMax315 => HOUSING_MILLMAX315_MM,
             PcbSocketPreset::LowProfile45 => 4.5,
@@ -208,10 +205,7 @@ pub fn housing_height_mm(socket: SocketKind) -> f64 {
 /// Solder protrusion above/below the MCU board (mm) by mating pin preset.
 pub fn pin_protrusion_mm(socket: SocketKind) -> f64 {
     match socket {
-        SocketKind::Direct
-        | SocketKind::MillMaxLow
-        | SocketKind::PinHeader
-        | SocketKind::Custom { .. } => 0.0,
+        SocketKind::Direct | SocketKind::Custom { .. } => 0.0,
         SocketKind::Assembly { mcu_pin, .. } => match mcu_pin {
             McuPinPreset::MachinedRoundPin => 1.0,
             McuPinPreset::BarePin => 0.8,

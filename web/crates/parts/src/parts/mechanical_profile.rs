@@ -549,8 +549,6 @@ pub(crate) mod ui {
                                         disabled_reason: read_only.clone(),
                                         options: vec![
                                             (super::LibrarySocketChoice::Direct, "Direct (0 mm)".to_owned()),
-                                            (super::LibrarySocketChoice::MillMaxLow, "Mill-Max low-profile, legacy (2.5 mm)".to_owned()),
-                                            (super::LibrarySocketChoice::PinHeader, "Pin header, legacy (5.0 mm)".to_owned()),
                                             (super::LibrarySocketChoice::Custom, "Custom height".to_owned()),
                                             (super::LibrarySocketChoice::AssemblyMillMax315, "Mill-Max 315 + pins (2.41 mm)".to_owned()),
                                             (super::LibrarySocketChoice::AssemblyLowProfile45, "4.5 mm machined + pins".to_owned()),
@@ -1154,7 +1152,7 @@ mod tests {
             ("Direct (0 mm)".to_owned(), "Not defined".to_owned())
         );
         let mut profile = initial_profile(&definition, None);
-        profile.socket = Some(boardstudio_model::model::SocketKind::MillMaxLow);
+        profile.socket = Some(boardstudio_model::model::SocketKind::Custom { height_mm: 2.5 });
         profile.clearances = Some(vec![Vec::new(), Vec::new()]);
         definition.mechanical_profile = Some(profile);
         assert_eq!(

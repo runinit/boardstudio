@@ -1409,7 +1409,10 @@ fn part_socket_commits_and_clears_as_a_pure_part_property() {
     let mut doc = mounting_document();
     let configuration = normalized_configuration(&doc);
     for (socket, expected) in [
-        (Some(SocketKind::MillMaxLow), Some(SocketKind::MillMaxLow)),
+        (
+            Some(SocketKind::Custom { height_mm: 2.5 }),
+            Some(SocketKind::Custom { height_mm: 2.5 }),
+        ),
         (
             Some(SocketKind::Custom { height_mm: 3.5 }),
             Some(SocketKind::Custom { height_mm: 3.5 }),
@@ -1430,7 +1433,7 @@ fn part_socket_commits_and_clears_as_a_pure_part_property() {
     }
     assert_eq!(*stored(&doc), configuration);
     assert_non_projecting(&[
-        set_socket("mcu", Some(SocketKind::MillMaxLow)),
+        set_socket("mcu", Some(SocketKind::Custom { height_mm: 2.5 })),
         set_socket("mcu", None),
     ]);
 }
@@ -1455,9 +1458,9 @@ fn part_socket_rejects_invalid_values_and_missing_parts_without_mutation() {
             ),
             set_socket("mcu", Some(SocketKind::Custom { height_mm: -1.0 })),
             set_socket("mcu", Some(SocketKind::Custom { height_mm: 31.0 })),
-            set_socket("ghost", Some(SocketKind::MillMaxLow)),
-            set_socket("stale", Some(SocketKind::MillMaxLow)),
-            set_socket("orphan", Some(SocketKind::MillMaxLow)),
+            set_socket("ghost", Some(SocketKind::Custom { height_mm: 2.5 })),
+            set_socket("stale", Some(SocketKind::Custom { height_mm: 2.5 })),
+            set_socket("orphan", Some(SocketKind::Custom { height_mm: 2.5 })),
             set_socket("ghost", None),
         ],
     );

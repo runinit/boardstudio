@@ -311,7 +311,7 @@ fn reset_switch_front_cuts_top_access_hole_and_back_cuts_bottom_pinhole() {
 }
 
 #[test]
-fn stacked_pin_header_display_warns_when_proud_of_enclosure() {
+fn stacked_header_display_warns_when_proud_of_enclosure() {
     let display_def = catalogue_definition("ceoloide/display_nice_view");
     let iface = &display_def.top_interfaces[0];
     let interface_top = iface.z_bottom + iface.height;
@@ -359,14 +359,14 @@ fn stacked_pin_header_display_warns_when_proud_of_enclosure() {
         .map(|(_, top)| top)
         .fold(f64::NEG_INFINITY, f64::max);
 
-    // Stacked offender: pin-header MCU parent plus pin-header display plus
+    // Stacked offender: 5.0 mm custom-socket MCU parent plus 5.0 mm custom-socket display plus
     // Z clearance pushes the display past the bezel + proud limit. The parent
     // is a plain controller with no USB port so the stacked display's own
     // bridge does not trip the USB-bridge block incidental to this fixture.
     let mut mcu = part_at("mcu", "mcu", DISPLAY_X, DISPLAY_Y);
-    mcu.set_socket_kind(Some(SocketKind::PinHeader));
+    mcu.set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
     let mut display = part_at("display", &display_def.id, DISPLAY_X, DISPLAY_Y);
-    display.set_socket_kind(Some(SocketKind::PinHeader));
+    display.set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
     display.set_stacked_on(Some(PartStackSpec {
         parent_part_id: "mcu".into(),
         clearance_z_mm: 2.0,
@@ -401,19 +401,19 @@ fn stacked_pin_header_display_warns_when_proud_of_enclosure() {
 #[test]
 fn stacked_socket_chain_is_cycle_safe_and_stays_on_board() {
     let mut first = part_at("first", "mcu", 10.0, 10.0);
-    first.set_socket_kind(Some(SocketKind::PinHeader));
+    first.set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
     first.set_stacked_on(Some(PartStackSpec {
         parent_part_id: "second".into(),
         clearance_z_mm: 1.0,
     }));
     let mut second = part_at("second", "mcu", 10.0, 10.0);
-    second.set_socket_kind(Some(SocketKind::MillMaxLow));
+    second.set_socket_kind(Some(SocketKind::Custom { height_mm: 2.5 }));
     second.set_stacked_on(Some(PartStackSpec {
         parent_part_id: "first".into(),
         clearance_z_mm: 2.0,
     }));
     let mut off_board = part_at("off-board", "mcu", 10.0, 10.0);
-    off_board.set_socket_kind(Some(SocketKind::PinHeader));
+    off_board.set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
     let mut orphan = part_at("orphan", "mcu", 10.0, 10.0);
     orphan.set_stacked_on(Some(PartStackSpec {
         parent_part_id: "off-board".into(),

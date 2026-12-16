@@ -511,7 +511,7 @@ fn under_controller_auto_place_explains_unseatable_cells() {
         .iter_mut()
         .find(|part| part.id == "mcu")
         .unwrap()
-        .set_socket_kind(Some(SocketKind::PinHeader));
+        .set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
     assert!(
         edit(&mut document, &target, AutoPlace)
             .unwrap_err()
@@ -528,7 +528,7 @@ fn under_controller_legacy_socket_reports_precise_resolve_diagnostic() {
         .iter_mut()
         .find(|part| part.id == "mcu")
         .unwrap()
-        .set_socket_kind(Some(SocketKind::PinHeader));
+        .set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
     enable_battery(&mut document, &target);
     stored_battery(&mut document).placement = BatteryPlacement::UnderController {
         part_id: "mcu".into(),

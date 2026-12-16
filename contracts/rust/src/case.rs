@@ -991,8 +991,8 @@ pub struct TopInterface {
 /// PCB-side socket preset for a paired MCU mounting assembly (Workstream A1).
 ///
 /// Each preset carries a nominal above-board seating datum for the MCU board.
-/// Legacy [`SocketKind`] variants keep their exact standoffs; new assemblies
-/// derive theirs from the PCB preset so saved Z datums never drift.
+/// [`SocketKind`] variants keep their exact standoffs; assemblies derive
+/// theirs from the PCB preset so saved Z datums never drift.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[serde(rename_all_fields = "camelCase")]
@@ -1065,9 +1065,9 @@ pub enum McuPinPreset {
 
 /// Vertical socket standoff under an MCU or plug-in module.
 ///
-/// Legacy variants (`Direct`, `MillMaxLow`, `PinHeader`, `Custom`) keep their
-/// exact v10 serialization and Z datums. The paired [`SocketKind::Assembly`]
-/// variant adds parametric PCB/pin hardware without changing those values.
+/// `Direct` and `Custom` keep their exact serialization and Z datums. The
+/// paired [`SocketKind::Assembly`] variant adds parametric PCB/pin hardware
+/// without changing those values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[serde(rename_all_fields = "camelCase")]
@@ -1075,10 +1075,6 @@ pub enum SocketKind {
     /// Soldered directly to the PCB (0.0 mm standoff).
     #[default]
     Direct,
-    /// Low-profile Mill-Max / spring-pin socket (2.5 mm standoff).
-    MillMaxLow,
-    /// Standard 2.54 mm female pin header socket (5.0 mm standoff).
-    PinHeader,
     /// Custom vertical standoff height above the PCB surface (mm).
     Custom { height_mm: f64 },
     /// Paired PCB socket + MCU mating-pin assembly with an explicit seating
@@ -1095,8 +1091,6 @@ impl SocketKind {
     pub fn standoff_height_mm(self) -> f64 {
         match self {
             Self::Direct => 0.0,
-            Self::MillMaxLow => 2.5,
-            Self::PinHeader => 5.0,
             Self::Custom { height_mm } => height_mm.max(0.0),
             Self::Assembly { pcb, .. } => pcb.seating_datum_mm(),
         }
@@ -1491,12 +1485,10 @@ mod tests {
 
     #[test]
     fn legacy_socket_kinds_round_trip_bit_identically() {
-        // Wave 0 v10 gate: legacy Direct/MillMaxLow/PinHeader/Custom keep
-        // exact serialization and Z datums; new Assembly adds no fields here.
+        // Direct/Custom keep exact serialization and Z datums; Assembly adds
+        // no fields here. Retired socket kinds must fail deserialization.
         let cases = [
             (json!({"kind": "direct"}), SocketKind::Direct, 0.0),
-            (json!({"kind": "mill-max-low"}), SocketKind::MillMaxLow, 2.5),
-            (json!({"kind": "pin-header"}), SocketKind::PinHeader, 5.0),
             (
                 json!({"kind": "custom", "heightMm": 3.5}),
                 SocketKind::Custom { height_mm: 3.5 },
@@ -1509,6 +1501,15 @@ mod tests {
             parsed.validate().unwrap();
             assert_eq!(parsed.standoff_height_mm(), standoff);
             assert_eq!(to_value(parsed).unwrap(), wire);
+        }
+        for wire in [
+            json!({"kind": "mill-max-low"}),
+            json!({"kind": "pin-header"}),
+        ] {
+            assert!(
+                serde_json::from_value::<SocketKind>(wire).is_err(),
+                "retired socket kind must be rejected"
+            );
         }
     }
 

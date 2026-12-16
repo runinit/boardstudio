@@ -371,10 +371,9 @@ fn resolve_under_controller_mount_with(
         .count();
     let no_corridor = if !mount.has_hardware() {
         match mount.socket() {
-            socket @ (SocketKind::Direct
-            | SocketKind::MillMaxLow
-            | SocketKind::PinHeader
-            | SocketKind::Custom { .. }) => NoCorridorReason::LegacySocket { socket },
+            socket @ (SocketKind::Direct | SocketKind::Custom { .. }) => {
+                NoCorridorReason::LegacySocket { socket }
+            }
             SocketKind::Assembly { .. } => NoCorridorReason::NoStandoff,
         }
     } else if populated_groups < 2 {
@@ -625,8 +624,6 @@ pub fn check_under_controller_fit(
 pub fn socket_kind_label(socket: SocketKind) -> &'static str {
     match socket {
         SocketKind::Direct => "direct-solder",
-        SocketKind::MillMaxLow => "Mill-Max Low",
-        SocketKind::PinHeader => "pin-header",
         SocketKind::Custom { .. } => "custom-height",
         SocketKind::Assembly { .. } => "paired assembly",
     }
@@ -1132,8 +1129,8 @@ mod tests {
     fn legacy_sockets_classify_without_a_corridor() {
         for socket in [
             SocketKind::Direct,
-            SocketKind::MillMaxLow,
-            SocketKind::PinHeader,
+            SocketKind::Custom { height_mm: 2.5 },
+            SocketKind::Custom { height_mm: 5.0 },
             SocketKind::Custom { height_mm: 3.5 },
         ] {
             let mut document = two_row_controller();
@@ -1521,7 +1518,7 @@ mod tests {
         );
         // Legacy mounts carry no occupancy, so pockets never hit hardware.
         let mut legacy = document.clone();
-        legacy.parts[0].set_socket_kind(Some(SocketKind::PinHeader));
+        legacy.parts[0].set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
         let resolved = resolve_under_controller_mount(
             &legacy,
             "board",

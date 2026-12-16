@@ -1355,8 +1355,8 @@ mod tests {
     fn legacy_disabled_and_direct_sockets_emit_no_hardware() {
         // Legacy datums resolve with zero invented hardware.
         let legacy = [
-            SocketKind::MillMaxLow,
-            SocketKind::PinHeader,
+            SocketKind::Custom { height_mm: 2.5 },
+            SocketKind::Custom { height_mm: 5.0 },
             SocketKind::Custom { height_mm: 3.5 },
         ];
         for socket in legacy {

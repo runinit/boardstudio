@@ -9,14 +9,14 @@ use crate::test_support::*;
 use serde_json::Value;
 
 #[test]
-fn mirrored_nice_view_stacks_on_the_mill_max_nice_nano_on_its_half() {
+fn mirrored_nice_view_stacks_on_the_socketed_nice_nano_on_its_half() {
     use super::super::{MechanicalResolver, empty_assembly, keepouts::KeepoutKind};
 
     let nano = catalogue_part("ceoloide/mcu_nice_nano");
     let view = catalogue_part("ceoloide/display_nice_view");
     let original = part_at("mcu", &nano.id, 20.0, 30.0);
     let mut mirrored = part_at("5/right/part/mcu", &nano.id, 50.0, 30.0);
-    mirrored.set_socket_kind(Some(SocketKind::MillMaxLow));
+    mirrored.set_socket_kind(Some(SocketKind::Custom { height_mm: 2.5 }));
     let mut display = part_at("5/right/part/display", &view.id, 50.0, 30.0);
     display.set_stacked_on(Some(PartStackSpec {
         parent_part_id: original.id.clone(),
@@ -825,7 +825,7 @@ fn wave1a_mount_faces_cover_back_reverse_mirror_and_stack() {
     ] {
         let mut part = part_at("mcu", &nano.id, 20.0, 30.0);
         part.side = side.clone();
-        part.set_socket_kind(Some(SocketKind::PinHeader));
+        part.set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
         part.generator_parameters = Some(
             [("reverse_mount".into(), Value::Bool(reverse))]
                 .into_iter()
@@ -863,7 +863,7 @@ fn wave1a_mount_faces_cover_back_reverse_mirror_and_stack() {
     let view = catalogue_part("ceoloide/display_nice_view");
     let original = part_at("mcu", &nano.id, 20.0, 30.0);
     let mut mirrored = part_at("5/right/part/mcu", &nano.id, 50.0, 30.0);
-    mirrored.set_socket_kind(Some(SocketKind::MillMaxLow));
+    mirrored.set_socket_kind(Some(SocketKind::Custom { height_mm: 2.5 }));
     let mut display = part_at("5/right/part/display", &view.id, 50.0, 30.0);
     display.set_stacked_on(Some(PartStackSpec {
         parent_part_id: original.id.clone(),
@@ -900,8 +900,20 @@ fn wave1a_legacy_sockets_keep_exact_datums_without_new_hardware() {
     let nano = catalogue_part("ceoloide/mcu_nice_nano");
     for (socket, standoff, housing, carrier, pins) in [
         (SocketKind::Direct, 0.0, 0.0, false, false),
-        (SocketKind::MillMaxLow, 2.5, 0.0, false, false),
-        (SocketKind::PinHeader, 5.0, 0.0, false, false),
+        (
+            SocketKind::Custom { height_mm: 2.5 },
+            2.5,
+            0.0,
+            false,
+            false,
+        ),
+        (
+            SocketKind::Custom { height_mm: 5.0 },
+            5.0,
+            0.0,
+            false,
+            false,
+        ),
         (
             SocketKind::Custom { height_mm: 3.5 },
             3.5,
@@ -954,7 +966,7 @@ fn wave1a_legacy_sockets_keep_exact_datums_without_new_hardware() {
     let mut socketed = nano.clone();
     socketed.id = "socketed".into();
     let mut profile = profile("socketed");
-    profile.socket = Some(SocketKind::PinHeader);
+    profile.socket = Some(SocketKind::Custom { height_mm: 5.0 });
     socketed.mechanical_profile = Some(profile);
     let mut direct = part_at("direct", "socketed", 20.0, 30.0);
     direct.set_socket_kind(Some(SocketKind::Direct));
@@ -1162,8 +1174,8 @@ fn wave1a_authored_clearances_ride_the_socket_stack() {
     definition.courtyard = rectangle(-1.0, -1.0, 1.0, 1.0).points;
     for (socket, side, expected_z) in [
         (SocketKind::Direct, Side::Front, 0.0),
-        (SocketKind::PinHeader, Side::Front, 5.0),
-        (SocketKind::PinHeader, Side::Back, -5.0),
+        (SocketKind::Custom { height_mm: 5.0 }, Side::Front, 5.0),
+        (SocketKind::Custom { height_mm: 5.0 }, Side::Back, -5.0),
     ] {
         let mut part = part_at("tall-part", "tall", 20.0, 20.0);
         part.side = side.clone();
@@ -1374,7 +1386,7 @@ fn wave1a_gaps_optionals_and_individual_builds_split_correctly() {
 #[test]
 fn wave1a_stacked_child_occupancy_anchors_to_the_elevated_support_face() {
     let nano = catalogue_part("ceoloide/mcu_nice_nano");
-    // Parent: MillMaxLow socket (2.5) + 4.8 controller + 0.5 gap = 7.8.
+    // Parent: custom socket (2.5) + 4.8 controller + 0.5 gap = 7.8.
     // Child: paired header socket (5.0) with two 2-contact groups.
     let layout = SocketLayout {
         groups: vec![
@@ -1387,7 +1399,7 @@ fn wave1a_stacked_child_occupancy_anchors_to_the_elevated_support_face() {
     for (side, top) in [(Side::Front, true), (Side::Back, false)] {
         let mut parent = part_at("parent", &nano.id, 20.0, 30.0);
         parent.side = side.clone();
-        parent.set_socket_kind(Some(SocketKind::MillMaxLow));
+        parent.set_socket_kind(Some(SocketKind::Custom { height_mm: 2.5 }));
         let mut child = part_at("child", "child-mcu", 20.0, 30.0);
         child.side = side;
         child.set_socket_kind(Some(PAIRED_HEADER));

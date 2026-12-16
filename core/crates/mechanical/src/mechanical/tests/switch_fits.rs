@@ -113,7 +113,7 @@ fn imported_stabilizers_use_the_mx_mounting_datum() {
     for imported in stabilizers {
         let definition: PartDefinition =
             serde_json::from_value(imported["definition"].clone()).unwrap();
-        for (thickness, legacy) in [(1.4, false), (1.5, false), (1.6, false), (1.5, true)] {
+        for thickness in [1.4, 1.5, 1.6] {
             let mut doc = ProjectDoc::empty("test", "test");
             doc.boards
                 .push(board("board", vec!["key".into(), "stab".into()], 1.6));
@@ -123,11 +123,6 @@ fn imported_stabilizers_use_the_mx_mounting_datum() {
                 serde_json::json!({}),
             ));
             doc.definitions.push(definition.clone());
-            if legacy {
-                let profile = doc.definitions[1].mechanical_profile.as_mut().unwrap();
-                profile.switch_family = None;
-                profile.plate_to_pcb = 5.0;
-            }
             for (id, definition_id) in [("key", "switch"), ("stab", definition.id.as_str())] {
                 doc.parts.push(part_at(id, definition_id, 70.0, 30.0));
             }
@@ -349,15 +344,15 @@ fn switch_family_inference_follows_the_generator_and_part_overrides() {
 }
 
 #[test]
-fn legacy_mx_stabilizer_profiles_are_recognized_only_by_reviewed_source_and_original_gap() {
+fn stabilizer_profiles_without_a_family_keep_their_authored_gap() {
     let two_u = include_str!("../../../../../tests/fixtures/mechanical/STAB_MX_2u.kicad_mod");
     let wide = include_str!("../../../../../tests/fixtures/mechanical/STAB_MX_6.25u.kicad_mod");
-    for (text, gap, family, spacing) in [
-        (Some(two_u), 5.0, Some(MechanicalSwitchFamily::Mx), 3.5),
-        (Some(wide), 5.0, Some(MechanicalSwitchFamily::Mx), 3.5),
-        (Some(two_u), 4.0, None, 4.0),
-        (Some("custom"), 5.0, None, 5.0),
-        (None, 5.0, None, 5.0),
+    for (text, gap) in [
+        (Some(two_u), 5.0),
+        (Some(wide), 5.0),
+        (Some(two_u), 4.0),
+        (Some("custom"), 5.0),
+        (None, 5.0),
     ] {
         let mut configuration = config();
         configuration.profiles.push(MechanicalPartProfile {
@@ -396,8 +391,8 @@ fn legacy_mx_stabilizer_profiles_are_recognized_only_by_reviewed_source_and_orig
             .iter()
             .find(|profile| profile.definition_id == "stab")
             .unwrap();
-        assert_eq!(stabilizer.switch_family, family, "{gap}");
-        assert_eq!(stabilizer.plate_to_pcb, spacing, "{gap}");
+        assert_eq!(stabilizer.switch_family, None, "{gap}");
+        assert_eq!(stabilizer.plate_to_pcb, gap, "{gap}");
     }
 }
 

@@ -948,7 +948,7 @@ pub(super) mod tests {
             &mut diagnostics
         ));
         let mut legacy = document.clone();
-        legacy.parts[0].set_socket_kind(Some(SocketKind::PinHeader));
+        legacy.parts[0].set_socket_kind(Some(SocketKind::Custom { height_mm: 5.0 }));
         let mut legacy_ctx = compile_context(&legacy, &config, &shell, &map, &datums);
         let legacy_mount = under::resolve_under_controller_target_mount(
             &legacy,
