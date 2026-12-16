@@ -110,12 +110,11 @@ fn case_body_sources<'a>(
     (descriptor, source_body)
 }
 
-pub(in crate::viewport_3d::host) fn build_case_assembly_roles(
+fn build_case_assembly_roles(
     document: &ProjectDoc,
     board_id: &str,
-    transforms: &[Transform],
     cad_scene: Option<&CadScene>,
-    preview: Option<&NativePreviewSnapshot>,
+    model_parts: BTreeMap<String, String>,
 ) -> Value {
     let mut roles = serde_json::Map::new();
     roles.insert("pcb".into(), json!("pcb"));
@@ -156,13 +155,9 @@ pub(in crate::viewport_3d::host) fn build_case_assembly_roles(
         }
     }
 
-    if let Some(preview) = preview {
-        let model_parts =
-            preview_model_part_ids(document, transforms, board_id, preview.pcb.preview());
-        for (model_id, part_id) in model_parts {
-            if let Some(&role) = part_roles.get(part_id.as_str()) {
-                roles.insert(model_id, json!(role));
-            }
+    for (model_id, part_id) in model_parts {
+        if let Some(&role) = part_roles.get(part_id.as_str()) {
+            roles.insert(model_id, json!(role));
         }
     }
 
@@ -222,6 +217,17 @@ pub(in crate::viewport_3d::host) fn project_case_half(
     let stack = cad_scene
         .and_then(|scene| scene.mechanical.as_ref())
         .map_or(&[][..], |assembly| assembly.stack.as_slice());
+    // The current Case capture may postdate the retained PCB preview.
+    let model_parts = preview
+        .map(|p| {
+            preview_model_part_ids(
+                document,
+                &projected_scene.transforms,
+                &board.id,
+                p.pcb.preview(),
+            )
+        })
+        .unwrap_or_default();
     let base = CaseBaseInputs {
         theme,
         board_style,
@@ -235,7 +241,7 @@ pub(in crate::viewport_3d::host) fn project_case_half(
         contours,
         stack_empty: stack.is_empty(),
     }
-    .warm_base()?;
+    .warm_base(&model_parts)?;
 
     let mut bodies = Vec::new();
     let mut body_hashes = Vec::new();
@@ -286,13 +292,7 @@ pub(in crate::viewport_3d::host) fn project_case_half(
             body_hashes.push(Some(hash));
         }
     }
-    let assembly_roles = build_case_assembly_roles(
-        document,
-        &board.id,
-        &projected_scene.transforms,
-        cad_scene,
-        preview,
-    );
+    let assembly_roles = build_case_assembly_roles(document, &board.id, cad_scene, model_parts);
     Ok(ProjectedCaseHalf {
         bodies,
         body_hashes,
@@ -414,7 +414,10 @@ pub(in crate::viewport_3d::host) struct CaseBaseInputs<'a> {
 impl CaseBaseInputs<'_> {
     /// The shared base for these inputs: the warm slot's matching entry (preserving
     /// concurrent intra-project bases across scope switches) or a fresh build.
-    fn warm_base(&self) -> Result<Rc<WarmBaseScene>, String> {
+    fn warm_base(
+        &self,
+        model_parts: &BTreeMap<String, String>,
+    ) -> Result<Rc<WarmBaseScene>, String> {
         let (document, projected_scene) = self.captured.as_ref();
         let transforms = &projected_scene.transforms;
         let proc_top = if self.stack_empty {
@@ -422,20 +425,7 @@ impl CaseBaseInputs<'_> {
         } else {
             0.0
         };
-        let model_parts = self
-            .preview
-            .filter(|_| {
-                self.model_rows
-                    .is_some_and(|rows| !rows.delivered.is_empty())
-            })
-            .map(|p| preview_model_part_ids(document, transforms, &self.board.id, p.pcb.preview()));
-        let delivered_parts: BTreeSet<&str> = self
-            .model_rows
-            .into_iter()
-            .flat_map(|rows| &rows.delivered)
-            .filter(|model| model.matrix.is_none())
-            .filter_map(|model| model_parts.as_ref()?.get(&model.id).map(String::as_str))
-            .collect();
+        let delivered_parts = delivered_board_parts(model_parts, self.model_rows);
         let keycap_parts = cad_keycap_parts(self.keycaps_preview);
         let key = self.key(proc_top, &delivered_parts, &keycap_parts)?;
         let slot = WARM_BASE_SCENE.with(|entry| entry.borrow().upgrade());
@@ -463,9 +453,13 @@ impl CaseBaseInputs<'_> {
         // Socket hardware rides its ownership side via the per-half part
         // mapping (mirrored halves already disambiguated there), with each
         // socketed part's source controllers joining their `mcu:` group.
-        let socket_groups = self.preview.zip(model_parts.as_ref()).map(|(p, parts)| {
-            socket_model_explosion_groups(p.pcb.preview().models.as_slice(), parts)
-        });
+        let socket_groups = self
+            .preview
+            .filter(|_| {
+                self.model_rows
+                    .is_some_and(|rows| !rows.delivered.is_empty())
+            })
+            .map(|p| socket_model_explosion_groups(&p.pcb.preview().models, model_parts));
         let models = model_entries(
             &mut bodies,
             &mut layers,

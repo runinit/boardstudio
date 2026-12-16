@@ -14,7 +14,7 @@ use boardstudio_web_runtime::case_preview::{CapturedCaseInputs, preview_model_pa
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
 };
 
@@ -48,8 +48,8 @@ pub(super) fn case_source(
 }
 
 use case_projection::{WarmBaseOwner, project_case};
+pub(in crate::viewport_3d) use entries::delivered_board_parts;
 pub(super) use entries::js_obj;
-pub(in crate::viewport_3d) use entries::layout_delivered_parts;
 use entries::{append_keycap_bodies_for_scope, body_entry, model_entries};
 use warm_key::cad_keycap_parts;
 #[allow(unused_imports)]
@@ -156,7 +156,7 @@ pub(super) fn project_source(
             ));
             // Placeholders are keyed by Part ID: a model delivered for one mirrored
             // half never hides the other half's placeholder.
-            let delivered_parts = layout_delivered_parts(preview, model_rows);
+            let delivered_parts = delivered_board_parts(&preview.model_parts, model_rows);
             module_bodies = append_layout_bodies(
                 &mut bodies,
                 &mut layers,

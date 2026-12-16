@@ -1,15 +1,15 @@
 use super::*;
 
 /// Delivered board models replace the procedural housing for their exact Part.
-pub(in crate::viewport_3d) fn layout_delivered_parts<'a>(
-    preview: &'a LayoutPreviewSnapshot,
+pub(in crate::viewport_3d) fn delivered_board_parts<'a>(
+    model_parts: &'a BTreeMap<String, String>,
     model_rows: Option<&ModelDeliveryRows>,
 ) -> BTreeSet<&'a str> {
     model_rows
         .into_iter()
         .flat_map(|rows| &rows.delivered)
         .filter(|model| model.matrix.is_none())
-        .filter_map(|model| preview.model_parts.get(&model.id))
+        .filter_map(|model| model_parts.get(&model.id))
         .map(String::as_str)
         .collect()
 }

@@ -108,8 +108,8 @@ impl RetainedCanonicalScene {
             contours: &preview.contours,
             models: &preview.preview.models,
             model_parts: &preview.model_parts,
-            delivered_parts: super::super::host::layout_delivered_parts(
-                preview,
+            delivered_parts: super::super::host::delivered_board_parts(
+                &preview.model_parts,
                 self.model_rows.as_ref(),
             ),
             board_reference: preview.board_reference.as_ref().filter(|r| r.enabled),

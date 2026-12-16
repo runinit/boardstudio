@@ -11,7 +11,7 @@ use controls::ViewerOverlayConfig;
 pub use controls::{
     AssemblyView, RenderMode, TransientView, TransientViewSnapshot, ViewportHandle,
 };
-pub(super) use scene::layout_delivered_parts;
+pub(super) use scene::delivered_board_parts;
 use scene::*;
 
 use super::assembly_projection::{assembly_layers_with_descriptors, socket_component_layers};
