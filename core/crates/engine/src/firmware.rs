@@ -159,16 +159,6 @@ fn validate_half(request: &FirmwareRequest) -> Result<(), String> {
     {
         return Err("key scan position is outside the resolved matrix".into());
     }
-    if !request.key_bindings.is_empty() && request.key_bindings.len() != request.keys.len() {
-        return Err("Key bindings must match the current layout positions".into());
-    }
-    if request
-        .key_bindings
-        .iter()
-        .any(|b| !crate::keymap::legacy_binding(b))
-    {
-        return Err("Unsupported key binding".into());
-    }
     if let Some(map) = &request.keymap {
         crate::keymap::validate(map)?;
     }
@@ -556,34 +546,18 @@ fn gpio_list(pins: &[ScanPin], matrix_flags: Option<&str>) -> String {
 }
 
 fn keymap(request: &FirmwareRequest) -> Result<String, String> {
-    let mut values = Vec::new();
-    for half in halves(request) {
-        if half.key_bindings.is_empty() {
-            values.extend(std::iter::repeat_n("&none".to_string(), half.keys.len()));
-        } else {
-            values.extend_from_slice(&half.key_bindings);
-        }
-    }
-    debug_assert_eq!(
-        values.len(),
-        halves(request).map(|half| half.keys.len()).sum::<usize>()
-    );
-    if let Some(map) = &request.keymap {
-        let ids = halves(request)
-            .flat_map(|half| &half.keys)
-            .map(|key| key.id.clone())
-            .collect::<Vec<_>>();
-        let encoders = halves(request)
-            .flat_map(|half| &half.encoder_ids)
-            .cloned()
-            .collect::<Vec<_>>();
-        return crate::keymap::source(map, &ids, &values, &encoders);
-    }
-    let bindings = values.join(" ");
-    Ok(format!(
-        "#include <behaviors.dtsi>\n#include <dt-bindings/zmk/keys.h>\n\n/ {{\n    keymap {{ compatible = \"zmk,keymap\"; default_layer {{ bindings = <{}>; }}; }};\n}};\n",
-        bindings
-    ))
+    let Some(map) = &request.keymap else {
+        return Err("Firmware export requires a keymap".into());
+    };
+    let ids = halves(request)
+        .flat_map(|half| &half.keys)
+        .map(|key| key.id.clone())
+        .collect::<Vec<_>>();
+    let encoders = halves(request)
+        .flat_map(|half| &half.encoder_ids)
+        .cloned()
+        .collect::<Vec<_>>();
+    crate::keymap::source(map, &ids, &encoders)
 }
 
 fn local_build_script(request: &FirmwareRequest) -> String {
@@ -663,7 +637,7 @@ mod tests {
             qualification: None,
             hardware: None,
             encoders: vec![],
-            keymap: None,
+            keymap: Some(crate::keymap::KeymapConfiguration::default()),
             encoder_ids: vec![],
             controller_profile: "ceoloide/mcu_nice_nano".into(),
             board_name: "test".into(),
@@ -684,7 +658,6 @@ mod tests {
             mode: FirmwareScanMode::Matrix,
             direct_pins: Vec::new(),
             auxiliary_pins: vec![],
-            key_bindings: vec![],
             peripheral_config: vec![],
             transport: None,
             uart_tx: None,

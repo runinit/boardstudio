@@ -39,7 +39,7 @@ pub fn core_requests() -> Vec<Value> {
         }));
     }
     for (index, operation) in [
-        json!({ "kind": "set-key-binding", "boardId": "board", "keyId": "matrix/matrix/r0c0", "binding": "&kp A" }),
+        json!({ "kind": "edit-keymap", "change": { "kind": "binding", "layerId": "base", "keyId": "matrix/matrix/r0c0", "binding": { "kind": "key-press", "keycode": "A" } } }),
         json!({ "kind": "set-matrix-keycaps", "matrixId": "matrix", "change": { "kind": "profile", "value": "dsa" } }),
         json!({ "kind": "set-keycap-board", "boardId": "board", "change": { "kind": "color", "value": "#123456" } }),
         json!({ "kind": "set-keycap-key", "keyId": "matrix/matrix/r0c0", "change": { "kind": "legend", "value": "" } }),

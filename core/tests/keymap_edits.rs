@@ -1,6 +1,7 @@
 use crate::support::fixture;
 use boardstudio_core::{CoreEngine, model::*};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn fixture() -> ProjectDoc {
     let mut doc = ProjectDoc::empty("keys", "Keys");
@@ -27,6 +28,16 @@ fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> CoreReply {
     serde_json::from_str(&engine.request(&json!({"id":"edit","kind":"edit","command":{"baseRevision":revision,"transactionId":"keymap","phase":"commit","targetIds":[],"operation":operation}}).to_string())).unwrap()
 }
 
+fn edit_keymap(key_id: &str, keycode: &str) -> Value {
+    json!({"kind":"edit-keymap","change":{"kind":"binding","layerId":"base","keyId":key_id,"binding":{"kind":"key-press","keycode":keycode}}})
+}
+
+fn key_press(keycode: &str) -> KeyBinding {
+    KeyBinding::KeyPress {
+        keycode: keycode.into(),
+    }
+}
+
 fn document(reply: CoreReply) -> ProjectDoc {
     let CoreReply::Scene { document, .. } = reply else {
         panic!("expected committed scene: {reply:?}")
@@ -38,45 +49,48 @@ fn document(reply: CoreReply) -> ProjectDoc {
 fn bindings_create_defaults_preserve_geometry_and_support_history() {
     let original = fixture();
     let mut engine = open(original.clone());
-    let doc = document(edit(
-        &mut engine,
-        0,
-        json!({"kind":"set-key-binding","boardId":"board","keyId":"matrix/m/r0c0","binding":"&kp A"}),
-    ));
+    let doc = document(edit(&mut engine, 0, edit_keymap("matrix/m/r0c0", "A")));
     assert_eq!(doc.parts, original.parts);
     assert_eq!(
-        doc.hardware.as_ref().unwrap().boards[0].key_bindings["matrix/m/r0c0"],
-        "&kp A"
+        doc.keymap.as_ref().unwrap().layers[0].bindings["matrix/m/r0c0"],
+        key_press("A")
     );
     assert_eq!(doc.revision, 1);
     let undone = fixture::document(engine.undo());
-    assert!(undone.hardware.is_none());
+    assert!(undone.keymap.is_none());
     let redone = fixture::document(engine.redo());
     assert_eq!(
-        redone.hardware.unwrap().boards[0].key_bindings["matrix/m/r0c0"],
-        "&kp A"
+        redone.keymap.unwrap().layers[0].bindings["matrix/m/r0c0"],
+        key_press("A")
     );
 }
 
 #[test]
 fn field_edits_preserve_other_keys_boards_and_handoff_protection() {
     let mut doc = fixture();
-    doc.hardware = Some(serde_json::from_value(json!({"boards":[{"boardId":"board","keyBindings":{"existing":"&kp B"},"locks":{"row":"P1"},"protectedHandoff":{"fingerprint":"pins","revision":5,"assignments":{"row":"P1"}}},{"boardId":"other","keyBindings":{"other-key":"&kp Z"}}]})).unwrap());
+    doc.hardware = Some(serde_json::from_value(json!({"boards":[{"boardId":"board","locks":{"row":"P1"},"protectedHandoff":{"fingerprint":"pins","revision":5,"assignments":{"row":"P1"}}},{"boardId":"other","locks":{"other":"P2"}}]})).unwrap());
+    doc.keymap = Some(KeymapConfiguration {
+        layers: vec![KeymapLayer {
+            id: "base".into(),
+            name: "Base".into(),
+            bindings: BTreeMap::from([("existing".into(), key_press("B"))]),
+            sensors: BTreeMap::new(),
+        }],
+        macros: vec![],
+    });
     let before = doc.hardware.clone().unwrap();
     let mut engine = open(doc);
-    let next = document(edit(
-        &mut engine,
-        0,
-        json!({"kind":"set-key-binding","boardId":"board","keyId":"matrix/m/r0c0","binding":"&kp A"}),
-    ));
+    let next = document(edit(&mut engine, 0, edit_keymap("matrix/m/r0c0", "A")));
     let hardware = next.hardware.unwrap();
     assert_eq!(
         hardware.boards[0].protected_handoff,
         before.boards[0].protected_handoff
     );
     assert_eq!(hardware.boards[0].locks, before.boards[0].locks);
-    assert_eq!(hardware.boards[0].key_bindings["existing"], "&kp B");
     assert_eq!(hardware.boards[1], before.boards[1]);
+    let bindings = &next.keymap.unwrap().layers[0].bindings;
+    assert_eq!(bindings["existing"], key_press("B"));
+    assert_eq!(bindings["matrix/m/r0c0"], key_press("A"));
 }
 
 #[test]
@@ -165,7 +179,7 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
 fn invalid_targets_values_and_stale_revisions_are_atomic() {
     let mut engine = open(fixture());
     for operation in [
-        json!({"kind":"set-key-binding","boardId":"other","keyId":"matrix/m/r0c0","binding":"&kp A"}),
+        json!({"kind":"edit-keymap","change":{"kind":"binding","layerId":"missing","keyId":"matrix/m/r0c0","binding":{"kind":"key-press","keycode":"A"}}}),
         json!({"kind":"set-matrix-keycaps","matrixId":"missing","change":{"kind":"profile","value":"dsa"}}),
         json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"clearance","value":-1}}),
         json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"color","value":"red"}}),
@@ -197,32 +211,20 @@ fn invalid_targets_values_and_stale_revisions_are_atomic() {
 }
 
 #[test]
-fn encoder_push_bindings_use_the_same_membership_and_merge_path() {
+fn encoder_push_bindings_merge_into_the_base_layer() {
     let mut doc = fixture();
     doc.definitions.push(
         serde_json::from_value(
-            json!({"id":"encoder","name":"Encoder","kind":"encoder","pads":[],"courtyard":[]}),
+            json!({"id":"encoder","name":"Encoder","kind":"encoder","pads":[],"courtyard":[],"inputProfile":{"press":{"row":"S1","column":"S2","independent":true},"rotary":{"a":"A","b":"C","common":"B"}}}),
         )
         .unwrap(),
     );
     doc.parts.push(serde_json::from_value(json!({"id":"encoder","definitionId":"encoder","reference":"RE1","side":"front","pose":{"at":{"x":40,"y":0},"rotation":0}})).unwrap());
     doc.boards[0].part_ids.push("encoder".into());
     let mut engine = open(doc);
-    let next = document(edit(
-        &mut engine,
-        0,
-        json!({"kind":"set-key-binding","boardId":"board","keyId":"encoder/push","binding":"&kp MUTE"}),
-    ));
+    let next = document(edit(&mut engine, 0, edit_keymap("encoder/push", "MUTE")));
     assert_eq!(
-        next.hardware.unwrap().boards[0].key_bindings["encoder/push"],
-        "&kp MUTE"
+        next.keymap.unwrap().layers[0].bindings["encoder/push"],
+        key_press("MUTE")
     );
-    assert!(matches!(
-        edit(
-            &mut engine,
-            1,
-            json!({"kind":"set-key-binding","boardId":"other","keyId":"encoder/push","binding":"&kp MUTE"})
-        ),
-        CoreReply::Error { .. }
-    ));
 }

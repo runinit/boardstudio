@@ -4,7 +4,7 @@
 //! canonical scene with per-object rigid overrides instead of re-projecting it,
 //! as long as [`is_pose_only_board_compatible`] still holds.
 
-use super::geometry::{PROCEDURAL_KEYCAP_PREFIX, enabled_board_reference, legacy_key_bindings};
+use super::geometry::{PROCEDURAL_KEYCAP_PREFIX, enabled_board_reference};
 use boardstudio_model::model::{
     BoardReference, Contour, Part, PartKind, PcbModel, Pose2, ProjectDoc, ResolvedModule,
     SceneDelta, Transform, Vec2,
@@ -309,7 +309,6 @@ pub fn is_pose_only_board_compatible(
         || prev.keycaps != next.keycaps
         || keycap_matrix_members_changed
         || prev.keymap != next.keymap
-        || legacy_key_bindings(prev, board_id) != legacy_key_bindings(next, board_id)
         || !prev
             .nets
             .iter()
@@ -704,19 +703,9 @@ mod tests {
         moved.parts[0].anchor = Some(PartAnchor::default());
         assert!(compatible(&moved, &current));
         type DocumentEdit = fn(&mut ProjectDoc);
-        let changes: [(&str, DocumentEdit); 17] = [
+        let changes: [(&str, DocumentEdit); 16] = [
             ("keymap", |doc| {
                 doc.keymap = Some(boardstudio_model::model::KeymapConfiguration::default());
-            }),
-            ("hardware bindings", |doc| {
-                doc.hardware = Some(boardstudio_model::model::HardwareConfiguration {
-                    boards: vec![boardstudio_model::model::ElectricalBoardConfiguration {
-                        board_id: "board".into(),
-                        key_bindings: BTreeMap::from([("part".into(), "&kp Q".into())]),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                });
             }),
             ("board removal", |doc| {
                 doc.boards.clear();

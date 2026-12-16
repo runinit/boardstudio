@@ -3,10 +3,7 @@ use boardstudio_model::model::{
     KeyBinding, KeycapKeySettings, KeycapSpec, ProjectDoc, Side, keycap_roof,
 };
 use boardstudio_web_host::renderer_host::LegendDecal;
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashMap},
-};
+use std::{borrow::Cow, collections::HashMap};
 
 pub(super) const LEGEND_LIFT_MM: f32 = 0.03;
 
@@ -183,20 +180,8 @@ fn keycode_legend(code: &str) -> &str {
     }
 }
 
-pub(in crate::viewport_3d) fn legacy_key_bindings<'a>(
-    document: &'a ProjectDoc,
-    board_id: &str,
-) -> Option<&'a BTreeMap<String, String>> {
-    document
-        .hardware
-        .as_ref()?
-        .board(board_id)
-        .map(|board| &board.key_bindings)
-}
-
 pub(in crate::viewport_3d) fn procedural_legend<'a>(
     document: &'a ProjectDoc,
-    board_id: &str,
     part_id: &str,
     key: Option<&'a KeycapKeySettings>,
 ) -> Option<Cow<'a, str>> {
@@ -233,18 +218,14 @@ pub(in crate::viewport_3d) fn procedural_legend<'a>(
             KeyBinding::Transparent | KeyBinding::None => return None,
         }
     } else {
-        let code = legacy_key_bindings(document, board_id)?
-            .get(part_id)?
-            .strip_prefix("&kp ")?;
-        Cow::Borrowed(keycode_legend(code))
+        return None;
     };
     (!legend.is_empty()).then_some(legend)
 }
 
-/// The palette role of a key, from its base-layer binding (typed first, then legacy).
+/// The palette role of a key, from its base-layer binding.
 pub(super) fn key_role(
     document: &ProjectDoc,
-    board_id: &str,
     part_id: &str,
 ) -> boardstudio_model::keycaps::KeycapKeyRole {
     boardstudio_model::keycaps::classify_key_role(
@@ -253,9 +234,6 @@ pub(super) fn key_role(
             .as_ref()
             .and_then(|map| map.layers.first())
             .and_then(|layer| layer.bindings.get(part_id)),
-        legacy_key_bindings(document, board_id)
-            .and_then(|bindings| bindings.get(part_id))
-            .map(String::as_str),
     )
 }
 

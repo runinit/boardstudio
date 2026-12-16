@@ -3,7 +3,6 @@
 use super::edits::color_valid;
 use super::{binding_legend, finding};
 use crate::model::*;
-use std::collections::BTreeMap;
 
 /// Board-level inputs shared by every key resolved on one board.
 pub(super) struct SpecContext<'a> {
@@ -11,7 +10,6 @@ pub(super) struct SpecContext<'a> {
     pub board: &'a Board,
     pub config: &'a KeycapConfiguration,
     pub defaults: &'a KeycapBoardSettings,
-    pub bindings: Option<&'a BTreeMap<String, String>>,
 }
 
 struct ProfileGeometry {
@@ -57,7 +55,6 @@ pub(super) fn resolve_key_spec(
         board,
         config,
         defaults,
-        bindings,
     } = *ctx;
     let Some(def) = doc.definitions.iter().find(|d| d.id == part.definition_id) else {
         return Ok(None);
@@ -119,15 +116,14 @@ pub(super) fn resolve_key_spec(
         .as_ref()
         .and_then(|map| map.layers.first())
         .and_then(|layer| layer.bindings.get(&part.id));
-    let binding = bindings.and_then(|b| b.get(&part.id)).map(String::as_str);
-    let role = boardstudio_model::keycaps::classify_key_role(typed, binding);
+    let role = boardstudio_model::keycaps::classify_key_role(typed);
     let colors = boardstudio_model::keycaps::resolve_keycap_colors(
         &defaults.color,
         &defaults.legend_color,
         key.color.as_deref(),
         role,
     );
-    let legend = key_legend(key.legend.clone(), typed, binding);
+    let legend = key_legend(key.legend.clone(), typed);
     let choice = KeyChoice {
         profile,
         mount,
@@ -207,26 +203,16 @@ fn row_from_part_id(id: &str) -> u8 {
         .min(4) as u8
 }
 
-/// An explicit legend wins; otherwise the first keymap layer's typed binding,
-/// then the hardware binding string.
-fn key_legend(
-    explicit: Option<String>,
-    typed: Option<&KeyBinding>,
-    binding: Option<&str>,
-) -> String {
-    explicit.unwrap_or_else(|| {
-        if let Some(typed) = typed {
-            return match typed {
-                KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => {
-                    binding_legend(&format!("&kp {keycode}"))
-                }
-                KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. } => {
-                    binding_legend(&format!("&kp {tap}"))
-                }
-                _ => String::new(),
-            };
+/// An explicit legend wins; otherwise the first keymap layer's typed binding.
+fn key_legend(explicit: Option<String>, typed: Option<&KeyBinding>) -> String {
+    explicit.unwrap_or_else(|| match typed {
+        Some(KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode }) => {
+            binding_legend(&format!("&kp {keycode}"))
         }
-        binding.map(binding_legend).unwrap_or_default()
+        Some(KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. }) => {
+            binding_legend(&format!("&kp {tap}"))
+        }
+        _ => String::new(),
     })
 }
 
@@ -382,7 +368,6 @@ mod tests {
             board: &board,
             config: &config,
             defaults: &defaults,
-            bindings: None,
         };
         let spec = resolve_key_spec(&ctx, &part).unwrap().unwrap();
         assert!(

@@ -161,8 +161,7 @@ pub(crate) fn apply_with_ledger(
             let projection = mirrored_half::project_if_paired(doc);
             keymap::apply_edit_resolved(doc, projection.as_ref().map(ResolvedDoc::geometry), change)
         }
-        EditOperation::SetKeyBinding { .. }
-        | EditOperation::SetKeycapKey { .. }
+        EditOperation::SetKeycapKey { .. }
         | EditOperation::SetKeycapBoard { .. }
         | EditOperation::SetMatrixKeycaps { .. } => keycaps::apply_edit(doc, op),
         EditOperation::ConvertOffsetConstraint { constraint_id, to } => {

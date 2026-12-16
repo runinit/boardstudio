@@ -1,11 +1,8 @@
 use crate::keycap_support::keycap_size;
-use crate::keycaps_scene::{BoardKeys, hardware_key_bindings, key_transforms};
+use crate::keycaps_scene::{BoardKeys, key_transforms};
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{KeyBinding, KeycapBoardSettings, KeymapLayer, Pose2, Vec2};
-use std::{
-    collections::{BTreeMap, HashMap},
-    rc::Rc,
-};
+use std::{collections::HashMap, rc::Rc};
 
 #[derive(Debug, PartialEq)]
 pub struct KeymapView {
@@ -84,7 +81,6 @@ pub fn project(
         .map(|l| (l.id.as_str(), l.name.as_str()))
         .collect();
     let active_layer = saved_layers.get(layer_idx);
-    let hardware_bindings = hardware_key_bindings(doc, board_id);
 
     let board_keys = BoardKeys::new(doc, board);
     let transforms = key_transforms(snapshot);
@@ -95,14 +91,7 @@ pub fn project(
             let mut pose = transforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
             // Switch orientation rotates the footprint, not the keycap legend.
             pose.rotation -= boardstudio_model::matrix::doc_part_orientation_offset(doc, &p.id);
-            let title = binding_title_for(
-                hardware_bindings,
-                &p.id,
-                active_layer,
-                layer_idx,
-                &layer_names,
-                &macros,
-            );
+            let title = binding_title_for(&p.id, active_layer, layer_idx, &layer_names, &macros);
             KeymapKey {
                 id: Rc::from(p.id.as_str()),
                 reference: Rc::from(p.reference.as_str()),
@@ -118,7 +107,6 @@ pub fn project(
 }
 
 fn binding_title_for(
-    hardware_bindings: Option<&BTreeMap<String, String>>,
     key_id: &str,
     layer: Option<&KeymapLayer>,
     layer_idx: usize,
@@ -131,14 +119,7 @@ fn binding_title_for(
     if layer_idx > 0 {
         return "Transparent".into();
     }
-    match hardware_bindings
-        .and_then(|bindings| bindings.get(key_id))
-        .map(String::as_str)
-    {
-        Some(v) if v.starts_with("&kp ") => v[4..].to_owned(),
-        Some("&trans") => "Transparent".into(),
-        _ => "Unassigned".into(),
-    }
+    "Unassigned".into()
 }
 
 fn binding_title(

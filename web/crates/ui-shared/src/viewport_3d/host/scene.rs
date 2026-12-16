@@ -2,8 +2,8 @@ use super::*;
 use crate::viewport_3d::assembly_projection::socket_model_explosion_groups;
 use crate::viewport_3d::geometry::{
     ProceduralLayoutFilter, board_packet, cad_decal, enabled_board_reference, layout_models_value,
-    layout_module_bodies, legacy_key_bindings, procedural_layout_geometry, reference_packet,
-    transformed_module_mesh, transformed_module_points,
+    layout_module_bodies, procedural_layout_geometry, reference_packet, transformed_module_mesh,
+    transformed_module_points,
 };
 use boardstudio_model::model::{Board, BodyRole, Contour, PartKind, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{

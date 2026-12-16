@@ -226,7 +226,7 @@ fn firmware_uses_profile_rotation_settings_and_rejects_unknown_characteristics()
     let base = json!({
         "controller_profile":"ceoloide/mcu_nice_nano", "board_name":"Encoder keyboard",
         "rows":[{"terminal":"P1","gpio":"P0.06"}],"columns":[{"terminal":"P0","gpio":"P0.08"}],
-        "keys":[{"id":"matrix/main/r0c0","row":0,"column":0}],"diode_direction":"row2col", "key_bindings":["&kp A"],
+        "keys":[{"id":"matrix/main/r0c0","row":0,"column":0}],"diode_direction":"row2col", "keymap":{"layers":[{"id":"base","name":"Base","bindings":{"matrix/main/r0c0":{"kind":"key-press","keycode":"A"}}}]},
         "encoder_ids":["knob"],
         "encoders":[{"id":"knob","aGpio":"P0.17","bGpio":"P0.20","profile":{"a":"A","b":"B","common":"C","steps":24,"triggersPerRotation":12,"driver":"ec11"}}]
     });
@@ -595,7 +595,7 @@ fn wired_split_encoders_cannot_reuse_either_uart_gpio() {
     let half = json!({
         "controller_profile":"ceoloide/mcu_nice_nano","board_name":"Wired encoder","diode_direction":"row2col",
         "rows":[{"terminal":"P21","gpio":"P0.31"}],"columns":[{"terminal":"P20","gpio":"P0.29"}],
-        "keys":[{"id":"key","row":0,"column":0}],"key_bindings":["&kp A"],
+        "keys":[{"id":"key","row":0,"column":0}],"keymap":{"layers":[{"id":"base","name":"Base","bindings":{"key":{"kind":"key-press","keycode":"A"}}}]},
         "transport":"wired-uart","uart_tx":{"terminal":"P1","gpio":"P0.06"},"uart_rx":{"terminal":"P0","gpio":"P0.08"}
     });
     let mut central = half.clone();

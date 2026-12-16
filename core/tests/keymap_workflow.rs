@@ -1,5 +1,5 @@
 use boardstudio_core::firmware::FirmwareRequest;
-use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome, model::*};
+use boardstudio_core::{CommittedScene, CoreEngine, model::*};
 use serde_json::{Value, json};
 
 fn firmware_request(keymap: Value) -> FirmwareRequest {
@@ -64,7 +64,7 @@ fn macros_waits_and_encoder_actions_are_in_generated_source() {
     }
 }
 #[test]
-fn public_keymap_edit_and_undo_preserve_keycaps_and_legacy_data() {
+fn public_keymap_edit_and_undo_preserve_keycaps() {
     let mut value = serde_json::to_value(ProjectDoc::empty("map", "Map")).unwrap();
     value["definitions"] =
         json!([{"id":"mx","name":"MX","kind":"switch","courtyard":[],"pads":[]}]);
@@ -90,31 +90,6 @@ fn public_keymap_edit_and_undo_preserve_keycaps_and_legacy_data() {
     let decoded: ProjectDoc =
         serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap();
     assert_eq!(decoded.keymap, document.keymap);
-    let mut legacy_engine = CoreEngine::new();
-    legacy_engine.open(document.clone()).unwrap();
-    let reply = legacy_engine.apply_edit(EditCommand {
-        base_revision: document.revision,
-        transaction_id: "legacy".into(),
-        phase: EditPhase::Commit,
-        target_ids: vec!["key".into()],
-        operation: EditOperation::SetKeyBinding {
-            board_id: "board".into(),
-            key_id: "key".into(),
-            binding: "&kp B".into(),
-        },
-    });
-    let Ok(EditOutcome::Committed(CommittedScene {
-        document: updated, ..
-    })) = reply
-    else {
-        panic!("{reply:?}")
-    };
-    assert_eq!(
-        updated.keymap.unwrap().layers[0].bindings["key"],
-        KeyBinding::KeyPress {
-            keycode: "B".into()
-        }
-    );
 
     let Ok(CommittedScene { document, .. }) = engine.undo() else {
         panic!("undo")

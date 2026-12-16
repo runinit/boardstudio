@@ -105,8 +105,6 @@ pub struct FirmwareRequest {
     #[serde(default)]
     pub auxiliary_pins: Vec<ScanPin>,
     #[serde(default)]
-    pub key_bindings: Vec<String>,
-    #[serde(default)]
     pub peripheral_config: Vec<String>,
     pub transport: Option<SplitTransport>,
     #[serde(default)]

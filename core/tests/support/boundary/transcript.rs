@@ -272,8 +272,8 @@ fn check_core(replies: &[Value]) {
     assert_eq!(replies[7]["kind"], "error");
     assert_eq!(replies[7]["message"], "Stale base revision");
     assert_eq!(
-        replies[13]["document"]["hardware"]["boards"][0]["keyBindings"]["matrix/matrix/r0c0"],
-        "&kp A"
+        replies[13]["document"]["keymap"]["layers"][0]["bindings"]["matrix/matrix/r0c0"],
+        json!({ "kind": "key-press", "keycode": "A" })
     );
     assert_eq!(
         replies[14]["document"]["keycaps"]["matrices"]["matrix"]["wallThickness"].as_f64(),

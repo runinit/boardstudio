@@ -17,6 +17,7 @@ fn request() -> FirmwareRequest {
             gpio: "P0.29".into(),
         }],
         diode_direction: "col2row".into(),
+        keymap: Some(boardstudio_core::model::KeymapConfiguration::default()),
         mode: FirmwareScanMode::Matrix,
         ..FirmwareRequest::default()
     }

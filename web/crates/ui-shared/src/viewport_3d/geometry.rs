@@ -21,7 +21,7 @@ use keycap::{
     procedural_keycap_color, procedural_keycap_shape_for_mount, push_keycap_mesh,
     push_tapered_prism,
 };
-pub(super) use legend::{cad_decal, legacy_key_bindings, procedural_legend};
+pub(super) use legend::{cad_decal, procedural_legend};
 use legend::{key_role, legend_color, procedural_decal};
 
 pub(super) fn board_packet(
@@ -423,7 +423,7 @@ impl<'a> ProceduralLayout<'a> {
         entries: &mut Vec<SceneMeshEntry>,
         decals: &mut Vec<LegendDecal>,
     ) {
-        let (document, board_id) = (self.document, self.filter.board_id);
+        let document = self.document;
         let matrix = self.part_matrix(part.id.as_str());
         let matrix_settings = self
             .keycap_config
@@ -516,7 +516,7 @@ impl<'a> ProceduralLayout<'a> {
                 &board.color,
                 &board.legend_color,
                 key_settings.and_then(|s| s.color.as_deref()),
-                key_role(document, board_id, &part.id),
+                key_role(document, &part.id),
             )
         });
         let cap_color = role_colors
@@ -554,7 +554,7 @@ impl<'a> ProceduralLayout<'a> {
         );
         let mut cap = procedural_entry(part, cap_color, mesh);
         cap.id = format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id);
-        if let Some(legend) = procedural_legend(document, board_id, &part.id, key_settings) {
+        if let Some(legend) = procedural_legend(document, &part.id, key_settings) {
             let ink = legend_color(
                 role_colors.as_ref().map(|colors| colors.legend.as_str()),
                 cap_color,
@@ -1408,26 +1408,24 @@ mod tests {
     }
 
     #[test]
-    fn procedural_legend_prefers_override_then_base_layer_then_board_binding() {
-        use boardstudio_model::model::{
-            ElectricalBoardConfiguration, HardwareConfiguration, KeymapConfiguration, KeymapLayer,
-        };
+    fn procedural_legend_prefers_override_then_base_layer() {
+        use boardstudio_model::model::{KeymapConfiguration, KeymapLayer};
         use boardstudio_web_runtime::test_support::TestDoc;
 
         let mut doc = TestDoc::new("legends")
             .with(|doc| {
-                doc.hardware = Some(HardwareConfiguration {
-                    boards: vec![ElectricalBoardConfiguration {
-                        board_id: "board".into(),
-                        key_bindings: BTreeMap::from([("sw".into(), "&kp N5".into())]),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                });
+                let mut map = KeymapConfiguration::default();
+                map.layers[0].bindings.insert(
+                    "sw".into(),
+                    KeyBinding::KeyPress {
+                        keycode: "N5".into(),
+                    },
+                );
+                doc.keymap = Some(map);
             })
             .build();
         let label = |doc: &ProjectDoc, key: Option<&KeycapKeySettings>| {
-            procedural_legend(doc, "board", "sw", key).map(Cow::into_owned)
+            procedural_legend(doc, "sw", key).map(Cow::into_owned)
         };
         assert_eq!(label(&doc, None).as_deref(), Some("5"));
         let mut map = KeymapConfiguration::default();
@@ -1795,10 +1793,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                classify_key_role(
-                    doc.keymap.as_ref().unwrap().layers[0].bindings.get(part),
-                    None
-                ),
+                classify_key_role(doc.keymap.as_ref().unwrap().layers[0].bindings.get(part)),
                 role
             );
             assert_eq!(color(PROCEDURAL_KEYCAP_PREFIX, part), cap, "{part} cap");

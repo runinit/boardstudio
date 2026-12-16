@@ -487,12 +487,22 @@ fn keymap_and_keycap_edits_address_linked_mirror_keys_without_unlocking_geometry
     let (canonical, _) = accepted(edit(
         &mut engine,
         canonical.revision,
-        EditOperation::SetKeyBinding {
-            board_id: "destination".into(),
-            key_id: target.into(),
-            binding: "&kp U".into(),
+        EditOperation::EditKeymap {
+            change: KeymapChange::Binding {
+                layer_id: "base".into(),
+                key_id: target.into(),
+                binding: KeyBinding::KeyPress {
+                    keycode: "U".into(),
+                },
+            },
         },
     ));
+    assert_eq!(
+        canonical.keymap.as_ref().unwrap().layers[0].bindings[target],
+        KeyBinding::KeyPress {
+            keycode: "U".into()
+        }
+    );
     let (canonical, _) = accepted(edit(
         &mut engine,
         canonical.revision,

@@ -187,9 +187,6 @@ pub fn keycode(value: &str) -> bool {
     }
     expression(value, 0)
 }
-pub fn legacy_binding(value: &str) -> bool {
-    matches!(value, "&none" | "&trans") || value.strip_prefix("&kp ").is_some_and(keycode)
-}
 pub fn zmk_binding(binding: &KeyBinding, map: &KeymapConfiguration) -> Result<String, String> {
     let code = |value: &str| {
         if keycode(value) {
@@ -438,7 +435,6 @@ pub fn validate(map: &KeymapConfiguration) -> Result<(), String> {
 fn zmk_layer_bindings(
     map: &KeymapConfiguration,
     keys: &[String],
-    legacy: &[String],
     index: usize,
 ) -> Result<Vec<String>, String> {
     let layer = map
@@ -446,13 +442,9 @@ fn zmk_layer_bindings(
         .get(index)
         .ok_or_else(|| format!("Unknown layer index {index}"))?;
     keys.iter()
-        .enumerate()
-        .map(|(position, id)| match layer.bindings.get(id) {
+        .map(|id| match layer.bindings.get(id) {
             Some(binding) => zmk_binding(binding, map),
-            None if index == 0 => Ok(legacy
-                .get(position)
-                .cloned()
-                .unwrap_or_else(|| "&none".into())),
+            None if index == 0 => Ok("&none".into()),
             None => Ok("&trans".into()),
         })
         .collect()
@@ -463,15 +455,13 @@ fn zmk_layer_node(index: usize, name: &str, bindings: &str, sensor: &str) -> Str
 }
 
 /// Render the key bindings for a layer using the firmware matrix order.
-/// Legacy bindings, when present, must be in the same order as the keys.
 pub fn zmk_layer_preview(
     map: &KeymapConfiguration,
     keys: &[String],
-    legacy: &[String],
     layer_index: usize,
 ) -> Result<String, String> {
     validate(map)?;
-    let values = zmk_layer_bindings(map, keys, legacy, layer_index)?;
+    let values = zmk_layer_bindings(map, keys, layer_index)?;
     let layer = &map.layers[layer_index];
     let bindings = if values.len() > 6 {
         let rows = values
@@ -488,7 +478,6 @@ pub fn zmk_layer_preview(
 pub fn source(
     map: &KeymapConfiguration,
     keys: &[String],
-    legacy: &[String],
     encoders: &[String],
 ) -> Result<String, String> {
     validate(map)?;
@@ -523,7 +512,7 @@ pub fn source(
     }
     let mut layers = String::new();
     for (i, layer) in map.layers.iter().enumerate() {
-        let values = zmk_layer_bindings(map, keys, legacy, i)?.join(" ");
+        let values = zmk_layer_bindings(map, keys, i)?.join(" ");
         let mut sensors = vec![];
         for (j, id) in encoders.iter().enumerate() {
             let default = EncoderBinding {
@@ -615,24 +604,22 @@ mod tests {
             map.layers[0].bindings.insert(id.into(), binding);
             keys.push(id.into());
         }
-        keys.push("legacy".into());
-        let mut legacy = vec!["&none".into(); keys.len()];
-        legacy[5] = "&kp F1".into();
+        keys.push("unassigned".into());
         map.layers[1].bindings.insert("a".into(), KeyBinding::None);
-        let export = source(&map, &keys, &legacy, &[]).unwrap();
+        let export = source(&map, &keys, &[]).unwrap();
         for (index, label, expected) in [
             (
                 0,
                 "Base",
-                "&mt LSHIFT ENTER &lt 1 SPACE &mo 1 &bs_macro_0 &trans &kp F1",
+                "&mt LSHIFT ENTER &lt 1 SPACE &mo 1 &bs_macro_0 &trans &none",
             ),
             (1, "Navigation", "&trans &none &trans &trans &trans &trans"),
         ] {
-            let preview = zmk_layer_preview(&map, &keys, &legacy, index).unwrap();
+            let preview = zmk_layer_preview(&map, &keys, index).unwrap();
             assert!(preview.starts_with(&format!("layer_{index} {{ label = \"{label}\";")));
             assert!(preview.contains(&format!("bindings = <{expected}>;")));
             assert!(export.contains(&preview));
         }
-        assert!(zmk_layer_preview(&map, &keys, &legacy, 2).is_err());
+        assert!(zmk_layer_preview(&map, &keys, 2).is_err());
     }
 }

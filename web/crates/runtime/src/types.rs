@@ -117,12 +117,7 @@ pub fn keycaps_input_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
         .as_ref()
         .and_then(|keymap| keymap.layers.first())
         .map(|layer| &layer.bindings);
-    let legacy = document
-        .hardware
-        .as_ref()
-        .and_then(|hardware| hardware.board(&scope.board_id))
-        .map(|board| &board.key_bindings);
-    content_fingerprint(&(keycaps, board.thickness, parts, base, legacy))
+    content_fingerprint(&(keycaps, board.thickness, parts, base))
 }
 
 /// The accepted scene, native preview and delivered model rows captured for one check.

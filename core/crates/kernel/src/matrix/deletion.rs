@@ -241,7 +241,6 @@ fn remap_parts(doc: &mut ProjectDoc, changes: &PartChanges) -> Vec<String> {
             remap_option(&mut board.controller_part_id, changes);
             remap_map(&mut board.locks, &functions);
             remap_map(&mut board.assignments, &functions);
-            remap_map(&mut board.key_bindings, changes);
             // Fabricated handoff baselines stay immutable; Core reports changes against them.
         }
     }

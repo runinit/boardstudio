@@ -81,46 +81,6 @@ pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec
             }
             Ok(ids)
         }
-        // Per-key edits can address derived mirror halves. Only the canonical doc is written.
-        EditOperation::SetKeyBinding {
-            board_id,
-            key_id,
-            binding,
-        } => {
-            let resolved = crate::resolved_document(doc);
-            let board = crate::apply::require_board(&resolved, board_id)?;
-            let part_id = key_id.strip_suffix("/push").unwrap_or(key_id);
-            if !board.part_ids.contains(&part_id.to_string())
-                || !resolved.parts.iter().any(|part| part.id == part_id)
-            {
-                return Err(format!("Key {key_id} does not belong to board {board_id}"));
-            }
-            let hardware = doc.hardware.get_or_insert_with(Default::default);
-            let board = hardware.board_mut_or_insert(board_id);
-            board.key_bindings.insert(key_id.clone(), binding.clone());
-            if let Some(map) = &mut doc.keymap {
-                let value = if let Some(code) = binding
-                    .strip_prefix("&kp ")
-                    .filter(|code| crate::keymap::keycode(code))
-                {
-                    KeyBinding::KeyPress {
-                        keycode: code.into(),
-                    }
-                } else if binding == "&trans" {
-                    KeyBinding::Transparent
-                } else if binding == "&none" {
-                    KeyBinding::None
-                } else {
-                    return Err("Use the structured Keymap editor for this behavior".into());
-                };
-                map.layers
-                    .first_mut()
-                    .ok_or("Keymap needs a base layer")?
-                    .bindings
-                    .insert(key_id.clone(), value);
-            }
-            Ok(vec![board_id.clone(), key_id.clone()])
-        }
         EditOperation::SetKeycapKey { key_id, change } => {
             if !crate::resolved_document(doc)
                 .parts
@@ -167,6 +127,6 @@ pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec
             }
             Ok(vec![key_id.clone()])
         }
-        _ => unreachable!("only key binding and keycap edits enter this function"),
+        _ => unreachable!("only keycap edits enter this function"),
     }
 }

@@ -188,7 +188,6 @@ pub(in crate::viewport_3d::host) fn procedural_hash_inputs(
         &document.matrices,
         &document.keycaps,
         &document.keymap,
-        legacy_key_bindings(document, &board.id),
     ))
     .map_err(|error| error.to_string())?;
     Ok(procedural_cache_insert(key, inputs))

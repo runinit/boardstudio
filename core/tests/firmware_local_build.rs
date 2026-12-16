@@ -8,7 +8,7 @@ fn local_script_executes_exact_build_arguments_and_preserves_manifest() {
     fs::create_dir_all(root.join("bin")).unwrap();
     let request = FirmwareRequest {
         encoders: vec![],
-        keymap: None,
+        keymap: Some(boardstudio_core::model::KeymapConfiguration::default()),
         encoder_ids: vec![],
         controller_profile: "ceoloide/mcu_nice_nano".into(),
         board_name: "test".into(),

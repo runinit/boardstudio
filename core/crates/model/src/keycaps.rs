@@ -198,28 +198,8 @@ fn tap_role(tap: &str, otherwise: KeycapKeyRole) -> KeycapKeyRole {
     }
 }
 
-fn legacy_role(binding: &str) -> KeycapKeyRole {
-    let mut parts = binding.split_whitespace();
-    match parts.next() {
-        Some("&kp" | "&sk") => parts.next().map_or(KeycapKeyRole::Standard, keycode_role),
-        Some("&mt") => parts.nth(1).map_or(KeycapKeyRole::Function, |tap| {
-            tap_role(tap, KeycapKeyRole::Function)
-        }),
-        Some("&lt") => parts.nth(1).map_or(KeycapKeyRole::Function, |tap| {
-            tap_role(tap, KeycapKeyRole::Function)
-        }),
-        Some(
-            "&mo" | "&tog" | "&to" | "&sl" | "&bt" | "&out" | "&sys_reset" | "&bootloader"
-            | "&studio_unlock",
-        ) => KeycapKeyRole::Function,
-        Some(name) if name.starts_with("&macro") => KeycapKeyRole::Function,
-        _ => KeycapKeyRole::Standard,
-    }
-}
-
-/// Role of a key from its base-layer binding. A typed keymap binding wins over
-/// the legacy hardware binding string; no binding is a standard key.
-pub fn classify_key_role(binding: Option<&KeyBinding>, legacy: Option<&str>) -> KeycapKeyRole {
+/// Role of a key from its base-layer binding; no binding is a standard key.
+pub fn classify_key_role(binding: Option<&KeyBinding>) -> KeycapKeyRole {
     match binding {
         Some(KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode }) => {
             keycode_role(keycode)
@@ -235,7 +215,7 @@ pub fn classify_key_role(binding: Option<&KeyBinding>, legacy: Option<&str>) -> 
             | KeyBinding::Macro { .. },
         ) => KeycapKeyRole::Function,
         Some(KeyBinding::Transparent | KeyBinding::None) => KeycapKeyRole::Standard,
-        None => legacy.map_or(KeycapKeyRole::Standard, legacy_role),
+        None => KeycapKeyRole::Standard,
     }
 }
 
@@ -385,19 +365,9 @@ mod tests {
             (KeyBinding::Transparent, Standard),
             (KeyBinding::None, Standard),
         ] {
-            assert_eq!(classify_key_role(Some(&binding), None), role, "{binding:?}");
+            assert_eq!(classify_key_role(Some(&binding)), role, "{binding:?}");
         }
-        for (legacy, role) in [
-            ("&kp J", Homing),
-            ("&kp Q", Standard),
-            ("&kp ENTER", Function),
-            ("&mo 1", Function),
-            ("&mt LSHFT F", Homing),
-            ("&trans", Standard),
-        ] {
-            assert_eq!(classify_key_role(None, Some(legacy)), role, "{legacy}");
-        }
-        assert_eq!(classify_key_role(None, None), Standard);
+        assert_eq!(classify_key_role(None), Standard);
     }
 
     #[test]

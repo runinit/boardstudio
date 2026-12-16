@@ -14,15 +14,22 @@ fn document() -> ProjectDoc {
         .build();
     document.name = "Sofle".into();
     document.boards[0].name = "Left PCB".into();
-    let mut board = ElectricalBoardConfiguration {
+    let board = ElectricalBoardConfiguration {
         board_id: "left".into(),
         ..ElectricalBoardConfiguration::default()
     };
-    board.key_bindings.insert("left/SW1".into(), "&kp A".into());
     document.hardware = Some(HardwareConfiguration {
         boards: vec![board],
         ..HardwareConfiguration::default()
     });
+    let mut keymap = boardstudio_model::model::KeymapConfiguration::default();
+    keymap.layers[0].bindings.insert(
+        "left/SW1".into(),
+        boardstudio_model::model::KeyBinding::KeyPress {
+            keycode: "A".into(),
+        },
+    );
+    document.keymap = Some(keymap);
     document
 }
 
@@ -89,7 +96,12 @@ fn matrix_and_direct_plans_keep_scan_rows_keys_and_bindings() {
             gpio: "P0.29".into()
         }]
     );
-    assert_eq!(matrix.key_bindings, ["&kp A"]);
+    assert_eq!(
+        matrix.keymap.as_ref().unwrap().layers[0].bindings["left/SW1"],
+        boardstudio_model::model::KeyBinding::KeyPress {
+            keycode: "A".into()
+        }
+    );
     assert_eq!(matrix.board_name, "left");
 
     let (direct, _) = super::firmware_request(&document, &plan(ElectricalMode::Direct), None)

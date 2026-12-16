@@ -573,11 +573,6 @@ fn project_hardware(
             .controller_part_id
             .as_ref()
             .and_then(|id| ids.get(id.as_str()).cloned());
-        target.key_bindings = source
-            .key_bindings
-            .iter()
-            .filter_map(|(id, value)| Some((ids.get(id.as_str())?.clone(), value.clone())))
-            .collect();
         target.protected_handoff = None;
         resolved.boards.push(target);
     }

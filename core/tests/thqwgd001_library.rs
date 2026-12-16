@@ -648,6 +648,7 @@ fn firmware_export_accepts_explicit_encoder_config_without_clearing_electrical_a
             column: 0,
         }],
         diode_direction: "col2row".into(),
+        keymap: Some(boardstudio_core::model::KeymapConfiguration::default()),
         ..Default::default()
     };
 

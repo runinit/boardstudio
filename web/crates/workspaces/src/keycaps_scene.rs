@@ -15,7 +15,7 @@ use boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retentio
 use boardstudio_web_ui_shared::workbench_actions::toggle_footprints;
 use dioxus::prelude::*;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
 };
@@ -234,24 +234,20 @@ pub fn project(
         .as_ref()
         .and_then(|k| k.layers.first())
         .map(|layer| &layer.bindings);
-    let hardware_bindings = hardware_key_bindings(doc, active_board_id);
     let mut assigned_count = 0;
     let keys = board_keys
         .iter(&doc.parts)
         .map(|(p, def)| {
             let s = doc.keycaps.as_ref().and_then(|k| k.keys.get(&p.id));
             let saved = saved_bindings.and_then(|bindings| bindings.get(&p.id));
-            let hardware = hardware_bindings
-                .and_then(|bindings| bindings.get(&p.id))
-                .map(String::as_str);
-            let label = key_binding_label(saved, hardware);
+            let label = key_binding_label(saved);
             assigned_count += usize::from(label.is_some());
             let binding_label: Rc<str> = Rc::from(label.unwrap_or_default());
             let (legend, legend_source) = s.and_then(|s| s.legend.as_deref()).map_or_else(
                 || (binding_label.clone(), LegendSource::Binding),
                 |l| (Rc::from(l), LegendSource::Explicit),
             );
-            let role = classify_key_role(saved, hardware);
+            let role = classify_key_role(saved);
             let colors = resolve_keycap_colors(
                 &board_settings.color,
                 &board_settings.legend_color,
@@ -302,37 +298,16 @@ pub fn project(
     }))
 }
 
-pub(crate) fn hardware_key_bindings<'a>(
-    doc: &'a ProjectDoc,
-    board_id: &str,
-) -> Option<&'a BTreeMap<String, String>> {
-    doc.hardware
-        .as_ref()
-        .and_then(|h| h.boards.iter().find(|b| b.board_id == board_id))
-        .map(|b| &b.key_bindings)
-}
-
-/// Transparent bindings are assigned but display a blank legend. A saved
-/// binding always takes precedence, including an explicit unassignment.
-fn key_binding_label<'a>(
-    saved: Option<&'a KeyBinding>,
-    hardware: Option<&'a str>,
-) -> Option<&'a str> {
+/// Transparent bindings are assigned but display a blank legend. An
+/// explicit unassignment, or no saved binding, displays nothing.
+fn key_binding_label(saved: Option<&KeyBinding>) -> Option<&str> {
     let code = match saved {
         Some(KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode }) => {
             keycode.as_str()
         }
         Some(KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. }) => tap.as_str(),
         Some(KeyBinding::Transparent) => return Some(""),
-        Some(_) => return None,
-        None => match hardware? {
-            "&none" => return None,
-            "&trans" => return Some(""),
-            raw => match raw.strip_prefix("&kp ") {
-                Some(code) => code,
-                None => return Some(raw),
-            },
-        },
+        _ => return None,
     };
     Some(
         crate::binding::KEYCODE_CHOICES

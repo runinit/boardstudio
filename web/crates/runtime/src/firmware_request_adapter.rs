@@ -103,7 +103,6 @@ fn build_request(
             column,
         });
     }
-    let configured_bindings = legacy_bindings(document, plan);
     let peripherals = peripheral_firmware(plan)?;
     let (hardware, module_encoders) = firmware_hardware(document, plan)?;
     let encoders = profiled_encoders(plan, &module_encoders);
@@ -149,7 +148,6 @@ fn build_request(
         mode,
         direct_pins,
         auxiliary_pins,
-        key_bindings: keys_for_bindings(assignments, &auxiliary, configured_bindings),
         peripheral_config: config,
         transport: transport_value,
         uart_tx,
@@ -366,16 +364,11 @@ pub fn zmk_board_layer_preview(
     if keys.is_empty() {
         return Err("No keys are available in the current board’s firmware matrix.".into());
     }
-    let legacy = keys_for_bindings(
-        &plan.assignments,
-        &auxiliary,
-        legacy_bindings(document, plan),
-    );
     let map = document
         .keymap
         .as_ref()
         .map_or_else(|| Cow::Owned(Default::default()), Cow::Borrowed);
-    boardstudio_model::keymap::zmk_layer_preview(&map, &keys, &legacy, layer_index)
+    boardstudio_model::keymap::zmk_layer_preview(&map, &keys, layer_index)
 }
 
 fn auxiliary_keys(plan: &ElectricalPlan) -> Vec<(String, &String)> {
@@ -404,42 +397,6 @@ fn auxiliary_keys(plan: &ElectricalPlan) -> Vec<(String, &String)> {
         .collect()
 }
 
-fn legacy_bindings<'a>(
-    document: &'a ProjectDoc,
-    plan: &ElectricalPlan,
-) -> Option<&'a BTreeMap<String, String>> {
-    document
-        .hardware
-        .as_ref()
-        .and_then(|hardware| {
-            hardware
-                .boards
-                .iter()
-                .find(|board| Some(board.board_id.as_str()) == plan.board_id.as_deref())
-        })
-        .map(|board| &board.key_bindings)
-}
-fn keys_for_bindings(
-    assignments: &[boardstudio_core_electronics::electrical::ElectricalAssignment],
-    auxiliary: &[(String, &String)],
-    bindings: Option<&std::collections::BTreeMap<String, String>>,
-) -> Vec<String> {
-    assignments
-        .iter()
-        .map(|item| {
-            bindings
-                .and_then(|map| map.get(&item.key_id))
-                .cloned()
-                .unwrap_or_else(|| "&none".into())
-        })
-        .chain(auxiliary.iter().map(|(id, _)| {
-            bindings
-                .and_then(|map| map.get(id))
-                .cloned()
-                .unwrap_or_else(|| "&none".into())
-        }))
-        .collect()
-}
 fn module_encoders(
     document: &ProjectDoc,
     plan: &ElectricalPlan,

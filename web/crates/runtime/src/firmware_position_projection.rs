@@ -2,7 +2,7 @@
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_core_electronics::electrical::ElectricalPlan;
 use boardstudio_model::model::ProjectDoc;
-use std::{collections::BTreeMap, rc::Rc};
+use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub struct FirmwarePlanIdentity {
@@ -72,7 +72,6 @@ pub struct FirmwarePositionProjection {
     pub identity: Option<FirmwarePositionIdentity>,
     pub state: FirmwarePositionState,
     pub keys: Rc<[FirmwarePositionKey]>,
-    pub bindings: Rc<BTreeMap<String, String>>,
 }
 
 /// Snapshot and plan admission after the presentation checks the workspace and instance.
@@ -128,7 +127,6 @@ pub fn project(
     ui_scope: &Scope,
     lifecycle: PlanLifecycle<'_>,
 ) -> FirmwarePositionProjection {
-    let bindings = board_bindings(document, &identity.scope.board_id);
     let (state, keys, current_identity) = match lifecycle {
         PlanLifecycle::Idle => (FirmwarePositionState::Idle, Vec::new(), None),
         PlanLifecycle::Pending(pending) if pending == identity => {
@@ -161,22 +159,7 @@ pub fn project(
         identity: current_identity,
         state,
         keys: keys.into(),
-        bindings: Rc::new(bindings),
     }
-}
-
-fn board_bindings(document: &ProjectDoc, board_id: &str) -> BTreeMap<String, String> {
-    document
-        .hardware
-        .as_ref()
-        .and_then(|hardware| {
-            hardware
-                .boards
-                .iter()
-                .find(|configuration| configuration.board_id == board_id)
-        })
-        .map(|configuration| configuration.key_bindings.clone())
-        .unwrap_or_default()
 }
 
 fn project_keys(document: &ProjectDoc, plan: &ElectricalPlan) -> Vec<FirmwarePositionKey> {
@@ -221,6 +204,7 @@ mod tests {
     use boardstudio_application::{SessionEpoch, SnapshotToken};
     use boardstudio_core_electronics::electrical::{ElectricalMode, ElectricalPlanRequest};
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn document() -> ProjectDoc {
         let mut document: ProjectDoc = serde_json::from_str(include_str!(
@@ -305,18 +289,8 @@ mod tests {
     }
 
     #[test]
-    fn current_plan_preserves_matrix_order_labels_and_selected_board_bindings() {
-        let mut document = document();
-        document
-            .hardware
-            .as_mut()
-            .unwrap()
-            .boards
-            .iter_mut()
-            .find(|board| board.board_id == "main")
-            .unwrap()
-            .key_bindings
-            .insert("matrix/matrix/r0c0".into(), "&kp Q".into());
+    fn current_plan_preserves_matrix_order_and_labels() {
+        let document = document();
         let identity = identity(&document);
         let plan = resolve(&document);
         assert!(!plan.assignments.is_empty());
@@ -334,7 +308,6 @@ mod tests {
         assert_eq!(projection.keys.len(), plan.assignments.len());
         assert_eq!(projection.keys[0].id, plan.assignments[0].key_id);
         assert_eq!(projection.keys[0].label, "M1");
-        assert_eq!(projection.bindings["matrix/matrix/r0c0"], "&kp Q");
         assert_eq!(
             projection
                 .identity

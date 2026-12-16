@@ -147,11 +147,6 @@ pub(crate) fn project(
         board,
         config,
         defaults: &defaults,
-        bindings: doc
-            .hardware
-            .as_ref()
-            .and_then(|h| h.board(board_id))
-            .map(|b| &b.key_bindings),
     };
     for part in doc.parts.iter().filter(|p| board.part_ids.contains(&p.id)) {
         match spec::resolve_key_spec(&ctx, part) {

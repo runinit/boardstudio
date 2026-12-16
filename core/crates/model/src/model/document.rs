@@ -311,7 +311,6 @@ pub struct ElectricalBoardConfiguration {
     pub mode: crate::electrical::ElectricalMode,
     pub locks: BTreeMap<String, String>,
     pub assignments: BTreeMap<String, String>,
-    pub key_bindings: BTreeMap<String, String>,
     pub jumper_states: BTreeMap<String, crate::electrical_profiles::JumperState>,
     pub protected_handoff: Option<ElectricalHandoffBaseline>,
 }
@@ -738,13 +737,6 @@ pub enum EditOperation {
     },
     EditKeymap {
         change: KeymapChange,
-    },
-    SetKeyBinding {
-        #[cfg_attr(feature = "wire-json", serde(rename = "boardId"))]
-        board_id: String,
-        #[cfg_attr(feature = "wire-json", serde(rename = "keyId"))]
-        key_id: String,
-        binding: String,
     },
     SetKeycapBoard {
         #[cfg_attr(feature = "wire-json", serde(rename = "boardId"))]
