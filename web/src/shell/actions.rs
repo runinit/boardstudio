@@ -15,8 +15,7 @@ use boardstudio_web_ui_model::{
     AppStore, Workspace, instance_selection,
     selection::{self, SelectionAdapter, active_board_scope_matches, current_layout_owner},
     tree::{
-        self, ScopedTreeContext, TreeContext, TreeNudgeRequest, TreeSelectRequest,
-        update_tree_cell_anchor,
+        SelectionSource, TreeContext, TreeNudgeRequest, TreeSelectRequest, update_tree_cell_anchor,
     },
 };
 use boardstudio_web_ui_shared::{
@@ -224,29 +223,29 @@ fn use_nudge_tree_handler(
         let Some(snapshot) = model.accepted.as_ref() else {
             return;
         };
-        let Some(part) = snapshot
-            .document
-            .parts
-            .iter()
-            .find(|p| p.id == request.part_id)
-        else {
+        let document = &snapshot.document;
+        let unlocked = |id: &str| {
+            document
+                .parts
+                .iter()
+                .find(|p| p.id == id)
+                .filter(|p| p.locked != Some(true))
+        };
+        let Some(part) = unlocked(&request.part_id) else {
             return;
         };
-        if part.locked == Some(true) {
-            return;
-        }
-        let Some(board) = snapshot
-            .document
+        if !document
             .boards
             .iter()
             .find(|b| b.id == model.active_board_id)
-        else {
-            return;
-        };
-        if !board.part_ids.contains(&part.id) {
+            .is_some_and(|board| board.part_ids.contains(&part.id))
+        {
             return;
         }
-        let Some(context) = tree::context_for_part(&model, &part.id) else {
+        let Some(source) = SelectionSource::new(&model) else {
+            return;
+        };
+        let Some(context) = source.part(&part.id) else {
             return;
         };
         if !matches!(
@@ -260,57 +259,39 @@ fn use_nudge_tree_handler(
             return;
         }
         let selected_ids = if model.selected_part_ids.contains(&part.id) {
-            model.selected_part_ids.clone()
+            model.selected_part_ids.as_slice()
         } else {
-            vec![part.id.clone()]
+            std::slice::from_ref(&part.id)
         };
-        let eligible = selection::eligible_live_ids(&model);
-        let moving: Vec<_> = selected_ids
+        let eligible = source.eligible_ids();
+        let moving_ids: Vec<_> = selected_ids
             .iter()
-            .filter(|id| eligible.iter().any(|candidate| candidate == *id))
-            .filter_map(|id| {
-                snapshot
-                    .document
-                    .parts
-                    .iter()
-                    .find(|candidate| candidate.id == *id && candidate.locked != Some(true))
-            })
+            .filter(|id| eligible.contains(id) && unlocked(id).is_some())
+            .cloned()
             .collect();
-        if moving.is_empty() {
+        if moving_ids.is_empty() {
             return;
         }
         let step = if request.large_step { 1.0 } else { 0.1 };
-        let moving_ids: Vec<_> = moving.iter().map(|part| part.id.clone()).collect();
-        let mut selected_context = adapter.selected_context;
-        selected_context.set(Some(ScopedTreeContext {
-            scope: request.scope.clone(),
+        selection::submit_resolved_parts(
+            &runtime,
+            &adapter,
+            &request.scope,
             context,
-        }));
-        let mut anchor_scope = adapter.anchor_scope;
-        anchor_scope.set(None);
-        let _ = runtime.select_parts(moving_ids.clone(), Vec::new(), SelectionMode::Replace);
-        let current = runtime.model();
+            &moving_ids,
+            SelectionMode::Replace,
+            None,
+        );
         if runtime.scope().as_ref() != Some(&request.scope) {
             return;
         }
-        if current.selection_anchor_id.as_ref() == moving_ids.first()
-            && current
-                .selection_anchor_id
-                .as_ref()
-                .is_some_and(|anchor| selection::eligible_live_ids(&current).contains(anchor))
-        {
-            anchor_scope.set(Some(request.scope));
-        }
+        let delta = Vec2 {
+            x: f64::from(request.dx) * step,
+            y: f64::from(request.dy) * step,
+        };
         let _ = runtime.commit(
             "layout-nudge",
-            layout_component_edits::nudge_resolver(
-                moving_ids,
-                model.active_board_id.clone(),
-                Vec2 {
-                    x: f64::from(request.dx) * step,
-                    y: f64::from(request.dy) * step,
-                },
-            ),
+            layout_component_edits::nudge_resolver(moving_ids, model.active_board_id, delta),
         );
         let direction = match (request.dx, request.dy) {
             (-1, 0) => "left",
@@ -322,15 +303,15 @@ fn use_nudge_tree_handler(
         runtime.report(format!(
             "{} moved {direction} {step:.1} mm. Position X {:.1}, Y {:.1} mm.",
             part.reference,
-            part.pose.at.x + f64::from(request.dx) * step,
-            part.pose.at.y + f64::from(request.dy) * step,
+            part.pose.at.x + delta.x,
+            part.pose.at.y + delta.y,
         ));
     })
 }
 
 fn use_select_module_handler(
     store: AppStore,
-    mut adapter: SelectionAdapter,
+    adapter: SelectionAdapter,
     parts_state: PartsWorkspaceState,
 ) -> EventHandler<String> {
     let runtime = store.runtime();
@@ -375,12 +356,15 @@ fn use_select_module_handler(
         if !selection::context_is_current(&model, &scope, &context) {
             return;
         }
-        adapter.selected_context.set(Some(ScopedTreeContext {
-            scope: scope.clone(),
+        selection::submit_resolved_parts(
+            &runtime,
+            &adapter,
+            &scope,
             context,
-        }));
-        adapter.anchor_scope.set(None);
-        let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
+            &[],
+            SelectionMode::Replace,
+            None,
+        );
         parts_state.select_mounted_module(scope, &module_definition_id);
         browse_parts_workspace(workspace, panels);
         select_panel(panels, Some(PanelSide::Inspector));

@@ -86,7 +86,7 @@ impl SelectionMembership {
 pub use crate::tree::selection_context_is_current as context_is_current;
 pub fn eligible_live_ids(model: &boardstudio_application::ReadModel) -> Vec<String> {
     SelectionSource::new(model)
-        .map(|source| source.eligible_with_live(|_| {}))
+        .map(|source| source.eligible_ids())
         .unwrap_or_default()
 }
 pub use objects::resolve_selection as resolve_context;
@@ -96,14 +96,27 @@ fn narrow_to_eligible(eligible: &[String], ids: Vec<String>) -> Vec<String> {
     ids.into_iter().filter(|id| eligible.contains(id)).collect()
 }
 
-/// After a submit, the first selected id owns the range anchor when the scope
-/// still matches and that id is itself eligible.
-fn anchor_to_first_selection(
+/// Publish a resolved selection. Only a canvas range carries an existing anchor
+/// across the command. Read the accepted selection again after synchronous effects.
+pub fn submit_resolved_parts(
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
     scope: &Scope,
+    context: TreeContext,
     ids: &[String],
+    mode: SelectionMode,
+    range: Option<Vec<String>>,
 ) {
+    let mut selected_context = adapter.selected_context;
+    selected_context.set(Some(ScopedTreeContext {
+        scope: scope.clone(),
+        context,
+    }));
+    let mut anchor_scope = adapter.anchor_scope;
+    if range.is_none() {
+        anchor_scope.set(None);
+    }
+    let _ = runtime.select_parts(ids.to_vec(), range.unwrap_or_default(), mode);
     if ids.is_empty() || runtime.scope().as_ref() != Some(scope) {
         return;
     }
@@ -112,7 +125,6 @@ fn anchor_to_first_selection(
     if anchor == ids.first()
         && anchor.is_some_and(|anchor| eligible_live_ids(&current).iter().any(|id| id == anchor))
     {
-        let mut anchor_scope = adapter.anchor_scope;
         anchor_scope.set(Some(scope.clone()));
     }
 }
@@ -172,24 +184,21 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
             return;
         }
     }
-    let ids = narrow_to_eligible(&source.eligible_with_live(|_| {}), ids);
-    let mut selected_context = adapter.selected_context;
-    selected_context.set(Some(ScopedTreeContext {
-        scope: request.scope.clone(),
-        context: request.context,
-    }));
-    let mut anchor_scope = adapter.anchor_scope;
-    anchor_scope.set(None);
-    let _ = runtime.select_parts(
-        ids.clone(),
-        Vec::new(),
-        if ids.is_empty() {
-            SelectionMode::Replace
-        } else {
-            request.mode
-        },
+    let ids = narrow_to_eligible(&source.eligible_ids(), ids);
+    let mode = if ids.is_empty() {
+        SelectionMode::Replace
+    } else {
+        request.mode
+    };
+    submit_resolved_parts(
+        runtime,
+        adapter,
+        &request.scope,
+        request.context,
+        &ids,
+        mode,
+        None,
     );
-    anchor_to_first_selection(runtime, adapter, &request.scope, &ids);
 }
 
 pub fn submit_canvas_selection(
@@ -209,7 +218,7 @@ pub fn submit_canvas_selection(
     }
     let source = SelectionSource::new(&model)?;
     let ids = source.resolve(&context)?;
-    let eligible = source.eligible_with_live(|_| {});
+    let eligible = source.eligible_ids();
     let ids = narrow_to_eligible(&eligible, ids);
     let range_ids = narrow_to_eligible(&eligible, range_ids);
     let invalid_range_anchor = mode == SelectionMode::Range
@@ -231,25 +240,16 @@ pub fn submit_canvas_selection(
         mode,
         None,
     );
-    let mut selected_context = adapter.selected_context;
-    selected_context.set(Some(ScopedTreeContext {
-        scope: scope.clone(),
+    let range = (effective_mode == SelectionMode::Range).then_some(range_ids);
+    submit_resolved_parts(
+        runtime,
+        adapter,
+        scope,
         context,
-    }));
-    let mut anchor_scope = adapter.anchor_scope;
-    if effective_mode != SelectionMode::Range {
-        anchor_scope.set(None);
-    }
-    let _ = runtime.select_parts(
-        ids.clone(),
-        if effective_mode == SelectionMode::Range {
-            range_ids
-        } else {
-            Vec::new()
-        },
+        &ids,
         effective_mode,
+        range,
     );
-    anchor_to_first_selection(runtime, adapter, scope, &ids);
     Some(ids)
 }
 

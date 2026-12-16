@@ -362,6 +362,10 @@ impl SelectionSource<'_> {
         Some(explicit_part(part_id))
     }
 
+    pub fn eligible_ids(&self) -> Vec<String> {
+        self.eligible_with_live(|_| {})
+    }
+
     pub(crate) fn eligible_with_live(&self, mut on_live: impl FnMut(&str)) -> Vec<String> {
         let document = self.document.as_ref();
         let board = self.board();
