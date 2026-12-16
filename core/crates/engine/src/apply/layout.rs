@@ -376,9 +376,6 @@ pub(super) fn try_apply(
             apply_create_mirrored_half(doc, board_contours, op, identities)
         }
         EditOperation::SetLayout { layout: incoming } => apply_set_layout(doc, incoming),
-        EditOperation::SetSplitGap { .. } => {
-            Err(crate::dispatch::UNSUPPORTED_LAYOUT_MIRROR_LINK_ERROR.into())
-        }
         EditOperation::SetHalfException {
             pair_id,
             mirror_id,

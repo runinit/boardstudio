@@ -185,12 +185,6 @@ pub(super) fn try_apply(
         EditOperation::DetachMatrixAnchor { matrix_id } => {
             carry_moved(doc, |d| anchors::detach(d, matrix_id))
         }
-        EditOperation::DetachMatrixAnchorConfirmed {
-            matrix_id,
-            local_matrix_id,
-        } => Err(format!(
-            "Confirmed detach is stale: {local_matrix_id} is not the linked partner of {matrix_id}"
-        )),
         _ => return None,
     })
 }

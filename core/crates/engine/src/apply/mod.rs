@@ -72,8 +72,6 @@ pub(crate) fn affects_outline(op: &EditOperation) -> bool {
             | EditOperation::CreateMirroredPair { .. }
             | EditOperation::CreateMirroredHalf { .. }
             | EditOperation::SetLayout { .. }
-            | EditOperation::SetSplitGap { .. }
-            | EditOperation::SetMirroredPart { .. }
             | EditOperation::SetPartAnchor { .. }
             | EditOperation::SetPartAnchorFollow { .. }
             | EditOperation::DetachPartAnchor { .. }

@@ -26,10 +26,9 @@ pub use boardstudio_contracts::{
     PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec, RingSegment,
     SOCKET_TAIL_DIAMETER_MM, SocketHardwareKind, SocketHardwareOwner, SocketHardwarePiece,
     SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace, decode_socket_spec,
-    describe_mcu_pin, describe_pcb_preset, encode_mcu_spec, encode_pcb_spec,
-    is_parametric_socket_asset_id, is_parametric_socket_path, mcu_pin_visual,
-    parametric_socket_asset_id, parametric_socket_path, parametric_socket_spec_from_asset_id,
-    parametric_socket_spec_from_path,
+    describe_mcu_pin, describe_pcb_preset, is_parametric_socket_asset_id,
+    is_parametric_socket_path, mcu_pin_visual, parametric_socket_asset_id, parametric_socket_path,
+    parametric_socket_spec_from_asset_id, parametric_socket_spec_from_path,
 };
 pub use boardstudio_contracts::{
     KeycapBoardSettings, KeycapConfiguration, KeycapKeySettings, KeycapMatrixSettings, KeycapMount,

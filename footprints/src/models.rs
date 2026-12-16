@@ -204,14 +204,18 @@ mod tests {
 
     #[test]
     fn parametric_socket_paths_resolve_without_static_step_files() {
-        use boardstudio_contracts::{McuPinPreset, Vec2, encode_mcu_spec};
-        let spec = encode_mcu_spec(
-            McuPinPreset::MachinedRoundPin,
-            (0.0, 5.0),
-            &[],
-            &[Vec2 { x: -7.62, y: 12.7 }],
-        )
-        .unwrap();
+        use boardstudio_contracts::{DecodedSocketSpec, McuPinPreset, SocketHardwareOwner, Vec2};
+        let spec = DecodedSocketSpec {
+            owner: SocketHardwareOwner::Mcu,
+            pin_style: Some(McuPinPreset::MachinedRoundPin),
+            quads: Vec::new(),
+            quad_spans: Vec::new(),
+            contacts: vec![Vec2 { x: -7.62, y: 12.7 }],
+            contact_size_mm: 0.0,
+            pin_span: Some((0.0, 5.0)),
+        }
+        .encode_spec()
+        .expect("mcu socket spec encodes");
         let path = format!("${{KIPRJMOD}}/models/parametric/{spec}.stl");
         let id = model_asset_id(&path).unwrap();
         assert!(is_parametric_socket_asset_id(&id));

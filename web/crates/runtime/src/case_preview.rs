@@ -644,9 +644,7 @@ mod native_preview_pick_tests {
 
     #[test]
     fn back_side_source_and_socket_models_share_their_part_via_evaluated_matrix_pose() {
-        use boardstudio_model::model::{
-            McuPinPreset, encode_mcu_spec, encode_pcb_spec, is_parametric_socket_path,
-        };
+        use boardstudio_model::model::{McuPinPreset, is_parametric_socket_path};
         let mut document = controller_document();
         // Seat the part, export, then stale the stored pose: the
         // matrix-evaluated transform must still seat all rows.
@@ -666,11 +664,9 @@ mod native_preview_pick_tests {
         // the stored pose now so only the matrix transform seats the rows,
         // then attach the parametric contact rows sharing the same seat.
         document.parts[0].pose.at = Vec2 { x: 0.0, y: 0.0 };
-        use crate::test_support::socket::{contacts, housing};
-        let contacts = contacts();
-        let pcb_spec = encode_pcb_spec(&housing(), &contacts, (-2.6, 1.0));
-        let mcu_spec =
-            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts).unwrap();
+        use crate::test_support::socket::{mcu_spec, pcb_spec};
+        let pcb_spec = pcb_spec((-2.6, 1.0));
+        let mcu_spec = mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0));
         for (id, path) in [
             (
                 "left-U1:1",

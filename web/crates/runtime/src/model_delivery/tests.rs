@@ -177,15 +177,21 @@ fn batch_delivery_decodes_each_sha_once_and_keeps_model_row_ids() {
 
 #[test]
 fn parametric_socket_rows_deliver_synchronously_without_asset_selection() {
-    use boardstudio_model::model::{McuPinPreset, encode_mcu_spec, parametric_socket_path};
+    use boardstudio_model::model::{
+        DecodedSocketSpec, McuPinPreset, SocketHardwareOwner, parametric_socket_path,
+    };
 
-    let spec = encode_mcu_spec(
-        McuPinPreset::MachinedRoundPin,
-        (0.0, 5.0),
-        &[],
-        &[Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }],
-    )
-    .unwrap();
+    let spec = DecodedSocketSpec {
+        owner: SocketHardwareOwner::Mcu,
+        pin_style: Some(McuPinPreset::MachinedRoundPin),
+        quads: Vec::new(),
+        quad_spans: Vec::new(),
+        contacts: vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }],
+        contact_size_mm: 0.0,
+        pin_span: Some((0.0, 5.0)),
+    }
+    .encode_spec()
+    .expect("mcu socket spec encodes");
     let socket = model("U1:0", "U1", &parametric_socket_path(&spec));
     let corrupt = model("U1:1", "U1", "models/parametric/bogus.stl");
     let adapter = ModelDeliveryAdapter::default();
