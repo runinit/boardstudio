@@ -1182,6 +1182,25 @@ impl CoreEngine {
     #[cfg(feature = "wire-json")]
     pub fn handle(&mut self, request: CoreRequest) -> CoreReply {
         use CoreRequest::*;
+        let error = |id, revision, message| CoreReply::Error {
+            id,
+            revision,
+            message,
+        };
+        // These infallible resolvers take a document outside the Open boundary.
+        // ResolveModules already validates its typed entry point.
+        let standalone = match &request {
+            ResolveKeycaps { id, document, .. } | ResolveMechanical { id, document, .. } => {
+                Some((id, document))
+            }
+            ResolveElectrical { id, request } => Some((id, &request.document)),
+            _ => None,
+        };
+        if let Some((id, document)) = standalone
+            && let Err(message) = reject_layout_mirror_links(document)
+        {
+            return error(id.clone(), document.revision, message);
+        }
         let revision = self.document.revision;
         let (id, result) = match request {
             Open { id, document } => (id, self.open(document).map(EditOutcome::Committed)),
@@ -1227,11 +1246,7 @@ impl CoreEngine {
             } => {
                 return match Self::resolve_modules(&document, &board_id, preview_top_z) {
                     Ok(result) => CoreReply::ModulesResolved { id, result },
-                    Err(message) => CoreReply::Error {
-                        id,
-                        revision: document.revision,
-                        message,
-                    },
+                    Err(message) => error(id, document.revision, message),
                 };
             }
             ResolveKeycaps {
@@ -1240,13 +1255,6 @@ impl CoreEngine {
                 board_id,
                 cases,
             } => {
-                if let Err(message) = reject_layout_mirror_links(&document) {
-                    return CoreReply::Error {
-                        id,
-                        revision: document.revision,
-                        message,
-                    };
-                }
                 return CoreReply::KeycapsResolved {
                     id,
                     result: Self::resolve_keycaps(&document, &board_id, cases.as_ref()),
@@ -1255,11 +1263,7 @@ impl CoreEngine {
             GenerateFirmware { id, request } => {
                 return match Self::generate_firmware(&request) {
                     Ok(package) => CoreReply::FirmwareGenerated { id, package },
-                    Err(message) => CoreReply::Error {
-                        id,
-                        revision,
-                        message,
-                    },
+                    Err(message) => error(id, revision, message),
                 };
             }
             MechanicalProfile {
@@ -1270,11 +1274,7 @@ impl CoreEngine {
             } => {
                 return match Self::mechanical_profile(definition_id, source, plate_to_pcb) {
                     Ok(profile) => CoreReply::MechanicalProfile { id, profile },
-                    Err(message) => CoreReply::Error {
-                        id,
-                        revision,
-                        message,
-                    },
+                    Err(message) => error(id, revision, message),
                 };
             }
             ResolveMechanical {
@@ -1282,13 +1282,6 @@ impl CoreEngine {
                 document,
                 contours,
             } => {
-                if let Err(message) = reject_layout_mirror_links(&document) {
-                    return CoreReply::Error {
-                        id,
-                        revision: document.revision,
-                        message,
-                    };
-                }
                 return CoreReply::MechanicalResolved {
                     id,
                     assembly: Self::resolve_mechanical(&document, &contours),
@@ -1297,11 +1290,7 @@ impl CoreEngine {
             PrepareCase { id, ir } => {
                 return match Self::prepare_case(&ir) {
                     Ok(ir) => CoreReply::CasePrepared { id, ir },
-                    Err(message) => CoreReply::Error {
-                        id,
-                        revision: ir.revision,
-                        message,
-                    },
+                    Err(message) => error(id, ir.revision, message),
                 };
             }
             ProjectMatrices {
@@ -1315,21 +1304,10 @@ impl CoreEngine {
                         revision,
                         matrix_scenes,
                     },
-                    Err(message) => CoreReply::Error {
-                        id,
-                        revision,
-                        message,
-                    },
+                    Err(message) => error(id, revision, message),
                 };
             }
             ResolveElectrical { id, request } => {
-                if let Err(message) = reject_layout_mirror_links(&request.document) {
-                    return CoreReply::Error {
-                        id,
-                        revision: request.document.revision,
-                        message,
-                    };
-                }
                 return CoreReply::ElectricalResolved {
                     id,
                     plan: Self::resolve_electrical(request),
@@ -1343,11 +1321,7 @@ impl CoreEngine {
                 scene,
                 document: Box::new(document),
             },
-            Err(message) => CoreReply::Error {
-                id,
-                revision: self.document.revision,
-                message,
-            },
+            Err(message) => error(id, self.document.revision, message),
         }
     }
 }
