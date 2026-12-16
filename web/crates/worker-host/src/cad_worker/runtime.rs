@@ -95,31 +95,11 @@ pub fn receive_worker_message(
         Err(error) => {
             let header: CadEnvelope =
                 serde_json::from_str(&frame).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            return post_reply(
-                scope,
-                WireReply {
-                    header,
-                    outcome: CadReplyOutcome::Failed,
-                    error: Some(error.to_string()),
-                    timings: None,
-                },
-                None,
-                Array::new(),
-            );
+            return post_failed_reply(scope, header, error.to_string());
         }
     };
     if let Some(message) = keycap_operation_error(&request.operation, request.keycaps.is_some()) {
-        return post_reply(
-            scope,
-            WireReply {
-                header: request.header(),
-                outcome: CadReplyOutcome::Failed,
-                error: Some(message.into()),
-                timings: None,
-            },
-            None,
-            Array::new(),
-        );
+        return post_failed_reply(scope, request.header(), message.into());
     }
     if let Some(keycaps) = request.keycaps.as_ref()
         && (request.prepared.is_some()
@@ -132,16 +112,10 @@ pub fn receive_worker_message(
         ));
     }
     if request.identity.revision > MAX_CAD_REVISION {
-        return post_reply(
+        return post_failed_reply(
             scope,
-            WireReply {
-                header: request.header(),
-                outcome: CadReplyOutcome::Failed,
-                error: Some("CAD revision is outside the exact JavaScript integer range".into()),
-                timings: None,
-            },
-            None,
-            Array::new(),
+            request.header(),
+            "CAD revision is outside the exact JavaScript integer range".into(),
         );
     }
     if let Some(buffer) = Reflect::get(&data, &"inputBytes".into())
@@ -154,17 +128,7 @@ pub fn receive_worker_message(
         match decode_query_buffers(&data) {
             Ok(meshes) => request.collision_meshes = Some(meshes),
             Err(error) => {
-                return post_reply(
-                    scope,
-                    WireReply {
-                        header: request.header(),
-                        outcome: CadReplyOutcome::Failed,
-                        error: Some(error),
-                        timings: None,
-                    },
-                    None,
-                    Array::new(),
-                );
+                return post_failed_reply(scope, request.header(), error);
             }
         }
     }
@@ -287,6 +251,24 @@ pub fn post_owned_result(
     post_result(scope, wire, result).inspect_err(|_| {
         queue.borrow_mut().remove_task_evidence(&request_id);
     })
+}
+
+fn post_failed_reply(
+    scope: &DedicatedWorkerGlobalScope,
+    header: CadEnvelope,
+    error: String,
+) -> Result<(), JsValue> {
+    post_reply(
+        scope,
+        WireReply {
+            header,
+            outcome: CadReplyOutcome::Failed,
+            error: Some(error),
+            timings: None,
+        },
+        None,
+        Array::new(),
+    )
 }
 
 fn post_reply(

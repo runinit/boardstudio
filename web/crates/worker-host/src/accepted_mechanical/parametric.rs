@@ -419,18 +419,13 @@ mod tests {
         }))
         .unwrap();
         let pts = |x, y| Vec2 { x, y };
-        let oob_contours = vec![BoardContours {
-            board_id: "board".into(),
-            contours: vec![Contour {
-                points: vec![
-                    pts(2500.0, 0.0),
-                    pts(2620.0, 0.0),
-                    pts(2620.0, 60.0),
-                    pts(2500.0, 60.0),
-                ],
-                hole: false,
-            }],
-        }];
+        let mut oob_contours = board_contours();
+        oob_contours[0].contours[0].points = vec![
+            pts(2500.0, 0.0),
+            pts(2620.0, 0.0),
+            pts(2620.0, 60.0),
+            pts(2500.0, 60.0),
+        ];
         let oob_frame = serde_json::to_vec(&MechanicalWorkerFrame::Mechanical(MechanicalRequest {
             session_epoch: 9,
             document: Cow::Borrowed(&out_of_grid_doc),

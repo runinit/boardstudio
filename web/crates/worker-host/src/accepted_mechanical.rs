@@ -492,6 +492,15 @@ mod tests {
         super::resolve_frame_with_cache(cache, frame, |_| Ok(()))
     }
 
+    fn assert_proposals(cache: &WorkerCache, epoch: u64, id: &str) {
+        assert!(
+            cache
+                .proposals
+                .as_ref()
+                .is_some_and(|(e, doc_id, _)| *e == epoch && doc_id == id)
+        );
+    }
+
     fn sandwich_document(id: &str) -> ProjectDoc {
         let mut document = ProjectDoc::empty(id, "Sandwich");
         document.boards.push(
@@ -645,12 +654,7 @@ mod tests {
 
         let (first, reset) = resolve_frame_with_cache(&mut cache, &frame_bytes(1, &doc_a)).unwrap();
         assert!(!reset);
-        assert!(
-            cache
-                .proposals
-                .as_ref()
-                .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
-        );
+        assert_proposals(&cache, 1, "doc-a");
 
         // Same (session_epoch, document.id) reuses the warm cache slot.
         let (second, reset) =
@@ -662,22 +666,12 @@ mod tests {
         let (third, reset) = resolve_frame_with_cache(&mut cache, &frame_bytes(2, &doc_a)).unwrap();
         assert!(reset);
         assert_eq!(first, third);
-        assert!(
-            cache
-                .proposals
-                .as_ref()
-                .is_some_and(|(e, id, _)| *e == 2 && id == "doc-a")
-        );
+        assert_proposals(&cache, 2, "doc-a");
 
         // Changing document.id at the same session_epoch resets the proposal cache.
         let (_, reset) = resolve_frame_with_cache(&mut cache, &frame_bytes(2, &doc_b)).unwrap();
         assert!(reset);
-        assert!(
-            cache
-                .proposals
-                .as_ref()
-                .is_some_and(|(e, id, _)| *e == 2 && id == "doc-b")
-        );
+        assert_proposals(&cache, 2, "doc-b");
     }
 
     #[test]
@@ -690,12 +684,7 @@ mod tests {
             resolve_frame_with_cache(&mut cache, &tagged_mech_bytes).unwrap();
         assert!(!reset);
         let _: MechanicalResolution = serde_json::from_slice(&tagged_reply).unwrap();
-        assert!(
-            cache
-                .proposals
-                .as_ref()
-                .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
-        );
+        assert_proposals(&cache, 1, "doc-a");
 
         let prepare = PrepareExportRequest {
             snapshot_token: "preview-1".into(),
@@ -713,12 +702,7 @@ mod tests {
         let (reply_bytes, reset) = resolve_frame_with_cache(&mut cache, &preview_bytes).unwrap();
         assert!(!reset);
         // PreviewPcb preserves the warm proposal cache.
-        assert!(
-            cache
-                .proposals
-                .as_ref()
-                .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
-        );
+        assert_proposals(&cache, 1, "doc-a");
         let preview: PcbPreview = serde_json::from_slice(&reply_bytes).unwrap();
         assert_eq!(preview.revision, document.revision);
         assert!(!preview.contours.is_empty());

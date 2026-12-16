@@ -13,7 +13,7 @@ use crate::types::{DocumentPersistence, InstalledAdapters};
 use boardstudio_application::{
     AcceptedSnapshot, Completion, Effect, OperationId, SaveResult, Scope, Session,
 };
-use boardstudio_model::model::{Board, ProjectDoc};
+use boardstudio_model::model::ProjectDoc;
 use futures_channel::oneshot;
 use std::{cell::RefCell, collections::BTreeMap, pin::Pin, rc::Rc};
 
@@ -179,17 +179,11 @@ impl InProcessAdapters {
 /// board project start from it, add what they exercise, and open it through the in-process
 /// adapter (`project_name_test_support::open_document`).
 pub fn board_document() -> ProjectDoc {
-    let mut document = ProjectDoc::empty("zmk-export-test", "ZMK export test");
-    document.boards.push(Board {
-        id: "main-board".into(),
-        name: "Main board".into(),
-        outline_ids: Vec::new(),
-        part_ids: Vec::new(),
-        net_ids: Vec::new(),
-        thickness: 1.6,
-        traces: Vec::new(),
-        vias: Vec::new(),
-    });
+    let mut document = super::builders::TestDoc::new("zmk-export-test")
+        .board("main-board", &[])
+        .build();
+    document.name = "ZMK export test".into();
+    document.boards[0].name = "Main board".into();
     document
 }
 

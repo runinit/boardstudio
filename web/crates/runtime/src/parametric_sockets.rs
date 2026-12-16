@@ -181,6 +181,22 @@ fn push_box(arrays: &mut MeshArrays, min: Vec2, max: Vec2, z0: f64, z1: f64) {
     }
 }
 
+fn push_contact_box(arrays: &mut MeshArrays, at: Vec2, half: f64, z0: f64, z1: f64) {
+    push_box(
+        arrays,
+        Vec2 {
+            x: at.x - half,
+            y: at.y - half,
+        },
+        Vec2 {
+            x: at.x + half,
+            y: at.y + half,
+        },
+        z0,
+        z1,
+    );
+}
+
 /// Capped Z-axis cylinder with radial side normals.
 fn push_cylinder(arrays: &mut MeshArrays, center: Vec2, radius_mm: f64, z0: f64, z1: f64) {
     if !(radius_mm > 0.0 && z1 > z0) {
@@ -265,19 +281,7 @@ fn triangles_for_spec(spec: &DecodedSocketSpec) -> Result<MeshArrays, String> {
                 if z_hi > z_lo {
                     let half = spec.contact_size_mm / 2.0;
                     for at in &spec.contacts {
-                        push_box(
-                            &mut arrays,
-                            Vec2 {
-                                x: at.x - half,
-                                y: at.y - half,
-                            },
-                            Vec2 {
-                                x: at.x + half,
-                                y: at.y + half,
-                            },
-                            z_lo,
-                            z_hi,
-                        );
+                        push_contact_box(&mut arrays, *at, half, z_lo, z_hi);
                     }
                 }
             }
@@ -310,19 +314,7 @@ fn triangles_for_spec(spec: &DecodedSocketSpec) -> Result<MeshArrays, String> {
                     push_cylinder(&mut arrays, *at, visual.width_mm / 2.0, z0, z1);
                 } else {
                     let half = visual.width_mm / 2.0;
-                    push_box(
-                        &mut arrays,
-                        Vec2 {
-                            x: at.x - half,
-                            y: at.y - half,
-                        },
-                        Vec2 {
-                            x: at.x + half,
-                            y: at.y + half,
-                        },
-                        z0,
-                        z1,
-                    );
+                    push_contact_box(&mut arrays, *at, half, z0, z1);
                 }
             }
             for (quad, span) in spec.quads.iter().zip(&spec.quad_spans) {
@@ -517,18 +509,12 @@ mod tests {
             rects: Vec::new(),
             rect_spans: Vec::new(),
             quads: vec![vec![
-                Vec2 {
-                    x: rect[0].x,
-                    y: rect[0].y,
-                },
+                rect[0],
                 Vec2 {
                     x: rect[1].x,
                     y: rect[0].y,
                 },
-                Vec2 {
-                    x: rect[1].x,
-                    y: rect[1].y,
-                },
+                rect[1],
                 Vec2 {
                     x: rect[0].x,
                     y: rect[1].y,

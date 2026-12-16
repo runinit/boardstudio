@@ -182,6 +182,65 @@ fn recording_keycaps_worker(dispatched: Rc<RefCell<Vec<Vec<String>>>>) -> Rc<Cad
     ))
 }
 
+fn install_export_pool(runtime: &Rc<Runtime>, primary: Rc<CadWorker>, helpers: &[&Rc<CadWorker>]) {
+    *runtime.test.export_worker.borrow_mut() = Some(primary);
+    runtime
+        .test
+        .export_helper_workers
+        .borrow_mut()
+        .extend(helpers.iter().map(|&worker| worker.clone()));
+}
+
+fn take_single_download(runtime: &Rc<Runtime>) -> platform::RecordedDownload {
+    let [download]: [_; 1] = runtime
+        .files
+        .take_downloads()
+        .try_into()
+        .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}: {}", runtime.status()));
+    download
+}
+
+fn assert_export_pool_closed(runtime: &Rc<Runtime>, workers: &[&Rc<CadWorker>]) {
+    for worker in workers {
+        assert!(worker.is_closed());
+    }
+    assert!(runtime.workers.retained_export_worker().is_none());
+    assert!(runtime.workers.retained_export_helpers().is_empty());
+}
+
+fn single_worker_baseline(
+    doc: ProjectDoc,
+    dispatched: Rc<RefCell<Vec<Vec<String>>>>,
+) -> (Rc<Runtime>, platform::RecordedDownload) {
+    let runtime = Runtime::new().unwrap();
+    runtime.open_project(doc).unwrap();
+    runtime.test.export_pool_size.set(Some(1));
+    install_export_pool(&runtime, recording_keycaps_worker(dispatched), &[]);
+    runtime.export_keycaps_stl();
+    let download = take_single_download(&runtime);
+    (runtime, download)
+}
+
+fn spec_group(
+    specs: &mut Vec<KeycapSpec>,
+    prefix: &str,
+    count: usize,
+    row: u8,
+    size: Vec2,
+    mount: KeycapMount,
+    legend: impl Fn(usize) -> String,
+) {
+    for i in 0..count {
+        specs.push(synthetic_spec(
+            &format!("{prefix}{i}"),
+            row,
+            size,
+            mount,
+            &legend(i),
+        ));
+    }
+}
+
 #[test]
 fn partition_keycaps_print_batches_keeps_single_worker_below_threshold() {
     let specs: Vec<_> = (0..15)
@@ -206,46 +265,23 @@ fn partition_keycaps_print_batches_keeps_single_worker_below_threshold() {
 #[test]
 fn partition_keycaps_print_batches_groups_by_geometry_key_and_balances_longest_first() {
     let mut specs = Vec::new();
+    let square = Vec2 { x: 18.0, y: 18.0 };
     // Group A (row 1): 8 caps with long legends -> heaviest group.
-    for i in 0..8 {
-        specs.push(synthetic_spec(
-            &format!("a{i}"),
-            1,
-            Vec2 { x: 18.0, y: 18.0 },
-            KeycapMount::Mx,
-            "ENTER_LONG",
-        ));
-    }
+    spec_group(&mut specs, "a", 8, 1, square, KeycapMount::Mx, |_| {
+        "ENTER_LONG".into()
+    });
     // Group B (row 2): 5 caps.
-    for i in 0..5 {
-        specs.push(synthetic_spec(
-            &format!("b{i}"),
-            2,
-            Vec2 { x: 18.0, y: 18.0 },
-            KeycapMount::Mx,
-            "ABC",
-        ));
-    }
+    spec_group(&mut specs, "b", 5, 2, square, KeycapMount::Mx, |_| {
+        "ABC".into()
+    });
     // Group C (row 3): 4 caps.
-    for i in 0..4 {
-        specs.push(synthetic_spec(
-            &format!("c{i}"),
-            3,
-            Vec2 { x: 18.0, y: 18.0 },
-            KeycapMount::Mx,
-            "XY",
-        ));
-    }
+    spec_group(&mut specs, "c", 4, 3, square, KeycapMount::Mx, |_| {
+        "XY".into()
+    });
     // Group D (row 4, ChocV1): 2 caps.
-    for i in 0..2 {
-        specs.push(synthetic_spec(
-            &format!("d{i}"),
-            4,
-            Vec2 { x: 18.0, y: 18.0 },
-            KeycapMount::ChocV1,
-            "Z",
-        ));
-    }
+    spec_group(&mut specs, "d", 2, 4, square, KeycapMount::ChocV1, |_| {
+        "Z".into()
+    });
     // Interleave specs so original order mixes geometry groups.
     let interleaved = vec![
         specs[17].clone(), // D
@@ -322,23 +358,9 @@ fn parallel_keycaps_print_merges_out_of_order_worker_replies_into_deterministic_
     let doc = keycap_doc("keycaps-parallel", 3, 6, true); // 18 distinct geometries (>= 16).
 
     // Baseline: single worker.
-    let single_runtime = Runtime::new().unwrap();
-    single_runtime.open_project(doc.clone()).unwrap();
-    single_runtime.test.export_pool_size.set(Some(1));
     let single_dispatched = Rc::new(RefCell::new(Vec::new()));
-    *single_runtime.test.export_worker.borrow_mut() =
-        Some(recording_keycaps_worker(single_dispatched.clone()));
-    single_runtime.export_keycaps_stl();
-    let [baseline_dl]: [_; 1] = single_runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| {
-            panic!(
-                "expected 1 download, got {d:?}: {}",
-                single_runtime.status()
-            )
-        });
+    let (_single_runtime, baseline_dl) =
+        single_worker_baseline(doc.clone(), single_dispatched.clone());
     assert_eq!(single_dispatched.borrow().len(), 1);
     assert_eq!(single_dispatched.borrow()[0].len(), 18);
 
@@ -351,12 +373,7 @@ fn parallel_keycaps_print_merges_out_of_order_worker_replies_into_deterministic_
     let helper2_batches = Rc::new(RefCell::new(Vec::new()));
     let helper1 = recording_keycaps_worker(helper1_batches.clone());
     let helper2 = recording_keycaps_worker(helper2_batches.clone());
-    *runtime.test.export_worker.borrow_mut() = Some(primary.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper1.clone(), helper2.clone()]);
+    install_export_pool(&runtime, primary.clone(), &[&helper1, &helper2]);
 
     runtime.export_keycaps_stl();
     assert!(runtime.files.take_downloads().is_empty());
@@ -368,11 +385,7 @@ fn parallel_keycaps_print_merges_out_of_order_worker_replies_into_deterministic_
     gate_tx.send(()).unwrap();
     runtime.scheduler.pump();
 
-    let [parallel_dl]: [_; 1] = runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}: {}", runtime.status()));
+    let parallel_dl = take_single_download(&runtime);
     assert_eq!(
         parallel_dl.bytes, baseline_dl.bytes,
         "parallel ZIP bytes must be 100% deterministic and identical to single-worker output"
@@ -403,12 +416,7 @@ fn below_threshold_keycaps_export_uses_only_primary_worker() {
     let helper1 = recording_keycaps_worker(helper_batches.clone());
     let helper2 = recording_keycaps_worker(helper_batches.clone());
 
-    *runtime.test.export_worker.borrow_mut() = Some(primary);
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper1, helper2]);
+    install_export_pool(&runtime, primary, &[&helper1, &helper2]);
 
     runtime.export_keycaps_stl();
     let downloads = runtime.files.take_downloads();
@@ -475,19 +483,14 @@ fn identical_keycaps_with_different_legends_export_single_deduplicated_stl_and_m
             })
         }
     }));
-    *runtime.test.export_worker.borrow_mut() = Some(primary);
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .push_back(recording_keycaps_worker(helper_batches.clone()));
+    install_export_pool(
+        &runtime,
+        primary,
+        &[&recording_keycaps_worker(helper_batches.clone())],
+    );
 
     runtime.export_keycaps_stl();
-    let [download]: [_; 1] = runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}: {}", runtime.status()));
+    let download = take_single_download(&runtime);
     assert!(helper_batches.borrow().is_empty());
     assert_eq!(dispatched_specs.borrow().len(), 1);
     assert_eq!(dispatched_specs.borrow()[0].len(), 1);
@@ -534,33 +537,22 @@ fn identical_keycaps_with_different_legends_export_single_deduplicated_stl_and_m
 #[test]
 fn mixed_keycap_geometries_export_one_stl_per_unique_type_with_exact_counts() {
     let mut specs = Vec::new();
-    for i in 0..10 {
-        specs.push(synthetic_spec(
-            &format!("r1-{i}"),
-            1,
-            Vec2 { x: 18.2, y: 18.2 },
-            KeycapMount::Mx,
-            &format!("A{i}"),
-        ));
-    }
-    for i in 0..8 {
-        specs.push(synthetic_spec(
-            &format!("r2-{i}"),
-            2,
-            Vec2 { x: 18.2, y: 18.2 },
-            KeycapMount::Mx,
-            &format!("B{i}"),
-        ));
-    }
-    for i in 0..2 {
-        specs.push(synthetic_spec(
-            &format!("r4-{i}"),
-            4,
-            Vec2 { x: 37.25, y: 18.2 },
-            KeycapMount::Mx,
-            &format!("C{i}"),
-        ));
-    }
+    let unit = Vec2 { x: 18.2, y: 18.2 };
+    spec_group(&mut specs, "r1-", 10, 1, unit, KeycapMount::Mx, |i| {
+        format!("A{i}")
+    });
+    spec_group(&mut specs, "r2-", 8, 2, unit, KeycapMount::Mx, |i| {
+        format!("B{i}")
+    });
+    spec_group(
+        &mut specs,
+        "r4-",
+        2,
+        4,
+        Vec2 { x: 37.25, y: 18.2 },
+        KeycapMount::Mx,
+        |i| format!("C{i}"),
+    );
 
     let groups = deduplicate_keycaps_for_print(specs);
     assert_eq!(groups.len(), 3);
@@ -607,12 +599,7 @@ fn keycaps_export_cancellation_error_and_lifecycle_tears_down_helper_workers() {
     let (primary, gate_tx) = gated_keycaps_worker(Rc::default());
     let helper1 = recording_keycaps_worker(Rc::default());
     let helper2 = recording_keycaps_worker(Rc::default());
-    *runtime.test.export_worker.borrow_mut() = Some(primary.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper1.clone(), helper2.clone()]);
+    install_export_pool(&runtime, primary.clone(), &[&helper1, &helper2]);
 
     runtime.export_keycaps_stl();
     assert!(runtime.files.take_downloads().is_empty());
@@ -628,11 +615,7 @@ fn keycaps_export_cancellation_error_and_lifecycle_tears_down_helper_workers() {
         .expect("active keycaps export operation");
 
     runtime.workers.cancel_export(op);
-    assert!(primary.is_closed());
-    assert!(helper1.is_closed());
-    assert!(helper2.is_closed());
-    assert!(runtime.workers.retained_export_worker().is_none());
-    assert!(runtime.workers.retained_export_helpers().is_empty());
+    assert_export_pool_closed(&runtime, &[&primary, &helper1, &helper2]);
 
     let _ = gate_tx.send(());
     runtime.scheduler.pump();
@@ -649,31 +632,17 @@ fn keycaps_export_cancellation_error_and_lifecycle_tears_down_helper_workers() {
         Err("simulated keycap print failure".into())
     }));
     let helper2_ok = recording_keycaps_worker(Rc::default());
-    *runtime.test.export_worker.borrow_mut() = Some(primary2.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([failing_helper.clone(), helper2_ok.clone()]);
+    install_export_pool(&runtime, primary2.clone(), &[&failing_helper, &helper2_ok]);
 
     runtime.export_keycaps_stl();
     assert!(runtime.files.take_downloads().is_empty());
-    assert!(primary2.is_closed());
-    assert!(failing_helper.is_closed());
-    assert!(helper2_ok.is_closed());
-    assert!(runtime.workers.retained_export_worker().is_none());
-    assert!(runtime.workers.retained_export_helpers().is_empty());
+    assert_export_pool_closed(&runtime, &[&primary2, &failing_helper, &helper2_ok]);
 
     // 3. Idle timer and session_epoch close tear down primary + helper workers cleanly.
     let primary3 = recording_keycaps_worker(Rc::default());
     let helper3a = recording_keycaps_worker(Rc::default());
     let helper3b = recording_keycaps_worker(Rc::default());
-    *runtime.test.export_worker.borrow_mut() = Some(primary3.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper3a.clone(), helper3b.clone()]);
+    install_export_pool(&runtime, primary3.clone(), &[&helper3a, &helper3b]);
     runtime.export_keycaps_stl();
     assert_eq!(runtime.files.take_downloads().len(), 1);
     assert!(!primary3.is_closed());
@@ -687,93 +656,56 @@ fn keycaps_export_cancellation_error_and_lifecycle_tears_down_helper_workers() {
     assert!(!primary3.is_closed());
     assert!(!helper3a.is_closed());
     runtime.workers.trigger_export_idle_timer_for_test(idle_gen);
-    assert!(primary3.is_closed());
-    assert!(helper3a.is_closed());
-    assert!(helper3b.is_closed());
-    assert!(runtime.workers.retained_export_worker().is_none());
-    assert!(runtime.workers.retained_export_helpers().is_empty());
+    assert_export_pool_closed(&runtime, &[&primary3, &helper3a, &helper3b]);
 
     // 4. Primary ready() failure closes all active export workers cleanly.
     let primary_ready_test = recording_keycaps_worker(Rc::default());
     primary_ready_test.fail_ready();
     let helper_ready_a = recording_keycaps_worker(Rc::default());
     let helper_ready_b = recording_keycaps_worker(Rc::default());
-    *runtime.test.export_worker.borrow_mut() = Some(primary_ready_test.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper_ready_a.clone(), helper_ready_b.clone()]);
+    install_export_pool(
+        &runtime,
+        primary_ready_test.clone(),
+        &[&helper_ready_a, &helper_ready_b],
+    );
     runtime.export_keycaps_stl();
     assert!(runtime.files.take_downloads().is_empty());
-    assert!(primary_ready_test.is_closed());
-    assert!(helper_ready_a.is_closed());
-    assert!(helper_ready_b.is_closed());
-    assert!(runtime.workers.retained_export_worker().is_none());
-    assert!(runtime.workers.retained_export_helpers().is_empty());
+    assert_export_pool_closed(
+        &runtime,
+        &[&primary_ready_test, &helper_ready_a, &helper_ready_b],
+    );
 
     // 5. Mid-flight guard() staleness (document revision changes while workers run)
     // cancels and closes all active export workers cleanly.
-    let (stale_tx, stale_rx) = oneshot::channel::<()>();
-    let stale_rx = Rc::new(RefCell::new(Some(stale_rx)));
-    let primary_stale = Rc::new(CadWorker::mock_keycaps_print_async({
-        let stale_rx = stale_rx.clone();
-        move |_req_id, _job_id, identity, specs| {
-            let specs = specs.to_vec();
-            let rx = stale_rx.borrow_mut().take();
-            let revision = identity.revision;
-            async move {
-                if let Some(rx) = rx {
-                    let _ = rx.await;
-                }
-                Ok(CadResult {
-                    revision,
-                    bodies: specs.iter().map(keycap_mesh).collect(),
-                    ..CadResult::default()
-                })
-            }
-        }
-    }));
+    let (primary_stale, stale_tx) = gated_keycaps_worker(Rc::default());
     let helper_stale_a = recording_keycaps_worker(Rc::default());
     let helper_stale_b = recording_keycaps_worker(Rc::default());
-    *runtime.test.export_worker.borrow_mut() = Some(primary_stale.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper_stale_a.clone(), helper_stale_b.clone()]);
+    install_export_pool(
+        &runtime,
+        primary_stale.clone(),
+        &[&helper_stale_a, &helper_stale_b],
+    );
     runtime.export_keycaps_stl();
     assert!(!primary_stale.is_closed());
 
-    runtime
-        .commit_with("Advance revision mid-export", |_| {
-            boardstudio_application::Resolution::submit(
-                vec![],
-                boardstudio_model::model::EditOperation::RenameProject {
-                    name: "Renamed mid-export".into(),
-                },
-            )
-        })
-        .unwrap();
+    crate::runtime::commit_revision_bump(
+        &runtime,
+        "Advance revision mid-export",
+        "Renamed mid-export",
+    );
     let _ = stale_tx.send(());
     runtime.scheduler.pump();
     assert!(runtime.files.take_downloads().is_empty());
-    assert!(primary_stale.is_closed());
-    assert!(helper_stale_a.is_closed());
-    assert!(helper_stale_b.is_closed());
-    assert!(runtime.workers.retained_export_worker().is_none());
-    assert!(runtime.workers.retained_export_helpers().is_empty());
+    assert_export_pool_closed(
+        &runtime,
+        &[&primary_stale, &helper_stale_a, &helper_stale_b],
+    );
 
     // 4. Visibility hidden & session_epoch close tear down primary + helper workers cleanly.
     let primary4 = recording_keycaps_worker(Rc::default());
     let helper4a = recording_keycaps_worker(Rc::default());
     let helper4b = recording_keycaps_worker(Rc::default());
-    *runtime.test.export_worker.borrow_mut() = Some(primary4.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper4a.clone(), helper4b.clone()]);
+    install_export_pool(&runtime, primary4.clone(), &[&helper4a, &helper4b]);
     runtime.export_keycaps_stl();
     assert_eq!(runtime.files.take_downloads().len(), 1);
 
@@ -785,37 +717,19 @@ fn keycaps_export_cancellation_error_and_lifecycle_tears_down_helper_workers() {
     let primary5 = recording_keycaps_worker(Rc::default());
     let helper5a = recording_keycaps_worker(Rc::default());
     let helper5b = recording_keycaps_worker(Rc::default());
-    *runtime.test.export_worker.borrow_mut() = Some(primary5.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([helper5a.clone(), helper5b.clone()]);
+    install_export_pool(&runtime, primary5.clone(), &[&helper5a, &helper5b]);
     runtime.export_keycaps_stl();
     assert_eq!(runtime.files.take_downloads().len(), 1);
 
     runtime.open_project(doc).expect("epoch change opens");
-    assert!(primary5.is_closed());
-    assert!(helper5a.is_closed());
-    assert!(helper5b.is_closed());
-    assert!(runtime.workers.retained_export_worker().is_none());
-    assert!(runtime.workers.retained_export_helpers().is_empty());
+    assert_export_pool_closed(&runtime, &[&primary5, &helper5a, &helper5b]);
 }
 
 #[test]
 fn helper_ready_failure_falls_back_to_live_workers_with_deterministic_bytes() {
     let doc = keycap_doc("keycaps-fallback", 3, 6, true); // 18 distinct geometries.
 
-    let single_runtime = Runtime::new().unwrap();
-    single_runtime.open_project(doc.clone()).unwrap();
-    single_runtime.test.export_pool_size.set(Some(1));
-    *single_runtime.test.export_worker.borrow_mut() = Some(recording_keycaps_worker(Rc::default()));
-    single_runtime.export_keycaps_stl();
-    let [baseline_dl]: [_; 1] = single_runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}"));
+    let (_, baseline_dl) = single_worker_baseline(doc.clone(), Rc::default());
 
     // 1. One helper fails ready(), leaving primary + 1 live helper.
     let _ = platform::take_warnings();
@@ -827,24 +741,14 @@ fn helper_ready_failure_falls_back_to_live_workers_with_deterministic_bytes() {
     let failed_helper = recording_keycaps_worker(Rc::default());
     failed_helper.fail_ready();
     let healthy_helper = recording_keycaps_worker(healthy_helper_batches.clone());
-    *partial_runtime.test.export_worker.borrow_mut() = Some(primary.clone());
-    partial_runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([failed_helper.clone(), healthy_helper.clone()]);
+    install_export_pool(
+        &partial_runtime,
+        primary.clone(),
+        &[&failed_helper, &healthy_helper],
+    );
     partial_runtime.export_keycaps_stl();
 
-    let [partial_dl]: [_; 1] = partial_runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| {
-            panic!(
-                "expected 1 download, got {d:?}: {}",
-                partial_runtime.status()
-            )
-        });
+    let partial_dl = take_single_download(&partial_runtime);
     assert_eq!(partial_dl.bytes, baseline_dl.bytes);
     assert!(failed_helper.is_closed());
     assert!(!primary.is_closed());
@@ -863,24 +767,14 @@ fn helper_ready_failure_falls_back_to_live_workers_with_deterministic_bytes() {
     failed_helper_a.fail_ready();
     let failed_helper_b = recording_keycaps_worker(Rc::default());
     failed_helper_b.fail_ready();
-    *single_fallback_runtime.test.export_worker.borrow_mut() = Some(solo_primary.clone());
-    single_fallback_runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .extend([failed_helper_a.clone(), failed_helper_b.clone()]);
+    install_export_pool(
+        &single_fallback_runtime,
+        solo_primary.clone(),
+        &[&failed_helper_a, &failed_helper_b],
+    );
     single_fallback_runtime.export_keycaps_stl();
 
-    let [solo_dl]: [_; 1] = single_fallback_runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| {
-            panic!(
-                "expected 1 download, got {d:?}: {}",
-                single_fallback_runtime.status()
-            )
-        });
+    let solo_dl = take_single_download(&single_fallback_runtime);
     assert_eq!(solo_dl.bytes, baseline_dl.bytes);
     assert!(failed_helper_a.is_closed());
     assert!(failed_helper_b.is_closed());
@@ -900,16 +794,7 @@ fn helper_ready_failure_falls_back_to_live_workers_with_deterministic_bytes() {
 fn hanging_helper_is_closed_after_grace_period_and_backed_off_on_next_export() {
     let doc = keycap_doc("keycaps-hang", 3, 6, true);
 
-    let single_runtime = Runtime::new().unwrap();
-    single_runtime.open_project(doc.clone()).unwrap();
-    single_runtime.test.export_pool_size.set(Some(1));
-    *single_runtime.test.export_worker.borrow_mut() = Some(recording_keycaps_worker(Rc::default()));
-    single_runtime.export_keycaps_stl();
-    let [baseline_dl]: [_; 1] = single_runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}"));
+    let (_, baseline_dl) = single_worker_baseline(doc.clone(), Rc::default());
 
     let _ = platform::take_warnings();
     let runtime = Runtime::new().unwrap();
@@ -919,19 +804,10 @@ fn hanging_helper_is_closed_after_grace_period_and_backed_off_on_next_export() {
     let primary = recording_keycaps_worker(primary_batches.clone());
     let hung_helper = recording_keycaps_worker(Rc::default());
     hung_helper.hang_ready();
-    *runtime.test.export_worker.borrow_mut() = Some(primary.clone());
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .push_back(hung_helper.clone());
+    install_export_pool(&runtime, primary.clone(), &[&hung_helper]);
     runtime.export_keycaps_stl();
 
-    let [first_dl]: [_; 1] = runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}: {}", runtime.status()));
+    let first_dl = take_single_download(&runtime);
     assert_eq!(first_dl.bytes, baseline_dl.bytes);
     assert!(hung_helper.is_closed());
     assert!(!primary.is_closed());
@@ -948,11 +824,7 @@ fn hanging_helper_is_closed_after_grace_period_and_backed_off_on_next_export() {
         .push_back(unspawned_helper.clone());
     runtime.export_keycaps_stl();
 
-    let [second_dl]: [_; 1] = runtime
-        .files
-        .take_downloads()
-        .try_into()
-        .unwrap_or_else(|d| panic!("expected 1 download, got {d:?}: {}", runtime.status()));
+    let second_dl = take_single_download(&runtime);
     assert_eq!(second_dl.bytes, baseline_dl.bytes);
     assert_eq!(runtime.test.export_helper_workers.borrow().len(), 1);
     assert!(!unspawned_helper.is_closed());
@@ -971,12 +843,7 @@ fn failed_helper_backs_off_until_close_export_worker_resets_session() {
     let primary = recording_keycaps_worker(Rc::default());
     let failed_helper = recording_keycaps_worker(Rc::default());
     failed_helper.fail_ready();
-    *runtime.test.export_worker.borrow_mut() = Some(primary);
-    runtime
-        .test
-        .export_helper_workers
-        .borrow_mut()
-        .push_back(failed_helper.clone());
+    install_export_pool(&runtime, primary, &[&failed_helper]);
     runtime.export_keycaps_stl();
     assert_eq!(runtime.files.take_downloads().len(), 1);
     assert!(failed_helper.is_closed());
@@ -998,7 +865,7 @@ fn failed_helper_backs_off_until_close_export_worker_resets_session() {
 
     // close_export_worker resets back-off so the next export spawns helpers again.
     runtime.workers.close_export_worker();
-    *runtime.test.export_worker.borrow_mut() = Some(recording_keycaps_worker(Rc::default()));
+    install_export_pool(&runtime, recording_keycaps_worker(Rc::default()), &[]);
     runtime.export_keycaps_stl();
     assert_eq!(runtime.files.take_downloads().len(), 1);
     assert!(runtime.test.export_helper_workers.borrow().is_empty());

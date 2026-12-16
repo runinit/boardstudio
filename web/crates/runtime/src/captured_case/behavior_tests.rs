@@ -2,49 +2,16 @@ use super::*;
 use boardstudio_application::{SessionEpoch, SnapshotToken};
 use std::sync::Arc;
 
-fn board_json() -> serde_json::Value {
+pub(super) fn board_json() -> serde_json::Value {
     serde_json::json!({
         "id": "board", "name": "Board", "outlineIds": [], "partIds": [], "netIds": [],
         "thickness": 1.6, "traces": [], "vias": []
     })
 }
 
-/// An opened one-board document plus an enabled PCB reference whose asset hash is `sha256`.
-fn snapshot_with_reference(sha256: &str, pose_x: f64) -> (AcceptedSnapshot, Scope) {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
-    document
-        .boards
-        .push(serde_json::from_value(board_json()).unwrap());
-    document.assets.push(
-        serde_json::from_value(serde_json::json!({
-            "id": "raw", "name": "routed.kicad_pcb", "mediaType": "application/vnd.kicad.pcb",
-            "sha256": sha256
-        }))
-        .unwrap(),
-    );
-    document.board_references.push(BoardReference {
-        id: "reference".into(),
-        board_id: "board".into(),
-        asset_id: "raw".into(),
-        enabled: true,
-        pose: Pose2 {
-            at: Vec2 { x: pose_x, y: 0. },
-            rotation: 0.,
-        },
-        elevation: 0.,
-        model_assets: Default::default(),
-    });
-    let opened = CoreEngine::new().open(document).expect("fixture opens");
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(opened.document),
-        scene: Arc::new(opened.scene),
-    };
-    (snapshot, scope("board", None))
-}
+use super::tests::snapshot_with_reference;
 
-fn scope(board_id: &str, instance_id: Option<&str>) -> Scope {
+pub(super) fn scope(board_id: &str, instance_id: Option<&str>) -> Scope {
     Scope {
         session_epoch: SessionEpoch(1),
         scope_epoch: 0,

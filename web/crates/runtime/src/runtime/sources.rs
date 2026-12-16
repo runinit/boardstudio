@@ -479,16 +479,11 @@ mod tests {
         assert!(Rc::ptr_eq(&first, &second));
         assert_eq!(calls.get(), 1);
 
-        let accepted = runtime
-            .commit_with("Advance snapshot with unchanged keycap specs", |_| {
-                boardstudio_application::Resolution::submit(
-                    vec![],
-                    boardstudio_model::model::EditOperation::RenameProject {
-                        name: "Keycaps preview reuse".into(),
-                    },
-                )
-            })
-            .unwrap();
+        let accepted = crate::runtime::commit_revision_bump(
+            &runtime,
+            "Advance snapshot with unchanged keycap specs",
+            "Keycaps preview reuse",
+        );
         let input = KeycapsPreviewInput {
             token: accepted.token,
             revision: accepted.document.revision,

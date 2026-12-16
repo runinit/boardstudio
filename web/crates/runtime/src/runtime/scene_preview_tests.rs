@@ -75,16 +75,8 @@ fn authored_layout_and_case_share_a_preview_for_the_same_pcb_inputs() {
         &initial
     ));
 
-    let revised = runtime
-        .commit_with("Rename PCB preview fixture", |_| {
-            Resolution::submit(
-                vec![],
-                EditOperation::RenameProject {
-                    name: "Revised".into(),
-                },
-            )
-        })
-        .unwrap();
+    let revised =
+        crate::runtime::commit_revision_bump(&runtime, "Rename PCB preview fixture", "Revised");
     assert!(cache.borrow().is_none());
     assert!(!initial.lease.is_active());
     assert!(runtime.native_case_preview().is_none());
@@ -349,15 +341,6 @@ fn has_cached_case_prefetch_tracks_mechanical_and_shared_pcb_caches() {
     assert!(runtime.has_cached_case_prefetch(&accepted, &right_scope));
 
     // Advancing the document revision invalidates the cached prefetch check.
-    let revised = runtime
-        .commit_with("Advance revision", |_| {
-            Resolution::submit(
-                vec![],
-                EditOperation::RenameProject {
-                    name: "Updated".into(),
-                },
-            )
-        })
-        .unwrap();
+    let revised = crate::runtime::commit_revision_bump(&runtime, "Advance revision", "Updated");
     assert!(!runtime.has_cached_case_prefetch(&revised, &left_scope));
 }

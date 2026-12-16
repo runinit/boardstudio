@@ -4,22 +4,16 @@ use boardstudio_core_electronics::{
 };
 use boardstudio_core_engine::firmware::{FirmwareScanMode, ScanPin, SplitTransport};
 use boardstudio_model::model::{
-    Board, ElectricalBoardConfiguration, HardwareConfiguration, HardwareTransport, ProjectDoc,
+    ElectricalBoardConfiguration, HardwareConfiguration, HardwareTransport, ProjectDoc,
 };
 use std::collections::BTreeMap;
 
 fn document() -> ProjectDoc {
-    let mut document = ProjectDoc::empty("doc", "Sofle");
-    document.boards.push(Board {
-        id: "left".into(),
-        name: "Left PCB".into(),
-        outline_ids: vec![],
-        part_ids: vec![],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
+    let mut document = crate::test_support::TestDoc::new("doc")
+        .board("left", &[])
+        .build();
+    document.name = "Sofle".into();
+    document.boards[0].name = "Left PCB".into();
     let mut board = ElectricalBoardConfiguration {
         board_id: "left".into(),
         ..ElectricalBoardConfiguration::default()

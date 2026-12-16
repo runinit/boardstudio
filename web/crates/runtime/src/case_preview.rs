@@ -429,37 +429,19 @@ pub fn preview_model_paths(document: &ProjectDoc) -> BTreeMap<String, String> {
 mod native_preview_pick_tests {
     use super::*;
     use boardstudio_application::SessionEpoch;
-    use boardstudio_model::model::{Board, Part, PcbModel, Pose2, Side, Vec2, Vec3};
+    use boardstudio_model::model::{Part, PcbModel, Pose2, Side, Vec2, Vec3};
 
     pub(super) fn source() -> (ProjectDoc, PcbPreview) {
-        let mut document = ProjectDoc::empty("doc", "Sofle");
+        let mut document = crate::test_support::TestDoc::new("doc")
+            .board("left", &["left/U1"])
+            .part("left/U1", 0.0, 0.0)
+            .build();
+        document.name = "Sofle".into();
         document.revision = 12;
-        document.parts.push(Part {
-            anchor: None,
-            keycap: None,
-            outline: None,
-            id: "left/U1".into(),
-            definition_id: "controller".into(),
-            reference: "left-U1".into(),
-            pose: Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            side: Side::Front,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        });
-        document.boards.push(Board {
-            id: "left".into(),
-            name: "Left PCB".into(),
-            outline_ids: vec![],
-            part_ids: vec!["left/U1".into()],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
+        document.boards[0].name = "Left PCB".into();
+        document.parts[0].definition_id = "controller".into();
+        document.parts[0].reference = "left-U1".into();
+        document.definitions.clear();
         let preview = PcbPreview {
             revision: 12,
             thickness: 1.6,

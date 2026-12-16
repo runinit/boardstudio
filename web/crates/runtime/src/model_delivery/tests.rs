@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::block_on;
 use boardstudio_model::model::{Pose2, Side, Vec2, Vec3};
 use boardstudio_web_host::cad_jobs::{
     CadCollisionObservation, CadTrianglePairProvenance, CadTriangleProvenance,
@@ -330,18 +331,6 @@ fn failed_replacement_keeps_the_existing_cached_worker() {
         .is_err()
     );
     assert!(Rc::ptr_eq(&slot.borrow().as_ref().unwrap().1, &original));
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = Box::pin(future);
-    let waker = std::task::Waker::noop();
-    let mut context = std::task::Context::from_waker(waker);
-    loop {
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(output) => return output,
-            std::task::Poll::Pending => std::thread::yield_now(),
-        }
-    }
 }
 
 fn unanalysed_subjects() -> [CadCollisionSubject; 2] {

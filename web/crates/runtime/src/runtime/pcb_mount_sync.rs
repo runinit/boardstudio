@@ -274,19 +274,23 @@ mod tests {
             .build()
     }
 
+    fn sync_once(
+        runtime: &Rc<Runtime>,
+        scope: &Scope,
+        token: SnapshotToken,
+        revision: u64,
+    ) -> PcbMountSyncOutcome {
+        runtime
+            .sync_pcb_mount_requirements(scope.clone(), token, revision, mounting_hole_template())
+            .unwrap()
+    }
+
     fn sync_again(
         runtime: &Rc<Runtime>,
         scope: Scope,
         live: &AcceptedSnapshot,
     ) -> PcbMountSyncOutcome {
-        runtime
-            .sync_pcb_mount_requirements(
-                scope,
-                live.token,
-                live.document.revision,
-                mounting_hole_template(),
-            )
-            .unwrap()
+        sync_once(runtime, &scope, live.token, live.document.revision)
     }
 
     fn mount_hole_count(document: &ProjectDoc) -> usize {
@@ -312,19 +316,10 @@ mod tests {
         let before = runtime.accepted_snapshot().unwrap();
         assert_eq!(mount_hole_count(&before.document), 0);
 
-        let adopted = runtime
-            .sync_pcb_mount_requirements(
-                scope.clone(),
-                before.token,
-                before.document.revision,
-                mounting_hole_template(),
-            )
-            .unwrap();
-        let snapshot = match adopted {
-            PcbMountSyncOutcome::Adopted(snapshot) => snapshot,
-            PcbMountSyncOutcome::AlreadySynced => {
-                panic!("the first sync adopts the missing mounting holes")
-            }
+        let PcbMountSyncOutcome::Adopted(snapshot) =
+            sync_once(&runtime, &scope, before.token, before.document.revision)
+        else {
+            panic!("the first sync adopts the missing mounting holes")
         };
         assert!(snapshot.token != before.token);
         assert!(mount_hole_count(&snapshot.document) > 0);
@@ -371,14 +366,8 @@ mod tests {
             Some((token, review.clone()))
         );
 
-        let PcbMountSyncOutcome::Adopted(adopted) = runtime
-            .sync_pcb_mount_requirements(
-                scope.clone(),
-                token,
-                review.revision,
-                mounting_hole_template(),
-            )
-            .unwrap()
+        let PcbMountSyncOutcome::Adopted(adopted) =
+            sync_once(&runtime, &scope, token, review.revision)
         else {
             panic!("the reviewed preview needs an adoption");
         };
@@ -535,14 +524,8 @@ mod tests {
             assert!(review.holes.is_empty(), "{:?}", review.holes);
             assert!(!review.stale.is_empty(), "{:?}", review.stale);
 
-            let PcbMountSyncOutcome::Adopted(cleaned) = runtime
-                .sync_pcb_mount_requirements(
-                    scope.clone(),
-                    token,
-                    review.revision,
-                    mounting_hole_template(),
-                )
-                .unwrap()
+            let PcbMountSyncOutcome::Adopted(cleaned) =
+                sync_once(&runtime, &scope, token, review.revision)
             else {
                 panic!("sync must prune obsolete closure drills on magnetic build");
             };
@@ -628,14 +611,8 @@ mod tests {
         let (token, review) = runtime.pcb_mount_preview(&scope).unwrap();
         assert!(review.needs_apply, "foreign-only linked pair needs apply");
 
-        let PcbMountSyncOutcome::Adopted(adopted) = runtime
-            .sync_pcb_mount_requirements(
-                scope.clone(),
-                token,
-                review.revision,
-                mounting_hole_template(),
-            )
-            .unwrap()
+        let PcbMountSyncOutcome::Adopted(adopted) =
+            sync_once(&runtime, &scope, token, review.revision)
         else {
             panic!("rigid pair with foreign-only linked magnet should adopt auto closures");
         };

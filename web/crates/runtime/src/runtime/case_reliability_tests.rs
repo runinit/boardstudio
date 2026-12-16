@@ -562,6 +562,15 @@ fn mechanical_packages_export_only_the_requested_process_from_an_incomplete_snap
     }
 }
 
+fn assert_retained_worker(runtime: &Runtime, worker: &Rc<CadWorker>) {
+    assert!(
+        runtime
+            .workers
+            .retained_export_worker()
+            .is_some_and(|retained| Rc::ptr_eq(&retained, worker))
+    );
+}
+
 type PackageRequests = Rc<RefCell<Vec<(CadOperation, Vec<String>)>>>;
 
 fn install_recording_package_worker(runtime: &Runtime) -> (Rc<CadWorker>, PackageRequests) {
@@ -855,12 +864,7 @@ fn retained_export_worker_reuses_across_exports_and_closes_on_epoch_and_close_al
     let first_count = seen.borrow().len();
     assert!(first_count > 0);
     assert!(!worker.is_closed());
-    assert!(
-        runtime
-            .workers
-            .retained_export_worker()
-            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
-    );
+    assert_retained_worker(&runtime, &worker);
 
     // Intra-project scope switch does not close the retained export worker.
     let board_id = runtime.scope().unwrap().board_id;
@@ -872,12 +876,7 @@ fn retained_export_worker_reuses_across_exports_and_closes_on_epoch_and_close_al
     assert_eq!(runtime.files.take_downloads().len(), 1);
     assert!(seen.borrow().len() > first_count);
     assert!(!worker.is_closed());
-    assert!(
-        runtime
-            .workers
-            .retained_export_worker()
-            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
-    );
+    assert_retained_worker(&runtime, &worker);
 
     // Opening another project (session_epoch change) closes the retained export worker.
     runtime
@@ -1033,12 +1032,7 @@ fn cancel_waiting_export_leaves_active_export_and_worker_alive() {
     // Cancel only the waiting export (302); active export (301) and shared worker stay alive.
     runtime.workers.cancel_export(OperationId(302));
     assert!(!worker.is_closed());
-    assert!(
-        runtime
-            .workers
-            .retained_export_worker()
-            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
-    );
+    assert_retained_worker(&runtime, &worker);
 
     runtime.scheduler.pump();
     let second_err = second_result.borrow().clone().unwrap().unwrap_err();
@@ -1052,12 +1046,7 @@ fn cancel_waiting_export_leaves_active_export_and_worker_alive() {
     runtime.scheduler.pump();
     assert_eq!(*first_result.borrow(), Some(Ok(())));
     assert!(!worker.is_closed());
-    assert!(
-        runtime
-            .workers
-            .retained_export_worker()
-            .is_some_and(|retained| Rc::ptr_eq(&retained, &worker))
-    );
+    assert_retained_worker(&runtime, &worker);
 }
 
 #[test]
