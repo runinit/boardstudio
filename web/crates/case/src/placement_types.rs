@@ -288,19 +288,13 @@ impl BatteryPlacementSummary {
 }
 
 fn format_mm(value: f64, two_decimals: bool) -> String {
-    if two_decimals {
-        format!("{value:.2} mm")
-    } else {
-        format!("{value:.1} mm")
-    }
+    let precision = usize::from(two_decimals) + 1;
+    format!("{value:.precision$} mm")
 }
 
 fn format_signed_mm(value: f64, two_decimals: bool) -> String {
-    if two_decimals {
-        format!("{value:+.2} mm")
-    } else {
-        format!("{value:+.1} mm")
-    }
+    let precision = usize::from(two_decimals) + 1;
+    format!("{value:+.precision$} mm")
 }
 
 fn sorted_limiting_refs(
@@ -510,41 +504,31 @@ fn project_battery_conflict(
 
     for finding in &fit.findings {
         match &finding.reason {
-            BatteryBlockReason::SandwichLayer(layer_id) => {
+            BatteryBlockReason::SandwichLayer(layer_id)
+            | BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
+                let occupied =
+                    matches!(finding.reason, BatteryBlockReason::SandwichOccupiedLayer(_));
                 covered_blockers.insert(format!("sandwich-layer:{layer_id}"));
                 let layer_name = sandwich_layer_info(architecture, layer_id)
                     .map(|(name, _)| name)
                     .unwrap_or(layer_id.as_str());
-                let headline = if finding.suggestion.is_some() {
-                    format!("{layer_name} intersects cell · review spacer")
+                let action = if finding.suggestion.is_some() {
+                    "review spacer"
                 } else {
-                    format!("{layer_name} intersects cell · adjust stack")
+                    "adjust stack"
                 };
-                push_unique(&mut headlines, headline);
+                let (headline_target, detail_target) = if occupied {
+                    ("PCB/components", "the PCB or component stack")
+                } else {
+                    ("cell", "the battery cell")
+                };
+                push_unique(
+                    &mut headlines,
+                    format!("{layer_name} intersects {headline_target} · {action}"),
+                );
                 push_unique(
                     &mut detail_lines,
-                    format!("Solid layer '{layer_name}' intersects the battery cell."),
-                );
-                push_spacer_suggestion(
-                    &mut detail_lines,
-                    architecture,
-                    finding.suggestion.as_ref(),
-                );
-            }
-            BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
-                covered_blockers.insert(format!("sandwich-layer:{layer_id}"));
-                let layer_name = sandwich_layer_info(architecture, layer_id)
-                    .map(|(name, _)| name)
-                    .unwrap_or(layer_id.as_str());
-                let headline = if finding.suggestion.is_some() {
-                    format!("{layer_name} intersects PCB/components · review spacer")
-                } else {
-                    format!("{layer_name} intersects PCB/components · adjust stack")
-                };
-                push_unique(&mut headlines, headline);
-                push_unique(
-                    &mut detail_lines,
-                    format!("Solid layer '{layer_name}' intersects the PCB or component stack."),
+                    format!("Solid layer '{layer_name}' intersects {detail_target}."),
                 );
                 push_spacer_suggestion(
                     &mut detail_lines,

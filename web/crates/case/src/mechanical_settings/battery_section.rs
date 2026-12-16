@@ -35,78 +35,84 @@ struct SectionTransform {
     offset_y: f64,
 }
 
+/// Finite min/max range over pushed samples.
+#[derive(Clone, Copy, Debug)]
+struct Range {
+    min: f64,
+    max: f64,
+}
+
+impl Range {
+    fn empty() -> Self {
+        Self {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+        }
+    }
+
+    fn push(&mut self, value: f64) {
+        if value.is_finite() {
+            self.min = self.min.min(value);
+            self.max = self.max.max(value);
+        }
+    }
+
+    fn push2(&mut self, a: f64, b: f64) {
+        self.push(a);
+        self.push(b);
+    }
+}
+
 impl SectionTransform {
     fn from_section(section: &BatteryVerticalSection) -> Option<Self> {
-        let (mut s_min, mut s_max) = (f64::INFINITY, f64::NEG_INFINITY);
-        let (mut z_min, mut z_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut s = Range::empty();
+        let mut z = Range::empty();
 
-        let mut push_s = |s: f64| {
-            if s.is_finite() {
-                s_min = s_min.min(s);
-                s_max = s_max.max(s);
-            }
-        };
-        let mut push_z = |z: f64| {
-            if z.is_finite() {
-                z_min = z_min.min(z);
-                z_max = z_max.max(z);
-            }
-        };
-
-        push_s(section.cut_line.start_s_mm);
-        push_s(section.cut_line.end_s_mm);
+        s.push2(section.cut_line.start_s_mm, section.cut_line.end_s_mm);
         for &(a, b) in &section.pcb_spans {
-            push_s(a);
-            push_s(b);
+            s.push2(a, b);
         }
-        push_z(section.pcb_z_band.0);
-        push_z(section.pcb_z_band.1);
-        for &(s, z) in &section.battery_outline_sz {
-            push_s(s);
-            push_z(z);
+        z.push2(section.pcb_z_band.0, section.pcb_z_band.1);
+        for &(s0, z0) in &section.battery_outline_sz {
+            s.push(s0);
+            z.push(z0);
         }
-        push_z(section.battery_z_band.0);
-        push_z(section.battery_z_band.1);
+        z.push2(section.battery_z_band.0, section.battery_z_band.1);
         for &((s0, s1), (z0, z1)) in &section.cable_spans_sz {
-            push_s(s0);
-            push_s(s1);
-            push_z(z0);
-            push_z(z1);
+            s.push2(s0, s1);
+            z.push2(z0, z1);
         }
-        for &(s, z) in &section.outer_bottom_profile_sz {
-            push_s(s);
-            push_z(z);
+        for &(s0, z0) in &section.outer_bottom_profile_sz {
+            s.push(s0);
+            z.push(z0);
         }
         if let Some(pocket) = &section.pocket_floor_profile_sz {
-            for &(s, z) in pocket {
-                push_s(s);
-                push_z(z);
+            for &(s0, z0) in pocket {
+                s.push(s0);
+                z.push(z0);
             }
         }
         for layer in &section.sandwich_layers {
-            push_z(layer.z_min_mm);
-            push_z(layer.z_max_mm);
+            z.push2(layer.z_min_mm, layer.z_max_mm);
         }
         for obs in &section.obstacles {
-            push_s(obs.s_min_mm);
-            push_s(obs.s_max_mm);
-            push_z(obs.z_min_mm);
-            push_z(obs.z_max_mm);
+            s.push2(obs.s_min_mm, obs.s_max_mm);
+            z.push2(obs.z_min_mm, obs.z_max_mm);
         }
-        push_z(section.inner_floor_z);
+        z.push(section.inner_floor_z);
         if !section.is_schematic {
-            push_z(section.deepest_bottom_z);
+            z.push(section.deepest_bottom_z);
         }
         if let Some(af) = section.accepted_floor_z {
-            push_z(af);
+            z.push(af);
         }
-        push_z(section.enclosure_top_z);
+        z.push(section.enclosure_top_z);
 
-        if !s_min.is_finite() || !s_max.is_finite() || !z_min.is_finite() || !z_max.is_finite() {
+        if !s.min.is_finite() || !s.max.is_finite() || !z.min.is_finite() || !z.max.is_finite() {
             return None;
         }
-        let s_span = (s_max - s_min).max(12.0);
-        let z_span = (z_max - z_min).max(6.0);
+        let s_span = (s.max - s.min).max(12.0);
+        let z_span = (z.max - z.min).max(6.0);
         let draw_w = (SVG_WIDTH - MARGIN_LEFT - MARGIN_RIGHT).max(20.0);
         let draw_h = (SVG_HEIGHT - MARGIN_TOP - MARGIN_BOTTOM).max(20.0);
         // Uniform scale preserves physical wedge slopes and battery tilt.
@@ -114,8 +120,8 @@ impl SectionTransform {
         let offset_x = MARGIN_LEFT + 0.5 * (draw_w - s_span * scale);
         let offset_y = MARGIN_TOP + 0.5 * (draw_h - z_span * scale);
         Some(Self {
-            s_min: s_min - 0.5 * (s_span - (s_max - s_min)),
-            z_max: z_max + 0.5 * (z_span - (z_max - z_min)),
+            s_min: s.min - 0.5 * (s_span - (s.max - s.min)),
+            z_max: z.max + 0.5 * (z_span - (z.max - z.min)),
             scale,
             offset_x,
             offset_y,
@@ -128,6 +134,10 @@ impl SectionTransform {
 
     fn map_z(&self, z: f64) -> f64 {
         self.offset_y + (self.z_max - z) * self.scale
+    }
+
+    fn map_z_if_finite(&self, z: f64) -> Option<f64> {
+        z.is_finite().then(|| self.map_z(z))
     }
 
     fn scale_bar_mm(&self) -> f64 {
@@ -201,16 +211,12 @@ pub fn BatterySectionCard(
     let tf = SectionTransform::from_section(&section);
     let cut_badge = section.cut_line.target_label.as_deref();
     let total_height_label = section.enclosure_height_mm.is_finite().then(|| {
+        let dim = format_dim_mm(section.enclosure_height_mm, &section);
         match section.height_delta_mm.filter(|d| d.is_finite()) {
-            Some(delta) if delta.abs() >= 0.005 => format!(
-                "{} mm ({})",
-                format_dim_mm(section.enclosure_height_mm, &section),
-                format_signed_delta_mm(delta)
-            ),
-            _ => format!(
-                "{} mm",
-                format_dim_mm(section.enclosure_height_mm, &section)
-            ),
+            Some(delta) if delta.abs() >= 0.005 => {
+                format!("{dim} mm ({})", format_signed_delta_mm(delta))
+            }
+            _ => format!("{dim} mm"),
         }
     });
 
@@ -319,18 +325,9 @@ fn SectionSvgDiagram(
     let pcb_y_top = tf.map_z(section.pcb_z_band.1);
     let pcb_y_bot = tf.map_z(section.pcb_z_band.0);
     let pcb_h = (pcb_y_bot - pcb_y_top).max(2.0);
-    let inner_floor_y = section
-        .inner_floor_z
-        .is_finite()
-        .then(|| tf.map_z(section.inner_floor_z));
-    let accepted_floor_y = section
-        .accepted_floor_z
-        .filter(|z| z.is_finite())
-        .map(|z| tf.map_z(z));
-    let top_y = section
-        .enclosure_top_z
-        .is_finite()
-        .then(|| tf.map_z(section.enclosure_top_z));
+    let inner_floor_y = tf.map_z_if_finite(section.inner_floor_z);
+    let accepted_floor_y = section.accepted_floor_z.and_then(|z| tf.map_z_if_finite(z));
+    let top_y = tf.map_z_if_finite(section.enclosure_top_z);
     let outer_bottom_min_z = section
         .outer_bottom_profile_sz
         .iter()
@@ -358,22 +355,13 @@ fn SectionSvgDiagram(
         .clearance_gap_mm
         .filter(|g| g.is_finite())
         .and_then(|gap| {
-            let obs_z = section
-                .obstacles
-                .iter()
-                .find(|o| o.is_limiting)
-                .map(|o| o.z_min_mm)?;
+            let limiting = section.obstacles.iter().find(|o| o.is_limiting)?;
+            let obs_z = limiting.z_min_mm;
             let bat_top = section.battery_z_band.1;
             if !obs_z.is_finite() || !bat_top.is_finite() {
                 return None;
             }
-            let x = tf.map_s(
-                section
-                    .obstacles
-                    .iter()
-                    .find(|o| o.is_limiting)
-                    .map_or(0.0, |o| 0.5 * (o.s_min_mm + o.s_max_mm)),
-            );
+            let x = tf.map_s(0.5 * (limiting.s_min_mm + limiting.s_max_mm));
             Some((
                 x,
                 tf.map_z(obs_z),
@@ -671,6 +659,10 @@ mod tests {
         }
     }
 
+    fn has_testid(dom: &VirtualDom, id: &str) -> bool {
+        has_rendered_attr(dom, "data-testid", id)
+    }
+
     #[test]
     fn collapsible_unmounts_diagram_when_closed_and_mounts_svg_plus_dl_when_open() {
         #[component]
@@ -683,81 +675,37 @@ mod tests {
                 }
             }
         }
+        let mount = |open: bool, is_schematic: bool, off_cut: bool| {
+            let mut dom = VirtualDom::new_with_props(
+                Harness,
+                HarnessProps {
+                    open,
+                    is_schematic,
+                    off_cut,
+                },
+            );
+            dom.rebuild_to_vec();
+            dom
+        };
 
-        let mut closed = VirtualDom::new_with_props(
-            Harness,
-            HarnessProps {
-                open: false,
-                is_schematic: false,
-                off_cut: false,
-            },
-        );
-        closed.rebuild_to_vec();
-        assert!(has_rendered_attr(
-            &closed,
-            "data-testid",
-            "battery-section-toggle"
-        ));
-        assert!(!has_rendered_attr(
-            &closed,
-            "data-testid",
-            "battery-section-svg"
-        ));
-        assert!(!has_rendered_attr(
-            &closed,
-            "data-testid",
-            "battery-section-text"
-        ));
+        let closed = mount(false, false, false);
+        assert!(has_testid(&closed, "battery-section-toggle"));
+        assert!(!has_testid(&closed, "battery-section-svg"));
+        assert!(!has_testid(&closed, "battery-section-text"));
 
-        let mut open = VirtualDom::new_with_props(
-            Harness,
-            HarnessProps {
-                open: true,
-                is_schematic: false,
-                off_cut: true,
-            },
-        );
-        open.rebuild_to_vec();
-        assert!(has_rendered_attr(
-            &open,
-            "data-testid",
-            "battery-section-svg"
-        ));
-        assert!(has_rendered_attr(
-            &open,
-            "data-testid",
-            "battery-section-text"
-        ));
-        assert!(!has_rendered_attr(
-            &open,
-            "data-testid",
-            "battery-section-schematic"
-        ));
-        assert!(has_rendered_attr(
-            &open,
-            "data-testid",
-            "battery-section-off-cut"
-        ));
+        let open = mount(true, false, true);
+        assert!(has_testid(&open, "battery-section-svg"));
+        assert!(has_testid(&open, "battery-section-text"));
+        assert!(!has_testid(&open, "battery-section-schematic"));
+        assert!(has_testid(&open, "battery-section-off-cut"));
         assert!(contains_rendered_substring(&open, "Mount M1"));
         assert!(contains_rendered_substring(&open, "1.2 mm off cut plane"));
         assert!(!contains_rendered_substring(&open, "1.20 mm clear"));
         assert!(contains_rendered_text(&open, "20.0 mm (+1.0 mm)"));
         assert!(contains_rendered_text(&open, "0.45 mm"));
 
-        let mut schematic = VirtualDom::new_with_props(
-            Harness,
-            HarnessProps {
-                open: true,
-                is_schematic: true,
-                off_cut: false,
-            },
-        );
-        schematic.rebuild_to_vec();
-        assert!(has_rendered_attr(
-            &schematic,
-            "data-testid",
-            "battery-section-schematic"
-        ));
+        let schematic = mount(true, true, false);
+        assert!(has_testid(&schematic, "battery-section-schematic"));
         assert!(contains_rendered_text(&schematic, "Schematic"));
     }
 
@@ -783,15 +731,19 @@ mod tests {
         assert!(!contains_rendered_text(&dom, "0.45 mm"));
     }
 
+    fn deep_section(is_schematic: bool) -> BatteryVerticalSection {
+        let mut section = sample_section(is_schematic, false);
+        section.outer_bottom_profile_sz = vec![(-20.0, -8.5), (20.0, -8.5)];
+        section.deepest_bottom_z = -12.5;
+        section.enclosure_top_z = 7.5;
+        section
+    }
+
     #[test]
     fn height_bracket_uses_global_deepest_bottom_distinct_from_local_cut_profile() {
         #[component]
         fn Harness(is_schematic: bool) -> Element {
-            let mut section = sample_section(is_schematic, false);
-            section.outer_bottom_profile_sz = vec![(-20.0, -8.5), (20.0, -8.5)];
-            section.deepest_bottom_z = -12.5;
-            section.enclosure_top_z = 7.5;
-            section.enclosure_height_mm = 20.0;
+            let section = deep_section(is_schematic);
             rsx! {
                 BatterySectionCard {
                     section,
@@ -807,19 +759,8 @@ mod tests {
             },
         );
         dom.rebuild_to_vec();
-        assert!(has_rendered_attr(
-            &dom,
-            "data-testid",
-            "battery-section-global-bottom"
-        ));
-        let tf = SectionTransform::from_section(&{
-            let mut s = sample_section(false, false);
-            s.outer_bottom_profile_sz = vec![(-20.0, -8.5), (20.0, -8.5)];
-            s.deepest_bottom_z = -12.5;
-            s.enclosure_top_z = 7.5;
-            s
-        })
-        .unwrap();
+        assert!(has_testid(&dom, "battery-section-global-bottom"));
+        let tf = SectionTransform::from_section(&deep_section(false)).unwrap();
         let expected_y1 = format!("{:.2}", tf.map_z(7.5));
         let expected_y2 = format!("{:.2}", tf.map_z(-12.5));
         let local_y = format!("{:.2}", tf.map_z(-8.5));
@@ -848,16 +789,8 @@ mod tests {
         let mut schematic =
             VirtualDom::new_with_props(Harness, HarnessProps { is_schematic: true });
         schematic.rebuild_to_vec();
-        assert!(!has_rendered_attr(
-            &schematic,
-            "data-testid",
-            "battery-section-global-bottom"
-        ));
-        assert!(!has_rendered_attr(
-            &schematic,
-            "data-testid",
-            "battery-section-height-bracket"
-        ));
+        assert!(!has_testid(&schematic, "battery-section-global-bottom"));
+        assert!(!has_testid(&schematic, "battery-section-height-bracket"));
     }
 
     #[test]

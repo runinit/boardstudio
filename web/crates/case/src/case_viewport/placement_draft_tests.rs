@@ -2034,6 +2034,30 @@ fn split_mount_pair(
         boss_diameter: Some(4.5),
         height: Some(3.0),
     };
+    let feature = |id: &str,
+                   author: &str,
+                   mount: Mount,
+                   left: (&str, MechanicalFeatureState),
+                   right: (&str, MechanicalFeatureState)| {
+        MechanicalFeature {
+            id: id.into(),
+            kind: MechanicalFeatureKind::Mount,
+            author: author.into(),
+            value: MechanicalFeatureValue::Mount { mount },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: left.0.into(),
+                    state: left.1,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: right.0.into(),
+                    state: right.1,
+                },
+            ],
+        }
+    };
     let mut left = default_mech_config("board");
     left.mounts = vec![
         boss("m-local-left", local_left),
@@ -2048,64 +2072,27 @@ fn split_mount_pair(
         construction,
         Vec2 { x: 0.0, y: 0.0 },
         vec![
-            MechanicalFeature {
-                id: "pair-m1".into(),
-                kind: MechanicalFeatureKind::Mount,
-                author: "left".into(),
-                value: MechanicalFeatureValue::Mount { mount: linked_m1 },
-                members: vec![
-                    MechanicalFeatureMember {
-                        instance_id: "left".into(),
-                        feature_id: "m1-left".into(),
-                        state: MechanicalFeatureState::Linked,
-                    },
-                    MechanicalFeatureMember {
-                        instance_id: "right".into(),
-                        feature_id: "m1-right".into(),
-                        state: MechanicalFeatureState::Linked,
-                    },
-                ],
-            },
-            MechanicalFeature {
-                id: "pair-local".into(),
-                kind: MechanicalFeatureKind::Mount,
-                author: "right".into(),
-                value: MechanicalFeatureValue::Mount {
-                    mount: right_linked_other,
-                },
-                members: vec![
-                    MechanicalFeatureMember {
-                        instance_id: "left".into(),
-                        feature_id: "m-local-left".into(),
-                        state: MechanicalFeatureState::Local,
-                    },
-                    MechanicalFeatureMember {
-                        instance_id: "right".into(),
-                        feature_id: "m-local-right".into(),
-                        state: MechanicalFeatureState::Linked,
-                    },
-                ],
-            },
-            MechanicalFeature {
-                id: "pair-omitted".into(),
-                kind: MechanicalFeatureKind::Mount,
-                author: "left".into(),
-                value: MechanicalFeatureValue::Mount {
-                    mount: omitted_mount,
-                },
-                members: vec![
-                    MechanicalFeatureMember {
-                        instance_id: "left".into(),
-                        feature_id: "m-omitted-left".into(),
-                        state: MechanicalFeatureState::Linked,
-                    },
-                    MechanicalFeatureMember {
-                        instance_id: "right".into(),
-                        feature_id: "m-omitted-right".into(),
-                        state: MechanicalFeatureState::Omitted,
-                    },
-                ],
-            },
+            feature(
+                "pair-m1",
+                "left",
+                linked_m1,
+                ("m1-left", MechanicalFeatureState::Linked),
+                ("m1-right", MechanicalFeatureState::Linked),
+            ),
+            feature(
+                "pair-local",
+                "right",
+                right_linked_other,
+                ("m-local-left", MechanicalFeatureState::Local),
+                ("m-local-right", MechanicalFeatureState::Linked),
+            ),
+            feature(
+                "pair-omitted",
+                "left",
+                omitted_mount,
+                ("m-omitted-left", MechanicalFeatureState::Linked),
+                ("m-omitted-right", MechanicalFeatureState::Omitted),
+            ),
         ],
     );
     (left, pair)
@@ -3842,6 +3829,13 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         bat.cable_exit.x += x - bat.at.x;
         bat.at = Vec2 { x, y: 35.0 };
     }
+    fn resolved_height(accepted: &AcceptedSnapshot, scope: &Scope) -> f64 {
+        resolved_mechanical_cached(accepted, scope)
+            .unwrap()
+            .0
+            .enclosure_height_mm
+            .unwrap()
+    }
     let compile_at = |accepted: &AcceptedSnapshot, x| {
         let mut doc = (*accepted.document).clone();
         position_for_compiler(&mut doc, x);
@@ -3864,11 +3858,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     );
     let (stack_rt, stack_scope, stack_accepted) = open_placement_project(stack_doc);
     let initial_pos = battery_at(&stack_accepted);
-    let initial_height = resolved_mechanical_cached(&stack_accepted, &stack_scope)
-        .unwrap()
-        .0
-        .enclosure_height_mm
-        .unwrap();
+    let initial_height = resolved_height(&stack_accepted, &stack_scope);
 
     let (_dom, controller, view, placement_view) = mount_at(&stack_accepted, &stack_scope, 55.0);
     let pv = placement_view.read().clone().expect("placement view");
@@ -3891,16 +3881,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     );
     let undone = stack_rt.undo().expect("1 Undo restores battery");
     assert_eq!(battery_at(&undone), initial_pos);
-    assert!(
-        (resolved_mechanical_cached(&undone, &stack_scope)
-            .unwrap()
-            .0
-            .enclosure_height_mm
-            .unwrap()
-            - initial_height)
-            .abs()
-            < 1e-6
-    );
+    assert!((resolved_height(&undone, &stack_scope) - initial_height).abs() < 1e-6);
     let redone = stack_rt.redo().expect("Redo reapplies Stackable move");
     assert_eq!(battery_at(&redone), Vec2 { x: 55.0, y: 35.0 });
 
@@ -3957,11 +3938,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     let mut sw9_probe = make_base_doc("sw9-probe");
     position_for_compiler(&mut sw9_probe, 95.0);
     let (_sw9_rt, sw9_scope, sw9_accepted) = open_placement_project(sw9_probe);
-    let sw9_h = resolved_mechanical_cached(&sw9_accepted, &sw9_scope)
-        .unwrap()
-        .0
-        .enclosure_height_mm
-        .unwrap();
+    let sw9_h = resolved_height(&sw9_accepted, &sw9_scope);
     let limit = sw9_h - 0.02;
 
     let mut cap_doc = make_base_doc("max-height-near-boundary");

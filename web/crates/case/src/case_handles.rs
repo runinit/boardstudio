@@ -41,6 +41,31 @@ pub enum ViewerHandleTarget {
 const BATTERY_HANDLE_ID: &str = "case-battery";
 pub const BATTERY_ROTATE_HANDLE_ID: &str = "case-battery-rotate";
 
+/// One bar handle at `at` with tangent/normal orientation and `length`.
+fn bar_handle(
+    id: String,
+    at: (f32, f32, f32),
+    tangent: (f32, f32),
+    normal: (f32, f32),
+    length: f32,
+    invalid: bool,
+    target: ViewerHandleTarget,
+) -> ViewerHandle {
+    ViewerHandle {
+        id,
+        x: at.0,
+        y: at.1,
+        z: at.2,
+        tangent_x: tangent.0,
+        tangent_y: tangent.1,
+        normal_x: normal.0,
+        normal_y: normal.1,
+        length,
+        invalid,
+        target,
+    }
+}
+
 pub(super) fn project_handles(
     scene: &CadScene,
     gaskets_editable: bool,
@@ -101,16 +126,14 @@ pub(super) fn project_handles(
                     ..
                 }) = closure_spec
             {
-                append_magnet_pockets(
-                    &mut handles,
-                    scene,
-                    body,
-                    mounts,
-                    z,
-                    *diameter_mm + 2.0 * *radial_clearance_mm,
-                );
+                let pocket_diameter = *diameter_mm + 2.0 * *radial_clearance_mm;
+                append_constrained_mounts(&mut handles, scene, body, mounts, |mount| {
+                    magnet_pocket_handle(mount, z, pocket_diameter)
+                });
             } else {
-                append_mounts(&mut handles, scene, body, mounts, z, collection);
+                append_constrained_mounts(&mut handles, scene, body, mounts, |mount| {
+                    mount_handle(mount, z, collection)
+                });
             }
         }
         if matches!(closure_spec, Some(CaseClosureSpec::MagneticRails { .. })) {
@@ -231,19 +254,15 @@ fn battery_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
     };
     let tangent_x = tangent.x as f32;
     let tangent_y = tangent.y as f32;
-    ViewerHandle {
-        id: BATTERY_HANDLE_ID.to_owned(),
-        x: battery.at.x as f32,
-        y: battery.at.y as f32,
-        z: z as f32,
-        tangent_x,
-        tangent_y,
-        normal_x: -tangent_y,
-        normal_y: tangent_x,
-        length: length as f32,
-        invalid: false,
-        target: ViewerHandleTarget::Battery,
-    }
+    bar_handle(
+        BATTERY_HANDLE_ID.to_owned(),
+        (battery.at.x as f32, battery.at.y as f32, z as f32),
+        (tangent_x, tangent_y),
+        (-tangent_y, tangent_x),
+        length as f32,
+        false,
+        ViewerHandleTarget::Battery,
+    )
 }
 
 /// The yaw handle sits beyond the cell's `+x` edge; its tangent points along
@@ -253,19 +272,17 @@ fn battery_rotate_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
     let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
     let handle_x = battery.at.x + x_axis.x * (battery.size.x / 2.0 + 4.0);
     let handle_y = battery.at.y + x_axis.y * (battery.size.x / 2.0 + 4.0);
-    ViewerHandle {
-        id: BATTERY_ROTATE_HANDLE_ID.to_owned(),
-        x: handle_x as f32,
-        y: handle_y as f32,
-        z: z as f32,
-        tangent_x: y_axis.x as f32,
-        tangent_y: y_axis.y as f32,
-        normal_x: -y_axis.y as f32,
-        normal_y: y_axis.x as f32,
-        length: 6.0,
-        invalid: false,
-        target: ViewerHandleTarget::BatteryRotate,
-    }
+    let tangent_x = y_axis.x as f32;
+    let tangent_y = y_axis.y as f32;
+    bar_handle(
+        BATTERY_ROTATE_HANDLE_ID.to_owned(),
+        (handle_x as f32, handle_y as f32, z as f32),
+        (tangent_x, tangent_y),
+        (-tangent_y, tangent_x),
+        6.0,
+        false,
+        ViewerHandleTarget::BatteryRotate,
+    )
 }
 
 /// The battery rests on the bottom case, so its drag respects that body's outline
@@ -338,21 +355,17 @@ fn mount_handle_z(assembly: &MechanicalAssembly, role: BodyRole, fallback_body_i
 }
 
 fn gasket_handle(support: &MechanicalGasketSupport, z: f64) -> ViewerHandle {
-    ViewerHandle {
-        id: format!("gasket-handle:{}", support.id),
-        x: support.at.x as f32,
-        y: support.at.y as f32,
-        z: z as f32,
-        tangent_x: support.tangent.x as f32,
-        tangent_y: support.tangent.y as f32,
-        normal_x: support.normal.x as f32,
-        normal_y: support.normal.y as f32,
-        length: support.length as f32,
-        invalid: support.fit_error.is_some(),
-        target: ViewerHandleTarget::Gasket {
+    bar_handle(
+        format!("gasket-handle:{}", support.id),
+        (support.at.x as f32, support.at.y as f32, z as f32),
+        (support.tangent.x as f32, support.tangent.y as f32),
+        (support.normal.x as f32, support.normal.y as f32),
+        support.length as f32,
+        support.fit_error.is_some(),
+        ViewerHandleTarget::Gasket {
             support_id: support.id.clone(),
         },
-    }
+    )
 }
 
 pub(crate) fn mechanical_mounts(
@@ -395,37 +408,32 @@ fn rail_handle_z(rail: &ResolvedMagneticRail) -> f64 {
 }
 
 fn magnetic_rail_handle(rail: &ResolvedMagneticRail, z: f64) -> ViewerHandle {
-    ViewerHandle {
-        id: format!("mag-rail-handle:{}", rail.id),
-        x: rail.channel_center.x as f32,
-        y: rail.channel_center.y as f32,
-        z: z as f32,
-        tangent_x: rail.tangent.x as f32,
-        tangent_y: rail.tangent.y as f32,
-        normal_x: rail.normal.x as f32,
-        normal_y: rail.normal.y as f32,
-        length: rail.length as f32,
-        invalid: rail.fit_error.is_some(),
-        target: ViewerHandleTarget::MagneticRail {
+    bar_handle(
+        format!("mag-rail-handle:{}", rail.id),
+        (
+            rail.channel_center.x as f32,
+            rail.channel_center.y as f32,
+            z as f32,
+        ),
+        (rail.tangent.x as f32, rail.tangent.y as f32),
+        (rail.normal.x as f32, rail.normal.y as f32),
+        rail.length as f32,
+        rail.fit_error.is_some(),
+        ViewerHandleTarget::MagneticRail {
             rail_id: rail.id.clone(),
         },
-    }
+    )
 }
 
-fn append_magnet_pockets(
+fn append_constrained_mounts(
     handles: &mut Vec<ViewerHandle>,
     scene: &CadScene,
     body: &str,
     mounts: &[Mount],
-    z: f64,
-    pocket_diameter: f64,
+    project: impl Fn(&Mount) -> ViewerHandle,
 ) {
     if !mounts.is_empty() && mount_constraints(scene, body).is_some() {
-        handles.extend(
-            mounts
-                .iter()
-                .map(|mount| magnet_pocket_handle(mount, z, pocket_diameter)),
-        );
+        handles.extend(mounts.iter().map(project));
     }
 }
 
@@ -435,35 +443,18 @@ fn magnet_pocket_handle(mount: &Mount, z: f64, pocket_diameter: f64) -> ViewerHa
     } else {
         mount.hole_diameter
     };
-    ViewerHandle {
-        id: format!("case-mount:closure/{}", mount.id),
-        x: mount.at.x as f32,
-        y: mount.at.y as f32,
-        z: z as f32,
-        tangent_x: 1.0,
-        tangent_y: 0.0,
-        normal_x: 0.0,
-        normal_y: 1.0,
-        length: (diameter + 1.5) as f32,
-        invalid: false,
-        target: ViewerHandleTarget::Mount {
+    bar_handle(
+        format!("case-mount:closure/{}", mount.id),
+        (mount.at.x as f32, mount.at.y as f32, z as f32),
+        (1.0, 0.0),
+        (0.0, 1.0),
+        (diameter + 1.5) as f32,
+        false,
+        ViewerHandleTarget::Mount {
             owner: Collection::Closure,
             mount_id: mount.id.clone(),
         },
-    }
-}
-
-fn append_mounts(
-    handles: &mut Vec<ViewerHandle>,
-    scene: &CadScene,
-    body: &str,
-    mounts: &[Mount],
-    z: f64,
-    target: Collection,
-) {
-    if !mounts.is_empty() && mount_constraints(scene, body).is_some() {
-        handles.extend(mounts.iter().map(|mount| mount_handle(mount, z, target)));
-    }
+    )
 }
 
 fn mount_handle(mount: &Mount, z: f64, target: Collection) -> ViewerHandle {
@@ -471,22 +462,18 @@ fn mount_handle(mount: &Mount, z: f64, target: Collection) -> ViewerHandle {
         Collection::Suspension => "suspension",
         Collection::Closure => "closure",
     };
-    ViewerHandle {
-        id: format!("case-mount:{name}/{}", mount.id),
-        x: mount.at.x as f32,
-        y: mount.at.y as f32,
-        z: z as f32,
-        tangent_x: 1.0,
-        tangent_y: 0.0,
-        normal_x: 0.0,
-        normal_y: 1.0,
-        length: (mount_radius(mount) * 2.0 + 3.0) as f32,
-        invalid: false,
-        target: ViewerHandleTarget::Mount {
+    bar_handle(
+        format!("case-mount:{name}/{}", mount.id),
+        (mount.at.x as f32, mount.at.y as f32, z as f32),
+        (1.0, 0.0),
+        (0.0, 1.0),
+        (mount_radius(mount) * 2.0 + 3.0) as f32,
+        false,
+        ViewerHandleTarget::Mount {
             owner: target,
             mount_id: mount.id.clone(),
         },
-    }
+    )
 }
 
 pub(crate) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<MountMoveConstraints> {
@@ -550,6 +537,7 @@ pub(crate) fn viewport_handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{gasket_architecture, standard_test_battery};
     use boardstudio_model::model::{ClosureMount, ClosureMountKind, MountKind, TrayProfile, Vec2};
 
     #[test]
@@ -614,14 +602,7 @@ mod tests {
                 y: 34.0,
                 z: 6.0,
             },
-            at: Vec2 { x: 10.0, y: 5.0 },
-            cable_exit: Vec2 { x: 10.0, y: 24.0 },
-            angle_deg: 0.0,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_model::model::BatteryPlacement::Manual,
+            ..standard_test_battery(Vec2 { x: 10.0, y: 5.0 }, Vec2 { x: 10.0, y: 24.0 })
         };
         let handle = battery_handle(&battery, z);
         assert_eq!(handle.target, ViewerHandleTarget::Battery);
@@ -635,19 +616,8 @@ mod tests {
     fn oriented_battery(angle_deg: f64) -> MechanicalBattery {
         MechanicalBattery {
             cable_width: None,
-            size: boardstudio_model::model::Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            at: Vec2 { x: 10.0, y: 5.0 },
-            cable_exit: Vec2 { x: 27.0, y: 5.0 },
             angle_deg,
-            recess_in_wedge: true,
-            follow_underside: false,
-            recess_in_floor: false,
-            preset: None,
-            placement: boardstudio_model::model::BatteryPlacement::Manual,
+            ..standard_test_battery(Vec2 { x: 10.0, y: 5.0 }, Vec2 { x: 27.0, y: 5.0 })
         }
     }
 
@@ -747,6 +717,59 @@ mod tests {
         .expect("empty MechanicalAssembly parses")
     }
 
+    fn scene_with_assembly(assembly: MechanicalAssembly, doc_id: &str) -> CadScene {
+        use boardstudio_web_runtime::test_support::TestDoc;
+        let doc = TestDoc::new(doc_id)
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .build();
+        let snapshot = boardstudio_application::AcceptedSnapshot {
+            token: boardstudio_application::SnapshotToken(1),
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            document: std::sync::Arc::new(doc),
+            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
+                module_scenes: vec![],
+                revision: 1,
+                transaction_id: String::new(),
+                changed_ids: vec![],
+                transforms: vec![],
+                matrix_scenes: vec![],
+                contours: vec![],
+                board_contours: vec![],
+                board_readiness: vec![],
+                board_outline_scenes: vec![],
+                finding_markers: vec![],
+                findings: vec![],
+                readiness: boardstudio_model::model::Readiness {
+                    layout: true,
+                    outline: true,
+                    pcb: true,
+                    case_ready: true,
+                },
+            }),
+        };
+        CadScene {
+            scope: boardstudio_application::Scope {
+                session_epoch: boardstudio_application::SessionEpoch(1),
+                scope_epoch: 0,
+                document_id: "doc".into(),
+                board_id: "board".into(),
+                instance_id: None,
+            },
+            token: snapshot.token,
+            snapshot,
+            result: Default::default(),
+            prepared: std::rc::Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: 1,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(std::rc::Rc::new(assembly)),
+            fidelity: crate::case_generation_lifecycle::CaseSceneFidelity::Exact,
+            contours: std::rc::Rc::from([]),
+        }
+    }
+
     #[test]
     fn gasket_and_mount_handle_z_derive_from_part_descriptors_by_role() {
         let mut assembly = empty_assembly();
@@ -823,7 +846,7 @@ mod tests {
             PlacementCandidate, PlacementObstacle, PlacementObstacleKind,
         };
         use boardstudio_model::model::{MountKind, Vec2};
-        use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+        use boardstudio_web_runtime::test_support::default_mech_config;
 
         let config = default_mech_config("board");
         let mount = Mount {
@@ -859,66 +882,9 @@ mod tests {
             mirrored: None,
             battery_fit: None,
         }];
-        let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
-            "revision": 1,
-            "case": { "revision": 1, "bodies": [] },
-            "stack": [],
-            "suggestedMounts": [],
-            "nominalPlateContours": [],
-            "plateContours": [],
-            "diagnostics": []
-        }))
-        .expect("assembly parses");
+        let mut assembly = empty_assembly();
         assembly.part_descriptors = vec![descriptor("bottom", BodyRole::BottomCase, -2.0, 2.0)];
-        let doc = TestDoc::new("handles-placement")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-            .build();
-        let snapshot = boardstudio_application::AcceptedSnapshot {
-            token: boardstudio_application::SnapshotToken(1),
-            session_epoch: boardstudio_application::SessionEpoch(1),
-            document: std::sync::Arc::new(doc),
-            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
-                module_scenes: vec![],
-                revision: 1,
-                transaction_id: String::new(),
-                changed_ids: vec![],
-                transforms: vec![],
-                matrix_scenes: vec![],
-                contours: vec![],
-                board_contours: vec![],
-                board_readiness: vec![],
-                board_outline_scenes: vec![],
-                finding_markers: vec![],
-                findings: vec![],
-                readiness: boardstudio_model::model::Readiness {
-                    layout: true,
-                    outline: true,
-                    pcb: true,
-                    case_ready: true,
-                },
-            }),
-        };
-        let scene = CadScene {
-            scope: boardstudio_application::Scope {
-                session_epoch: boardstudio_application::SessionEpoch(1),
-                scope_epoch: 0,
-                document_id: "doc".into(),
-                board_id: "board".into(),
-                instance_id: None,
-            },
-            token: snapshot.token,
-            snapshot,
-            result: Default::default(),
-            prepared: std::rc::Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-                revision: 1,
-                bodies: vec![],
-            }),
-            physical_fingerprint: None,
-            mechanical: Some(std::rc::Rc::new(assembly)),
-            fidelity: crate::case_generation_lifecycle::CaseSceneFidelity::Exact,
-            contours: std::rc::Rc::from([]),
-        };
+        let scene = scene_with_assembly(assembly, "handles-placement");
         let handles = project_placement_handles(&scene, &draft, &evaluations, &config);
         assert_eq!(handles.len(), 1);
         assert_eq!(handles[0].id, "case-mount:suspension/m1");
@@ -931,27 +897,23 @@ mod tests {
     fn project_placement_handles_emits_magnetic_rail_slide_and_closure_magnet_pocket_handles() {
         use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementCandidate;
         use boardstudio_model::model::{
-            GasketCarrier, GasketCompressionSpec, GasketStyle, MagneticRailProfile, PlateMode, Vec2,
+            GasketCarrier, GasketStyle, MagneticRailProfile, PlateMode, Vec2,
         };
-        use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+        use boardstudio_web_runtime::test_support::default_mech_config;
 
         let mut config = default_mech_config("board");
-        config.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::Magnets {
+        config.architecture = gasket_architecture(
+            GasketStyle::PoronStrip,
+            GasketCarrier::Plate,
+            PlateMode::Plated,
+            CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.2,
                 min_per_half: 4,
             },
-            tuning: Default::default(),
-            pad: Default::default(),
-            two_piece: None,
-        };
+        );
         let rail = ResolvedMagneticRail {
             id: "plate:rail:0".into(),
             region_id: "plate".into(),
@@ -998,55 +960,7 @@ mod tests {
         ]);
         let mut assembly = empty_assembly();
         assembly.part_descriptors = vec![descriptor("bottom", BodyRole::BottomCase, -2.0, 2.0)];
-        let doc = TestDoc::new("handles-magnetic")
-            .board("board", &[])
-            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
-            .build();
-        let snapshot = boardstudio_application::AcceptedSnapshot {
-            token: boardstudio_application::SnapshotToken(1),
-            session_epoch: boardstudio_application::SessionEpoch(1),
-            document: std::sync::Arc::new(doc),
-            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
-                module_scenes: vec![],
-                revision: 1,
-                transaction_id: String::new(),
-                changed_ids: vec![],
-                transforms: vec![],
-                matrix_scenes: vec![],
-                contours: vec![],
-                board_contours: vec![],
-                board_readiness: vec![],
-                board_outline_scenes: vec![],
-                finding_markers: vec![],
-                findings: vec![],
-                readiness: boardstudio_model::model::Readiness {
-                    layout: true,
-                    outline: true,
-                    pcb: true,
-                    case_ready: true,
-                },
-            }),
-        };
-        let scene = CadScene {
-            scope: boardstudio_application::Scope {
-                session_epoch: boardstudio_application::SessionEpoch(1),
-                scope_epoch: 0,
-                document_id: "doc".into(),
-                board_id: "board".into(),
-                instance_id: None,
-            },
-            token: snapshot.token,
-            snapshot,
-            result: Default::default(),
-            prepared: std::rc::Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
-                revision: 1,
-                bodies: vec![],
-            }),
-            physical_fingerprint: None,
-            mechanical: Some(std::rc::Rc::new(assembly)),
-            fidelity: crate::case_generation_lifecycle::CaseSceneFidelity::Exact,
-            contours: std::rc::Rc::from([]),
-        };
+        let scene = scene_with_assembly(assembly, "handles-magnetic");
         let handles = project_placement_handles(&scene, &draft, &[], &config);
         assert_eq!(handles.len(), 2);
 
@@ -1103,37 +1017,29 @@ mod tests {
             },
         );
         let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
-        config.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::Magnets {
+        config.architecture = gasket_architecture(
+            GasketStyle::PoronStrip,
+            GasketCarrier::Plate,
+            PlateMode::Plated,
+            CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.2,
                 min_per_half: 4,
             },
-            tuning: Default::default(),
-            pad: Default::default(),
-            two_piece: None,
-        };
+        );
         config.closure_mounts = Some(vec![foreign_screw.clone(), active_magnet.clone()]);
 
         let (_, mounts) = mechanical_mounts(&config, Collection::Closure);
         assert_eq!(mounts.as_ref(), &[active_magnet.mount]);
 
-        config.architecture = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
-            closure: CaseClosureSpec::default_magnetic_rails(),
-            tuning: Default::default(),
-            pad: Default::default(),
-            two_piece: None,
-        };
+        config.architecture = gasket_architecture(
+            GasketStyle::PoronStrip,
+            GasketCarrier::Plate,
+            PlateMode::Plated,
+            CaseClosureSpec::default_magnetic_rails(),
+        );
         let (_, rail_mounts) = mechanical_mounts(&config, Collection::Closure);
         assert!(rail_mounts.is_empty());
     }
