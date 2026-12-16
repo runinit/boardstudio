@@ -53,6 +53,16 @@ pub struct MatrixTransformController {
     pub catalogue: Signal<Vec<PartDefinition>>,
 }
 
+fn selected_matrix_id(selected: &ScopedTreeContext) -> Option<&str> {
+    match &selected.context {
+        TreeContext::Matrix { matrix_id }
+        | TreeContext::Row { matrix_id, .. }
+        | TreeContext::Column { matrix_id, .. }
+        | TreeContext::Key { matrix_id, .. } => Some(matrix_id),
+        _ => None,
+    }
+}
+
 pub fn use_workspace_matrix_transform(
     runtime: std::rc::Rc<crate::runtime::Runtime>,
     selected: Signal<Option<ScopedTreeContext>>,
@@ -69,15 +79,10 @@ pub fn use_workspace_matrix_transform(
         .as_ref()
         .map(|s| reversible_layout(&s.document));
     let selected_context = selected.read().clone();
-    let has_matrix_selection = matches!(
-        selected_context.as_ref().map(|ctx| &ctx.context),
-        Some(
-            TreeContext::Matrix { .. }
-                | TreeContext::Row { .. }
-                | TreeContext::Column { .. }
-                | TreeContext::Key { .. }
-        )
-    );
+    let has_matrix_selection = selected_context
+        .as_ref()
+        .and_then(selected_matrix_id)
+        .is_some();
     let in_layout = store
         .is_none_or(|store| (store.workspace)() == boardstudio_web_ui_model::Workspace::Layout);
     let cached_ready =
@@ -128,13 +133,7 @@ impl MatrixTransformController {
         let selected = self.selected.as_ref()?;
         let scope = self.runtime.0.scope().filter(|s| s == &selected.scope)?;
         let snapshot = self.runtime.0.model().accepted?;
-        let matrix_id = match &selected.context {
-            TreeContext::Matrix { matrix_id }
-            | TreeContext::Row { matrix_id, .. }
-            | TreeContext::Column { matrix_id, .. }
-            | TreeContext::Key { matrix_id, .. } => matrix_id,
-            _ => return None,
-        };
+        let matrix_id = selected_matrix_id(selected)?;
         let matrix = matrix_by_id(&snapshot.document, matrix_id)?;
         let fields = transform_fields(
             &snapshot,
@@ -143,7 +142,7 @@ impl MatrixTransformController {
             matrix,
             &self.catalogue.read(),
         )?;
-        Some((matrix_id.clone(), selected.context.clone(), fields))
+        Some((matrix_id.to_owned(), selected.context.clone(), fields))
     }
 
     pub fn projection(&self) -> Option<MatrixTransformProjection> {

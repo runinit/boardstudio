@@ -425,6 +425,52 @@ fn fields_map_to_their_exact_typed_operations() {
     let swing = MatrixSplayChange::OriginSwing { world: Some(point) };
     check(&picked, SplayOriginSwingPoint, pick(), splay(1, swing));
 
+    // Changing a method preserves the parts, and replacing parts keeps the method.
+    use boardstudio_model::model::{AggregateAnchor, AggregateMethod, AnchorPart};
+    let part = |column| AnchorPart {
+        matrix_id: "other".into(),
+        row: 1,
+        column,
+    };
+    let anchored = |method, parts| MatrixAnchor {
+        matrix_id: "other".into(),
+        row: 1,
+        column: 2,
+        follow: Follow {
+            x: false,
+            ..Follow::default()
+        },
+        aggregate: Some(AggregateAnchor { method, parts }),
+    };
+    let average = AggregateMethod::Average;
+    let fields = matrix_fields(false, Some(anchored(average, vec![part(0), part(2)])));
+    let set_anchor = |anchor| EditOperation::SetMatrixAnchor {
+        matrix_id: "matrix-1".into(),
+        anchor,
+    };
+    let intersect = AggregateMethod::Intersect;
+    check(
+        &fields,
+        MatrixAnchorMethod,
+        MatrixTransformValue::AnchorMethod(intersect),
+        set_anchor(anchored(intersect, vec![part(0), part(2)])),
+    );
+    check(
+        &fields,
+        MatrixAnchorParts,
+        MatrixTransformValue::AnchorParts(vec![part(1)]),
+        set_anchor(anchored(average, vec![part(1)])),
+    );
+    assert!(
+        build(
+            &matrix,
+            &fields,
+            MatrixAnchorParts,
+            MatrixTransformValue::AnchorParts(vec![])
+        )
+        .is_err()
+    );
+
     // Detach maps to one atomic Core intent.
     let unanchored = matrix_fields(false, None);
     let detach = EditOperation::DetachMatrixAnchor {
@@ -583,6 +629,21 @@ fn key_edits_preserve_cell_and_assembly_identity() {
         empty.cells.clear();
         let cell = &disable(&empty).cells[0];
         assert_eq!((cell.row, cell.column, cell.enabled), (1, 2, false));
+
+        // Bulk edits keep earlier changes, append missing cells once and preserve metadata.
+        let mut expected = next;
+        expected.cells.push(MatrixCell {
+            row: 0,
+            column: 1,
+            ..cell.clone()
+        });
+        assert_eq!(
+            set_cells_enabled(&matrix, &[(1, 2), (0, 1), (1, 2)], false),
+            EditOperation::SetMatrix {
+                matrix: expected,
+                definitions: None
+            }
+        );
     }
 
     // key assembly sets definition and variant without losing cell state

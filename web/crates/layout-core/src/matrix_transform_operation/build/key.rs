@@ -1,6 +1,6 @@
 use super::cells::{
-    set_cell_assemblies_local, set_cell_assembly, set_cell_attached, set_cell_enabled,
-    set_cell_transform,
+    set_cell_assemblies_local, set_cell_assembly, set_cell_attached, set_cell_transform,
+    set_cells_enabled,
 };
 use crate::matrix_transform_operation::fields::{
     KeyHalfException, MatrixTransformField, MatrixTransformValue,
@@ -38,47 +38,33 @@ pub(super) fn build_key_operation(
     } = key;
     use MatrixTransformField as Field;
     use MatrixTransformValue as Value;
+    let transform =
+        |offset, rotation| Ok(set_cell_transform(matrix, row, column, offset, rotation));
+    let set_shift = |v| {
+        Ok(placement_operation(
+            &matrix.id,
+            PlacementParameter::KeyShift { row, column },
+            PlacementValue::Shift(v),
+        ))
+    };
     match (field, value) {
         (Field::DeleteSelection, Value::Bool(_)) => Ok(EditOperation::RemoveMatrixCells {
             matrix_id: matrix.id.clone(),
             cells: vec![(row, column)],
         }),
-        (Field::KeyOffsetX, Value::Number(x)) => Ok(set_cell_transform(
-            matrix,
-            row,
-            column,
-            Vec2 { x, y: offset.y },
-            None,
-        )),
-        (Field::KeyOffsetY, Value::Number(y)) => Ok(set_cell_transform(
-            matrix,
-            row,
-            column,
-            Vec2 { x: offset.x, y },
-            None,
-        )),
-        (Field::KeyShiftX, Value::Number(x)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::KeyShift { row, column },
-            PlacementValue::Shift(Vec2 { x, y: shift.y }),
-        )),
-        (Field::KeyShiftY, Value::Number(y)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::KeyShift { row, column },
-            PlacementValue::Shift(Vec2 { x: shift.x, y }),
-        )),
+        (Field::KeyOffsetX, Value::Number(x)) => transform(Vec2 { x, ..offset }, None),
+        (Field::KeyOffsetY, Value::Number(y)) => transform(Vec2 { y, ..offset }, None),
+        (Field::KeyShiftX, Value::Number(x)) => set_shift(Vec2 { x, ..shift }),
+        (Field::KeyShiftY, Value::Number(y)) => set_shift(Vec2 { y, ..shift }),
         (Field::KeyBend, Value::Number(bend)) => Ok(placement_operation(
             &matrix.id,
             PlacementParameter::KeyBend { row, column },
             PlacementValue::Bend(bend),
         )),
-        (Field::KeyRotation, Value::Number(rotation)) => Ok(set_cell_transform(
-            matrix,
-            row,
-            column,
-            offset,
-            Some(rotation),
-        )),
+        (Field::KeyRotation, Value::Number(rotation)) => transform(offset, Some(rotation)),
+        (Field::KeyTransformReset, Value::CellTransform { offset, rotation }) => {
+            transform(offset, Some(rotation))
+        }
         (Field::KeyAttached, Value::Attached(next_list)) => Ok(set_cell_attached(
             matrix,
             row,
@@ -97,7 +83,7 @@ pub(super) fn build_key_operation(
             Ok(set_cell_assemblies_local(matrix, row, column, local))
         }
         (Field::KeyEnabled, Value::Bool(enabled)) => {
-            Ok(set_cell_enabled(matrix, row, column, enabled))
+            Ok(set_cells_enabled(matrix, &[(row, column)], enabled))
         }
         (Field::KeyOmit, Value::Bool(omit)) => {
             let Some(exception) = half_exception else {
@@ -136,9 +122,6 @@ pub(super) fn build_key_operation(
                 },
             })
         }
-        (Field::KeyTransformReset, Value::CellTransform { offset, rotation }) => Ok(
-            set_cell_transform(matrix, row, column, offset, Some(rotation)),
-        ),
-        _ => Err("This transform field no longer matches the selected matrix context.".into()),
+        _ => Err(super::FIELD_MISMATCH.into()),
     }
 }

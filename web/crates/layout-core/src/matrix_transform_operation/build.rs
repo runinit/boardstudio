@@ -10,6 +10,17 @@ use boardstudio_model::model::{EditOperation, Matrix, MatrixSplayAffect};
 pub use cells::set_cells_enabled;
 pub(crate) use row_column::set_splay;
 
+const FIELD_MISMATCH: &str = "This transform field no longer matches the selected matrix context.";
+
+fn edit_matrix(matrix: &Matrix, update: impl FnOnce(&mut Matrix)) -> EditOperation {
+    let mut next = matrix.clone();
+    update(&mut next);
+    EditOperation::SetMatrix {
+        matrix: next,
+        definitions: None,
+    }
+}
+
 pub fn build_operation(
     matrix: &Matrix,
     fields: &MatrixTransformFields,

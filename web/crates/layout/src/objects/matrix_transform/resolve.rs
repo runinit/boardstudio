@@ -95,7 +95,7 @@ pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
         let Some(fields) = transform_fields(accepted, &board_id, &context, matrix, &[]) else {
             return Resolution::Retire("The selected row, column or key no longer exists.".into());
         };
-        let op = match build_operation(matrix, &fields, field, value.clone(), affect.clone()) {
+        let mut op = match build_operation(matrix, &fields, field, value.clone(), affect.clone()) {
             Ok(op) => op,
             Err(msg) => return Resolution::Retire(msg),
         };
@@ -117,15 +117,11 @@ pub(super) fn edit_resolver(spec: EditSpec) -> EditResolver {
                     .into(),
             );
         }
-        let op = match op {
-            EditOperation::SetMatrix { matrix, .. } if !missing.is_empty() => {
-                EditOperation::SetMatrix {
-                    matrix,
-                    definitions: Some(missing),
-                }
-            }
-            other => other,
-        };
+        if let EditOperation::SetMatrix { definitions, .. } = &mut op
+            && !missing.is_empty()
+        {
+            *definitions = Some(missing);
+        }
         Resolution::submit(vec![matrix.id.clone()], op)
     })
 }
@@ -178,11 +174,12 @@ pub(super) fn transform_fields(
             }
         }
         TreeContext::Key { row, column, .. } => {
-            let member = scene_cell_in(scene()?, *row, *column)
-                .and_then(|c| c.member_id.clone())
-                .or_else(|| {
-                    key_half_exception_omitted(doc, &matrix.id, *row, *column).map(|e| e.mirror_id)
-                });
+            let member =
+                scene_cell_in(scene()?, *row, *column).and_then(|c| c.member_id.as_deref());
+            let half_exception = match member {
+                Some(id) => key_half_exception(doc, id),
+                None => key_half_exception_omitted(doc, &matrix.id, *row, *column),
+            };
             let cell = matrix
                 .cells
                 .iter()
@@ -195,17 +192,14 @@ pub(super) fn transform_fields(
                 .definitions
                 .iter()
                 .chain(catalogue)
-                .filter(|d| seen.insert(d.id.clone()))
+                .filter(|d| seen.insert(d.id.as_str()))
                 .cloned()
                 .collect();
             let assemblies = cell
-                .map(|c| {
-                    c.assemblies
-                        .iter()
-                        .map(|a| (a.id.clone(), a.definition_id.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
+                .into_iter()
+                .flat_map(|c| &c.assemblies)
+                .map(|a| (a.id.clone(), a.definition_id.clone()))
+                .collect();
             F::Key {
                 row: *row,
                 column: *column,
@@ -223,7 +217,7 @@ pub(super) fn transform_fields(
                 rotation: cell.and_then(|c| c.rotation).unwrap_or(0.0),
                 shift: cell.and_then(|c| c.shift).unwrap_or(z),
                 bend: cell.and_then(|c| c.bend).unwrap_or(0.0),
-                half_exception: member.as_deref().and_then(|m| key_half_exception(doc, m)),
+                half_exception,
             }
         }
         _ => return None,

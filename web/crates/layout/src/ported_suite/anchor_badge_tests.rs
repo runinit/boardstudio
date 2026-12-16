@@ -7,8 +7,10 @@ use super::{
 };
 use crate::anchor_badge::AnchorBadge;
 use crate::objects::TreeContext;
+use crate::runtime::Runtime;
 use boardstudio_model::model::{EditOperation, ProjectDoc};
 use serde_json::json;
+use std::rc::Rc;
 
 const MATRIX: &str = "main";
 const ROWS: u32 = 2;
@@ -28,7 +30,7 @@ fn base() -> ProjectDoc {
 }
 
 /// A ROWS x COLUMNS matrix. `extra` replaces top-level matrix fields.
-fn matrix_json(extra: serde_json::Value) -> serde_json::Value {
+fn open_matrix(extra: serde_json::Value) -> Rc<Runtime> {
     let mut matrix = json!({
         "id": MATRIX, "rows": ROWS, "columns": COLUMNS,
         "pitch": { "x": 19.0, "y": 19.0 }, "origin": { "x": 0.0, "y": 0.0 },
@@ -37,20 +39,30 @@ fn matrix_json(extra: serde_json::Value) -> serde_json::Value {
     for (key, value) in extra.as_object().into_iter().flatten() {
         matrix[key] = value.clone();
     }
-    matrix
-}
-
-fn set_matrix(extra: serde_json::Value) -> EditOperation {
-    EditOperation::SetMatrix {
-        matrix: serde_json::from_value(matrix_json(extra)).expect("fixture matrix parses"),
+    let runtime = open_runtime(base());
+    let operation = EditOperation::SetMatrix {
+        matrix: serde_json::from_value(matrix).expect("fixture matrix parses"),
         definitions: None,
-    }
+    };
+    submit(&runtime, operation, "set-matrix");
+    runtime
 }
 
 fn mount() -> SelectionHarness {
-    let runtime = open_runtime(base());
-    submit(&runtime, set_matrix(json!({})), "set-matrix");
-    select_harness(runtime)
+    select_harness(open_matrix(json!({})))
+}
+
+fn replace_document(runtime: &Rc<Runtime>, edit: impl FnOnce(&mut ProjectDoc)) {
+    let accepted = runtime.model().accepted.expect("accepted document");
+    let mut document = (*accepted.document).clone();
+    edit(&mut document);
+    submit(
+        runtime,
+        EditOperation::ReplaceDocument {
+            document: Box::new(document),
+        },
+        "replace",
+    );
 }
 
 /// The `(row, column)` behind every badge-target member id.
@@ -107,24 +119,16 @@ fn column_selection_badges_the_previous_column_it_carries() {
 /// rotation"), and the key keeps the violet dashed target.
 #[test]
 fn anchored_matrix_badges_its_anchor_key() {
-    let runtime = open_runtime(base());
-    submit(&runtime, set_matrix(json!({})), "set-matrix");
-    let accepted = runtime.model().accepted.expect("accepted document");
-    let mut document = (*accepted.document).clone();
-    document.layouts.push(
-        serde_json::from_value(
-            json!({ "id": "layout", "name": "Layout", "boardId": "board",
-            "matrixIds": ["main"], "partIds": [] }),
-        )
-        .unwrap(),
-    );
-    submit(
-        &runtime,
-        EditOperation::ReplaceDocument {
-            document: Box::new(document),
-        },
-        "replace",
-    );
+    let runtime = open_matrix(json!({}));
+    replace_document(&runtime, |document| {
+        document.layouts.push(
+            serde_json::from_value(
+                json!({ "id": "layout", "name": "Layout", "boardId": "board",
+                "matrixIds": ["main"], "partIds": [] }),
+            )
+            .unwrap(),
+        );
+    });
     submit(
         &runtime,
         EditOperation::AddAnchoredMatrix {
@@ -182,22 +186,10 @@ fn key_selection_badges_the_key_below_it() {
 /// target, which wins over dimming like the selection does.
 #[test]
 fn badge_draws_on_the_dimmed_half() {
-    let runtime = open_runtime(base());
-    submit(
-        &runtime,
-        set_matrix(json!({"rows": 2, "columns": 2, "origin": {"x": -40.0, "y": 0.0}})),
-        "set-matrix",
-    );
-    let accepted = runtime.model().accepted.expect("accepted document");
-    let mut document = (*accepted.document).clone();
-    super::same_board_pair(&mut document, ["left", "right"], MATRIX, &[], 0.0);
-    submit(
-        &runtime,
-        EditOperation::ReplaceDocument {
-            document: Box::new(document),
-        },
-        "replace",
-    );
+    let runtime = open_matrix(json!({"rows": 2, "columns": 2, "origin": {"x": -40.0, "y": 0.0}}));
+    replace_document(&runtime, |document| {
+        super::same_board_pair(document, ["left", "right"], MATRIX, &[], 0.0);
+    });
     let harness = select_harness(runtime);
     let context = TreeContext::Key {
         matrix_id: "mirror_70616972_main".into(),

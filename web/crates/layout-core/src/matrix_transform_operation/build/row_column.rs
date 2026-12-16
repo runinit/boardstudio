@@ -1,6 +1,9 @@
-use crate::matrix_transform_operation::fields::{MatrixTransformField, MatrixTransformValue};
+use crate::matrix_transform_operation::fields::{
+    MatrixTransformField as Field, MatrixTransformValue as Value,
+};
 use crate::matrix_transform_operation::placement::{
-    PlacementParameter, PlacementValue, convert_offset_operation, placement_operation,
+    PlacementParameter as Parameter, PlacementValue as Placement, convert_offset_operation,
+    placement_operation,
 };
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixSplayAffect, MatrixSplayChange, Vec2, convert_offset_available,
@@ -11,52 +14,29 @@ pub(super) fn build_row_operation(
     row: u32,
     offset: Vec2,
     shift: Vec2,
-    field: MatrixTransformField,
-    value: MatrixTransformValue,
+    field: Field,
+    value: Value,
 ) -> Result<EditOperation, String> {
-    use MatrixTransformField as Field;
-    use MatrixTransformValue as Value;
+    let place = |parameter, value| Ok(placement_operation(&matrix.id, parameter, value));
+    let set_offset = |v| place(Parameter::RowOffset { row }, Placement::Offset(v));
+    let set_shift = |v| place(Parameter::RowShift { row }, Placement::Shift(v));
     match (field, value) {
         (Field::DeleteSelection, Value::Bool(_)) => Ok(EditOperation::RemoveMatrixRow {
             matrix_id: matrix.id.clone(),
             row,
         }),
-        (Field::RowOffsetX, Value::Number(x)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::RowOffset { row },
-            PlacementValue::Offset(Vec2 { x, y: offset.y }),
-        )),
-        (Field::RowOffsetY, Value::Number(y)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::RowOffset { row },
-            PlacementValue::Offset(Vec2 { x: offset.x, y }),
-        )),
-        (Field::RowOffsetReset, Value::Offset(next_offset)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::RowOffset { row },
-            PlacementValue::Offset(next_offset),
-        )),
-        (Field::RowShiftX, Value::Number(x)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::RowShift { row },
-            PlacementValue::Shift(Vec2 { x, y: shift.y }),
-        )),
-        (Field::RowShiftY, Value::Number(y)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::RowShift { row },
-            PlacementValue::Shift(Vec2 { x: shift.x, y }),
-        )),
-        (Field::RowBend, Value::Number(bend)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::RowBend { row },
-            PlacementValue::Bend(bend),
-        )),
-        (Field::RowPadding, Value::Number(padding)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::RowPadding { row },
-            PlacementValue::Padding(padding),
-        )),
-        _ => Err("This transform field no longer matches the selected matrix context.".into()),
+        (Field::RowOffsetX, Value::Number(x)) => set_offset(Vec2 { x, ..offset }),
+        (Field::RowOffsetY, Value::Number(y)) => set_offset(Vec2 { y, ..offset }),
+        (Field::RowOffsetReset, Value::Offset(next)) => set_offset(next),
+        (Field::RowShiftX, Value::Number(x)) => set_shift(Vec2 { x, ..shift }),
+        (Field::RowShiftY, Value::Number(y)) => set_shift(Vec2 { y, ..shift }),
+        (Field::RowBend, Value::Number(bend)) => {
+            place(Parameter::RowBend { row }, Placement::Bend(bend))
+        }
+        (Field::RowPadding, Value::Number(padding)) => {
+            place(Parameter::RowPadding { row }, Placement::Padding(padding))
+        }
+        _ => Err(super::FIELD_MISMATCH.into()),
     }
 }
 
@@ -65,89 +45,46 @@ pub(super) fn build_column_operation(
     column: u32,
     offset: Vec2,
     splay_origin: Vec2,
-    field: MatrixTransformField,
-    value: MatrixTransformValue,
+    field: Field,
+    value: Value,
     affect: MatrixSplayAffect,
 ) -> Result<EditOperation, String> {
-    use MatrixTransformField as Field;
-    use MatrixTransformValue as Value;
+    let place = |parameter, value| Ok(placement_operation(&matrix.id, parameter, value));
+    let set_offset = |v| place(Parameter::ColumnOffset { column }, Placement::Offset(v));
+    let splay = |change| Ok(set_splay(matrix, column, change));
+    let origin = |world| splay(MatrixSplayChange::Origin { world });
     match (field, value) {
         (Field::DeleteSelection, Value::Bool(_)) => Ok(EditOperation::RemoveMatrixColumn {
             matrix_id: matrix.id.clone(),
             column,
         }),
-        (Field::ColumnOffsetX, Value::Number(x)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::ColumnOffset { column },
-            PlacementValue::Offset(Vec2 { x, y: offset.y }),
-        )),
-        (Field::ColumnOffsetY, Value::Number(y)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::ColumnOffset { column },
-            PlacementValue::Offset(Vec2 { x: offset.x, y }),
-        )),
-        (Field::ColumnOffsetReset, Value::Offset(next_offset)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::ColumnOffset { column },
-            PlacementValue::Offset(next_offset),
-        )),
+        (Field::ColumnOffsetX, Value::Number(x)) => set_offset(Vec2 { x, ..offset }),
+        (Field::ColumnOffsetY, Value::Number(y)) => set_offset(Vec2 { y, ..offset }),
+        (Field::ColumnOffsetReset, Value::Offset(next)) => set_offset(next),
         (Field::ColumnOffsetConvert, _) => {
             convert_offset_available(matrix, column)?;
             Ok(convert_offset_operation(&matrix.id, column))
         }
-        (Field::ColumnStagger, Value::Number(stagger)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::Stagger { column },
-            PlacementValue::Stagger(stagger),
-        )),
-        (Field::ColumnSpread, Value::Number(spread)) => Ok(placement_operation(
-            &matrix.id,
-            PlacementParameter::ColumnSpread { column },
-            PlacementValue::Spread(spread),
-        )),
-        (Field::ColumnSplay, Value::Number(angle)) => Ok(set_splay(
-            matrix,
-            column,
-            MatrixSplayChange::Angle { angle, affect },
-        )),
-        (Field::SplayOriginMode, Value::OriginMode(custom)) => Ok(set_splay(
-            matrix,
-            column,
-            MatrixSplayChange::Origin {
-                world: custom.then_some(splay_origin),
-            },
-        )),
-        (Field::SplayOriginX, Value::Number(x)) => Ok(set_splay(
-            matrix,
-            column,
-            MatrixSplayChange::Origin {
-                world: Some(Vec2 {
-                    x,
-                    y: splay_origin.y,
-                }),
-            },
-        )),
-        (Field::SplayOriginY, Value::Number(y)) => Ok(set_splay(
-            matrix,
-            column,
-            MatrixSplayChange::Origin {
-                world: Some(Vec2 {
-                    x: splay_origin.x,
-                    y,
-                }),
-            },
-        )),
-        (Field::SplayOriginPoint, Value::Point(point)) => Ok(set_splay(
-            matrix,
-            column,
-            MatrixSplayChange::Origin { world: Some(point) },
-        )),
-        (Field::SplayOriginSwingPoint, Value::Point(point)) => Ok(set_splay(
-            matrix,
-            column,
-            MatrixSplayChange::OriginSwing { world: Some(point) },
-        )),
-        _ => Err("This transform field no longer matches the selected matrix context.".into()),
+        (Field::ColumnStagger, Value::Number(stagger)) => {
+            place(Parameter::Stagger { column }, Placement::Stagger(stagger))
+        }
+        (Field::ColumnSpread, Value::Number(spread)) => place(
+            Parameter::ColumnSpread { column },
+            Placement::Spread(spread),
+        ),
+        (Field::ColumnSplay, Value::Number(angle)) => {
+            splay(MatrixSplayChange::Angle { angle, affect })
+        }
+        (Field::SplayOriginMode, Value::OriginMode(custom)) => {
+            origin(custom.then_some(splay_origin))
+        }
+        (Field::SplayOriginX, Value::Number(x)) => origin(Some(Vec2 { x, ..splay_origin })),
+        (Field::SplayOriginY, Value::Number(y)) => origin(Some(Vec2 { y, ..splay_origin })),
+        (Field::SplayOriginPoint, Value::Point(point)) => origin(Some(point)),
+        (Field::SplayOriginSwingPoint, Value::Point(point)) => {
+            splay(MatrixSplayChange::OriginSwing { world: Some(point) })
+        }
+        _ => Err(super::FIELD_MISMATCH.into()),
     }
 }
 

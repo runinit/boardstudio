@@ -1,21 +1,14 @@
+use super::edit_matrix;
 use boardstudio_model::model::{EditOperation, Matrix, MatrixCell, Vec2};
 
-pub(super) fn set_matrix(matrix: Matrix) -> EditOperation {
-    EditOperation::SetMatrix {
-        matrix,
-        definitions: None,
-    }
-}
-
-fn edit_cell(
-    matrix: &Matrix,
+fn update_cell(
+    matrix: &mut Matrix,
     row: u32,
     column: u32,
     create: bool,
     update: impl FnOnce(&mut MatrixCell),
-) -> EditOperation {
-    let mut next = matrix.clone();
-    if let Some(cell) = next
+) {
+    if let Some(cell) = matrix
         .cells
         .iter_mut()
         .find(|cell| cell.row == row && cell.column == column)
@@ -37,31 +30,28 @@ fn edit_cell(
             assemblies_local: None,
         };
         update(&mut cell);
-        next.cells.push(cell);
+        matrix.cells.push(cell);
     }
-    set_matrix(next)
 }
 
 pub fn set_cells_enabled(matrix: &Matrix, cells: &[(u32, u32)], enabled: bool) -> EditOperation {
-    let mut next = matrix.clone();
-    for &(row, column) in cells {
-        if let EditOperation::SetMatrix {
-            matrix: updated, ..
-        } = edit_cell(&next, row, column, true, |cell| cell.enabled = enabled)
-        {
-            next = updated;
+    edit_matrix(matrix, |next| {
+        for &(row, column) in cells {
+            update_cell(next, row, column, true, |cell| cell.enabled = enabled);
         }
-    }
-    set_matrix(next)
+    })
 }
 
-pub(super) fn set_cell_enabled(
+fn edit_cell(
     matrix: &Matrix,
     row: u32,
     column: u32,
-    enabled: bool,
+    create: bool,
+    update: impl FnOnce(&mut MatrixCell),
 ) -> EditOperation {
-    edit_cell(matrix, row, column, true, |cell| cell.enabled = enabled)
+    edit_matrix(matrix, |next| {
+        update_cell(next, row, column, create, update)
+    })
 }
 
 /// Only a linked mirror target keeps an assembly edit local to its key, like the reference

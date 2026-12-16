@@ -1,4 +1,4 @@
-use boardstudio_model::model::{EditOperation, ProjectDoc, Vec2};
+use boardstudio_model::model::{EditOperation, MatrixPlacementChange, Position, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::tree::TreeContext;
 
@@ -12,45 +12,35 @@ pub fn make_edit(
     moving_ids: &[String],
     delta: Vec2,
 ) -> Option<(EditOperation, Vec<String>)> {
+    let place = |id: &str, change| {
+        let matrix = crate::matrix_by_id(document, id)?;
+        Some((
+            EditOperation::SetMatrixPlacement {
+                matrix_id: matrix.id.clone(),
+                change,
+            },
+            vec![matrix.id.clone()],
+        ))
+    };
     match context {
-        TreeContext::Matrix { matrix_id } => {
-            document
-                .matrices
-                .iter()
-                .find(|matrix| matrix.id == *matrix_id)?;
-            Some((
-                EditOperation::SetMatrixPlacement {
-                    matrix_id: matrix_id.clone(),
-                    change: boardstudio_model::model::MatrixPlacementChange::MatrixTranslation {
-                        delta,
-                    },
-                },
-                vec![matrix_id.clone()],
-            ))
-        }
-        TreeContext::Column { matrix_id, column } => {
-            document
-                .matrices
-                .iter()
-                .find(|matrix| matrix.id == *matrix_id)?;
-            Some((
-                EditOperation::SetMatrixPlacement {
-                    matrix_id: matrix_id.clone(),
-                    change: boardstudio_model::model::MatrixPlacementChange::ColumnTranslation {
-                        column: *column,
-                        delta,
-                    },
-                },
-                vec![matrix_id.clone()],
-            ))
-        }
+        TreeContext::Matrix { matrix_id } => place(
+            matrix_id,
+            MatrixPlacementChange::MatrixTranslation { delta },
+        ),
+        TreeContext::Column { matrix_id, column } => place(
+            matrix_id,
+            MatrixPlacementChange::ColumnTranslation {
+                column: *column,
+                delta,
+            },
+        ),
         TreeContext::Row { .. } => None,
         TreeContext::Key { .. } | TreeContext::Component { .. } => {
             let positions = moving_ids
                 .iter()
                 .map(|id| {
                     let part = document.parts.iter().find(|part| part.id == *id)?;
-                    Some(boardstudio_model::model::Position {
+                    Some(Position {
                         id: id.clone(),
                         at: Vec2 {
                             x: part.pose.at.x + delta.x,
@@ -74,8 +64,7 @@ pub fn make_edit(
 pub(crate) mod tests {
     use super::*;
     use boardstudio_model::model::{
-        Board, Layout, Matrix, MatrixCell, MatrixPlacementChange, OutlineFeature, OutlineSettings,
-        Part, Pose2, Side,
+        Board, Layout, Matrix, MatrixCell, OutlineFeature, OutlineSettings, Part, Pose2, Side,
     };
 
     #[test]
@@ -177,12 +166,12 @@ pub(crate) mod tests {
             row_layout: vec![],
             column_layout: vec![],
             anchor: None,
-            cells: vec![
-                MatrixCell {
+            cells: [0, 1]
+                .map(|row| MatrixCell {
                     shift: None,
                     bend: None,
                     deleted: false,
-                    row: 0,
+                    row,
                     column: 0,
                     enabled: true,
                     definition_id: None,
@@ -191,22 +180,8 @@ pub(crate) mod tests {
                     rotation: None,
                     assemblies: vec![],
                     assemblies_local: None,
-                },
-                MatrixCell {
-                    shift: None,
-                    bend: None,
-                    deleted: false,
-                    row: 1,
-                    column: 0,
-                    enabled: true,
-                    definition_id: None,
-                    variant: None,
-                    offset: None,
-                    rotation: None,
-                    assemblies: vec![],
-                    assemblies_local: None,
-                },
-            ],
+                })
+                .into(),
         });
         document.layouts.push(Layout {
             id: "layout".into(),
@@ -219,36 +194,6 @@ pub(crate) mod tests {
         document
     }
 
-    /// The Core operation family `make_edit` submits for each alignable context.
-    #[derive(Debug, PartialEq)]
-    enum EditFamily {
-        ColumnTranslation,
-        MatrixTranslation,
-        None,
-        MoveParts,
-    }
-
-    fn edit_family(edit: &Option<(EditOperation, Vec<String>)>) -> EditFamily {
-        match edit {
-            Some((
-                EditOperation::SetMatrixPlacement {
-                    change: MatrixPlacementChange::ColumnTranslation { .. },
-                    ..
-                },
-                _,
-            )) => EditFamily::ColumnTranslation,
-            Some((
-                EditOperation::SetMatrixPlacement {
-                    change: MatrixPlacementChange::MatrixTranslation { .. },
-                    ..
-                },
-                _,
-            )) => EditFamily::MatrixTranslation,
-            Some((EditOperation::MoveParts { .. }, _)) => EditFamily::MoveParts,
-            _ => EditFamily::None,
-        }
-    }
-
     /// Ticket 22: the Align consumer submits Core's exact edits, never client
     /// column offsets. Column goes through `ColumnTranslation`, Matrix through its
     /// frame, Row stays unavailable, and keys keep the `MoveParts` pose route.
@@ -256,73 +201,57 @@ pub(crate) mod tests {
     fn align_submits_the_exact_core_edits() {
         let document = bent_column_document();
         let delta = Vec2 { x: -3.0, y: 1.5 };
-        let moving = vec!["matrix/m/r0c0".into(), "matrix/m/r1c0".into()];
-        // (context, moving subset, expected Core operation family).
-        let cases: Vec<(TreeContext, Vec<String>, EditFamily)> = vec![
-            (
-                TreeContext::Column {
-                    matrix_id: "m".into(),
-                    column: 0,
-                },
-                moving.clone(),
-                EditFamily::ColumnTranslation,
-            ),
-            (
-                TreeContext::Matrix {
-                    matrix_id: "m".into(),
-                },
-                moving.clone(),
-                EditFamily::MatrixTranslation,
-            ),
-            (
-                TreeContext::Row {
-                    matrix_id: "m".into(),
-                    row: 0,
-                },
-                moving.clone(),
-                EditFamily::None,
-            ),
-            (
-                TreeContext::Key {
-                    matrix_id: "m".into(),
-                    row: 0,
-                    column: 0,
-                },
-                moving[..1].to_vec(),
-                EditFamily::MoveParts,
-            ),
-        ];
-        for (context, moving, expected) in &cases {
-            let edit = make_edit(&document, context, moving, delta);
-            assert_eq!(
-                edit_family(&edit),
-                *expected,
-                "{context:?} must route through {expected:?}, got {edit:?}"
-            );
-        }
-        // A bent column must Align rigidly with its exact translation and target.
-        match make_edit(&document, &cases[0].0, &cases[0].1, delta) {
+        let moving = ["matrix/m/r0c0".into(), "matrix/m/r1c0".into()];
+        let matrix_id = "m".to_owned();
+        let placement = |change| {
             Some((
                 EditOperation::SetMatrixPlacement {
-                    matrix_id,
-                    change: MatrixPlacementChange::ColumnTranslation { column, delta },
+                    matrix_id: "m".into(),
+                    change,
                 },
-                targets,
-            )) => {
-                assert_eq!(matrix_id, "m");
-                assert_eq!(column, 0);
-                assert_eq!(delta, Vec2 { x: -3.0, y: 1.5 });
-                assert_eq!(targets, vec!["m".to_owned()]);
-            }
-            other => panic!("a bent column must Align rigidly, got {other:?}"),
-        }
+                vec!["m".to_owned()],
+            ))
+        };
+        // A bent column must Align rigidly with its exact translation and target.
+        let column = TreeContext::Column {
+            matrix_id: matrix_id.clone(),
+            column: 0,
+        };
+        assert_eq!(
+            make_edit(&document, &column, &moving, delta),
+            placement(MatrixPlacementChange::ColumnTranslation {
+                column: 0,
+                delta: Vec2 { x: -3.0, y: 1.5 }
+            })
+        );
+        let matrix = TreeContext::Matrix {
+            matrix_id: matrix_id.clone(),
+        };
+        assert_eq!(
+            make_edit(&document, &matrix, &moving, delta),
+            placement(MatrixPlacementChange::MatrixTranslation { delta })
+        );
+        let row = TreeContext::Row {
+            matrix_id: matrix_id.clone(),
+            row: 0,
+        };
+        assert_eq!(make_edit(&document, &row, &moving, delta), None);
         // Keys keep the MoveParts pose route with the exact translated pose.
-        match make_edit(&document, &cases[3].0, &cases[3].1, delta) {
-            Some((EditOperation::MoveParts { positions }, _)) => {
-                assert_eq!(positions.len(), 1);
-                assert_eq!(positions[0].at, Vec2 { x: -3.0, y: 1.5 });
-            }
-            other => panic!("keys keep the MoveParts pose route, got {other:?}"),
-        }
+        let key = TreeContext::Key {
+            matrix_id,
+            row: 0,
+            column: 0,
+        };
+        let positions = vec![Position {
+            id: "matrix/m/r0c0".into(),
+            at: Vec2 { x: -3.0, y: 1.5 },
+        }];
+        assert_eq!(
+            make_edit(&document, &key, &moving[..1], delta),
+            Some((
+                EditOperation::MoveParts { positions },
+                vec!["matrix/m/r0c0".into()]
+            ))
+        );
     }
 }
