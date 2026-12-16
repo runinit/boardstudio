@@ -203,3 +203,9 @@ Worker and page WASM, scoped quick (1,098 native passes, one skip and 51 browser
 The slider and stage shared the workspace controller. The viewport rejected the overlay as a loading draft because exact CAD had the same token. Case now identifies the overlay and the viewport checks that its exact base is still retained. The extended draft test failed before the fix. All 409 Case and shared UI tests passed with unchanged discovery.
 
 Mounted `patchBodies` accepted every position float from the changed Skirt drop and Sandwich top height meshes before commit. Escape restored the original scene, Enter saved one revision, exact CAD took over and one Undo restored each fixture. This fix adds 8 production lines, 15 tests and support, 0 scripts, 23 total, separate from D2 savings. See `.evidence/reduction-11eae8aed/d2-preview-8001f1279/`.
+
+## D3 renderer edge reuse from `a6078b930`
+
+`6302e6efa` shared the unbatched upload check and transfer of compatible feature edges. Full scenes consume the last matching candidate once. Patches keep slot order. Across 16 submissions per path, edge endpoints and GPU reuse matched the base with 11 mesh and 9 edge uploads per test body. Net code was −12 production, 0 tests and support, 0 scripts, −12 total.
+
+All 492 native and 39 renderer Chrome IDs matched and passed. Three mutations before and nine after failed as intended, restored exactly and passed on rerun. Scoped quick and 49 mounted Case checkpoints passed. Both sliders delivered changed worker positions through `patchBodies` before commit and preserved Escape, single-revision Enter, exact takeover and Undo. Logs are in `.evidence/reduction-11eae8aed/d3-a6078b930/`.
