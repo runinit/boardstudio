@@ -228,30 +228,8 @@ pub struct HardwarePlacementView {
     pub diff: PlacementDiffSummary,
     pub stale: Option<PlacementStaleReason>,
     pub error: Option<String>,
-    /// Authoritative commit eligibility block reason from
-    /// [`PlacementDraftSession::commit_block_reason`], kept in sync with
-    /// Apply-time validation across pair-syncable pin/remove/partner checks.
-    pub block_reason: Option<String>,
-}
-
-impl HardwarePlacementView {
-    /// Only red rows (or blocked/incomplete battery states or commit-level
-    /// pair blockers) for items this draft affects block Apply: an obstruction
-    /// already in the saved design (an always-pinned battery, say) must not
-    /// hold up an unrelated edit. Its row and summary still show.
-    pub fn can_apply(&self) -> bool {
-        let battery_touched = self.diff.affects(BATTERY_ITEM_ID);
-        self.stale.is_none()
-            && self.block_reason.is_none()
-            && !self
-                .blockers
-                .iter()
-                .any(|row| row.blocked && self.diff.affects(&row.item_id))
-            && !self
-                .battery_summary
-                .as_ref()
-                .is_some_and(|summary| (summary.blocked || summary.incomplete) && battery_touched)
-    }
+    /// Presentation only. Submission validates the current session again.
+    pub can_apply: bool,
 }
 
 #[component]
@@ -921,44 +899,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_requires_a_fresh_unblocked_draft() {
-        let row = PlacementBlockerRow {
-            item_id: "a".into(),
-            half: PlacementHalf::Left,
-            at: Vec2::default(),
-            near: false,
-            qualitative: false,
-            kind: PlacementObstacleKind::Switch,
-            blocker_id: "sw1".into(),
-            location: "Closure screw at 0.0, 0.0".into(),
-            label: "Switch".into(),
-            deficit_mm: 0.2,
-            blocked: false,
-        };
-        let mut view = HardwarePlacementView {
-            blockers: Rc::from([row.clone()]),
-            ..Default::default()
-        };
-        assert!(view.can_apply());
-        view.stale = Some(stale_reason(false));
-        assert!(!view.can_apply());
-        view.stale = None;
-        view.blockers = Rc::from([PlacementBlockerRow {
-            blocked: true,
-            ..row
-        }]);
-        // A red row the draft did not touch (pre-existing obstruction) still
-        // shows but leaves Apply available for unrelated edits.
-        view.diff.moved = vec!["b".into()];
-        assert!(view.can_apply());
-        view.diff.moved = vec!["a".into()];
-        assert!(!view.can_apply());
-        view.diff.moved.clear();
-        view.diff.added = vec!["a".into()];
-        assert!(!view.can_apply());
-    }
-
-    #[test]
     fn arrows_nudge_fine_and_shift_arrows_nudge_coarse() {
         assert_eq!(
             nudge_for_key(&Key::ArrowLeft, false),
@@ -1006,7 +946,7 @@ mod tests {
             },
             stale: Some(stale_reason(true)),
             error: None,
-            block_reason: None,
+            can_apply: false,
             ..Default::default()
         }
     }
@@ -1313,91 +1253,6 @@ mod tests {
             ) {
                 assert!(!detail.contains("Overlaps"), "{detail}");
             }
-        }
-    }
-
-    #[test]
-    fn apply_withholds_blocked_or_incomplete_moved_battery_without_blocking_unrelated_edits() {
-        let blocked_battery = BatteryPlacementSummary {
-            status_label: "Mount M3 blocks cell · move battery".into(),
-            detail_lines: vec!["Mount M3 overlaps battery or cable corridor.".into()],
-            tone: StatusBadgeTone::Blocked,
-            blocked: true,
-            incomplete: false,
-        };
-        let checking_battery = BatteryPlacementSummary {
-            status_label: "Checking fit".into(),
-            detail_lines: vec!["Checking battery fit.".into()],
-            tone: StatusBadgeTone::Warn,
-            blocked: false,
-            incomplete: true,
-        };
-        let fitting_battery = BatteryPlacementSummary {
-            status_label: "Below SW9 · fits in wedge · 18.4 mm".into(),
-            detail_lines: vec!["Recessed in underside wedge below SW9.".into()],
-            tone: StatusBadgeTone::Ready,
-            blocked: false,
-            incomplete: false,
-        };
-
-        let cases = [
-            // Pre-existing untouched blocked battery does not block unrelated mount edit.
-            (
-                Some(blocked_battery.clone()),
-                vec!["m1"],
-                vec![],
-                None,
-                true,
-            ),
-            // Moving or adding a blocked battery withholds Apply.
-            (Some(blocked_battery), vec!["battery"], vec![], None, false),
-            // Incomplete fit check on a moved/added battery withholds Apply.
-            (
-                Some(checking_battery.clone()),
-                vec!["battery"],
-                vec![],
-                None,
-                false,
-            ),
-            (
-                Some(checking_battery.clone()),
-                vec![],
-                vec!["battery"],
-                None,
-                false,
-            ),
-            // Untouched incomplete battery does not block unrelated mount edit.
-            (Some(checking_battery), vec!["m1"], vec![], None, true),
-            // Valid moved battery allows Apply.
-            (
-                Some(fitting_battery.clone()),
-                vec!["battery"],
-                vec![],
-                None,
-                true,
-            ),
-            // Stale session always withholds Apply.
-            (
-                Some(fitting_battery),
-                vec!["battery"],
-                vec![],
-                Some(stale_reason(true)),
-                false,
-            ),
-        ];
-
-        for (summary, moved, added, stale, expected) in cases {
-            let view = HardwarePlacementView {
-                battery_summary: summary,
-                diff: PlacementDiffSummary {
-                    moved: moved.into_iter().map(str::to_owned).collect(),
-                    added: added.into_iter().map(str::to_owned).collect(),
-                    ..Default::default()
-                },
-                stale,
-                ..Default::default()
-            };
-            assert_eq!(view.can_apply(), expected);
         }
     }
 

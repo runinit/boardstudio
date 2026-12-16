@@ -1665,6 +1665,92 @@ fn instant_battery_commit_rejects_blocked_and_incomplete_fit_while_restoring_vie
 }
 
 #[test]
+fn affected_battery_id_without_a_cell_still_requires_a_fit() {
+    // A mount can carry the reserved item id without supplying a battery summary.
+    let mut doc = placement_test_doc();
+    doc.mechanical.as_mut().unwrap().mounts[0].id = "battery".into();
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let (mut dom, controller, _, review) = mount_placement_view_dom();
+    controller
+        .enter(&runtime, &scope, 0, None, None, None)
+        .unwrap();
+    controller
+        .set_item_position("battery", Vec2 { x: 21.0, y: 20.0 })
+        .unwrap();
+    dom.render_immediate_to_vec();
+    let view = review().unwrap();
+    assert!(view.diff.affects("battery"));
+    assert!(view.battery_summary.is_none());
+    assert!(!view.can_apply);
+    assert!(
+        controller
+            .apply(&runtime, None, None, None)
+            .unwrap_err()
+            .contains("incomplete")
+    );
+}
+
+#[test]
+fn apply_distinguishes_added_and_moved_conflicts_from_amber_and_untouched_rows() {
+    let runtime = new_native_runtime();
+    runtime.open_project(centered_battery_doc()).unwrap();
+    let scope = runtime.scope().unwrap();
+    let revision = runtime.model().accepted.unwrap().document.revision;
+    let (mut dom, mut controller, _, review) = mount_placement_view_dom();
+    controller
+        .enter(&runtime, &scope, 0, None, None, None)
+        .unwrap();
+    controller
+        .set_item_position("m1", Vec2 { x: 80.0, y: 50.0 })
+        .unwrap();
+    for added in [false, true] {
+        if added {
+            let mut guard = controller.session.write();
+            assert!(guard.as_mut().unwrap().base_draft.remove("m1"));
+        }
+        dom.render_immediate_to_vec();
+        let view = review().unwrap();
+        assert_eq!(view.diff.added.iter().any(|id| id == "m1"), added);
+        assert!(view.blockers.iter().any(|r| r.item_id == "m1" && r.blocked));
+        assert!(!view.can_apply);
+        controller
+            .apply(&runtime, None, None, None)
+            .expect_err("conflicting mount");
+        assert!(controller.is_active());
+        assert_eq!(
+            runtime.model().accepted.unwrap().document.revision,
+            revision
+        );
+    }
+
+    // Only the affected mount's evaluation changes. The untouched peer stays red.
+    {
+        let mut guard = controller.session.write();
+        let session = guard.as_mut().unwrap();
+        let moved = session
+            .evaluations
+            .iter_mut()
+            .find(|e| e.item_id == "m1")
+            .unwrap();
+        for obstacle in &mut moved.obstacles {
+            obstacle.near = true;
+        }
+        assert_eq!(session.commit_block_reason(), None);
+    }
+    dom.render_immediate_to_vec();
+    let view = review().unwrap();
+    assert!(
+        view.blockers
+            .iter()
+            .any(|r| r.item_id == "m1" && r.near && !r.blocked)
+    );
+    assert!(view.blockers.iter().any(|r| r.item_id == "m2" && r.blocked));
+    assert!(view.can_apply);
+}
+
+#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelated_mount_edit() {
     let runtime = new_native_runtime();
@@ -1672,7 +1758,7 @@ fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelate
     let scope = runtime.scope().unwrap();
     let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
 
-    let (_dom, controller, view) = mount_controller_dom();
+    let (mut dom, mut controller, view, review) = mount_placement_view_dom();
     let hole = load_mounting_hole();
     controller.set_mounting_hole(Some(hole));
     let pose = [4.0, 5.0, 35.0, 0.0, 0.0, 1.0, 1.0];
@@ -1700,49 +1786,50 @@ fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelate
     controller
         .set_item_position("battery", Vec2 { x: 52.0, y: 35.0 })
         .expect("move battery to clear position before clearing battery_fit");
-    {
-        let mut session_slot = controller.session;
-        let mut guard = session_slot.write();
-        let session = guard.as_mut().unwrap();
-        let eval = session
-            .evaluations
-            .iter_mut()
-            .find(|e| e.item_id == "battery")
-            .unwrap();
-        eval.battery_fit = None;
+    for added in [false, true] {
+        {
+            let mut guard = controller.session.write();
+            let session = guard.as_mut().unwrap();
+            if added {
+                session
+                    .base_draft
+                    .candidates
+                    .retain(|c| c.item.id() != "battery");
+                session.evaluations.retain(|e| e.item_id != "battery");
+            } else {
+                session
+                    .evaluations
+                    .iter_mut()
+                    .find(|e| e.item_id == "battery")
+                    .unwrap()
+                    .battery_fit = None;
+            }
+        }
+        dom.render_immediate_to_vec();
+        let projected = review().unwrap();
+        assert_eq!(projected.diff.added.iter().any(|id| id == "battery"), added);
+        assert!(projected.battery_summary.as_ref().unwrap().incomplete);
+        let incomplete_err = controller
+            .apply(&runtime, Some(view), Some(&bridge), None)
+            .expect_err("direct apply must reject incomplete battery fit");
+        assert!(
+            incomplete_err.contains("Checking fit") || incomplete_err.contains("incomplete"),
+            "{incomplete_err}"
+        );
+        assert!(controller.is_active());
+        assert_eq!(
+            runtime.model().accepted.unwrap().document.revision,
+            initial_rev
+        );
+        assert!(!projected.can_apply);
     }
-    let incomplete_err = controller
-        .apply(&runtime, Some(view), Some(&bridge), None)
-        .expect_err("direct apply must reject incomplete battery fit");
-    assert!(
-        incomplete_err.contains("Checking fit") || incomplete_err.contains("incomplete"),
-        "{incomplete_err}"
-    );
-    assert!(controller.is_active());
-    assert_eq!(
-        runtime.model().accepted.as_ref().unwrap().document.revision,
-        initial_rev
-    );
     controller.cancel(Some(view), Some(&bridge), None);
 
     // Pre-existing blocked battery in saved doc must not block moving unrelated mount m2.
     let mut preblocked_doc = centered_battery_doc();
-    preblocked_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .at = Vec2 { x: 20.0, y: 20.0 };
-    preblocked_doc
-        .mechanical
-        .as_mut()
-        .unwrap()
-        .battery
-        .as_mut()
-        .unwrap()
-        .cable_exit = Vec2 { x: 32.0, y: 20.0 };
+    let battery = battery_mut(&mut preblocked_doc);
+    battery.at = Vec2 { x: 20.0, y: 20.0 };
+    battery.cable_exit = Vec2 { x: 32.0, y: 20.0 };
     runtime.open_project(preblocked_doc).unwrap();
     let scope = runtime.scope().unwrap();
     let preblocked_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
@@ -1753,6 +1840,20 @@ fn deferred_apply_blocks_moved_blocked_or_incomplete_battery_but_allows_unrelate
     controller
         .set_mount_position("m2", Collection::Suspension, Vec2 { x: 75.0, y: 48.0 })
         .expect("move unrelated mount m2");
+    dom.render_immediate_to_vec();
+    let blocked = review().unwrap();
+    assert!(blocked.battery_summary.as_ref().unwrap().blocked);
+    assert!(blocked.can_apply);
+    {
+        let mut guard = controller.session.write();
+        let session = guard.as_mut().unwrap();
+        session.evaluations.retain(|e| e.item_id != "battery");
+    }
+    dom.render_immediate_to_vec();
+    let checking = review().unwrap();
+    assert!(checking.battery_summary.as_ref().unwrap().incomplete);
+    assert!(checking.can_apply);
+    controller.session.write().as_mut().unwrap().re_evaluate();
     let outcome = controller
         .apply(&runtime, Some(view), Some(&bridge), None)
         .expect("moving unrelated mount succeeds despite untouched blocked battery");
@@ -2289,8 +2390,8 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
         );
     }
 
-    // 3. Deferred Apply: moving linked m1-left blocks both UI `can_apply()` and `apply()`, while
-    // moving only local m-plain-local keeps `can_apply() == true` and applies cleanly.
+    // 3. Deferred Apply: moving linked m1-left blocks both UI `can_apply` and `apply()`, while
+    // moving only local m-plain-local keeps `can_apply == true` and applies cleanly.
     controller
         .enter_from_snapshot(&current_accepted, &left_scope, 1, None)
         .expect("open deferred placement session");
@@ -2308,7 +2409,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false when touched linked item lacks partner clearance"
     );
     let deferred_err = controller
@@ -2336,7 +2437,7 @@ fn missing_partner_clearance_blocks_linked_edits_and_allows_local_edits() {
     let view_snapshot = placement_view.read();
     let local_view = view_snapshot.as_ref().expect("local placement view");
     assert!(
-        local_view.can_apply(),
+        local_view.can_apply,
         "can_apply must allow ordinary local edit even when linked item lacks partner clearance: {:?}",
         local_view.blockers
     );
@@ -2468,7 +2569,7 @@ fn asymmetric_split_removal_only_unauthored_closure_blocks_apply_and_can_apply()
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false for removal-only asymmetric unauthored closure materialization"
     );
     let err = controller
@@ -2621,7 +2722,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false for pin-only linked rail edit when partner clearance is unavailable"
     );
     let pin_err = controller
@@ -2654,7 +2755,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false for removed linked rail when partner clearance is unavailable"
     );
     let remove_err = controller
@@ -2687,7 +2788,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false for unpinning existing linked rail when partner clearance is unavailable"
     );
     let existing_unpin_err = controller
@@ -2724,7 +2825,7 @@ fn missing_partner_clearance_blocks_linked_rail_pin_and_remove_in_deferred_sessi
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false for removing existing linked rail when partner clearance is unavailable"
     );
     let existing_remove_err = controller
@@ -3359,7 +3460,7 @@ fn pin_only_magnetic_rail_with_partner_collision_blocks_can_apply_and_apply() {
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false for pin-only rail edit colliding on loaded partner"
     );
     let err = controller
@@ -3540,7 +3641,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must allow pinning clear magnet without blocking on unpinned partner conflict"
     );
     let outcome = controller
@@ -3586,7 +3687,7 @@ fn pinning_one_discrete_magnet_does_not_materialize_unpinned_conflicting_magnet(
             .read()
             .as_ref()
             .expect("placement view")
-            .can_apply(),
+            .can_apply,
         "can_apply must be false when pinning conflicting magnet"
     );
     let err = controller
@@ -3913,7 +4014,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     let (_dom, controller, view, placement_view) = mount_at(&stack_accepted, &stack_scope, 55.0);
     let pv = placement_view.read().clone().expect("placement view");
     assert!(
-        pv.can_apply(),
+        pv.can_apply,
         "tall Stackable passive must allow Apply: {pv:#?}"
     );
     let summary = pv.battery_summary.as_ref().expect("battery summary");
@@ -3959,7 +4060,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     let (_dom_prot, ctrl_prot, view_prot, pv_prot) = mount_at(&prot_accepted, &prot_scope, 95.0);
     let pv = pv_prot.read().clone().unwrap();
     assert!(
-        !pv.can_apply(),
+        !pv.can_apply,
         "shallow Protected under SW9 must block Apply"
     );
     let summary = pv.battery_summary.as_ref().unwrap();
@@ -3995,7 +4096,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     let (unk_rt, unk_scope, unk_accepted) = open_battery_project(unk_doc);
     let (_dom_unk, ctrl_unk, view_unk, pv_unk) = mount_at(&unk_accepted, &unk_scope, 60.0);
     let pv = pv_unk.read().clone().unwrap();
-    assert!(!pv.can_apply(), "Unknown obstacle must block Apply");
+    assert!(!pv.can_apply, "Unknown obstacle must block Apply");
     let summary = pv.battery_summary.as_ref().unwrap();
     assert!(summary.blocked);
     assert!(
@@ -4038,7 +4139,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
     let (mut dom_cap, ctrl_cap, view_cap, pv_cap) = mount_at(&cap_accepted, &cap_scope, 95.0);
     let blocked_pv = pv_cap.read().clone().unwrap();
     assert!(
-        !blocked_pv.can_apply(),
+        !blocked_pv.can_apply,
         "0.02 mm over-limit move must block Apply"
     );
     let req_txt = format_mm_with_violation_precision(sw9_h, sw9_h, limit);
@@ -4077,7 +4178,7 @@ fn phase_2_solver_ui_summary_can_apply_and_compiler_agree_on_stackable_protected
         .unwrap();
     dom_cap.render_immediate_to_vec();
     let ok_pv = pv_cap.read().clone().unwrap();
-    assert!(ok_pv.can_apply(), "compliant flush move restores Apply");
+    assert!(ok_pv.can_apply, "compliant flush move restores Apply");
     assert!(matches!(
         ctrl_cap.apply(&cap_rt, Some(view_cap), None, None),
         Ok(PlacementApplyOutcome::Applied)
@@ -4339,7 +4440,7 @@ fn phase3c_height_map_lifecycle_cache_reuse_degrade_and_cancel() {
     // can_apply remains completely independent of height-map state.
     dom.render_immediate_to_vec();
     let pv_with_map = placement_view.read().clone().unwrap();
-    assert!(pv_with_map.can_apply());
+    assert!(pv_with_map.can_apply);
     assert!(pv_with_map.battery_height_map.is_some());
 
     // Moving battery XY keeps exact same key and reuses GPU buffers across live_frame_for_session.

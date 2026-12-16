@@ -262,7 +262,7 @@ pub(crate) fn CasePlacementToolbarControls() -> Element {
     } else {
         "Find thinner placement"
     };
-    let can_apply = view.can_apply();
+    let can_apply = view.can_apply;
     let changes = view.diff.added.len() + view.diff.moved.len() + view.diff.removed.len();
     let (status, tone) = match (can_apply, changes) {
         (false, _) => ("Blocked".to_owned(), StatusBadgeTone::Blocked),

@@ -3617,9 +3617,7 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
 #[test]
 fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich_layers() {
     use super::architecture::{ArchitectureKind, default_architecture};
-    use crate::placement_types::{
-        BatteryPlacementSummary, PlacementDiffSummary, PlacementStaleReason,
-    };
+    use crate::placement_types::{BatteryPlacementSummary, PlacementStaleReason};
     use crate::test_support::manual_battery;
     use boardstudio_core_mechanical::mechanical::battery_fit::{
         BatteryBlockReason, BatteryFitFinding, BatteryFitResult, BatteryObstacleHit,
@@ -3627,10 +3625,9 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     };
     use boardstudio_core_mechanical::mechanical::datums::{DatumSolveInput, EnclosureDatums};
     use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
-    use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
-        PlacementObstacle, PlacementObstacleKind,
+        PlacementObstacle,
     };
     use boardstudio_model::model::{EnclosureArchitecture, Vec2, Vec3};
     use boardstudio_web_runtime::test_support::default_mech_config;
@@ -3997,33 +3994,6 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
     .unwrap();
     assert_eq!(reopen.status_label, "Reopen placement");
     assert!(reopen.incomplete);
-
-    // Unrelated blocked row + untouched blocked battery still allows Apply for mount edit `m1`
-    let view_unrelated = super::sections::hardware_placement::HardwarePlacementView {
-        battery_summary: Some(sandwich_summary),
-        diff: PlacementDiffSummary {
-            moved: vec!["m1".into()],
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    assert!(view_unrelated.can_apply());
-    let _ = MarkerPose {
-        at: Vec2::default(),
-        z: 0.0,
-    };
-    let _ = PlacementObstacle {
-        blocker_id: String::new(),
-        kind: PlacementObstacleKind::Switch,
-        label: String::new(),
-        deficit_mm: 0.0,
-        near: false,
-        qualitative: false,
-        marker_pose: MarkerPose {
-            at: Vec2::default(),
-            z: 0.0,
-        },
-    };
 }
 
 #[test]
@@ -4440,6 +4410,16 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
     assert!(has_attr(&dom, "data-battery-status", "true"));
     assert!(has_attr(&dom, "data-testid", "battery-fit-summary"));
 
+    let accepted = runtime.model().accepted.unwrap();
+    let mut other_scope = scope.clone();
+    other_scope.board_id = "other".into();
+    controller.check_freshness(&accepted, &other_scope).unwrap();
+    dom.render_immediate_to_vec();
+    assert!(apply_disabled(&dom), "stale draft must disable Apply");
+    assert!(controller.check_freshness(&accepted, &scope).is_none());
+    dom.render_immediate_to_vec();
+    assert!(!apply_disabled(&dom));
+
     // Move battery onto mount M3 at (20, 50): conflict surfaces and Apply is disabled.
     controller
         .set_item_position("battery", Vec2 { x: 20.0, y: 50.0 })
@@ -4452,6 +4432,14 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
     assert!(
         apply_disabled(&dom),
         "blocked battery move must disable Apply"
+    );
+    controller
+        .apply(&runtime, None, None, None)
+        .expect_err("blocked move");
+    assert!(controller.is_active());
+    assert_eq!(
+        runtime.model().accepted.unwrap().document.revision,
+        accepted.document.revision
     );
 }
 

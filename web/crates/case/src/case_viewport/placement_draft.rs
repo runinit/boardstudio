@@ -16,7 +16,7 @@ pub(crate) use super::placement_session::{
     DraftCommitMode, PLACEMENT_COARSE_NUDGE_MM, PLACEMENT_FINE_NUDGE_MM, PlacementApplyOutcome,
     PlacementDraftSession,
 };
-use super::placement_session::{commit_session, evaluate_freshness, open_session};
+use super::placement_session::{commit_validated_session, evaluate_freshness, open_session};
 use crate::battery_height_map_overlay::{
     BatteryHeightMapOverlayState, BatteryHeightMapRunner, HEIGHT_MAP_BATCH_SAMPLES,
 };
@@ -342,7 +342,8 @@ impl PlacementDraftController {
             return Ok(PlacementApplyOutcome::Unchanged);
         };
         // Pins alone are no edit: a drag that returns to its start commits nothing.
-        if !PlacementDiffSummary::between(&session.base_draft, &session.draft).has_changes() {
+        let diff = PlacementDiffSummary::between(&session.base_draft, &session.draft);
+        if !diff.has_changes() {
             return Ok(PlacementApplyOutcome::Unchanged);
         }
         let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
@@ -351,10 +352,10 @@ impl PlacementDraftController {
         if let Some(reason) = evaluate_freshness(&session, &accepted, &session.scope) {
             return Err(reason.message);
         }
-        if let Some(reason) = session.commit_block_reason() {
+        if let Some(reason) = session.commit_block_reason_for(&diff, None) {
             return Err(reason);
         }
-        commit_session(runtime, &session, self.mounting_hole.peek().as_deref())
+        commit_validated_session(runtime, &session, self.mounting_hole.peek().as_deref())
     }
 
     /// Stage a battery pose in the draft (pinning it) and re-evaluate.
@@ -988,7 +989,7 @@ impl PlacementDraftController {
             Err(err) => return Err(self.store_error(err, None)),
         };
         let hole = self.mounting_hole.read().clone();
-        match commit_session(runtime, &session, hole.as_deref()) {
+        match commit_validated_session(runtime, &session, hole.as_deref()) {
             Ok(outcome) => {
                 self.reset_height_map();
                 self.session.set(None);

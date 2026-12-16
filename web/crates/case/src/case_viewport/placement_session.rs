@@ -394,7 +394,7 @@ impl PlacementDraftSession {
         ))
     }
 
-    pub(crate) fn is_battery_blocked(&self) -> bool {
+    pub(crate) fn battery_summary(&self) -> Option<BatteryPlacementSummary> {
         BatteryPlacementSummary::project(
             &self.draft,
             &self.evaluations,
@@ -403,7 +403,11 @@ impl PlacementDraftSession {
             &self.config.architecture,
             self.stale.as_ref(),
         )
-        .is_some_and(|summary| summary.blocked)
+    }
+
+    pub(crate) fn is_battery_blocked(&self) -> bool {
+        self.battery_summary()
+            .is_some_and(|summary| summary.blocked)
     }
 
     /// Evaluate candidate poses on the current half & draft peers without
@@ -780,31 +784,38 @@ impl PlacementDraftSession {
         Ok(())
     }
 
-    /// Enforce one shared affected-edit commit eligibility gate across instant
-    /// drag release and deferred Apply: untouched pre-existing blockers never
-    /// hold up unrelated edits, while added/moved conflicts or incomplete
-    /// battery fits block submission.
     pub(crate) fn commit_block_reason(&self) -> Option<String> {
+        let diff = PlacementDiffSummary::between(&self.base_draft, &self.draft);
+        self.commit_block_reason_for(&diff, None)
+    }
+
+    /// The toolbar already projects fit for display. Submissions always check
+    /// the current session and need fit only for an affected battery.
+    pub(crate) fn commit_block_reason_for(
+        &self,
+        diff: &PlacementDiffSummary,
+        projected: Option<&BatteryPlacementSummary>,
+    ) -> Option<String> {
         if let Some(stale) = &self.stale {
             return Some(stale.message.clone());
         }
-        let diff = PlacementDiffSummary::between(&self.base_draft, &self.draft);
         if diff.affects(BATTERY_ITEM_ID) {
-            let summary = BatteryPlacementSummary::project(
-                &self.draft,
-                &self.evaluations,
-                self.evaluator.accepted_enclosure_height_mm(),
-                &self.part_references,
-                &self.config.architecture,
-                self.stale.as_ref(),
-            );
-            if summary.as_ref().is_none_or(|s| s.blocked || s.incomplete) {
+            let fresh;
+            let summary = match projected {
+                Some(summary) => Some(summary),
+                None => {
+                    fresh = self.battery_summary();
+                    fresh.as_ref()
+                }
+            };
+            if summary.is_none_or(|s| s.blocked || s.incomplete) {
                 return Some(summary.map_or_else(
                     || "Battery fit evaluation is incomplete.".to_owned(),
-                    |s| s.status_label,
+                    |s| s.status_label.clone(),
                 ));
             }
         }
+        // Untouched obstructions in the saved design never hold up unrelated edits.
         for eval in &self.evaluations {
             if diff.affects(&eval.item_id)
                 && let Some(obstacle) = eval.obstacles.iter().find(|o| !o.near)
@@ -845,14 +856,11 @@ pub(super) fn open_session(
 }
 
 /// Lower one draft's diff into a single atomic commit (one revision, one Undo).
-pub(super) fn commit_session(
+pub(super) fn commit_validated_session(
     runtime: &Rc<Runtime>,
     session: &PlacementDraftSession,
     mounting_hole: Option<&PartDefinition>,
 ) -> Result<PlacementApplyOutcome, String> {
-    if let Some(reason) = session.commit_block_reason() {
-        return Err(reason);
-    }
     let candidate_floor_z = session.evaluator.candidate_floor_z(&session.draft);
     let edits = session.draft.commit_edits_with_floor(
         &session.base_draft,

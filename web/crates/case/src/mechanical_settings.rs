@@ -14,7 +14,7 @@ pub use crate::mechanical_projection::*;
 pub use crate::mechanical_rules::MechanicalSettingsPatchExt;
 use crate::mechanical_rules::{FieldRange, dimension_range};
 use crate::parts;
-use crate::placement_types::{BatteryPlacementSummary, PlacementDiffSummary, PlacementHalf};
+use crate::placement_types::{PlacementDiffSummary, PlacementHalf};
 use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
@@ -517,14 +517,10 @@ fn placement_view(
         });
         let diff = PlacementDiffSummary::between(&session.base_draft, &session.draft);
         let stale = session.stale.clone();
-        let battery_summary = BatteryPlacementSummary::project(
-            &session.draft,
-            &session.evaluations,
-            session.evaluator.accepted_enclosure_height_mm(),
-            &session.part_references,
-            &session.config.architecture,
-            stale.as_ref(),
-        );
+        let battery_summary = session.battery_summary();
+        let can_apply = session
+            .commit_block_reason_for(&diff, battery_summary.as_ref())
+            .is_none();
         let battery_proposal = session.battery_proposal.clone();
         let battery_height_map = placement.height_map_legend_view();
         let battery_section = stale
@@ -543,7 +539,7 @@ fn placement_view(
             diff,
             stale,
             error: placement.error(),
-            block_reason: session.commit_block_reason(),
+            can_apply,
         }
     })
 }
