@@ -44,7 +44,7 @@ pub(crate) struct FootprintDimensions {
     pub(crate) plate_gap: Option<String>,
 }
 
-fn contour_span(points: &[Vec2]) -> Option<(f64, f64)> {
+pub(crate) fn contour_span(points: &[Vec2]) -> Option<(f64, f64)> {
     let first = points.first()?;
     let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
     for pt in &points[1..] {
@@ -53,9 +53,12 @@ fn contour_span(points: &[Vec2]) -> Option<(f64, f64)> {
         min_y = min_y.min(pt.y);
         max_y = max_y.max(pt.y);
     }
-    let w = max_x - min_x;
-    let h = max_y - min_y;
-    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+    Some((max_x - min_x, max_y - min_y))
+}
+
+fn dimension_label(points: &[Vec2]) -> Option<String> {
+    let (w, h) = contour_span(points)?;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then(|| format!("{w:.1} × {h:.1} mm"))
 }
 
 pub(crate) fn footprint_dimensions(
@@ -65,8 +68,7 @@ pub(crate) fn footprint_dimensions(
     let profile = definition.mechanical_profile.as_ref();
     let cutout = profile
         .and_then(|p| p.cutouts.first())
-        .and_then(|c| contour_span(c))
-        .map(|(w, h)| format!("{w:.1} × {h:.1} mm"))
+        .and_then(|c| dimension_label(c))
         .or_else(|| preset_cutout.map(str::to_owned))
         .or_else(|| {
             let family = profile.and_then(|p| p.switch_family).or_else(|| {
@@ -85,7 +87,7 @@ pub(crate) fn footprint_dimensions(
                 }
             })
         });
-    let courtyard = contour_span(&definition.courtyard).map(|(w, h)| format!("{w:.1} × {h:.1} mm"));
+    let courtyard = dimension_label(&definition.courtyard);
     let plate_gap = profile
         .and_then(|p| {
             (p.plate_to_pcb.is_finite() && p.plate_to_pcb > 0.0).then_some(p.plate_to_pcb)
@@ -178,55 +180,43 @@ pub(crate) fn preview_layers(
     outline: Option<&PreviewOutline>,
     part_side: &Side,
 ) -> Vec<PreviewLayer> {
-    let mut copper = BTreeSet::new();
-    for pad in &definition.pads {
-        copper.insert(copper_id(pad, definition, part_side));
-    }
+    let copper = definition
+        .pads
+        .iter()
+        .map(|pad| copper_id(pad, definition, part_side))
+        .collect::<BTreeSet<_>>();
     let mut layers = Vec::new();
+    let mut footprint = |id: String, label: &str| {
+        layers.push(PreviewLayer {
+            id,
+            label: label.into(),
+            group: "Footprint",
+        });
+    };
     for id in ["copper:F.Cu", "copper:B.Cu"] {
         if copper.contains(id) {
-            layers.push(PreviewLayer {
-                id: id.into(),
-                label: id.trim_start_matches("copper:").into(),
-                group: "Footprint",
-            });
+            footprint(id.into(), id.trim_start_matches("copper:"));
         }
     }
     let graphics = drawings
         .iter()
-        .map(|graphic| graphic.layer.clone())
+        .map(|graphic| graphic.layer.as_str())
         .collect::<BTreeSet<_>>();
     for layer in graphics {
-        layers.push(PreviewLayer {
-            id: format!("graphics:{layer}"),
-            label: layer,
-            group: "Footprint",
-        });
+        footprint(format!("graphics:{layer}"), layer);
     }
     if let Some(outline) = outline {
-        layers.push(PreviewLayer {
-            id: format!("outline:{}", outline.label),
-            label: outline.label.into(),
-            group: "Footprint",
-        });
+        footprint(format!("outline:{}", outline.label), outline.label);
     }
     if definition
         .pads
         .iter()
         .any(|pad| pad.drill.is_some_and(|drill| drill > 0.0))
     {
-        layers.push(PreviewLayer {
-            id: "drills".into(),
-            label: "Drills".into(),
-            group: "Footprint",
-        });
+        footprint("drills".into(), "Drills");
     }
     if !definition.pads.is_empty() {
-        layers.push(PreviewLayer {
-            id: "pad-labels".into(),
-            label: "Pad numbers".into(),
-            group: "Footprint",
-        });
+        footprint("pad-labels".into(), "Pad numbers");
     }
     layers.push(PreviewLayer {
         id: "part:0".into(),
@@ -236,30 +226,24 @@ pub(crate) fn preview_layers(
     layers
 }
 
-pub(crate) fn copper_id(pad: &Pad, definition: &PartDefinition, part_side: &Side) -> String {
-    let side = pad.side.as_ref().map_or_else(
-        || {
-            let configured_back = definition
-                .generator
-                .as_ref()
-                .and_then(|generator| generator.parameters.get("side"))
-                .and_then(serde_json::Value::as_str)
-                == Some("B");
-            if configured_back {
-                "copper:B.Cu"
-            } else {
-                match part_side {
-                    Side::Back => "copper:B.Cu",
-                    Side::Front => "copper:F.Cu",
-                }
-            }
-        },
-        |side| match side {
-            Side::Back => "copper:B.Cu",
-            Side::Front => "copper:F.Cu",
-        },
-    );
-    side.into()
+pub(crate) fn copper_id(pad: &Pad, definition: &PartDefinition, part_side: &Side) -> &'static str {
+    let side = pad.side.as_ref().unwrap_or_else(|| {
+        if definition
+            .generator
+            .as_ref()
+            .and_then(|generator| generator.parameters.get("side"))
+            .and_then(serde_json::Value::as_str)
+            == Some("B")
+        {
+            &Side::Back
+        } else {
+            part_side
+        }
+    });
+    match side {
+        Side::Back => "copper:B.Cu",
+        Side::Front => "copper:F.Cu",
+    }
 }
 
 pub(crate) fn recipe_view_box(members: &[PreviewGeometry]) -> Option<String> {

@@ -40,38 +40,16 @@ pub(crate) fn source_name(source: CatalogueSource, definition: &PartDefinition) 
 pub(crate) fn source_detail(definition: &PartDefinition) -> Option<String> {
     if let Some(generator) = &definition.generator {
         Some(format!("{} · {}", generator.source, generator.version))
-    } else if definition.kicad_source.is_some() {
-        Some(format!(
-            "KiCad format v{}",
-            definition.kicad_source.as_ref()?.format_version
-        ))
     } else {
-        None
+        definition
+            .kicad_source
+            .as_ref()
+            .map(|source| format!("KiCad format v{}", source.format_version))
     }
 }
 
 pub(crate) fn envelope_size(definition: &PartDefinition) -> Option<(f64, f64)> {
-    let min_x = definition
-        .courtyard
-        .iter()
-        .map(|point| point.x)
-        .reduce(f64::min)?;
-    let max_x = definition
-        .courtyard
-        .iter()
-        .map(|point| point.x)
-        .reduce(f64::max)?;
-    let min_y = definition
-        .courtyard
-        .iter()
-        .map(|point| point.y)
-        .reduce(f64::min)?;
-    let max_y = definition
-        .courtyard
-        .iter()
-        .map(|point| point.y)
-        .reduce(f64::max)?;
-    Some((max_x - min_x, max_y - min_y))
+    crate::preview_logic::contour_span(&definition.courtyard)
 }
 
 #[cfg(test)]

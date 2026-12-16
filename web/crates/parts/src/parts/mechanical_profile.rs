@@ -47,29 +47,29 @@ pub fn standard_profile_controls(
 
 pub fn merge_standard_profile(
     draft: &mut MechanicalPartProfile,
-    mut loaded: MechanicalPartProfile,
+    loaded: MechanicalPartProfile,
     family: MechanicalSwitchFamily,
     plate_to_pcb: f64,
 ) {
     // Core's optional fields are sparse: a missing value means retain the
     // user's current draft, including manually entered provenance and details.
     if loaded.source_geometry.is_some() {
-        draft.source_geometry = loaded.source_geometry.take();
+        draft.source_geometry = loaded.source_geometry;
     }
     if loaded.pcb_holes.is_some() {
-        draft.pcb_holes = loaded.pcb_holes.take();
+        draft.pcb_holes = loaded.pcb_holes;
     }
     if loaded.clearance_volumes.is_some() {
-        draft.clearance_volumes = loaded.clearance_volumes.take();
+        draft.clearance_volumes = loaded.clearance_volumes;
     }
     if loaded.openings.is_some() {
-        draft.openings = loaded.openings.take();
+        draft.openings = loaded.openings;
     }
     if loaded.clearances.is_some() {
-        draft.clearances = loaded.clearances.take();
+        draft.clearances = loaded.clearances;
     }
     if loaded.supported_thickness.is_some() {
-        draft.supported_thickness = loaded.supported_thickness.take();
+        draft.supported_thickness = loaded.supported_thickness;
     }
     draft.cutouts = loaded.cutouts;
     draft.source = loaded.source;
@@ -548,6 +548,7 @@ pub(crate) mod ui {
                         {
                             {
                                 let (socket_choice, socket_draft) = super::LibrarySocketChoice::from_socket(profile.socket);
+                                let update_socket = move |updated| commit_socket(draft, socket_choice, updated);
                                 rsx! {
                                     SelectField::<super::LibrarySocketChoice> {
                                         label: "Socket standoff",
@@ -576,14 +577,7 @@ pub(crate) mod ui {
                                             step: Some(0.5),
                                             disabled_reason: read_only.clone(),
                                             on_commit: move |height| {
-                                                commit_socket(
-                                                    draft,
-                                                    super::LibrarySocketChoice::Custom,
-                                                    super::LibrarySocketDraft {
-                                                        height_mm: height,
-                                                        ..socket_draft
-                                                    },
-                                                );
+                                                update_socket(super::LibrarySocketDraft { height_mm: height, ..socket_draft });
                                             },
                                         }
                                     }
@@ -594,11 +588,7 @@ pub(crate) mod ui {
                                             disabled_reason: read_only.clone(),
                                             options: boardstudio_web_ui_model::socket::pin_options(),
                                             on_commit: move |pin: McuPinPreset| {
-                                                commit_socket(
-                                                    draft,
-                                                    socket_choice,
-                                                    super::LibrarySocketDraft { pin, ..socket_draft },
-                                                );
+                                                update_socket(super::LibrarySocketDraft { pin, ..socket_draft });
                                             },
                                         }
                                     }
@@ -611,14 +601,7 @@ pub(crate) mod ui {
                                             step: Some(0.1),
                                             disabled_reason: read_only.clone(),
                                             on_commit: move |housing| {
-                                                commit_socket(
-                                                    draft,
-                                                    super::LibrarySocketChoice::AssemblyCustom,
-                                                    super::LibrarySocketDraft {
-                                                        housing_mm: housing,
-                                                        ..socket_draft
-                                                    },
-                                                );
+                                                update_socket(super::LibrarySocketDraft { housing_mm: housing, ..socket_draft });
                                             },
                                         }
                                         NumericField {
@@ -629,14 +612,7 @@ pub(crate) mod ui {
                                             step: Some(0.1),
                                             disabled_reason: read_only.clone(),
                                             on_commit: move |datum| {
-                                                commit_socket(
-                                                    draft,
-                                                    super::LibrarySocketChoice::AssemblyCustom,
-                                                    super::LibrarySocketDraft {
-                                                        datum_mm: datum,
-                                                        ..socket_draft
-                                                    },
-                                                );
+                                                update_socket(super::LibrarySocketDraft { datum_mm: datum, ..socket_draft });
                                             },
                                         }
                                     }
