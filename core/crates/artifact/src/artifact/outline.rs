@@ -27,8 +27,8 @@ fn validate(contours: &[Contour]) -> Result<(), ArtifactError> {
 
 fn svg(contours: &[Contour]) -> String {
     let (min, max) = bounds(contours);
-    let width = max.x - min.x;
-    let height = max.y - min.y;
+    let width = number(max.x - min.x);
+    let height = number(max.y - min.y);
     let path = contours
         .iter()
         .map(|contour| {
@@ -43,71 +43,34 @@ fn svg(contours: &[Contour]) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}mm\" height=\"{}mm\" viewBox=\"{} {} {} {}\"><path d=\"{}\" fill=\"none\" stroke=\"#111\" stroke-width=\"0.1\" fill-rule=\"evenodd\"/></svg>\n",
-        number(width),
-        number(height),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}mm\" height=\"{height}mm\" viewBox=\"{} {} {width} {height}\"><path d=\"{path}\" fill=\"none\" stroke=\"#111\" stroke-width=\"0.1\" fill-rule=\"evenodd\"/></svg>\n",
         number(min.x),
-        number(-max.y),
-        number(width),
-        number(height),
-        path
+        number(-max.y)
     )
 }
 
 fn dxf(contours: &[Contour]) -> String {
-    let mut rows = vec![
-        "0",
-        "SECTION",
-        "2",
-        "HEADER",
-        "9",
-        "$ACADVER",
-        "1",
-        "AC1015",
-        "9",
-        "$INSUNITS",
-        "70",
-        "4",
-        "9",
-        "$MEASUREMENT",
-        "70",
-        "1",
-        "0",
-        "ENDSEC",
-        "0",
-        "SECTION",
-        "2",
-        "ENTITIES",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
+    let mut output = String::from(concat!(
+        "0\nSECTION\n2\nHEADER\n",
+        "9\n$ACADVER\n1\nAC1015\n",
+        "9\n$INSUNITS\n70\n4\n",
+        "9\n$MEASUREMENT\n70\n1\n",
+        "0\nENDSEC\n0\nSECTION\n2\nENTITIES\n",
+    ));
     for contour in contours {
-        rows.extend(
-            [
-                "0",
-                "LWPOLYLINE",
-                "8",
-                if contour.hole { "HOLE" } else { "OUTLINE" },
-                "90",
-                "",
-                "70",
-                "1",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        );
-        let count_index = rows.len() - 3;
-        rows[count_index] = contour.points.len().to_string();
+        let layer = if contour.hole { "HOLE" } else { "OUTLINE" };
+        let count = contour.points.len();
+        output.push_str(&format!("0\nLWPOLYLINE\n8\n{layer}\n90\n{count}\n70\n1\n"));
         for point in &contour.points {
-            rows.push("10".into());
-            rows.push(number(point.x));
-            rows.push("20".into());
-            rows.push(number(point.y));
+            output.push_str(&format!(
+                "10\n{}\n20\n{}\n",
+                number(point.x),
+                number(point.y)
+            ));
         }
     }
-    rows.extend(["0", "ENDSEC", "0", "EOF"].into_iter().map(str::to_owned));
-    format!("{}\n", rows.join("\n"))
+    output.push_str("0\nENDSEC\n0\nEOF\n");
+    output
 }
 
 pub fn export_outline(request: OutlineExportRequest) -> Result<ArtifactFile, ArtifactError> {
@@ -179,6 +142,15 @@ mod tests {
         assert!(dxf.content.contains("$MEASUREMENT\n70\n1"));
         assert!(dxf.content.contains("HOLE"));
         assert!(dxf.content.contains("\n70\n1\n10\n2\n20\n3\n"));
+        assert_eq!(
+            dxf.content,
+            concat!(
+                "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n",
+                "9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n",
+                "0\nLWPOLYLINE\n8\nHOLE\n90\n3\n70\n1\n",
+                "10\n2\n20\n3\n10\n7\n20\n3\n10\n7\n20\n9\n0\nENDSEC\n0\nEOF\n",
+            )
+        );
     }
 
     #[test]

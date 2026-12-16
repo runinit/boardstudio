@@ -613,24 +613,29 @@ fn courtyard_document() -> ProjectDoc {
 const BARE_WARNING: &str =
     "Footprint bare has no authored courtyard; an approximate rectangle was inferred";
 
+fn export_and_preview(plan: ExportPlan) -> (ExportArtifact, PcbPreview) {
+    let artifact = finish_export(FinishExportRequest {
+        plan: plan.clone(),
+        results: vec![],
+    })
+    .unwrap();
+    let preview = finish_preview(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    (artifact, preview)
+}
+
 #[test]
 fn board_export_and_preview_surface_unauthored_courtyard_warnings() {
     let board = ExportTarget::Board {
         board_id: "board".into(),
     };
     let plan = prepare(courtyard_document(), board.clone());
-    let artifact = finish_export(FinishExportRequest {
-        plan: plan.clone(),
-        results: vec![],
-    })
-    .unwrap();
+    let (artifact, preview) = export_and_preview(plan);
     assert_eq!(artifact.diagnostics, vec![BARE_WARNING]);
     assert!(artifact.files[0].content.contains("F.CrtYd"));
-    let preview = finish_preview(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
-    .unwrap();
     assert_eq!(
         preview
             .diagnostics
@@ -644,20 +649,11 @@ fn board_export_and_preview_surface_unauthored_courtyard_warnings() {
     authored.parts.retain(|part| part.id != "bare-part");
     authored.boards[0].part_ids.retain(|id| id != "bare-part");
     let plan = prepare(authored, board);
-    let artifact = finish_export(FinishExportRequest {
-        plan: plan.clone(),
-        results: vec![],
-    })
-    .unwrap();
+    let (artifact, preview) = export_and_preview(plan);
     assert!(
         artifact.diagnostics.is_empty(),
         "authored and visualOnly members stay quiet"
     );
-    let preview = finish_preview(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
-    .unwrap();
     assert!(
         !preview
             .diagnostics
@@ -698,22 +694,13 @@ fn placed_keycap_override_exports_its_inferred_courtyard() {
         board_id: "board".into(),
     };
     let plan = prepare(document, board);
-    let artifact = finish_export(FinishExportRequest {
-        plan: plan.clone(),
-        results: vec![],
-    })
-    .unwrap();
+    let (artifact, preview) = export_and_preview(plan);
     // The inferred ±10 mm rect, in footprint-local KiCad coordinates. The
     // definition-level fallback would only cover the pads.
     let content = &artifact.files[0].content;
     assert!(content.contains("(fp_line (start -10 10) (end 10 10)"));
     assert!(content.contains("(fp_line (start 10 -10) (end -10 -10)"));
     assert_eq!(artifact.diagnostics, vec![BARE_WARNING]);
-    let preview = finish_preview(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
-    .unwrap();
     assert!(preview.diagnostics.contains(&BARE_WARNING.to_owned()));
 }
 
@@ -1361,16 +1348,7 @@ fn preview_matches_parsed_export_content() {
             board_id: "board".into(),
         },
     );
-    let artifact = finish_export(FinishExportRequest {
-        plan: plan.clone(),
-        results: vec![],
-    })
-    .unwrap();
-    let preview = finish_preview(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
-    .unwrap();
+    let (artifact, preview) = export_and_preview(plan);
     assert_eq!(artifact.files.len(), 1);
     let reparsed =
         boardstudio_core_kicad_source::preview::board(&artifact.files[0].content, preview.revision)

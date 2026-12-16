@@ -1,3 +1,4 @@
+use crate::common::pose_at;
 use boardstudio_model::mechanical::pair::*;
 use boardstudio_model::model::*;
 
@@ -15,6 +16,10 @@ fn opening(vertices: &[(&str, f64, f64)]) -> MechanicalOpening {
         height: 3.5,
         next_vertex_identity: 0,
     }
+}
+
+fn asymmetric_opening() -> MechanicalOpening {
+    opening(&[("a", 0.0, 0.0), ("b", 3.0, 0.0), ("c", 1.0, 1.0)])
 }
 
 fn vertex_ids(opening: &MechanicalOpening) -> Vec<&str> {
@@ -67,20 +72,11 @@ fn forward_and_inverse_round_trip_across_translated_and_rotated_mappings() {
     ];
     let mappings = [
         // Translation only: forward is `(-p.x + 12.5, p.y - 4.25)`, not identity.
-        Pose2 {
-            at: Vec2 { x: 12.5, y: -4.25 },
-            rotation: 0.0,
-        },
+        pose_at(12.5, -4.25, 0.0),
         // Rotation and translation together.
-        Pose2 {
-            at: Vec2 { x: -3.25, y: 7.5 },
-            rotation: 37.5,
-        },
+        pose_at(-3.25, 7.5, 37.5),
         // A right angle keeps a second, exactly comparable fixture.
-        Pose2 {
-            at: Vec2 { x: 4.5, y: -2.0 },
-            rotation: 90.0,
-        },
+        pose_at(4.5, -2.0, 90.0),
     ];
     for mapping in mappings {
         for point in points {
@@ -100,10 +96,7 @@ fn forward_and_inverse_round_trip_across_translated_and_rotated_mappings() {
 #[test]
 fn known_worked_example_matches_hand_computed_coordinates() {
     // rotation 90, at (10, 5) collapses forward to `(-p.y + 10, -p.x + 5)`.
-    let right_angle = Pose2 {
-        at: Vec2 { x: 10.0, y: 5.0 },
-        rotation: 90.0,
-    };
+    let right_angle = pose_at(10.0, 5.0, 90.0);
     assert_close(
         forward(right_angle, Vec2 { x: 2.0, y: 3.0 }),
         Vec2 { x: 7.0, y: 3.0 },
@@ -126,10 +119,7 @@ fn known_worked_example_matches_hand_computed_coordinates() {
     );
 
     // 30 degrees with cos(30) = 0.8660254037844386, sin(30) = 0.5.
-    let oblique = Pose2 {
-        at: Vec2 { x: 4.5, y: -2.0 },
-        rotation: 30.0,
-    };
+    let oblique = pose_at(4.5, -2.0, 30.0);
     assert_close(
         forward(oblique, Vec2 { x: 1.0, y: 0.0 }),
         Vec2 {
@@ -161,10 +151,7 @@ fn known_worked_example_matches_hand_computed_coordinates() {
 
 #[test]
 fn angle_maps_carry_the_design_convention_and_round_trip_through_the_pair_map() {
-    let mapping = Pose2 {
-        at: Vec2 { x: 12.5, y: -4.0 },
-        rotation: 30.0,
-    };
+    let mapping = pose_at(12.5, -4.0, 30.0);
     // Known values: a 100 degree feature becomes 30 - 100 = -70, and the
     // reflected orientation recovers its source by the same rule, 30 - (-70) = 100.
     assert!((forward_angle(mapping, 100.0) - (-70.0)).abs() < 1e-12);
@@ -185,10 +172,7 @@ fn angle_maps_carry_the_design_convention_and_round_trip_through_the_pair_map() 
 fn mirrored_part_heading_keeps_controller_heading_without_half_turn() {
     // An axis map: `forward_angle` is `-r`. Controllers keep it; every other
     // independent part turns it by 180 degrees.
-    let mapping = Pose2 {
-        at: Vec2 { x: 100.0, y: 0.0 },
-        rotation: 0.0,
-    };
+    let mapping = pose_at(100.0, 0.0, 0.0);
     for heading in [0.0f64, 90.0, 180.0, 270.0] {
         assert!(
             (mirrored_part_heading(true, mapping, heading) - (0.0 - heading).rem_euclid(360.0))
@@ -207,13 +191,7 @@ fn mirrored_part_heading_keeps_controller_heading_without_half_turn() {
 
 #[test]
 fn forward_vector_uses_only_the_reflection_and_rotation() {
-    let translated = Pose2 {
-        at: Vec2 {
-            x: 1000.0,
-            y: -500.0,
-        },
-        rotation: 90.0,
-    };
+    let translated = pose_at(1000.0, -500.0, 90.0);
     assert_close(
         forward_vector(translated, Vec2 { x: 2.0, y: 3.0 }),
         Vec2 { x: -3.0, y: -2.0 },
@@ -247,10 +225,7 @@ fn forward_vector_uses_only_the_reflection_and_rotation() {
         "linear part matches the point difference",
     );
     // A pure translation pose still reflects across X; it does not translate vectors.
-    let pure_translation = Pose2 {
-        at: Vec2 { x: 5.0, y: -7.0 },
-        rotation: 0.0,
-    };
+    let pure_translation = pose_at(5.0, -7.0, 0.0);
     assert_close(
         forward_vector(pure_translation, Vec2 { x: 1.5, y: -2.25 }),
         Vec2 { x: -1.5, y: -2.25 },
@@ -260,7 +235,7 @@ fn forward_vector_uses_only_the_reflection_and_rotation() {
 
 #[test]
 fn reflect_opening_reverses_vertices_and_preserves_identity_z_and_height() {
-    let source = opening(&[("a", 0.0, 0.0), ("b", 3.0, 0.0), ("c", 1.0, 1.0)]);
+    let source = asymmetric_opening();
     let reflection = Pose2 {
         at: Vec2::default(),
         rotation: 0.0,
@@ -280,10 +255,7 @@ fn reflect_opening_reverses_vertices_and_preserves_identity_z_and_height() {
     );
 
     // A rotated pair map keeps the same identity and reversal rules.
-    let rotated = Pose2 {
-        at: Vec2 { x: 10.0, y: 5.0 },
-        rotation: 90.0,
-    };
+    let rotated = pose_at(10.0, 5.0, 90.0);
     let rotated_mirror = reflect_opening(rotated, &source);
     assert_eq!(rotated_mirror.id, "opening-1");
     assert_eq!(vertex_ids(&rotated_mirror), ["c", "b", "a"]);
@@ -306,7 +278,7 @@ fn reflect_opening_reverses_vertices_and_preserves_identity_z_and_height() {
 
 #[test]
 fn reflecting_twice_with_the_pair_and_its_inverse_restores_the_original_opening() {
-    let source = opening(&[("a", 0.0, 0.0), ("b", 3.0, 0.0), ("c", 1.0, 1.0)]);
+    let source = asymmetric_opening();
     // The inverse direction is the same reflection/rotation anchored at the
     // image of the mapping translation, derived only from the linear part.
     let inverse_mapping = |mapping: Pose2| {
@@ -324,14 +296,8 @@ fn reflecting_twice_with_the_pair_and_its_inverse_restores_the_original_opening(
             at: Vec2::default(),
             rotation: 0.0,
         },
-        Pose2 {
-            at: Vec2 { x: -4.5, y: 2.25 },
-            rotation: 37.5,
-        },
-        Pose2 {
-            at: Vec2 { x: 10.0, y: 5.0 },
-            rotation: 90.0,
-        },
+        pose_at(-4.5, 2.25, 37.5),
+        pose_at(10.0, 5.0, 90.0),
     ] {
         let there = reflect_opening(mapping, &source);
         let back = reflect_opening(inverse_mapping(mapping), &there);
@@ -341,10 +307,7 @@ fn reflecting_twice_with_the_pair_and_its_inverse_restores_the_original_opening(
             "forward then the exact inverse restores order and points",
         );
         // An axis-centered map is its own inverse, so the same pose suffices.
-        let centered = Pose2 {
-            at: Vec2 { x: 6.0, y: 0.0 },
-            rotation: 0.0,
-        };
+        let centered = pose_at(6.0, 0.0, 0.0);
         assert_opening_close(
             &reflect_opening(centered, &reflect_opening(centered, &source)),
             &source,
@@ -355,7 +318,7 @@ fn reflecting_twice_with_the_pair_and_its_inverse_restores_the_original_opening(
 
 #[test]
 fn two_distinct_reflections_compose_to_a_non_identity_map_for_an_asymmetric_opening() {
-    let source = opening(&[("a", 0.0, 0.0), ("b", 3.0, 0.0), ("c", 1.0, 1.0)]);
+    let source = asymmetric_opening();
     let plain = Pose2 {
         at: Vec2::default(),
         rotation: 0.0,

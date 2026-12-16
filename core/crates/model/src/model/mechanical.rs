@@ -303,7 +303,14 @@ impl MechanicalConfiguration {
 
     /// Saved `closure_mounts` entries of the kind the active architecture consumes.
     pub fn active_closure_mounts(&self) -> impl Iterator<Item = &ClosureMount> {
-        let expected = self.architecture.expected_closure_mount_kind();
+        self.closure_mounts_for(&self.architecture)
+    }
+
+    fn closure_mounts_for(
+        &self,
+        architecture: &EnclosureArchitecture,
+    ) -> impl Iterator<Item = &ClosureMount> {
+        let expected = architecture.expected_closure_mount_kind();
         self.closure_mounts
             .iter()
             .flatten()
@@ -318,16 +325,8 @@ impl MechanicalConfiguration {
         architecture: &EnclosureArchitecture,
     ) -> Option<Vec<ClosureMount>> {
         let mounts = self.closure_mounts.as_ref()?;
-        if mounts.is_empty() {
-            return Some(Vec::new());
-        }
-        let expected = architecture.expected_closure_mount_kind()?;
-        let active: Vec<ClosureMount> = mounts
-            .iter()
-            .filter(|entry| entry.kind == expected)
-            .cloned()
-            .collect();
-        (!active.is_empty()).then_some(active)
+        let active: Vec<_> = self.closure_mounts_for(architecture).cloned().collect();
+        (mounts.is_empty() || !active.is_empty()).then_some(active)
     }
 
     /// Authored `closure_mounts` filtered for this configuration's active architecture.
@@ -338,16 +337,8 @@ impl MechanicalConfiguration {
     /// Whether `closure_mounts` has been authored for `architecture` (preserving
     /// an explicitly authored empty list `Some(vec![])`), without cloning entries.
     pub fn has_authored_closure_mounts_for(&self, architecture: &EnclosureArchitecture) -> bool {
-        let Some(mounts) = self.closure_mounts.as_ref() else {
-            return false;
-        };
-        if mounts.is_empty() {
-            return true;
-        }
-        let Some(expected) = architecture.expected_closure_mount_kind() else {
-            return false;
-        };
-        mounts.iter().any(|entry| entry.kind == expected)
+        self.closure_mounts.as_ref().is_some_and(Vec::is_empty)
+            || self.closure_mounts_for(architecture).next().is_some()
     }
 
     /// Whether `closure_mounts` has been authored for this configuration's active architecture.
