@@ -274,8 +274,17 @@ fn bulk_eligibility_preserves_context_rules_without_per_part_lookups() {
             .cloned()
             .collect();
         super::CONTEXT_LOOKUPS.set(0);
+        let projected = crate::selection::SelectionMembership::project(&model);
+        assert_eq!(projected.eligible, expected, "cached variant {variant}");
+        let parts = &model.accepted.as_ref().unwrap().document.parts;
         assert_eq!(
-            super::eligible_live_ids(&model),
+            projected.live,
+            ids.into_iter()
+                .filter(|id| parts.iter().any(|p| p.id == *id))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            crate::selection::eligible_live_ids(&model),
             expected,
             "variant {variant}"
         );

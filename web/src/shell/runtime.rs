@@ -1,13 +1,13 @@
 //! Shell runtime subscription and appearance preferences.
 use boardstudio_application::{DirtySlices, SelectionMode};
 use boardstudio_web_layout::matrix_transform_lifecycle::{
-    SelectionMembership, SelectionMembershipCache, SelectionRetention,
+    SelectionMembershipCache, SelectionRetention,
 };
 use boardstudio_web_pcb::pcb_module_footprints;
 use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_ui_model::{
     AppStore, Workspace, instance_selection,
-    selection::{self, ReentrancyReset, SelectionAdapter},
+    selection::{self, ReentrancyReset, SelectionAdapter, SelectionMembership},
     state::{
         AppearanceState, CompactPanelState, InstanceSelection, LayerVisibility,
         PreferenceStorageWarning, ResolvedAppearance, SetupGuideRequest, ThemeState,
@@ -144,10 +144,9 @@ pub(super) fn use_workbench_runtime(
                                     || !selection::context_is_current(model, &s.scope, &s.context)
                             })
                         });
-                        let m = mem.borrow_mut().project(model, |m| SelectionMembership {
-                            eligible: selection::eligible_live_ids(m),
-                            live: selection::live_board_ids(m),
-                        });
+                        let m = mem
+                            .borrow_mut()
+                            .project(model, SelectionMembership::project);
                         let key_ctx = if clear_ctx {
                             None
                         } else {
@@ -178,10 +177,7 @@ pub(super) fn use_workbench_runtime(
                     }
                     if let Some(scope) = next_scope.as_ref() {
                         let clear_anchor = rt.with_model(|cur| {
-                            let m = mem.borrow_mut().project(cur, |m| SelectionMembership {
-                                eligible: selection::eligible_live_ids(m),
-                                live: selection::live_board_ids(m),
-                            });
+                            let m = mem.borrow_mut().project(cur, SelectionMembership::project);
                             ad.anchor_scope
                                 .try_peek()
                                 .ok()

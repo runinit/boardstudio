@@ -380,7 +380,10 @@ pub fn context_for_part(
     })
 }
 
-pub(crate) fn eligible_live_ids(model: &boardstudio_application::ReadModel) -> Vec<String> {
+pub(crate) fn eligible_with_live(
+    model: &boardstudio_application::ReadModel,
+    mut on_live: impl FnMut(&str),
+) -> Vec<String> {
     let Some(snapshot) = model.accepted.as_ref() else {
         return Vec::new();
     };
@@ -419,10 +422,9 @@ pub(crate) fn eligible_live_ids(model: &boardstudio_application::ReadModel) -> V
     board
         .part_ids
         .iter()
-        .filter(|id| {
-            live.contains(id.as_str())
-                && (!owned.contains(id.as_str()) || eligible.contains(id.as_str()))
-        })
+        .filter(|id| live.contains(id.as_str()))
+        .inspect(|id| on_live(id))
+        .filter(|id| !owned.contains(id.as_str()) || eligible.contains(id.as_str()))
         .cloned()
         .collect()
 }

@@ -67,31 +67,23 @@ impl Drop for ReentrancyReset {
     }
 }
 
-pub fn live_board_ids(model: &boardstudio_application::ReadModel) -> Vec<String> {
-    let Some(snapshot) = model.accepted.as_ref() else {
-        return Vec::new();
-    };
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == model.active_board_id)
-    else {
-        return Vec::new();
-    };
-    let live: std::collections::HashSet<_> =
-        document.parts.iter().map(|part| part.id.as_str()).collect();
-    board
-        .part_ids
-        .iter()
-        .filter(|id| live.contains(id.as_str()))
-        .cloned()
-        .collect()
+#[derive(Default)]
+pub struct SelectionMembership {
+    pub eligible: Vec<String>,
+    pub live: Vec<String>,
+}
+
+impl SelectionMembership {
+    pub fn project(model: &boardstudio_application::ReadModel) -> Self {
+        let mut live = Vec::new();
+        let eligible = objects::eligible_with_live(model, |id| live.push(id.to_owned()));
+        Self { eligible, live }
+    }
 }
 
 pub use crate::tree::selection_context_is_current as context_is_current;
 pub fn eligible_live_ids(model: &boardstudio_application::ReadModel) -> Vec<String> {
-    objects::eligible_live_ids(model)
+    objects::eligible_with_live(model, |_| {})
 }
 pub use objects::resolve_selection as resolve_context;
 
@@ -221,7 +213,7 @@ pub fn submit_canvas_selection(
             || model
                 .selection_anchor_id
                 .as_ref()
-                .is_none_or(|anchor| !eligible_live_ids(&model).iter().any(|id| id == anchor)));
+                .is_none_or(|anchor| !eligible.contains(anchor)));
     let effective_mode = if ids.is_empty() || invalid_range_anchor {
         SelectionMode::Replace
     } else {

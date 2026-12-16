@@ -3,11 +3,7 @@
 #[cfg(test)]
 use boardstudio_application::SnapshotToken;
 
-#[derive(Default)]
-pub struct SelectionMembership {
-    pub eligible: Vec<String>,
-    pub live: Vec<String>,
-}
+use boardstudio_web_ui_model::selection::SelectionMembership;
 
 #[derive(Default)]
 pub struct SelectionMembershipCache {

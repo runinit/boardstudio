@@ -1155,7 +1155,7 @@ mod selection;
 use selection::component_context_for_explicit_part;
 #[cfg(test)]
 pub(super) use selection::context_is_resolvable;
-pub(super) use selection::eligible_live_ids;
+pub(super) use selection::eligible_with_live;
 pub use selection::{
     active_board_scope_matches, component_context_for_finding_part, context_for_cell,
     context_for_part, context_label, resolve_selection, selection_context_is_current,
