@@ -1198,13 +1198,12 @@ fn compiled_discrete_magnets_expose_two_blind_pockets_and_mirror() {
 fn magnetic_snapshot(spec: CaseClosureSpec) -> LiveClearanceSnapshot {
     let mut snapshot = labelled_snapshot();
     snapshot.closure_spec = Some(spec);
-    snapshot.magnetic_shell = Some(super::super::types::MagneticShell {
+    snapshot.magnetic_shell = Some(crate::model::LiveMagneticShell {
         floor: -5.0,
         seam: 1.0,
         roof: 6.0,
         step_interior: vec![rectangle(1.0, 1.0, 99.0, 59.0)],
         top_cutouts: vec![],
-        gasket_tower: None,
         gasket_grooves: vec![],
         magnet_pocket_radius: Some(1.55),
         lower_pocket: None,
@@ -3582,21 +3581,14 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
     assert_close(ev.accepted_floor_z().unwrap(), saved_fit.floor_z);
 
     let orig_shell = ev.snapshot.magnetic_shell.clone();
+    let orig_tower = ev.snapshot.gasket_tower;
     let mut moved_draft = draft.clone();
     assert!(moved_draft.set_battery_pose(v(60.0, 35.0), 15.0));
     let moved_eval = evaluate_battery(&mut ev, &moved_draft);
     assert!(moved_eval.battery_fit.is_some());
     // Shell + tower floor must be completely restored after evaluating a moved battery.
-    assert_eq!(
-        ev.snapshot.magnetic_shell.as_ref().map(|s| (
-            s.floor,
-            s.roof,
-            s.gasket_tower.as_ref().map(|t| t.z_band)
-        )),
-        orig_shell
-            .as_ref()
-            .map(|s| (s.floor, s.roof, s.gasket_tower.as_ref().map(|t| t.z_band)))
-    );
+    assert_eq!(ev.snapshot.magnetic_shell, orig_shell);
+    assert_eq!(ev.snapshot.gasket_tower, orig_tower);
 
     // Moving back to exact saved pose produces the same collision_z_band.
     assert!(moved_draft.set_battery_pose(saved_cell.at, saved_cell.angle_deg));
@@ -3651,7 +3643,8 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
         .magnetic_shell
         .clone()
         .expect("magnetic gasket must populate magnetic_shell");
-    let orig_tower = orig_mag_shell
+    let orig_tower = mag_ev
+        .snapshot
         .gasket_tower
         .expect("PoronStrip PCB carrier must populate gasket_tower");
     let mut under_sw9_cell = flush_mag_cell;
@@ -3662,7 +3655,8 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
     assert!(swap_fit.floor_z < orig_mag_shell.floor - 0.5);
     let swapped_shell = mag_ev.snapshot.magnetic_shell.as_ref().unwrap();
     assert_close(swapped_shell.floor, swap_fit.floor_z);
-    let swapped_tower = swapped_shell
+    let swapped_tower = mag_ev
+        .snapshot
         .gasket_tower
         .as_ref()
         .expect("swapped gasket_tower");
@@ -3673,7 +3667,8 @@ fn gasket_pcb_carrier_updates_and_restores_tower_floor_and_sloped_collision_band
     let restored_shell = mag_ev.snapshot.magnetic_shell.as_ref().unwrap();
     assert_close(restored_shell.floor, orig_mag_shell.floor);
     assert_close(restored_shell.roof, orig_mag_shell.roof);
-    let restored_tower = restored_shell
+    let restored_tower = mag_ev
+        .snapshot
         .gasket_tower
         .as_ref()
         .expect("restored gasket_tower");

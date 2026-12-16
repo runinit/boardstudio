@@ -723,20 +723,14 @@ impl PlacementDraft {
             EnclosureArchitecture::Gasket { closure, .. } => Some(closure),
             _ => None,
         };
-        let suggested: Vec<Mount> = assembly
-            .suggested_mounts
-            .iter()
-            .map(|closure| closure.mount.clone())
-            .collect();
-        let authored_closures: Option<Vec<Mount>> = config
-            .effective_closure_mounts()
-            .map(|closures| closures.into_iter().map(|closure| closure.mount).collect())
-            .filter(|mounts: &Vec<Mount>| !mounts.is_empty() || suggested.is_empty());
+        let suggested = assembly.suggested_mounts.as_slice();
+        let authored = config.effective_closure_mounts();
+        let saved = authored.as_deref().unwrap_or_default();
         let magnets = matches!(closure, Some(CaseClosureSpec::Magnets { .. }));
-        let closures: Vec<Mount> = match closure {
-            Some(CaseClosureSpec::MagneticRails { .. }) => Vec::new(),
-            _ if magnets && !suggested.is_empty() => suggested,
-            _ => authored_closures.clone().unwrap_or(suggested),
+        let closures = match closure {
+            Some(CaseClosureSpec::MagneticRails { .. }) => &[][..],
+            _ if saved.is_empty() || (magnets && !suggested.is_empty()) => suggested,
+            _ => saved,
         };
         let mut candidates: Vec<PlacementCandidate> = config
             .mounts
@@ -745,7 +739,7 @@ impl PlacementDraft {
             .chain(
                 closures
                     .iter()
-                    .map(|mount| (mount, MountCollection::Closure)),
+                    .map(|site| (&site.mount, MountCollection::Closure)),
             )
             .map(|(mount, collection)| PlacementCandidate {
                 item: PlacementItem::Mount {
@@ -756,9 +750,7 @@ impl PlacementDraft {
                     && collection == MountCollection::Closure
                     && match config.pinned_closure_mount_ids.as_ref() {
                         Some(pinned_ids) => pinned_ids.iter().any(|id| id == &mount.id),
-                        None => authored_closures.as_ref().is_some_and(|authored| {
-                            authored.iter().any(|site| site.id == mount.id)
-                        }),
+                        None => saved.iter().any(|site| site.mount.id == mount.id),
                     },
             })
             .collect();
@@ -803,14 +795,13 @@ impl PlacementDraft {
                 .collect(),
             track_closure_pins: magnets,
             // Saved entries come last so they win over suggestions with the same id.
-            closure_identities: assembly
-                .suggested_mounts
+            closure_identities: suggested
                 .iter()
-                .chain(config.effective_closure_mounts().unwrap_or_default().iter())
+                .chain(saved)
                 .map(|closure| (closure.mount.id.clone(), closure.into()))
                 .collect(),
             new_closure_kind: config.architecture.expected_closure_mount_kind(),
-            closures_were_unauthored: !config.has_authored_closure_mounts(),
+            closures_were_unauthored: authored.is_none(),
             closure_mount_top_z: matches!(
                 config.architecture,
                 EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
@@ -1631,9 +1622,7 @@ impl LiveClearanceSnapshot {
             stack_range: self.stack_range,
             active_floor_z: self.active_floor_z,
             shell_span: shell.map(|s| (s.floor, s.roof)),
-            tower_floor: shell
-                .and_then(|s| s.gasket_tower.as_ref())
-                .map(|t| t.z_band.0),
+            tower_floor: self.gasket_tower.map(|t| t.z_band.0),
         }
     }
 
@@ -1654,7 +1643,7 @@ impl LiveClearanceSnapshot {
             if fit.enclosure_top_z.is_finite() && fit.enclosure_top_z > shell.seam {
                 shell.roof = fit.enclosure_top_z;
             }
-            if let Some(tower) = shell.gasket_tower.as_mut()
+            if let Some(tower) = self.gasket_tower.as_mut()
                 && fit.floor_z.is_finite()
                 && fit.floor_z < tower.z_band.1
             {
@@ -1668,7 +1657,7 @@ impl LiveClearanceSnapshot {
         self.active_floor_z = saved.active_floor_z;
         if let (Some(shell), Some(span)) = (self.magnetic_shell.as_mut(), saved.shell_span) {
             (shell.floor, shell.roof) = span;
-            if let (Some(floor), Some(tower)) = (saved.tower_floor, shell.gasket_tower.as_mut()) {
+            if let (Some(floor), Some(tower)) = (saved.tower_floor, self.gasket_tower.as_mut()) {
                 tower.z_band.0 = floor;
             }
         }
@@ -2207,7 +2196,7 @@ impl PlacementEvaluator {
 
     /// Swaps a draft-moved battery into the snapshot: the cell itself, the
     /// solved `BatteryAndCable` keepout footprint + Z band, and floor-dependent
-    /// `stack_range` / `magnetic_shell.{floor, roof, gasket_tower.z_band.0}`.
+    /// `stack_range` / `magnetic_shell.{floor, roof} / gasket_tower.z_band.0`.
     fn swap_battery(
         &mut self,
         battery: MechanicalBattery,

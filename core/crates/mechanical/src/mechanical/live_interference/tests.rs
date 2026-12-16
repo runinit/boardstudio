@@ -1436,7 +1436,7 @@ fn hand_built_live_placement_snapshot_without_compiler() {
     assert_close(snapshot.travel_tolerance, 0.1);
     let shell = snapshot.magnetic_shell.as_ref().expect("shell");
     assert_close(shell.floor, -4.0);
-    let tower = shell.gasket_tower.as_ref().expect("tower");
+    let tower = snapshot.gasket_tower.as_ref().expect("tower");
     assert_close(tower.inner, 0.5);
     assert_close(tower.width, 2.0);
     assert_close(tower.extra_length, 1.0);

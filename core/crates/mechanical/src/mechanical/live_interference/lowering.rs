@@ -355,7 +355,7 @@ pub(super) fn gasket_tower_shape(
     snapshot: &LiveClearanceSnapshot,
     support: &MechanicalGasketSupport,
 ) -> Option<LoweredShape> {
-    let tower = snapshot.magnetic_shell.as_ref()?.gasket_tower.as_ref()?;
+    let tower = snapshot.gasket_tower.as_ref()?;
     shape(
         gasket_pad_footprint(
             support.at,

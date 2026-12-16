@@ -1,6 +1,4 @@
-use super::types::{
-    LiveClearanceSnapshot, MagneticShell, SnapshotDatums, keepout_from_live, sanitized,
-};
+use super::types::{LiveClearanceSnapshot, fallback_datums, keepout_from_live, sanitized};
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
@@ -41,14 +39,17 @@ pub(super) fn build_live_snapshot_impl(
             }
         },
     );
-    let keepouts = live.map_or_else(
-        || {
-            crate::mechanical::keepouts::KeepoutMap::from_configuration(config)
-                .entries()
-                .to_vec()
-        },
-        |c| c.keepouts.iter().map(keepout_from_live).collect(),
-    );
+    let (keepouts, datums) = if let Some(context) = live {
+        let mut datums = context.datums;
+        datums.minimum_wall = sanitized(datums.minimum_wall);
+        (
+            context.keepouts.iter().map(keepout_from_live).collect(),
+            datums,
+        )
+    } else {
+        let map = crate::mechanical::keepouts::KeepoutMap::from_configuration(config);
+        (map.entries().to_vec(), fallback_datums(config, &map))
+    };
     let mut holes: Vec<Vec<Vec2>> = Vec::new();
     for contour in base_rings
         .iter()
@@ -82,36 +83,33 @@ pub(super) fn build_live_snapshot_impl(
         .cloned()
         .map(|m| (m, MountCollection::Suspension))
         .collect();
-    let effective_closures = config.effective_closure_mounts();
-    let mut closure_mounts: Vec<ClosureMount> = effective_closures.clone().unwrap_or_default();
-    if effective_closures.is_none() || gasket_ctx.is_some() {
+    let mut closure_mounts: Vec<_> = config.active_closure_mounts().collect();
+    if !config.has_authored_closure_mounts() || gasket_ctx.is_some() {
         for closure in &assembly.suggested_mounts {
             if let Some(existing) = closure_mounts
                 .iter_mut()
                 .find(|e| e.mount.id == closure.mount.id)
             {
-                existing.clone_from(closure);
+                *existing = closure;
             } else {
-                closure_mounts.push(closure.clone());
+                closure_mounts.push(closure);
             }
         }
     }
     let mut closure_regions = std::collections::BTreeMap::new();
     if !matches!(closure_spec, Some(CaseClosureSpec::MagneticRails { .. })) {
         for closure in closure_mounts {
-            if let Some(region_id) = closure.region_id {
-                closure_regions.insert(closure.mount.id.clone(), region_id);
+            if let Some(region_id) = &closure.region_id {
+                closure_regions.insert(closure.mount.id.clone(), region_id.clone());
             }
-            mounts.push((closure.mount, MountCollection::Closure));
+            mounts.push((closure.mount.clone(), MountCollection::Closure));
         }
     }
-    let datums = live.map_or_else(
-        || SnapshotDatums::from_config(config),
-        |c| SnapshotDatums::from_live(c.datums),
-    );
-    let magnetic_shell = live
-        .and_then(|c| c.magnetic_shell.as_ref())
-        .map(|shell| MagneticShell::from_live(shell, gasket_ctx.and_then(|g| g.tower)));
+    let magnetic_shell = live.and_then(|c| c.magnetic_shell.clone());
+    let gasket_tower = magnetic_shell
+        .as_ref()
+        .and(gasket_ctx)
+        .and_then(|g| g.tower);
     let battery_sloped_plane = live
         .and_then(|c| c.battery_underside_plane)
         .and_then(|spec| {
@@ -132,24 +130,25 @@ pub(super) fn build_live_snapshot_impl(
         magnetic_rails,
         closure_spec,
         magnetic_shell,
+        gasket_tower,
         closure_sites: assembly.closure_sites.clone(),
         mounts,
         closure_regions,
         battery: config.battery.clone(),
-        clearance: datums.clearance,
+        clearance: sanitized(datums.clearance),
         gasket_pad_inner: sanitized(gasket_ctx.map_or(0.0, |g| g.pad_inner)),
         gasket_upper_z: gasket_ctx.and_then(|g| g.upper_z_band),
         gasket_style: gasket_ctx.map(|g| g.style),
         gasket_tadpole_stem: gasket_ctx.and_then(|g| g.tadpole_stem),
         minimum_wall: datums.minimum_wall,
-        settings_tolerance: datums.settings_tolerance,
+        settings_tolerance: sanitized(datums.settings_tolerance),
         pcb_bottom: datums.pcb_bottom,
         plate_bottom: datums.plate_bottom,
         suspension_top: datums.suspension_top,
         stack_range: datums.stack_range,
-        travel_down: datums.travel_down,
-        travel_up: datums.travel_up,
-        travel_tolerance: datums.travel_tolerance,
+        travel_down: sanitized(datums.travel_down),
+        travel_up: sanitized(datums.travel_up),
+        travel_tolerance: sanitized(datums.travel_tolerance),
         tray_driver_radius: datums.tray_driver_radius,
         battery_sloped_plane,
         battery_fit_context,
