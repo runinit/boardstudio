@@ -178,20 +178,7 @@ impl<'a> MechanicalResolver<'a> {
         outline_prep::build_keepouts(self, board, contours, frame_contours)
     }
 
-    pub fn check_component_clearances_and_pcb(
-        &mut self,
-        component_volumes: &[(String, CaseOpening)],
-        pcb_reference_contours: Vec<Contour>,
-        (pcb_bottom, battery_z, battery_height, floor_z): (f64, f64, f64, f64),
-    ) {
-        self.check_component_clearances_and_pcb_with_gasket(
-            component_volumes,
-            pcb_reference_contours,
-            (pcb_bottom, battery_z, battery_height, floor_z, 0.0),
-        );
-    }
-
-    /// [`Self::check_component_clearances_and_pcb`] including the downward
+    /// Check component clearances and publish the PCB, including the downward
     /// gasket travel the PCB-mounted components sweep through during closure.
     pub fn check_component_clearances_and_pcb_with_gasket(
         &mut self,

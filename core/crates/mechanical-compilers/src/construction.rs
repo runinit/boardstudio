@@ -32,7 +32,7 @@ pub(super) fn finalize_assembly(
     timings.finalize_case_preparation_ms = lap();
     let prepared = match prepared {
         Ok(prepared) => {
-            crate::compilers::select_compiler(resolver.config).post_prepare_validate(
+            crate::gasket::internal::motion::validation::validate_motion(
                 resolver,
                 component_volumes,
                 &prepared,

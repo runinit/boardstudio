@@ -7,9 +7,9 @@ use super::mounts;
 use super::overlap;
 use super::shared::*;
 use super::shared::{
-    ArchitectureCompiler, CompileContext, CompiledEnclosure, PlateMount, apply_opening_allowance,
-    bottom_underside, difference, enclosure_openings, flat_body, has_arcs, intersection,
-    profile_overlay, push_issue, push_opening_ops, suspension_joint,
+    CompileContext, CompiledEnclosure, PlateMount, apply_opening_allowance, bottom_underside,
+    difference, enclosure_openings, flat_body, has_arcs, intersection, profile_overlay, push_issue,
+    push_opening_ops, suspension_joint,
 };
 use crate::geometry::BooleanOverlayRule;
 use crate::geometry2d::{regular_polygon, same_ring};
@@ -49,21 +49,6 @@ fn check_driver_access(
         clearance,
     )?;
     Ok(())
-}
-
-pub(super) struct TwoPieceCompiler {
-    pub(super) spec: TwoPieceSpec,
-}
-
-impl ArchitectureCompiler for TwoPieceCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "two-piece"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        build_two_piece(ctx, &self.spec, PlateMount::Separate)
-    }
 }
 
 pub(super) fn build_two_piece(

@@ -1,4 +1,4 @@
-//! Pure Enclosure Architecture Compiler trait, dispatch, and shared stage helpers.
+//! Enclosure architecture dispatch and shared stage helpers.
 use crate::model::*;
 use two_piece::build_two_piece;
 
@@ -17,88 +17,29 @@ pub mod two_piece;
 pub use shared::is_monolithic_tray;
 pub use shared::*;
 
-pub(crate) struct TopMountCompiler {
-    pub(crate) two_piece: TwoPieceSpec,
-}
-
-impl ArchitectureCompiler for TopMountCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "top-mount"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        build_two_piece(ctx, &self.two_piece, PlateMount::Top)
-    }
-}
-
-pub(crate) struct BottomMountCompiler {
-    pub(crate) two_piece: TwoPieceSpec,
-}
-
-impl ArchitectureCompiler for BottomMountCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "bottom-mount"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        build_two_piece(ctx, &self.two_piece, PlateMount::Bottom)
-    }
-}
-
-pub(crate) struct IntegratedPlateCompiler {
-    pub(crate) two_piece: TwoPieceSpec,
-}
-
-impl ArchitectureCompiler for IntegratedPlateCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "integrated-plate"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        build_two_piece(ctx, &self.two_piece, PlateMount::Integrated)
-    }
-}
-
-pub(crate) fn select_compiler(config: &MechanicalConfiguration) -> Box<dyn ArchitectureCompiler> {
-    match &config.architecture {
-        EnclosureArchitecture::Tray { .. } => Box::new(tray::TrayCompiler),
-        EnclosureArchitecture::Rigid { .. } => Box::new(rigid::RigidCompiler {}),
-        EnclosureArchitecture::Gasket {
-            style,
-            carrier,
-            plate_mode,
-            compression,
-            closure,
-            tuning,
-            pad,
-            two_piece,
-        } => Box::new(gasket::GasketCompiler {
-            style: *style,
-            carrier: *carrier,
-            plate_mode: *plate_mode,
-            compression: compression.clone(),
-            closure: closure.clone(),
-            tuning: tuning.clone(),
-            pad: pad.clone(),
-            two_piece: two_piece.clone(),
-        }),
-        EnclosureArchitecture::TopMount { two_piece } => Box::new(TopMountCompiler {
-            two_piece: two_piece.clone(),
-        }),
-        EnclosureArchitecture::BottomMount { two_piece } => Box::new(BottomMountCompiler {
-            two_piece: two_piece.clone(),
-        }),
-        EnclosureArchitecture::IntegratedPlate { two_piece } => Box::new(IntegratedPlateCompiler {
-            two_piece: two_piece.clone(),
-        }),
-        EnclosureArchitecture::Sandwich { layers } => Box::new(sandwich::SandwichCompiler {
-            layers: layers.clone(),
-        }),
+pub(crate) fn compile(ctx: &CompileContext<'_>) -> CompiledEnclosure {
+    match &ctx.config.architecture {
+        EnclosureArchitecture::Tray { .. } => tray::compile(ctx),
+        EnclosureArchitecture::Rigid { .. } => rigid::compile(ctx),
+        EnclosureArchitecture::Gasket { .. } => {
+            let Some(spec) = crate::mechanical::rules::GasketSpec::of(&ctx.config.architecture)
+            else {
+                unreachable!("matched a gasket architecture")
+            };
+            gasket::compile(ctx, spec)
+        }
+        EnclosureArchitecture::TopMount { two_piece } => {
+            build_two_piece(ctx, two_piece, PlateMount::Top)
+        }
+        EnclosureArchitecture::BottomMount { two_piece } => {
+            build_two_piece(ctx, two_piece, PlateMount::Bottom)
+        }
+        EnclosureArchitecture::IntegratedPlate { two_piece } => {
+            build_two_piece(ctx, two_piece, PlateMount::Integrated)
+        }
+        EnclosureArchitecture::Sandwich { layers } => sandwich::compile(ctx, layers),
         EnclosureArchitecture::TwoPiece { spec } => {
-            Box::new(two_piece::TwoPieceCompiler { spec: spec.clone() })
+            build_two_piece(ctx, spec, PlateMount::Separate)
         }
     }
 }

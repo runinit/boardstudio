@@ -77,21 +77,6 @@ pub struct CompiledEnclosure {
     pub generation_blocked: bool,
 }
 
-pub(crate) trait ArchitectureCompiler {
-    /// Compiler-selection test seam (the only consumer is the
-    /// `select_compiler` test); not part of the production surface.
-    #[cfg(test)]
-    fn name(&self) -> &'static str;
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure;
-    fn post_prepare_validate(
-        &self,
-        _resolver: &mut crate::mechanical::types::MechanicalResolver<'_>,
-        _component_volumes: &[(String, CaseOpening)],
-        _prepared: &PreparedCaseAssemblyIR,
-    ) {
-    }
-}
-
 pub(super) fn push_issue(
     out: &mut CompiledEnclosure,
     id: &str,

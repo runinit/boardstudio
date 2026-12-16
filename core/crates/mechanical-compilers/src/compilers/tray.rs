@@ -1,46 +1,37 @@
 //! Tray-mount enclosure architecture compiler.
 use super::shared::{
-    ArchitectureCompiler, CompileContext, CompiledEnclosure, add_tray_plate_driver_holes,
-    apply_opening_allowance, build_tray_enclosure, emit_suspension_and_closure_joints,
-    emit_tray_monolithic_joints, push_spacer_bodies,
+    CompileContext, CompiledEnclosure, add_tray_plate_driver_holes, apply_opening_allowance,
+    build_tray_enclosure, emit_suspension_and_closure_joints, emit_tray_monolithic_joints,
+    push_spacer_bodies,
 };
 use crate::mechanical::joints::JointKind;
 
-pub(super) struct TrayCompiler;
+pub(super) fn compile(ctx: &CompileContext<'_>) -> CompiledEnclosure {
+    let mut out = CompiledEnclosure::default();
+    let (integrated, sheet_bottom, middle_frame) =
+        crate::mechanical::rules::rigid_flags(ctx.config);
+    let has_middle_frame = sheet_bottom && middle_frame && !integrated;
 
-impl ArchitectureCompiler for TrayCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "tray"
+    // A monolithic tub raises its perimeter wall to the configured rim
+    // top instead of stopping flush at the plate underside.
+    build_tray_enclosure(ctx, integrated, sheet_bottom, middle_frame, &mut out);
+    if sheet_bottom {
+        push_spacer_bodies(ctx, &mut out);
     }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        let mut out = CompiledEnclosure::default();
-        let (integrated, sheet_bottom, middle_frame) =
-            crate::mechanical::rules::rigid_flags(ctx.config);
-        let has_middle_frame = sheet_bottom && middle_frame && !integrated;
-
-        // A monolithic tub raises its perimeter wall to the configured rim
-        // top instead of stopping flush at the plate underside.
-        build_tray_enclosure(ctx, integrated, sheet_bottom, middle_frame, &mut out);
-        if sheet_bottom {
-            push_spacer_bodies(ctx, &mut out);
-        }
-        if integrated || has_middle_frame {
-            emit_suspension_and_closure_joints(
-                ctx,
-                JointKind::TrayStandoff,
-                integrated,
-                has_middle_frame,
-                &mut out,
-            );
-        } else {
-            emit_tray_monolithic_joints(ctx, &mut out);
-        }
-        apply_opening_allowance(ctx, &mut out);
-        if !integrated {
-            add_tray_plate_driver_holes(ctx, &mut out);
-        }
-        out
+    if integrated || has_middle_frame {
+        emit_suspension_and_closure_joints(
+            ctx,
+            JointKind::TrayStandoff,
+            integrated,
+            has_middle_frame,
+            &mut out,
+        );
+    } else {
+        emit_tray_monolithic_joints(ctx, &mut out);
     }
+    apply_opening_allowance(ctx, &mut out);
+    if !integrated {
+        add_tray_plate_driver_holes(ctx, &mut out);
+    }
+    out
 }

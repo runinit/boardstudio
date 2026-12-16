@@ -546,76 +546,17 @@ fn check_mounts_clearances_and_bosses(
     resolver.collect_suspension_bosses(datums.pcb_bottom, datums.floor_z)
 }
 
-/// Compiler output carried from architecture compilation into the joint,
-/// port, and finalization phases.
-struct CompiledPhase {
-    joints: Vec<joints::JointSpec>,
-    extra_ports: Vec<ports::AutoPort>,
-    outer_shell_contours: Vec<Contour>,
-    structural_shell_contours: Vec<Contour>,
-    live_gasket: Option<LiveGasketContext>,
-    live_magnetic_shell: Option<LiveMagneticShell>,
-}
-
-/// Architecture-compilation phase: run the selected compiler plus
-/// attachments and merge the compiled enclosure into `resolver.result`.
-fn compile_architecture(
-    resolver: &mut MechanicalResolver<'_>,
-    ctx: &compilers::CompileContext<'_>,
-) -> CompiledPhase {
-    let mut compiled = compilers::select_compiler(resolver.config).compile(ctx);
-    compilers::attachments::compile_attachments(ctx, &mut compiled);
-    let extra_ports = std::mem::take(&mut compiled.extra_ports);
-    resolver.result.case.bodies = compiled.bodies;
-    resolver.result.stack.extend(compiled.stack);
-    resolver.result.diagnostics.extend(compiled.diagnostics);
-    resolver
-        .result
-        .generated_hardware
-        .extend(compiled.generated_hardware);
-    resolver
-        .result
-        .generated_materials
-        .extend(compiled.generated_materials);
-    if let Some(gasket) = compiled.gasket_outputs {
-        resolver.result.gasket_supports = gasket.supports;
-        resolver.result.gasket_tracks = gasket.tracks;
-        resolver.result.closure_sites = gasket.closure_sites;
-        resolver.result.magnetic_rails = gasket.magnetic_rails;
-    }
-    if let Some(suggested_mounts) = compiled.suggested_mounts {
-        resolver.result.suggested_mounts = suggested_mounts;
-    }
-    if let Some(adjusted_plate) = compiled.plate_contours {
-        resolver.result.plate_contours = adjusted_plate;
-    }
-    if let Some(nominal_plate) = compiled.nominal_plate_contours {
-        resolver.result.nominal_plate_contours = nominal_plate;
-    }
-    resolver.result.generation_blocked |= compiled.generation_blocked;
-    CompiledPhase {
-        joints: compiled.joints,
-        extra_ports,
-        outer_shell_contours: compiled.outer_shell_contours,
-        structural_shell_contours: compiled.structural_shell_contours,
-        live_gasket: compiled.live_gasket,
-        live_magnetic_shell: compiled.live_magnetic_shell,
-    }
-}
-
 /// Joint, port, module-geometry, exact-shell, and sculpting phase. Returns
 /// the compiled PCB requirements and optional sloped underside plane.
 fn compile_joints_ports_and_modules(
     resolver: &mut MechanicalResolver<'_>,
     ctx: &compilers::CompileContext<'_>,
-    compiled_phase: &mut CompiledPhase,
+    joint_specs: &[joints::JointSpec],
+    extra_ports: &[ports::AutoPort],
     modules: Vec<crate::model::ResolvedModule>,
 ) -> (Vec<joints::CompiledPcbRequirement>, Option<SlopedPlaneSpec>) {
-    let mut compiled_joints = joints::compile_joints(
-        &compiled_phase.joints,
-        &resolver.result.case.bodies,
-        resolver.config,
-    );
+    let mut compiled_joints =
+        joints::compile_joints(joint_specs, &resolver.result.case.bodies, resolver.config);
     joints::apply_compiled_joints(&mut resolver.result.case.bodies, &compiled_joints);
     resolver
         .result
@@ -631,7 +572,7 @@ fn compile_joints_ports_and_modules(
         ports::apply_ports(
             &mut resolver.result.case.bodies,
             ctx.auto_openings,
-            &compiled_phase.extra_ports,
+            extra_ports,
             &resolver.config.attachments.port_inserts,
             resolver.config,
             &mut resolver.result.diagnostics,
@@ -1267,13 +1208,45 @@ fn resolve_pipeline(
         prior_blocked,
         underside_tilt,
     };
-    let mut compiled_phase = compile_architecture(&mut resolver, &ctx);
+    let mut compiled = compilers::compile(&ctx);
+    compilers::attachments::compile_attachments(&ctx, &mut compiled);
+    let result = &mut resolver.result;
+    result.case.bodies = compiled.bodies;
+    result.stack.extend(compiled.stack);
+    result.diagnostics.extend(compiled.diagnostics);
+    result
+        .generated_hardware
+        .extend(compiled.generated_hardware);
+    result
+        .generated_materials
+        .extend(compiled.generated_materials);
+    if let Some(gasket) = compiled.gasket_outputs {
+        result.gasket_supports = gasket.supports;
+        result.gasket_tracks = gasket.tracks;
+        result.closure_sites = gasket.closure_sites;
+        result.magnetic_rails = gasket.magnetic_rails;
+    }
+    if let Some(mounts) = compiled.suggested_mounts {
+        result.suggested_mounts = mounts;
+    }
+    if let Some(plate) = compiled.plate_contours {
+        result.plate_contours = plate;
+    }
+    if let Some(nominal) = compiled.nominal_plate_contours {
+        result.nominal_plate_contours = nominal;
+    }
+    result.generation_blocked |= compiled.generation_blocked;
 
     // Stage 3: Joint Compilation, Ports, and Module Case Geometry.
     let stage3_start = now_ms();
     let compile_ms = (stage3_start - stage2_start).max(0.0);
-    let (pcb_requirements, battery_underside_plane) =
-        compile_joints_ports_and_modules(&mut resolver, &ctx, &mut compiled_phase, modules.modules);
+    let (pcb_requirements, battery_underside_plane) = compile_joints_ports_and_modules(
+        &mut resolver,
+        &ctx,
+        &compiled.joints,
+        &compiled.extra_ports,
+        modules.modules,
+    );
 
     if !run_finalize_and_live {
         return (resolver.result, None, MechanicalStageTimings::default());
@@ -1292,10 +1265,7 @@ fn resolve_pipeline(
     let (board_ports, fixed_ports) = if resolver.result.generation_blocked {
         (&[][..], &[][..])
     } else {
-        (
-            auto_openings.as_slice(),
-            compiled_phase.extra_ports.as_slice(),
-        )
+        (auto_openings.as_slice(), compiled.extra_ports.as_slice())
     };
     let prepared = finalize_and_publish_plate(
         &mut resolver,
@@ -1316,10 +1286,10 @@ fn resolve_pipeline(
         &frame_contours,
         &mut keepouts,
         Some(&datums),
-        compiled_phase.outer_shell_contours,
-        compiled_phase.structural_shell_contours,
-        compiled_phase.live_gasket,
-        compiled_phase.live_magnetic_shell,
+        compiled.outer_shell_contours,
+        compiled.structural_shell_contours,
+        compiled.live_gasket,
+        compiled.live_magnetic_shell,
         battery_underside_plane,
         Some(live_fit),
         under_controller_mount.as_ref(),

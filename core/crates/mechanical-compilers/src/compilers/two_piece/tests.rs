@@ -99,7 +99,7 @@ pub(in crate::compilers) fn compile(doc: &ProjectDoc, pcb: &[Contour]) -> Compil
         wedge_gain_mm: 0.0,
         battery_sloped: false,
     });
-    crate::compilers::select_compiler(config).compile(&CompileContext {
+    crate::compilers::compile(&CompileContext {
         document: doc,
         config,
         contours: pcb,

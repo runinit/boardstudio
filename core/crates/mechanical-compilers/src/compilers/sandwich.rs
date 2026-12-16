@@ -1,240 +1,212 @@
 //! Consecutive sandwich layers with a shared through-bolt pattern.
 use super::shared::{
-    ArchitectureCompiler, CompileContext, CompiledEnclosure, ShellSpec, apply_opening_allowance,
-    bottom_shell, closure_joint, flat_body, flat_shell, push_built, push_issue, push_opening_ops,
+    CompileContext, CompiledEnclosure, ShellSpec, apply_opening_allowance, bottom_shell,
+    closure_joint, flat_body, flat_shell, push_built, push_issue, push_opening_ops,
 };
 use super::shared::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
 use crate::mechanical::{dfm, joints::JointKind, placement};
 use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::battery_fit::validate_sandwich_stack;
 
-pub(super) struct SandwichCompiler {
-    pub(super) layers: Vec<StackLayerSpec>,
-}
-
-impl ArchitectureCompiler for SandwichCompiler {
-    #[cfg(test)]
-    fn name(&self) -> &'static str {
-        "sandwich"
-    }
-
-    fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        if self.layers.is_empty()
-            || self
-                .layers
-                .iter()
-                .any(|layer| !layer.thickness.is_finite() || layer.thickness <= 0.0)
-        {
-            return blocked(
-                "sandwich-layers",
-                "A sandwich requires layers with finite positive thickness.",
-            );
-        }
-        let anchor = self
-            .layers
+pub(super) fn compile(ctx: &CompileContext<'_>, layers: &[StackLayerSpec]) -> CompiledEnclosure {
+    if layers.is_empty()
+        || layers
             .iter()
-            .position(|layer| layer.kind == StackLayerKind::SwitchPlate);
-        let mut occupied_bands = vec![(ctx.datums.pcb_bottom, ctx.datums.pcb_top)];
-        for (_, volume) in ctx.component_volumes {
-            if volume.z.is_finite() && volume.height.is_finite() && volume.height > 0.0 {
-                occupied_bands.push((volume.z, volume.z + volume.height));
-            }
-        }
-        // Wave 3G C1: keycap travel bands above the plate, so solid lids
-        // intersecting keycap envelopes fail via the occupied-band check.
-        occupied_bands.extend(sandwich_keycap_bands(ctx));
-        let Ok(validation) = validate_sandwich_stack(&self.layers, ctx.datums, &occupied_bands)
-        else {
-            return blocked(
-                "sandwich-elevations",
-                "Sandwich layers must advance to distinct finite elevations.",
-            );
-        };
-        let elevations = &validation.elevations;
-        // Wave 2 (Lane C) unity check: the anchored stack elevations must match
-        // the canonical datum path exactly; any drift means `battery_fit` and
-        // `datums` diverged and the coordinator merge must reunite them.
-        debug_assert_eq!(
-            validation.elevations,
-            crate::mechanical::datums::sandwich_stack_elevations(
-                &self.layers,
-                ctx.datums.bottom_z,
-                ctx.datums.plate_bottom
-            ),
-            "Sandwich elevations drifted from the canonical datum path"
+            .any(|layer| !layer.thickness.is_finite() || layer.thickness <= 0.0)
+    {
+        return blocked(
+            "sandwich-layers",
+            "A sandwich requires layers with finite positive thickness.",
         );
-        let mut out = CompiledEnclosure::default();
-        emit_usb_headroom_assistance(ctx, &self.layers, &mut out);
-        let low = elevations[0];
-        let high = elevations[self.layers.len()];
-        if validation.battery_below_bottom {
-            let bottom_target = if self.layers[0].kind == StackLayerKind::ClosedPlate {
-                "bottom".to_owned()
-            } else {
-                format!("layer:{}", self.layers[0].id)
-            };
+    }
+    let anchor = layers
+        .iter()
+        .position(|layer| layer.kind == StackLayerKind::SwitchPlate);
+    let mut occupied_bands = vec![(ctx.datums.pcb_bottom, ctx.datums.pcb_top)];
+    for (_, volume) in ctx.component_volumes {
+        if volume.z.is_finite() && volume.height.is_finite() && volume.height > 0.0 {
+            occupied_bands.push((volume.z, volume.z + volume.height));
+        }
+    }
+    // Wave 3G C1: keycap travel bands above the plate, so solid lids
+    // intersecting keycap envelopes fail via the occupied-band check.
+    occupied_bands.extend(sandwich_keycap_bands(ctx));
+    let Ok(validation) = validate_sandwich_stack(layers, ctx.datums, &occupied_bands) else {
+        return blocked(
+            "sandwich-elevations",
+            "Sandwich layers must advance to distinct finite elevations.",
+        );
+    };
+    let elevations = &validation.elevations;
+    let mut out = CompiledEnclosure::default();
+    emit_usb_headroom_assistance(ctx, layers, &mut out);
+    let low = elevations[0];
+    let high = elevations[layers.len()];
+    if validation.battery_below_bottom {
+        let bottom_target = if layers[0].kind == StackLayerKind::ClosedPlate {
+            "bottom".to_owned()
+        } else {
+            format!("layer:{}", layers[0].id)
+        };
+        push_issue(
+            &mut out,
+            "sandwich-battery-below-bottom",
+            Severity::Error,
+            &format!(
+                "Battery ({:.2}..{:.2} mm) extends below the sandwich bottom ({:.2} mm).",
+                ctx.datums.battery_z,
+                ctx.datums.battery_z + ctx.datums.battery_height,
+                low
+            ),
+            vec!["battery".into(), bottom_target],
+        );
+    }
+    let outer = outer_rings(ctx.frame_contours);
+    let config = ctx.config;
+    let bolts: Vec<Mount> = match config.effective_closure_mounts() {
+        Some(closures) => closures.into_iter().map(|closure| closure.mount).collect(),
+        None => placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low),
+    };
+    emit_sandwich_auto_validation(ctx, layers, elevations, &bolts, &mut out);
+    // Manual/profile openings do not vary per layer; clip the same set
+    // into every overlapping sandwich layer.
+    let (manual_openings, _) = super::shared::enclosure_openings(ctx, false);
+
+    for (index, spec) in layers.iter().enumerate() {
+        let last = index == layers.len() - 1;
+        let (id, role, inset): (String, BodyRole, Option<f64>) = match spec.kind {
+            StackLayerKind::ClosedPlate if index == 0 => {
+                ("bottom".into(), BodyRole::BottomCase, None)
+            }
+            StackLayerKind::ClosedPlate | StackLayerKind::OpenMidFrame => {
+                let role = if last {
+                    BodyRole::TopCase
+                } else {
+                    BodyRole::MidLayer
+                };
+                let inset = (spec.kind == StackLayerKind::OpenMidFrame)
+                    .then_some(spec.inset.unwrap_or(config.wall_thickness));
+                (format!("layer:{}", spec.id), role, inset)
+            }
+            StackLayerKind::Diffuser => {
+                (format!("layer:{}", spec.id), BodyRole::MidLayer, spec.inset)
+            }
+            StackLayerKind::SwitchPlate => (
+                if Some(index) == anchor {
+                    "plate".into()
+                } else {
+                    format!("layer:{}", spec.id)
+                },
+                BodyRole::Plate,
+                None,
+            ),
+        };
+        let z = elevations[index];
+        if let Some(collision) = validation
+            .collisions
+            .iter()
+            .find(|collision| collision.layer_index == index)
+        {
+            let (lo, hi) = collision.occupied_band;
             push_issue(
                 &mut out,
-                "sandwich-battery-below-bottom",
+                "sandwich-occupied-z",
                 Severity::Error,
                 &format!(
-                    "Battery ({:.2}..{:.2} mm) extends below the sandwich bottom ({:.2} mm).",
-                    ctx.datums.battery_z,
-                    ctx.datums.battery_z + ctx.datums.battery_height,
-                    low
+                    "Solid sandwich layer '{}' ({:.2}..{:.2} mm) overlaps an occupied PCB/component/battery band ({:.2}..{:.2} mm).",
+                    spec.name, collision.layer_z_band.0, collision.layer_z_band.1, lo, hi
                 ),
-                vec!["battery".into(), bottom_target],
+                vec![id.clone()],
             );
         }
-        let outer = outer_rings(ctx.frame_contours);
-        let config = ctx.config;
-        let bolts: Vec<Mount> = match config.effective_closure_mounts() {
-            Some(closures) => closures.into_iter().map(|closure| closure.mount).collect(),
-            None => placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low),
+        let contours = if role == BodyRole::Plate {
+            ctx.plate_contours.to_vec()
+        } else if let Some(inset) = inset {
+            match framed_contours(&outer, inset, &id, &bolts, dfm::minimum_web(config)) {
+                Ok(contours) => contours,
+                Err((code, message)) => {
+                    push_issue(&mut out, code, Severity::Error, &message, vec![id]);
+                    return out;
+                }
+            }
+        } else {
+            outer.clone()
         };
-        emit_sandwich_auto_validation(ctx, &self.layers, elevations, &bolts, &mut out);
-        // Manual/profile openings do not vary per layer; clip the same set
-        // into every overlapping sandwich layer.
-        let (manual_openings, _) = super::shared::enclosure_openings(ctx, false);
-
-        for (index, spec) in self.layers.iter().enumerate() {
-            let last = index == self.layers.len() - 1;
-            let (id, role, inset): (String, BodyRole, Option<f64>) = match spec.kind {
-                StackLayerKind::ClosedPlate if index == 0 => {
-                    ("bottom".into(), BodyRole::BottomCase, None)
-                }
-                StackLayerKind::ClosedPlate | StackLayerKind::OpenMidFrame => {
-                    let role = if last {
-                        BodyRole::TopCase
-                    } else {
-                        BodyRole::MidLayer
-                    };
-                    let inset = (spec.kind == StackLayerKind::OpenMidFrame)
-                        .then_some(spec.inset.unwrap_or(config.wall_thickness));
-                    (format!("layer:{}", spec.id), role, inset)
-                }
-                StackLayerKind::Diffuser => {
-                    (format!("layer:{}", spec.id), BodyRole::MidLayer, spec.inset)
-                }
-                StackLayerKind::SwitchPlate => (
-                    if Some(index) == anchor {
-                        "plate".into()
-                    } else {
-                        format!("layer:{}", spec.id)
-                    },
-                    BodyRole::Plate,
-                    None,
-                ),
+        let layer = match role {
+            BodyRole::Plate => flat_body(ctx, &id, &spec.name, role, z, spec.thickness, contours),
+            // The base layer is a flat floor slab that still follows any
+            // underside tilt.
+            BodyRole::BottomCase => bottom_shell(
+                ctx,
+                ShellSpec {
+                    id: &id,
+                    name: &spec.name,
+                    role,
+                    z,
+                    thickness: spec.thickness,
+                    wall_height: 0.0,
+                    wall_thickness: config.wall_thickness,
+                    radius: None,
+                    contours,
+                },
+                &mut out.diagnostics,
+            ),
+            _ => flat_shell(ctx, &id, &spec.name, role, z, spec.thickness, contours),
+        }
+        .map(|mut layer| {
+            layer.body.explosion_group = match role {
+                BodyRole::TopCase => Some(ExplosionGroup::TopShell),
+                BodyRole::Plate => Some(ExplosionGroup::Plate),
+                BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
+                _ => None,
             };
-            let z = elevations[index];
-            if let Some(collision) = validation
-                .collisions
-                .iter()
-                .find(|collision| collision.layer_index == index)
-            {
-                let (lo, hi) = collision.occupied_band;
-                push_issue(
-                    &mut out,
-                    "sandwich-occupied-z",
-                    Severity::Error,
-                    &format!(
-                        "Solid sandwich layer '{}' ({:.2}..{:.2} mm) overlaps an occupied PCB/component/battery band ({:.2}..{:.2} mm).",
-                        spec.name, collision.layer_z_band.0, collision.layer_z_band.1, lo, hi
-                    ),
-                    vec![id.clone()],
-                );
-            }
-            let contours = if role == BodyRole::Plate {
-                ctx.plate_contours.to_vec()
-            } else if let Some(inset) = inset {
-                match framed_contours(&outer, inset, &id, &bolts, dfm::minimum_web(config)) {
-                    Ok(contours) => contours,
-                    Err((code, message)) => {
-                        push_issue(&mut out, code, Severity::Error, &message, vec![id]);
-                        return out;
-                    }
-                }
-            } else {
-                outer.clone()
-            };
-            let layer = match role {
-                BodyRole::Plate => {
-                    flat_body(ctx, &id, &spec.name, role, z, spec.thickness, contours)
-                }
-                // The base layer is a flat floor slab that still follows any
-                // underside tilt.
-                BodyRole::BottomCase => bottom_shell(
-                    ctx,
-                    ShellSpec {
-                        id: &id,
-                        name: &spec.name,
-                        role,
-                        z,
-                        thickness: spec.thickness,
-                        wall_height: 0.0,
-                        wall_thickness: config.wall_thickness,
-                        radius: None,
-                        contours,
-                    },
-                    &mut out.diagnostics,
-                ),
-                _ => flat_shell(ctx, &id, &spec.name, role, z, spec.thickness, contours),
-            }
-            .map(|mut layer| {
-                layer.body.explosion_group = match role {
-                    BodyRole::TopCase => Some(ExplosionGroup::TopShell),
-                    BodyRole::Plate => Some(ExplosionGroup::Plate),
-                    BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
-                    _ => None,
-                };
-                // Clip manual/profile openings into each overlapping sandwich layer (B2).
-                push_opening_ops(&mut layer, &manual_openings, Some((z, z + spec.thickness)));
-                layer
-            });
-            push_built(&mut out, &id, layer);
-            out.stack.push(MechanicalStackLayer {
-                id,
-                z,
-                thickness: spec.thickness,
-            });
-        }
-
-        // Automatic ports are fitted, snapped, and split across the layers
-        // they straddle in Stage 3.
-
-        let pcb_thickness = (ctx.datums.pcb_top - ctx.datums.pcb_bottom).max(0.0);
-        if pcb_thickness > 0.0 {
-            out.stack.push(MechanicalStackLayer {
-                id: "pcb".into(),
-                z: ctx.datums.pcb_bottom,
-                thickness: pcb_thickness,
-            });
-        }
-
-        let pass_through: Vec<_> = out.bodies.iter().map(|body| body.body.id.clone()).collect();
-        for bolt in &bolts {
-            let diameter = (bolt.hole_diameter + 2.0 * config.clearance).max(0.0);
-            let intersects =
-                crate::mechanical::clearance::overlaps_pcb(bolt.at, diameter, ctx.contours);
-            let mut joint = closure_joint(
-                bolt,
-                ctx.datums,
-                config.clearance,
-                "",
-                pass_through.clone(),
-                intersects,
-            );
-            joint.kind = JointKind::SandwichThroughBolt;
-            joint.z_from = low;
-            joint.z_to = high;
-            joint.boss_diameter = None;
-            out.joints.push(joint);
-        }
-        // `apply_allowance` already re-lowers every Plate-role body, so
-        // there is no second re-extrude pass here.
-        apply_opening_allowance(ctx, &mut out);
-        out
+            // Clip manual/profile openings into each overlapping sandwich layer (B2).
+            push_opening_ops(&mut layer, &manual_openings, Some((z, z + spec.thickness)));
+            layer
+        });
+        push_built(&mut out, &id, layer);
+        out.stack.push(MechanicalStackLayer {
+            id,
+            z,
+            thickness: spec.thickness,
+        });
     }
+
+    // Automatic ports are fitted, snapped, and split across the layers
+    // they straddle in Stage 3.
+
+    let pcb_thickness = (ctx.datums.pcb_top - ctx.datums.pcb_bottom).max(0.0);
+    if pcb_thickness > 0.0 {
+        out.stack.push(MechanicalStackLayer {
+            id: "pcb".into(),
+            z: ctx.datums.pcb_bottom,
+            thickness: pcb_thickness,
+        });
+    }
+
+    let pass_through: Vec<_> = out.bodies.iter().map(|body| body.body.id.clone()).collect();
+    for bolt in &bolts {
+        let diameter = (bolt.hole_diameter + 2.0 * config.clearance).max(0.0);
+        let intersects =
+            crate::mechanical::clearance::overlaps_pcb(bolt.at, diameter, ctx.contours);
+        let mut joint = closure_joint(
+            bolt,
+            ctx.datums,
+            config.clearance,
+            "",
+            pass_through.clone(),
+            intersects,
+        );
+        joint.kind = JointKind::SandwichThroughBolt;
+        joint.z_from = low;
+        joint.z_to = high;
+        joint.boss_diameter = None;
+        out.joints.push(joint);
+    }
+    // `apply_allowance` already re-lowers every Plate-role body, so
+    // there is no second re-extrude pass here.
+    apply_opening_allowance(ctx, &mut out);
+    out
 }
 
 /// Wave 2 (Lane C) USB fit assistance: when a resolved port corridor needs
@@ -767,7 +739,7 @@ mod tests {
                     cable: Some(CableAccessSpec::usb_c_default()),
                 },
             ];
-            crate::compilers::select_compiler(config).compile(&CompileContext {
+            crate::compilers::compile(&CompileContext {
                 document: &doc,
                 config,
                 contours: &pcb,
