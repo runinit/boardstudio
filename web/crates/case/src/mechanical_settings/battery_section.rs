@@ -607,7 +607,8 @@ fn SectionSvgDiagram(
 mod tests {
     use super::*;
     use crate::cad_presentation::test_support::{
-        contains_rendered_substring, contains_rendered_text, has_rendered_attr,
+        contains_rendered_substring, contains_rendered_text, element_attr, find_in_vnode,
+        has_rendered_attr,
     };
     use boardstudio_core_mechanical::mechanical::live_interference::battery_section::{
         OffCutObstacle, SectionCutLine, SectionObstacle, SectionSandwichLayer,
@@ -788,63 +789,6 @@ mod tests {
         assert!(!contains_rendered_text(&dom, "0.45 mm"));
     }
 
-    fn rendered_attr_for_testid(dom: &VirtualDom, testid: &str, attr_name: &str) -> Option<String> {
-        use crate::cad_presentation::test_support::element_attr;
-        use dioxus::core::{DynamicNode, TemplateNode, VNode};
-
-        fn visit(
-            dom: &VirtualDom,
-            node: &VNode,
-            roots: &[TemplateNode],
-            testid: &str,
-            attr_name: &str,
-        ) -> Option<String> {
-            for root in roots {
-                match root {
-                    TemplateNode::Element {
-                        attrs, children, ..
-                    } => {
-                        if element_attr(node, attrs, "data-testid").as_deref() == Some(testid)
-                            && let Some(val) = element_attr(node, attrs, attr_name)
-                        {
-                            return Some(val);
-                        }
-                        if let Some(val) = visit(dom, node, children, testid, attr_name) {
-                            return Some(val);
-                        }
-                    }
-                    TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                        DynamicNode::Fragment(nodes) => {
-                            for child in nodes {
-                                if let Some(val) =
-                                    visit(dom, child, child.template.roots, testid, attr_name)
-                                {
-                                    return Some(val);
-                                }
-                            }
-                        }
-                        DynamicNode::Component(child) => {
-                            if let Some(scope) = child.mounted_scope(*id, node, dom) {
-                                let root = scope.root_node();
-                                if let Some(val) =
-                                    visit(dom, root, root.template.roots, testid, attr_name)
-                                {
-                                    return Some(val);
-                                }
-                            }
-                        }
-                        _ => {}
-                    },
-                    TemplateNode::Text { .. } => {}
-                }
-            }
-            None
-        }
-
-        let root = dom.base_scope().root_node();
-        visit(dom, root, root.template.roots, testid, attr_name)
-    }
-
     #[test]
     fn height_bracket_uses_global_deepest_bottom_distinct_from_local_cut_profile() {
         #[component]
@@ -886,14 +830,26 @@ mod tests {
         let expected_y2 = format!("{:.2}", tf.map_z(-12.5));
         let local_y = format!("{:.2}", tf.map_z(-8.5));
         assert_ne!(expected_y2, local_y);
-        assert_eq!(
-            rendered_attr_for_testid(&dom, "battery-section-height-bracket", "y1").as_deref(),
-            Some(expected_y1.as_str())
-        );
-        assert_eq!(
-            rendered_attr_for_testid(&dom, "battery-section-height-bracket", "y2").as_deref(),
-            Some(expected_y2.as_str())
-        );
+        let root = dom.base_scope().root_node();
+        let (y1, y2) = find_in_vnode(
+            &dom,
+            root,
+            root.template.roots,
+            &mut |node, tag, attrs, _| {
+                (tag == "line"
+                    && element_attr(node, attrs, "data-testid").as_deref()
+                        == Some("battery-section-height-bracket"))
+                .then(|| {
+                    (
+                        element_attr(node, attrs, "y1"),
+                        element_attr(node, attrs, "y2"),
+                    )
+                })
+            },
+        )
+        .expect("battery section height bracket");
+        assert_eq!(y1, Some(expected_y1));
+        assert_eq!(y2, Some(expected_y2));
 
         let mut schematic =
             VirtualDom::new_with_props(Harness, HarnessProps { is_schematic: true });

@@ -1577,9 +1577,10 @@ fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
+    use crate::cad_presentation::test_support::find_in_vnode;
     use crate::test_support::{use_case_settings_shell, use_case_test_actions};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
-    use dioxus::core::{AttributeValue, Mutation};
+    use dioxus::core::{AttributeValue, Mutation, TemplateAttribute};
 
     fn mount_with(basics_only: bool) -> (VirtualDom, Vec<Mutation>) {
         let mut config = default_mech_config("board");
@@ -1610,32 +1611,7 @@ fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
 
     for basics_only in [true, false] {
         let (dom, edits) = mount_with(basics_only);
-        use dioxus::core::{DynamicNode, TemplateAttribute, TemplateNode, VNode};
-        fn has_static_attr(
-            dom: &VirtualDom,
-            node: &VNode,
-            roots: &[TemplateNode],
-            attr: &str,
-            expected: &str,
-        ) -> bool {
-            roots.iter().any(|root| match root {
-                TemplateNode::Element { attrs, children, .. } => {
-                    attrs.iter().any(|a| matches!(a, TemplateAttribute::Static { name, value, .. } if *name == attr && *value == expected))
-                        || has_static_attr(dom, node, children, attr, expected)
-                }
-                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                    DynamicNode::Fragment(nodes) => nodes
-                        .iter()
-                        .any(|c| has_static_attr(dom, c, c.template.roots, attr, expected)),
-                    DynamicNode::Component(child) => child.mounted_scope(*id, node, dom).is_some_and(|scope| {
-                        let r = scope.root_node();
-                        has_static_attr(dom, r, r.template.roots, attr, expected)
-                    }),
-                    _ => false,
-                },
-                TemplateNode::Text { .. } => false,
-            })
-        }
+        let root = dom.base_scope().root_node();
         let has_attr = |attr: &str, expected: &str| {
             edits.iter().any(|edit| {
                 matches!(
@@ -1646,13 +1622,17 @@ fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
                         ..
                     } if *name == attr && v == expected
                 )
-            }) || has_static_attr(
-                &dom,
-                dom.base_scope().root_node(),
-                dom.base_scope().root_node().template.roots,
-                attr,
-                expected,
-            )
+            }) || find_in_vnode(&dom, root, root.template.roots, &mut |_, _, attrs, _| {
+                attrs.iter().find_map(|a| match a {
+                    TemplateAttribute::Static { name, value, .. }
+                        if *name == attr && *value == expected =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                })
+            })
+            .is_some()
         };
         assert!(has_attr("aria-label", "Case construction"));
         assert!(has_attr("aria-label", "Case style"));
@@ -4232,13 +4212,13 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
 fn live_battery_placement_session_updates_panel_and_toolbar_together() {
     use crate::cad_presentation::{
         CasePlacementToolbarControls, CaseTransientView,
-        test_support::{attribute_values, contains_rendered_text},
+        test_support::{contains_rendered_text, element_attr, find_in_vnode, has_rendered_attr},
     };
     use crate::test_support::manual_battery;
     use boardstudio_model::model::{PartGenerator, PartKind, Vec2, Vec3};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
     use boardstudio_web_ui_shared::tool_dock::ToolDock;
-    use dioxus::core::AttributeValue;
+    use dioxus::core::{AttributeValue, TemplateAttribute};
 
     let mut mech = default_mech_config("board");
     mech.mounts = vec![Mount {
@@ -4301,73 +4281,32 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         .expect("enter battery placement");
     dom.render_immediate_to_vec();
 
-    fn find_attr_in_tree<T>(
-        dom: &VirtualDom,
-        visit: &mut impl FnMut(&dioxus::core::VNode, &[dioxus::core::TemplateAttribute]) -> Option<T>,
-    ) -> Option<T> {
-        use dioxus::core::{DynamicNode, TemplateNode, VNode};
-        fn walk<T>(
-            dom: &VirtualDom,
-            node: &VNode,
-            roots: &[TemplateNode],
-            visit: &mut impl FnMut(&VNode, &[dioxus::core::TemplateAttribute]) -> Option<T>,
-        ) -> Option<T> {
-            for root in roots {
-                let found = match root {
-                    TemplateNode::Element {
-                        attrs, children, ..
-                    } => visit(node, attrs).or_else(|| walk(dom, node, children, visit)),
-                    TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                        DynamicNode::Component(child) => {
-                            child.mounted_scope(*id, node, dom).and_then(|scope| {
-                                let root = scope.root_node();
-                                walk(dom, root, root.template.roots, visit)
-                            })
-                        }
-                        DynamicNode::Fragment(nodes) => nodes
-                            .iter()
-                            .find_map(|n| walk(dom, n, n.template.roots, visit)),
-                        _ => None,
-                    },
-                    TemplateNode::Text { .. } => None,
-                };
-                if found.is_some() {
-                    return found;
-                }
-            }
-            None
-        }
-        let root = dom.base_scope().root_node();
-        walk(dom, root, root.template.roots, visit)
-    }
-
-    let has_attr = |dom: &VirtualDom, name: &str, expected: &str| {
-        use crate::cad_presentation::test_support::element_attr;
-        find_attr_in_tree(dom, &mut |node, attrs| {
-            (element_attr(node, attrs, name).as_deref() == Some(expected)).then_some(())
-        })
-        .is_some()
-    };
     let apply_disabled = |dom: &VirtualDom| {
-        use crate::cad_presentation::test_support::element_attr;
-        use dioxus::core::TemplateAttribute;
-        find_attr_in_tree(dom, &mut |node, attrs| {
-            (element_attr(node, attrs, "data-testid").as_deref() == Some("placement-apply")).then(
-                || {
-                    attrs.iter().any(|attr| match attr {
-                        TemplateAttribute::Static { name, .. } => *name == "disabled",
-                        TemplateAttribute::Dynamic { id } => {
-                            node.dynamic_attrs.get(*id).is_some_and(|list| {
-                                list.iter().any(|a| {
-                                    a.name == "disabled"
-                                        && matches!(a.value, AttributeValue::Bool(true))
-                                })
+        let root = dom.base_scope().root_node();
+        find_in_vnode(
+            dom,
+            root,
+            root.template.roots,
+            &mut |node, tag, attrs, _| {
+                if tag != "button"
+                    || element_attr(node, attrs, "data-testid").as_deref()
+                        != Some("placement-apply")
+                {
+                    return None;
+                }
+                Some(attrs.iter().any(|attr| match attr {
+                    TemplateAttribute::Static { name, .. } => *name == "disabled",
+                    TemplateAttribute::Dynamic { id } => {
+                        node.dynamic_attrs.get(*id).is_some_and(|list| {
+                            list.iter().any(|a| {
+                                a.name == "disabled"
+                                    && matches!(a.value, AttributeValue::Bool(true))
                             })
-                        }
-                    })
-                },
-            )
-        })
+                        })
+                    }
+                }))
+            },
+        )
         .expect("placement-apply button rendered")
     };
 
@@ -4383,15 +4322,18 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         texts
     };
 
-    let _ = &attribute_values;
     let initial_texts = rendered_texts(&dom);
     assert!(
         initial_texts.iter().any(|t| t.starts_with("Fits · ")),
         "expected initial 'Fits · ...' in {initial_texts:?}"
     );
     assert!(!initial_texts.iter().any(|t| t.contains("Below SW9")));
-    assert!(has_attr(&dom, "data-battery-status", "true"));
-    assert!(has_attr(&dom, "data-testid", "battery-fit-summary"));
+    assert!(has_rendered_attr(&dom, "data-battery-status", "true"));
+    assert!(has_rendered_attr(
+        &dom,
+        "data-testid",
+        "battery-fit-summary"
+    ));
 
     // Move battery under SW9 (95, 35): panel & toolbar update together and Apply stays enabled.
     controller
@@ -4407,8 +4349,12 @@ fn live_battery_placement_session_updates_panel_and_toolbar_together() {
         !apply_disabled(&dom),
         "valid under-SW9 move should allow Apply"
     );
-    assert!(has_attr(&dom, "data-battery-status", "true"));
-    assert!(has_attr(&dom, "data-testid", "battery-fit-summary"));
+    assert!(has_rendered_attr(&dom, "data-battery-status", "true"));
+    assert!(has_rendered_attr(
+        &dom,
+        "data-testid",
+        "battery-fit-summary"
+    ));
 
     let accepted = runtime.model().accepted.unwrap();
     let mut other_scope = scope.clone();

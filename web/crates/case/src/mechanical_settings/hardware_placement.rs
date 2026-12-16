@@ -748,7 +748,9 @@ pub fn HardwarePlacementPanel(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use crate::cad_presentation::test_support::{
+        attribute_values, contains_rendered_text, has_rendered_attr,
+    };
     use crate::test_support::{manual_battery, mount_placement_panel};
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::MagnetPocketGeometry;
@@ -1254,50 +1256,6 @@ mod tests {
                 assert!(!detail.contains("Overlaps"), "{detail}");
             }
         }
-    }
-
-    fn has_rendered_attr(dom: &VirtualDom, attr_name: &str, expected: &str) -> bool {
-        use crate::cad_presentation::test_support::element_attr;
-        use dioxus::core::{DynamicNode, TemplateNode, VNode};
-
-        fn visit(
-            dom: &VirtualDom,
-            node: &VNode,
-            roots: &[TemplateNode],
-            attr_name: &str,
-            expected: &str,
-        ) -> bool {
-            for root in roots {
-                let matched = match root {
-                    TemplateNode::Element {
-                        attrs, children, ..
-                    } => {
-                        element_attr(node, attrs, attr_name).as_deref() == Some(expected)
-                            || visit(dom, node, children, attr_name, expected)
-                    }
-                    TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                        DynamicNode::Component(child) => {
-                            child.mounted_scope(*id, node, dom).is_some_and(|scope| {
-                                let root = scope.root_node();
-                                visit(dom, root, root.template.roots, attr_name, expected)
-                            })
-                        }
-                        DynamicNode::Fragment(nodes) => nodes
-                            .iter()
-                            .any(|n| visit(dom, n, n.template.roots, attr_name, expected)),
-                        _ => false,
-                    },
-                    TemplateNode::Text { .. } => false,
-                };
-                if matched {
-                    return true;
-                }
-            }
-            false
-        }
-
-        let root = dom.base_scope().root_node();
-        visit(dom, root, root.template.roots, attr_name, expected)
     }
 
     #[test]

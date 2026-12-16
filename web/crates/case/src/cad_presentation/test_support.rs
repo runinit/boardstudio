@@ -144,56 +144,46 @@ pub(crate) fn contains_rendered_substring(dom: &VirtualDom, substring: &str) -> 
     })
 }
 
-fn visit_rendered_attr(
+pub(crate) fn find_in_vnode<T>(
     dom: &VirtualDom,
     node: &VNode,
     roots: &[TemplateNode],
-    attr_name: &str,
-    expected: &str,
-) -> bool {
+    visit: &mut impl FnMut(&VNode, &str, &[TemplateAttribute], &[TemplateNode]) -> Option<T>,
+) -> Option<T> {
     for root in roots {
-        match root {
+        let found = match root {
             TemplateNode::Element {
-                attrs, children, ..
-            } => {
-                if element_attr(node, attrs, attr_name).as_deref() == Some(expected)
-                    || visit_rendered_attr(dom, node, children, attr_name, expected)
-                {
-                    return true;
-                }
-            }
+                tag,
+                attrs,
+                children,
+                ..
+            } => visit(node, tag, attrs, children)
+                .or_else(|| find_in_vnode(dom, node, children, visit)),
             TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                DynamicNode::Fragment(nodes) => {
-                    for child in nodes {
-                        if visit_rendered_attr(
-                            dom,
-                            child,
-                            child.template.roots,
-                            attr_name,
-                            expected,
-                        ) {
-                            return true;
-                        }
-                    }
-                }
                 DynamicNode::Component(child) => {
-                    if let Some(scope) = child.mounted_scope(*id, node, dom) {
+                    child.mounted_scope(*id, node, dom).and_then(|scope| {
                         let root = scope.root_node();
-                        if visit_rendered_attr(dom, root, root.template.roots, attr_name, expected)
-                        {
-                            return true;
-                        }
-                    }
+                        find_in_vnode(dom, root, root.template.roots, visit)
+                    })
                 }
-                _ => {}
+                DynamicNode::Fragment(nodes) => nodes
+                    .iter()
+                    .find_map(|child| find_in_vnode(dom, child, child.template.roots, visit)),
+                _ => None,
             },
-            TemplateNode::Text { .. } => {}
+            TemplateNode::Text { .. } => None,
+        };
+        if found.is_some() {
+            return found;
         }
     }
-    false
+    None
 }
 
 pub(crate) fn has_rendered_attr(dom: &VirtualDom, attr_name: &str, expected: &str) -> bool {
     let root = dom.base_scope().root_node();
-    visit_rendered_attr(dom, root, root.template.roots, attr_name, expected)
+    find_in_vnode(dom, root, root.template.roots, &mut |node, _, attrs, _| {
+        (element_attr(node, attrs, attr_name).as_deref() == Some(expected)).then_some(())
+    })
+    .is_some()
 }

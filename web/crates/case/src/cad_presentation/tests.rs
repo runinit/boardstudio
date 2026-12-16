@@ -1,7 +1,8 @@
 use super::auto_generation::*;
 use super::panel::*;
 use super::test_support::{
-    collect_texts, component, contains_rendered_text, element_attr, publishes_text,
+    collect_texts, component, contains_rendered_text, element_attr, find_in_vnode,
+    has_rendered_attr, publishes_text,
 };
 use super::*;
 use crate::case_generation_lifecycle::{
@@ -23,7 +24,7 @@ use boardstudio_web_ui_model::{
     store::{NativeCasePreviewSlice, PreviewSlices, PtrRc, use_app_store_test_provider},
 };
 use boardstudio_web_ui_shared::viewport_3d::{AssemblyView, RenderMode};
-use dioxus::core::{DynamicNode, TemplateAttribute, TemplateNode, VirtualDom};
+use dioxus::core::{DynamicNode, TemplateNode, VirtualDom};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -113,42 +114,6 @@ fn root_markers(node: &VNode, tpl: &TemplateNode) -> Vec<String> {
                 .collect(),
         },
     }
-}
-
-fn find_in_vnode<T>(
-    dom: &VirtualDom,
-    node: &VNode,
-    roots: &[TemplateNode],
-    visit: &mut impl FnMut(&VNode, &str, &[TemplateAttribute], &[TemplateNode]) -> Option<T>,
-) -> Option<T> {
-    for root in roots {
-        let found = match root {
-            TemplateNode::Element {
-                tag,
-                attrs,
-                children,
-                ..
-            } => visit(node, tag, attrs, children)
-                .or_else(|| find_in_vnode(dom, node, children, visit)),
-            TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
-                DynamicNode::Component(child) => {
-                    child.mounted_scope(*id, node, dom).and_then(|scope| {
-                        let root = scope.root_node();
-                        find_in_vnode(dom, root, root.template.roots, visit)
-                    })
-                }
-                DynamicNode::Fragment(nodes) => nodes
-                    .iter()
-                    .find_map(|child| find_in_vnode(dom, child, child.template.roots, visit)),
-                _ => None,
-            },
-            TemplateNode::Text { .. } => None,
-        };
-        if found.is_some() {
-            return found;
-        }
-    }
-    None
 }
 
 /// Markers for the direct children of `section[aria-label="Case assembly"]`.
@@ -493,17 +458,7 @@ fn cold_case_builds_once_per_scene_and_ignores_unrelated_ticks() {
         context,
     }));
     flush_case(&mut dom);
-    assert!(
-        find_in_vnode(
-            &dom,
-            dom.base_scope().root_node(),
-            dom.base_scope().root_node().template.roots,
-            &mut |n, _, attrs, _| (element_attr(n, attrs, "aria-label").as_deref()
-                == Some("Current selection"))
-            .then_some(())
-        )
-        .is_some()
-    );
+    assert!(has_rendered_attr(&dom, "aria-label", "Current selection"));
     assert_eq!(counts().2, settled.2);
 
     // Exercise the display and selection consumers without changing the scene.
