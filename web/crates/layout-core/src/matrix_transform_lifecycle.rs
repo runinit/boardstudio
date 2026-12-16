@@ -155,84 +155,13 @@ mod selection_retention_tests {
     use super::*;
     use boardstudio_application::{MatrixCellSelection, Resolution, Scope, SelectionMode};
     use boardstudio_model::model::*;
-    use std::collections::BTreeMap;
-
-    fn live_ids(model: &boardstudio_application::ReadModel, key_id: &str) -> Vec<String> {
-        let Some(snapshot) = &model.accepted else {
-            return vec![];
-        };
-        let document = boardstudio_application::resolved_document(&snapshot.document);
-        let Some(board) = document
-            .boards
-            .iter()
-            .find(|board| board.id == model.active_board_id)
-        else {
-            return vec![];
-        };
-        board
-            .part_ids
-            .iter()
-            .filter(|id| id.as_str() == key_id && document.parts.iter().any(|part| &part.id == *id))
-            .cloned()
-            .collect()
-    }
-
-    fn eligible_ids(
-        model: &boardstudio_application::ReadModel,
-        matrix_id: &str,
-        key_id: &str,
-    ) -> Vec<String> {
-        let Some(snapshot) = &model.accepted else {
-            return vec![];
-        };
-        let live = live_ids(model, key_id);
-        snapshot
-            .scene
-            .matrix_scenes
-            .iter()
-            .find(|scene| scene.matrix_id == matrix_id)
-            .into_iter()
-            .flat_map(|scene| &scene.cells)
-            .filter(|cell| cell.enabled && cell.member_id.as_deref() == Some(key_id))
-            .filter_map(|cell| cell.member_id.clone())
-            .filter(|id| live.contains(id))
-            .collect()
-    }
+    use boardstudio_web_runtime::test_support::{TestDoc, builders::SWITCH_DEFINITION};
 
     fn matrix_fixture() -> ProjectDoc {
-        let mut document = ProjectDoc::empty("selection", "Selection");
-        document.boards.push(Board {
-            id: "main".into(),
-            name: "Main".into(),
-            outline_ids: vec![],
-            part_ids: vec![],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
-        document.definitions.push(PartDefinition {
-            hardware_profile: None,
-            input_profile: None,
-            id: "switch".into(),
-            name: "Switch".into(),
-            kind: PartKind::Switch,
-            keycap: None,
-            envelope_source: None,
-            kicad_source: None,
-            terminals: BTreeMap::new(),
-            matrix_terminals: None,
-            envelope_notice: None,
-            courtyard: vec![],
-            pads: vec![],
-            models: None,
-            generator: None,
-            mechanical_profile: None,
-            port_interfaces: vec![],
-            mounting_tabs: vec![],
-            top_interfaces: vec![],
-        });
-        document
+        TestDoc::new("selection")
+            .board("main", &[])
+            .switch_definition()
+            .build()
     }
 
     #[test]
@@ -250,10 +179,7 @@ mod selection_retention_tests {
         let calls = Cell::new(0);
         let compute = |model: &boardstudio_application::ReadModel| {
             calls.set(calls.get() + 1);
-            SelectionMembership {
-                eligible: eligible_ids(model, "matrix-main", "key"),
-                live: live_ids(model, "key"),
-            }
+            SelectionMembership::project(model)
         };
         let mut cache = SelectionMembershipCache::default();
         let first = cache.project(&model, compute);
@@ -321,18 +247,20 @@ mod selection_retention_tests {
         );
     }
 
-    #[test]
-    fn core_disable_then_undo_restores_scoped_key_selection() {
+    fn matrix_runtime(
+        rows: u32,
+        columns: u32,
+    ) -> std::rc::Rc<boardstudio_web_runtime::runtime::Runtime> {
         let runtime = boardstudio_web_runtime::runtime::Runtime::new().unwrap();
         let _ = runtime.open_project(matrix_fixture());
         let matrix = Matrix {
             id: "matrix-main".into(),
             name: None,
-            rows: 1,
-            columns: 1,
+            rows,
+            columns,
             pitch: Vec2 { x: 19.05, y: 19.05 },
             origin: Vec2 { x: 0.0, y: 0.0 },
-            definition_id: "switch".into(),
+            definition_id: SWITCH_DEFINITION.into(),
             part_ids: vec![],
             board_id: Some("main".into()),
             mirror: None,
@@ -354,6 +282,41 @@ mod selection_retention_tests {
                 },
             )
         });
+        runtime
+    }
+
+    #[test]
+    fn reverse_range_selects_only_the_rectangle_in_row_order() {
+        let runtime = matrix_runtime(2, 3);
+        let select = |cell: &str, mode| {
+            let id = format!("matrix/matrix-main/{cell}");
+            runtime
+                .select_matrix_cell(MatrixCellSelection {
+                    scope: runtime.scope().unwrap(),
+                    matrix_id: "matrix-main".into(),
+                    target_part_id: id.clone(),
+                    part_ids: vec![id],
+                    mode,
+                })
+                .unwrap()
+        };
+        assert!(select("r1c2", SelectionMode::Replace));
+        assert!(!select("r2c2", SelectionMode::Replace));
+        assert!(select("r0c1", SelectionMode::Range));
+        let model = runtime.model();
+        assert_eq!(
+            model.selected_part_ids,
+            ["r0c1", "r0c2", "r1c1", "r1c2"].map(|cell| format!("matrix/matrix-main/{cell}"))
+        );
+        assert_eq!(
+            model.selection_anchor_id.as_deref(),
+            Some("matrix/matrix-main/r1c2")
+        );
+    }
+
+    #[test]
+    fn core_disable_then_undo_restores_scoped_key_selection() {
+        let runtime = matrix_runtime(1, 1);
         let key_id = "matrix/matrix-main/r0c0";
         let scope = runtime.scope().unwrap();
         let _ = runtime.select_matrix_cell(MatrixCellSelection {
@@ -366,15 +329,16 @@ mod selection_retention_tests {
         let owner = (scope, "key:matrix-main:r0c0".to_owned());
         let mut retention = SelectionRetention::default();
         let before = runtime.model();
+        let membership = SelectionMembership::project(&before);
         let selected = before.selected_part_ids.clone();
         assert_eq!(selected, vec![key_id]);
-        assert_eq!(eligible_ids(&before, "matrix-main", key_id), selected);
+        assert_eq!(membership.eligible, selected);
         assert_eq!(
             retention.reconcile(
                 Some(&owner),
                 &selected,
-                &eligible_ids(&before, "matrix-main", key_id),
-                &live_ids(&before, key_id)
+                &membership.eligible,
+                &membership.live
             ),
             selected
         );
@@ -405,11 +369,12 @@ mod selection_retention_tests {
             )
         });
         let after_disable = runtime.model();
+        let membership = SelectionMembership::project(&after_disable);
         assert!(
-            live_ids(&after_disable, key_id).is_empty(),
+            membership.live.is_empty(),
             "Core removes the disabled generated part from the board"
         );
-        assert!(eligible_ids(&after_disable, "matrix-main", key_id).is_empty());
+        assert!(membership.eligible.is_empty());
         assert!(
             after_disable.selected_part_ids.is_empty(),
             "Session prunes the selected part before presentation reconciliation"
@@ -419,21 +384,22 @@ mod selection_retention_tests {
                 .reconcile(
                     Some(&owner),
                     &after_disable.selected_part_ids,
-                    &eligible_ids(&after_disable, "matrix-main", key_id),
-                    &live_ids(&after_disable, key_id)
+                    &membership.eligible,
+                    &membership.live
                 )
                 .is_empty()
         );
 
         let _ = runtime.undo();
         let after_undo = runtime.model();
-        assert_eq!(live_ids(&after_undo, key_id), selected);
-        assert_eq!(eligible_ids(&after_undo, "matrix-main", key_id), selected);
+        let membership = SelectionMembership::project(&after_undo);
+        assert_eq!(membership.live, selected);
+        assert_eq!(membership.eligible, selected);
         let restored = retention.reconcile(
             Some(&owner),
             &after_undo.selected_part_ids,
-            &eligible_ids(&after_undo, "matrix-main", key_id),
-            &live_ids(&after_undo, key_id),
+            &membership.eligible,
+            &membership.live,
         );
         assert_eq!(restored, selected);
     }

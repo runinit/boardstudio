@@ -72,97 +72,79 @@ impl Session {
         let Some(snapshot) = self.model.accepted.as_ref() else {
             return Err("no accepted document is open".into());
         };
-        let Some((mut primary_cells, incoming)) = ({
-            let document = crate::resolved_document(&snapshot.document);
-            let board = document
-                .boards
-                .iter()
-                .find(|board| board.id == scope.board_id);
-            let matrix = document.matrices.iter().find(|matrix| {
-                matrix.id == matrix_id
-                    && matrix
-                        .board_id
-                        .as_ref()
-                        .is_none_or(|id| id == &scope.board_id)
-            });
-            let scene = snapshot
-                .scene
-                .matrix_scenes
-                .iter()
-                .find(|scene| scene.matrix_id == matrix_id);
-            board
-                .zip(matrix)
-                .zip(scene)
-                .filter(|_| self.scope_is_current(&scope))
-                .map(|((board, matrix), scene)| {
-                    let board_parts: HashSet<_> =
-                        board.part_ids.iter().map(String::as_str).collect();
-                    let document_parts: HashSet<_> =
-                        document.parts.iter().map(|part| part.id.as_str()).collect();
-                    let owns_part =
-                        |id: &str| board_parts.contains(id) && document_parts.contains(id);
-                    let primary_cells = scene
-                        .cells
-                        .iter()
-                        .filter_map(|cell| {
-                            let id = cell.member_id.as_deref()?;
-                            (cell.enabled
-                                && matrix.part_ids.iter().any(|member| member == id)
-                                && owns_part(id))
-                            .then(|| (cell.row, cell.column, id.to_owned()))
-                        })
-                        .collect::<Vec<_>>();
-                    let incoming = part_ids
-                        .into_iter()
-                        .filter(|id| owns_part(id))
-                        .collect::<Vec<_>>();
-                    (primary_cells, incoming)
-                })
-        }) else {
-            return Ok(false);
-        };
-        primary_cells.sort_unstable_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
-        let target_is_live = primary_cells.iter().any(|(_, _, id)| id == &target_part_id);
-        if !target_is_live {
+        if !self.scope_is_current(&scope) {
             return Ok(false);
         }
-        let mut retained_anchor = self.model.selection_anchor_id.clone();
-        let mut effective_mode = mode;
-        let selected = if mode == SelectionMode::Range {
-            let cell_at = |part: &str| {
-                primary_cells
-                    .iter()
-                    .find(|(_, _, id)| id == part)
-                    .map(|(row, column, _)| (*row, *column))
-            };
-            if let Some(((anchor_row, anchor_column), (target_row, target_column))) =
-                retained_anchor
-                    .as_deref()
-                    .and_then(cell_at)
-                    .zip(cell_at(&target_part_id))
-            {
-                primary_cells
-                    .iter()
-                    .filter(|(row, column, _)| {
-                        *row >= anchor_row.min(target_row)
-                            && *row <= anchor_row.max(target_row)
-                            && *column >= anchor_column.min(target_column)
-                            && *column <= anchor_column.max(target_column)
-                    })
-                    .map(|(_, _, id)| id.clone())
-                    .collect::<Vec<_>>()
-            } else {
-                effective_mode = SelectionMode::Replace;
-                retained_anchor = Some(target_part_id.clone());
-                incoming
-            }
-        } else {
-            retained_anchor = Some(target_part_id.clone());
-            incoming
+        let document = crate::resolved_document(&snapshot.document);
+        let board = document
+            .boards
+            .iter()
+            .find(|board| board.id == scope.board_id);
+        let matrix = document.matrices.iter().find(|matrix| {
+            matrix.id == matrix_id
+                && matrix
+                    .board_id
+                    .as_ref()
+                    .is_none_or(|id| id == &scope.board_id)
+        });
+        let scene = snapshot
+            .scene
+            .matrix_scenes
+            .iter()
+            .find(|scene| scene.matrix_id == matrix_id);
+        let (Some(board), Some(matrix), Some(scene)) = (board, matrix, scene) else {
+            return Ok(false);
         };
-        update_selection(&mut self.model.selected_part_ids, selected, effective_mode);
-        self.model.selection_mode = effective_mode;
-        self.model.selection_anchor_id = retained_anchor;
+        let board_parts: HashSet<_> = board.part_ids.iter().map(String::as_str).collect();
+        let document_parts: HashSet<_> =
+            document.parts.iter().map(|part| part.id.as_str()).collect();
+        let owns_part = |id: &str| board_parts.contains(id) && document_parts.contains(id);
+        let primary = |id: &str| owns_part(id) && matrix.part_ids.iter().any(|member| member == id);
+        let cell_at = |id: &str| {
+            scene
+                .cells
+                .iter()
+                .filter(|cell| cell.enabled && cell.member_id.as_deref() == Some(id))
+                .map(|cell| (cell.row, cell.column))
+                .min()
+        };
+        let Some((row, column)) = cell_at(&target_part_id).filter(|_| primary(&target_part_id))
+        else {
+            return Ok(false);
+        };
+        let anchor = self.model.selection_anchor_id.as_deref();
+        if mode == SelectionMode::Range
+            && let Some((r, c)) = anchor.filter(|id| primary(id)).and_then(cell_at)
+        {
+            // Only a range needs ordered cells. Single hits never materialize the matrix.
+            let mut cells: Vec<_> = scene
+                .cells
+                .iter()
+                .filter_map(|cell| {
+                    let id = cell.member_id.as_deref()?;
+                    (cell.enabled
+                        && (r.min(row)..=r.max(row)).contains(&cell.row)
+                        && (c.min(column)..=c.max(column)).contains(&cell.column)
+                        && primary(id))
+                    .then_some((cell.row, cell.column, id))
+                })
+                .collect();
+            cells.sort_unstable();
+            self.model.selected_part_ids =
+                cells.into_iter().map(|(_, _, id)| id.to_owned()).collect();
+            self.model.selection_mode = mode;
+        } else {
+            let mode = if mode == SelectionMode::Range {
+                SelectionMode::Replace
+            } else {
+                mode
+            };
+            let mut incoming = part_ids;
+            incoming.retain(|id| owns_part(id));
+            update_selection(&mut self.model.selected_part_ids, incoming, mode);
+            self.model.selection_mode = mode;
+            self.model.selection_anchor_id = Some(target_part_id);
+        }
         Ok(true)
     }
 
