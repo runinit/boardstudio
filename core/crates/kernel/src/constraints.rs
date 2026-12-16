@@ -319,7 +319,7 @@ pub fn convert_offset(
             id,
             source,
             target,
-            relation,
+            relation: _,
         } = current;
         let (Some(from), Some((offset, rotation))) =
             (current.offset_axes(), current.offset_numbers())
@@ -328,7 +328,6 @@ pub fn convert_offset(
                 "Constraint {constraint_id} is a mirror and has no offset axes"
             ));
         };
-        let _ = relation;
         (
             id.clone(),
             source.clone(),

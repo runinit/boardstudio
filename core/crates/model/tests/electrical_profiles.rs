@@ -44,3 +44,15 @@ fn controller_profiles_declare_supported_assembly_options() {
     let nice_view = profile("infused-kim/nice_view").unwrap();
     assert!(nice_view.supports_reversible);
 }
+
+#[test]
+fn electrical_board_configuration_rejects_legacy_key_bindings() {
+    let error = serde_json::from_str::<boardstudio_model::model::ElectricalBoardConfiguration>(
+        r#"{"boardId":"board","keyBindings":{"k1":"&kp A"}}"#,
+    )
+    .expect_err("legacy keyBindings must fail deserialization explicitly");
+    assert!(
+        error.to_string().contains("unknown field `keyBindings`"),
+        "{error}"
+    );
+}

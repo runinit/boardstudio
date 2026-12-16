@@ -508,6 +508,8 @@ fn anchored_drag_preview_does_not_rewrite_accepted_spread() {
 }
 #[test]
 fn stagger_shares_only_the_same_ordered_outline_composition() {
+    let mut shared_contours = None;
+    let mut rotated_contours = None;
     for (mut document, shares_composition) in [
         (fixture(), true),
         (stagger_document(Some(12)), true),
@@ -515,7 +517,7 @@ fn stagger_shares_only_the_same_ordered_outline_composition() {
     ] {
         if !shares_composition {
             // Applying the subtractions before the envelope changes the board
-            // but leaves the legacy project contour in its original order.
+            // composition order and therefore changes `board_contours`.
             document.boards[0].outline_ids.rotate_left(1);
         }
         let (mut engine, mut cold) = open_preview_fixture(document);
@@ -539,6 +541,7 @@ fn stagger_shares_only_the_same_ordered_outline_composition() {
 
         let cold_projections = cold.independent_board_projections.get();
         let full_projections = engine.full_scene_projections.get();
+        let committed_contours = scene.board_contours.clone();
         assert!(matches!(
             compare(&mut engine, &mut cold, edit(0, stagger(column, 4.0))),
             Ok(EditOutcome::Committed(CommittedScene { scene: committed, .. })) if {
@@ -547,6 +550,11 @@ fn stagger_shares_only_the_same_ordered_outline_composition() {
                 committed == expected
             }
         ));
+        if shares_composition && shared_contours.is_none() {
+            shared_contours = Some(committed_contours);
+        } else if !shares_composition {
+            rotated_contours = Some(committed_contours);
+        }
         assert_eq!(
             engine.full_scene_projections.get() - full_projections,
             expected_extra_projections
@@ -562,6 +570,7 @@ fn stagger_shares_only_the_same_ordered_outline_composition() {
             2
         );
     }
+    assert_ne!(rotated_contours.unwrap(), shared_contours.unwrap());
 }
 #[test]
 fn matching_part_poses_do_not_reuse_a_different_stagger_draft() {

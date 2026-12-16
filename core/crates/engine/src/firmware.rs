@@ -696,6 +696,16 @@ mod tests {
         assert!(p.files["config/west.yml"].contains("v0.3.0"));
         assert!(p.files["config/boards/shields/boardstudio/boardstudio.keymap"].contains("&none"));
     }
+
+    #[test]
+    fn missing_keymap_is_rejected_explicitly() {
+        let mut req = request();
+        req.keymap = None;
+        assert_eq!(
+            generate(&req).unwrap_err(),
+            "Firmware export requires a keymap"
+        );
+    }
     #[test]
     fn rejects_invalid_scan_configurations() {
         type Case<'a> = (&'a str, fn(&mut FirmwareRequest));

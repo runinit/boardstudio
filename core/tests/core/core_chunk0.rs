@@ -42,6 +42,7 @@ fn union_difference_make_one_hole() {
         1
     );
     assert!(scene.readiness.outline);
+    // Includes a board so board_contours[0] exists and PCB readiness can pass.
     assert!(scene.readiness.pcb);
 }
 

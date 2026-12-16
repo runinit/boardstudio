@@ -300,7 +300,7 @@ impl MechanicalIdentityReservation {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ElectricalBoardConfiguration {
     pub board_id: String,
     pub controller_part_id: Option<String>,

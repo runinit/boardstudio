@@ -22,21 +22,19 @@ pub enum LayoutConstraintValues {
 impl LayoutConstraintValues {
     /// New constraints and edits to an already framed record use endpoint views.
     pub fn framed(self) -> Self {
-        let relation = match self {
+        Self::Framed {
+            relation: self.relation(),
+        }
+    }
+
+    /// The framed relation this draft carries.
+    pub fn relation(self) -> ConstraintRelation {
+        match self {
             Self::Framed { relation } => relation,
             Self::Offset { offset, rotation } => ConstraintRelation::Offset { offset, rotation },
             Self::PartOffset { offset, rotation } => {
                 ConstraintRelation::PartOffset { offset, rotation }
             }
-        };
-        Self::Framed { relation }
-    }
-
-    /// The framed relation this draft carries.
-    pub fn relation(self) -> ConstraintRelation {
-        match self.framed() {
-            Self::Framed { relation } => relation,
-            _ => unreachable!("framing always yields a framed relation"),
         }
     }
 }

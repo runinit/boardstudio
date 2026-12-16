@@ -1110,3 +1110,26 @@ fn convert_offset_keeps_a_rotated_local_mirror_target_still() {
         "rotated local target moved on the way back"
     );
 }
+
+#[test]
+fn convert_offset_preserves_negative_zero_rotation_bits() {
+    use crate::model::OffsetAxes;
+    let mut doc = document((20.0, -7.0));
+    doc.constraints.push(framed(
+        "c/neg-zero",
+        part_endpoint("local/P"),
+        part_endpoint("free/Q"),
+        ConstraintRelation::Offset {
+            offset: Vec2 { x: 5.0, y: -2.0 },
+            rotation: -0.0,
+        },
+    ));
+    super::resolve(&mut doc).unwrap();
+    for axes in [OffsetAxes::Part, OffsetAxes::Board] {
+        super::convert_offset(&mut doc, "c/neg-zero", axes).unwrap();
+        let Some((_, rotation)) = doc.constraints[0].offset_numbers() else {
+            panic!("converted offset must still carry offset numbers");
+        };
+        assert_eq!(rotation.to_bits(), (-0.0_f64).to_bits());
+    }
+}
