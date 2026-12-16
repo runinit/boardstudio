@@ -108,6 +108,18 @@ include!("keycaps/validation.rs");
 
 #[wasm_bindgen]
 pub fn build_keycaps(input: JsValue) -> Result<JsValue, JsValue> {
+    // serde-wasm-bindgen ignores `#[serde(deny_unknown_fields)]` on JS objects.
+    if let Some(object) = input.dyn_ref::<js_sys::Object>()
+        && !js_sys::Array::is_array(&input)
+        && let Some(unknown) = js_sys::Object::keys(object)
+            .iter()
+            .filter_map(|key| key.as_string())
+            .find(|key| !matches!(key.as_str(), "revision" | "specs" | "printable"))
+    {
+        return Err(js_error(format!(
+            "Invalid CAD input: unknown field `{unknown}`"
+        )));
+    }
     let request: Request = deserialize(input)?;
     case_result_to_js(build(request).map_err(js_error)?)
 }

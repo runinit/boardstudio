@@ -142,7 +142,7 @@ try {
     printable.step.length === 0 && printable.bodies.length === 1 && printable.bodies[0].id === 'keycap:key-a'
     && printable.bodies[0].positions.length % 9 === 0);
   check('stale keycap STEP request is refused explicitly',
-    /Keycap STEP export is unsupported/.test(rejection(() => build_keycaps({ revision: 6, specs: [spec], export: true })) ?? ''));
+    /Invalid CAD input:.*unknown field `export`/.test(rejection(() => build_keycaps({ revision: 6, specs: [spec], export: true })) ?? ''));
 
   const identityMatrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
   const shiftedMatrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,5,1];
