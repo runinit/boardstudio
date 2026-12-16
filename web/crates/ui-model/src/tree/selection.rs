@@ -1,13 +1,13 @@
 //! Selection resolution and tree-context lookup for the PCB tree.
 use super::*;
 
-/// Every named member of one matrix (primaries plus declared companions)
-/// mapped to its projected cell.
-fn member_coords(
-    matrix: &Matrix,
+/// Visit enabled members using IDs borrowed from the matrix, including companions.
+fn visit_members<'a>(
+    matrix: &'a Matrix,
     scene: &MatrixScene,
-    is_live: &impl Fn(&str) -> bool,
-) -> HashMap<String, (u32, u32)> {
+    is_live: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&'a str, u32, u32),
+) {
     let matrix_parts: HashSet<_> = matrix.part_ids.iter().map(String::as_str).collect();
     let mut configurations = HashMap::new();
     for config in &matrix.cells {
@@ -17,25 +17,25 @@ fn member_coords(
             .entry((config.row, config.column))
             .or_insert(config);
     }
-    let mut coords = HashMap::new();
     for cell in scene.cells.iter().filter(|cell| cell.enabled) {
         let Some(primary) = cell.member_id.as_deref().filter(|id| is_live(id)) else {
             continue;
         };
-        if matrix_parts.contains(primary) {
-            coords.insert(primary.to_owned(), (cell.row, cell.column));
-        }
+        let mut member = |id: &str| {
+            if let Some(&id) = matrix_parts.get(id) {
+                visit(id, cell.row, cell.column);
+            }
+        };
+        member(primary);
         if let Some(config) = configurations.get(&(cell.row, cell.column)) {
             for assembly in &config.assemblies {
                 let id = format!("{primary}/{}", assembly.id);
-                if is_live(&id) && matrix_parts.contains(id.as_str()) {
-                    // Keep IDs owned by the document; row/column filtering still uses its primary cell.
-                    coords.insert(id, (cell.row, cell.column));
+                if is_live(&id) {
+                    member(&id);
                 }
             }
         }
     }
-    coords
 }
 
 pub fn resolve_selection(
@@ -84,24 +84,27 @@ pub fn resolve_selection(
                 .as_ref()?;
             (is_live(id) && item.part_ids.contains(id)).then(|| id.clone())
         };
-    let matrix_ordered_members =
-        |item: &Matrix, scene: &MatrixScene, filter: Option<(bool, u32)>| -> Vec<String> {
-            let coord_for_id = member_coords(item, scene, &is_live);
-            item.part_ids
-                .iter()
-                .filter(|id| {
-                    coord_for_id
-                        .get(id.as_str())
-                        .is_some_and(|(row, column)| match filter {
-                            Some((true, wanted)) => *row == wanted,
-                            Some((false, wanted)) => *column == wanted,
-                            None => true,
-                        })
-                        && is_live(id)
-                })
-                .cloned()
-                .collect()
-        };
+    let matrix_ordered_members = |item: &Matrix, scene: &MatrixScene| -> Vec<String> {
+        let mut selected = HashSet::new();
+        visit_members(item, scene, is_live, |id, row, column| {
+            // Repeated IDs take the last projected cell, as in the scene lookup.
+            let include = match context {
+                TreeContext::Row { row: wanted, .. } => row == *wanted,
+                TreeContext::Column { column: wanted, .. } => column == *wanted,
+                _ => true,
+            };
+            if include {
+                selected.insert(id);
+            } else {
+                selected.remove(id);
+            }
+        });
+        item.part_ids
+            .iter()
+            .filter(|id| selected.contains(id.as_str()))
+            .cloned()
+            .collect()
+    };
     match context {
         TreeContext::Outline { board_id } => (board.id == *board_id).then(Vec::new),
         TreeContext::OutlineVersion {
@@ -161,34 +164,22 @@ pub fn resolve_selection(
                 for matrix_id in &layout.matrix_ids {
                     let (matrix, scene) =
                         matrix_for_board(document, &snapshot.scene, board, matrix_id)?;
-                    ids.extend(matrix_ordered_members(matrix, scene, None));
+                    ids.extend(matrix_ordered_members(matrix, scene));
                 }
             }
             let mut seen = HashSet::new();
             ids.retain(|id| seen.insert(id.clone()));
             Some(ids)
         }
-        TreeContext::Matrix { matrix_id } => {
+        TreeContext::Matrix { matrix_id }
+        | TreeContext::Row { matrix_id, .. }
+        | TreeContext::Column { matrix_id, .. } => {
             let (matrix, scene) = matrix_for_board(document, &snapshot.scene, board, matrix_id)?;
-            Some(matrix_ordered_members(matrix, scene, None))
-        }
-        TreeContext::Row { matrix_id, row } => {
-            let (matrix, scene) = matrix_for_board(document, &snapshot.scene, board, matrix_id)?;
-            if *row >= matrix.rows {
-                return None;
+            match context {
+                TreeContext::Row { row, .. } if *row >= matrix.rows => None,
+                TreeContext::Column { column, .. } if *column >= matrix.columns => None,
+                _ => Some(matrix_ordered_members(matrix, scene)),
             }
-            Some(matrix_ordered_members(matrix, scene, Some((true, *row))))
-        }
-        TreeContext::Column { matrix_id, column } => {
-            let (matrix, scene) = matrix_for_board(document, &snapshot.scene, board, matrix_id)?;
-            if *column >= matrix.columns {
-                return None;
-            }
-            Some(matrix_ordered_members(
-                matrix,
-                scene,
-                Some((false, *column)),
-            ))
         }
         TreeContext::Key {
             matrix_id,
@@ -403,7 +394,7 @@ pub(crate) fn eligible_with_live(
         .iter()
         .flat_map(|matrix| matrix.part_ids.iter().map(String::as_str))
         .collect();
-    let mut eligible: HashSet<String> = HashSet::new();
+    let mut eligible = HashSet::new();
     for matrix in matrices {
         let Some(scene) = snapshot
             .scene
@@ -417,7 +408,14 @@ pub(crate) fn eligible_with_live(
         // board-level filter below still removes dead ids, but a live companion
         // of a removed primary stays eligible exactly as `context_for_part`
         // resolves it.
-        eligible.extend(member_coords(matrix, scene, &(|_: &str| true)).into_keys());
+        visit_members(
+            matrix,
+            scene,
+            |_| true,
+            |id, _, _| {
+                eligible.insert(id);
+            },
+        );
     }
     board
         .part_ids

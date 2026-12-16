@@ -321,21 +321,21 @@ fn column_selection_visits_cell_configuration_once() {
         })
         .collect();
     super::CELL_CONFIG_VISITS.set(0);
-    assert!(
-        super::resolve_selection(
-            &model,
-            &TreeContext::Column {
-                matrix_id: "matrix".into(),
-                column: 63,
-            }
-        )
-        .is_some()
+    let column = |column| TreeContext::Column {
+        matrix_id: "matrix".into(),
+        column,
+    };
+    assert_eq!(
+        super::resolve_selection(&model, &column(63)),
+        Some(vec!["key-1".into()])
     );
     assert!(
         super::CELL_CONFIG_VISITS.get() <= 64,
         "column lookup repeatedly scans configuration: {} visits",
         super::CELL_CONFIG_VISITS.get()
     );
+    // The fixture projects the same primary in all columns. The last one wins.
+    assert_eq!(super::resolve_selection(&model, &column(0)), Some(vec![]));
 }
 
 #[test]
