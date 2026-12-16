@@ -7,7 +7,6 @@ pub use super::workspace_state::{MirroredPairCreated, MirroredPairOwner};
 use crate::matrix_setup_operation::{MatrixSetupRequest, next_matrix_id};
 use crate::{
     mirrored_pair_geometry::{MirroredPairGeometryInput, MirroredPairIds, project_mirrored_pair},
-    mirrored_pair_lifecycle::{PairFormStage, PairFormState},
     presentation::canvas_interaction::{CanvasMode, LayoutInteraction},
     runtime::Runtime,
 };
@@ -104,7 +103,7 @@ const STALE_BOARD_ERROR: &str =
 #[derive(Clone)]
 struct PairUi {
     open: Option<MirroredPairOwner>,
-    form_state: PairFormState<MirroredPairFormValues>,
+    form_values: MirroredPairFormValues,
     preparing: Option<MirroredPairOwner>,
     placement: Option<ActivePair>,
     error: Option<String>,
@@ -115,7 +114,7 @@ impl Default for PairUi {
     fn default() -> Self {
         Self {
             open: None,
-            form_state: PairFormState::new(MirroredPairFormValues::default()),
+            form_values: MirroredPairFormValues::default(),
             preparing: None,
             placement: None,
             error: None,
@@ -131,10 +130,9 @@ impl PairUi {
         self.placement = None;
         self.error = None;
         self.status = None;
-        self.form_state = PairFormState::new(MirroredPairFormValues::default());
+        self.form_values = MirroredPairFormValues::default();
     }
     fn fail(&mut self, msg: String) {
-        self.form_state.stage = PairFormStage::Setup;
         self.preparing = None;
         self.error = Some(msg);
         self.status = None;
@@ -142,14 +140,12 @@ impl PairUi {
     fn mark_stale(&mut self) {
         self.preparing = None;
         self.placement = None;
-        self.form_state.stage = PairFormStage::Setup;
         self.status = None;
         self.error = Some(STALE_BOARD_ERROR.into());
     }
     fn is_stale_marked(&self) -> bool {
         self.preparing.is_none()
             && self.placement.is_none()
-            && self.form_state.stage == PairFormStage::Setup
             && self.status.is_none()
             && self.error.as_deref() == Some(STALE_BOARD_ERROR)
     }
@@ -159,7 +155,6 @@ impl PairUi {
                 self.mark_stale();
             } else {
                 self.preparing = None;
-                self.form_state.stage = PairFormStage::Setup;
                 self.status = None;
             }
         }
@@ -216,7 +211,7 @@ pub fn use_mirrored_pair(
                 return;
             }
             let mut s = ui.write();
-            s.form_state = PairFormState::new(MirroredPairFormValues::default());
+            s.form_values = MirroredPairFormValues::default();
             s.error = None;
             s.status = None;
             s.open = Some(MirroredPairOwner {
@@ -234,7 +229,7 @@ pub fn use_mirrored_pair(
             s.open.as_ref() == Some(&o)
                 || s.placement.as_ref().is_some_and(|p| p.placement.owner == o)
         };
-        if crate::mirrored_pair_lifecycle::pair_cancel_is_allowed(active, false) {
+        if active {
             ui.write().reset();
             inter.end(CanvasMode::PlacingMirroredPair);
         }
@@ -338,7 +333,6 @@ pub fn use_mirrored_pair(
                 Err(msg) => {
                     let mut s = ui.write();
                     s.placement = None;
-                    s.form_state.stage = PairFormStage::Setup;
                     s.error = Some(msg);
                     s.status = None;
                 }
@@ -351,11 +345,11 @@ pub fn use_mirrored_pair(
         let form = s
             .open
             .as_ref()
-            .filter(|_| s.form_state.setup_is_visible())
+            .filter(|_| s.placement.is_none())
             .map(|owner| MirroredPairFormProjection {
-                editable: s.form_state.setup_is_editable() && s.preparing.is_none(),
+                editable: s.preparing.is_none() && s.placement.is_none(),
                 owner: owner.clone(),
-                values: s.form_state.values.clone(),
+                values: s.form_values.clone(),
                 error: s.error.clone(),
                 status: s.status.clone(),
             });
@@ -440,7 +434,6 @@ fn start_preview(
             && s.open.as_ref() == Some(&req.owner)
             && s.preparing.is_none()
             && s.placement.is_none()
-            && s.form_state.setup_is_editable()
             && ws() == Workspace::Layout
             && rt.scope().as_ref() == Some(&req.owner.scope)
     };
@@ -487,16 +480,13 @@ fn start_preview(
     );
     {
         let mut s = ui.write();
-        s.form_state = PairFormState {
-            stage: PairFormStage::Preparing,
-            values: MirroredPairFormValues {
-                left_name: req.left_name.clone(),
-                right_name: req.right_name.clone(),
-                rows: req.rows.to_string(),
-                columns: req.columns.to_string(),
-                preset: req.preset,
-                gap_mm: req.gap_mm.to_string(),
-            },
+        s.form_values = MirroredPairFormValues {
+            left_name: req.left_name.clone(),
+            right_name: req.right_name.clone(),
+            rows: req.rows.to_string(),
+            columns: req.columns.to_string(),
+            preset: req.preset,
+            gap_mm: req.gap_mm.to_string(),
         };
         s.preparing = Some(req.owner.clone());
         s.error = None;
@@ -539,7 +529,6 @@ fn start_preview(
             Ok(active) if cur() => {
                 let mut s = ui.write();
                 s.placement = Some(active);
-                s.form_state.stage = PairFormStage::Placement;
                 s.preparing = None;
                 s.error = None;
                 s.status = Some("Place linked halves · Click to place · Esc cancels".into());

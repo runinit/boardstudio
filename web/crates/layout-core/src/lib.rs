@@ -37,7 +37,6 @@ pub mod matrix_transform_lifecycle;
 pub mod matrix_transform_operation;
 pub mod mirror_existing_half;
 pub mod mirrored_pair_geometry;
-pub mod mirrored_pair_lifecycle;
 pub mod outline;
 pub mod outline_settings;
 pub mod outline_snapping;

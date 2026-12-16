@@ -19,7 +19,7 @@ pub use boardstudio_web_layout_core::{
     layout_align_logic, layout_delete, layout_rail_tool, layout_selection_kind,
     layout_toolbar_logic, matrix_preset_logic, matrix_relations, matrix_setup_logic,
     matrix_transform_lifecycle, matrix_transform_operation, mirror_existing_half,
-    mirrored_pair_geometry, mirrored_pair_lifecycle, outline_settings, part_rail, screen_scale,
+    mirrored_pair_geometry, outline_settings, part_rail, screen_scale,
 };
 pub mod outline;
 #[cfg(test)]
