@@ -1,35 +1,18 @@
 //! Shared selection/tree types and helpers used across `objects` and `workspace`.
 use crate::runtime::Runtime;
-use boardstudio_application::{Scope, SelectionMode};
+use boardstudio_application::Scope;
 use boardstudio_web_layout_core::mirror_links;
 use boardstudio_web_ui_shared::dom;
 use dioxus::prelude::*;
 
 pub use boardstudio_web_ui_model::tree::{
-    ScopedTreeContext, TreeContext, TreeNudgeRequest, component_context_for_finding_part,
-    context_for_cell, context_for_part, context_label, matrix_id_for_context, resolve_selection,
+    ScopedTreeContext, TreeContext, TreeNudgeRequest, TreeSelectRequest,
+    component_context_for_finding_part, context_for_cell, context_for_part, context_label,
+    matrix_id_for_context, resolve_selection,
 };
 /// Keep Space activation on controls from starting canvas pan: native control
 /// activation must not become the canvas's Space-pan shortcut.
 pub use boardstudio_web_ui_shared::keyboard::stop_space_pan;
-
-impl From<TreeSelectRequest> for crate::selection::ContextRequest {
-    fn from(request: TreeSelectRequest) -> Self {
-        Self {
-            scope: request.scope,
-            context: request.context,
-            mode: request.mode,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TreeSelectRequest {
-    pub scope: Scope,
-    pub context: TreeContext,
-    pub mode: SelectionMode,
-    pub outline_action: Option<crate::outline_lifecycle::OutlineAction>,
-}
 
 pub(super) fn focus_add_object() {
     if let Some(element) = dom::get_element_by_id("m1-add-object-trigger") {

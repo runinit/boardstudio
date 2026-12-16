@@ -13,12 +13,10 @@ use crate::objects::{self, ScopedTreeContext, TreeContext, TreeSelectRequest};
 use crate::outline::OutlineVersionInspector;
 use crate::runtime::Runtime;
 use crate::workspace::runtime_providers::{LayoutRuntimeBundle, LayoutRuntimeHandle};
-use crate::workspace::selection_handlers::tree_select_to_ui;
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_model::{
-    Workspace, finding_navigation::layout_finding_return_is_current,
-    tree::TreeSelectRequest as UiTreeSelectRequest, use_app_store,
+    Workspace, finding_navigation::layout_finding_return_is_current, use_app_store,
 };
 use boardstudio_web_ui_shared::{
     findings_inspector::FindingNavigator,
@@ -216,13 +214,13 @@ fn build_layout_scope_crumbs(
 }
 
 /// A `Replace` tree selection of `context` in `scope`, in the shared UI request shape.
-fn replace_selection(scope: Scope, context: TreeContext) -> UiTreeSelectRequest {
-    tree_select_to_ui(TreeSelectRequest {
+fn replace_selection(scope: Scope, context: TreeContext) -> TreeSelectRequest {
+    TreeSelectRequest {
         scope,
         context,
         mode: SelectionMode::Replace,
-        outline_action: None,
-    })
+        activate_outline: None,
+    }
 }
 
 /// Scope crumbs for the Inspector header, paired with the tree context each crumb selects.
@@ -259,7 +257,7 @@ struct InspectorRelationActions {
 fn use_inspector_relation_actions(
     runtime: Rc<Runtime>,
     relation_scope: Option<Scope>,
-    on_select_context: EventHandler<UiTreeSelectRequest>,
+    on_select_context: EventHandler<TreeSelectRequest>,
     escape_target: Signal<Option<TreeSelectRequest>>,
     bundle: &LayoutRuntimeBundle,
 ) -> InspectorRelationActions {
@@ -269,7 +267,7 @@ fn use_inspector_relation_actions(
     let mut return_target = escape_target;
     let on_matrix_relationship_escape = use_callback(move |request: TreeSelectRequest| {
         return_target.set(None);
-        on_select_context.call(tree_select_to_ui(request));
+        on_select_context.call(request);
     });
     let relation_handler = |track_escape: bool| {
         let runtime = runtime.clone();
@@ -279,19 +277,14 @@ fn use_inspector_relation_actions(
             let Some(scope) = relation_scope.clone() else {
                 return;
             };
-            let request = TreeSelectRequest {
-                scope,
-                context,
-                mode: SelectionMode::Replace,
-                outline_action: None,
-            };
+            let request = replace_selection(scope, context);
             let Some(request) = relation_target_request(&runtime, request) else {
                 return;
             };
             if track_escape && matches!(request.context, TreeContext::Component { .. }) {
                 escape_target.set(Some(request.clone()));
             }
-            on_select_context.call(tree_select_to_ui(request));
+            on_select_context.call(request);
         }
     };
     let on_navigate_relation = use_callback(relation_handler(true));

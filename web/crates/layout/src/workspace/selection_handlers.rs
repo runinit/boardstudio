@@ -14,8 +14,7 @@ use boardstudio_web_ui_model::{
     selection::{self, SelectionAdapter},
     state::LayoutOwnerIdentity,
     tree::{
-        LayoutSelectionKind, OutlineVersionActivation, OwnedTreeCellAnchor,
-        TreeSelectRequest as UiTreeSelectRequest, context_for_selection_kind,
+        LayoutSelectionKind, OwnedTreeCellAnchor, context_for_selection_kind,
         tree_cell_anchor_for_owner, update_tree_cell_anchor,
     },
 };
@@ -82,13 +81,11 @@ pub(crate) fn use_selection_kind_handler(
         selection::submit_context(
             &runtime,
             &adapter,
-            objects::TreeSelectRequest {
+            selection::ContextRequest {
                 scope: scope.clone(),
                 context: projection.context,
                 mode: SelectionMode::Replace,
-                outline_action: None,
-            }
-            .into(),
+            },
         );
         if selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
             select_panel(panels, Some(PanelSide::Inspector));
@@ -330,18 +327,4 @@ pub(crate) fn layout_owner_is_current(
     owner: &LayoutOwnerIdentity,
 ) -> bool {
     selection::workspace_owner_is_current(runtime, workspace, owner, Workspace::Layout)
-}
-
-pub(crate) fn tree_select_to_ui(request: objects::TreeSelectRequest) -> UiTreeSelectRequest {
-    UiTreeSelectRequest {
-        scope: request.scope,
-        context: request.context,
-        mode: request.mode,
-        activate_outline: request
-            .outline_action
-            .map(|action| OutlineVersionActivation {
-                token: action.envelope.token,
-                revision: action.envelope.revision,
-            }),
-    }
 }

@@ -145,7 +145,7 @@ pub fn MatrixRelationshipEscape(
                 board_id: target.scope.board_id.clone(),
             },
             mode: target.mode,
-            outline_action: None,
+            activate_outline: None,
         });
     let escape_request = request.clone();
     let escape = use_callback(move |()| {

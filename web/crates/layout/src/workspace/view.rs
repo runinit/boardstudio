@@ -28,8 +28,7 @@ use crate::workspace::scene::{
     use_outline_overlay,
 };
 use crate::workspace::selection_handlers::{
-    LayoutDeleteState, layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
-    use_layout_delete_action,
+    LayoutDeleteState, layout_owner_is_current, use_command_toolbar_setup, use_layout_delete_action,
 };
 use boardstudio_application::{
     AcceptedSnapshot, ReadModel, Scope, SelectionMode, interactions::SnapGuide,
@@ -289,14 +288,14 @@ fn LayoutWorkspaceBody(
         let on_select = actions.map(|a| a.select_tree);
         use_callback(move |()| {
             if let Some(on_select) = on_select {
-                on_select.call(tree_select_to_ui(TreeSelectRequest {
+                on_select.call(TreeSelectRequest {
                     scope: scope.clone(),
                     context: TreeContext::Outline {
                         board_id: scope.board_id.clone(),
                     },
                     mode: SelectionMode::Replace,
-                    outline_action: None,
-                }));
+                    activate_outline: None,
+                });
             }
             on_open_inspector.call(());
         })

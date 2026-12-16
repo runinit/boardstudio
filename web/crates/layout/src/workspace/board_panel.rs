@@ -4,7 +4,6 @@
 
 use crate::objects::{TreeContext, TreeSelectRequest, publish_layout_target};
 use crate::workspace::runtime_providers::LayoutRuntimeHandle;
-use crate::workspace::selection_handlers::tree_select_to_ui;
 use boardstudio_application::Scope;
 use boardstudio_model::model::{Operation, OutlineFeature};
 use boardstudio_web_ui_model::{selection::SelectionAdapter, tree, use_app_store};
@@ -41,29 +40,19 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
     let on_select = {
         let runtime = runtime.clone();
         let select_tree = actions.map(|a| a.select_tree);
-        use_callback(move |req: tree::TreeSelectRequest| {
-            let outline_action = req.activate_outline.and_then(|activation| {
-                let model = runtime.model();
-                let snapshot = model.accepted.as_ref()?;
-                if snapshot.token != activation.token
-                    || snapshot.document.revision != activation.revision
-                {
-                    return None;
-                }
-                crate::outline_lifecycle::OutlineAction::for_tree(
-                    snapshot,
-                    &req.scope,
-                    req.scope.scope_epoch,
-                    &req.context,
-                )
+        use_callback(move |mut req: TreeSelectRequest| {
+            // A stale activation still selects the row, but cannot switch versions.
+            req.activate_outline = req.activate_outline.filter(|activation| {
+                matches!(req.context, TreeContext::OutlineVersion { .. })
+                    && runtime.with_model(|model| {
+                        model.accepted.as_ref().is_some_and(|snapshot| {
+                            snapshot.token == activation.token
+                                && snapshot.document.revision == activation.revision
+                        })
+                    })
             });
             if let Some(select_tree) = select_tree {
-                select_tree.call(tree_select_to_ui(TreeSelectRequest {
-                    scope: req.scope,
-                    context: req.context,
-                    mode: req.mode,
-                    outline_action,
-                }));
+                select_tree.call(req);
             }
         })
     };

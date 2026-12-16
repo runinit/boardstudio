@@ -107,7 +107,7 @@ fn route() -> (TreeSelectRequest, LayoutComponentInspectorOwner) {
                 assembly_id: None,
             },
             mode: SelectionMode::Replace,
-            outline_action: None,
+            activate_outline: None,
         },
         LayoutComponentInspectorOwner {
             scope,
