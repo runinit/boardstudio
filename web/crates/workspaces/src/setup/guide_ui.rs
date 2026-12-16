@@ -12,7 +12,7 @@ use boardstudio_web_ui_shared::{
     ui::{
         accordion::{Accordion, AccordionItem, AccordionTrigger},
         button::{Button, ButtonVariant},
-        stepper::{Stepper, StepperIndicator, StepperItem, StepperOrientation, StepperTitle},
+        stepper::Stepper,
         tooltip::{Tooltip, TooltipContent, TooltipTrigger},
     },
 };
@@ -140,19 +140,7 @@ pub fn ProjectSetupGuide(
                             aria_current: (stage == item_stage).then_some("step"),
                             "aria-description": if ready { "Ready" } else { "Not ready" },
                             class: if stage == item_stage { "relative flex min-h-11 w-full items-center gap-2.5 rounded-md bg-selected pl-3 pr-2 py-1.5 text-left text-selected-foreground before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-xs before:bg-[var(--selection-edge)] [&_[data-slot=stepper-item]]:items-center [&_[data-slot=stepper-title]]:text-left [&_[data-slot=stepper-title]]:font-semibold" } else { "flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--hover-surface)] [&_[data-slot=stepper-item]]:items-center [&_[data-slot=stepper-title]]:text-left" },
-                            // Readiness is independent of stage order; only this status presentation remounts.
-                            Stepper {
-                                key: "{stage == item_stage}-{ready}",
-                                total_steps: 2,
-                                default_step: usize::from(ready && stage != item_stage),
-                                orientation: StepperOrientation::Vertical,
-                                StepperItem { step: usize::from(!ready && stage != item_stage),
-                                    StepperIndicator {
-                                        if ready { "✓" } else { "{index + 1}" }
-                                    }
-                                    StepperTitle { "{title}" }
-                                }
-                            }
+                            Stepper { active: stage == item_stage, ready, number: index + 1, title }
                         }
                         div {
                             id: "m1-setup-panel-{index}",

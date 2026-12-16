@@ -68,7 +68,7 @@ fn setup_guide_active_step_renders_selection_edge_marker_and_full_case_return_pa
         rsx! {
             ProjectSetupGuide {
                 stage: SetupGuideStage::Case,
-                stage_readiness: [true, true, true, false, false],
+                stage_readiness: [true, false, true, false, false],
                 project_name: "Fixture".to_owned(),
                 on_name_change,
                 on_name_commit,
@@ -82,6 +82,21 @@ fn setup_guide_active_step_renders_selection_edge_marker_and_full_case_return_pa
 
     let mut dom = VirtualDom::new(guide_host);
     let edits = dom.rebuild_to_vec().edits;
+    // Earlier steps can still be incomplete when Case is active.
+    let states = edits
+        .iter()
+        .filter_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "data-state",
+                value: AttributeValue::Text(state),
+                ..
+            } if matches!(state.as_str(), "Pending" | "Active" | "Completed") => {
+                Some(state.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(states, ["Completed", "Pending", "Completed", "Active"]);
     let has_selection_edge = edits.iter().any(|edit| {
         matches!(
             edit,
