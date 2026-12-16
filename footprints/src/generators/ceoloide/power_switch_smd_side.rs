@@ -155,13 +155,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             }
         }
     }
-    w.model_p(
-        p,
-        "switch",
-        [0, 1, 2].map(|i| p.component("switch_3dmodel_xyz_offset", i)),
-        [0, 1, 2].map(|i| p.component("switch_3dmodel_xyz_rotation", i)),
-    )
-    .rot(90.0 + rot);
+    w.model_from_params(p, "switch").rot(90.0 + rot);
     for y in [-1.5, 1.5] {
         w.npth("circle", [0.025, y], [0.9, 0.9], Drill::Circle(0.9));
     }

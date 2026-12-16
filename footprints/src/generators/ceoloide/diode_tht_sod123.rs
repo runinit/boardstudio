@@ -144,12 +144,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         ] {
             p.vec3(name)?;
         }
-        w.model_p(
-            p,
-            "diode",
-            [0, 1, 2].map(|i| p.component("diode_3dmodel_xyz_offset", i)),
-            [0, 1, 2].map(|i| p.component("diode_3dmodel_xyz_rotation", i)),
-        );
+        w.model_from_params(p, "diode");
     }
     w.raw("\n  )\n");
 

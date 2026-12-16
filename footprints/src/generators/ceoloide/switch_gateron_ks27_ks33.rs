@@ -158,7 +158,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         },
     ]);
     let (rot, mut w) = (p.rotation(), SexprWriter::kicad7(16 * 1024, p.rotation()));
-    let c3 = |k| [0, 1, 2].map(|i| p.component(k, i));
 
     w.fp_head(
         "ceoloide:switch_gateron_ks27_ks33",
@@ -350,12 +349,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                     .draw("B.Fab", "0.001", FAB_B);
             }
         }
-        w.model_p(
-            p,
-            "hotswap",
-            c3("hotswap_3dmodel_xyz_offset"),
-            c3("hotswap_3dmodel_xyz_rotation"),
-        );
+        w.model_from_params(p, "hotswap");
     }
     if p.flag("solder") {
         let (fn_, tn) = (p.net("from"), p.net("to"));
@@ -445,12 +439,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         }
     }
     w.model_p(p, "switch", model_off, model_rot)
-        .model_p(
-            p,
-            "keycap",
-            c3("keycap_3dmodel_xyz_offset"),
-            c3("keycap_3dmodel_xyz_rotation"),
-        )
+        .model_from_params(p, "keycap")
         .raw("\n  )\n");
     Ok(w.finish())
 }

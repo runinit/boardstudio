@@ -86,7 +86,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.number("stabilizers_diameter") + if plated { 0.3 } else { 0.0 },
     );
     let stab_nets = plated && p.flag("include_stabilizer_nets");
-    let kc = |k| [0, 1, 2].map(|i| p.component(k, i));
 
     let mut w = SexprWriter::kicad7(8192, rot);
     w.fp_head("ceoloide:switch_mx", side_layer(side, "Cu"), p)
@@ -304,12 +303,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         }
     }
     w.model_p(p, "switch", sw_off, sw_rot)
-        .model_p(
-            p,
-            "keycap",
-            kc("keycap_3dmodel_xyz_offset"),
-            kc("keycap_3dmodel_xyz_rotation"),
-        )
+        .model_from_params(p, "keycap")
         .raw("\n  )\n");
     if reversible && hotswap && p.flag("include_traces_vias") && !plated {
         emit_switch_routes(
