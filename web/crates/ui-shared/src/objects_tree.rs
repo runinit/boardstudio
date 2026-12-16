@@ -108,7 +108,6 @@ fn toggle_tree(
 struct RowHandlers {
     on_select: EventHandler<TreeSelectRequest>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
-    on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
     on_toggle_extra: Option<EventHandler<()>>,
     expanded: Signal<StoredExpansion>,
 }
@@ -129,14 +128,11 @@ fn activate_row(
                 return;
             }
             handlers.on_select.call(TreeSelectRequest {
-                scope: scope.clone(),
-                context: context.clone(),
+                scope,
+                context,
                 mode: SelectionMode::Replace,
                 activate_outline,
             });
-            if let Some(cb) = handlers.on_row_selected {
-                cb.call((scope, context));
-            }
         }
         if item.kind == TreeKind::Board && item.expanded != Some(true) {
             toggle_tree(handlers.expanded, d, handlers.on_toggle_extra, &item.id);
@@ -159,7 +155,6 @@ pub fn SharedObjectsTree(
     #[props(default)] hide_tree: bool,
     #[props(default)] extra_expanded: Option<BTreeSet<String>>,
     #[props(default)] on_toggle_extra: Option<EventHandler<()>>,
-    #[props(default)] on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
     #[props(default)] title: Option<&'static str>,
     #[props(default)] embedded: bool,
 ) -> Element {
@@ -188,7 +183,6 @@ pub fn SharedObjectsTree(
             hide_tree: hide_tree,
             extra_expanded: extra_expanded,
             on_toggle_extra: on_toggle_extra,
-            on_row_selected: on_row_selected,
             title: title,
             embedded: embedded,
             snapshot: snapshot,
@@ -213,7 +207,6 @@ fn SharedObjectsTreeBody(
     hide_tree: bool,
     extra_expanded: Option<BTreeSet<String>>,
     on_toggle_extra: Option<EventHandler<()>>,
-    on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
     title: Option<&'static str>,
     embedded: bool,
     snapshot: AcceptedSnapshot,
@@ -307,7 +300,6 @@ fn SharedObjectsTreeBody(
     let handlers = RowHandlers {
         on_select,
         on_navigate,
-        on_row_selected,
         on_toggle_extra,
         expanded,
     };

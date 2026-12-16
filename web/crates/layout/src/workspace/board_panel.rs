@@ -22,7 +22,6 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
     let adapter = use_context::<SelectionAdapter>();
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     let actions = try_use_context::<WorkbenchActions>();
-    let runtime = store.runtime();
     let pair_created = bundle.pair_created_selection;
     let on_toggle_extra = {
         let mut pair_created = pair_created;
@@ -38,7 +37,8 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
         })
     };
     let on_select = {
-        let runtime = runtime.clone();
+        let runtime = store.runtime();
+        let layout_target = bundle.layout_target;
         let select_tree = actions.map(|a| a.select_tree);
         use_callback(move |mut req: TreeSelectRequest| {
             // A stale activation still selects the row, but cannot switch versions.
@@ -53,14 +53,10 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
             });
             if let Some(select_tree) = select_tree {
                 select_tree.call(req);
+            } else {
+                // In the workbench, the shell publishes this after validating the selection.
+                publish_layout_target(&runtime, Some(layout_target), &req.scope, &req.context);
             }
-        })
-    };
-    let on_row_selected = {
-        let runtime = runtime.clone();
-        let layout_target = bundle.layout_target;
-        use_callback(move |(scope, context): (Scope, TreeContext)| {
-            publish_layout_target(&runtime, Some(layout_target), &scope, &context);
         })
     };
     let Some(snapshot) = store.accepted_snapshot() else {
@@ -202,7 +198,6 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
                     hide_tree: false,
                     extra_expanded,
                     on_toggle_extra: Some(on_toggle_extra),
-                    on_row_selected: Some(on_row_selected),
                     title: Some("Assembly & parts"),
                     embedded: true,
                 }
