@@ -514,8 +514,7 @@ fn union_part_envelopes<'a>(
     let mut envelopes = vec![];
     let mut port_keepouts = vec![];
     let mut bodies = vec![];
-    // Ticket 12: envelopes read the evaluated board pose, so half-frame
-    // parts outline where the canvas draws them.
+    // Use the same evaluated anchor poses as the canvas.
     let pose_index = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let poses: BTreeMap<&str, Pose2> = selected
         .iter()

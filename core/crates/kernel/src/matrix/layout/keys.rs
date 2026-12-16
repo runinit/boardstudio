@@ -1,8 +1,8 @@
 //! Key moves, assembly placements, and constraint reconciliation.
 
-use super::adoption::{evaluated_part_pose, stored_part_pose};
+use super::adoption::evaluated_part_pose;
 use super::helpers::{companion_mode, primary_member, retune_driven_constraint};
-use super::reflection::{exception_state, omitted};
+use super::reflection::exception_state;
 use crate::{matrix, model::*};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -124,9 +124,8 @@ pub fn move_keys(
             .find(|part| part.id == id)
             .map(|part| pose.rotation - evaluated_part_pose(doc, part).rotation);
         retune_driven_constraint(doc, &id, pose, turn)?;
-        let stored = stored_part_pose(doc, &id, pose);
         if let Some(part) = doc.parts.iter_mut().find(|part| part.id == id) {
-            part.pose = stored;
+            part.pose = pose;
         }
         changed.push(id);
     }
@@ -259,11 +258,9 @@ pub fn reconcile_constraint_keys(
     }
     // The combined dependency solver owns final poses, including independently
     // constrained and explicitly positioned companions overwritten by generation.
-    // Solved poses are board-space; storage converts back to the half frame.
-    for index in 0..doc.parts.len() {
-        let id = doc.parts[index].id.clone();
-        if let Some(pose) = solved.get(&id) {
-            doc.parts[index].pose = stored_part_pose(doc, &id, *pose);
+    for part in &mut doc.parts {
+        if let Some(pose) = solved.get(&part.id) {
+            part.pose = *pose;
         }
     }
     Ok(changed)
@@ -271,27 +268,14 @@ pub fn reconcile_constraint_keys(
 
 /// Ticket 21: an Omitted matrix has no independent storage state — it
 /// follows its source live and rejoins to adopt it. Refuse direct storage
-/// edits naming it (or its absent members) instead of silently diverging
-/// the live record or losing the edit when rejoining.
-pub fn refuse_omitted_storage_edit(
-    doc: &ProjectDoc,
-    matrix_id: &str,
-    cells: &[(u32, u32)],
-) -> Result<(), String> {
+/// edits that would diverge from the live record or be lost on rejoining.
+pub fn refuse_omitted_storage_edit(doc: &ProjectDoc, matrix_id: &str) -> Result<(), String> {
     if exception_state(doc, MirroredItemKind::Matrix, matrix_id)
         == Some(MirroredExceptionState::Omitted)
     {
         return Err(format!(
             "Matrix {matrix_id} is Omitted and follows its source; Rejoin it to edit"
         ));
-    }
-    for (row, column) in cells {
-        let key_id = crate::matrix::member_id(matrix_id, *row, *column);
-        if omitted(doc, matrix_id, &key_id) {
-            return Err(format!(
-                "Key {key_id} is Omitted and follows its source; Rejoin it to edit"
-            ));
-        }
     }
     Ok(())
 }

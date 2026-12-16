@@ -23,17 +23,6 @@ pub fn logical_matrix<'a>(id: &str, doc: &'a ProjectDoc) -> Result<Cow<'a, Matri
     if let Some(matrix) = doc.matrices.iter().find(|matrix| matrix.id == id) {
         return Ok(Cow::Borrowed(matrix));
     }
-    use crate::model::{MirroredExceptionState, MirroredItemKind};
-    let links = doc.layouts.iter().filter_map(|layout| {
-        layout.mirror_link.as_ref().map(|link| {
-            (
-                &link.correspondences,
-                &link.exceptions,
-                super::layout::axis_mapping(link.axis_x),
-                link.split_gap,
-            )
-        })
-    });
     let derived = boardstudio_model::mirrored_half::derived_matrix(doc, id).and_then(
         |(pair, source, state)| {
             let mapping = doc
@@ -47,46 +36,7 @@ pub fn logical_matrix<'a>(id: &str, doc: &'a ProjectDoc) -> Result<Cow<'a, Matri
                 .then_some((pair, source, mapping))
         },
     );
-    for (records, exceptions, mapping, gap) in links {
-        let Some(record) = records
-            .iter()
-            .find(|record| record.kind == MirroredItemKind::Matrix && record.mirror_id == id)
-        else {
-            continue;
-        };
-        if !exceptions.iter().any(|exception| {
-            exception.kind == MirroredItemKind::Matrix
-                && exception.mirror_id == id
-                && exception.state == MirroredExceptionState::Omitted
-        }) {
-            continue;
-        }
-        let source = doc
-            .matrices
-            .iter()
-            .find(|matrix| matrix.id == record.source_id)
-            .ok_or("Omitted matrix source is missing")?;
-        let mut target = source.clone();
-        target.id = id.to_owned();
-        target.board_id = doc
-            .layouts
-            .iter()
-            .find(|layout| layout.matrix_ids.iter().any(|member| member == id))
-            .map(|layout| layout.board_id.clone());
-        if let Some(anchor) = &mut target.anchor {
-            anchor.matrix_id = records
-                .iter()
-                .find(|record| {
-                    record.kind == MirroredItemKind::Matrix && record.source_id == anchor.matrix_id
-                })
-                .ok_or("Omitted matrix anchor correspondence is missing")?
-                .mirror_id
-                .clone();
-        }
-        return super::layout::reflected(source, &target, mapping, false, gap.is_some())
-            .map(Cow::Owned);
-    }
-    // A derived two-board mirror resolves from its source while omitted: the
+    // A derived mirror resolves from its source while omitted: the
     // derived anchor target follows the source's anchor through the same
     // deterministic naming, and the pair map orients the reflection.
     if let Some((pair, source_id, mapping)) = derived {
@@ -114,7 +64,7 @@ pub fn logical_matrix<'a>(id: &str, doc: &'a ProjectDoc) -> Result<Cow<'a, Matri
             anchor.matrix_id =
                 boardstudio_model::mirrored_half::mirrored_matrix_id(&pair.id, &source_anchor);
         }
-        return super::layout::reflected(source, &target, mapping, false, false).map(Cow::Owned);
+        return super::layout::reflected(source, &target, mapping, false).map(Cow::Owned);
     }
     Err(format!("Logical matrix {id} is missing"))
 }
@@ -283,38 +233,12 @@ fn resolve(
     } else {
         RawAnchorContext::World
     };
-    let mut layout_input = input(matrix);
-    if matrix.anchor.is_none()
-        && let Some(offset) = super::layout::half_offset(doc, &matrix.id)
-    {
-        // Half-frame origins place each half from the split axis by the stored
-        // gap. Anchored matrices inherit their anchor's offset instead.
-        layout_input.origin.x += offset.x;
-        layout_input.origin.y += offset.y;
-    }
-    let result = kernel::evaluate(&layout_input, context).map_err(str::to_owned);
+    let result = kernel::evaluate(&input(matrix), context).map_err(str::to_owned);
     visiting.remove(&matrix.id);
     result
 }
 
 fn follow_basis(matrix: &Matrix, doc: &ProjectDoc) -> FollowBasis {
-    use crate::model::MirroredItemKind;
-    for layout in &doc.layouts {
-        if let Some(link) = &layout.mirror_link
-            && link
-                .correspondences
-                .iter()
-                .any(|c| c.kind == MirroredItemKind::Matrix && c.mirror_id == matrix.id)
-        {
-            return FollowBasis::Reflected {
-                translation: Vec2 {
-                    x: 2.0 * link.axis_x,
-                    y: 0.0,
-                },
-                rotation: 0.0,
-            };
-        }
-    }
     if let Some((derived, _, _)) = boardstudio_model::mirrored_half::derived_matrix(doc, &matrix.id)
         && let Some(pair) = doc
             .hardware

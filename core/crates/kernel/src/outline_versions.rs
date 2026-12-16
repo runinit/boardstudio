@@ -162,16 +162,7 @@ pub fn expected_regions(doc: &ProjectDoc, board_id: &str) -> usize {
                     .any(|layout| layout.id == *destination && layout.board_id == board_id)
         )
     });
-    if has_same_board_mirror_pair
-        || doc
-            .layouts
-            .iter()
-            .any(|layout| layout.board_id == board_id && layout.mirror_link.is_some())
-    {
-        2
-    } else {
-        1
-    }
+    if has_same_board_mirror_pair { 2 } else { 1 }
 }
 
 pub fn features(doc: &ProjectDoc, board: &Board) -> Vec<OutlineFeature> {

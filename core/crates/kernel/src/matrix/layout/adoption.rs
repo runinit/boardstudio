@@ -1,33 +1,19 @@
-//! Evaluated and stored part poses in a layout frame.
+//! Board poses for independent and anchored parts.
 
-use super::helpers::carrier_offset;
 use crate::model::*;
 use std::borrow::Cow;
-use std::collections::HashMap;
 
-/// Independent parts use their layout's half frame when it has a gap.
-/// Matrix refresh already owns the world poses of members and companions.
-pub fn part_half_offset(doc: &ProjectDoc, part_id: &str) -> Option<Vec2> {
-    let layout = doc
-        .layouts
-        .iter()
-        .find(|layout| layout.part_ids.iter().any(|id| id == part_id))?;
-    let offset = layout_half_offset(doc, &layout.id)?;
-    // Membership only matters when the owning layout stores a half-frame offset.
-    // In a flat layout there is no need to enumerate every matrix's cells for each part.
-    (!is_member_or_companion(doc, part_id)).then_some(offset)
+// Temporary compatibility for mechanical and UI callers during integration.
+pub fn layout_half_offset(_doc: &ProjectDoc, _layout_id: &str) -> Option<Vec2> {
+    None
 }
 
-/// Ticket 12: evaluation offset of one layout in a stored-gap pair: the split
-/// axis offset by half the current spacing on the layout's side. `None` for
-/// unlinked layouts and legacy pairs without a stored gap.
-pub fn layout_half_offset(doc: &ProjectDoc, layout_id: &str) -> Option<Vec2> {
-    let layout = doc.layouts.iter().find(|layout| layout.id == layout_id)?;
-    carrier_offset(doc, layout)
+pub fn stored_part_pose(_doc: &ProjectDoc, _part_id: &str, pose: Pose2) -> Pose2 {
+    pose
 }
 
 /// Whether `part_id` is a matrix member or a generated companion: their world
-/// poses belong to the matrix refresh, never to the half frame.
+/// poses belong to the matrix refresh.
 ///
 /// Parses the `member_id` shape (`matrix/{id}/r{row}c{column}`, plus an
 /// optional `/{assembly}` companion suffix) directly instead of allocating
@@ -89,102 +75,38 @@ fn parse_canonical_u32(digits: &str) -> Option<u32> {
     Some(value)
 }
 
-/// O(N)-built lookup index for batch part-pose evaluation.
-///
-/// Batch callers that resolve poses for every part (case prep, gasket
-/// motion, outline envelopes) build this once per pass instead of paying
-/// the per-part layout/member scans inside [`evaluated_part_pose`].
-/// Indexed queries return exactly what the free functions return.
 pub struct EvaluatedPartIndex<'a> {
     doc: &'a ProjectDoc,
-    /// First-owner half offset per part id (`None` for ungrouped parts,
-    /// parts on unlinked layouts, and members/companions).
-    offsets: HashMap<&'a str, Option<Vec2>>,
 }
 
 impl<'a> EvaluatedPartIndex<'a> {
     pub fn build(doc: &'a ProjectDoc) -> Self {
-        let mut offsets = HashMap::new();
-        for layout in &doc.layouts {
-            let offset = layout_half_offset(doc, &layout.id);
-            for part_id in &layout.part_ids {
-                offsets
-                    .entry(part_id.as_str())
-                    .or_insert_with(|| offset.filter(|_| !is_member_or_companion(doc, part_id)));
-            }
-        }
-        Self { doc, offsets }
+        Self { doc }
     }
 
     pub fn is_member_or_companion(&self, part_id: &str) -> bool {
         is_member_or_companion(self.doc, part_id)
     }
 
-    pub fn part_half_offset(&self, part_id: &str) -> Option<Vec2> {
-        self.offsets.get(part_id).copied().flatten()
+    pub fn part_half_offset(&self, _part_id: &str) -> Option<Vec2> {
+        None
     }
 
     pub fn evaluated_part_pose(&self, part: &Part) -> Pose2 {
-        // Anchored parts keep the exact `part_anchors::evaluate` path (it
-        // returns `None` without an anchor, so skipping the call then is
-        // equivalent); the common unanchored path is one hash lookup.
-        if part.anchor.is_some()
-            && let Some(derived) = crate::matrix::part_anchors::evaluate(self.doc, part)
-        {
-            return derived;
-        }
-        match self.part_half_offset(&part.id) {
-            Some(offset) => Pose2 {
-                at: Vec2 {
-                    x: part.pose.at.x + offset.x,
-                    y: part.pose.at.y + offset.y,
-                },
-                rotation: part.pose.rotation,
-            },
-            None => part.pose,
-        }
+        evaluated_part_pose(self.doc, part)
     }
 
     pub fn evaluated_part<'s>(&self, part: &'s Part) -> Cow<'s, Part> {
-        let evaluated = self.evaluated_part_pose(part);
-        if evaluated == part.pose {
-            Cow::Borrowed(part)
-        } else {
-            Cow::Owned(Part {
-                pose: evaluated,
-                ..part.clone()
-            })
-        }
+        evaluated_part(self.doc, part)
     }
 }
 
-/// Ticket 12: evaluated (board-space) pose of a part: the stored half-frame
-/// pose plus the half offset on stored-gap pairs; the stored pose everywhere
-/// else. Rotations are frame-free, so only the position shifts.
-///
-/// Ticket 13: an anchored independent part derives its pose from its anchor
-/// key instead (the anchor column or key moving moves the part). A part whose
-/// anchor no longer resolves holds its stored pose; members and companions
-/// never derive.
+/// An unresolved anchor holds the stored board pose.
 pub fn evaluated_part_pose(doc: &ProjectDoc, part: &Part) -> Pose2 {
-    if let Some(derived) = crate::matrix::part_anchors::evaluate(doc, part) {
-        return derived;
-    }
-    match part_half_offset(doc, &part.id) {
-        Some(offset) => Pose2 {
-            at: Vec2 {
-                x: part.pose.at.x + offset.x,
-                y: part.pose.at.y + offset.y,
-            },
-            rotation: part.pose.rotation,
-        },
-        None => part.pose,
-    }
+    crate::matrix::part_anchors::evaluate(doc, part).unwrap_or(part.pose)
 }
 
-/// Ticket 12: borrow a part viewed at its evaluated board pose. Readers that
-/// need the whole [`Part`] (not just its pose) take this instead of cloning:
-/// the owned shadow only materializes while a half-frame offset applies.
+/// Borrow unless evaluating the anchor changes the pose.
 pub fn evaluated_part<'a>(doc: &ProjectDoc, part: &'a Part) -> Cow<'a, Part> {
     let evaluated = evaluated_part_pose(doc, part);
     if evaluated == part.pose {
@@ -195,14 +117,6 @@ pub fn evaluated_part<'a>(doc: &ProjectDoc, part: &'a Part) -> Cow<'a, Part> {
             ..part.clone()
         })
     }
-}
-
-pub fn stored_part_pose(doc: &ProjectDoc, part_id: &str, mut pose: Pose2) -> Pose2 {
-    if let Some(offset) = part_half_offset(doc, part_id) {
-        pose.at.x -= offset.x;
-        pose.at.y -= offset.y;
-    }
-    pose
 }
 
 #[cfg(test)]
@@ -266,105 +180,79 @@ mod tests {
         }
     }
 
-    fn linked_pair_doc() -> ProjectDoc {
-        let mut doc = ProjectDoc::empty("adopt", "Adopt");
-        doc.boards.push(board(
-            "board",
-            vec!["matrix/left_m/r0c0", "matrix/right_m/r0c0"],
-        ));
-        doc.matrices.push(matrix("left_m", 0.0, None));
-        let mut right_m = matrix("right_m", 200.0, None);
-        right_m.mirror = Some(Mirror::X);
-        doc.matrices.push(right_m);
-        doc.parts.push(part("matrix/left_m/r0c0", 0.0, 0.0));
-        doc.parts.push(part("matrix/right_m/r0c0", 200.0, 0.0));
-        doc.layouts = vec![
-            Layout {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board".into(),
-                matrix_ids: vec!["left_m".into()],
-                part_ids: vec![],
-                mirror_link: None,
-            },
-            Layout {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board".into(),
-                matrix_ids: vec!["right_m".into()],
-                part_ids: vec![],
-                mirror_link: Some(LayoutMirrorLink {
-                    source_id: "left".into(),
-                    axis_x: 100.0,
-                    split_gap: None,
-                    spacing: None,
-                    correspondences: vec![LayoutLinkPair {
-                        kind: MirroredItemKind::Matrix,
-                        source_id: "left_m".into(),
-                        mirror_id: "right_m".into(),
-                    }],
-                    exceptions: vec![],
-                }),
-            },
-        ];
-        doc
-    }
-
     #[test]
-    fn implied_gap_sets_opposite_half_offsets() {
-        let mut doc = linked_pair_doc();
-        let gap = super::super::implied_gap(100.0, &doc.matrices[0]);
-        assert_eq!(gap, 182.0);
-        doc.layouts[1].mirror_link.as_mut().unwrap().split_gap = Some(gap);
-        assert_eq!(
-            super::super::helpers::half_offset(&doc, "left_m"),
-            Some(Vec2 { x: 9.0, y: 0.0 })
-        );
-        assert_eq!(
-            super::super::helpers::half_offset(&doc, "right_m"),
-            Some(Vec2 { x: 191.0, y: 0.0 })
-        );
-    }
-
-    #[test]
-    fn stored_and_evaluated_poses_round_trip_independent_parts() {
-        let mut doc = linked_pair_doc();
-        doc.parts.push(part("p_left", 15.0, 5.0));
-        doc.parts.push(part("p_right", 185.0, 5.0));
-        doc.parts.push(part("matrix/left_m/r0c0/diode", 2.0, 3.0));
-        doc.boards[0].part_ids.extend([
-            "p_left".into(),
-            "p_right".into(),
-            "matrix/left_m/r0c0/diode".into(),
-        ]);
-        doc.layouts[0]
-            .part_ids
-            .extend(["p_left".into(), "matrix/left_m/r0c0/diode".into()]);
-        doc.layouts[1].part_ids.push("p_right".into());
-
-        doc.layouts[1].mirror_link.as_mut().unwrap().split_gap = Some(182.0);
-        for i in 0..doc.parts.len() {
-            let part = &doc.parts[i];
-            doc.parts[i].pose = stored_part_pose(&doc, &part.id, part.pose);
+    fn creation_gap_uses_enabled_key_extents_and_preserves_requested_spacing() {
+        use super::super::{implied_gap, proposed_creation_gap};
+        let mut doc = ProjectDoc::empty("gap", "Gap");
+        let mut source = matrix("source", 0.0, None);
+        assert_eq!(implied_gap(100.0, &source), 182.0);
+        assert_eq!(proposed_creation_gap(&doc, &source, 100.0), Ok(182.0));
+        source.cells.push(crate::matrix::default_cell(0, 0));
+        source.cells[0].enabled = false;
+        assert_eq!(proposed_creation_gap(&doc, &source, 19.0), Ok(40.0));
+        source.cells.clear();
+        source.columns = 3;
+        // At x=19 the centers coincide. Widening separates the two outer edges.
+        assert_eq!(proposed_creation_gap(&doc, &source, 19.0), Ok(88.0));
+        // Once the source mean is on the right, widening cannot clear that side.
+        assert_eq!(proposed_creation_gap(&doc, &source, 18.0), Ok(40.0));
+        let mut board = board("board", vec![]);
+        for (id, margin) in [("wide", 6.0), ("small", 2.0), ("other", 20.0)] {
+            if id != "other" {
+                board.outline_ids.push(id.into());
+            }
+            doc.outline.push(OutlineFeature::PartEnvelope {
+                id: id.into(),
+                margin,
+                operation: Operation::Add,
+                settings: Default::default(),
+                connections: vec![],
+                part_ids: vec![],
+            });
         }
-
-        let left = doc.parts.iter().find(|p| p.id == "p_left").unwrap();
-        let right = doc.parts.iter().find(|p| p.id == "p_right").unwrap();
-        let companion = doc
-            .parts
-            .iter()
-            .find(|p| p.id == "matrix/left_m/r0c0/diode")
-            .unwrap();
-        assert_eq!(left.pose.at, Vec2 { x: 6.0, y: 5.0 });
-        assert_eq!(right.pose.at, Vec2 { x: -6.0, y: 5.0 });
-        assert_eq!(companion.pose.at, Vec2 { x: 2.0, y: 3.0 });
-        assert_eq!(evaluated_part_pose(&doc, left).at, Vec2 { x: 15.0, y: 5.0 });
+        doc.boards.push(board);
+        assert_eq!(proposed_creation_gap(&doc, &source, 19.0), Ok(100.0));
+        source.origin = Vec2 { x: 11.25, y: 5.7 };
+        source.rotation = Some(37.0);
+        source.column_layout.push(ColumnLayout {
+            splay: -11.0,
+            splay_origin: Vec2 { x: 3.0, y: -6.0 },
+            ..Default::default()
+        });
+        source.row_layout.push(RowLayout {
+            shift: Vec2 { x: 2.0, y: -1.0 },
+            bend: 7.0,
+            ..Default::default()
+        });
+        source.cells.push(crate::matrix::default_cell(0, 2));
+        source.cells[0].enabled = false;
+        // Pin persisted gap arithmetic with both a rotated key and a nonzero axis.
         assert_eq!(
-            evaluated_part_pose(&doc, right).at,
-            Vec2 { x: 185.0, y: 5.0 }
+            proposed_creation_gap(&doc, &source, 32.25),
+            Ok(70.88604039027568)
         );
-        assert!(matches!(evaluated_part(&doc, left), Cow::Owned(_)));
-        assert!(matches!(evaluated_part(&doc, companion), Cow::Borrowed(_)));
+        source.cells[0].deleted = true;
+        source.cells[0].enabled = true;
+        assert_eq!(
+            proposed_creation_gap(&doc, &source, 32.25),
+            Ok(70.88604039027568)
+        );
+        source.mirror = Some(Mirror::X);
+        assert_eq!(proposed_creation_gap(&doc, &source, 32.25), Ok(40.0));
+        source.mirror = Some(Mirror::Y);
+        assert!(proposed_creation_gap(&doc, &source, 32.25).is_err());
+        source.board_id = None;
+        source.mirror = None;
+        assert!(proposed_creation_gap(&doc, &source, 32.25).is_err());
+        source.anchor = Some(MatrixAnchor {
+            matrix_id: "parent".into(),
+            row: 0,
+            column: 0,
+            follow: Follow::default(),
+            aggregate: None,
+        });
+        assert_eq!(proposed_creation_gap(&doc, &source, 32.25), Ok(24.0));
+        assert!(proposed_creation_gap(&doc, &source, f64::NAN).is_err());
     }
 
     fn brute_member_or_companion(doc: &ProjectDoc, part_id: &str) -> bool {
@@ -444,46 +332,43 @@ mod tests {
 
     #[test]
     fn part_pose_index_agrees_with_free_functions() {
-        let mut doc = linked_pair_doc();
-        doc.parts.push(part("p_left", 15.0, 5.0));
-        doc.parts.push(part("p_right", 185.0, 5.0));
-        doc.parts.push(part("free", 50.0, 50.0));
-        let mut anchored = part("anchored", 20.0, 6.0);
-        anchored.anchor = Some(PartAnchor {
-            matrix_id: "missing".into(),
-            ..Default::default()
+        let mut doc = ProjectDoc::empty("poses", "Poses");
+        doc.matrices.push(matrix("m", 30.0, None));
+        doc.layouts.push(Layout {
+            id: "layout".into(),
+            name: "Layout".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["m".into()],
+            part_ids: vec!["anchored".into(), "missing".into()],
+            mirror_link: None,
         });
-        doc.parts.push(anchored);
-        doc.layouts[0].part_ids.extend([
-            "p_left".into(),
-            "anchored".into(),
-            "matrix/left_m/r0c0".into(),
-        ]);
-        doc.layouts[1].part_ids.push("p_right".into());
-        doc.layouts[1].mirror_link.as_mut().unwrap().split_gap = Some(182.0);
-
+        doc.parts.push(part("matrix/m/r0c0", 30.0, 0.0));
+        doc.parts.push(part("matrix/m/r0c0/diode", 32.0, 3.0));
+        doc.parts.push(part("free", 50.0, 50.0));
+        for (id, target) in [("anchored", "m"), ("missing", "missing")] {
+            let mut anchored = part(id, 20.0, 6.0);
+            anchored.anchor = Some(PartAnchor {
+                matrix_id: target.into(),
+                ..Default::default()
+            });
+            doc.parts.push(anchored);
+        }
         let index = EvaluatedPartIndex::build(&doc);
-        assert_eq!(
-            index.part_half_offset("p_left"),
-            Some(Vec2 { x: 9.0, y: 0.0 })
-        );
-        assert_eq!(
-            index.part_half_offset("p_right"),
-            Some(Vec2 { x: 191.0, y: 0.0 })
-        );
-        assert_eq!(index.part_half_offset("free"), None);
-        assert_eq!(index.part_half_offset("matrix/left_m/r0c0"), None);
+        assert_eq!(index.evaluated_part_pose(&doc.parts[3]).at.x, 30.0);
+        assert!(matches!(evaluated_part(&doc, &doc.parts[3]), Cow::Owned(_)));
+        assert!(matches!(
+            evaluated_part(&doc, &doc.parts[4]),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            evaluated_part(&doc, &doc.parts[1]),
+            Cow::Borrowed(_)
+        ));
         for part in &doc.parts {
             assert_eq!(
                 index.is_member_or_companion(&part.id),
                 is_member_or_companion(&doc, &part.id),
                 "membership {}",
-                part.id
-            );
-            assert_eq!(
-                index.part_half_offset(&part.id),
-                part_half_offset(&doc, &part.id),
-                "offset {}",
                 part.id
             );
             assert_eq!(

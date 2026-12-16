@@ -1,6 +1,6 @@
 //! Matrix reflection for evaluation and creation, and authored pose refresh.
 
-use super::helpers::{companion_mode, half_offset, validate};
+use super::helpers::{companion_mode, validate};
 use crate::{matrix, model::*};
 use boardstudio_model::mechanical::pair;
 use std::collections::BTreeMap;
@@ -13,51 +13,34 @@ pub(super) fn reflected_companion(mut assembly: MatrixAssembly) -> MatrixAssembl
     assembly
 }
 
+pub(super) fn reflected_mirror(source: &Matrix) -> Result<Mirror, String> {
+    // The pair uses a vertical reflection of the local None/X frames.
+    match source.mirror {
+        Some(Mirror::Y) => {
+            Err("Unlink the halves before changing to a horizontal matrix mirror".into())
+        }
+        Some(Mirror::X) => Ok(Mirror::None),
+        _ => Ok(Mirror::X),
+    }
+}
+
 /// Reflects `source` through a pair's `mapping` onto `target`, which keeps its identity, board and
 /// part ids. Layout records and all key values copy unchanged; the kernel's local mirror
 /// reflects the whole local heading once. Companions retain their separate part-local
 /// placement rule. Anchored Origin/Rotation are relative, not reflected world points.
-///
-/// With `half_frame`, both origins are already half-local: the mirror keeps the
-/// negated half-frame Origin/Rotation instead of a board-space reflection, so a
-/// later Split gap change moves the evaluated halves without rewriting storage.
 pub fn reflected(
     source: &Matrix,
     target: &Matrix,
     mapping: Pose2,
     local_companions: bool,
-    half_frame: bool,
 ) -> Result<Matrix, String> {
-    // The pair uses a vertical reflection of the local None/X frames.
-    // Switching to a horizontal local frame requires an independent layout.
-    if source.mirror == Some(Mirror::Y) {
-        return Err("Unlink the halves before changing to a horizontal matrix mirror".into());
-    }
+    let mirror = reflected_mirror(source)?;
     let mut result = target.clone();
     result.rows = source.rows;
     result.columns = source.columns;
     result.pitch = source.pitch;
     result.edge_gap = source.edge_gap;
-    if half_frame || source.anchor.is_some() {
-        // Half-frame and anchored origins share one rule: relative X negates.
-        result.origin = Vec2 {
-            x: -source.origin.x,
-            y: source.origin.y,
-        };
-        result.rotation = source.rotation.map(|rotation| -rotation);
-    } else {
-        result.origin = pair::forward(mapping, source.origin);
-        result.rotation = if source.rotation.is_some() || mapping.rotation != 0.0 {
-            Some(pair::forward_angle(mapping, source.rotation.unwrap_or(0.0)))
-        } else {
-            None
-        };
-    }
-    result.mirror = Some(if source.mirror == Some(Mirror::X) {
-        Mirror::None
-    } else {
-        Mirror::X
-    });
+    result.mirror = Some(mirror);
     result.diode_direction = source.diode_direction;
     result.row_layout = source.row_layout.clone();
     result.column_layout = source.column_layout.clone();
@@ -74,6 +57,13 @@ pub fn reflected(
             y: source.origin.y,
         };
         result.rotation = source.rotation.map(|r| -r);
+    } else {
+        result.origin = pair::forward(mapping, source.origin);
+        result.rotation = if source.rotation.is_some() || mapping.rotation != 0.0 {
+            Some(pair::forward_angle(mapping, source.rotation.unwrap_or(0.0)))
+        } else {
+            None
+        };
     }
     let source_cells: BTreeMap<_, _> = source
         .cells
@@ -154,9 +144,7 @@ pub fn resolve(doc: &mut ProjectDoc) -> Result<(), String> {
     validate(doc)?;
     for matrix in &doc.matrices {
         matrix::valid_projection_matrix(matrix)?;
-        // World evaluation repeats the validated projection unless the document
-        // contributes an anchor context or a half-frame offset.
-        if matrix.anchor.is_some() || half_offset(doc, &matrix.id).is_some() {
+        if matrix.anchor.is_some() {
             matrix::evaluated(matrix, doc)?;
         }
     }
@@ -222,48 +210,10 @@ pub fn exception_state(
     kind: MirroredItemKind,
     id: &str,
 ) -> Option<MirroredExceptionState> {
-    doc.layouts
-        .iter()
-        .filter_map(|layout| layout.mirror_link.as_ref())
-        .flat_map(|link| &link.exceptions)
-        .find(|exception| exception.kind == kind && exception.mirror_id == id)
-        .map(|exception| exception.state)
-        .or_else(|| boardstudio_model::mirrored_half::derived_override_state(doc, kind, id))
+    boardstudio_model::mirrored_half::derived_override_state(doc, kind, id)
 }
 
-pub fn omitted(doc: &ProjectDoc, matrix_id: &str, key_id: &str) -> bool {
-    // Native reconciliation owns its staged membership plan; filter same-board overlays here.
-    let state = |kind, id: &str| {
-        doc.layouts
-            .iter()
-            .filter_map(|layout| layout.mirror_link.as_ref())
-            .flat_map(|link| &link.exceptions)
-            .find(|exception| exception.kind == kind && exception.mirror_id == id)
-            .map(|exception| exception.state)
-    };
-    state(MirroredItemKind::Part, key_id).or_else(|| state(MirroredItemKind::Matrix, matrix_id))
-        == Some(MirroredExceptionState::Omitted)
-}
-
-/// Ticket 12: the Part correspondence naming `part_id` on a same-board
-/// mirror link, with the carrier layout id. Either copy carries the link: the
-/// correspondence is the shared record while both copies exist; its absence
-/// means the part is local to its half.
-/// Ticket 12: the live Part correspondence naming `part_id` on a same-board
-/// mirrored pair, with the carrier layout id. The Inspector toggle and the
-/// mirror-side edit path both resolve through here; the hardware-halves store
-/// belongs to the two-board flow and never carries these records.
-pub fn part_correspondence(doc: &ProjectDoc, part_id: &str) -> Option<(String, LayoutLinkPair)> {
-    for layout in &doc.layouts {
-        if let Some(link) = layout.mirror_link.as_ref()
-            && let Some(record) = link.correspondences.iter().find(|record| {
-                record.kind == MirroredItemKind::Part
-                    && (record.source_id == part_id || record.mirror_id == part_id)
-            })
-        {
-            return Some((layout.id.clone(), record.clone()));
-        }
-    }
+pub fn part_correspondence(_doc: &ProjectDoc, _part_id: &str) -> Option<(String, LayoutLinkPair)> {
     None
 }
 
@@ -357,68 +307,30 @@ mod tests {
 
     fn synced_doc() -> ProjectDoc {
         let mut doc = ProjectDoc::empty("reflect", "Reflect");
-        doc.definitions = vec![
-            PartDefinition {
-                id: "switch".into(),
-                name: "Switch".into(),
-                kind: PartKind::Switch,
-                hardware_profile: None,
-                input_profile: None,
-                mechanical_profile: None,
-                port_interfaces: vec![],
-                mounting_tabs: vec![],
-                top_interfaces: vec![],
-                keycap: None,
-                envelope_source: None,
-                kicad_source: None,
-                terminals: Default::default(),
-                matrix_terminals: None,
-                envelope_notice: None,
-                courtyard: vec![],
-                pads: vec![],
-                models: None,
-                generator: None,
-            },
-            PartDefinition {
-                id: "diode".into(),
-                name: "Diode".into(),
-                kind: PartKind::Passive,
-                hardware_profile: None,
-                input_profile: None,
-                mechanical_profile: None,
-                port_interfaces: vec![],
-                mounting_tabs: vec![],
-                top_interfaces: vec![],
-                keycap: None,
-                envelope_source: None,
-                kicad_source: None,
-                terminals: Default::default(),
-                matrix_terminals: None,
-                envelope_notice: None,
-                courtyard: vec![],
-                pads: vec![],
-                models: None,
-                generator: None,
-            },
-        ];
+        use boardstudio_model::mirrored_half::{
+            MirrorDestination, MirroredPair, mirrored_matrix_id,
+        };
+        let right = mirrored_matrix_id("pair", "left_m");
+        let key = matrix::member_id(&right, 0, 0);
+        let diode = matrix::companion_id(&key, "diode");
         doc.boards.push(board(
             "board",
             vec![
                 "matrix/left_m/r0c0",
                 "matrix/left_m/r0c0/diode",
-                "matrix/right_m/r0c0",
-                "matrix/right_m/r0c0/diode",
+                &key,
+                &diode,
             ],
         ));
         doc.matrices = vec![
             matrix("left_m", 10.0, None, Some(3.0)),
-            matrix("right_m", 90.0, Some(Mirror::X), Some(9.0)),
+            matrix(&right, 90.0, Some(Mirror::X), Some(9.0)),
         ];
         doc.parts = vec![
             part("matrix/left_m/r0c0", 13.0, 0.0),
             part("matrix/left_m/r0c0/diode", 15.0, 5.0),
-            part("matrix/right_m/r0c0", 81.0, 0.0),
-            part("matrix/right_m/r0c0/diode", 79.0, 5.0),
+            part(&key, 81.0, 0.0),
+            part(&diode, 79.0, 5.0),
         ];
         doc.layouts = vec![
             Layout {
@@ -433,22 +345,18 @@ mod tests {
                 id: "right".into(),
                 name: "Right".into(),
                 board_id: "board".into(),
-                matrix_ids: vec!["right_m".into()],
+                matrix_ids: vec![right],
                 part_ids: vec![],
-                mirror_link: Some(LayoutMirrorLink {
-                    source_id: "left".into(),
-                    axis_x: 50.0,
-                    split_gap: None,
-                    spacing: None,
-                    correspondences: vec![LayoutLinkPair {
-                        kind: MirroredItemKind::Matrix,
-                        source_id: "left_m".into(),
-                        mirror_id: "right_m".into(),
-                    }],
-                    exceptions: vec![],
-                }),
+                mirror_link: None,
             },
         ];
+        doc.mirrored_pairs.push(MirroredPair {
+            id: "pair".into(),
+            source: MirrorDestination::SameBoardLayout("left".into()),
+            destination: MirrorDestination::SameBoardLayout("right".into()),
+            mapping: super::super::axis_mapping(50.0),
+            overrides: vec![],
+        });
         doc
     }
 
@@ -462,16 +370,11 @@ mod tests {
             serde_json::json!(1),
         )]));
         doc.parts[3].pose.at = Vec2 { x: 555.0, y: 555.0 };
-        doc.layouts[1]
-            .mirror_link
-            .as_mut()
-            .unwrap()
-            .exceptions
-            .push(MirroredException {
-                kind: MirroredItemKind::Part,
-                mirror_id: "matrix/right_m/r0c0".into(),
-                state: MirroredExceptionState::Local,
-            });
+        use boardstudio_model::mirrored_half::{MirrorOverride, PartOverride};
+        doc.mirrored_pairs[0].overrides.push(PartOverride {
+            source_id: doc.parts[0].id.clone(),
+            state: MirrorOverride::Local(Box::new(doc.parts[2].clone())),
+        });
 
         refresh_existing(&mut doc).unwrap();
 

@@ -82,7 +82,7 @@ fn apply_set_matrix(
             }
             // Ticket 21: an absent matrix has no independent storage
             // state; refuse before any detach side effect.
-            layout::refuse_omitted_storage_edit(doc, &matrix.id, &[])?;
+            layout::refuse_omitted_storage_edit(doc, &matrix.id)?;
             if let Some(previous) = doc
                 .matrices
                 .iter()
@@ -112,7 +112,7 @@ fn apply_matrix_transform(
     update: impl FnOnce(&Matrix, &ProjectDoc) -> Result<Matrix, String>,
 ) -> Result<Vec<String>, String> {
     // Ticket 21: an absent matrix has no independent storage state.
-    layout::refuse_omitted_storage_edit(doc, matrix_id, &[])?;
+    layout::refuse_omitted_storage_edit(doc, matrix_id)?;
     let current = doc
         .matrices
         .iter()

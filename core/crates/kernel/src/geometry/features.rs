@@ -7,6 +7,7 @@ use crate::model::{
     OutlineConnection, OutlineControlPoint, OutlineFeature, OutlineSettings, Part, Pose2,
     ProjectDoc, Vec2,
 };
+use crate::outline_versions::axis_signed_distance;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type FeatureGeometry = Result<FeatureShape, String>;
@@ -173,41 +174,15 @@ fn part_envelope_geometry(
     )
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum SplitAxis {
-    /// Legacy layout mirror link: the vertical line `x = axis_x`.
-    Vertical(f64),
-    /// Same-board mirror pair: the pair's mirror line, including rotated mappings.
-    Mirror { mapping: Pose2 },
-}
-
-/// Signed distance from a world point to a split axis; the sign selects the half.
-fn axis_coordinate(axis: &SplitAxis, point: Vec2) -> f64 {
-    match axis {
-        SplitAxis::Vertical(x) => point.x - x,
-        SplitAxis::Mirror { mapping } => {
-            crate::outline_versions::axis_signed_distance(*mapping, point)
-        }
-    }
-}
-
 fn collect_split_axes(
     doc: &ProjectDoc,
     part_ids: &[String],
     connections: &[OutlineConnection],
-) -> Result<Vec<SplitAxis>, String> {
-    let mut axes: Vec<SplitAxis> = doc
-        .layouts
+) -> Result<Vec<Pose2>, String> {
+    let mut axes: Vec<_> = doc
+        .mirrored_pairs
         .iter()
-        .filter_map(|layout| {
-            let link = layout.mirror_link.as_ref()?;
-            let board = doc.boards.iter().find(|board| board.id == layout.board_id);
-            if board.is_some_and(|board| !part_ids.iter().any(|id| board.part_ids.contains(id))) {
-                return None;
-            }
-            Some(SplitAxis::Vertical(link.axis_x))
-        })
-        .chain(doc.mirrored_pairs.iter().filter_map(|pair| {
+        .filter_map(|pair| {
             let boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(layout_id) =
                 &pair.destination
             else {
@@ -218,21 +193,14 @@ fn collect_split_axes(
             if board.is_some_and(|board| !part_ids.iter().any(|id| board.part_ids.contains(id))) {
                 return None;
             }
-            Some(SplitAxis::Mirror {
-                mapping: pair.mapping,
-            })
-        }))
+            Some(pair.mapping)
+        })
         .collect();
-    axes.sort_by(|a, b| match (a, b) {
-        (SplitAxis::Vertical(x), SplitAxis::Vertical(y)) => x.total_cmp(y),
-        (SplitAxis::Vertical(_), SplitAxis::Mirror { .. }) => std::cmp::Ordering::Less,
-        (SplitAxis::Mirror { .. }, SplitAxis::Vertical(_)) => std::cmp::Ordering::Greater,
-        (SplitAxis::Mirror { mapping: a }, SplitAxis::Mirror { mapping: b }) => {
-            a.at.x
-                .total_cmp(&b.at.x)
-                .then_with(|| a.at.y.total_cmp(&b.at.y))
-                .then_with(|| a.rotation.total_cmp(&b.rotation))
-        }
+    axes.sort_by(|a, b| {
+        a.at.x
+            .total_cmp(&b.at.x)
+            .then_with(|| a.at.y.total_cmp(&b.at.y))
+            .then_with(|| a.rotation.total_cmp(&b.rotation))
     });
     axes.dedup();
     // An authored bridge across an axis opts this feature into one connected
@@ -242,32 +210,18 @@ fn collect_split_axes(
         for control in &connection.points {
             points.push(crate::outline_controls::point(doc, control)?);
         }
-        for axis in axes.clone() {
+        axes.retain(|axis| {
             let mut minimum = f64::INFINITY;
             let mut maximum = f64::NEG_INFINITY;
             for pt in &points {
-                let coordinate = axis_coordinate(&axis, *pt);
+                let coordinate = axis_signed_distance(*axis, *pt);
                 minimum = minimum.min(coordinate);
                 maximum = maximum.max(coordinate);
             }
-            if minimum < 0.0 && 0.0 < maximum {
-                axes.retain(|other| other != &axis);
-            }
-        }
+            !(minimum < 0.0 && 0.0 < maximum)
+        });
     }
     Ok(axes)
-}
-
-/// Side of one part relative to a split axis. Legacy vertical splits keep grouping by
-/// the owning matrix root; mirror-line splits use the part's evaluated board pose.
-fn part_side(doc: &ProjectDoc, part: &Part, axis: &SplitAxis) -> Result<bool, String> {
-    match axis {
-        SplitAxis::Vertical(x) => Ok(split_x(doc, part)? < *x),
-        SplitAxis::Mirror { mapping } => {
-            let at = crate::matrix::layout::evaluated_part_pose(doc, part).at;
-            Ok(crate::outline_versions::axis_signed_distance(*mapping, at) < 0.0)
-        }
-    }
 }
 
 fn split_envelope_across_axes(
@@ -277,7 +231,7 @@ fn split_envelope_across_axes(
     connections: &[OutlineConnection],
     margin: f64,
     settings: &OutlineSettings,
-    axes: &[SplitAxis],
+    axes: &[Pose2],
 ) -> FeatureGeometry {
     if let Some(mirrored) = pure_mirror_envelope(
         doc,
@@ -296,10 +250,11 @@ fn split_envelope_across_axes(
         let Some(part) = doc.parts.iter().find(|part| &part.id == id) else {
             continue;
         };
-        let mut key = Vec::with_capacity(axes.len());
-        for axis in axes {
-            key.push(part_side(doc, part, axis)?);
-        }
+        let at = crate::matrix::layout::evaluated_part_pose(doc, part).at;
+        let key = axes
+            .iter()
+            .map(|axis| axis_signed_distance(*axis, at) < 0.0)
+            .collect();
         groups.entry(key).or_default().push(id.clone());
     }
     let mut grouped_connections: BTreeMap<Vec<bool>, Vec<OutlineConnection>> = BTreeMap::new();
@@ -309,11 +264,11 @@ fn split_envelope_across_axes(
             let pt = crate::outline_controls::point(doc, control)?;
             let key: Vec<_> = axes
                 .iter()
-                .map(|axis| axis_coordinate(axis, pt) < 0.0)
+                .map(|axis| axis_signed_distance(*axis, pt) < 0.0)
                 .collect();
             if axes
                 .iter()
-                .any(|axis| axis_coordinate(axis, pt).abs() <= connection.width / 2.0)
+                .any(|axis| axis_signed_distance(*axis, pt).abs() <= connection.width / 2.0)
                 || group.as_ref().is_some_and(|previous| previous != &key)
             {
                 return Err("Manual bridges cannot cross split boundaries".into());
@@ -436,12 +391,12 @@ fn pure_mirror_plan<'a>(
     part_ids: &[String],
     connections: &[OutlineConnection],
     settings: &OutlineSettings,
-    axes: &[SplitAxis],
+    axes: &[Pose2],
 ) -> Option<PureMirrorPlan<'a>> {
     use boardstudio_model::mechanical::pair;
     use boardstudio_model::mirrored_half::{MirrorDestination, mirrored_part_id, owns_part};
 
-    let [SplitAxis::Mirror { mapping }] = axes else {
+    let [mapping] = axes else {
         return None;
     };
     let pair: MirrorPair = doc.mirrored_pairs.iter().find(|pair| {
@@ -586,7 +541,7 @@ fn pure_mirror_envelope(
     connections: &[OutlineConnection],
     margin: f64,
     settings: &OutlineSettings,
-    axes: &[SplitAxis],
+    axes: &[Pose2],
 ) -> Option<FeatureGeometry> {
     use boardstudio_model::mechanical::pair;
     use boardstudio_model::mirrored_half::{mirrored_entity_id, mirrored_part_id};
@@ -682,8 +637,8 @@ fn pure_mirror_envelope(
 
 /// Whether keeping a gap on `board_id` keeps it on both mirrored halves: a second-board
 /// pair projects the outline and its kept gaps onto the other board, and a same-board
-/// pair solves once on its source half when [`pure_mirror_plan`] accepts it. Legacy
-/// layout mirror links and per-half fallbacks list (and keep) each half's gaps alone.
+/// pair solves once on its source half when [`pure_mirror_plan`] accepts it.
+/// Per-half fallbacks list and keep each half's gaps alone.
 pub fn shares_mirrored_gaps(doc: &ProjectDoc, board_id: &str) -> bool {
     use boardstudio_model::mirrored_half::MirrorDestination;
     if doc.mirrored_pairs.is_empty() {
@@ -716,31 +671,4 @@ pub fn shares_mirrored_gaps(doc: &ProjectDoc, board_id: &str) -> bool {
                 pure_mirror_plan(doc, part_ids, connections, settings, &axes).is_some()
             })
     })
-}
-
-/// The split coordinate of a part: the origin of the unanchored root of the matrix that owns
-/// it. A part outside any matrix has only its own pose.
-fn split_x(doc: &ProjectDoc, part: &Part) -> Result<f64, String> {
-    let Some(owner) = doc
-        .matrices
-        .iter()
-        .find(|matrix| matrix.part_ids.contains(&part.id))
-    else {
-        // Ticket 12: independent parts group by their evaluated board pose,
-        // so a half-frame part stays on its own half's island.
-        return Ok(crate::matrix::layout::evaluated_part_pose(doc, part).at.x);
-    };
-    let mut root = crate::matrix::evaluation::logical_matrix(&owner.id, doc)?;
-    for _ in 0..=doc.matrices.len() {
-        let Some(anchor) = root.anchor.as_ref() else {
-            // Half-frame origins are relative to the half offset; compare in
-            // board space so each half still groups on its own side.
-            return Ok(match crate::matrix::layout::half_offset(doc, &root.id) {
-                Some(offset) => root.origin.x + offset.x,
-                None => root.origin.x,
-            });
-        };
-        root = crate::matrix::evaluation::logical_matrix(&anchor.matrix_id, doc)?;
-    }
-    Err(format!("Matrix anchors of {} form a cycle", owner.id))
 }

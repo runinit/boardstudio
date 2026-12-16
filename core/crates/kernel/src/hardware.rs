@@ -32,8 +32,7 @@ pub fn nominal_fit(
             let Some(profile) = definition.mechanical_profile.as_ref() else {
                 continue;
             };
-            // Ticket 12: hardware volumes follow the evaluated board pose of
-            // half-frame parts.
+            // Hardware volumes follow the evaluated anchor pose.
             let pose = poses.evaluated_part_pose(part);
             for volume in profile.clearance_volumes.iter().flatten() {
                 if volume.points.len() < 3

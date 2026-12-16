@@ -79,10 +79,6 @@ pub fn try_settled_column_stagger(
 ) -> Option<Vec<String>> {
     if !doc.constraints.is_empty()
         || doc
-            .layouts
-            .iter()
-            .any(|layout| layout.mirror_link.is_some())
-        || doc
             .hardware
             .iter()
             .flat_map(|hw| &hw.pairs)
@@ -407,30 +403,9 @@ fn rigid_translation_available(
     column: Option<u32>,
     doc: &ProjectDoc,
 ) -> Result<(), String> {
-    let links = doc
-        .layouts
-        .iter()
-        .filter_map(|layout| layout.mirror_link.as_ref())
-        .map(|link| &link.correspondences);
     let derived = boardstudio_model::mirrored_half::matrix_counterparts(doc, &matrix.id);
     let mut matrices = vec![matrix.id.as_str()];
-    for record in links
-        .flatten()
-        .filter(|record| record.kind == MirroredItemKind::Matrix)
-    {
-        let counterpart = if record.source_id == matrix.id {
-            record.mirror_id.as_str()
-        } else if record.mirror_id == matrix.id {
-            record.source_id.as_str()
-        } else {
-            continue;
-        };
-        if super::layout::exception_state(doc, MirroredItemKind::Matrix, counterpart).is_none() {
-            matrices.push(counterpart);
-        }
-    }
-    // A derived two-board counterpart follows the source unless the pair
-    // stores an overlay for it.
+    // A derived counterpart follows the source unless the pair stores an overlay.
     for counterpart in &derived {
         if super::layout::exception_state(doc, MirroredItemKind::Matrix, counterpart).is_none()
             && !matrices.contains(&counterpart.as_str())

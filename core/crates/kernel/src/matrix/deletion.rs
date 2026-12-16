@@ -315,7 +315,7 @@ pub fn remove_cells(
     matrix_id: &str,
     cells: &[(u32, u32)],
 ) -> Result<Vec<String>, String> {
-    layout::refuse_omitted_storage_edit(doc, matrix_id, cells)?;
+    layout::refuse_omitted_storage_edit(doc, matrix_id)?;
     let mut matrix = authored_matrix(doc, matrix_id)?;
     if cells
         .iter()
@@ -363,7 +363,7 @@ pub fn remove_axis(
     }
     // Ticket 21: an absent matrix has no independent storage state; its
     // record follows the source. Omitted keys ride structural compaction.
-    layout::refuse_omitted_storage_edit(doc, matrix_id, &[])?;
+    layout::refuse_omitted_storage_edit(doc, matrix_id)?;
     if dimension == 1 {
         let mut changes = PartChanges::new();
         for row in 0..matrix.rows {
@@ -442,8 +442,8 @@ pub fn edit_selected_cells(
     selected: &BTreeMap<String, Vec<(u32, u32)>>,
     enabled: Option<bool>,
 ) -> Result<Vec<String>, String> {
-    for (matrix_id, cells) in selected {
-        layout::refuse_omitted_storage_edit(doc, matrix_id, cells)?;
+    for matrix_id in selected.keys() {
+        layout::refuse_omitted_storage_edit(doc, matrix_id)?;
     }
     for (matrix_id, cells) in selected {
         let matrix = doc

@@ -8,7 +8,7 @@ mod spacing;
 
 pub use adoption::{
     EvaluatedPartIndex, evaluated_part, evaluated_part_pose, is_member_or_companion,
-    layout_half_offset, part_half_offset, stored_part_pose,
+    layout_half_offset, stored_part_pose,
 };
 pub use helpers::{
     axis_mapping, companion_mode, half_offset, implied_gap, retune_driven_constraint, validate,
@@ -17,13 +17,8 @@ pub use keys::{
     AssemblyPlacement, assembly_placements, is_matrix_key, move_keys, reconcile_constraint_keys,
     refuse_omitted_storage_edit,
 };
-pub use reflection::{
-    exception_state, omitted, part_correspondence, reflected, refresh_existing, resolve,
-};
-pub use spacing::{
-    DEFAULT_CREATION_GAP_MM, DEFAULT_SPACING_MARGIN_MM, part_extent_offsets, part_extents_at,
-    proposed_creation_gap,
-};
+pub use reflection::{exception_state, part_correspondence, reflected, refresh_existing, resolve};
+pub use spacing::{DEFAULT_CREATION_GAP_MM, DEFAULT_SPACING_MARGIN_MM, proposed_creation_gap};
 
 pub fn set_detached_part_rotation(
     doc: &mut ProjectDoc,
@@ -97,7 +92,6 @@ mod reflection_tests {
             &empty_target(),
             axis_mapping(50.0),
             true,
-            false,
         )
         .unwrap();
         assert_eq!(reflected.origin, Vec2 { x: 90.0, y: 5.0 });
@@ -115,14 +109,8 @@ mod reflection_tests {
             at: Vec2 { x: 100.0, y: 10.0 },
             rotation: 40.0,
         };
-        let reflected = reflected(
-            &matrix_with_companion(),
-            &empty_target(),
-            mapping,
-            true,
-            false,
-        )
-        .unwrap();
+        let reflected =
+            reflected(&matrix_with_companion(), &empty_target(), mapping, true).unwrap();
         // The origin goes through the map and the heading is `rotation - angle`.
         let expected = pair::forward(mapping, Vec2 { x: 10.0, y: 5.0 });
         assert_eq!(reflected.origin, expected);

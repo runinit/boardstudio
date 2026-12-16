@@ -296,7 +296,7 @@ fn with_document_frame(
     doc: &ProjectDoc,
     world: kernel::MatrixLayout,
 ) -> Result<kernel::MatrixLayout, String> {
-    if matrix.anchor.is_some() || layout::half_offset(doc, &matrix.id).is_some() {
+    if matrix.anchor.is_some() {
         evaluated(matrix, doc)
     } else {
         Ok(world)
@@ -741,9 +741,6 @@ fn materialize_members(
                 continue;
             }
             let id = member_id(&matrix.id, row, column);
-            if layout::omitted(doc, &matrix.id, &id) {
-                continue;
-            }
             let pose = evaluation::cell_pose(evaluated, row, column)?;
             let definition_id = cell
                 .and_then(|cell| cell.definition_id.as_ref())

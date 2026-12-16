@@ -4,7 +4,6 @@ use boardstudio_model::model::{
     Contour, OutlineFeature, Part, PartDefinition, PartKind, Pose2, Position, ProjectDoc,
     SceneDelta, Side, Vec2, polygon_signed_area,
 };
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1235,25 +1234,8 @@ fn plan_part_snap<'a>(
     board_contours: Option<&[Contour]>,
 ) -> SnapPlan {
     let mut plan = SnapPlan::default();
-    // Board contours and the canvas live in evaluated board space, while gestures move
-    // stored half-frame poses. Plan on evaluated parts: the moving part shifts by its
-    // half offset (anchors would discard the dragged pose) and candidates take their full
-    // evaluated pose. Snap deltas are translation-only, so they apply to stored poses as is.
+    // Keep the dragged pose. Evaluating its anchor would discard the pointer move.
     let index = EvaluatedPartIndex::build(document);
-    let moving = match index.part_half_offset(&moving.id) {
-        Some(offset) => Cow::Owned(Part {
-            pose: Pose2 {
-                at: Vec2 {
-                    x: moving.pose.at.x + offset.x,
-                    y: moving.pose.at.y + offset.y,
-                },
-                rotation: moving.pose.rotation,
-            },
-            ..moving.clone()
-        }),
-        None => Cow::Borrowed(moving),
-    };
-    let moving: &Part = &moving;
     let board_contours =
         board_contours.filter(|_| !outline_follows_part(document, board_id, &moving.id));
     let moving_poly = selection_outline(std::slice::from_ref(moving), &document.definitions);
@@ -2710,29 +2692,41 @@ mod tests {
     }
 
     #[test]
-    fn half_frame_parts_snap_to_board_edges_at_their_evaluated_pose() {
+    fn board_edge_snap_uses_the_dragged_pose_for_anchored_parts() {
         let mut doc = make_doc(
             vec![make_switch_def("sw", 18.0, 18.0)],
             vec![make_part("moving", "sw", 70.0, 30.0, 0.0, Side::Front)],
         );
         doc.layouts = serde_json::from_value(json!([
-            { "id": "left", "name": "Left", "boardId": "main", "matrixIds": [], "partIds": [] },
-            {
-                "id": "right", "name": "Right", "boardId": "main", "matrixIds": [],
-                "partIds": ["moving"],
-                "mirrorLink": { "sourceId": "left", "axisX": 0.0, "splitGap": 40.0 }
-            }
+            { "id": "layout", "name": "Layout", "boardId": "main", "matrixIds": ["m"], "partIds": ["moving"] }
         ]))
         .unwrap();
+        doc.matrices.push(
+            serde_json::from_value(json!({
+                "id": "m", "rows": 1, "columns": 1, "definitionId": "sw", "boardId": "main",
+                "partIds": [], "pitch": {"x": 19, "y": 19}, "origin": {"x": 70, "y": 30}
+            }))
+            .unwrap(),
+        );
         let contours = rect_board(100.0, 60.0);
-        // Stored x = 70 evaluates to 90 (half offset +20): the right keycap edge is at 99.
-        let moving = doc.parts[0].clone();
+        let mut moving = doc.parts[0].clone();
+        moving.anchor = Some(boardstudio_model::model::PartAnchor {
+            matrix_id: "m".into(),
+            ..Default::default()
+        });
+        moving.pose.at.x = 90.0;
+        assert_eq!(
+            boardstudio_core_engine::evaluated_part_pose(&doc, &moving)
+                .at
+                .x,
+            70.0
+        );
         let snap =
             snap_part_in_board_with_contours(&doc, "main", &moving, 4.0, None, Some(&contours))
                 .expect("evaluated keycap edge snaps flush to x = 100");
         assert!(
-            (snap.at.x - 71.0).abs() < 1e-9,
-            "delta applies to the stored pose"
+            (snap.at.x - 91.0).abs() < 1e-9,
+            "delta applies to the dragged pose"
         );
         assert_eq!(snap.lines[0].kind, SnapGuideKind::BoardEdge);
         assert!(
