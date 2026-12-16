@@ -149,18 +149,6 @@ pub trait BatteryObstacleQuery {
         hits
     }
 
-    fn overlaps_excluding_battery(
-        &self,
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        z_min: f64,
-        z_max: f64,
-    ) -> Option<BatteryObstacleHit> {
-        self.all_overlaps_excluding_battery(points, bounds, z_min, z_max)
-            .into_iter()
-            .next()
-    }
-
     /// Minimum horizontal clearance (mm) from `points` to the nearest non-battery
     /// obstacle intersecting `z_range` (or protected underside obstacle), or
     /// `f64::INFINITY` when none applies. Returns `0.0` on overlap.
@@ -2069,7 +2057,6 @@ mod tests {
         );
         let probe_pts = rectangle(45., 30., 55., 40.).points;
         let probe_bounds = points_bounds(&probe_pts);
-        assert!(collide_map.overlaps_protected_underside(&probe_pts, probe_bounds, -9.0));
         let collide_hits =
             collide_map.all_overlaps_excluding_battery(&probe_pts, probe_bounds, -9.0, -3.0);
         assert!(

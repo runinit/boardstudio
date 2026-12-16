@@ -2,6 +2,15 @@ use crate::geometry2d::inside_outline;
 use crate::mechanical::gasket::internal::motion::*;
 use crate::model::*;
 
+fn validate(
+    config: &MechanicalConfiguration,
+    assembly: &MechanicalAssembly,
+    components: &[(String, CaseOpening)],
+) -> Result<(), String> {
+    let prepared = crate::case::prepare(&assembly.case)?;
+    validate_final(config, assembly, components, &prepared, None)
+}
+
 fn support(id: &str, points: &[Vec2], z_min: f64, z_max: f64) -> BodyOp {
     BodyOp::UnionPrism {
         id: id.into(),

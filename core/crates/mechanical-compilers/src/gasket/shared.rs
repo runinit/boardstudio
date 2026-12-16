@@ -216,37 +216,6 @@ pub fn project_anchor_on_tracks(
     }
     best.map(|(_, region_id, anchor)| (region_id.to_owned(), anchor))
 }
-pub fn mirrored_candidate(
-    region: &Region,
-    track: &MechanicalGasketTrack,
-    reflected: Vec2,
-    fraction: f64,
-) -> Option<Candidate> {
-    on_track(
-        region,
-        track.start_anchor + fraction * (track.end_anchor - track.start_anchor),
-    )
-    .filter(|c| distance(c.at, reflected) < 0.001)
-}
-pub fn apply_mirrored_placement(support: &mut MechanicalGasketSupport, candidate: &Candidate) {
-    support.at = candidate.at;
-    support.anchor = candidate.anchor;
-    support.tangent = candidate.tangent;
-    support.normal = candidate.normal;
-}
-pub fn link_mirror_pair(
-    supports: &mut [MechanicalGasketSupport],
-    first: usize,
-    second: usize,
-    axis_x: f64,
-) {
-    let first_id = supports[first].id.clone();
-    let second_id = supports[second].id.clone();
-    supports[first].pair_id = Some(second_id);
-    supports[first].mirror_axis = Some(axis_x);
-    supports[second].pair_id = Some(first_id);
-    supports[second].mirror_axis = Some(axis_x);
-}
 
 /// Default `SimpleRounded` tab footprint for canonical placements (Wave C
 /// `boardstudio/gasket_tab` defaults: 14 mm wide, 4.0 mm protrusion, 1.0 mm
@@ -852,22 +821,6 @@ pub fn push_gasket_pad_bodies(
             };
         }
     }
-}
-
-pub fn find_mirror_pair_indices(
-    supports: &[MechanicalGasketSupport],
-    source_id: &str,
-    target_id: &str,
-) -> Option<(usize, usize)> {
-    let source_index = supports.iter().position(|s| s.id == source_id)?;
-    let target_index = supports.iter().position(|s| s.id == target_id)?;
-    if [source_index, target_index].iter().any(|&index| {
-        let support = &supports[index];
-        support.unlinked || (support.pair_id.is_some() && support.mirror_axis.is_none())
-    }) {
-        return None;
-    }
-    Some((source_index, target_index))
 }
 
 fn canonical_pair_context(

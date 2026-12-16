@@ -348,19 +348,6 @@ pub fn author_resolved_assembly(
     Ok(Some(crate::resolve::resolve(&author_document, &contours)))
 }
 
-/// Resolve all supports once in the author's accepted coordinate frame.
-pub fn author_resolved_gasket_assembly(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    author_id: &str,
-) -> Result<Vec<MechanicalGasketSupport>, String> {
-    Ok(
-        author_resolved_assembly(document, board_contours, author_id)?
-            .map(|assembly| assembly.gasket_supports)
-            .unwrap_or_default(),
-    )
-}
-
 thread_local! {
     static AUTHOR_GASKET_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

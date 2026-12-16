@@ -10,7 +10,7 @@ pub use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union
 pub use foam_clearance::{clear_foam, clear_foam_bodies};
 pub use validation::sections;
 #[doc(hidden)]
-pub use validation::validate;
+pub use validation::validate_final;
 
 use travel_cache::profile_bounds;
 

@@ -30,12 +30,6 @@ pub enum KeepoutKind {
 }
 
 impl KeepoutKind {
-    /// Shallow switch underside features (hotswap sockets and trimmed switch
-    /// leads) that a deeper battery cavity can stack cleanly underneath.
-    pub fn is_switch_underside(self) -> bool {
-        matches!(self, Self::HotswapSocket | Self::SwitchPin)
-    }
-
     pub fn default_purpose(self) -> ObstaclePurpose {
         match self {
             Self::HotswapSocket | Self::SwitchPin => ObstaclePurpose::Stackable,
@@ -220,14 +214,6 @@ impl KeepoutMap {
         self.datums.plate_bottom
     }
 
-    pub fn closest_controller(&self, at: Vec2) -> Option<Vec2> {
-        use crate::geometry2d::distance;
-        self.controllers
-            .iter()
-            .copied()
-            .min_by(|a, b| distance(*a, at).total_cmp(&distance(*b, at)))
-    }
-
     /// The Z span used by legacy through-stack fasteners.
     pub fn occupied_range(&self) -> (f64, f64) {
         self.entries
@@ -384,33 +370,6 @@ impl KeepoutMap {
             !hit
         });
         hit
-    }
-
-    pub fn overlaps_unknown_under_pcb(&self, points: &[Vec2], bounds: (Vec2, Vec2)) -> bool {
-        let pcb_bottom = self.datums.pcb_bottom;
-        self.any_overlap(points, bounds, |entry| {
-            matches!(entry.purpose, ObstaclePurpose::Unknown(_))
-                && entry.z_range.0 < pcb_bottom - 1e-6
-        })
-    }
-
-    pub fn overlaps_protected_underside(
-        &self,
-        points: &[Vec2],
-        bounds: (Vec2, Vec2),
-        battery_z_min: f64,
-    ) -> bool {
-        let pcb_bottom = self.datums.pcb_bottom;
-        self.any_overlap(points, bounds, |entry| {
-            entry.kind != KeepoutKind::BatteryAndCable
-                && super::battery_fit::is_protected_underside_access(
-                    entry.kind,
-                    entry.purpose,
-                    entry.z_range,
-                    pcb_bottom,
-                    battery_z_min,
-                )
-        })
     }
 
     /// Highest Z at which a battery covering `points` can sit without hitting

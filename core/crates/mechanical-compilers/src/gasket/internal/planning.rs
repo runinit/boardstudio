@@ -6,10 +6,9 @@ use super::perimeter_fit::{
 };
 use super::placement;
 use super::state::InternalGasket;
-use super::tabs::reflect;
 use super::validation::remaining_wall;
 use crate::compilers::shared::CompiledEnclosure;
-use crate::geometry2d::{distance, overlaps, polygon_within_contours as contained};
+use crate::geometry2d::{overlaps, polygon_within_contours as contained};
 use crate::mechanical::inputs;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
@@ -479,20 +478,6 @@ impl InternalGasket<'_> {
                         && !planned.iter().any(|(other, other_length)| {
                             overlaps(&pocket, &self.pocket(other, *other_length, foam.width))
                         })
-                        && self
-                            .document
-                            .layouts
-                            .iter()
-                            .filter_map(|l| l.mirror_link.as_ref().map(|link| (l, link)))
-                            .filter(|(l, link)| l.id == id || link.source_id == id)
-                            .all(|(_, link)| {
-                                self.valid_support(
-                                    &reflect(c, link.axis_x),
-                                    length,
-                                    foam.width,
-                                    None,
-                                )
-                            })
                 },
             )
         };
@@ -647,8 +632,7 @@ impl InternalGasket<'_> {
         projected: &[MechanicalGasketSupport],
         out: &mut CompiledEnclosure,
     ) -> Result<Vec<PlacedSupport>, String> {
-        let mut chosen = self.plan_supports(projected, out)?;
-        self.reconcile_mirrors(&mut chosen, out)?;
+        let chosen = self.plan_supports(projected, out)?;
         self.plan_auto_magnetic_rails(&chosen, out)?;
         self.validate_layout(&chosen, out);
         Ok(chosen)
@@ -749,127 +733,7 @@ impl InternalGasket<'_> {
                 .then_with(|| slot(&a.id).cmp(&slot(&b.id)))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        Ok(chosen)
-    }
 
-    fn reconcile_mirrors(
-        &self,
-        chosen: &mut Vec<PlacedSupport>,
-        out: &mut CompiledEnclosure,
-    ) -> Result<(), String> {
-        // PCB tabs mirror as placed parts through the outline composer, so
-        // there are no follower support placements to reconcile here.
-        if self.carrier == GasketCarrier::Pcb {
-            let _ = chosen;
-            return Ok(());
-        }
-        let gasket_out = out.gasket_outputs.get_or_insert_with(Default::default);
-        for layout in &self.document.layouts {
-            let Some(link) = &layout.mirror_link else {
-                continue;
-            };
-            for slot in 0..gasket_out
-                .supports
-                .iter()
-                .filter_map(|s| support_slot(&s.id))
-                .max()
-                .map_or(0, |slot| slot + 1)
-            {
-                let source_id = format!("{}:{slot}", link.source_id);
-                let target_id = format!("{}:{slot}", layout.id);
-                let Some((source, target)) =
-                    find_mirror_pair_indices(&gasket_out.supports, &source_id, &target_id)
-                else {
-                    continue;
-                };
-                let (master, follower) =
-                    if gasket_out.supports[target].placement == Some(GasketPlacement::User) {
-                        (target, source)
-                    } else {
-                        (source, target)
-                    };
-                let master_support = gasket_out.supports[master].clone();
-                let follower_support = gasket_out.supports[follower].clone();
-                // Internal tabs require a bounded capture fraction and resolve toward
-                // the user-pinned master; outer shells clamp and snap to nearest instead.
-                let reflected = reflect_x(master_support.at, link.axis_x);
-                if follower_support.placement == Some(GasketPlacement::User)
-                    && distance(reflected, follower_support.at) > 0.001
-                {
-                    return Err(format!(
-                        "Pinned linked supports {source_id} and {target_id} disagree; explicitly move or unlink them."
-                    ));
-                }
-                let tracks: Vec<_> = gasket_out
-                    .tracks
-                    .iter()
-                    .filter(|t| t.region_id == follower_support.region_id)
-                    .cloned()
-                    .collect();
-                let region = Region {
-                    id: follower_support.region_id.clone(),
-                    key: follower_support.outline_key.clone(),
-                    tracks,
-                };
-                let candidate = region
-                    .tracks
-                    .iter()
-                    .filter_map(|track| {
-                        let fraction = track_fraction(track, reflected)?;
-                        if !(0. ..=1.).contains(&fraction) {
-                            return None;
-                        }
-                        mirrored_candidate(&region, track, reflected, fraction)
-                    })
-                    .next()
-                    .ok_or_else(|| {
-                        format!(
-                            "Linked support {} does not fit its reflected capture track; move or unlink it.",
-                            follower_support.id
-                        )
-                    })?;
-                let conflict = self.valid_support_reason(
-                    &candidate,
-                    master_support.length,
-                    master_support.width,
-                    None,
-                );
-                let support = &mut gasket_out.supports[follower];
-                support.length = master_support.length;
-                support.width = master_support.width;
-                support.fit_error = match conflict {
-                    Some(failure) => Some(format_fit_error(
-                        "Linked gasket does not fit",
-                        &failure.describe(),
-                        "resize, move or unlink it.",
-                    )),
-                    None => master_support.fit_error.clone(),
-                };
-                apply_mirrored_placement(support, &candidate);
-                support.placement = master_support.placement.clone();
-                link_mirror_pair(&mut gasket_out.supports, master, follower, link.axis_x);
-                // The follower occupies track space exactly when its master
-                // does: an invalid master placeholder reserves nothing.
-                let master_occupies = chosen.iter().any(|(id, ..)| *id == master_support.id);
-                let follower_slot = chosen
-                    .iter()
-                    .position(|(id, ..)| *id == follower_support.id);
-                let placed = (
-                    follower_support.id.clone(),
-                    candidate,
-                    master_support.length,
-                    master_support.width,
-                );
-                match (master_occupies, follower_slot) {
-                    (true, Some(index)) => chosen[index] = placed,
-                    (true, None) => chosen.push(placed),
-                    (false, Some(index)) => {
-                        chosen.remove(index);
-                    }
-                    (false, None) => {}
-                }
-            }
-        }
         for support in gasket_out
             .supports
             .iter_mut()
@@ -904,7 +768,7 @@ impl InternalGasket<'_> {
                     });
             }
         }
-        Ok(())
+        Ok(chosen)
     }
 }
 

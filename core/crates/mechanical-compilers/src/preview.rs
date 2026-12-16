@@ -299,6 +299,45 @@ fn sw_family(
     first.map(|(f, _)| f)
 }
 
+/// Run Douglas-Peucker from the caller's furthest vertex back to itself.
+/// Keep the closing vertex for travel paths. Preview contours close implicitly.
+/// The distance and threshold must use the same units (squared for travel),
+/// so only points within the caller's Hausdorff bound are dropped.
+pub(crate) fn simplify_closed_ring<T: Copy, D: Fn(T) -> f64>(
+    ring: &[T],
+    split: usize,
+    threshold: f64,
+    chord_distance: impl Fn(T, T) -> D,
+) -> Vec<T> {
+    let mut chain = Vec::with_capacity(ring.len() + 1);
+    chain.extend_from_slice(&ring[split..]);
+    chain.extend_from_slice(&ring[..=split]);
+    let last = chain.len() - 1;
+    let mut keep = vec![false; chain.len()];
+    keep[0] = true;
+    keep[last] = true;
+    let mut stack = vec![(0, last)];
+    while let Some((lo, hi)) = stack.pop() {
+        let distance = chord_distance(chain[lo], chain[hi]);
+        let (mut furthest, mut bound) = (lo, threshold);
+        for (i, &point) in chain.iter().enumerate().take(hi).skip(lo + 1) {
+            let d = distance(point);
+            if d > bound {
+                (furthest, bound) = (i, d);
+            }
+        }
+        if furthest != lo {
+            keep[furthest] = true;
+            stack.extend([(lo, furthest), (furthest, hi)]);
+        }
+    }
+    chain
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(point, kept)| kept.then_some(point))
+        .collect()
+}
+
 /// Ephemeral bounded Douglas-Peucker simplification for preview XY-offset runs (`> 256` vertices).
 pub(crate) fn simplify_contours_if_dense(cs: &[m::Contour], eps: f64) -> Cow<'_, [m::Contour]> {
     if !eps.is_finite() || eps <= 0.0 || !cs.iter().any(|c| c.points.len() > 256) {
@@ -313,26 +352,9 @@ pub(crate) fn simplify_contours_if_dense(cs: &[m::Contour], eps: f64) -> Cow<'_,
         if distance(r[0], r[sp]) <= 0.0 {
             continue;
         }
-        let mut chain = r[sp..].to_vec();
-        chain.extend_from_slice(&r[..=sp]);
-        let (mut keep, mut stack) = (vec![false; chain.len()], vec![(0, chain.len() - 1)]);
-        keep[0] = true;
-        while let Some((lo, hi)) = stack.pop() {
-            let (mut bi, mut bd) = (0, eps);
-            for i in lo + 1..hi {
-                let d = point_segment_distance(chain[i], chain[lo], chain[hi]);
-                if d > bd {
-                    (bi, bd) = (i, d);
-                }
-            }
-            if bi > 0 {
-                keep[bi] = true;
-                stack.extend([(lo, bi), (bi, hi)]);
-            }
-        }
-        let pts: Vec<_> = (0..chain.len())
-            .filter_map(|i| keep[i].then_some(chain[i]))
-            .collect();
+        let mut pts =
+            simplify_closed_ring(r, sp, eps, |a, b| move |p| point_segment_distance(p, a, b));
+        pts.pop();
         if pts.len() >= 3 && pts.len() < r.len() && crate::case::valid_opening_polygon(&pts) {
             (c.points, changed) = (pts, true);
         }

@@ -998,7 +998,10 @@ fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit
         board_id: "board".into(),
         contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
     }];
-    let generated = author_resolved_gasket_assembly(&document, &contours, "left").unwrap();
+    let generated = author_resolved_assembly(&document, &contours, "left")
+        .unwrap()
+        .map(|a| a.gasket_supports)
+        .expect("author assembly");
     assert_eq!(generated.len(), 6);
     let pair = &mut document.hardware.as_mut().unwrap().pairs[0];
     pair.features = generated
@@ -1053,8 +1056,10 @@ fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit
     .unwrap();
     // Unbatched reference resolves the full author assembly afresh for each member.
     for (actual, feature) in actual.iter().zip(&hardware.pairs[0].features) {
-        let author = author_resolved_gasket_assembly(&document, &contours, "left")
+        let author = author_resolved_assembly(&document, &contours, "left")
             .unwrap()
+            .map(|a| a.gasket_supports)
+            .expect("author assembly")
             .into_iter()
             .find(|support| support.id == feature.members[0].feature_id)
             .unwrap();

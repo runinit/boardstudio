@@ -141,60 +141,8 @@ fn profile_is_clean(profile: &[FloatPath]) -> bool {
     true
 }
 
-/// Ramer-Douglas-Peucker simplification of one open polyline: only vertices
-/// within `eps` of a kept chord are dropped, so the Hausdorff distance
-/// between input and output never exceeds `eps`.
-fn rdp_simplify_open(points: &[[f64; 2]], eps: f64) -> Vec<[f64; 2]> {
-    if points.len() <= 2 {
-        return points.to_vec();
-    }
-    let mut keep = vec![false; points.len()];
-    keep[0] = true;
-    keep[points.len() - 1] = true;
-    let mut stack = vec![(0usize, points.len() - 1)];
-    let eps2 = eps * eps;
-    while let Some((start, end)) = stack.pop() {
-        if end <= start + 1 {
-            continue;
-        }
-        let (ax, ay) = (points[start][0], points[start][1]);
-        let (dx, dy) = (points[end][0] - ax, points[end][1] - ay);
-        let len2 = dx * dx + dy * dy;
-        let mut furthest = start;
-        let mut furthest_d2 = 0.0;
-        for (relative, point) in points[start + 1..end].iter().enumerate() {
-            let index = start + 1 + relative;
-            let d2 = if len2 > 0.0 {
-                let t = (((point[0] - ax) * dx + (point[1] - ay) * dy) / len2).clamp(0.0, 1.0);
-                let (px, py) = (ax + t * dx - point[0], ay + t * dy - point[1]);
-                px * px + py * py
-            } else {
-                let (px, py) = (ax - point[0], ay - point[1]);
-                px * px + py * py
-            };
-            if d2 > furthest_d2 {
-                furthest_d2 = d2;
-                furthest = index;
-            }
-        }
-        if furthest_d2 > eps2 {
-            keep[furthest] = true;
-            stack.push((start, furthest));
-            stack.push((furthest, end));
-        }
-    }
-    points
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| keep[*index])
-        .map(|(_, point)| *point)
-        .collect()
-}
-
-/// Simplify one closed ring with Hausdorff bound `eps`, splitting the loop at
-/// the vertex furthest from the start so both halves simplify as open
-/// chains. Returns `None` when simplification gains nothing (tiny rings) or
-/// would degenerate below a triangle, letting the caller keep the exact ring.
+/// Preserve the first furthest vertex on ties and compare squared distances.
+/// Keep the exact ring if simplification gains nothing or degenerates.
 fn simplify_closed_ring(ring: &[[f64; 2]], eps: f64) -> Option<Vec<[f64; 2]>> {
     if ring.len() <= 4 {
         return None;
@@ -211,11 +159,20 @@ fn simplify_closed_ring(ring: &[[f64; 2]], eps: f64) -> Option<Vec<[f64; 2]>> {
     if split_d2 <= 0.0 {
         return None;
     }
-    let mut chain = Vec::with_capacity(ring.len() + 1);
-    for offset in 0..=ring.len() {
-        chain.push(ring[(split + offset) % ring.len()]);
-    }
-    let simplified = rdp_simplify_open(&chain, eps);
+    let simplified = crate::preview::simplify_closed_ring(ring, split, eps * eps, |a, b| {
+        let (ax, ay) = (a[0], a[1]);
+        let (dx, dy) = (b[0] - ax, b[1] - ay);
+        let len2 = dx * dx + dy * dy;
+        move |point| {
+            let (px, py) = if len2 > 0.0 {
+                let t = (((point[0] - ax) * dx + (point[1] - ay) * dy) / len2).clamp(0.0, 1.0);
+                (ax + t * dx - point[0], ay + t * dy - point[1])
+            } else {
+                (ax - point[0], ay - point[1])
+            };
+            px * px + py * py
+        }
+    });
     if simplified.len() < 3 || simplified.len() >= ring.len() {
         return None;
     }

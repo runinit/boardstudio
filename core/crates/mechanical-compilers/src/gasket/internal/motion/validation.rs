@@ -322,25 +322,6 @@ fn world_band<'a>(
     )
 }
 
-#[doc(hidden)]
-pub fn validate(
-    config: &MechanicalConfiguration,
-    result: &MechanicalAssembly,
-    components: &[(String, CaseOpening)],
-) -> Result<(), String> {
-    // The legacy compiler passes its staging assembly, which has no PCB.
-    if result.pcb_reference.is_none() {
-        return Ok(());
-    }
-    validate_final(
-        config,
-        result,
-        components,
-        &crate::case::prepare(&result.case)?,
-        None,
-    )
-}
-
 fn resolve_travel(config: &MechanicalConfiguration) -> Result<Travel, String> {
     let Some(spec) = config.architecture.gasket_compression() else {
         return Err("Gasket motion validation needs a gasket architecture.".into());
@@ -472,7 +453,7 @@ fn collect_moving_bodies(
     Ok(moving)
 }
 
-fn validate_final(
+pub fn validate_final(
     config: &MechanicalConfiguration,
     result: &MechanicalAssembly,
     components: &[(String, CaseOpening)],
