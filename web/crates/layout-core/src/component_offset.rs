@@ -20,6 +20,36 @@ pub enum LayoutConstraintValues {
     Framed { relation: ConstraintRelation },
 }
 
+impl LayoutConstraintValues {
+    /// New constraints and edits to an already framed record use endpoint views.
+    pub fn framed(self) -> Self {
+        let relation = match self {
+            Self::Framed { relation } => relation,
+            Self::Offset { offset, rotation } => ConstraintRelation::Offset { offset, rotation },
+            Self::PartOffset { offset, rotation } => {
+                ConstraintRelation::PartOffset { offset, rotation }
+            }
+            Self::Mirror { axis, coordinate } => match axis {
+                MirrorAxis::Vertical => ConstraintRelation::MirrorLine {
+                    at: Vec2 {
+                        x: coordinate,
+                        y: 0.0,
+                    },
+                    angle: 90.0,
+                },
+                MirrorAxis::Horizontal => ConstraintRelation::MirrorLine {
+                    at: Vec2 {
+                        x: 0.0,
+                        y: coordinate,
+                    },
+                    angle: 0.0,
+                },
+            },
+        };
+        Self::Framed { relation }
+    }
+}
+
 /// A new offset from a matrix key follows the key's own axes; any other source uses the board's.
 pub fn default_offset_axes(source_is_matrix_key: bool) -> OffsetAxes {
     if source_is_matrix_key {
@@ -324,6 +354,21 @@ mod tests {
                 rotation: 7.0
             }
         );
+        for (axis, at, angle) in [
+            (MirrorAxis::Vertical, Vec2 { x: 4.5, y: 0.0 }, 90.0),
+            (MirrorAxis::Horizontal, Vec2 { x: 0.0, y: 4.5 }, 0.0),
+        ] {
+            assert_eq!(
+                LayoutConstraintValues::Mirror {
+                    axis,
+                    coordinate: 4.5
+                }
+                .framed(),
+                LayoutConstraintValues::Framed {
+                    relation: ConstraintRelation::MirrorLine { at, angle }
+                }
+            );
+        }
         assert!(position_input_disabled(true));
         assert!(!position_input_disabled(false));
         assert_eq!(position_commit_value("12.5", true), None);

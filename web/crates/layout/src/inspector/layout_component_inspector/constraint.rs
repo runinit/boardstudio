@@ -186,20 +186,7 @@ pub(super) fn use_constraint_controls(
                         return;
                     }
                     let offset = Vec2 { x, y };
-                    if retain_legacy_form {
-                        offset_values(current.offset_axes, offset, rotation)
-                    } else {
-                        LayoutConstraintValues::Framed {
-                            relation: match current.offset_axes {
-                                OffsetAxes::Board => {
-                                    ConstraintRelation::Offset { offset, rotation }
-                                }
-                                OffsetAxes::Part => {
-                                    ConstraintRelation::PartOffset { offset, rotation }
-                                }
-                            },
-                        }
-                    }
+                    offset_values(current.offset_axes, offset, rotation)
                 }
                 ConstraintKind::Mirror => {
                     let Ok(coordinate) = current.mirror_coordinate.parse::<f64>() else {
@@ -210,33 +197,9 @@ pub(super) fn use_constraint_controls(
                         error.set(Some("Enter a finite axis coordinate.".to_owned()));
                         return;
                     }
-                    if retain_legacy_form {
-                        LayoutConstraintValues::Mirror {
-                            axis: current.mirror_axis,
-                            coordinate,
-                        }
-                    } else {
-                        let axis = current.mirror_axis;
-                        let at = match axis {
-                            MirrorAxis::Vertical => Vec2 {
-                                x: coordinate,
-                                y: 0.0,
-                            },
-                            MirrorAxis::Horizontal => Vec2 {
-                                x: 0.0,
-                                y: coordinate,
-                            },
-                        };
-                        LayoutConstraintValues::Framed {
-                            relation: ConstraintRelation::MirrorLine {
-                                at,
-                                angle: if axis == MirrorAxis::Vertical {
-                                    90.0
-                                } else {
-                                    0.0
-                                },
-                            },
-                        }
+                    LayoutConstraintValues::Mirror {
+                        axis: current.mirror_axis,
+                        coordinate,
                     }
                 }
                 ConstraintKind::MirrorLine => {
@@ -264,7 +227,11 @@ pub(super) fn use_constraint_controls(
             action.call(LayoutComponentInspectorAction::SetConstraint {
                 owner: owner.clone(),
                 source_part_id: current.source_part_id,
-                values,
+                values: if retain_legacy_form {
+                    values
+                } else {
+                    values.framed()
+                },
             });
         }
     };

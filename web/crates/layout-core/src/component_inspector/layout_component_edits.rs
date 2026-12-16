@@ -267,15 +267,12 @@ pub fn constraint_resolver(
                 Ok(existing) => existing,
                 Err(message) => return Resolution::Retire(message.into()),
             };
-            let source_is_existing_endpoint = existing.is_some_and(|constraint| match constraint {
-                Constraint::Framed { source, .. } => match source {
-                    ConstraintEndpoint::Part { part_id } => part_id == &source_part_id,
-                    ConstraintEndpoint::LinkedMirror { mirror_part_id, .. } => {
-                        mirror_part_id == &source_part_id
-                    }
-                },
-                _ => false,
+            let frame = existing.and_then(|constraint| match constraint {
+                Constraint::Framed { source, target, .. } => Some((source, target)),
+                _ => None,
             });
+            let source_is_existing_endpoint =
+                frame.is_some() && existing.is_some_and(|c| c.source() == source_part_id);
             if source_part_id == part_id
                 || (!source_is_existing_endpoint
                     && !board.part_ids.iter().any(|id| id == &source_part_id))
@@ -288,110 +285,56 @@ pub fn constraint_resolver(
             let constraint_id = existing
                 .map(|constraint| constraint.id().to_owned())
                 .unwrap_or_else(|| format!("layout-component-constraint-{id_seed}"));
-            let framed_endpoints = existing.and_then(|constraint| match constraint {
-                Constraint::Framed { source, target, .. } => Some((source.clone(), target.clone())),
-                _ => None,
-            });
-            let typed_relation = match &values {
-                LayoutConstraintValues::Framed { relation } => relation.clone(),
-                LayoutConstraintValues::Offset { offset, rotation } => ConstraintRelation::Offset {
-                    offset: *offset,
-                    rotation: *rotation,
-                },
-                LayoutConstraintValues::PartOffset { offset, rotation } => {
-                    ConstraintRelation::PartOffset {
-                        offset: *offset,
-                        rotation: *rotation,
-                    }
-                }
-                LayoutConstraintValues::Mirror { axis, coordinate } => match axis {
-                    boardstudio_model::model::MirrorAxis::Vertical => {
-                        ConstraintRelation::MirrorLine {
-                            at: Vec2 {
-                                x: *coordinate,
-                                y: 0.0,
-                            },
-                            angle: 90.0,
-                        }
-                    }
-                    boardstudio_model::model::MirrorAxis::Horizontal => {
-                        ConstraintRelation::MirrorLine {
-                            at: Vec2 {
-                                x: 0.0,
-                                y: *coordinate,
-                            },
-                            angle: 0.0,
-                        }
-                    }
-                },
-            };
-            let constraint = if matches!(&values, LayoutConstraintValues::Framed { .. })
-                || framed_endpoints.is_some()
-            {
-                let (source, target) = framed_endpoints
-                    .map(|(source, target)| {
-                        let source_visible_id = match &source {
-                            ConstraintEndpoint::Part { part_id } => part_id.as_str(),
-                            ConstraintEndpoint::LinkedMirror { mirror_part_id, .. } => {
-                                mirror_part_id.as_str()
-                            }
-                        };
-                        let source = if source_visible_id == source_part_id {
-                            source
-                        } else {
-                            ConstraintEndpoint::Part {
-                                part_id: source_part_id.clone(),
-                            }
-                        };
-                        (source, target)
-                    })
-                    .unwrap_or_else(|| {
-                        (
-                            ConstraintEndpoint::Part {
-                                part_id: source_part_id.clone(),
-                            },
-                            ConstraintEndpoint::Part {
-                                part_id: part_id.clone(),
-                            },
-                        )
-                    });
-                Constraint::Framed {
-                    id: constraint_id,
-                    source,
-                    target,
-                    relation: typed_relation,
-                }
+            // A draft captured from a legacy record may now address a framed one.
+            let values = if frame.is_some() {
+                values.clone().framed()
             } else {
-                match &values {
-                    LayoutConstraintValues::Offset { offset, rotation } => Constraint::offset(
-                        OffsetAxes::Board,
-                        constraint_id,
-                        source_part_id.clone(),
-                        part_id.clone(),
-                        *offset,
-                        *rotation,
-                    ),
-                    LayoutConstraintValues::PartOffset { offset, rotation } => Constraint::offset(
-                        OffsetAxes::Part,
-                        constraint_id,
-                        source_part_id.clone(),
-                        part_id.clone(),
-                        *offset,
-                        *rotation,
-                    ),
-                    LayoutConstraintValues::Mirror { axis, coordinate } => Constraint::Mirror {
+                values.clone()
+            };
+            let constraint = match values {
+                LayoutConstraintValues::Framed { relation } => {
+                    let source = match frame {
+                        Some((source, _)) if source_is_existing_endpoint => source.clone(),
+                        _ => ConstraintEndpoint::Part {
+                            part_id: source_part_id.clone(),
+                        },
+                    };
+                    let target = match frame {
+                        Some((_, target)) => target.clone(),
+                        None => ConstraintEndpoint::Part {
+                            part_id: part_id.clone(),
+                        },
+                    };
+                    Constraint::Framed {
                         id: constraint_id,
-                        source_part_id: source_part_id.clone(),
-                        target_part_id: part_id.clone(),
-                        axis: axis.clone(),
-                        coordinate: *coordinate,
-                    },
-                    LayoutConstraintValues::Framed { .. } => {
-                        return Resolution::Retire(
-                            "The typed relationship could not be created.".into(),
-                        );
+                        source,
+                        target,
+                        relation,
                     }
                 }
+                LayoutConstraintValues::Offset { offset, rotation } => Constraint::offset(
+                    OffsetAxes::Board,
+                    constraint_id,
+                    source_part_id.clone(),
+                    part_id.clone(),
+                    offset,
+                    rotation,
+                ),
+                LayoutConstraintValues::PartOffset { offset, rotation } => Constraint::offset(
+                    OffsetAxes::Part,
+                    constraint_id,
+                    source_part_id.clone(),
+                    part_id.clone(),
+                    offset,
+                    rotation,
+                ),
+                LayoutConstraintValues::Mirror { axis, coordinate } => Constraint::Mirror {
+                    id: constraint_id,
+                    source_part_id: source_part_id.clone(),
+                    target_part_id: part_id.clone(),
+                    axis,
+                    coordinate,
+                },
             };
             if document.constraints.contains(&constraint) {
                 return Resolution::Unchanged;
