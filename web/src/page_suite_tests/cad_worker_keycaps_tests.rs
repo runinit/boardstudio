@@ -280,6 +280,8 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
                   previewDeflectionMm: 0.1,
                   previewAngularRad: 0.5,
                   analysisErrorBoundMm: null,
+                  selectedRepairBudgetMm: null,
+                  maxRepairDisplacementMm: null,
                   boundsFromSourceGeometry: true,
                   meshClosedOriented: true,
                   previewFloorMm: 0.02,
@@ -290,6 +292,9 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
                   fallbackMeshedFaces: 0,
                   discardedDisplayTriangles: 0,
                 },
+                analysisMesh: null,
+                sourceQualification: null,
+                analysisRef: null,
               },
             };
             self.postMessage({ kind: "reply", frame, result });

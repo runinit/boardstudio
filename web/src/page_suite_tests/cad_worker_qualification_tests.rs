@@ -442,7 +442,8 @@ fn strict_js_metadata_rejects_unknown_keys_and_detached_or_shared_analysis_buffe
         &"selectedRepairBudgetMm".into(),
     )
     .unwrap();
-    strict_step_accuracy(accuracy.clone()).unwrap();
+    assert!(strict_step_accuracy(accuracy.clone()).is_err());
+    Reflect::set(&accuracy, &"selectedRepairBudgetMm".into(), &JsValue::NULL).unwrap();
     Reflect::set(&accuracy, &"callerCertificate".into(), &true.into()).unwrap();
     assert!(strict_step_accuracy(accuracy).is_err());
     let fixture = fixture();

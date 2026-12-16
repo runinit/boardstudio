@@ -135,7 +135,6 @@ struct AccuracyDto {
     mesh_closed_oriented: bool,
     preview_floor_mm: f64,
     preview_declared_multiplier: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     selected_repair_budget_mm: Option<f64>,
     max_repair_displacement_mm: Option<f64>,
     relaxed_beyond_declared_precision: bool,

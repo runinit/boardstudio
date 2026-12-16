@@ -597,35 +597,6 @@ pub fn decode_socket_spec(spec: &str) -> Result<DecodedSocketSpec, String> {
                 }
                 pin_span = Some((values[0], values[1]));
             }
-            "r" => {
-                let values = parse_float_list(body)
-                    .ok_or_else(|| "Parametric socket spec has a malformed rect.".to_owned())?;
-                if values.len() != 6 {
-                    return Err("Parametric socket spec has a malformed rect.".into());
-                }
-                if values[2] < values[0] || values[3] < values[1] {
-                    return Err("Parametric socket spec rect must run min to max.".into());
-                }
-                quads.push(vec![
-                    Vec2 {
-                        x: values[0],
-                        y: values[1],
-                    },
-                    Vec2 {
-                        x: values[2],
-                        y: values[1],
-                    },
-                    Vec2 {
-                        x: values[2],
-                        y: values[3],
-                    },
-                    Vec2 {
-                        x: values[0],
-                        y: values[3],
-                    },
-                ]);
-                quad_spans.push((values[4], values[5]));
-            }
             "q" => {
                 let values = parse_float_list(body)
                     .ok_or_else(|| "Parametric socket spec has a malformed quad.".to_owned())?;
@@ -763,12 +734,11 @@ mod tests {
             vec![Vec2 { x: -7.62, y: 10.16 }, Vec2 { x: -7.62, y: 12.7 }]
         );
         assert_eq!(decoded.pin_span, Some((-2.6, 1.0)));
-        // A legacy `r` body still decodes to the same oriented quad.
-        let legacy =
+        // Legacy `r` rect specs are rejected explicitly under ADR-0046.
+        assert!(
             decode_socket_spec("v1_opcb_t-2.6,1_r-8.89,-14,-6.35,14,0,1.8_c-7.62,12.7,-7.62,10.16")
-                .unwrap();
-        assert_eq!(legacy.quads, vec![quad.clone()]);
-        assert_eq!(legacy.quad_spans, vec![(z0, height)]);
+                .is_err()
+        );
 
         let mcu = DecodedSocketSpec {
             owner: SocketHardwareOwner::Mcu,
@@ -795,8 +765,8 @@ mod tests {
         assert!(decode_socket_spec("v1_opcb").is_err());
         assert!(decode_socket_spec("v1_omcu_sround_p0,5_c0").is_err());
         assert!(decode_socket_spec("v1_opcb_t0,1_c0,0_c1,1").is_err());
-        assert!(decode_socket_spec("v1_opcb_t0,1_r0,0,1,1,0,1_cNaN,0").is_err());
-        assert!(decode_socket_spec("v1_omcu_sround_p0,5_r1,1,0,0,0,1_c0,0").is_err());
+        assert!(decode_socket_spec("v1_opcb_t0,1_q0,0,1,0,1,1,0,1,0,1_cNaN,0").is_err());
+        assert!(decode_socket_spec("v1_omcu_sround_p0,5_r0,0,1,1,0,1_c0,0").is_err());
         assert!(decode_socket_spec("v1_opcb_t0,1_c0,0;rm -rf").is_err());
         assert!(!is_parametric_socket_path("models/mcu.step"));
         assert!(!is_parametric_socket_path(
