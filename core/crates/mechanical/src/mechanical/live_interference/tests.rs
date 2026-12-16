@@ -35,6 +35,17 @@ fn component(part_id: &str, footprint: Vec<Vec2>, z: (f64, f64)) -> DragTarget {
     }
 }
 
+fn snapshot_with_central_keepout(owner: &str, kind: KeepoutKind) -> LiveClearanceSnapshot {
+    let mut snapshot = base_snapshot();
+    snapshot.keepouts = vec![keepout(
+        owner,
+        kind,
+        rect(48.0, 27.0, 60.0, 40.0),
+        (0.0, 2.0),
+    )];
+    snapshot
+}
+
 #[test]
 fn keepout_kinds_map_to_named_blockers_and_clear_poses_are_empty() {
     for (kind, expected) in [
@@ -49,13 +60,7 @@ fn keepout_kinds_map_to_named_blockers_and_clear_poses_are_empty() {
         (KeepoutKind::KeycapEnvelope, LiveBlockerKind::KeycapEnvelope),
         (KeepoutKind::ExistingHardware, LiveBlockerKind::Component),
     ] {
-        let mut snapshot = base_snapshot();
-        snapshot.keepouts = vec![keepout(
-            "blocker-1",
-            kind,
-            rect(48.0, 27.0, 60.0, 40.0),
-            (0.0, 2.0),
-        )];
+        let snapshot = snapshot_with_central_keepout("blocker-1", kind);
         let hits = evaluate_drag(
             &snapshot,
             &drag_rect("dragged", 45.0, 25.0, 55.0, 35.0, (0.5, 1.5)),
@@ -81,14 +86,8 @@ fn keepout_kinds_map_to_named_blockers_and_clear_poses_are_empty() {
         .is_empty()
     );
     // Mount-owned hardware is reported by the sibling group, not twice.
-    let mut snapshot = base_snapshot();
+    let mut snapshot = snapshot_with_central_keepout("m9", KeepoutKind::ExistingHardware);
     snapshot.mounts = vec![(boss("m9", v(90.0, 50.0), 5.0), MountCollection::Suspension)];
-    snapshot.keepouts = vec![keepout(
-        "m9",
-        KeepoutKind::ExistingHardware,
-        rect(48.0, 27.0, 60.0, 40.0),
-        (0.0, 2.0),
-    )];
     assert!(
         evaluate_drag(
             &snapshot,
@@ -118,13 +117,7 @@ fn z_disjoint_and_self_or_pair_poses_produce_no_hits() {
             "{z:?}"
         );
     }
-    let mut snapshot = base_snapshot();
-    snapshot.keepouts = vec![keepout(
-        "p1",
-        KeepoutKind::ComponentBody,
-        rect(48.0, 27.0, 60.0, 40.0),
-        (0.0, 2.0),
-    )];
+    let snapshot = snapshot_with_central_keepout("p1", KeepoutKind::ComponentBody);
     assert!(
         evaluate_drag(
             &snapshot,
@@ -453,13 +446,7 @@ fn travel_widening_tray_driver_and_battery_port_targets() {
     assert_eq!(hits[0].target_id, "battery");
     assert_eq!(hits[0].kind, LiveBlockerKind::Switch);
 
-    let mut snapshot = base_snapshot();
-    snapshot.keepouts = vec![keepout(
-        "mcu",
-        KeepoutKind::ComponentBody,
-        rect(48.0, 27.0, 60.0, 40.0),
-        (0.0, 2.0),
-    )];
+    let snapshot = snapshot_with_central_keepout("mcu", KeepoutKind::ComponentBody);
     let hits = evaluate_drag(
         &snapshot,
         &DragTarget::Port {

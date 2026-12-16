@@ -143,6 +143,13 @@ fn unit_direction(delta: Vec2) -> Option<Vec2> {
     })
 }
 
+fn direction_from_battery(centroid: Vec2, battery_at: Vec2) -> Option<Vec2> {
+    unit_direction(Vec2 {
+        x: centroid.x - battery_at.x,
+        y: centroid.y - battery_at.y,
+    })
+}
+
 fn point_inside_or_near_edge(points: &[Vec2], pt: Vec2, perp: Vec2) -> bool {
     polygon_contains(points, pt)
         || polygon_contains(
@@ -630,11 +637,7 @@ pub fn project_battery_section(
         .iter()
         .filter(|c| {
             (c.is_blocker || c.is_limiting)
-                && unit_direction(Vec2 {
-                    x: c.centroid.x - battery.at.x,
-                    y: c.centroid.y - battery.at.y,
-                })
-                .is_some()
+                && direction_from_battery(c.centroid, battery.at).is_some()
         })
         .min_by(|a, b| {
             b.is_blocker
@@ -653,11 +656,7 @@ pub fn project_battery_section(
                 .iter()
                 .filter(|c| {
                     candidate_overlaps_battery_footprint(c, keepout_polygon)
-                        && unit_direction(Vec2 {
-                            x: c.centroid.x - battery.at.x,
-                            y: c.centroid.y - battery.at.y,
-                        })
-                        .is_some()
+                        && direction_from_battery(c.centroid, battery.at).is_some()
                 })
                 .min_by(|a, b| {
                     a.role
@@ -668,10 +667,8 @@ pub fn project_battery_section(
         });
 
     let (direction, target_label) = if let Some(cand) = target_cand
-        && let Some(dir) = unit_direction(Vec2 {
-            x: cand.centroid.x - battery.at.x,
-            y: cand.centroid.y - battery.at.y,
-        }) {
+        && let Some(dir) = direction_from_battery(cand.centroid, battery.at)
+    {
         (dir, Some(cand.label.clone()))
     } else if let Some(plane) = fit.and_then(|f| f.resolved_underside_plane.as_ref())
         && plane.normal.x.hypot(plane.normal.y) > 1e-4
