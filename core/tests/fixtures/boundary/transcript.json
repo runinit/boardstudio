@@ -2,7 +2,7 @@
   "archive": [
     {
       "buffers": [
-        "1099:348554c6488eebe0"
+        "1092:dcfe7c8508792681"
       ],
       "kind": "pack-project",
       "reply": {
@@ -23,12 +23,12 @@
           }
         ],
         "kind": "unpacked",
-        "projectJson": "{\"assets\":[{\"id\":\"asset-id\",\"mediaType\":\"model/step\",\"name\":\"component.step\",\"sha256\":\"900b068e090cf03c8263fe9f2d1e3aa9c5a7d91ecf8530e60a8257c0aa03a048\"}],\"boards\":[{\"id\":\"board\",\"name\":\"Boundary board\",\"netIds\":[],\"outlineIds\":[],\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"thickness\":1.6}],\"constraints\":[],\"definitions\":[{\"courtyard\":[],\"id\":\"switch\",\"kind\":\"switch\",\"name\":\"Switch\",\"pads\":[]}],\"format\":\"boardstudio/v2\",\"formatVersion\":10,\"futureField\":{\"preserve\":true},\"id\":\"boundary-fixture\",\"materials\":[],\"matrices\":[{\"cells\":[{\"column\":0,\"enabled\":false,\"row\":1},{\"column\":1,\"enabled\":false,\"row\":1},{\"column\":2,\"enabled\":false,\"row\":1}],\"columnLayout\":[{\"splay\":0,\"stagger\":0},{\"splay\":15,\"splayOrigin\":{\"x\":-15,\"y\":-22},\"stagger\":2},{\"splay\":-8,\"stagger\":-1}],\"columns\":3,\"definitionId\":\"switch\",\"id\":\"matrix\",\"origin\":{\"x\":7,\"y\":-3},\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"pitch\":{\"x\":19,\"y\":19},\"rows\":3}],\"name\":\"Boundary fixture\",\"nets\":[],\"outline\":[],\"parameters\":{},\"parts\":[{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c0\",\"pose\":{\"at\":{\"x\":0,\"y\":0},\"rotation\":0},\"reference\":\"S1\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c1\",\"pose\":{\"at\":{\"x\":19,\"y\":0},\"rotation\":3},\"reference\":\"S2\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c2\",\"pose\":{\"at\":{\"x\":38,\"y\":0},\"rotation\":6},\"reference\":\"S3\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c0\",\"pose\":{\"at\":{\"x\":0,\"y\":-38},\"rotation\":9},\"reference\":\"S4\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c1\",\"pose\":{\"at\":{\"x\":19,\"y\":-38},\"rotation\":12},\"reference\":\"S5\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c2\",\"pose\":{\"at\":{\"x\":38,\"y\":-38},\"rotation\":15},\"reference\":\"S6\",\"side\":\"front\"}],\"revision\":0,\"scripts\":[]}"
+        "projectJson": "{\"assets\":[{\"id\":\"asset-id\",\"mediaType\":\"model/step\",\"name\":\"component.step\",\"sha256\":\"900b068e090cf03c8263fe9f2d1e3aa9c5a7d91ecf8530e60a8257c0aa03a048\"}],\"boards\":[{\"id\":\"board\",\"name\":\"Boundary board\",\"netIds\":[],\"outlineIds\":[],\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"thickness\":1.6}],\"constraints\":[],\"definitions\":[{\"courtyard\":[],\"id\":\"switch\",\"kind\":\"switch\",\"name\":\"Switch\",\"pads\":[]}],\"format\":\"boardstudio/v2\",\"formatVersion\":10,\"futureField\":{\"preserve\":true},\"id\":\"boundary-fixture\",\"materials\":[],\"matrices\":[{\"cells\":[{\"column\":0,\"enabled\":false,\"row\":1},{\"column\":1,\"enabled\":false,\"row\":1},{\"column\":2,\"enabled\":false,\"row\":1}],\"columnLayout\":[{\"splay\":0,\"stagger\":0},{\"splay\":15,\"splayOrigin\":{\"x\":-15,\"y\":-22},\"stagger\":2},{\"splay\":-8,\"stagger\":-1}],\"columns\":3,\"definitionId\":\"switch\",\"id\":\"matrix\",\"origin\":{\"x\":7,\"y\":-3},\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"pitch\":{\"x\":19,\"y\":19},\"rows\":3}],\"name\":\"Boundary fixture\",\"nets\":[],\"outline\":[],\"parameters\":{},\"parts\":[{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c0\",\"pose\":{\"at\":{\"x\":0,\"y\":0},\"rotation\":0},\"reference\":\"S1\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c1\",\"pose\":{\"at\":{\"x\":19,\"y\":0},\"rotation\":3},\"reference\":\"S2\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c2\",\"pose\":{\"at\":{\"x\":38,\"y\":0},\"rotation\":6},\"reference\":\"S3\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c0\",\"pose\":{\"at\":{\"x\":0,\"y\":-38},\"rotation\":9},\"reference\":\"S4\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c1\",\"pose\":{\"at\":{\"x\":19,\"y\":-38},\"rotation\":12},\"reference\":\"S5\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c2\",\"pose\":{\"at\":{\"x\":38,\"y\":-38},\"rotation\":15},\"reference\":\"S6\",\"side\":\"front\"}],\"revision\":0}"
       }
     },
     {
       "buffers": [
-        "973:f0195cf8d28b4f13"
+        "966:35e923e172bcb8f1"
       ],
       "kind": "pack-files",
       "reply": {
@@ -42,13 +42,13 @@
       ],
       "kind": "unpack-project",
       "reply": {
-        "bodyDigest": "2454:9dacb50dbb82c438",
+        "bodyDigest": "2439:218a0e75a6097ca2",
         "kind": "unpacked"
       }
     },
     {
       "buffers": [
-        "959:efb6dfd4984aa78c"
+        "952:4024a5cbac639ae6"
       ],
       "kind": "pack-files",
       "reply": {
@@ -95,7 +95,7 @@
     },
     {
       "buffers": [
-        "4196499:af8c31710e6bd2c6"
+        "4196493:b169a4b92ab338af"
       ],
       "kind": "pack-project",
       "reply": {
@@ -109,7 +109,7 @@
       ],
       "kind": "unpack-project",
       "reply": {
-        "bodyDigest": "2367:be848440efc9f722",
+        "bodyDigest": "2352:56c285bff7854458",
         "kind": "unpacked"
       }
     }
@@ -289,8 +289,7 @@
             "side": "front"
           }
         ],
-        "revision": 0,
-        "scripts": []
+        "revision": 0
       },
       "id": "open",
       "kind": "scene",
@@ -318,7 +317,6 @@
           }
         ],
         "changedIds": [],
-        "contours": [],
         "findingMarkers": [
           {
             "boardId": "board",
@@ -1052,7 +1050,7 @@
       }
     },
     {
-      "bodyDigest": "10002:f5a55d3e44638f8f",
+      "bodyDigest": "9975:fa5b376f2640ff92",
       "documentKeys": [
         "assets",
         "boards",
@@ -1068,8 +1066,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "snapshot",
       "kind": "scene",
@@ -1078,7 +1075,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -4000,7 +3996,7 @@
       "revision": 0
     },
     {
-      "bodyDigest": "8072:81943fa4b1e3a733",
+      "bodyDigest": "8058:cd8a57429456fc58",
       "id": "preview",
       "kind": "preview",
       "sceneKeys": [
@@ -4008,7 +4004,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -4019,7 +4014,7 @@
       ]
     },
     {
-      "bodyDigest": "10003:da4b5c23dec247ec",
+      "bodyDigest": "9976:351b29815ecc6259",
       "documentKeys": [
         "assets",
         "boards",
@@ -4035,8 +4030,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "unchanged",
       "kind": "scene",
@@ -4045,7 +4039,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -4243,8 +4236,7 @@
             "side": "front"
           }
         ],
-        "revision": 1,
-        "scripts": []
+        "revision": 1
       },
       "id": "commit",
       "kind": "scene",
@@ -4275,7 +4267,6 @@
           "matrix",
           "matrix/matrix/r0c0"
         ],
-        "contours": [],
         "findingMarkers": [
           {
             "boardId": "board",
@@ -5016,7 +5007,7 @@
       "revision": 1
     },
     {
-      "bodyDigest": "10119:d1301ea9a835679d",
+      "bodyDigest": "10092:d1dfe4e407359b40",
       "documentKeys": [
         "assets",
         "boards",
@@ -5032,8 +5023,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "undo",
       "kind": "scene",
@@ -5042,7 +5032,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5053,7 +5042,7 @@
       ]
     },
     {
-      "bodyDigest": "10230:08222874185c4769",
+      "bodyDigest": "10203:9ed3619e7b7c81e2",
       "documentKeys": [
         "assets",
         "boards",
@@ -5069,8 +5058,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "redo",
       "kind": "scene",
@@ -5079,7 +5067,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5096,7 +5083,7 @@
       "revision": 3
     },
     {
-      "bodyDigest": "8239:c0393bfe6aceb737",
+      "bodyDigest": "8225:832aa5600cf0de8c",
       "id": "splay-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5104,7 +5091,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5115,7 +5101,7 @@
       ]
     },
     {
-      "bodyDigest": "10374:b92119b8d20c12cd",
+      "bodyDigest": "10347:61edf8b8a09bb36a",
       "documentKeys": [
         "assets",
         "boards",
@@ -5131,8 +5117,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "splay-commit",
       "kind": "scene",
@@ -5141,7 +5126,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5152,7 +5136,7 @@
       ]
     },
     {
-      "bodyDigest": "10521:a81379c1eaac72b0",
+      "bodyDigest": "10376:63dd6ceca04df522",
       "documentKeys": [
         "assets",
         "boards",
@@ -5160,8 +5144,8 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5169,8 +5153,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "keymap-0",
       "kind": "scene",
@@ -5179,7 +5162,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5190,7 +5172,7 @@
       ]
     },
     {
-      "bodyDigest": "11835:280ea05f1b23ad85",
+      "bodyDigest": "11698:572faca4d6513cc1",
       "documentKeys": [
         "assets",
         "boards",
@@ -5198,9 +5180,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5208,8 +5190,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "keymap-1",
       "kind": "scene",
@@ -5218,7 +5199,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5229,7 +5209,7 @@
       ]
     },
     {
-      "bodyDigest": "11775:f2d42583da5d9180",
+      "bodyDigest": "11638:b8230387a1697e86",
       "documentKeys": [
         "assets",
         "boards",
@@ -5237,9 +5217,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5247,8 +5227,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "keymap-2",
       "kind": "scene",
@@ -5257,7 +5236,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5268,7 +5246,7 @@
       ]
     },
     {
-      "bodyDigest": "11887:90a24a61f0480df0",
+      "bodyDigest": "11750:6ffb24aea7aa0826",
       "documentKeys": [
         "assets",
         "boards",
@@ -5276,9 +5254,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5286,8 +5264,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "keymap-3",
       "kind": "scene",
@@ -5296,7 +5273,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5307,7 +5283,7 @@
       ]
     },
     {
-      "bodyDigest": "9257:7fcc542c881ba132",
+      "bodyDigest": "9243:795a0c5bbb9b1973",
       "id": "placement-stagger-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5315,7 +5291,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5326,7 +5301,7 @@
       ]
     },
     {
-      "bodyDigest": "11931:cd592f88f73ce450",
+      "bodyDigest": "11794:f8a05d399a2e9f36",
       "documentKeys": [
         "assets",
         "boards",
@@ -5334,9 +5309,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5344,8 +5319,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "placement-stagger-commit",
       "kind": "scene",
@@ -5354,7 +5328,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5365,7 +5338,7 @@
       ]
     },
     {
-      "bodyDigest": "9268:4432088429e8cb89",
+      "bodyDigest": "9254:b133c73b97d48f02",
       "id": "placement-column-offset-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5373,7 +5346,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5384,7 +5356,7 @@
       ]
     },
     {
-      "bodyDigest": "11973:47d42d6c3fdeeb98",
+      "bodyDigest": "11836:0c2030e18b428872",
       "documentKeys": [
         "assets",
         "boards",
@@ -5392,9 +5364,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5402,8 +5374,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "placement-column-offset-commit",
       "kind": "scene",
@@ -5412,7 +5383,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5423,7 +5393,7 @@
       ]
     },
     {
-      "bodyDigest": "9285:7faab6fa21078d42",
+      "bodyDigest": "9271:ef52d617c306d167",
       "id": "placement-row-offset-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5431,7 +5401,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5442,7 +5411,7 @@
       ]
     },
     {
-      "bodyDigest": "12030:1e26daf9adeb2e64",
+      "bodyDigest": "11893:41764d249fbcf8f0",
       "documentKeys": [
         "assets",
         "boards",
@@ -5450,9 +5419,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5460,8 +5429,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "placement-row-offset-commit",
       "kind": "scene",
@@ -5470,7 +5438,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5481,7 +5448,7 @@
       ]
     },
     {
-      "bodyDigest": "17049:eb2af9d097ef2577",
+      "bodyDigest": "16912:739679c5ac3bc373",
       "documentKeys": [
         "assets",
         "boards",
@@ -5489,9 +5456,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5499,8 +5466,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "companion-matrix",
       "kind": "scene",
@@ -5509,7 +5475,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5520,7 +5485,7 @@
       ]
     },
     {
-      "bodyDigest": "17005:7d00fe6f863c4ad2",
+      "bodyDigest": "16935:99764d5a8819b613",
       "documentKeys": [
         "assets",
         "boards",
@@ -5528,9 +5493,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5538,8 +5503,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "companion-constraint",
       "kind": "scene",
@@ -5548,7 +5512,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5559,7 +5522,7 @@
       ]
     },
     {
-      "bodyDigest": "17048:0982ded65d6850c9",
+      "bodyDigest": "16978:3933db4be1f4d59e",
       "documentKeys": [
         "assets",
         "boards",
@@ -5567,9 +5530,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5577,8 +5540,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "companion-author",
       "kind": "scene",
@@ -5587,7 +5549,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5598,7 +5559,7 @@
       ]
     },
     {
-      "bodyDigest": "17018:399fd913f8546201",
+      "bodyDigest": "16948:ff346c1777a0a042",
       "documentKeys": [
         "assets",
         "boards",
@@ -5606,9 +5567,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "name",
@@ -5616,8 +5577,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "companion-snapshot",
       "kind": "scene",
@@ -5626,7 +5586,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5637,7 +5596,7 @@
       ]
     },
     {
-      "bodyDigest": "17873:57e81ec4a01e1f6a",
+      "bodyDigest": "17803:78c7e346b55d7391",
       "documentKeys": [
         "assets",
         "boards",
@@ -5645,9 +5604,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5656,8 +5615,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "mechanical-enable",
       "kind": "scene",
@@ -5666,7 +5624,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5677,7 +5634,7 @@
       ]
     },
     {
-      "bodyDigest": "13241:4a13eb9a34789b8a",
+      "bodyDigest": "13227:4e767c0dcb97db6d",
       "id": "mechanical-closure-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5685,7 +5642,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5696,7 +5652,7 @@
       ]
     },
     {
-      "bodyDigest": "22832:0677cc59647494df",
+      "bodyDigest": "22762:b69df773837d039e",
       "documentKeys": [
         "assets",
         "boards",
@@ -5704,9 +5660,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5715,8 +5671,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "mechanical-closure-commit",
       "kind": "scene",
@@ -5725,7 +5680,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5736,7 +5690,7 @@
       ]
     },
     {
-      "bodyDigest": "22586:e301cda64bd49f51",
+      "bodyDigest": "22516:f1b6cc7e120d1cac",
       "documentKeys": [
         "assets",
         "boards",
@@ -5744,9 +5698,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5755,8 +5709,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "mechanical-closure-repeat",
       "kind": "scene",
@@ -5765,7 +5718,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5776,7 +5728,7 @@
       ]
     },
     {
-      "bodyDigest": "18198:6570bfcc42f2eb73",
+      "bodyDigest": "18128:63f7233f2506e9ea",
       "documentKeys": [
         "assets",
         "boards",
@@ -5784,9 +5736,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5795,8 +5747,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "mechanical-undo",
       "kind": "scene",
@@ -5805,7 +5756,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5816,7 +5766,7 @@
       ]
     },
     {
-      "bodyDigest": "18413:4b5cbf7c80d701b5",
+      "bodyDigest": "18343:72cc6e055a0f6520",
       "documentKeys": [
         "assets",
         "boards",
@@ -5824,9 +5774,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5835,8 +5785,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-definition",
       "kind": "scene",
@@ -5845,7 +5794,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5856,7 +5804,7 @@
       ]
     },
     {
-      "bodyDigest": "18350:4ae8286bff72e4e4",
+      "bodyDigest": "18280:6b8c663b421f4d77",
       "documentKeys": [
         "assets",
         "boards",
@@ -5864,9 +5812,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5875,8 +5823,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-component",
       "kind": "scene",
@@ -5885,7 +5832,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -5896,7 +5842,7 @@
       ]
     },
     {
-      "bodyDigest": "5549:cf81e3f5173fe1c0",
+      "bodyDigest": "5412:51f06cc7b35fb8f8",
       "documentKeys": [
         "assets",
         "boards",
@@ -5904,9 +5850,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5915,8 +5861,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-prune",
       "kind": "scene",
@@ -5925,7 +5870,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5935,7 +5879,7 @@
       ]
     },
     {
-      "bodyDigest": "6814:bf3c6e6316374ced",
+      "bodyDigest": "6200:c2ce574a1a11aa6d",
       "documentKeys": [
         "assets",
         "boards",
@@ -5943,9 +5887,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5954,8 +5898,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-generate",
       "kind": "scene",
@@ -5964,7 +5907,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5974,7 +5916,7 @@
       ]
     },
     {
-      "bodyDigest": "6075:b2ddd83d3c6fe6e7",
+      "bodyDigest": "5829:7df6b2f7b08ad871",
       "documentKeys": [
         "assets",
         "boards",
@@ -5982,9 +5924,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -5993,8 +5935,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-corners",
       "kind": "scene",
@@ -6003,7 +5944,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6013,7 +5953,7 @@
       ]
     },
     {
-      "bodyDigest": "6048:bae7d50a3aa8229d",
+      "bodyDigest": "5802:88b00a2905a4c9a7",
       "documentKeys": [
         "assets",
         "boards",
@@ -6021,9 +5961,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6032,8 +5972,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-corners-repeat",
       "kind": "scene",
@@ -6042,7 +5981,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6052,7 +5990,7 @@
       ]
     },
     {
-      "bodyDigest": "6073:d00322f34cf1bacb",
+      "bodyDigest": "5827:34a51eeaf347e3ef",
       "documentKeys": [
         "assets",
         "boards",
@@ -6060,9 +5998,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6071,8 +6009,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-margin",
       "kind": "scene",
@@ -6081,7 +6018,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6091,7 +6027,7 @@
       ]
     },
     {
-      "bodyDigest": "6072:91d6e59dd38b312b",
+      "bodyDigest": "5826:6af0be2b5353c3c7",
       "documentKeys": [
         "assets",
         "boards",
@@ -6099,9 +6035,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6110,8 +6046,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-bridge",
       "kind": "scene",
@@ -6120,7 +6055,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6130,7 +6064,7 @@
       ]
     },
     {
-      "bodyDigest": "6414:d69d18c980f1980e",
+      "bodyDigest": "6168:ab378e81149b6438",
       "documentKeys": [
         "assets",
         "boards",
@@ -6138,9 +6072,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6149,8 +6083,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-connection-add",
       "kind": "scene",
@@ -6159,7 +6092,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6169,7 +6101,7 @@
       ]
     },
     {
-      "bodyDigest": "6103:fa791e5732ab92af",
+      "bodyDigest": "5857:39a5d30c01447cab",
       "documentKeys": [
         "assets",
         "boards",
@@ -6177,9 +6109,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6188,8 +6120,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-connection-remove",
       "kind": "scene",
@@ -6198,7 +6129,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6208,7 +6138,7 @@
       ]
     },
     {
-      "bodyDigest": "8298:552eeaba4c4c5240",
+      "bodyDigest": "7951:0de5ffe24d4a0a75",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6217,9 +6147,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6228,8 +6158,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-gap-set",
       "kind": "scene",
@@ -6238,7 +6167,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -6249,7 +6177,7 @@
       ]
     },
     {
-      "bodyDigest": "7033:0fe2682b4d61fa33",
+      "bodyDigest": "6787:d98bca6646cb9cdf",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6258,9 +6186,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6269,8 +6197,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-gap-remove",
       "kind": "scene",
@@ -6279,7 +6206,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6289,7 +6215,7 @@
       ]
     },
     {
-      "bodyDigest": "7084:ab85b42fafa56466",
+      "bodyDigest": "6838:80a6f826035e9550",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6298,9 +6224,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6309,8 +6235,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-perimeter",
       "kind": "scene",
@@ -6319,7 +6244,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6329,7 +6253,7 @@
       ]
     },
     {
-      "bodyDigest": "7094:2723830acd662463",
+      "bodyDigest": "6848:4ca45594a6fd7579",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6338,9 +6262,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6349,8 +6273,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-version-bridge",
       "kind": "scene",
@@ -6359,7 +6282,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6369,7 +6291,7 @@
       ]
     },
     {
-      "bodyDigest": "8381:cb44a7b5b99f0a51",
+      "bodyDigest": "8034:51d5df15febb2110",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6378,9 +6300,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6389,8 +6311,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-version-feature-add",
       "kind": "scene",
@@ -6399,7 +6320,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findingMarkers",
         "findings",
         "matrixScenes",
@@ -6410,7 +6330,7 @@
       ]
     },
     {
-      "bodyDigest": "7118:e1478feaf37d2ec9",
+      "bodyDigest": "6872:06499b57b572d82b",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6419,9 +6339,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6430,8 +6350,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-version-feature-remove",
       "kind": "scene",
@@ -6440,7 +6359,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6450,7 +6368,7 @@
       ]
     },
     {
-      "bodyDigest": "7085:b3c0072f230a863d",
+      "bodyDigest": "6839:5b6dabd9a0f1fb55",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6459,9 +6377,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6470,8 +6388,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-version-rename",
       "kind": "scene",
@@ -6480,7 +6397,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6490,7 +6406,7 @@
       ]
     },
     {
-      "bodyDigest": "7504:1f08e2b5cbef4577",
+      "bodyDigest": "7258:36e29cf72f63c1c3",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6499,9 +6415,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6510,8 +6426,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-activate-generated",
       "kind": "scene",
@@ -6520,7 +6435,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6530,7 +6444,7 @@
       ]
     },
     {
-      "bodyDigest": "8200:949b095a5ecd1ca7",
+      "bodyDigest": "7954:1eaa627917c4e843",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6539,9 +6453,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6550,8 +6464,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-refine",
       "kind": "scene",
@@ -6560,7 +6473,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6570,7 +6482,7 @@
       ]
     },
     {
-      "bodyDigest": "8214:bda2ad46c5b4a8b0",
+      "bodyDigest": "7968:3ac2093aa26af788",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6579,9 +6491,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6590,8 +6502,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-refine-margin",
       "kind": "scene",
@@ -6600,7 +6511,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6610,7 +6520,7 @@
       ]
     },
     {
-      "bodyDigest": "9194:8d68709d5e99c745",
+      "bodyDigest": "8948:b5adee216769b4f7",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6619,9 +6529,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6630,8 +6540,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-freeze",
       "kind": "scene",
@@ -6640,7 +6549,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6650,7 +6558,7 @@
       ]
     },
     {
-      "bodyDigest": "8886:320443e055e7566e",
+      "bodyDigest": "8640:13b2f95d788cf63a",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6659,9 +6567,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6670,8 +6578,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-activate-refined",
       "kind": "scene",
@@ -6680,7 +6587,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6690,7 +6596,7 @@
       ]
     },
     {
-      "bodyDigest": "8932:24a6dacf8a80f124",
+      "bodyDigest": "8686:cd4d888458ab18dc",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6699,9 +6605,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6710,8 +6616,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-refine-perimeter",
       "kind": "scene",
@@ -6720,7 +6625,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6730,7 +6634,7 @@
       ]
     },
     {
-      "bodyDigest": "9388:c8e51589d74b7c5e",
+      "bodyDigest": "9142:c03da9326522fe80",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6739,9 +6643,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6750,8 +6654,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-copy",
       "kind": "scene",
@@ -6760,7 +6663,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6770,7 +6672,7 @@
       ]
     },
     {
-      "bodyDigest": "9363:d30d319769277a77",
+      "bodyDigest": "9117:43420c271b6e7f55",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6779,9 +6681,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6790,8 +6692,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-delete",
       "kind": "scene",
@@ -6800,7 +6701,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6810,7 +6710,7 @@
       ]
     },
     {
-      "bodyDigest": "9412:461adc70db6b71db",
+      "bodyDigest": "9166:5095d23b5aff2673",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6819,9 +6719,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6830,8 +6730,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-undo",
       "kind": "scene",
@@ -6840,7 +6739,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6850,7 +6748,7 @@
       ]
     },
     {
-      "bodyDigest": "9390:b87cc4551022cce4",
+      "bodyDigest": "9144:08b885a10be0e18a",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6859,9 +6757,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6870,8 +6768,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-rename-repeat",
       "kind": "scene",
@@ -6880,7 +6777,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6890,7 +6786,7 @@
       ]
     },
     {
-      "bodyDigest": "9372:987dbec9b23715d1",
+      "bodyDigest": "9126:d9c1724231bd2849",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6899,9 +6795,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6910,8 +6806,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "outline-snapshot",
       "kind": "scene",
@@ -6920,7 +6815,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6930,7 +6824,7 @@
       ]
     },
     {
-      "bodyDigest": "9414:fe98642c0fbedfb6",
+      "bodyDigest": "9168:58281fc33ec67ce8",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6939,9 +6833,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -6950,8 +6844,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "convert-offset-1",
       "kind": "scene",
@@ -6960,7 +6853,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6970,7 +6862,7 @@
       ]
     },
     {
-      "bodyDigest": "1946:2133820a821c3abe",
+      "bodyDigest": "1823:b3668f4d0c02c7bd",
       "id": "convert-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -6978,7 +6870,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -6988,7 +6879,7 @@
       ]
     },
     {
-      "bodyDigest": "9396:0d9c77b47d7d424d",
+      "bodyDigest": "9150:78426ca477a04677",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6997,9 +6888,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -7008,8 +6899,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "convert-commit",
       "kind": "scene",
@@ -7018,7 +6908,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
@@ -7028,7 +6917,7 @@
       ]
     },
     {
-      "bodyDigest": "9427:fe2e8631e4bf16ec",
+      "bodyDigest": "9181:4e6ceebd349ded86",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -7037,9 +6926,9 @@
         "definitions",
         "format",
         "formatVersion",
-        "hardware",
         "id",
         "keycaps",
+        "keymap",
         "materials",
         "matrices",
         "mechanical",
@@ -7048,8 +6937,7 @@
         "outline",
         "parameters",
         "parts",
-        "revision",
-        "scripts"
+        "revision"
       ],
       "id": "convert-offset-2",
       "kind": "scene",
@@ -7058,7 +6946,6 @@
         "boardOutlineScenes",
         "boardReadiness",
         "changedIds",
-        "contours",
         "findings",
         "matrixScenes",
         "readiness",
