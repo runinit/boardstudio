@@ -236,46 +236,32 @@ impl SexprWriter {
     }
 
     fn write_style_attrs_raw(&mut self, layer: &str, w_raw: &str, fill: Option<&str>) {
-        let write_stroke = |s: &mut Self, kind: &str| {
-            s.raw(" (stroke (width ")
+        let layer_last = matches!(
+            self.style,
+            StrokeStyle::StrokeLayer | StrokeStyle::StrokeLayerDefault
+        );
+        if !layer_last {
+            self.layer_tok(layer, self.style == StrokeStyle::LayerStroke);
+        }
+        if self.style == StrokeStyle::KiCad5Width {
+            self.raw(" (width ").raw(w_raw).close();
+        } else {
+            let kind = if self.style == StrokeStyle::StrokeLayerDefault {
+                "default"
+            } else {
+                "solid"
+            };
+            self.raw(" (stroke (width ")
                 .raw(w_raw)
                 .raw(") (type ")
                 .raw(kind)
                 .raw("))");
-        };
-        let write_fill = |s: &mut Self| {
-            if let Some(f) = fill {
-                s.raw(" (fill ").raw(f).close();
-            }
-        };
-        match self.style {
-            StrokeStyle::LayerStroke => {
-                self.layer_tok(layer, true);
-                write_stroke(self, "solid");
-                write_fill(self);
-            }
-            StrokeStyle::LayerStrokeBare => {
-                self.layer_tok(layer, false);
-                write_stroke(self, "solid");
-                write_fill(self);
-            }
-            StrokeStyle::StrokeLayer => {
-                write_stroke(self, "solid");
-                write_fill(self);
-                self.layer_tok(layer, true);
-            }
-            StrokeStyle::StrokeLayerDefault => {
-                write_stroke(self, "default");
-                write_fill(self);
-                self.layer_tok(layer, true);
-            }
-            StrokeStyle::KiCad5Width => {
-                self.layer_tok(layer, false)
-                    .raw(" (width ")
-                    .raw(w_raw)
-                    .close();
-                write_fill(self);
-            }
+        }
+        if let Some(fill) = fill {
+            self.raw(" (fill ").raw(fill).close();
+        }
+        if layer_last {
+            self.layer_tok(layer, true);
         }
     }
 
@@ -288,6 +274,12 @@ impl SexprWriter {
             self.out.push_str(" -");
             self.out.push_str(tok);
         }
+    }
+
+    fn draw_point(&mut self, field: &str, x: &str, y: &str, mx: bool) {
+        self.raw(" (").raw(field);
+        self.push_tok(x, mx);
+        self.atom(y).close();
     }
 
     pub fn draw(&mut self, layer: &str, w: &str, spec: &str) -> &mut Self {
@@ -313,91 +305,60 @@ impl SexprWriter {
                 cur_w = t[1];
                 continue;
             }
-            match t[0] {
-                "A" if t.len() == 7 => {
-                    self.raw("\n  (fp_arc (start");
-                    self.push_tok(t[1], mx);
-                    self.atom(t[2]);
-                    self.raw(") (mid");
-                    self.push_tok(t[3], mx);
-                    self.atom(t[4]);
-                    self.raw(") (end");
-                    self.push_tok(t[5], mx);
-                    self.atom(t[6]);
-                    self.close();
-                    self.write_style_attrs_raw(cur_l, cur_w, None);
-                    self.close();
+            let fill = match t.as_slice() {
+                ["A", x, y, mx_coord, my, ex, ey] => {
+                    self.raw("\n  (fp_arc");
+                    self.draw_point("start", x, y, mx);
+                    self.draw_point("mid", mx_coord, my, mx);
+                    self.draw_point("end", ex, ey, mx);
+                    None
                 }
-                "K" if t.len() == 6 => {
-                    self.raw("\n  (fp_arc (start");
-                    self.push_tok(t[1], mx);
-                    self.atom(t[2]);
-                    self.raw(") (end");
-                    self.push_tok(t[3], mx);
-                    self.atom(t[4]);
-                    self.raw(") (angle");
-                    self.push_tok(t[5], mx);
+                ["K", x, y, ex, ey, angle] => {
+                    self.raw("\n  (fp_arc");
+                    self.draw_point("start", x, y, mx);
+                    self.draw_point("end", ex, ey, mx);
+                    self.raw(" (angle");
+                    self.push_tok(angle, mx);
                     self.close();
-                    self.write_style_attrs_raw(cur_l, cur_w, None);
-                    self.close();
+                    None
                 }
-                c @ ("C" | "CN") if t.len() == 5 => {
-                    self.raw("\n  (fp_circle (center");
-                    self.push_tok(t[1], mx);
-                    self.atom(t[2]);
-                    self.raw(") (end");
-                    self.push_tok(t[3], mx);
-                    self.atom(t[4]);
-                    self.close();
-                    self.write_style_attrs_raw(cur_l, cur_w, (c == "CN").then_some("none"));
-                    self.close();
-                }
-                r @ ("R" | "RN" | "RS") if t.len() == 5 => {
-                    self.raw("\n  (fp_rect (start");
-                    self.push_tok(t[1], mx);
-                    self.atom(t[2]);
-                    self.raw(") (end");
-                    self.push_tok(t[3], mx);
-                    self.atom(t[4]);
-                    self.close();
-                    let fill = match r {
-                        "RN" => Some("none"),
+                [kind @ ("C" | "CN" | "R" | "RN" | "RS"), x, y, ex, ey] => {
+                    if matches!(*kind, "C" | "CN") {
+                        self.raw("\n  (fp_circle");
+                        self.draw_point("center", x, y, mx);
+                    } else {
+                        self.raw("\n  (fp_rect");
+                        self.draw_point("start", x, y, mx);
+                    }
+                    self.draw_point("end", ex, ey, mx);
+                    match *kind {
+                        "CN" | "RN" => Some("none"),
                         "RS" => Some("solid"),
                         _ => None,
-                    };
-                    self.write_style_attrs_raw(cur_l, cur_w, fill);
-                    self.close();
+                    }
                 }
-                p @ ("P" | "PS" | "PN") if t.len() >= 5 => {
+                [kind @ ("P" | "PS" | "PN"), coords @ ..] if coords.len() >= 4 => {
                     self.raw("\n  (fp_poly (pts");
-                    for pair in t[1..].as_chunks::<2>().0 {
-                        self.raw(" (xy");
-                        self.push_tok(pair[0], mx);
-                        self.atom(pair[1]);
-                        self.close();
+                    for [x, y] in coords.as_chunks::<2>().0 {
+                        self.draw_point("xy", x, y, mx);
                     }
                     self.close();
-                    let fill = match p {
+                    match *kind {
                         "PS" => Some("solid"),
                         "PN" => Some("none"),
                         _ => None,
-                    };
-                    self.write_style_attrs_raw(cur_l, cur_w, fill);
-                    self.close();
+                    }
                 }
-                _ if t.len() == 4 => {
-                    self.raw("\n  (fp_line (start");
-                    self.push_tok(t[0], mx);
-                    self.atom(t[1]);
-                    self.raw(") (end");
-                    self.push_tok(t[2], mx);
-                    self.atom(t[3]);
-                    self.close();
-                    self.write_style_attrs_raw(cur_l, cur_w, None);
-                    self.close();
+                [x, y, ex, ey] => {
+                    self.raw("\n  (fp_line");
+                    self.draw_point("start", x, y, mx);
+                    self.draw_point("end", ex, ey, mx);
+                    None
                 }
-                _ => {}
-            }
+                _ => continue,
+            };
+            self.write_style_attrs_raw(cur_l, cur_w, fill);
+            self.close();
         }
         self
     }
@@ -708,15 +669,23 @@ impl SexprWriter {
         off: [f64; 3],
         rot: [f64; 3],
     ) -> &mut Self {
-        let s = [0, 1, 2].map(|i| p.component(&format!("{pfx}_3dmodel_xyz_scale"), i));
-        self.write_model_body(
+        let scale = format!("{pfx}_3dmodel_xyz_scale");
+        self.model_kicad(
             p.text(&format!("{pfx}_3dmodel_filename")),
             off,
+            [0, 1, 2].map(|i| p.component(&scale, i)),
             rot,
-            Some(s),
-            "",
         )
     }
+
+    pub fn model_from_params(&mut self, p: &RenderContext<'_>, prefix: &str) -> &mut Self {
+        let vector = |field: &str| {
+            let key = format!("{prefix}_3dmodel_xyz_{field}");
+            [0, 1, 2].map(|i| p.component(&key, i))
+        };
+        self.model_p(p, prefix, vector("offset"), vector("rotation"))
+    }
+
     pub fn model_scale_str(
         &mut self,
         f: &str,

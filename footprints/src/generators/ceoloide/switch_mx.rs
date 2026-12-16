@@ -9,7 +9,7 @@ use crate::context::RenderContext;
 use crate::generators::switch_shared::{CORNER_MARKS, emit_keycap_rect, emit_switch_routes};
 use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, KeycapParameters, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
@@ -27,22 +27,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     nets["from", "to"], net_defaults[("CENTERHOLE", "GND"), ("LEFTSTAB", "D1"), ("RIGHTSTAB", "D2")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/switch_mx",
-    display_name: "switch mx",
-    kind: PartKind::Switch,
-    matrix_terminals: Some(("from", "to")),
-    keycap_parameters: Some(KeycapParameters {
-        width: "keycap_width",
-        height: "keycap_height",
-    }),
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/switch_mx",
+    "switch mx",
+    PartKind::Switch,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Text(body),
+);
 
 const ROUTES_UNPLATED: &str = "F.Cu to: -5.842 -5.08 -3.963 -6.959; -3.963 -6.959 0 -6.959; V 0 -6.959|B.Cu to: 0 -6.959 3.963 -6.9595; 3.963 -6.959 5.842 -5.08|F.Cu from: 0 -5.93 1.029 -6.959; 4.166 -6.959 7.085 -4.04; 7.085 -4.04 7.085 -2.54; 1.029 -6.959 4.166 -6.959; V 0 -5.93|B.Cu from: -4.166 -6.959 -1.029 -6.959; -7.085 -2.54 -7.085 -4.04; -7.085 -4.04 -4.166 -6.959; -1.029 -6.959 0 -5.93";
 const ROUTES_SAME_SIDE: &str = "F.Cu from: 7.085 -4.415 7.085 -2.54; 7.75 -5.08 7.085 -4.415; V 7.75 -5.08|B.Cu from: 5.842 -5.08 7.75 -5.08|B.Cu to: -7.085 -4.415 -7.085 -2.54; -7.75 -5.08 -7.085 -4.415; V -7.75 -5.08|F.Cu to: -5.842 -5.08 -7.75 -5.08";
@@ -86,7 +78,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.number("stabilizers_diameter") + if plated { 0.3 } else { 0.0 },
     );
     let stab_nets = plated && p.flag("include_stabilizer_nets");
-    let kc = |k| [0, 1, 2].map(|i| p.component(k, i));
 
     let mut w = SexprWriter::kicad7(8192, rot);
     w.fp_head("ceoloide:switch_mx", side_layer(side, "Cu"), p)
@@ -304,12 +295,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         }
     }
     w.model_p(p, "switch", sw_off, sw_rot)
-        .model_p(
-            p,
-            "keycap",
-            kc("keycap_3dmodel_xyz_offset"),
-            kc("keycap_3dmodel_xyz_rotation"),
-        )
+        .model_from_params(p, "keycap")
         .raw("\n  )\n");
     if reversible && hotswap && p.flag("include_traces_vias") && !plated {
         emit_switch_routes(

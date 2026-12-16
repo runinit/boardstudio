@@ -10,7 +10,7 @@ use crate::context::{NetRef, RenderContext};
 use crate::generators::util::join_numbers;
 use crate::generators::util::rect_ccw;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -24,19 +24,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("SDA", "SDA"), ("SCL", "SCL"), ("VCC", "VCC"), ("GND", "GND")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/display_ssd1306",
-    display_name: "display ssd1306",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/display_ssd1306",
+    "display ssd1306",
+    PartKind::Custom,
+    PARAMS,
+    License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@ceoloide",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 const SILK: &str = "5.14 15.37 5.14 18.03; 5.14 15.37 -5.14 15.37; 5.14 18.03 -5.14 18.03; -5.14 15.37 -5.14 18.03";
 const CRTYD: &str =
@@ -57,7 +55,9 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.local_net("3")?,
         p.local_net("4")?,
     ];
-    let dn = display_shared::display_jumper_nets(p, dst_nets, local_nets);
+    let header_x = [-3.81, -1.27, 1.27, 3.81];
+    let jumper_pins = [0, 1, 2, 3].map(|i| (i, header_x[i]));
+    let dn = display_shared::display_jumper_nets(p, dst_nets, local_nets, jumper_pins);
 
     // The model origin is its header; the footprint origin is the display center.
     let mrot = p.vec3("display_3dmodel_xyz_rotation")?.unwrap_or([
@@ -129,53 +129,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             w.draw("B.CrtYd", "0.15", CRTYD);
         }
     }
-    if reversible {
-        let ys = [14.05 + dn.jumpers_offset, 14.95 + dn.jumpers_offset];
-        w.rot(r90);
-        display_shared::emit_jumper_row_pair(
-            &mut w,
-            &[-3.81, -1.27, 1.27, 3.81],
-            ys,
-            "\"F.Cu\" \"F.Paste\" \"F.Mask\"",
-            (["14", "15", "16", "17"], ["10", "11", "12", "13"]),
-            (
-                [
-                    &dn.jumpers_front_top[0],
-                    &dn.jumpers_front_top[1],
-                    &dn.jumpers_front_top[2],
-                    &dn.jumpers_front_top[3],
-                ],
-                [
-                    &dn.jumpers_front_bottom[0],
-                    &dn.jumpers_front_bottom[1],
-                    &dn.jumpers_front_bottom[2],
-                    &dn.jumpers_front_bottom[3],
-                ],
-            ),
-        );
-        w.rot(r270);
-        display_shared::emit_jumper_row_pair(
-            &mut w,
-            &[3.81, 1.27, -1.27, -3.81],
-            ys,
-            "\"B.Cu\" \"B.Paste\" \"B.Mask\"",
-            (["24", "25", "26", "27"], ["20", "21", "22", "23"]),
-            (
-                [
-                    &dn.jumpers_back_top[0],
-                    &dn.jumpers_back_top[1],
-                    &dn.jumpers_back_top[2],
-                    &dn.jumpers_back_top[3],
-                ],
-                [
-                    &dn.jumpers_back_bottom[0],
-                    &dn.jumpers_back_bottom[1],
-                    &dn.jumpers_back_bottom[2],
-                    &dn.jumpers_back_bottom[3],
-                ],
-            ),
-        );
-    }
+    dn.emit_jumpers(&mut w, p);
     w.model_scale_str(
         p.text("display_3dmodel_filename"),
         moff,
@@ -183,7 +137,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         mrot,
     )
     .rot(r270);
-    for (i, x) in [-3.81, -1.27, 1.27, 3.81].into_iter().enumerate() {
+    for (i, x) in header_x.into_iter().enumerate() {
         w.tht(
             ["1", "2", "3", "4"][i],
             "oval",
@@ -194,27 +148,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         );
     }
     w.draw("Dwgs.User", "0.15", BODY_DWGS).raw("\n  )\n");
-    if p.flag("include_traces") && reversible {
-        let y_end = if p.flag("invert_jumpers_position") {
-            18.45
-        } else {
-            14.95
-        };
-        display_shared::emit_display_traces(
-            &mut w,
-            p,
-            [-3.81, -1.27, 1.27, 3.81],
-            y_end,
-            [
-                dn.socket_nets[0].index,
-                dn.socket_nets[1].index,
-                dn.socket_nets[2].index,
-                dn.socket_nets[3].index,
-            ],
-            0,
-            3,
-        );
-    }
+    dn.emit_traces(&mut w, p, [0, 3]);
     Ok(w.finish())
 }
 

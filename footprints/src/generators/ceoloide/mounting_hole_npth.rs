@@ -11,7 +11,7 @@ use crate::Result;
 use crate::build::{at, atom, effects, form, layer, nums, placement, string};
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::types::PartKind;
 
 static PARAMS: &[ParamSpec] = param_specs!(
@@ -21,19 +21,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     num("hole_drill", 2.2),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/mounting_hole_npth",
-    display_name: "mounting hole npth",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Forms(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/mounting_hole_npth",
+    "mounting hole npth",
+    PartKind::Custom,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Forms(body),
+);
 
 fn body(p: &RenderContext<'_>) -> Result<Vec<Expr>> {
     let size = p.number("hole_size");

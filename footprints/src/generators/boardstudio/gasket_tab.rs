@@ -16,7 +16,7 @@ use crate::context::RenderContext;
 use crate::error::GeneratorError;
 use crate::number::js_number;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::{SexprWriter, side_layer};
 use crate::types::{PartKind, Vec2};
 
@@ -36,19 +36,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     bool("electrical_keepout", true),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "boardstudio/gasket_tab",
-    display_name: "gasket tab",
-    kind: PartKind::Utility,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "boardstudio/gasket_tab",
+    "gasket tab",
+    PartKind::Utility,
+    PARAMS,
+    License {
         spdx: "MIT OR Apache-2.0",
         author: "BoardStudio",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 /// Inward root overlap (mm) of the tab solid into the PCB body, so the
 /// outline union stays watertight.

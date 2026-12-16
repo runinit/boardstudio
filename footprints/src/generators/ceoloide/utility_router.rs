@@ -16,7 +16,7 @@ use crate::context::RenderContext;
 use crate::error::GeneratorError;
 use crate::number::js_to_number;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
@@ -31,19 +31,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     str("route", ""),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/utility_router",
-    display_name: "utility router",
-    kind: PartKind::Utility,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/utility_router",
+    "utility router",
+    PartKind::Utility,
+    PARAMS,
+    License {
         spdx: "MIT",
         author: "@yanshay + @ceoloide improvements",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 fn rejected(message: impl Into<String>) -> GeneratorError {
     GeneratorError::rejected(SPEC.source, None, message)

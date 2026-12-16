@@ -7,7 +7,7 @@ use super::molex::{self, MolexLayout, mpad};
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::types::PartKind;
 
 static PARAMS: &[ParamSpec] = param_specs!(
@@ -17,19 +17,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     model_is("socket", "${KIPRJMOD}/models/boardstudio/infused-kim/Molex_Ezmate_Pico_Socket_5pin.step"),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/conn_molex_pico_ezmate_1x05",
-    display_name: "conn molex pico ezmate 1x05",
-    kind: PartKind::Connector,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/conn_molex_pico_ezmate_1x05",
+    "conn molex pico ezmate 1x05",
+    PartKind::Connector,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 const LAYOUT: MolexLayout = MolexLayout {
     name: "conn_molex_pico_ezmate_1x05",

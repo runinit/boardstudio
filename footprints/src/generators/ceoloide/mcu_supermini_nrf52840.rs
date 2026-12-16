@@ -6,13 +6,12 @@
 //! Author: @infused-kim + @ceoloide improvements
 use std::collections::BTreeMap;
 
-use super::mcu_promicro;
+use super::mcu_promicro::{self, Board};
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
-use crate::sexpr_writer::Drill;
-use crate::types::{PartKind, Vec2};
+use crate::registry::{Body, GeneratorSpec};
+use crate::types::PartKind;
 use boardstudio_contracts::{PortInterface, SocketLayout};
 use serde_json::Value;
 
@@ -41,41 +40,19 @@ static PARAMS: &[ParamSpec] = param_specs!(
     ],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/mcu_supermini_nrf52840",
-    display_name: "mcu supermini nrf52840",
-    kind: PartKind::Controller,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim + @ceoloide improvements",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/mcu_supermini_nrf52840",
+    "mcu supermini nrf52840",
+    PartKind::Controller,
+    PARAMS,
+    super::INFUSED_KIM_PORT,
+    Body::Text(body),
+);
 
 /// USB-C access interface at the connector drawing edge.
 pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
-    vec![PortInterface {
-        id: "usb-c".into(),
-        label: "USB-C".into(),
-        at: Vec2 {
-            x: -0.127,
-            y: 17.20,
-        },
-        out: Vec2 { x: 0.0, y: 1.0 },
-        width: 10.0,
-        z_bottom: 1.5,
-        height: 4.5,
-        corner_radius: 1.5,
-        max_reach: None,
-        cable_access: None,
-    }]
+    mcu_promicro::usb_port("usb-c", "USB-C", [-0.127, 17.20], 10.0, 1.5)
 }
-
-/// Extra-pin row height shared with [`body`]: `-13.2548 + 25.4`.
-const EXTRA_Y_MM: f64 = -13.2548 + 25.4;
 
 /// Universal mounting contact groups (Wave 1A A2): the two required ProMicro
 /// rows plus the optional extra-pin row when `include_extra_pins` renders it.
@@ -84,46 +61,7 @@ const EXTRA_Y_MM: f64 = -13.2548 + 25.4;
 /// stay excluded. Extra `pad-{index}` IDs follow the shared emission ordering
 /// after the socket rows, aligned with the X-sorted positions.
 pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
-    let reversible = mcu_promicro::reversible_from_parameters(parameters);
-    let only_required = mcu_promicro::only_required_from_parameters(parameters);
-    let mut groups = mcu_promicro::base_socket_groups(reversible, only_required);
-    if !mcu_promicro::extra_pins_enabled(parameters) {
-        return Some(SocketLayout { groups });
-    }
-    let invert = mcu_promicro::invert_pins_from_parameters(parameters);
-    let s = if invert { 1.0 } else { -1.0 };
-    let (x26, x29) = if invert { (2.0, -2.0) } else { (-2.0, 2.0) };
-    let total_rows = mcu_promicro::total_row_pads(reversible, only_required);
-    // Emission order with pad indices, mirroring `body`: pads 25-27 (plain) or
-    // 25, 26, 28, 29 (reversible + only-required).
-    let mut extra_emission: Vec<(f64, f64, usize)> = Vec::new();
-    if !reversible {
-        extra_emission.extend(
-            [
-                (s * 4.54, EXTRA_Y_MM),
-                (x26, EXTRA_Y_MM),
-                (-s * 0.54, EXTRA_Y_MM),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(offset, (x, y))| (x, y, total_rows + offset)),
-        );
-    }
-    if reversible && only_required {
-        extra_emission.extend(
-            [
-                (s * 4.54, EXTRA_Y_MM),
-                (x26, EXTRA_Y_MM),
-                (-s * 4.54, EXTRA_Y_MM),
-                (x29, EXTRA_Y_MM),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(offset, (x, y))| (x, y, total_rows + offset)),
-        );
-    }
-    groups.extend(mcu_promicro::optional_contact_group(extra_emission));
-    Some(SocketLayout { groups })
+    Some(mcu_promicro::layout_for(parameters, Some(Board::SuperMini)))
 }
 
 const USB_LINES: &str =
@@ -164,80 +102,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     mcu_promicro::render_promicro_body(
         p,
         "ceoloide:mcu_supermini_nrf52840",
-        10,
+        Board::SuperMini,
         (USB_LINES, -17.20),
         [moff, mscale, mrot],
-        |w, p, invert_pins| {
-            const L: &str = "\"*.Cu\" \"*.Mask\"";
-            let (y, s) = (-13.2548 + 25.4, if invert_pins { 1.0 } else { -1.0 });
-            let (x26, x29) = if invert_pins {
-                ("2.00", "-2.00")
-            } else {
-                ("-2.00", "2.00")
-            };
-            if p.flag("include_extra_pins") && !p.flag("reversible") {
-                w.tht(
-                    "25",
-                    "circle",
-                    [s * 4.54, y],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P101")),
-                )
-                .pad_raw_x(
-                    "26",
-                    "thru_hole",
-                    "circle",
-                    (x26, y),
-                    [1.7, 1.7],
-                    (L, Some(1.0), Some(p.net("P102"))),
-                )
-                .tht(
-                    "27",
-                    "circle",
-                    [-s * 0.54, y],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P107")),
-                );
-            }
-            if p.flag("include_extra_pins")
-                && p.flag("reversible")
-                && p.flag("only_required_jumpers")
-            {
-                w.tht(
-                    "25",
-                    "circle",
-                    [s * 4.54, y],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P101")),
-                )
-                .pad_raw_x(
-                    "26",
-                    "thru_hole",
-                    "circle",
-                    (x26, y),
-                    [1.7, 1.7],
-                    (L, Some(1.0), Some(p.net("P102"))),
-                )
-                .tht(
-                    "28",
-                    "circle",
-                    [-s * 4.54, y],
-                    [1.7, 1.7],
-                    Drill::Circle(1.0),
-                    Some(p.net("P101")),
-                )
-                .pad_raw_x(
-                    "29",
-                    "thru_hole",
-                    "circle",
-                    (x29, y),
-                    [1.7, 1.7],
-                    (L, Some(1.0), Some(p.net("P102"))),
-                );
-            }
-        },
     )
 }

@@ -8,7 +8,7 @@ use crate::context::RenderContext;
 use crate::error::GeneratorError;
 use crate::generators::util::ModelDefaults;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -37,19 +37,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     ),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/trackpoint_mount",
-    display_name: "trackpoint mount",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/trackpoint_mount",
+    "trackpoint mount",
+    PartKind::Custom,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 const T430_F: &str = "-4.5 -12.75 -9.5 -7.25; -9.5 7.25 -4.5 12.75; 6.5 8 6.5 -8; 9.5 -8 9.5 -12.75; -9.5 7.25 -9.5 -7.25; 9.5 -12.75 -4.5 -12.75; 9.5 12.75 -4.5 12.75; 9.5 -8 6.5 -8; 9.5 8 9.5 12.75; 9.5 8 6.5 8; 8.5 5.5 8.5 -5.5; 8.5 -5.5 6.5 -5.5; 8.5 5.5 6.5 5.5";
 const T430_B: &str = "@B.Fab 0.2; -4.5 12.75 -9.5 7.25; @B.Fab 0.12; 9.5 -8 9.5 -12.75; @B.Fab 0.2; 9.5 8 9.5 12.75; 6.5 -8 6.5 8; 9.5 -12.75 -4.5 -12.75; -9.5 -7.25 -4.5 -12.75; @B.Fab 0.12; 9.5 -8 6.5 -8; @B.Fab 0.2; 9.5 8 6.5 8; -9.5 -7.25 -9.5 7.25; 9.5 12.75 -4.5 12.75; 8.5 -5.5 8.5 5.5; 8.5 -5.5 6.5 -5.5; 8.5 5.5 6.5 5.5";

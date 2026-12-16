@@ -10,7 +10,7 @@ use crate::error::GeneratorError;
 use crate::generators::switch_shared::{emit_keycap_rect, outer_pad_rratio};
 use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, KeycapParameters, License};
+use crate::registry::{Body, GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
@@ -28,22 +28,17 @@ static PARAMS: &[ParamSpec] = param_specs!(
     nets["from", "to"], net("CENTERHOLE", "GND"),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/switch_gateron_ks27_ks33",
-    display_name: "switch gateron ks27 ks33",
-    kind: PartKind::Switch,
-    matrix_terminals: Some(("from", "to")),
-    keycap_parameters: Some(KeycapParameters {
-        width: "keycap_width",
-        height: "keycap_height",
-    }),
-    parameters: PARAMS,
-    license: License {
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/switch_gateron_ks27_ks33",
+    "switch gateron ks27 ks33",
+    PartKind::Switch,
+    PARAMS,
+    License {
         spdx: "MIT",
         author: "@nxtk",
     },
-    body: crate::registry::Body::Text(body),
-};
+    Body::Text(body),
+);
 
 const CORNER_MARKS_KS: &str =
     "-7 -6 -7 -7; -7 7 -7 6; -7 7 -6 7; -6 -7 -7 -7; 6 7 7 7; 7 -7 6 -7; 7 -7 7 -6; 7 6 7 7";
@@ -158,7 +153,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         },
     ]);
     let (rot, mut w) = (p.rotation(), SexprWriter::kicad7(16 * 1024, p.rotation()));
-    let c3 = |k| [0, 1, 2].map(|i| p.component(k, i));
 
     w.fp_head(
         "ceoloide:switch_gateron_ks27_ks33",
@@ -350,12 +344,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                     .draw("B.Fab", "0.001", FAB_B);
             }
         }
-        w.model_p(
-            p,
-            "hotswap",
-            c3("hotswap_3dmodel_xyz_offset"),
-            c3("hotswap_3dmodel_xyz_rotation"),
-        );
+        w.model_from_params(p, "hotswap");
     }
     if p.flag("solder") {
         let (fn_, tn) = (p.net("from"), p.net("to"));
@@ -445,12 +434,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         }
     }
     w.model_p(p, "switch", model_off, model_rot)
-        .model_p(
-            p,
-            "keycap",
-            c3("keycap_3dmodel_xyz_offset"),
-            c3("keycap_3dmodel_xyz_rotation"),
-        )
+        .model_from_params(p, "keycap")
         .raw("\n  )\n");
     Ok(w.finish())
 }

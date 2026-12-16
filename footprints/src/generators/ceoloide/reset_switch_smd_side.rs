@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::Result;
 use crate::context::RenderContext;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::{PartKind, Vec2};
 use boardstudio_contracts::PortInterface;
@@ -22,19 +22,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("from", "GND"), ("to", "RST")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/reset_switch_smd_side",
-    display_name: "reset switch smd side",
-    kind: PartKind::Passive,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/reset_switch_smd_side",
+    "reset switch smd side",
+    PartKind::Passive,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Text(body),
+);
 
 /// Reset switch actuator-tip access interface.
 pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {

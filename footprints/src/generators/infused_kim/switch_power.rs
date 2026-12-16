@@ -9,7 +9,7 @@ use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::ModelDefaults;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter};
 use crate::types::{PartKind, Vec2};
 use boardstudio_contracts::PortInterface;
@@ -20,19 +20,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     model_is("switch", "${KIPRJMOD}/models/boardstudio/infused-kim/Switch_Power.step"),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/switch_power",
-    display_name: "switch power",
-    kind: PartKind::Custom,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/switch_power",
+    "switch power",
+    PartKind::Custom,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 /// Power switch actuator-tip access interface, matching
 /// `ceoloide/power_switch_smd_side` (identical switch geometry).

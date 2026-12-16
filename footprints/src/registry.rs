@@ -50,6 +50,42 @@ pub struct GeneratorSpec {
     pub body: Body,
 }
 
+impl GeneratorSpec {
+    /// The bundled switches share a keycap schema and matrix nets. The EC11
+    /// encoder exposes its momentary switch on S1/S2 instead.
+    pub(crate) const fn bundled(
+        source: &'static str,
+        display_name: &'static str,
+        kind: PartKind,
+        parameters: &'static [ParamSpec],
+        license: License,
+        body: Body,
+    ) -> Self {
+        let matrix_terminals = match kind {
+            PartKind::Switch => Some(("from", "to")),
+            PartKind::Encoder => Some(("S1", "S2")),
+            _ => None,
+        };
+        let keycap_parameters = match kind {
+            PartKind::Switch => Some(KeycapParameters {
+                width: "keycap_width",
+                height: "keycap_height",
+            }),
+            _ => None,
+        };
+        Self {
+            source,
+            display_name,
+            kind,
+            matrix_terminals,
+            keycap_parameters,
+            parameters,
+            license,
+            body,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct RegistryError(pub String);
 

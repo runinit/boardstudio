@@ -9,7 +9,7 @@ use crate::context::RenderContext;
 use crate::error::GeneratorError;
 use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -22,19 +22,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     net_defaults[("S1", ""), ("S2", ""), ("A", "RE_A"), ("B", "GND"), ("C", "RE_C")],
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "ceoloide/rotary_encoder_ec11_ec12",
-    display_name: "rotary encoder ec11 ec12",
-    kind: PartKind::Encoder,
-    matrix_terminals: Some(("S1", "S2")),
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "MIT",
-        author: "@ceoloide",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "ceoloide/rotary_encoder_ec11_ec12",
+    "rotary encoder ec11 ec12",
+    PartKind::Encoder,
+    PARAMS,
+    super::CEOLOIDE_MIT,
+    Body::Text(body),
+);
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let (hw, hh) = (
@@ -153,12 +148,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.flag("reversible"),
         [-hx, top - 0.25, hx, bottom + 0.25],
     );
-    w.model_p(
-        p,
-        "encoder",
-        [0, 1, 2].map(|i| p.component("encoder_3dmodel_xyz_offset", i)),
-        [0, 1, 2].map(|i| p.component("encoder_3dmodel_xyz_rotation", i)),
-    )
-    .raw("\n  )\n");
+    w.model_from_params(p, "encoder").raw("\n  )\n");
     Ok(w.finish())
 }

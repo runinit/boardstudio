@@ -7,7 +7,7 @@ use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::generators::util::{ModelDefaults, model_side, side_label_justify};
 use crate::params::{ParamSpec, param_specs};
-use crate::registry::{GeneratorSpec, License};
+use crate::registry::{Body, GeneratorSpec};
 use crate::sexpr_writer::{SexprWriter, side_layer};
 use crate::types::PartKind;
 
@@ -27,19 +27,14 @@ static PARAMS: &[ParamSpec] = param_specs!(
     model_i("component_4", DEFAULT_MODEL), model_i("component_5", DEFAULT_MODEL), model_i("component_6", DEFAULT_MODEL),
 );
 
-pub static SPEC: GeneratorSpec = GeneratorSpec {
-    source: "infused-kim/smd_0805",
-    display_name: "smd 0805",
-    kind: PartKind::Passive,
-    matrix_terminals: None,
-    keycap_parameters: None,
-    parameters: PARAMS,
-    license: License {
-        spdx: "CC-BY-NC-SA-4.0",
-        author: "@infused-kim",
-    },
-    body: crate::registry::Body::Text(body),
-};
+pub static SPEC: GeneratorSpec = GeneratorSpec::bundled(
+    "infused-kim/smd_0805",
+    "smd 0805",
+    PartKind::Passive,
+    PARAMS,
+    super::LICENSE,
+    Body::Text(body),
+);
 
 const FAB_BOX: [[f64; 4]; 4] = [
     [0.625, -1.0, 0.625, 1.0],

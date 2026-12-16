@@ -354,79 +354,69 @@ fn wave1_mcu_socket_layouts_declare_exact_contact_groups() {
 
 #[test]
 fn wave1_mcu_extra_pins_opt_in_as_an_optional_group() {
-    // Nice!Nano: three extras on one side, five when reversible mirrors them.
-    let plain = socket_layout(
-        "ceoloide/mcu_nice_nano",
-        &layout_params(json!({"side": "F", "include_extra_pins": true})),
-    )
-    .unwrap();
-    plain.validate().unwrap();
-    assert_eq!(plain.groups.len(), 3);
-    assert_eq!(plain.groups[2].id, "extra");
-    assert_eq!(plain.groups[2].populated_count, 3);
-    assert_eq!(
-        plain.groups[2].requirement,
-        boardstudio_contracts::SocketRequirement::Optional
+    let nano = "ceoloide/mcu_nice_nano";
+    let mini = "ceoloide/mcu_supermini_nrf52840";
+    let plain = json!({"side": "F", "include_extra_pins": true});
+    let mirrored = json!({"side": "F", "reversible": true, "only_required_jumpers": true, "include_extra_pins": true});
+    let full = json!({"side": "F", "reversible": true, "include_extra_pins": true});
+
+    // Pin the independent drawing coordinates and IDs: copper and layout now
+    // share emission order. Plain builds have 24 preceding pads, mirrored
+    // builds have another 40 jumper pads. Positions are sorted by X.
+    let check = |source: &str, params: &serde_json::Value, y: f64, xs: &[f64], ids: &[&str]| {
+        let layout = socket_layout(source, &layout_params(params.clone())).unwrap();
+        layout.validate().unwrap();
+        assert_eq!(layout.groups.len(), 3, "{source} {params}");
+        let extra = &layout.groups[2];
+        assert_eq!(extra.id, "extra");
+        assert_eq!(
+            extra.requirement,
+            boardstudio_contracts::SocketRequirement::Optional
+        );
+        assert_eq!(extra.populated_count as usize, xs.len());
+        assert_eq!(extra.pad_ids.len(), xs.len());
+        assert_eq!(extra.pad_ids, ids, "{source} {params}");
+        for at in &extra.positions {
+            near(at.y, y, &format!("{source} {params} extra Y"));
+        }
+        let actual: Vec<_> = extra.positions.iter().map(|at| at.x).collect();
+        assert_eq!(actual, xs, "{source} {params} extra X");
+        actual
+    };
+    check(
+        nano,
+        &plain,
+        -10.16,
+        &[-5.08, -2.54, 0.0],
+        &["pad-24", "pad-25", "pad-26"],
     );
-    assert_eq!(plain.groups[2].pad_ids.len(), 3);
-    // Y-up extras sit at -10.16 mm; default (non-inverted) emission is already
-    // X-sorted so IDs follow row-pad count order.
-    for at in &plain.groups[2].positions {
-        near(at.y, -10.16, "nice_nano plain extra Y");
-    }
-    assert_eq!(
-        plain.groups[2].pad_ids,
-        vec![
-            "pad-24".to_string(),
-            "pad-25".to_string(),
-            "pad-26".to_string()
-        ]
+    check(
+        nano,
+        &mirrored,
+        -10.16,
+        &[-5.08, -2.54, 0.0, 2.54, 5.08],
+        &["pad-67", "pad-68", "pad-66", "pad-65", "pad-64"],
     );
-    let mirrored = socket_layout(
-        "ceoloide/mcu_nice_nano",
-        &layout_params(
-            json!({"side": "F", "reversible": true, "only_required_jumpers": true, "include_extra_pins": true}),
-        ),
-    )
-    .unwrap();
-    mirrored.validate().unwrap();
-    assert_eq!(mirrored.groups[2].populated_count, 5);
-    assert_eq!(mirrored.groups[2].pad_ids.len(), 5);
-    // Reversible without `only_required_jumpers` renders no extras.
-    let none = socket_layout(
-        "ceoloide/mcu_nice_nano",
-        &layout_params(json!({"side": "F", "reversible": true, "include_extra_pins": true})),
-    )
-    .unwrap();
+    // Reversible without only_required_jumpers renders no extras.
+    let none = socket_layout(nano, &layout_params(full.clone())).unwrap();
     assert_eq!(none.groups.len(), 2);
 
     // SuperMini: three extras, four with a central gap when mirrored.
-    let mini = socket_layout(
-        "ceoloide/mcu_supermini_nrf52840",
-        &layout_params(json!({"side": "F", "include_extra_pins": true})),
-    )
-    .unwrap();
-    mini.validate().unwrap();
-    assert_eq!(mini.groups[2].populated_count, 3);
-    assert_eq!(mini.groups[2].pad_ids.len(), 3);
-    for at in &mini.groups[2].positions {
-        near(at.y, -(-13.2548 + 25.4), "supermini plain extra Y");
-    }
-    let mini_mirrored = socket_layout(
-        "ceoloide/mcu_supermini_nrf52840",
-        &layout_params(
-            json!({"side": "F", "reversible": true, "only_required_jumpers": true, "include_extra_pins": true}),
-        ),
-    )
-    .unwrap();
-    mini_mirrored.validate().unwrap();
-    assert_eq!(mini_mirrored.groups[2].populated_count, 4);
-    assert_eq!(mini_mirrored.groups[2].pad_ids.len(), 4);
-    let xs: Vec<f64> = mini_mirrored.groups[2]
-        .positions
-        .iter()
-        .map(|at| at.x)
-        .collect();
+    let mini_y = -(-13.2548 + 25.4);
+    check(
+        mini,
+        &plain,
+        mini_y,
+        &[-4.54, -2.0, 0.54],
+        &["pad-24", "pad-25", "pad-26"],
+    );
+    let xs = check(
+        mini,
+        &mirrored,
+        mini_y,
+        &[-4.54, -2.0, 2.0, 4.54],
+        &["pad-66", "pad-67", "pad-65", "pad-64"],
+    );
     let mut gaps: Vec<f64> = xs
         .windows(2)
         .map(|pair| (pair[1] - pair[0]).abs())
@@ -438,13 +428,9 @@ fn wave1_mcu_extra_pins_opt_in_as_an_optional_group() {
     );
     // Rendered projections prove the extra IDs/XY, including the empty
     // reversible build with no extras to match.
-    for parameters in [
-        json!({"side": "F", "include_extra_pins": true}),
-        json!({"side": "F", "reversible": true, "only_required_jumpers": true, "include_extra_pins": true}),
-        json!({"side": "F", "reversible": true, "include_extra_pins": true}),
-    ] {
-        assert_layout_matches_projection("ceoloide/mcu_nice_nano", parameters.clone());
-        assert_layout_matches_projection("ceoloide/mcu_supermini_nrf52840", parameters);
+    for parameters in [plain, mirrored, full] {
+        assert_layout_matches_projection(nano, parameters.clone());
+        assert_layout_matches_projection(mini, parameters);
     }
 }
 
