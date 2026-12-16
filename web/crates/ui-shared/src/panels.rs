@@ -528,11 +528,9 @@ fn write_preference(mut storage_warning: Signal<bool>, key: &str, value: &str) {
     }
 }
 
-/// Appearance is saved under `boardstudio:v2:appearance`; until it is first saved, the legacy
-/// `boardstudio:v2:theme` value (the same three words) still applies.
+/// Appearance is saved under `boardstudio:v2:appearance`.
 pub fn read_appearance_preference(storage_warning: Signal<bool>) -> &'static str {
-    let stored = read_preference(storage_warning, "boardstudio:v2:appearance")
-        .or_else(|| read_preference(storage_warning, "boardstudio:v2:theme"));
+    let stored = read_preference(storage_warning, "boardstudio:v2:appearance");
     match stored.as_deref() {
         Some("light") => "light",
         Some("dark") => "dark",

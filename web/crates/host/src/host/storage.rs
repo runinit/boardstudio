@@ -227,7 +227,9 @@ impl BrowserStore {
                 return Ok(None);
             };
             let json = serde_wasm_bindgen::from_value(stored).map_err(js_decode_error)?;
-            let token = project_token(nonce, &json)?;
+            let Some(token) = decode_nonce(nonce)? else {
+                return Err(invalid_project("missing stored project token"));
+            };
             let document = decode_project_json(json)?;
             Ok(Some(SavedProject { document, token }))
         })
@@ -270,10 +272,9 @@ impl BrowserStore {
                     .and_then(|id| nonces.get(&id).cloned())
                     .unwrap_or(JsValue::UNDEFINED);
                 let json = serde_wasm_bindgen::from_value(stored).map_err(invalid_project);
-                let token = json
-                    .as_ref()
-                    .ok()
-                    .and_then(|json| project_token(nonce, json).ok());
+                // Token-less (pre-token) records never join the document list: the
+                // raw bytes stay on disk and surface under `unreadable` instead.
+                let token: Option<StorageToken> = decode_nonce(nonce).ok().flatten();
                 match json.and_then(decode_project_json) {
                     Ok(document) => {
                         if let Some(token) = token {
@@ -283,8 +284,14 @@ impl BrowserStore {
                                 .borrow_mut()
                                 .entry(document.id.clone())
                                 .or_insert(token);
+                            listing.documents.push(document);
+                        } else {
+                            listing.unreadable.push(UnreadableProject {
+                                label: key.as_string().unwrap_or_else(|| format!("{key:?}")),
+                                key: RawProjectKey::from_js(key),
+                                error: invalid_project("missing stored project token").0,
+                            });
                         }
-                        listing.documents.push(document);
                     }
                     Err(error) => listing.unreadable.push(UnreadableProject {
                         label: key.as_string().unwrap_or_else(|| format!("{key:?}")),
@@ -298,21 +305,27 @@ impl BrowserStore {
         .await
     }
 
-    pub async fn raw_project(
-        &self,
-        key: &RawProjectKey,
-    ) -> Result<Option<(String, StorageToken)>, PersistError> {
+    /// Raw JSON download for unreadable or token-less records: reads only the
+    /// project store and never requires a token.
+    pub async fn raw_project(&self, key: &RawProjectKey) -> Result<Option<String>, PersistError> {
         let store = self.clone();
         let key = key.as_js().clone();
         storage_task(async move {
-            let Some((stored, nonce)) = store.read_project(key).await? else {
+            let transaction = store
+                .transaction(&[PROJECT_STORE], IdbTransactionMode::Readonly)
+                .await?;
+            let completion = transaction_completion(&transaction, Rc::default());
+            let projects = transaction.object_store(PROJECT_STORE).map_err(js_error)?;
+            let stored = request_result(projects.get(&key).map_err(js_error)?).await?;
+            completion.await?;
+            if stored.is_undefined() {
                 return Ok(None);
-            };
-            let json = serde_wasm_bindgen::from_value(stored).map_err(js_decode_error)?;
-            let token = project_token(nonce, &json)?;
+            }
+            let json: serde_json::Value =
+                serde_wasm_bindgen::from_value(stored).map_err(js_decode_error)?;
             let json = serde_json::to_string_pretty(&json)
                 .map_err(|error| PersistError(error.to_string()))?;
-            Ok(Some((json, token)))
+            Ok(Some(json))
         })
         .await
     }
@@ -497,8 +510,19 @@ impl BrowserStore {
             .and_then(|(_, token)| token.as_ref())
             .map(|token| JsValue::from_str(&token.0));
         let checked = expected.is_some();
+        // Creating a record where none should exist checks the project store
+        // (a token-less record still blocks creation); every other checked
+        // write checks the nonce token store directly.
+        let check_token_store = !matches!(expected, Some(None));
         let check_request = checked
-            .then(|| tokens.get(&key).map_err(js_error))
+            .then(|| {
+                if check_token_store {
+                    tokens.get(&key)
+                } else {
+                    projects.get(&key)
+                }
+                .map_err(js_error)
+            })
             .transpose()?;
         let project_key = key.clone();
         let token_store = tokens.clone();
@@ -519,34 +543,32 @@ impl BrowserStore {
             Ok(())
         };
         let mut handlers = Vec::new();
-        let fallback = Rc::new(RefCell::new(None));
         let conflict = Rc::new(std::cell::Cell::new(false));
         let enqueue = (|| -> Result<(), PersistError> {
             if let (Some(check), Some(expected)) = (check_request, expected) {
                 let stale = conflict.clone();
-                let finish = move |actual| {
-                    if actual != expected {
-                        stale.set(true);
-                        return Err(PersistError(CONFLICT.into()));
+                handlers.push(on_success(check, &transaction, &failure, move |value| {
+                    match expected {
+                        Some(expected_token) => {
+                            // Checked write: the stored nonce must equal the
+                            // observed token. A missing or different nonce
+                            // conflicts; there is no content-hash fallback.
+                            if decode_nonce(value)? != Some(expected_token) {
+                                stale.set(true);
+                                return Err(PersistError(CONFLICT.into()));
+                            }
+                        }
+                        None => {
+                            // Checked creation: any stored project — including
+                            // a token-less record — conflicts instead of being
+                            // silently overwritten.
+                            if !value.is_undefined() {
+                                stale.set(true);
+                                return Err(PersistError(CONFLICT.into()));
+                            }
+                        }
                     }
                     apply()
-                };
-                let legacy_handler = fallback.clone();
-                let tx = transaction.clone();
-                let failed = failure.clone();
-                handlers.push(on_success(check, &transaction, &failure, move |value| {
-                    if !value.is_undefined() {
-                        return finish(decode_nonce(value)?);
-                    }
-                    let legacy = projects.get(&key).map_err(js_error)?;
-                    *legacy_handler.borrow_mut() =
-                        Some(on_success(legacy, &tx, &failed, move |value| {
-                            let actual = (!value.is_undefined())
-                                .then(|| StorageToken::from_stored(value))
-                                .transpose()?;
-                            finish(actual)
-                        }));
-                    Ok(())
                 }));
             } else {
                 apply()?;
@@ -581,7 +603,7 @@ impl BrowserStore {
             let _ = transaction.abort();
         }
         let committed = completion.await;
-        drop((handlers, fallback));
+        drop(handlers);
         enqueue?;
         if conflict.get() {
             return Err(SaveError::Conflict);
@@ -621,13 +643,6 @@ fn decode_nonce(value: JsValue) -> Result<Option<StorageToken>, PersistError> {
         .map(StorageToken)
         .map(Some)
         .ok_or_else(|| PersistError("stored project token is not a string".into()))
-}
-
-fn project_token(nonce: JsValue, json: &serde_json::Value) -> Result<StorageToken, PersistError> {
-    match decode_nonce(nonce)? {
-        Some(token) => Ok(token),
-        None => StorageToken::from_value(json.clone()),
-    }
 }
 
 pub fn serialize_document(document: &ProjectDoc) -> Result<JsValue, PersistError> {

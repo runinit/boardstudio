@@ -3,7 +3,7 @@ use boardstudio_web_host::host::test_hooks::{
     ASSET_STORE, PROJECT_STORE, has_cached_database, load_value, open_database, request_result,
     serialize_document, storage_token_str, transaction_completion,
 };
-use boardstudio_web_host::host::{BrowserStore, PersistError, SaveError, StorageToken};
+use boardstudio_web_host::host::{BrowserStore, PersistError, SaveError};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -150,8 +150,8 @@ async fn explicit_abort_preserves_caller_reason_and_rolls_back() {
 }
 
 #[wasm_bindgen_test]
-async fn v1_records_use_legacy_tokens_and_cached_connections_allow_database_deletion() {
-    let name = format!("boardstudio-v1-{}", js_sys::Date::now());
+async fn tokenless_v1_record_is_unreadable_but_downloadable_and_blocks_checked_saves() {
+    let name = format!("boardstudio-v1-tokenless-{}", js_sys::Date::now());
     let factory = window().unwrap().indexed_db().unwrap().unwrap();
     let request = factory.open_with_u32(&name, 1).unwrap();
     let upgrade = request.clone();
@@ -168,7 +168,7 @@ async fn v1_records_use_legacy_tokens_and_cached_connections_allow_database_dele
         .await
         .unwrap()
         .unchecked_into();
-    let mut document = ProjectDoc::empty("conflict", "Original");
+    let document = ProjectDoc::empty("conflict", "Original");
     let tx = legacy
         .transaction_with_str_and_mode(PROJECT_STORE, IdbTransactionMode::Readwrite)
         .unwrap();
@@ -180,29 +180,69 @@ async fn v1_records_use_legacy_tokens_and_cached_connections_allow_database_dele
     committed.await.unwrap();
     legacy.close();
 
+    let store = BrowserStore::new(&name).unwrap();
+    // A token-less record never joins the document list.
+    let listing = store.list_projects().await.unwrap();
+    assert!(listing.documents.is_empty());
+    assert_eq!(listing.unreadable.len(), 1);
+    assert_eq!(listing.unreadable[0].label, "conflict");
+    // Token-less records fail loads without a content-hash fallback.
+    let missing = store
+        .load_document_with_token(document.id.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        missing.0.contains("missing stored project token"),
+        "unexpected error: {missing:?}"
+    );
+    // A checked save against the token-less record conflicts ...
+    let mut attempted = document.clone();
+    attempted.name = "First tab".into();
+    attempted.revision = 1;
+    assert_eq!(
+        store
+            .save_document_expected(&attempted, &BTreeMap::new(), None)
+            .await,
+        Err(SaveError::Conflict)
+    );
+    // ... without corrupting the stored bytes, which stay downloadable.
+    let raw = store
+        .raw_project(&listing.unreadable[0].key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        raw.contains("Original"),
+        "raw download must keep stored bytes: {raw}"
+    );
+    let listing = store.list_projects().await.unwrap();
+    assert!(listing.documents.is_empty());
+    assert_eq!(listing.unreadable.len(), 1);
+}
+
+#[wasm_bindgen_test]
+async fn cached_connections_allow_database_deletion() {
+    let name = format!("boardstudio-cached-conn-{}", js_sys::Date::now());
+    let factory = window().unwrap().indexed_db().unwrap().unwrap();
     let first = BrowserStore::new(&name).unwrap();
     let second = BrowserStore::new(&name).unwrap();
+    let mut document = ProjectDoc::empty("conflict", "Original");
+    let token = first
+        .save_document_expected(&document, &BTreeMap::new(), None)
+        .await
+        .unwrap();
+    assert!(storage_token_str(&token).starts_with("nonce:"));
     let stale = second
         .load_document(document.id.clone())
         .await
         .unwrap()
         .unwrap();
-    let legacy_token = StorageToken::for_document(&document).unwrap();
-    assert_eq!(
-        second.observed_token(&document.id),
-        Some(legacy_token.clone())
-    );
-    assert_eq!(
-        first
-            .save_document_expected(&stale, &BTreeMap::new(), None)
-            .await,
-        Err(SaveError::Conflict)
-    );
+    assert_eq!(second.observed_token(&document.id), Some(token.clone()));
 
     document.name = "First tab".into();
     document.revision = 1;
     let nonce = first
-        .save_document_expected(&document, &BTreeMap::new(), Some(&legacy_token))
+        .save_document_expected(&document, &BTreeMap::new(), Some(&token))
         .await
         .unwrap();
     assert!(storage_token_str(&nonce).starts_with("nonce:"));
