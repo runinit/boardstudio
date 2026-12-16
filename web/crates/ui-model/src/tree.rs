@@ -1144,7 +1144,7 @@ mod selection;
 pub(super) use selection::component_context_for_explicit_part;
 #[cfg(test)]
 pub(super) use selection::context_is_resolvable;
-pub(super) use selection::eligible_with_live;
+pub(super) use selection::{SelectionSource, eligible_with_live};
 pub use selection::{
     active_board_scope_matches, component_context_for_finding_part, context_for_cell,
     context_for_part, context_label, resolve_selection, selection_context_is_current,
@@ -1333,6 +1333,7 @@ pub fn context_for_selection_kind(
     kind: LayoutSelectionKind,
     retained_cell: Option<&crate::state::TreeCellAnchor>,
 ) -> Option<LayoutSelectionProjection> {
+    let source = SelectionSource::new(model)?;
     if kind == LayoutSelectionKind::Part
         && matches!(
             current,
@@ -1342,7 +1343,7 @@ pub fn context_for_selection_kind(
             }
         )
     {
-        let part_ids = resolve_selection(model, current)?;
+        let part_ids = source.resolve(current)?;
         if part_ids.len() > 1 {
             return None;
         }
@@ -1373,8 +1374,8 @@ pub fn context_for_selection_kind(
             ..
         } => {
             let anchor = retained_cell?;
-            let key = context_for_cell(model, &anchor.matrix_id, anchor.row, anchor.column)?;
-            let members = resolve_selection(model, &key)?;
+            let key = source.cell(&anchor.matrix_id, anchor.row, anchor.column)?;
+            let members = source.resolve(&key)?;
             (members.len() == 1 && members[0] == *part_id).then_some((
                 anchor.matrix_id.clone(),
                 anchor.row,
@@ -1396,29 +1397,19 @@ pub fn context_for_selection_kind(
         .filter(|(anchor_matrix, _, _)| anchor_matrix == &matrix_id)
         .map(|(_, row, column)| (row, column))
         .unwrap_or((base_row, base_column));
-    let cell_context = context_for_cell(model, &matrix_id, row, column)?;
+    let cell_context = source.cell(&matrix_id, row, column)?;
     let context = match kind {
-        LayoutSelectionKind::Matrix => TreeContext::Matrix {
-            matrix_id: matrix_id.clone(),
-        },
-        LayoutSelectionKind::Row => TreeContext::Row {
-            matrix_id: matrix_id.clone(),
-            row,
-        },
-        LayoutSelectionKind::Column => TreeContext::Column {
-            matrix_id: matrix_id.clone(),
-            column,
-        },
-        LayoutSelectionKind::Key => cell_context.clone(),
-        LayoutSelectionKind::Part => {
-            let part_ids = resolve_selection(model, &cell_context)?;
-            part_context(cell_context.clone(), &part_ids)?
-        }
+        LayoutSelectionKind::Matrix => TreeContext::Matrix { matrix_id },
+        LayoutSelectionKind::Row => TreeContext::Row { matrix_id, row },
+        LayoutSelectionKind::Column => TreeContext::Column { matrix_id, column },
+        LayoutSelectionKind::Key | LayoutSelectionKind::Part => cell_context,
     };
-    let part_ids = resolve_selection(model, &context)?;
-    if kind == LayoutSelectionKind::Part && part_ids.len() > 1 {
-        return None;
-    }
+    let part_ids = source.resolve(&context)?;
+    let context = if kind == LayoutSelectionKind::Part {
+        part_context(context, &part_ids)?
+    } else {
+        context
+    };
     Some(LayoutSelectionProjection { context, part_ids })
 }
 
