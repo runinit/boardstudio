@@ -59,6 +59,13 @@ impl<'a> SelectionSource<'a> {
         Self::from_geometry(document, &snapshot.scene, &model.active_board_id)
     }
 
+    pub fn for_scope(
+        model: &'a boardstudio_application::ReadModel,
+        scope: &boardstudio_application::Scope,
+    ) -> Option<Self> {
+        active_board_scope_matches(model, scope).then(|| Self::new(model))?
+    }
+
     /// Use already resolved geometry with its matching accepted scene.
     pub fn from_geometry(
         document: std::borrow::Cow<'a, ProjectDoc>,
@@ -82,15 +89,19 @@ impl<'a> SelectionSource<'a> {
             .then_some((&self.document, self.board()))
     }
 
+    pub fn document(&self) -> &ProjectDoc {
+        &self.document
+    }
+
     fn board(&self) -> &Board {
         &self.document.boards[self.board_index]
     }
 
-    pub(crate) fn resolve(&self, context: &TreeContext) -> Option<Vec<String>> {
+    pub fn resolve(&self, context: &TreeContext) -> Option<Vec<String>> {
         self.lookup(context, true)
     }
 
-    pub(crate) fn is_resolvable(&self, context: &TreeContext) -> bool {
+    pub fn is_resolvable(&self, context: &TreeContext) -> bool {
         self.lookup(context, false).is_some()
     }
 
@@ -293,13 +304,6 @@ impl<'a> SelectionSource<'a> {
     }
 }
 
-pub(crate) fn context_is_resolvable(
-    model: &boardstudio_application::ReadModel,
-    context: &TreeContext,
-) -> bool {
-    SelectionSource::new(model).is_some_and(|source| source.is_resolvable(context))
-}
-
 pub fn context_for_part(
     model: &boardstudio_application::ReadModel,
     part_id: &str,
@@ -458,7 +462,7 @@ pub fn context_for_cell(
 }
 
 impl SelectionSource<'_> {
-    pub(super) fn cell(&self, matrix_id: &str, row: u32, column: u32) -> Option<TreeContext> {
+    pub fn cell(&self, matrix_id: &str, row: u32, column: u32) -> Option<TreeContext> {
         let (matrix, scene) =
             matrix_for_board(&self.document, self.scene, self.board(), matrix_id)?;
         if row >= matrix.rows
@@ -503,5 +507,5 @@ pub fn selection_context_is_current(
     scope: &boardstudio_application::Scope,
     context: &TreeContext,
 ) -> bool {
-    active_board_scope_matches(model, scope) && context_is_resolvable(model, context)
+    SelectionSource::for_scope(model, scope).is_some_and(|source| source.is_resolvable(context))
 }

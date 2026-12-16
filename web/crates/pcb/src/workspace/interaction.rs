@@ -9,8 +9,7 @@ use boardstudio_web_ui_model::{
     svg_coordinates::coordinates_at,
     tree::{
         LayoutSelectionKind, LayoutSelectionProjection, OwnedTreeCellAnchor, ScopedTreeContext,
-        TreeContext, context_for_part, context_for_selection_kind, tree_cell_anchor_for_owner,
-        update_tree_cell_anchor,
+        SelectionSource, TreeContext, tree_cell_anchor_for_owner, update_tree_cell_anchor,
     },
 };
 use boardstudio_web_ui_shared::canvas_surface::{
@@ -38,14 +37,12 @@ fn resolve_pcb_part_selection(
     if !board.part_ids.contains(&hit.part_id) {
         return None;
     }
-    let hit_context = context_for_part(model, &hit.part_id)?;
-    if !selection::context_is_current(model, &hit.scope, &hit_context) {
-        return None;
-    }
+    let source = SelectionSource::for_scope(model, &hit.scope)?;
+    let hit_context = source.part(&hit.part_id)?;
+    source.geometry_for(&hit_context)?;
     update_tree_cell_anchor(tree_cell_anchor, owner, model, Some(&hit_context));
     let retained = tree_cell_anchor_for_owner(tree_cell_anchor, owner);
-    let projection =
-        context_for_selection_kind(model, &hit_context, selection_kind, retained.as_ref());
+    let projection = source.project_kind(&hit_context, selection_kind, retained.as_ref());
     let context = projection
         .as_ref()
         .map(|p| p.context.clone())
@@ -58,7 +55,8 @@ fn resolve_pcb_part_selection(
         SelectionMode::Replace
     };
     let range_ids = if mode == SelectionMode::Range {
-        selection::eligible_live_ids(model)
+        source
+            .eligible_ids()
             .into_iter()
             .filter(|id| board.part_ids.contains(id))
             .collect()

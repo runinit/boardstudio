@@ -11,8 +11,8 @@ use boardstudio_web_ui_model::selection::MatrixCellSelection;
 use boardstudio_web_ui_model::selection::submit_context;
 use boardstudio_web_ui_model::selection::submit_matrix_cell_selection;
 use boardstudio_web_ui_model::split_focus;
-use boardstudio_web_ui_model::tree::tree_cell_anchor_for_owner;
 use boardstudio_web_ui_model::tree::update_tree_cell_anchor;
+use boardstudio_web_ui_model::tree::{SelectionSource, tree_cell_anchor_for_owner};
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::AssemblyClientPick;
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::AssemblyViewer3d;
 use boardstudio_web_ui_shared::viewport_3d::camera::CameraMorphTween;
@@ -509,8 +509,10 @@ pub(super) fn resolve_3d_part_selection_context(
     kind: objects::LayoutSelectionKind,
     retained: Option<objects::TreeCellAnchor>,
 ) -> Option<(TreeContext, TreeContext)> {
-    let hit = objects::context_for_part(model, part_id)?;
-    let context = objects::context_for_selection_kind(model, &hit, kind, retained.as_ref())
+    let source = SelectionSource::new(model)?;
+    let hit = source.part(part_id)?;
+    let context = source
+        .project_kind(&hit, kind, retained.as_ref())
         .map_or_else(|| hit.clone(), |projection| projection.context);
     Some((hit, context))
 }

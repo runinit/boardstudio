@@ -6,7 +6,7 @@ use crate::matrix_transform_operation::MatrixTransformFields as Fields;
 use crate::objects::{
     self, LayoutWorkspaceState, MatrixPlacementMove, MatrixPlacementSession,
     MatrixTransformController, MirroredPairMove, MirroredPairSession, ScopedTreeContext,
-    TreeContext, context_for_cell, context_for_part, gesture_snap_inputs,
+    TreeContext, context_for_part, gesture_snap_inputs,
 };
 use crate::part_placement::plan::{PlacementSnapResult, snap_placement_with_contours};
 use crate::part_placement::{
@@ -22,7 +22,6 @@ use CanvasMode as Mode;
 use boardstudio_application::{
     ReadModel, Scope, SelectionMode,
     interactions::{SnapGuide, board_contours_for},
-    resolved_document,
 };
 use boardstudio_model::model::{Position, Vec2};
 use boardstudio_web_layout_core::interaction::InteractionEffect;
@@ -30,12 +29,14 @@ use boardstudio_web_ui_model::{
     AppStore, Workspace,
     selection::{
         self, MatrixCellSelection, SelectionAdapter, cancel_drag_if_owned, cancel_scoped_drag,
-        eligible_live_ids, owns_session_gesture, resolve_context,
-        submit_canvas_selection as submit_sel, submit_matrix_cell_selection as submit_cell,
+        owns_session_gesture, submit_canvas_selection as submit_sel,
+        submit_matrix_cell_selection as submit_cell,
     },
     split_focus::context_half,
     state::{LayoutOwnerIdentity, TreeCellAnchor},
-    tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
+    tree::{
+        OwnedTreeCellAnchor, SelectionSource, tree_cell_anchor_for_owner, update_tree_cell_anchor,
+    },
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::CanvasNavigationState,
@@ -435,6 +436,7 @@ impl CanvasSurface {
     fn select_hit(
         &self,
         cur: &ReadModel,
+        source: &SelectionSource,
         ptr: &PointerSample,
         hit: &CanvasHit,
         hit_context: &TreeContext,
@@ -443,9 +445,7 @@ impl CanvasSurface {
         if !owner_ok(rt, self.workspace, &self.owner) || !self.scope_ok() {
             return None;
         }
-        if let Some(a) = &cur.accepted
-            && let Some(h) = context_half(&resolved_document(&a.document), hit_context)
-        {
+        if let Some(h) = context_half(source.document(), hit_context) {
             let mut sf = self.layout_state.split_focus();
             if h != sf() {
                 sf.set(h);
@@ -453,8 +453,7 @@ impl CanvasSurface {
         }
         update_tree_cell_anchor(&self.tree_cell_anchor, &self.owner, cur, Some(hit_context));
         let ret = tree_cell_anchor_for_owner(&self.tree_cell_anchor, &self.owner);
-        let proj = objects::context_for_selection_kind(
-            cur,
+        let proj = source.project_kind(
             hit_context,
             (self.layout_state.selection_kind())(),
             ret.as_ref(),
@@ -506,13 +505,13 @@ impl CanvasSurface {
             && cur.selected_part_ids.contains(&r.part_id)
         {
             let ids = proj.map_or_else(
-                || resolve_context(cur, hit_context).unwrap_or_default(),
+                || source.resolve(hit_context).unwrap_or_default(),
                 |x| x.part_ids,
             );
             if ids == cur.selected_part_ids {
                 if (ad.anchor_scope)().as_ref() == Some(sc)
                     && cur.selection_anchor_id.as_ref() == Some(&r.part_id)
-                    && eligible_live_ids(cur).contains(&r.part_id)
+                    && source.eligible_ids().contains(&r.part_id)
                 {
                     let mut s = ad.selected_context;
                     s.set(Some(ScopedTreeContext {
@@ -610,17 +609,21 @@ impl CanvasSurface {
         }
         prevent_and_focus(ev, &self.svg);
         let cur = self.runtime.model();
+        let Some(source) = SelectionSource::new(&cur) else {
+            release_capture(&self.svg, ptr.pointer_id());
+            return;
+        };
         let (origin, hit_ctx) = match &hit {
-            CanvasHit::Matrix(r) => (None, context_for_cell(&cur, &r.matrix_id, r.row, r.column)),
+            CanvasHit::Matrix(r) => (None, source.cell(&r.matrix_id, r.row, r.column)),
             CanvasHit::Part(r) => match self.world_pt(&ptr) {
-                Some(o) => (Some(o), context_for_part(&cur, &r.part_id)),
+                Some(o) => (Some(o), source.part(&r.part_id)),
                 None => {
                     release_capture(&self.svg, ptr.pointer_id());
                     return;
                 }
             },
         };
-        if let Some(sm) = hit_ctx.and_then(|hc| self.select_hit(&cur, &ptr, &hit, &hc))
+        if let Some(sm) = hit_ctx.and_then(|hc| self.select_hit(&cur, &source, &ptr, &hit, &hc))
             && let (CanvasHit::Part(r), Some(origin_mm)) = (&hit, origin)
             && sm == SelectionMode::Replace
         {
@@ -921,47 +924,41 @@ pub(crate) fn matrix_snap_parameters(
     adapter: &SelectionAdapter,
     retained_cell: Option<&TreeCellAnchor>,
 ) -> (Option<Vec2>, Option<f64>) {
-    let Some(snap) = model.accepted.as_ref() else {
+    let (Some(snap), Some(source)) = (&model.accepted, SelectionSource::new(model)) else {
         return (None, None);
     };
     let ctx = adapter
         .selected_context
         .read()
         .clone()
-        .filter(|s| s.scope == *scope && selection::context_is_current(model, scope, &s.context))
+        .filter(|s| {
+            s.scope == *scope
+                && selection::active_board_scope_matches(model, scope)
+                && source.is_resolvable(&s.context)
+        })
         .map(|s| s.context)
         .or_else(|| {
             model
                 .selected_part_ids
                 .first()
-                .and_then(|id| context_for_part(model, id))
+                .and_then(|id| source.part(id))
         });
     let Some(ctx) = ctx else {
         return (None, None);
     };
-    let matrix_id = if let Some(id) = objects::matrix_id_for_context(&ctx) {
-        id
-    } else if matches!(
-        &ctx,
-        TreeContext::Component {
+    let Some(matrix_id) = objects::matrix_id_for_context(&ctx).or_else(|| {
+        let TreeContext::Component {
             part_id: Some(_),
             matrix_id: None,
             ..
-        }
-    ) {
-        let Some(cell) = retained_cell.filter(|c| {
-            objects::context_for_selection_kind(
-                model,
-                &ctx,
-                boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind::Key,
-                Some(c),
-            )
-            .is_some()
-        }) else {
-            return (None, None);
+        } = &ctx
+        else {
+            return None;
         };
-        cell.matrix_id.as_str()
-    } else {
+        let cell = retained_cell?;
+        source.project_kind(&ctx, objects::LayoutSelectionKind::Key, Some(cell))?;
+        Some(cell.matrix_id.as_str())
+    }) else {
         return (None, None);
     };
     snap.document

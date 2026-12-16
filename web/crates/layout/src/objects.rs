@@ -35,8 +35,8 @@ pub(crate) use layout_toolbar::close_layout_command_menu;
 pub use layout_toolbar::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutCommandMenu, LayoutSnapIntent,
     LayoutSnapSettings, LayoutToolbarConfig, LayoutToolbarDelete, TreeCellAnchor,
-    context_for_selection_kind, gesture_snap_inputs, layout_canvas_grid_style,
-    render_layout_tool_dock, snap_label as layout_snap_label,
+    gesture_snap_inputs, layout_canvas_grid_style, render_layout_tool_dock,
+    snap_label as layout_snap_label,
 };
 pub use matrix_inspector::{MatrixInspector, MatrixInspectorHandle, use_matrix_inspector};
 pub use matrix_preset::{MatrixPreset, SwitchOrientation, matrix_with_preset};
@@ -59,7 +59,7 @@ pub use mirrored_pair::{
 use shared_types::focus_add_object;
 pub use shared_types::{
     ScopedTreeContext, TreeContext, TreeNudgeRequest, TreeSelectRequest,
-    component_context_for_finding_part, context_for_cell, context_for_part, matrix_id_for_context,
+    component_context_for_finding_part, context_for_part, matrix_id_for_context,
     publish_layout_target, resolve_selection, stop_space_pan,
 };
 pub use workspace_state::{

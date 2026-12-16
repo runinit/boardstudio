@@ -2,8 +2,8 @@
 
 use boardstudio_web_layout_core::layout_toolbar_logic::SNAP_STEPS;
 pub use boardstudio_web_layout_core::layout_toolbar_logic::{
-    GestureSnapInputs, LayoutCanvasGridStyle, LayoutSnapIntent, context_for_selection_kind,
-    gesture_snap_inputs, layout_canvas_grid_style, snap_label,
+    GestureSnapInputs, LayoutCanvasGridStyle, LayoutSnapIntent, gesture_snap_inputs,
+    layout_canvas_grid_style, snap_label,
 };
 pub use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
 use dioxus::prelude::*;

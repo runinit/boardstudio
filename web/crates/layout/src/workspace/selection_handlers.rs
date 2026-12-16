@@ -12,8 +12,8 @@ use boardstudio_web_ui_model::{
     selection::{self, SelectionAdapter},
     state::LayoutOwnerIdentity,
     tree::{
-        LayoutSelectionKind, OwnedTreeCellAnchor, SelectionSource, context_for_selection_kind,
-        tree_cell_anchor_for_owner, update_tree_cell_anchor,
+        LayoutSelectionKind, OwnedTreeCellAnchor, SelectionSource, tree_cell_anchor_for_owner,
+        update_tree_cell_anchor,
     },
 };
 use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
@@ -48,30 +48,26 @@ pub(crate) fn use_selection_kind_handler(
         }
         selection_kind.set(kind);
         let model = runtime.model();
-        let Some(scope) = owner.scope.as_ref() else {
+        let Some((scope, selected, source)) = owner.scope.as_ref().and_then(|scope| {
+            let selected = adapter
+                .selected_context
+                .read()
+                .clone()
+                .filter(|s| s.scope == *scope)?;
+            let source = SelectionSource::for_scope(&model, scope)?;
+            source
+                .is_resolvable(&selected.context)
+                .then_some((scope, selected, source))
+        }) else {
             tree_cell_anchor.borrow_mut().take();
             return;
         };
-        let Some(selected) = adapter
-            .selected_context
-            .read()
-            .clone()
-            .filter(|selected| selected.scope == *scope)
-        else {
-            tree_cell_anchor.borrow_mut().take();
-            return;
-        };
-        if !selection::context_is_current(&model, scope, &selected.context) {
-            tree_cell_anchor.borrow_mut().take();
-            return;
-        }
         let retained = tree_cell_anchor_for_owner(&tree_cell_anchor, &owner);
-        let Some(projection) =
-            context_for_selection_kind(&model, &selected.context, kind, retained.as_ref())
+        let Some(projection) = source.project_kind(&selected.context, kind, retained.as_ref())
         else {
             return;
         };
-        if !selection::context_is_current(&model, scope, &projection.context) {
+        if !source.is_resolvable(&projection.context) {
             return;
         }
         update_tree_cell_anchor(&tree_cell_anchor, &owner, &model, Some(&projection.context));

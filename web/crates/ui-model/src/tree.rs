@@ -1131,8 +1131,6 @@ pub fn matrix_display_name(document: &ProjectDoc, matrix: &Matrix) -> String {
 mod selection;
 pub use selection::SelectionSource;
 pub(super) use selection::component_context_for_explicit_part;
-#[cfg(test)]
-pub(super) use selection::context_is_resolvable;
 pub use selection::{
     active_board_scope_matches, component_context_for_finding_part, context_for_cell,
     context_for_part, resolve_selection, selection_context_is_current,
@@ -1348,58 +1346,57 @@ impl SelectionSource<'_> {
         let (matrix, row, column) = matrix_coordinates(current)?;
         self.cell(matrix, row.unwrap_or_default(), column.unwrap_or_default())
     }
-}
 
-/// Convert an existing matrix context to the current Select mode using fresh scene membership.
-pub fn context_for_selection_kind(
-    model: &boardstudio_application::ReadModel,
-    current: &TreeContext,
-    kind: LayoutSelectionKind,
-    retained_cell: Option<&crate::state::TreeCellAnchor>,
-) -> Option<LayoutSelectionProjection> {
-    let source = SelectionSource::new(model)?;
-    if kind == LayoutSelectionKind::Part
-        && matches!(
-            current,
-            TreeContext::Component {
-                part_id: Some(_),
-                ..
+    /// Convert an existing matrix context to the current Select mode using fresh scene membership.
+    pub fn project_kind(
+        &self,
+        current: &TreeContext,
+        kind: LayoutSelectionKind,
+        retained_cell: Option<&crate::state::TreeCellAnchor>,
+    ) -> Option<LayoutSelectionProjection> {
+        if kind == LayoutSelectionKind::Part
+            && matches!(
+                current,
+                TreeContext::Component {
+                    part_id: Some(_),
+                    ..
+                }
+            )
+        {
+            let part_ids = self.resolve(current)?;
+            if part_ids.len() > 1 {
+                return None;
             }
-        )
-    {
-        let part_ids = source.resolve(current)?;
-        if part_ids.len() > 1 {
-            return None;
+            return Some(LayoutSelectionProjection {
+                context: current.clone(),
+                part_ids,
+            });
         }
-        return Some(LayoutSelectionProjection {
-            context: current.clone(),
-            part_ids,
-        });
-    }
 
-    let cell = source.selection_cell(current, retained_cell)?;
-    let context = match (kind, cell) {
-        (LayoutSelectionKind::Matrix, TreeContext::Key { matrix_id, .. }) => {
-            TreeContext::Matrix { matrix_id }
-        }
-        (LayoutSelectionKind::Row, TreeContext::Key { matrix_id, row, .. }) => {
-            TreeContext::Row { matrix_id, row }
-        }
-        (
-            LayoutSelectionKind::Column,
-            TreeContext::Key {
-                matrix_id, column, ..
-            },
-        ) => TreeContext::Column { matrix_id, column },
-        (_, key) => key,
-    };
-    let part_ids = source.resolve(&context)?;
-    let context = if kind == LayoutSelectionKind::Part {
-        part_context(context, &part_ids)?
-    } else {
-        context
-    };
-    Some(LayoutSelectionProjection { context, part_ids })
+        let cell = self.selection_cell(current, retained_cell)?;
+        let context = match (kind, cell) {
+            (LayoutSelectionKind::Matrix, TreeContext::Key { matrix_id, .. }) => {
+                TreeContext::Matrix { matrix_id }
+            }
+            (LayoutSelectionKind::Row, TreeContext::Key { matrix_id, row, .. }) => {
+                TreeContext::Row { matrix_id, row }
+            }
+            (
+                LayoutSelectionKind::Column,
+                TreeContext::Key {
+                    matrix_id, column, ..
+                },
+            ) => TreeContext::Column { matrix_id, column },
+            (_, key) => key,
+        };
+        let part_ids = self.resolve(&context)?;
+        let context = if kind == LayoutSelectionKind::Part {
+            part_context(context, &part_ids)?
+        } else {
+            context
+        };
+        Some(LayoutSelectionProjection { context, part_ids })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

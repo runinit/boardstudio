@@ -112,10 +112,6 @@ fn finite_positive(value: f64) -> Option<f64> {
     (value.is_finite() && value > 0.0).then_some(value)
 }
 
-pub use boardstudio_web_ui_model::tree::{
-    LayoutSelectionProjection, context_for_selection_kind, part_context, retained_coordinates,
-};
-
 pub const SNAP_STEPS: [(f64, &str, &str); 8] = [
     (0.0, "0", "Off"),
     (0.125, "0.125", "⅛u"),
