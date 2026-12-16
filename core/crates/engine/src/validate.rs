@@ -520,32 +520,20 @@ fn validate_enclosure_ir(doc: &ProjectDoc, findings: &mut Vec<Finding>) {
                      architecture: &crate::model::EnclosureArchitecture,
                      attachments: &crate::model::ModularAttachments,
                      exterior_profile: &crate::model::ExteriorProfileSpec| {
-        if let Err(message) = architecture.validate() {
-            push_err(
-                findings,
-                Scope::Case,
-                format!("mechanical:{owner_id}:architecture"),
-                &message,
-                &[owner_id],
-            );
-        }
-        if let Err(message) = attachments.validate() {
-            push_err(
-                findings,
-                Scope::Case,
-                format!("mechanical:{owner_id}:attachments"),
-                &message,
-                &[owner_id],
-            );
-        }
-        if let Err(message) = exterior_profile.validate() {
-            push_err(
-                findings,
-                Scope::Case,
-                format!("mechanical:{owner_id}:exterior-profile"),
-                &message,
-                &[owner_id],
-            );
+        for (suffix, result) in [
+            ("architecture", architecture.validate()),
+            ("attachments", attachments.validate()),
+            ("exterior-profile", exterior_profile.validate()),
+        ] {
+            if let Err(message) = result {
+                push_err(
+                    findings,
+                    Scope::Case,
+                    format!("mechanical:{owner_id}:{suffix}"),
+                    &message,
+                    &[owner_id],
+                );
+            }
         }
     };
     if let Some(config) = doc.mechanical.as_ref() {

@@ -303,6 +303,18 @@ fn point(node: &Node, label: &str) -> Result<Vec2, ArtifactError> {
     })
 }
 
+fn required_point(
+    node: &Node,
+    key: &str,
+    message: &str,
+    label: &str,
+) -> Result<Vec2, ArtifactError> {
+    point(
+        sexpr::child(node, key).ok_or_else(|| error(message))?,
+        label,
+    )
+}
+
 fn positive_pair(node: &Node, label: &str) -> Result<Vec2, ArtifactError> {
     let size = coordinate_pair(node, label)?;
     if size.x <= 0.0 || size.y <= 0.0 {
@@ -348,30 +360,21 @@ fn project_courtyard(
                 edges.push(flatten_arc(node)?.into_iter().map(convert).collect());
             }
             Some("fp_rect") => {
-                let a = point(
-                    sexpr::child(node, "start")
-                        .ok_or_else(|| error("Courtyard rectangle needs start"))?,
+                let a = required_point(
+                    node,
+                    "start",
+                    "Courtyard rectangle needs start",
                     "courtyard",
                 )?;
-                let b = point(
-                    sexpr::child(node, "end")
-                        .ok_or_else(|| error("Courtyard rectangle needs end"))?,
-                    "courtyard",
-                )?;
+                let b = required_point(node, "end", "Courtyard rectangle needs end", "courtyard")?;
                 let a = convert(a);
                 let b = convert(b);
                 explicit_shapes.push(sexpr::rect_corners(a, b).to_vec());
             }
             Some("fp_circle") => {
-                let c = point(
-                    sexpr::child(node, "center")
-                        .ok_or_else(|| error("Courtyard circle needs center"))?,
-                    "courtyard",
-                )?;
-                let e = point(
-                    sexpr::child(node, "end").ok_or_else(|| error("Courtyard circle needs end"))?,
-                    "courtyard",
-                )?;
+                let c =
+                    required_point(node, "center", "Courtyard circle needs center", "courtyard")?;
+                let e = required_point(node, "end", "Courtyard circle needs end", "courtyard")?;
                 let c = convert(c);
                 let e = convert(e);
                 let r = ((e.x - c.x).powi(2) + (e.y - c.y).powi(2)).sqrt();
@@ -491,15 +494,13 @@ fn primitive_extent(node: &Node) -> Result<Option<Vec2>, ArtifactError> {
                 }
             }
             Some("gr_circle") => {
-                let c = point(
-                    sexpr::child(item, "center")
-                        .ok_or_else(|| error("Custom circle needs center"))?,
+                let c = required_point(
+                    item,
+                    "center",
+                    "Custom circle needs center",
                     "custom primitive",
                 )?;
-                let e = point(
-                    sexpr::child(item, "end").ok_or_else(|| error("Custom circle needs end"))?,
-                    "custom primitive",
-                )?;
+                let e = required_point(item, "end", "Custom circle needs end", "custom primitive")?;
                 let r = distance(e, c);
                 max.x = max.x.max(c.x.abs() + r);
                 max.y = max.y.max(c.y.abs() + r);
@@ -603,13 +604,16 @@ fn bounds_from_pads_and_graphics(pads: &[Pad], root: &Node) -> Result<Vec<Vec2>,
             }
             Some("fp_arc") => points.extend(flatten_arc(node)?.into_iter().map(convert)),
             Some("fp_circle") => {
-                let c = convert(point(
-                    sexpr::child(node, "center")
-                        .ok_or_else(|| error("Graphic circle needs center"))?,
+                let c = convert(required_point(
+                    node,
+                    "center",
+                    "Graphic circle needs center",
                     "graphic",
                 )?);
-                let e = convert(point(
-                    sexpr::child(node, "end").ok_or_else(|| error("Graphic circle needs end"))?,
+                let e = convert(required_point(
+                    node,
+                    "end",
+                    "Graphic circle needs end",
                     "graphic",
                 )?);
                 let r = distance(e, c);
@@ -625,16 +629,8 @@ fn bounds_from_pads_and_graphics(pads: &[Pad], root: &Node) -> Result<Vec<Vec2>,
                 ]);
             }
             Some("fp_rect") => {
-                let a = point(
-                    sexpr::child(node, "start")
-                        .ok_or_else(|| error("Graphic rectangle needs start"))?,
-                    "graphic",
-                )?;
-                let b = point(
-                    sexpr::child(node, "end")
-                        .ok_or_else(|| error("Graphic rectangle needs end"))?,
-                    "graphic",
-                )?;
+                let a = required_point(node, "start", "Graphic rectangle needs start", "graphic")?;
+                let b = required_point(node, "end", "Graphic rectangle needs end", "graphic")?;
                 points.extend(sexpr::rect_corners(a, b).map(convert));
             }
             Some("fp_poly") => {

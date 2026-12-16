@@ -1,7 +1,7 @@
 use super::apply::{affects_outline, apply_with_ledger, validate_project_name};
 use super::preview::{changed_ids, preview_electrical_loss_findings};
 use super::scene_reuse::{
-    SettledStagger, StaggerPreview, ValidatedBoardScene, is_column_stagger,
+    SettledStagger, StaggerPreview, ValidatedBoardScene, is_column_stagger, pose_bits,
     replacement_keeps_scene, settled_outline_changes,
 };
 use super::*;
@@ -1529,14 +1529,6 @@ fn can_reuse_mirrored_outline(
         })
 }
 
-fn pose_bits(pose: Pose2) -> [u64; 3] {
-    [
-        pose.at.x.to_bits(),
-        pose.at.y.to_bits(),
-        pose.rotation.to_bits(),
-    ]
-}
-
 struct PreparedEdit {
     transaction: String,
     document: ProjectDoc,
@@ -1563,7 +1555,35 @@ mod open_regression_tests {
     //! memoized generator normalization collapses the repeated per-open
     //! footprint re-renders (Split 42: 4 generator-backed definitions).
     use super::*;
+    use crate::test_support::board;
     use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+
+    fn part(id: &str, reference: &str, definition_id: &str, pose: Pose2) -> Part {
+        Part {
+            id: id.into(),
+            reference: reference.into(),
+            definition_id: definition_id.into(),
+            pose,
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            anchor: None,
+            locked: None,
+            generator_parameters: Default::default(),
+            properties: Default::default(),
+        }
+    }
+
+    fn layout(id: &str, name: &str, matrix_ids: Vec<String>, part_ids: Vec<String>) -> Layout {
+        Layout {
+            id: id.into(),
+            name: name.into(),
+            board_id: "demo-board".into(),
+            matrix_ids,
+            part_ids,
+            mirror_link: None,
+        }
+    }
 
     fn generator_def(id: &str) -> PartDefinition {
         generators::catalogue()
@@ -1604,16 +1624,9 @@ mod open_regression_tests {
             margin: 4.0,
             operation: Operation::Add,
         });
-        doc.boards.push(Board {
-            id: "demo-board".into(),
-            name: "Main board".into(),
-            outline_ids: vec!["demo-outline".into()],
-            part_ids: vec![],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
+        let mut board = board("demo-board", "Main board");
+        board.outline_ids = vec!["demo-outline".into()];
+        doc.boards.push(board);
         if generator_backed {
             let mut config: MechanicalConfiguration = serde_json::from_value(serde_json::json!({
                 "boardId": "demo-board", "method": "printed",
@@ -1706,65 +1719,38 @@ mod open_regression_tests {
             .filter(|part| part.definition_id == SWITCH)
             .map(|part| part.pose)
             .collect();
-        doc.parts.push(Part {
-            id: "mcu-left".into(),
-            reference: "U1".into(),
-            definition_id: "generator:ceoloide/mcu_nice_nano".into(),
-            pose: Pose2 {
+        doc.parts.push(part(
+            "mcu-left",
+            "U1",
+            "generator:ceoloide/mcu_nice_nano",
+            Pose2 {
                 at: Vec2 { x: -34.5, y: 11.0 },
                 rotation: 0.0,
             },
-            side: Side::Front,
-            keycap: None,
-            outline: None,
-            anchor: None,
-            locked: None,
-            generator_parameters: Default::default(),
-            properties: Default::default(),
-        });
+        ));
         let mut extra = vec!["mcu-left".to_string()];
         for (index, pose) in switch_poses.iter().enumerate() {
             let id = format!("diode-left-{}", index + 1);
-            doc.parts.push(Part {
-                id: id.clone(),
-                reference: format!("D{}", index + 1),
-                definition_id: "generator:ceoloide/diode_tht_sod123".into(),
-                pose: Pose2 {
+            doc.parts.push(part(
+                &id,
+                &format!("D{}", index + 1),
+                "generator:ceoloide/diode_tht_sod123",
+                Pose2 {
                     at: Vec2 {
                         x: pose.at.x,
                         y: pose.at.y - 6.5,
                     },
                     rotation: pose.rotation,
                 },
-                side: Side::Front,
-                keycap: None,
-                outline: None,
-                anchor: None,
-                locked: None,
-                generator_parameters: Default::default(),
-                properties: Default::default(),
-            });
+            ));
             extra.push(id);
         }
         if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
             board.part_ids.extend(extra.iter().cloned());
         }
-        doc.layouts.push(Layout {
-            id: "left".into(),
-            name: "Left".into(),
-            board_id: "demo-board".into(),
-            matrix_ids: vec!["left-main".into()],
-            part_ids: extra,
-            mirror_link: None,
-        });
-        doc.layouts.push(Layout {
-            id: "right".into(),
-            name: "Right".into(),
-            board_id: "demo-board".into(),
-            matrix_ids: vec![],
-            part_ids: vec![],
-            mirror_link: None,
-        });
+        doc.layouts
+            .push(layout("left", "Left", vec!["left-main".into()], extra));
+        doc.layouts.push(layout("right", "Right", vec![], vec![]));
         doc.mirrored_pairs.push(MirroredPair {
             id: "right".into(),
             source: MirrorDestination::SameBoardLayout("left".into()),
@@ -1881,14 +1867,8 @@ mod open_regression_tests {
             },
         );
         let mut doc = committed.document;
-        doc.layouts.push(Layout {
-            id: "layout".into(),
-            name: "Main".into(),
-            board_id: "demo-board".into(),
-            matrix_ids: vec!["main".into()],
-            part_ids: vec![],
-            mirror_link: None,
-        });
+        doc.layouts
+            .push(layout("layout", "Main", vec!["main".into()], vec![]));
         doc.revision = 0;
         doc
     }

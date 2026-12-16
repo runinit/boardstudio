@@ -325,6 +325,7 @@ fn assembly_edits_reject_unresolved_or_misscoped_inputs() {
 #[cfg(test)]
 mod preview_electrical_loss_tests {
     use super::*;
+    use crate::test_support::board;
 
     fn document() -> ProjectDoc {
         let mut document = ProjectDoc::empty("project", "Test");
@@ -358,16 +359,10 @@ mod preview_electrical_loss_tests {
                 },
             ],
         });
-        document.boards.push(Board {
-            id: "board:one".into(),
-            name: "Right".into(),
-            outline_ids: vec![],
-            part_ids: vec!["part:one".into()],
-            net_ids: vec!["net:one".into()],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
+        let mut board = board("board:one", "Right");
+        board.part_ids = vec!["part:one".into()];
+        board.net_ids = vec!["net:one".into()];
+        document.boards.push(board);
         document
     }
 
@@ -475,19 +470,11 @@ mod matrix_protocol_tests {
 #[cfg(test)]
 mod set_wiring_mode_tests {
     use super::*;
+    use crate::test_support::board;
 
     fn document() -> ProjectDoc {
         let mut document = ProjectDoc::empty("project", "Test");
-        document.boards.push(Board {
-            id: "left".into(),
-            name: "Left".into(),
-            outline_ids: vec![],
-            part_ids: vec![],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
+        document.boards.push(board("left", "Left"));
         document
     }
 
@@ -581,19 +568,7 @@ mod mechanical_edit_engine_tests {
     use super::*;
     use crate::mechanical::change::MechanicalDimension;
     use crate::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget};
-
-    fn board() -> Board {
-        Board {
-            id: "board".into(),
-            name: "Board".into(),
-            outline_ids: vec![],
-            part_ids: vec![],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        }
-    }
+    use crate::test_support::{board, synthetic_outline};
 
     fn configuration(board_id: &str) -> MechanicalConfiguration {
         serde_json::from_value(serde_json::json!({
@@ -674,7 +649,7 @@ mod mechanical_edit_engine_tests {
         use crate::mechanical::change::PartMountingChange;
         use crate::model::*;
         let mut doc = ProjectDoc::empty("mounts", "Mounts");
-        doc.boards.push(board());
+        doc.boards.push(board("board", "Board"));
         doc.boards[0].part_ids.push("mcu".into());
         doc.definitions.push(
             serde_json::from_value(serde_json::json!({
@@ -800,7 +775,7 @@ mod mechanical_edit_engine_tests {
     fn a_no_op_mechanical_edit_keeps_revision_and_history() {
         let mut engine = CoreEngine::new();
         let mut document = ProjectDoc::empty("doc", "Fixture");
-        document.boards.push(board());
+        document.boards.push(board("board", "Board"));
         document.mechanical = Some(configuration("board"));
         open(&mut engine, document);
 
@@ -843,7 +818,7 @@ mod mechanical_edit_engine_tests {
             rotation: None,
             operation: Operation::Add,
         });
-        let mut board = board();
+        let mut board = board("board", "Board");
         board.outline_ids = vec!["outline".into()];
         document.boards.push(board);
         // Absent closure mounts are initialized by the edit.
@@ -907,11 +882,7 @@ mod mechanical_edit_engine_tests {
     /// outline-version recovery snapshot is the observable.
     #[test]
     fn pure_settings_edits_preserve_the_outline_recovery_snapshot() {
-        let mut source: ProjectDoc = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/synthetic-outline.json"
-        ))
-        .unwrap();
-        source.format_version = crate::document_format::CURRENT_VERSION;
+        let mut source = synthetic_outline();
         // Use only two authored square courtyards with a 4 mm gap. This creates
         // an independent automatic bridge pocket for the recovery contract.
         source

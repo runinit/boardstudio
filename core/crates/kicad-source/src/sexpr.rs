@@ -103,6 +103,24 @@ pub fn decoded_text(source: &str, node: &Node) -> Option<String> {
     kicad_quoted(source, span(node)).or_else(|| atom(node).map(str::to_owned))
 }
 
+/// Up to `max` hexadecimal digits after a `\u` or `\x` escape, with the count read.
+fn hex_digits(chars: &mut std::str::Chars<'_>, max: usize) -> (u32, usize) {
+    let mut value = 0u32;
+    let mut count = 0;
+    while count < max {
+        let Some(next) = chars.clone().next() else {
+            break;
+        };
+        let Some(digit) = next.to_digit(16) else {
+            break;
+        };
+        chars.next();
+        value = value * 16 + digit;
+        count += 1;
+    }
+    (value, count)
+}
+
 /// Decode the C-style escapes accepted by KiCad's DSN lexer. This deliberately
 /// operates on the raw source span because the generic CST decoder drops the
 /// slash from unknown escapes.
@@ -130,19 +148,7 @@ pub fn kicad_quoted(raw: &str, span: Span) -> Option<String> {
             'v' => out.push('\u{b}'),
             '"' | '\\' => out.push(escaped),
             'u' => {
-                let mut value = 0u32;
-                let mut count = 0;
-                while count < 4 {
-                    let Some(next) = chars.clone().next() else {
-                        break;
-                    };
-                    let Some(digit) = next.to_digit(16) else {
-                        break;
-                    };
-                    chars.next();
-                    value = value * 16 + digit;
-                    count += 1;
-                }
+                let (value, count) = hex_digits(&mut chars, 4);
                 if count == 4 {
                     if let Some(ch) = char::from_u32(value) {
                         out.push(ch);
@@ -152,19 +158,7 @@ pub fn kicad_quoted(raw: &str, span: Span) -> Option<String> {
                 }
             }
             'x' => {
-                let mut value = 0u32;
-                let mut count = 0;
-                while count < 2 {
-                    let Some(next) = chars.clone().next() else {
-                        break;
-                    };
-                    let Some(digit) = next.to_digit(16) else {
-                        break;
-                    };
-                    chars.next();
-                    value = value * 16 + digit;
-                    count += 1;
-                }
+                let (value, count) = hex_digits(&mut chars, 2);
                 if count == 0 {
                     out.push('x');
                 } else if let Some(ch) = char::from_u32(value) {

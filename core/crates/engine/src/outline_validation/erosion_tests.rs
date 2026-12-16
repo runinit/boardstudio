@@ -1,16 +1,7 @@
 use super::*;
-use crate::{CommittedScene, CoreEngine, document_format, mechanical};
-use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
-};
+use crate::test_support::{assert_same, ring, synthetic_outline, wall_thickness_edit};
+use crate::{CommittedScene, CoreEngine, mechanical};
 use boardstudio_model::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
-
-fn ring(points: &[[f64; 2]], hole: bool) -> Contour {
-    Contour {
-        points: points.iter().map(|&[x, y]| Vec2 { x, y }).collect(),
-        hole,
-    }
-}
 
 fn material() -> BoardContours {
     BoardContours {
@@ -123,11 +114,7 @@ fn slot(height: f64) -> OutlineFeature {
 }
 
 fn fabrication_fixture() -> ProjectDoc {
-    let mut doc: ProjectDoc = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/synthetic-outline.json"
-    ))
-    .unwrap();
-    doc.format_version = document_format::CURRENT_VERSION;
+    let mut doc = synthetic_outline();
     doc.matrices.clear();
     doc.layouts.clear();
     doc.parts = (0..9)
@@ -201,15 +188,6 @@ fn outline(change: OutlineChange) -> EditOperation {
             reviewed: None,
         }),
     }
-}
-
-fn assert_same(warm: &CommittedScene, full: &CommittedScene) {
-    assert_eq!(warm.scene, full.scene);
-    assert_eq!(warm.document, full.document);
-    assert_eq!(
-        serde_json::to_vec(&(&warm.scene, &warm.document)).unwrap(),
-        serde_json::to_vec(&(&full.scene, &full.document)).unwrap(),
-    );
 }
 
 fn commit(
@@ -311,18 +289,7 @@ fn active_fabrication_and_export_gate_follow_clearance_width_holes_and_history()
             .any(|marker| marker.finding_id == neck)
     );
     assert!(!narrowed.scene.board_readiness[0].pcb);
-    let wall = EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: "main".into(),
-            },
-            change: MechanicalChange::SetDimension {
-                field: MechanicalDimension::WallThickness,
-                value: 2.6,
-            },
-            mounting_hole: None,
-        }),
-    };
+    let wall = wall_thickness_edit("main", 2.6, None);
     let warm_neck = commit(&mut warm, &mut full, &narrowed, wall, true);
     assert_eq!(
         warm_neck.scene.finding_markers,

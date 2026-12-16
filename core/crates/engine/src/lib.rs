@@ -18,6 +18,7 @@ use std::sync::Mutex;
 mod outline_validation;
 mod validate;
 
+pub use boardstudio_core_kernel::geometry::part_to_world;
 use boardstudio_core_kernel::{
     case, constraints, geometry, geometry2d, hardware, inputs, matrix, outline_controls,
     outline_versions,
@@ -44,6 +45,8 @@ mod edit_tests;
 #[path = "preview.rs"]
 mod preview;
 mod scene_reuse;
+#[cfg(test)]
+mod test_support;
 
 #[derive(Debug)]
 pub struct CommittedScene {

@@ -59,16 +59,7 @@ pub(crate) fn preview_electrical_loss_findings(
                     .or_insert(&board.name);
                 boards
             });
-    let staged_registrations: BTreeSet<_> = staged
-        .boards
-        .iter()
-        .flat_map(|board| {
-            board
-                .net_ids
-                .iter()
-                .map(move |net_id| (board.id.as_str(), net_id.as_str()))
-        })
-        .collect();
+    let staged_registrations = net_registrations(staged);
 
     let mut findings = BTreeMap::new();
     for (net_id, part_id, pad_id) in accepted_pins.difference(&staged_pins) {
@@ -99,16 +90,7 @@ pub(crate) fn preview_electrical_loss_findings(
         }
     }
 
-    let accepted_registrations: BTreeSet<_> = accepted
-        .boards
-        .iter()
-        .flat_map(|board| {
-            board
-                .net_ids
-                .iter()
-                .map(move |net_id| (board.id.as_str(), net_id.as_str()))
-        })
-        .collect();
+    let accepted_registrations = net_registrations(accepted);
     for (board_id, net_id) in accepted_registrations.difference(&staged_registrations) {
         let board_name = boards.get(board_id).copied().unwrap_or(board_id);
         let net_name = accepted_nets.get(net_id).copied().unwrap_or(net_id);
@@ -125,6 +107,19 @@ pub(crate) fn preview_electrical_loss_findings(
     }
 
     findings.into_values().collect()
+}
+
+fn net_registrations(document: &ProjectDoc) -> BTreeSet<(&str, &str)> {
+    document
+        .boards
+        .iter()
+        .flat_map(|board| {
+            board
+                .net_ids
+                .iter()
+                .map(move |net_id| (board.id.as_str(), net_id.as_str()))
+        })
+        .collect()
 }
 
 pub(crate) fn preview_electrical_notice_id(kind: &str, identity: &[&str]) -> String {
