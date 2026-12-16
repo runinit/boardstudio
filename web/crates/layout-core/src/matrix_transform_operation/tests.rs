@@ -46,7 +46,7 @@ fn matrix() -> Matrix {
         ],
         "cells": [{
             "row": 1, "column": 2, "enabled": true, "definitionId": "switch", "variant": "north",
-            "offset": {"x": 6.0, "y": 7.0}, "rotation": 9.0, "assembliesLocal": true,
+            "offset": {"x": 6.0, "y": 7.0}, "rotation": 9.0,
             "assemblies": [{"id": "led", "definitionId": "led-def",
                 "offset": {"x": 1.0, "y": 0.0}, "rotation": 90.0}]
         }]
@@ -106,8 +106,6 @@ fn key_at(row: u32, column: u32, offset: Vec2, rotation: f64) -> MatrixTransform
         choices: Vec::new(),
         assemblies: Vec::new(),
         component_choices: Vec::new(),
-        mirror_target: false,
-        assemblies_local: false,
         half_exception: None,
         row,
         column,
@@ -121,19 +119,6 @@ fn key_at(row: u32, column: u32, offset: Vec2, rotation: f64) -> MatrixTransform
 /// The fixture's edited key (row 1, column 2) as the Inspector projects it.
 fn key_fields() -> MatrixTransformFields {
     key_at(1, 2, v(6.0, 7.0), 9.0)
-}
-
-fn paired_key_fields(target: bool, local: bool) -> MatrixTransformFields {
-    let mut fields = key_fields();
-    if let MatrixTransformFields::Key {
-        mirror_target,
-        assemblies_local,
-        ..
-    } = &mut fields
-    {
-        (*mirror_target, *assemblies_local) = (target, local);
-    }
-    fields
 }
 
 fn build(
@@ -708,7 +693,6 @@ fn key_edits_preserve_cell_and_assembly_identity() {
             assert_eq!(cell.definition_id.as_deref(), Some("switch"));
             assert_eq!(cell.variant.as_deref(), Some("north"));
             assert_eq!(cell.assemblies, matrix.cells[0].assemblies);
-            assert_eq!(cell.assemblies_local, Some(true));
         }
     }
 
@@ -742,7 +726,6 @@ fn key_edits_preserve_cell_and_assembly_identity() {
             offset: None,
             rotation: None,
             assemblies: Vec::new(),
-            assemblies_local: None,
         };
 
         // Bulk disable updates existing cells, appends missing ones once, and keeps metadata.
@@ -791,7 +774,7 @@ fn key_edits_preserve_cell_and_assembly_identity() {
 }
 
 #[test]
-fn attached_component_and_linked_assembly_edits_stay_scoped() {
+fn attached_and_assembly_edits_apply_to_edited_key() {
     // attached components replace and remove by id
     {
         let mut matrix = matrix();
@@ -819,56 +802,28 @@ fn attached_component_and_linked_assembly_edits_stay_scoped() {
         );
     }
 
-    // assembly edits localize only a changed linked target key
-    // Only a linked mirror target keeps a changed assembly local to its key; the canonical half
-    // keeps sharing, an unchanged edit never localizes, and Use mirrored clears only the flag.
+    // assembly and attached edits apply to the edited key, creating its cell when absent
     {
-        use MatrixTransformField::{KeyAssembliesLocal, KeyAssembly, KeyAttached};
-        use MatrixTransformValue::{Attached, Bool, Text};
-        let mut shared = matrix();
-        shared.cells[0].assemblies_local = None;
-        let mut unchanged = shared.clone();
-        unchanged.cells[0].variant = Some("switch".into());
+        use MatrixTransformField::{KeyAssembly, KeyAttached};
+        use MatrixTransformValue::{Attached, Text};
+        let shared = matrix();
         let mut created = shared.clone();
         created.cells.clear();
         let led = |definition: &str| Attached(vec![("led".into(), definition.into())]);
         let alt = || Text("alt-switch".into());
-        let local = |matrix: &Matrix, target, field, value| {
-            edited_cell(matrix, &paired_key_fields(target, false), field, value).assemblies_local
-        };
 
-        // The canonical half keeps sharing.
-        let attached = edited_cell(
-            &shared,
-            &paired_key_fields(false, false),
-            KeyAttached,
-            led("led-b"),
-        );
+        let attached = edited_cell(&shared, &key_fields(), KeyAttached, led("led-b"));
         assert_eq!(attached.assemblies[0].definition_id, "led-b");
-        assert_eq!(attached.assemblies_local, None);
-        assert_eq!(local(&shared, false, KeyAssembly, alt()), None);
-        // A changed edit on a linked target key, or a new cell there, makes it local.
-        assert_eq!(local(&shared, true, KeyAttached, led("led-b")), Some(true));
-        assert_eq!(local(&shared, true, KeyAssembly, alt()), Some(true));
-        assert_eq!(local(&created, true, KeyAssembly, alt()), Some(true));
-        // An unchanged assembly does not localize a linked target key.
-        assert_eq!(
-            local(&unchanged, true, KeyAssembly, Text("switch".into())),
-            None
-        );
-        assert_eq!(local(&unchanged, true, KeyAttached, led("led-def")), None);
+        assert_eq!(attached.definition_id, shared.cells[0].definition_id);
 
-        // Use mirrored components clears the local flag only.
-        let matrix = matrix();
-        let cell = edited_cell(
-            &matrix,
-            &paired_key_fields(true, true),
-            KeyAssembliesLocal,
-            Bool(false),
-        );
-        assert_eq!(cell.assemblies_local, Some(false));
-        assert_eq!(cell.assemblies, matrix.cells[0].assemblies);
-        assert_eq!(cell.definition_id, matrix.cells[0].definition_id);
+        let assembled = edited_cell(&shared, &key_fields(), KeyAssembly, alt());
+        assert_eq!(assembled.definition_id.as_deref(), Some("alt-switch"));
+        assert_eq!(assembled.variant.as_deref(), Some("alt-switch"));
+        assert_eq!(assembled.assemblies, shared.cells[0].assemblies);
+
+        let created_cell = edited_cell(&created, &key_fields(), KeyAssembly, alt());
+        assert_eq!(created_cell.definition_id.as_deref(), Some("alt-switch"));
+        assert_eq!(created_cell.variant.as_deref(), Some("alt-switch"));
     }
 }
 

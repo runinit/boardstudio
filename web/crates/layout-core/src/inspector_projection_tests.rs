@@ -37,7 +37,6 @@ fn component_matrix(columns: u32) -> Matrix {
                 offset: None,
                 rotation: None,
                 assemblies: vec![],
-                assemblies_local: None,
             })
             .collect(),
     }

@@ -327,7 +327,6 @@ pub fn prepare_matrix(
                 offset: None,
                 rotation: Some(0.0),
                 assemblies,
-                assemblies_local: Some(true),
             });
         }
     }

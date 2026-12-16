@@ -81,7 +81,6 @@ pub fn matrix_with_preset(
             cell.enabled = old.is_none_or(|cell| cell.enabled);
             cell.offset = old.and_then(|cell| cell.offset);
             cell.rotation = Some(next_rotation);
-            cell.assemblies_local = Some(true);
             if let Some(old) = old {
                 cell.assemblies.extend(
                     old.assemblies
@@ -229,7 +228,6 @@ pub fn resize(matrix: &Matrix, rows: u32, columns: u32) -> Result<Matrix, String
                 offset: None,
                 rotation,
                 assemblies: assemblies.clone(),
-                assemblies_local: template.assemblies_local,
             });
         }
     }
@@ -374,8 +372,7 @@ mod tests {
                     "assemblies": [
                         { "id": "diode", "definitionId": "d1", "offset": { "x": 0.0, "y": 0.0 } },
                         { "id": "custom_mount", "definitionId": "c1", "offset": { "x": 1.0, "y": 0.0 } }
-                    ],
-                    "assembliesLocal": true
+                    ]
                 },
                 {
                     "row": 1,

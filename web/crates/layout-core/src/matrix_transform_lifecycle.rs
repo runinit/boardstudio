@@ -356,7 +356,6 @@ mod selection_retention_tests {
             offset: None,
             rotation: None,
             assemblies: vec![],
-            assemblies_local: None,
         });
         let _ = runtime.commit_with("test fixed command", |_| {
             Resolution::submit_with_transaction_id(

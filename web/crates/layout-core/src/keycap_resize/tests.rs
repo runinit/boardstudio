@@ -80,7 +80,6 @@ fn matrix() -> Matrix {
                 offset: None,
                 rotation: None,
                 assemblies: vec![],
-                assemblies_local: None,
             })
             .collect(),
     }
@@ -426,7 +425,6 @@ fn tall_column_matrix(assemblies: bool) -> Matrix {
             } else {
                 Vec::new()
             },
-            assemblies_local: None,
         })
         .collect();
     matrix

@@ -136,7 +136,6 @@ mod tests {
                     rotation: Some(15.0),
                     side: None,
                 }],
-                assemblies_local: None,
             }],
         }
     }

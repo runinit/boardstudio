@@ -134,12 +134,6 @@ pub struct MatrixCell {
     pub rotation: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assemblies: Vec<MatrixAssembly>,
-    #[serde(
-        rename = "assembliesLocal",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub assemblies_local: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

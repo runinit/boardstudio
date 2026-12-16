@@ -40,7 +40,6 @@ fn selected_key_application_uses_set_matrix_and_preserves_other_cell_fields() {
             offset: Some(Vec2 { x: 0.5, y: -0.5 }),
             rotation: Some(12.0),
             assemblies: vec![],
-            assemblies_local: Some(true),
         }],
     });
     let scope = Scope {
@@ -80,7 +79,6 @@ fn selected_key_application_uses_set_matrix_and_preserves_other_cell_fields() {
     assert_eq!(cell.variant.as_deref(), Some("existing-variant"));
     assert_eq!(cell.offset, Some(Vec2 { x: 0.5, y: -0.5 }));
     assert_eq!(cell.rotation, Some(12.0));
-    assert_eq!(cell.assemblies_local, Some(true));
     assert_eq!(cell.assemblies[0].id, "library-imported-reset-switch-1");
     assert_eq!(accepted, original);
 

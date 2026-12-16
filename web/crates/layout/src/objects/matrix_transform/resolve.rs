@@ -222,8 +222,6 @@ pub(super) fn transform_fields(
                 definition_id: def_id,
                 assemblies,
                 component_choices,
-                mirror_target: derived_matrix(doc, &matrix.id).is_some(),
-                assemblies_local: cell.and_then(|c| c.assemblies_local).unwrap_or(false),
                 offset: cell.and_then(|c| c.offset).unwrap_or(z),
                 rotation: cell.and_then(|c| c.rotation).unwrap_or(0.0),
                 shift: cell.and_then(|c| c.shift).unwrap_or(z),
@@ -285,13 +283,12 @@ mod tests {
                 offset: None,
                 rotation: None,
                 assemblies: vec![],
-                assemblies_local: None,
             }],
         }
     }
 
     #[test]
-    fn mirror_y_lock_and_mirror_target_follow_canonical_mirrored_pairs() {
+    fn mirror_y_lock_follows_canonical_mirrored_pairs() {
         let mut initial = ProjectDoc::empty("doc", "Doc");
         initial.boards.push(Board {
             id: "board".into(),
@@ -448,47 +445,6 @@ mod tests {
                 ..
             }
         ));
-        let derived_key = transform_fields(
-            &resolved,
-            &reopened.scene.matrix_scenes,
-            "board",
-            &TreeContext::Key {
-                matrix_id: derived_id.clone(),
-                row: 0,
-                column: 0,
-            },
-            derived_m,
-            &[],
-        )
-        .unwrap();
-        assert!(matches!(
-            derived_key,
-            MatrixTransformFields::Key {
-                mirror_target: true,
-                ..
-            }
-        ));
-        let source_key = transform_fields(
-            &resolved,
-            &reopened.scene.matrix_scenes,
-            "board",
-            &TreeContext::Key {
-                matrix_id: "m-left".into(),
-                row: 0,
-                column: 0,
-            },
-            m_left,
-            &[],
-        )
-        .unwrap();
-        assert!(matches!(
-            source_key,
-            MatrixTransformFields::Key {
-                mirror_target: false,
-                ..
-            }
-        ));
-
         let unlinked = engine
             .commit_edit(EditCommand {
                 base_revision: reopened.document.revision,

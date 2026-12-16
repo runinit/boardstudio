@@ -208,7 +208,6 @@ pub(crate) mod fixture {
             offset: None,
             rotation: None,
             assemblies: vec![],
-            assemblies_local: None,
         }
     }
 

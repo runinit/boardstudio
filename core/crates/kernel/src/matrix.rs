@@ -131,7 +131,6 @@ pub fn default_cell(row: u32, column: u32) -> MatrixCell {
         offset: None,
         rotation: None,
         assemblies: vec![],
-        assemblies_local: None,
     }
 }
 
@@ -994,7 +993,6 @@ mod projection_tests {
                 offset: Some(Vec2 { x: 2.0, y: -1.0 }),
                 rotation: Some(7.0),
                 assemblies: vec![],
-                assemblies_local: None,
             }],
         }
     }

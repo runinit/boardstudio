@@ -340,7 +340,6 @@ fn aggregate_follow_filters_the_completed_candidate() {
         offset: Some(Vec2 { x: 1.0, y: 40.0 }),
         rotation: Some(60.0),
         assemblies: vec![],
-        assemblies_local: None,
     }]);
     let mut anchor = average_anchor(vec![part("main", 0, 0), part("main", 0, 1)]);
     anchor.follow = Follow {

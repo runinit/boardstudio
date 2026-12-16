@@ -582,7 +582,6 @@ fn unlink_preserves_local_matrix_key_pose_across_settlement_undo_and_redo() {
                         offset: None,
                         rotation: None,
                         assemblies: vec![],
-                        assemblies_local: None,
                     }],
                 },
                 definitions: None,

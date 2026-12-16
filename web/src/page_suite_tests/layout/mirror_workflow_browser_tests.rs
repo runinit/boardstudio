@@ -80,7 +80,6 @@ fn paired_and_free_document() -> (ProjectDoc, String) {
             offset: None,
             rotation: None,
             assemblies: vec![],
-            assemblies_local: None,
         }],
     };
 

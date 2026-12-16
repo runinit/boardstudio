@@ -102,7 +102,6 @@ fn fixture() -> ProjectDoc {
                 rotation: None,
                 side: None,
             }],
-            assemblies_local: None,
         }],
     });
     let mut led = document.parts[0].clone();

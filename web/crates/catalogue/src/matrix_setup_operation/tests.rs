@@ -149,7 +149,6 @@ fn matrix_setup_maps_every_reference_preset_into_owned_definition_snapshots_and_
     assert_eq!(prepared.matrix.cells.len(), 2);
     assert_eq!(prepared.definitions.len(), 3);
     assert_eq!(prepared.definitions[0].id, prepared.matrix.definition_id);
-    assert_eq!(prepared.matrix.cells[0].assemblies_local, Some(true));
     assert_eq!(
         prepared.matrix.cells[0]
             .assemblies

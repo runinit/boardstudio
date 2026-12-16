@@ -309,7 +309,6 @@ fn demo_diode_cells(rows: u32, columns: u32, diode_def_id: &str) -> Vec<MatrixCe
                     rotation: None,
                     side: Some(Side::Front),
                 }],
-                assemblies_local: None,
             })
         })
         .collect()

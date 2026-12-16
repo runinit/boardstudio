@@ -497,7 +497,6 @@ async fn prepare_placement(
                 offset: None,
                 rotation: Some(0.0),
                 assemblies: vec![],
-                assemblies_local: Some(true),
             };
             let seed = Matrix {
                 id: mid.clone(),

@@ -208,7 +208,6 @@ fn linked_partner_parts_excludes_mirrored_pair_counterparts_and_keeps_unpaired()
                         offset: None,
                         rotation: None,
                         assemblies: vec![],
-                        assemblies_local: None,
                     }],
                 },
                 definitions: None,

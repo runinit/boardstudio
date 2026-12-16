@@ -179,7 +179,6 @@ pub(crate) mod tests {
                     offset: None,
                     rotation: None,
                     assemblies: vec![],
-                    assemblies_local: None,
                 })
                 .into(),
         });

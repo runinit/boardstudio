@@ -27,7 +27,6 @@ fn update_cell(
             offset: None,
             rotation: None,
             assemblies: Vec::new(),
-            assemblies_local: None,
         };
         update(&mut cell);
         matrix.cells.push(cell);
@@ -54,23 +53,15 @@ fn edit_cell(
     })
 }
 
-/// Only a linked mirror target keeps an assembly edit local to its key, like the reference
-/// Workbench; edits on the canonical half must keep propagating to the paired half.
 pub(super) fn set_cell_assembly(
     matrix: &Matrix,
     row: u32,
     column: u32,
     definition_id: String,
-    mirror_target: bool,
 ) -> EditOperation {
     edit_cell(matrix, row, column, true, |cell| {
-        let changed = cell.definition_id.as_deref() != Some(definition_id.as_str())
-            || cell.variant.as_deref() != Some(definition_id.as_str());
         cell.definition_id = Some(definition_id.clone());
         cell.variant = Some(definition_id);
-        if changed && mirror_target {
-            cell.assemblies_local = Some(true);
-        }
     })
 }
 
@@ -79,7 +70,6 @@ pub(super) fn set_cell_attached(
     row: u32,
     column: u32,
     attached: &[(String, String)],
-    mirror_target: bool,
 ) -> EditOperation {
     edit_cell(matrix, row, column, false, |cell| {
         let assemblies: Vec<_> = cell
@@ -96,21 +86,7 @@ pub(super) fn set_cell_attached(
                     })
             })
             .collect();
-        if mirror_target && assemblies != cell.assemblies {
-            cell.assemblies_local = Some(true);
-        }
         cell.assemblies = assemblies;
-    })
-}
-
-pub(super) fn set_cell_assemblies_local(
-    matrix: &Matrix,
-    row: u32,
-    column: u32,
-    local: bool,
-) -> EditOperation {
-    edit_cell(matrix, row, column, false, |cell| {
-        cell.assemblies_local = Some(local);
     })
 }
 

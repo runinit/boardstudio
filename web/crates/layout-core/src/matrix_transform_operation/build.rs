@@ -58,7 +58,6 @@ pub fn build_operation(
             column,
             offset,
             shift,
-            mirror_target,
             half_exception,
             ..
         } => key::build_key_operation(
@@ -68,7 +67,6 @@ pub fn build_operation(
                 column: *column,
                 offset: *offset,
                 shift: *shift,
-                mirror_target: *mirror_target,
                 half_exception: half_exception.as_ref(),
             },
             field,

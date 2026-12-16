@@ -900,7 +900,6 @@ fn rotated_pair_projects_matrix_rotation_and_companion_reflection() {
                 rotation: Some(25.0),
                 side: Some(Side::Back),
             }],
-            assemblies_local: None,
         }],
     });
     doc.layouts[0].part_ids.clear();

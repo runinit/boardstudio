@@ -96,7 +96,6 @@ pub fn matrix_with_assembly(
                     previous.and_then(|cell| cell.rotation).unwrap_or(0.0) + primary_rotation,
                 ),
                 assemblies: assemblies.clone(),
-                assemblies_local: Some(true),
             });
         }
     }

@@ -1,7 +1,4 @@
-use super::cells::{
-    set_cell_assemblies_local, set_cell_assembly, set_cell_attached, set_cell_transform,
-    set_cells_enabled,
-};
+use super::cells::{set_cell_assembly, set_cell_attached, set_cell_transform, set_cells_enabled};
 use crate::matrix_transform_operation::fields::{
     KeyHalfException, MatrixTransformField, MatrixTransformValue,
 };
@@ -18,7 +15,6 @@ pub(super) struct KeyContext<'a> {
     pub(super) column: u32,
     pub(super) offset: Vec2,
     pub(super) shift: Vec2,
-    pub(super) mirror_target: bool,
     pub(super) half_exception: Option<&'a KeyHalfException>,
 }
 
@@ -33,7 +29,6 @@ pub(super) fn build_key_operation(
         column,
         offset,
         shift,
-        mirror_target,
         half_exception,
     } = key;
     use MatrixTransformField as Field;
@@ -65,22 +60,11 @@ pub(super) fn build_key_operation(
         (Field::KeyTransformReset, Value::CellTransform { offset, rotation }) => {
             transform(offset, Some(rotation))
         }
-        (Field::KeyAttached, Value::Attached(next_list)) => Ok(set_cell_attached(
-            matrix,
-            row,
-            column,
-            &next_list,
-            mirror_target,
-        )),
-        (Field::KeyAssembly, Value::Text(definition_id)) => Ok(set_cell_assembly(
-            matrix,
-            row,
-            column,
-            definition_id,
-            mirror_target,
-        )),
-        (Field::KeyAssembliesLocal, Value::Bool(local)) => {
-            Ok(set_cell_assemblies_local(matrix, row, column, local))
+        (Field::KeyAttached, Value::Attached(next_list)) => {
+            Ok(set_cell_attached(matrix, row, column, &next_list))
+        }
+        (Field::KeyAssembly, Value::Text(definition_id)) => {
+            Ok(set_cell_assembly(matrix, row, column, definition_id))
         }
         (Field::KeyEnabled, Value::Bool(enabled)) => {
             Ok(set_cells_enabled(matrix, &[(row, column)], enabled))

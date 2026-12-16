@@ -116,7 +116,6 @@ pub(super) fn set_cell_offset(matrix: &mut Matrix, row: u32, column: u32, offset
             offset: Some(offset),
             rotation: None,
             assemblies: vec![],
-            assemblies_local: None,
         });
     }
 }

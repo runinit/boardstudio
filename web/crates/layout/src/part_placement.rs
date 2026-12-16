@@ -257,7 +257,6 @@ pub fn selected_key_component_operation(
             offset: None,
             rotation: None,
             assemblies: Vec::new(),
-            assemblies_local: None,
         });
     cell.enabled = true;
     if matches!(definition.kind, PartKind::Switch) || matrix_input_available(definition) {

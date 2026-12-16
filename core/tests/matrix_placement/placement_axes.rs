@@ -225,7 +225,6 @@ fn changed_ids_are_precise() {
             rotation: None,
             side: None,
         }],
-        assemblies_local: None,
     }];
     let (_, doc) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
     let (reply, _) = commit_edit(&mut engine, &doc, stagger(1, 2.0));

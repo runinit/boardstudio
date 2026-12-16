@@ -225,8 +225,6 @@ fn render_key_section(mut ctx: SectionCtx<'_>, fields: &MatrixTransformFields) -
         shift,
         bend,
         half_exception,
-        mirror_target,
-        assemblies_local,
         assemblies,
         component_choices,
         ..
@@ -254,7 +252,6 @@ fn render_key_section(mut ctx: SectionCtx<'_>, fields: &MatrixTransformFields) -
             }
             {number(ctx.controller, Field::KeyBend, "Bend", "°", *bend, ctx.error)}
             SelectField::<String> { label: "Key assembly", value: definition_id.clone(), options: choices.clone(), on_commit: move |n| ctx.error.set(edit.edit(Field::KeyAssembly, Value::Text(n)).err()) }
-            if *mirror_target && *assemblies_local { {action(ctx.controller, Field::KeyAssembliesLocal, "Use mirrored components", Value::Bool(false), ctx.error)} }
             for (index, (id, def)) in assemblies.iter().enumerate() {
                 div { key: "{id}", class: "grid gap-1.5",
                     SelectField::<String> {

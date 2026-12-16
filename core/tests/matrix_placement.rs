@@ -138,7 +138,6 @@ fn companion_matrix() -> Matrix {
                 side: None,
             },
         ],
-        assemblies_local: None,
     }];
     matrix
 }
