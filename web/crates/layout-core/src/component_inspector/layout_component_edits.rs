@@ -444,65 +444,43 @@ pub fn remove_constraint_resolver(part_id: String, constraint_id: String) -> Edi
 
 pub use super::mirrored_half_state_resolver;
 
-/// Ticket 13: the shared guard for part anchor edits: the part still exists
-/// and still carries an anchor (Pick also anchors a detached part, so it
-/// skips the anchor check).
-fn anchor_guard(
-    accepted: &AcceptedSnapshot,
-    part_id: &str,
+/// Each operation is one Undo entry. Follow changes and detaching preserve the pose.
+/// Picking a key can attach a detached part. All other anchor edits need a live anchor.
+fn anchor_resolver(
+    label: &'static str,
+    part_id: String,
     needs_anchor: bool,
-) -> Option<Resolution> {
-    let document = &accepted.document;
-    let Some(part) = part_of(document, part_id) else {
-        return Some(Resolution::Retire("The part no longer exists.".into()));
-    };
-    if part.locked == Some(true) {
-        return Some(Resolution::Retire("This part is locked.".into()));
-    }
-    if needs_anchor && part.anchor.is_none() {
-        return Some(Resolution::Retire("The part is no longer anchored.".into()));
-    }
-    driven_retire(document, part_id)
+    operation: impl Fn(String) -> EditOperation + 'static,
+) -> EditResolver {
+    EditResolver::new(label, move |accepted| {
+        let document = &accepted.document;
+        let Some(part) = part_of(document, &part_id) else {
+            return Resolution::Retire("The part no longer exists.".into());
+        };
+        if part.locked == Some(true) {
+            return Resolution::Retire("This part is locked.".into());
+        }
+        if needs_anchor && part.anchor.is_none() {
+            return Resolution::Retire("The part is no longer anchored.".into());
+        }
+        driven_retire(document, &part_id)
+            .unwrap_or_else(|| commit(operation(part_id.clone()), vec![part_id.clone()]))
+    })
 }
 
-/// Ticket 13: edit one carried or local anchor value in one Undo entry via
-/// SetPartAnchorValues.
 pub fn part_anchor_value_resolver(part_id: String, change: PartAnchorValueChange) -> EditResolver {
-    EditResolver::new(
-        "layout-part-anchor-value",
-        move |accepted: &AcceptedSnapshot| {
-            if let Some(resolution) = anchor_guard(accepted, &part_id, true) {
-                return resolution;
-            }
-            commit(
-                EditOperation::SetPartAnchorValues {
-                    part_id: part_id.clone(),
-                    change: change.clone(),
-                },
-                vec![part_id.clone()],
-            )
-        },
-    )
+    anchor_resolver("layout-part-anchor-value", part_id, true, move |part_id| {
+        EditOperation::SetPartAnchorValues {
+            part_id,
+            change: change.clone(),
+        }
+    })
 }
 
-/// Ticket 13: change the Follow subset in one Undo entry via
-/// SetPartAnchorFollow, keeping the pose.
 pub fn part_anchor_follow_resolver(part_id: String, follow: Follow) -> EditResolver {
-    EditResolver::new(
-        "layout-part-anchor-follow",
-        move |accepted: &AcceptedSnapshot| {
-            if let Some(resolution) = anchor_guard(accepted, &part_id, true) {
-                return resolution;
-            }
-            commit(
-                EditOperation::SetPartAnchorFollow {
-                    part_id: part_id.clone(),
-                    follow,
-                },
-                vec![part_id.clone()],
-            )
-        },
-    )
+    anchor_resolver("layout-part-anchor-follow", part_id, true, move |part_id| {
+        EditOperation::SetPartAnchorFollow { part_id, follow }
+    })
 }
 
 /// Ticket 13, retarget rule 04: retarget the anchor key (or anchor a
@@ -515,51 +493,24 @@ pub fn part_anchor_pick_resolver(
     column: u32,
     follow: Follow,
 ) -> EditResolver {
-    EditResolver::new(
-        "layout-part-anchor-pick",
-        move |accepted: &AcceptedSnapshot| {
-            if let Some(resolution) = anchor_guard(accepted, &part_id, false) {
-                return resolution;
-            }
-            commit(
-                EditOperation::SetPartAnchor {
-                    part_id: part_id.clone(),
-                    anchor: boardstudio_model::model::PartAnchor {
-                        matrix_id: matrix_id.clone(),
-                        row,
-                        column,
-                        follow,
-                        spread: 0.0,
-                        stagger: 0.0,
-                        splay: 0.0,
-                        offset: Vec2::default(),
-                        rotation: 0.0,
-                        edge: None,
-                    },
-                },
-                vec![part_id.clone()],
-            )
-        },
-    )
+    anchor_resolver("layout-part-anchor-pick", part_id, false, move |part_id| {
+        EditOperation::SetPartAnchor {
+            part_id,
+            anchor: boardstudio_model::model::PartAnchor {
+                matrix_id: matrix_id.clone(),
+                row,
+                column,
+                follow,
+                ..Default::default()
+            },
+        }
+    })
 }
 
-/// Ticket 13: detach the anchor in one Undo entry via DetachPartAnchor,
-/// keeping the pose.
 pub fn part_anchor_detach_resolver(part_id: String) -> EditResolver {
-    EditResolver::new(
-        "layout-part-anchor-detach",
-        move |accepted: &AcceptedSnapshot| {
-            if let Some(resolution) = anchor_guard(accepted, &part_id, true) {
-                return resolution;
-            }
-            commit(
-                EditOperation::DetachPartAnchor {
-                    part_id: part_id.clone(),
-                },
-                vec![part_id.clone()],
-            )
-        },
-    )
+    anchor_resolver("layout-part-anchor-detach", part_id, true, |part_id| {
+        EditOperation::DetachPartAnchor { part_id }
+    })
 }
 
 pub fn companion_placement_resolver(
@@ -711,6 +662,17 @@ mod tests {
 
     #[test]
     fn locked_driven_or_departed_parts_retire_position_and_nudge_edits() {
+        let pick = part_anchor_pick_resolver("b".into(), "keys".into(), 2, 3, Follow::default());
+        let detached = snapshot(two_parts());
+        assert!(retired(
+            part_anchor_detach_resolver("b".into()).resolve(&detached)
+        ));
+        let Resolution::Submit(command) = pick.resolve(&detached) else {
+            panic!("pick can attach a detached part")
+        };
+        assert!(
+            matches!(command.operation, EditOperation::SetPartAnchor { part_id, anchor } if part_id == "b" && anchor.matrix_id == "keys" && (anchor.row, anchor.column) == (2, 3))
+        );
         let mut locked = two_parts();
         locked.parts[1].locked = Some(true);
         let mut driven = two_parts();
@@ -726,6 +688,10 @@ mod tests {
         let step = Vec2 { x: 1.0, y: 0.0 };
         for (label, document) in [("locked", locked), ("driven", driven)] {
             let snapshot = snapshot(document);
+            assert!(
+                retired(pick.resolve(&snapshot)),
+                "{label} part blocks anchor pick"
+            );
             let part_ids = || vec!["a".to_owned(), "b".to_owned()];
             assert!(
                 retired(nudge_resolver(part_ids(), "board".into(), step).resolve(&snapshot)),
