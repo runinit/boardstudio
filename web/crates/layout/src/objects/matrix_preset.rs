@@ -168,24 +168,31 @@ fn variant_recovery_only_reopens_the_original_for_its_own_copy() {
             SwitchOrientation::South,
         )
     };
-    assert!(block_on(duplicate(&scope)).is_err());
+    let interrupt = |source, action: fn(&Rc<Runtime>)| {
+        runtime.hold_next_save();
+        let mut pending = std::pin::pin!(duplicate(source));
+        assert!(
+            pending
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert!(runtime.save_entered());
+        action(&runtime);
+        let current = runtime.scope().unwrap();
+        runtime.release_save();
+        let error = block_on(pending).unwrap_err();
+        (current, error)
+    };
+    // A rejected import never replaces the variant. Its missing matrix must still
+    // reach preset application and recover the saved original.
+    let (_, error) = interrupt(&scope, |rt| rt.import_project_bytes(vec![0]));
+    assert!(error.contains("reopened the saved original"), "{error}");
     let reopened = runtime.scope().unwrap();
     assert_eq!(reopened.document_id, scope.document_id);
     assert_ne!(reopened.session_epoch, scope.session_epoch);
 
-    runtime.hold_next_save();
-    let mut pending = std::pin::pin!(duplicate(&reopened));
-    assert!(
-        pending
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
-    assert!(runtime.save_entered());
-    open_board_document(&runtime, "newer", 0, false);
-    let newer = runtime.scope().unwrap();
-    runtime.release_save();
-    assert!(block_on(pending).is_err());
+    let (newer, _) = interrupt(&reopened, |rt| open_board_document(rt, "newer", 0, false));
     assert_eq!(runtime.scope().unwrap(), newer);
     assert!(block_on(duplicate(&reopened)).is_err());
     assert_eq!(runtime.scope().unwrap(), newer);

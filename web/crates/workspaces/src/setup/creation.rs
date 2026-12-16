@@ -33,7 +33,8 @@ pub fn use_keyboard_creation(
         pending.set(true);
         spawn(async move {
             match open.await {
-                Ok(saved) => project_created.set(Some(SetupGuideRequest {
+                Ok(None) => {}
+                Ok(Some(saved)) => project_created.set(Some(SetupGuideRequest {
                     project_id: saved.document.id.clone(),
                     request_id: saved.document.id.clone(),
                     start_at_project: true,

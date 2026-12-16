@@ -35,11 +35,16 @@ fn new_keyboard() -> Result<ProjectDoc, String> {
 impl Runtime {
     pub fn create_new_keyboard(
         self: Rc<Self>,
-    ) -> Result<impl Future<Output = Result<AcceptedSnapshot, String>>, String> {
+    ) -> Result<impl Future<Output = Result<Option<AcceptedSnapshot>, String>>, String> {
         let sequence = self.storage.begin_open()?;
         let document = new_keyboard()?;
         self.confirm_project_replacement(&document)?;
-        Ok(self.start_open(document, sequence))
+        let open = self.clone().start_open(document);
+        Ok(async move {
+            let saved = open.await?;
+            // Later Library actions suppress the guide, even if they never submit a replacement.
+            Ok((self.storage.open_sequence.get() == sequence).then_some(saved))
+        })
     }
 
     pub fn open_demo_copy(self: &Rc<Self>, mut document: ProjectDoc) -> Result<(), String> {
@@ -61,9 +66,9 @@ impl Runtime {
     fn start_open(
         self: Rc<Self>,
         document: ProjectDoc,
-        sequence: u64,
     ) -> impl Future<Output = Result<AcceptedSnapshot, String>> {
         let id = document.id.clone();
+        let epoch = self.session.borrow().next_open_epoch();
         let operation = self.operation();
         let outcome = self.operation_outcomes.observe(operation);
         self.submit_open(operation, document);
@@ -82,16 +87,25 @@ impl Runtime {
                 }
                 _ => return Err("The keyboard could not be opened. Try again.".into()),
             }
-            self.with_model(|model| {
-                let saved = model.accepted.as_ref()?;
-                let revision = saved.document.revision;
-                (self.storage.open_sequence.get() == sequence
-                    && saved.document.id == id
-                    && model.lifecycle == Lifecycle::Ready
-                    && model.durability == Durability::Saved { revision })
-                .then(|| saved.clone())
-            })
-            .ok_or_else(|| "The keyboard changed or closed before it could open. Try again.".into())
+            // The request sequence guards loads before submission. Only an admitted
+            // replacement can supersede a saved variant while its caller awaits delivery.
+            let session = self.session.borrow();
+            let model = session.read_model();
+            model
+                .accepted
+                .as_ref()
+                .filter(|saved| {
+                    let revision = saved.document.revision;
+                    !session.has_pending_open()
+                        && saved.session_epoch == epoch
+                        && saved.document.id == id
+                        && model.lifecycle == Lifecycle::Ready
+                        && model.durability == Durability::Saved { revision }
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    "The keyboard changed or closed before it could open. Try again.".into()
+                })
         }
     }
 
@@ -99,17 +113,16 @@ impl Runtime {
         self: &Rc<Self>,
         document: ProjectDoc,
     ) -> Result<AcceptedSnapshot, String> {
-        self.open_replacement(document, self.storage.begin_open()?)
-            .await
+        self.storage.begin_open()?;
+        self.open_replacement(document).await
     }
 
     async fn open_replacement(
         self: &Rc<Self>,
         document: ProjectDoc,
-        sequence: u64,
     ) -> Result<AcceptedSnapshot, String> {
         use std::{pin::pin, task::Poll};
-        let mut open = pin!(self.clone().start_open(document, sequence));
+        let mut open = pin!(self.clone().start_open(document));
         let mut deadline = pin!(platform::sleep(30_000));
         std::future::poll_fn(|cx| {
             if let Poll::Ready(result) = open.as_mut().poll(cx) {
@@ -124,7 +137,7 @@ impl Runtime {
     }
 
     pub async fn delete_saved_project(self: &Rc<Self>, project_id: String) -> Result<(), String> {
-        let sequence = self.storage.begin_open()?;
+        self.storage.begin_open()?;
         self.storage.project_deletion_pending.set(true);
         let _deletion = ProjectDeletionLease {
             runtime: self.clone(),
@@ -163,7 +176,7 @@ impl Runtime {
             {
                 return Err("The active keyboard changed during deletion.".into());
             }
-            self.open_replacement(replacement, sequence).await?;
+            self.open_replacement(replacement).await?;
         }
         self.store
             .delete_project_expected(project_id.clone(), expected.as_ref())
@@ -329,7 +342,7 @@ impl Runtime {
             return Err("A newer project open superseded recovery of the original project.".into());
         }
         let document = self.remember_saved(document);
-        self.open_replacement(document, sequence).await
+        self.open_replacement(document).await
     }
 
     async fn load_saved(&self, id: String) -> Result<SavedProject, String> {
@@ -447,7 +460,7 @@ fn creation_only_reveals_its_current_saved_project() {
     let mut held = std::pin::pin!(create());
     assert!(held.as_mut().poll(&mut cx).is_pending());
     runtime.release_save();
-    let Poll::Ready(Ok(saved)) = held.poll(&mut cx) else {
+    let Poll::Ready(Ok(Some(saved))) = held.poll(&mut cx) else {
         panic!("the saved project must be delivered on release");
     };
     assert_eq!(
@@ -460,7 +473,19 @@ fn creation_only_reveals_its_current_saved_project() {
     assert!(block_on(changed).is_err());
     let superseded = create();
     runtime.open_saved("missing".into());
-    assert!(block_on(superseded).is_err());
+    assert!(
+        block_on(superseded).unwrap().is_none(),
+        "suppress the guide without reporting a failed save"
+    );
+    let saved = create();
+    let same = runtime.accepted_snapshot().unwrap().document;
+    runtime.submit_open(runtime.operation(), (*same).clone());
+    assert!(block_on(saved).is_err(), "the same ID was reopened");
+    let saved = create();
+    runtime.hold_next_save();
+    runtime.submit_open(runtime.operation(), ProjectDoc::empty("next", "Next"));
+    assert!(block_on(saved).is_err());
+    runtime.release_save();
     let edited = create();
     runtime.hold_next_save();
     runtime

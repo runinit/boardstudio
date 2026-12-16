@@ -16,6 +16,14 @@ pub(super) struct PendingOpen {
 }
 
 impl Session {
+    pub fn next_open_epoch(&self) -> SessionEpoch {
+        SessionEpoch(self.epoch().0 + 1)
+    }
+
+    pub fn has_pending_open(&self) -> bool {
+        self.pending_open.is_some()
+    }
+
     pub fn open_document(
         &mut self,
         operation_id: OperationId,
@@ -167,7 +175,7 @@ impl Session {
                         self.settle(operation, TerminalOutcome::Superseded, effects);
                     }
                     let revision = pending.document.revision;
-                    let epoch = SessionEpoch(self.epoch().0 + 1);
+                    let epoch = self.next_open_epoch();
                     let token = SnapshotToken(self.next_token);
                     self.next_token += 1;
                     self.model.accepted = Some(AcceptedSnapshot {
