@@ -1111,7 +1111,7 @@ mod tests {
     use boardstudio_model::model::PcbPreview;
     use wasm_bindgen_test::*;
 
-    /// Read a packet property, panicking when the packet omits it.
+    /// Read a packet property (returning `undefined` when absent), panicking on reflective access error.
     fn prop(value: &JsValue, name: &str) -> JsValue {
         Reflect::get(value, &JsValue::from_str(name)).unwrap()
     }
