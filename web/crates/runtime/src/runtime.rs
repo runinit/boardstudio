@@ -18,7 +18,7 @@ use crate::model_delivery::{
     ModelSourceLease, PreviewLease, PreviewSlot, PreviewSnapshot, ResolvedModelAsset,
     VerifiedModelBytes,
 };
-use crate::native_model_mapping::{NativeModelDeliveryState, resolve_native_model_paths};
+use crate::native_model_mapping::{NativeModelDeliveryState, PendingDelivery};
 use crate::parts_preview::{PartsPreviewCapture, PartsPreviewSnapshot};
 use crate::physical_pcb::{install_source_pcb, verify_source_digest};
 pub use crate::runtime_report::RuntimeNotification;
