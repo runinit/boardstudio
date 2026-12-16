@@ -165,3 +165,9 @@ All 345 IDs passed before and after. Five mutations before and six after failed 
 Affected passes went from 660 to 662 with one manual export skipped. Runtime now checks the retired guide test’s absent, wrong, pending and saved cases. Four base and ten replacement mutations failed as intended, restored exactly and passed on rerun. Isolated IndexedDB probes confirmed abort and retry, supersession, one reveal per saved keyboard, replacement commit before delete, no delete after timeout or late completion, and north-facing cells only on the variant.
 
 The shell paths selected no WASM tests directly. Scoped quick through the page entry point passed 1,009 native and 51 browser tests. Page WASM, repo, tooling and release passed. Three runs per demo covered all 24 Split 42 and 22 Studio 60 actions. No speed claim. Logs are in `.evidence/reduction-11eae8aed/open-56b3f1a7a/`.
+
+## Layout snapping from `19fa235e1`
+
+`abcd3e1d2` moved port and gap priority to `SnapPlan`. An angled port must beat the nearest axis port strictly. Placement and drag retain separate non-port edge rules. Drag owns sliding and latch release. The gate measured −26 production, 0 tests and support, 0 scripts, −26 total.
+
+All 129 application and Layout IDs passed before and after. Temporary probes matched 3,063 traces byte for byte, including the 1.875 mm tie, competing gaps, guide order and latch state. Four base and five replacement mutations failed as intended, restored exactly and passed on rerun. WASM and scoped quick passed with 1,040 native passes, one ignored export and 51 browser passes. On rebuilt fast assets, controller placement and drag each undid to the prior saved document. Logs are in `.evidence/reduction-11eae8aed/snap-19fa235e1/`.
