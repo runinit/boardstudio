@@ -289,8 +289,8 @@ fn lower(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<Lowered, String> {
                 z_min: z0,
                 z_max: z1,
                 ..
-            } => ([*z0, *z1], vec![vec![ring_ccw(r, opts)?]], None),
-            SubtractPrism {
+            }
+            | SubtractPrism {
                 ring: r,
                 z_min: z0,
                 z_max: z1,
@@ -418,18 +418,13 @@ fn eval_slice(
     seg: u32,
     mut cache: Option<&mut HashMap<Vec<u16>, Profile>>,
 ) -> Result<Profile, String> {
-    let slice = &full[base..];
-    let mut pos = 0;
-    while pos < slice.len() {
-        let add = features[usize::from(slice[pos])].add;
-        let end = pos
-            + slice[pos..]
-                .iter()
-                .position(|&i| features[usize::from(i)].add != add)
-                .unwrap_or(slice.len() - pos);
+    let additive = |&i: &u16| features[usize::from(i)].add;
+    let mut pos = base;
+    for group in full[base..].chunk_by(|a, b| additive(a) == additive(b)) {
+        let add = additive(&group[0]);
         let (mut cones, mut batch): (_, Vec<&[Region]>) =
-            (Vec::new(), Vec::with_capacity(end - pos + 1));
-        for &i in &slice[pos..end] {
+            (Vec::new(), Vec::with_capacity(group.len() + 1));
+        for &i in group {
             let f = &features[usize::from(i)];
             match f.cone {
                 Some((at, radii)) => {
@@ -440,9 +435,9 @@ fn eval_slice(
         }
         batch.push(&cones);
         prof = rings::boolean(&prof, &batch, add);
-        pos = end;
+        pos += group.len();
         if let Some(c) = cache.as_deref_mut() {
-            c.insert(full[..base + pos].to_vec(), prof.clone());
+            c.insert(full[..pos].to_vec(), prof.clone());
         }
     }
     Ok(prof)
@@ -734,6 +729,27 @@ fn emit(bands: &[Band], pockets: &[Pocket], options: &PreviewOptions) -> Result<
     Ok(mesh)
 }
 
+/// A smooth corner suppresses the crease edge even if its averaged normal is degenerate.
+pub(super) fn wall_corners(
+    ring: &[V3],
+    seg_n: &[Option<V3>],
+    crease: f64,
+) -> (Vec<bool>, Vec<Option<V3>>) {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let prev = (i + n - 1) % n;
+            let (p, c, q) = (ring[prev], ring[i], ring[(i + 1) % n]);
+            let (ax, ay, bx, by) = (c[0] - p[0], c[1] - p[1], q[0] - c[0], q[1] - c[1]);
+            let smooth = (ax * by - ay * bx).atan2(ax * bx + ay * by).abs() <= crease;
+            let normal = smooth
+                .then(|| normalize(v_add(seg_n[prev]?, seg_n[i]?)))
+                .flatten();
+            (smooth, normal)
+        })
+        .unzip()
+}
+
 fn wall_strip(
     bottom: &[V3],
     top: &[V3],
@@ -742,23 +758,10 @@ fn wall_strip(
     out: &mut TriMesh,
 ) {
     let n = bottom.len();
-    let smooth: Vec<bool> = (0..n)
-        .map(|i| {
-            let (p, c, q) = (bottom[(i + n - 1) % n], bottom[i], bottom[(i + 1) % n]);
-            let (ax, ay, bx, by) = (c[0] - p[0], c[1] - p[1], q[0] - c[0], q[1] - c[1]);
-            (ax * by - ay * bx).atan2(ax * bx + ay * by).abs() <= crease
-        })
-        .collect();
     let seg_n: Vec<_> = (0..n)
         .map(|i| polygon_normal(&[bottom[i], bottom[(i + 1) % n], top[(i + 1) % n], top[i]]))
         .collect();
-    let vn: Vec<_> = (0..n)
-        .map(|i| {
-            smooth[i]
-                .then(|| normalize(v_add(seg_n[(i + n - 1) % n]?, seg_n[i]?)))
-                .flatten()
-        })
-        .collect();
+    let (smooth, vn) = wall_corners(bottom, &seg_n, crease);
     for i in 0..n {
         let Some(face_n) = seg_n[i] else {
             continue;
@@ -1049,25 +1052,26 @@ mod tests {
         );
     }
 
+    fn check_multi_shell(ops: Vec<boardstudio_contracts::BodyOp>) -> crate::PreviewMesh {
+        let mut slab = body(ops, Pose3::IDENTITY);
+        let opts = PreviewOptions::default();
+        let err = mesh_body(&slab, &opts)
+            .expect_err("disconnected shells must fail when allow_multi_shell is false");
+        assert!(
+            err.contains("disconnected shells") && err.contains("allow_multi_shell"),
+            "{err}"
+        );
+        slab.allow_multi_shell = true;
+        mesh_body(&slab, &opts).expect("allowed multi-shell previews")
+    }
+
     #[test]
     fn disconnected_extrusions_reject_when_disallowed() {
         let ops = vec![
             extrude(rect(0.0, 0.0, 8.0, 8.0), vec![], 0.0, 4.0),
             extrude(rect(12.0, 0.0, 20.0, 8.0), vec![], 0.0, 4.0),
         ];
-        let err = mesh_body(
-            &body(ops.clone(), Pose3::IDENTITY),
-            &PreviewOptions::default(),
-        )
-        .expect_err("two disjoint slabs must fail when allow_multi_shell is false");
-        assert!(
-            err.contains("disconnected shells") && err.contains("allow_multi_shell"),
-            "{err}"
-        );
-        let mut allowed = body(ops, Pose3::IDENTITY);
-        allowed.allow_multi_shell = true;
-        let m =
-            mesh_body(&allowed, &PreviewOptions::default()).expect("allowed multi-shell previews");
+        let m = check_multi_shell(ops);
         assert_solid(&m, 512.0, 1e-5);
     }
 
@@ -1120,19 +1124,7 @@ mod tests {
                 semantic: None,
             },
         ];
-        let err = mesh_body(
-            &body(ops.clone(), Pose3::IDENTITY),
-            &PreviewOptions::default(),
-        )
-        .expect_err("severed bosses must fail when allow_multi_shell is false");
-        assert!(
-            err.contains("disconnected shells") && err.contains("allow_multi_shell"),
-            "{err}"
-        );
-        let mut allowed = body(ops, Pose3::IDENTITY);
-        allowed.allow_multi_shell = true;
-        let m =
-            mesh_body(&allowed, &PreviewOptions::default()).expect("allowed multi-shell previews");
+        let m = check_multi_shell(ops);
         // Plate band [0,4]: 200 - 20 (slot) - 2*bore05; boss band [4,6]:
         // 2*(boss2 - bore05). Bores lie outside the slot, bosses clear of it.
         let (a2, a05) = (ngon_area(2.0), ngon_area(0.5));

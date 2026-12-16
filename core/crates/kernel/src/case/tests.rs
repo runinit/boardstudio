@@ -21,6 +21,20 @@ fn rectangle(x: f64, y: f64, width: f64, height: f64, hole: bool) -> Contour {
     }
 }
 
+fn fractional_contour() -> Contour {
+    Contour {
+        points: [
+            [0.0004, 0.0007],
+            [10.0004, 0.0007],
+            [10.0004, 10.0007],
+            [0.0004, 10.0007],
+        ]
+        .map(|[x, y]| Vec2 { x, y })
+        .to_vec(),
+        hole: false,
+    }
+}
+
 fn input(role: BodyRole, contours: Vec<Contour>) -> CaseIR {
     CaseIR {
         revision: 7,
@@ -63,30 +77,7 @@ fn pcb_source_preserves_rectangle_geometry_and_reversed_winding() {
     assert_eq!(outer.len(), 4);
     assert!((area(outer) - 600.0).abs() < 0.01);
 
-    let fractional = input(
-        BodyRole::Plate,
-        vec![Contour {
-            points: vec![
-                Vec2 {
-                    x: 0.0004,
-                    y: 0.0007,
-                },
-                Vec2 {
-                    x: 10.0004,
-                    y: 0.0007,
-                },
-                Vec2 {
-                    x: 10.0004,
-                    y: 10.0007,
-                },
-                Vec2 {
-                    x: 0.0004,
-                    y: 10.0007,
-                },
-            ],
-            hole: false,
-        }],
-    );
+    let fractional = input(BodyRole::Plate, vec![fractional_contour()]);
     let output = prepare(&assembly(fractional)).unwrap();
     assert!(
         output.bodies[0].regions[0]
@@ -229,27 +220,7 @@ fn offset_contours_at_zero_clearance_preserves_winding_and_rejects_bad_topologie
     assert_eq!(out[0].points.len(), 4);
     assert!((area(&out[0].points) - 600.0).abs() < 0.01);
 
-    let fractional = Contour {
-        points: vec![
-            Vec2 {
-                x: 0.0004,
-                y: 0.0007,
-            },
-            Vec2 {
-                x: 10.0004,
-                y: 0.0007,
-            },
-            Vec2 {
-                x: 10.0004,
-                y: 10.0007,
-            },
-            Vec2 {
-                x: 0.0004,
-                y: 10.0007,
-            },
-        ],
-        hole: false,
-    };
+    let fractional = fractional_contour();
     let out = offset_contours(&[fractional], 0.0, "case-a").unwrap();
     assert!(out[0].points.iter().any(|point| point.x == 0.0004));
 

@@ -207,19 +207,9 @@ fn evaluate_from_column(
             ),
             rotation: prefix.rotation + col.splay + col.rotation,
         };
-        let vector_world = |v| {
-            rotate(
-                reflect(v, input.mirror),
-                matrix_frame.rotation,
-                Vec2::default(),
-            )
-        };
+        let [incoming_axis_x, stagger_axis] =
+            world_axes(prefix.rotation, matrix_frame.rotation, input.mirror);
         let point_world = |v| transform(matrix_frame, reflect(v, input.mirror));
-        let incoming_axis_x = vector_world(rotate(
-            Vec2 { x: 1.0, y: 0.0 },
-            prefix.rotation,
-            Vec2::default(),
-        ));
         columns.push(ColumnFrame {
             incoming_axis_x,
             base: point_world(carried_base),
@@ -229,11 +219,7 @@ fn evaluate_from_column(
             frame: world_frame(pose, matrix_frame, input.mirror),
             // Moving the step translates both base and relative origin; own turns cancel.
             spread_axis: (column > 0).then_some(incoming_axis_x),
-            stagger_axis: vector_world(rotate(
-                Vec2 { x: 0.0, y: 1.0 },
-                prefix.rotation,
-                Vec2::default(),
-            )),
+            stagger_axis,
             spread: (column > 0).then(|| step(col.spread, input.pitch.x)),
             stagger: col.stagger,
             cumulative_stagger: base.y,
@@ -355,7 +341,15 @@ fn step(value: Option<f64>, pitch: f64) -> Step {
     }
 }
 
+fn world_axes(local: f64, matrix: f64, mirror: Mirror) -> [Vec2; 2] {
+    [Vec2 { x: 1.0, y: 0.0 }, Vec2 { x: 0.0, y: 1.0 }].map(|axis| {
+        let rotated = rotate(axis, local, Vec2::default());
+        rotate(reflect(rotated, mirror), matrix, Vec2::default())
+    })
+}
+
 fn world_frame(local: Pose2, matrix: Pose2, mirror: Mirror) -> ComposedFrame {
+    let [axis_x, axis_y] = world_axes(local.rotation, matrix.rotation, mirror);
     ComposedFrame {
         origin: transform(matrix, reflect(local.at, mirror)),
         rotation: matrix.rotation
@@ -364,22 +358,8 @@ fn world_frame(local: Pose2, matrix: Pose2, mirror: Mirror) -> ComposedFrame {
             } else {
                 -local.rotation
             },
-        axis_x: rotate(
-            reflect(
-                rotate(Vec2 { x: 1.0, y: 0.0 }, local.rotation, Vec2::default()),
-                mirror,
-            ),
-            matrix.rotation,
-            Vec2::default(),
-        ),
-        axis_y: rotate(
-            reflect(
-                rotate(Vec2 { x: 0.0, y: 1.0 }, local.rotation, Vec2::default()),
-                mirror,
-            ),
-            matrix.rotation,
-            Vec2::default(),
-        ),
+        axis_x,
+        axis_y,
     }
 }
 
@@ -613,57 +593,52 @@ mod tests {
     use super::*;
     use crate::model::{Follow, Pose2, Vec2};
 
-    fn input_with_origin(origin: Vec2) -> LayoutInput {
-        LayoutInput {
+    fn follow_frames(
+        origin: Vec2,
+        anchor: Pose2,
+        mapping: Pose2,
+        follow: Follow,
+    ) -> [ComposedFrame; 2] {
+        let input = LayoutInput {
             origin,
             ..LayoutInput::default()
-        }
+        };
+        [
+            FollowBasis::World,
+            FollowBasis::Reflected {
+                translation: mapping.at,
+                rotation: mapping.rotation,
+            },
+        ]
+        .map(|basis| {
+            evaluate(
+                &input,
+                RawAnchorContext::Key {
+                    pose: anchor,
+                    follow,
+                    basis,
+                },
+            )
+            .expect("follow basis evaluates")
+            .frame
+        })
     }
 
     #[test]
     fn transported_follow_uses_source_world_basis_for_slanted_maps() {
         // Non-origin, slanted pair map: translation plus 30-degree turn.
-        let mapping = Pose2 {
-            at: Vec2 { x: 100.0, y: 20.0 },
-            rotation: 30.0,
-        };
-        let anchor = Pose2 {
-            at: Vec2 { x: 50.0, y: 0.0 },
-            rotation: 10.0,
-        };
+        let mapping = pose(100.0, 20.0, 30.0);
+        let anchor = pose(50.0, 0.0, 10.0);
         let relative = Vec2 { x: 10.0, y: 5.0 };
         let follow = Follow {
             x: false,
             y: true,
             rotation: true,
         };
-        let world = evaluate(
-            &input_with_origin(relative),
-            RawAnchorContext::Key {
-                pose: anchor,
-                follow,
-                basis: FollowBasis::World,
-            },
-        )
-        .expect("world basis evaluates")
-        .frame
-        .origin;
+        let [world, transported] =
+            follow_frames(relative, anchor, mapping, follow).map(|frame| frame.origin);
         // Follow X off zeroes X in world coordinates.
         assert!((world.x).abs() < 1e-9);
-        let transported = evaluate(
-            &input_with_origin(relative),
-            RawAnchorContext::Key {
-                pose: anchor,
-                follow,
-                basis: FollowBasis::Reflected {
-                    translation: mapping.at,
-                    rotation: mapping.rotation,
-                },
-            },
-        )
-        .expect("reflected basis evaluates")
-        .frame
-        .origin;
         // Transported X is not an independent zero: it is the pair image of
         // the filtered source frame.
         let expected = {
@@ -709,45 +684,16 @@ mod tests {
 
     #[test]
     fn unfollowed_rotation_transports_through_slanted_maps() {
-        let mapping = Pose2 {
-            at: Vec2 { x: 100.0, y: 20.0 },
-            rotation: 30.0,
-        };
-        let anchor = Pose2 {
-            at: Vec2 { x: 50.0, y: 0.0 },
-            rotation: 10.0,
-        };
+        let mapping = pose(100.0, 20.0, 30.0);
+        let anchor = pose(50.0, 0.0, 10.0);
         let follow = Follow {
             x: true,
             y: true,
             rotation: false,
         };
-        let world_rotation = evaluate(
-            &input_with_origin(Vec2::default()),
-            RawAnchorContext::Key {
-                pose: anchor,
-                follow,
-                basis: FollowBasis::World,
-            },
-        )
-        .expect("world basis evaluates")
-        .frame
-        .rotation;
+        let [world_rotation, transported_rotation] =
+            follow_frames(Vec2::default(), anchor, mapping, follow).map(|frame| frame.rotation);
         assert!((world_rotation).abs() < 1e-9);
-        let transported_rotation = evaluate(
-            &input_with_origin(Vec2::default()),
-            RawAnchorContext::Key {
-                pose: anchor,
-                follow,
-                basis: FollowBasis::Reflected {
-                    translation: mapping.at,
-                    rotation: mapping.rotation,
-                },
-            },
-        )
-        .expect("reflected basis evaluates")
-        .frame
-        .rotation;
         // Unfollowed rotation reads the transported basis rotation (30 deg),
         // not an independent zero.
         assert!((transported_rotation - 30.0).abs() < 1e-9);
