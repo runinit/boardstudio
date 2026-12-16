@@ -189,3 +189,11 @@ Removing the assembly scan would require tracking independent eviction and publi
 `16c6249fb` covered cold analysis followed by preview in the empty scope. Only tessellation runs, the same model survives and the warm hit shares the mesh. `eaf73a69d` made `Rc<ExactModel>` mandatory, replacing model-presence checks and mesh-only promotion. Real WASM checks the cold and warm `exact` flags. Manufacturing prefers shared models and keeps cold exports in its own cache. Net code was −106 production, 0 Rust tests and support, +4 browser script lines, −102 total.
 
 All 125 active provider IDs remained and the new one passed. Four mutations before and six after failed as intended, restored byte for byte and passed on rerun. Scoped quick passed 439 CAD tests with three skips. The 39 focused export tests, 365 binding checks, packaged provider suites, 24 native and 16 browser worker tests and CAD worker WASM check passed. Logs are in `.evidence/reduction-11eae8aed/d1-a115b6abe/`.
+
+## D2 binary preview reader from `1d5b42f68`
+
+`f26054441` removed the parametric decoder and repeated mixed-body fixture. Both worker tests use the page reader. The accepted frame rejects a bad last body after a good one. The parametric frame still withholds delivery on a real mesh failure. CAD keeps its mesh import and shared buffers. Net code was −3 production, −12 tests and support, 0 scripts, −15 total.
+
+No IDs retired. The literal BSPV check took combined from 33 to 34. It and the existing packet and accepted-frame checks took mechanical from 9 to 12. CAD stayed at 24, featureless at 2 and Runtime at 175. All passed. The partial-scene mutation failed both checks before consolidation and the survivor afterward. All 17 final mutations failed as intended, restored exactly and passed on rerun.
+
+Worker and page WASM, scoped quick (1,098 native passes, one skip and 51 browser passes) and 49 Case checkpoints passed. On both base and D2, Skirt drop 4 → 4.5 mm delivered BSPV before JSON and reached page decode without a commit. The unblocked preview produced no observed renderer submission in 12 seconds. Visible overlay delivery remains open. Logs are in `.evidence/reduction-11eae8aed/d2-1d5b42f68/`.
