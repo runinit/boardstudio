@@ -26,7 +26,7 @@ impl Session {
     /// Begin a drag gesture. Returns `true` when no gesture was active and the
     /// session is ready; `effects` never contains `Effect::Settled`.
     pub fn begin_gesture(&mut self, req: GestureBegin) -> CommandOutcome<bool> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         let began = self.begin_gesture_inner(req, &mut effects);
         self.finish_command(&before, Ok(began), effects)
@@ -86,7 +86,7 @@ impl Session {
         pixels_per_world: Option<f64>,
         alt: bool,
     ) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.gesture_track(
             pointer_id,
@@ -106,7 +106,7 @@ impl Session {
         pixels_per_world: Option<f64>,
         alt: bool,
     ) -> CommandOutcome<GestureEndOutcome> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         let result = self.gesture_end_inner(
             pointer_id,
@@ -119,14 +119,14 @@ impl Session {
     }
 
     pub fn gesture_frame(&mut self, generation: u64) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.gesture_frame_inner(generation, &mut effects);
         self.finish_command(&before, Ok(()), effects)
     }
 
     pub fn gesture_cancel(&mut self, pointer_id: i64) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.gesture_cancel_inner(pointer_id, &mut effects);
         self.finish_command(&before, Ok(()), effects)

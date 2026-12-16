@@ -9,7 +9,6 @@ mod persistence;
 mod selection;
 mod types;
 
-use crate::interactions::SnapGuide;
 use boardstudio_core_engine::{CommittedScene, CoreEngine, EditOutcome};
 use boardstudio_model::model::{
     EditCommand, EditOperation, EditPhase, Matrix, MatrixScene, Position, ProjectDoc, Vec2,
@@ -138,28 +137,6 @@ enum MutateResult {
     Rejected(String),
 }
 
-/// Lightweight pre/post fingerprint of every `DirtySlices` slice. Documents and
-/// scenes compare by `Arc` identity plus revision (commits always install a new
-/// `Arc`); small owned fields compare by value.
-struct DirtyProbe {
-    doc: Option<(Arc<ProjectDoc>, u64)>,
-    lifecycle: Lifecycle,
-    last_error: Option<String>,
-    scene: Option<Arc<boardstudio_model::model::SceneDelta>>,
-    preview: Option<Arc<boardstudio_model::model::SceneDelta>>,
-    snap_guide: Option<SnapGuide>,
-    selection: Vec<String>,
-    anchor: Option<String>,
-    selection_mode: SelectionMode,
-    camera: CameraState,
-    board: String,
-    instance: Option<String>,
-    scope_doc: Option<(SessionEpoch, String)>,
-    durability: Durability,
-    gesture_view: Option<GestureView>,
-    generation: GenerationStatus,
-}
-
 fn opt_arc_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -168,67 +145,37 @@ fn opt_arc_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
     }
 }
 
-impl DirtyProbe {
-    fn scope_changed(&self, before: &DirtyProbe) -> bool {
-        self.board != before.board
-            || self.instance != before.instance
-            || self.scope_doc != before.scope_doc
-    }
-}
-
 impl Session {
-    fn dirty_probe(&self) -> DirtyProbe {
-        DirtyProbe {
-            doc: self
-                .model
-                .accepted
-                .as_ref()
-                .map(|snapshot| (snapshot.document.clone(), snapshot.document.revision)),
-            lifecycle: self.model.lifecycle.clone(),
-            last_error: self.model.last_error.clone(),
-            scene: self
-                .model
-                .accepted
-                .as_ref()
-                .map(|snapshot| snapshot.scene.clone()),
-            preview: self.model.display_preview.clone(),
-            snap_guide: self.model.snap_guide.clone(),
-            selection: self.model.selected_part_ids.clone(),
-            anchor: self.model.selection_anchor_id.clone(),
-            selection_mode: self.model.selection_mode,
-            camera: self.model.camera,
-            board: self.model.active_board_id.clone(),
-            instance: self.model.active_instance_id.clone(),
-            scope_doc: self
-                .model
-                .accepted
-                .as_ref()
-                .map(|snapshot| (snapshot.session_epoch, snapshot.document.id.clone())),
-            durability: self.model.durability.clone(),
-            gesture_view: self.model.gesture.clone(),
-            generation: self.model.generation.clone(),
-        }
-    }
-
-    fn dirty_diff(before: &DirtyProbe, after: &DirtyProbe) -> DirtySlices {
+    /// Compare the accepted document and scene independently by Arc identity.
+    /// A new scope visit only starts when the project, epoch, board or instance changes.
+    fn finish_transition(&mut self, before: &ReadModel) -> DirtySlices {
+        let after = &self.model;
         let mut dirty = DirtySlices::NONE;
-        let doc_same = match (&before.doc, &after.doc) {
-            (Some((a, rev_a)), Some((b, rev_b))) => Arc::ptr_eq(a, b) && rev_a == rev_b,
-            (None, None) => true,
-            _ => false,
-        };
-        if !doc_same || after.lifecycle != before.lifecycle || after.last_error != before.last_error
+        let (doc_changed, scene_changed, project_changed) =
+            match (&before.accepted, &after.accepted) {
+                (Some(a), Some(b)) => (
+                    !Arc::ptr_eq(&a.document, &b.document)
+                        || a.document.revision != b.document.revision,
+                    !Arc::ptr_eq(&a.scene, &b.scene),
+                    a.session_epoch != b.session_epoch || a.document.id != b.document.id,
+                ),
+                (None, None) => (false, false, false),
+                _ => (true, true, true),
+            };
+        if doc_changed
+            || after.lifecycle != before.lifecycle
+            || after.last_error != before.last_error
         {
             dirty.insert(DirtySlices::DOCUMENT);
         }
-        if !opt_arc_eq(&before.scene, &after.scene)
-            || !opt_arc_eq(&before.preview, &after.preview)
+        if scene_changed
+            || !opt_arc_eq(&before.display_preview, &after.display_preview)
             || after.snap_guide != before.snap_guide
         {
             dirty.insert(DirtySlices::SCENE);
         }
-        if after.selection != before.selection
-            || after.anchor != before.anchor
+        if after.selected_part_ids != before.selected_part_ids
+            || after.selection_anchor_id != before.selection_anchor_id
             || after.selection_mode != before.selection_mode
         {
             dirty.insert(DirtySlices::SELECTION);
@@ -236,13 +183,17 @@ impl Session {
         if after.camera != before.camera {
             dirty.insert(DirtySlices::CAMERA);
         }
-        if after.scope_changed(before) {
+        if project_changed
+            || after.active_board_id != before.active_board_id
+            || after.active_instance_id != before.active_instance_id
+        {
+            self.scope_epoch += 1;
             dirty.insert(DirtySlices::SCOPE);
         }
         if after.durability != before.durability {
             dirty.insert(DirtySlices::DURABILITY);
         }
-        if after.gesture_view != before.gesture_view || after.generation != before.generation {
+        if after.gesture != before.gesture || after.generation != before.generation {
             dirty.insert(DirtySlices::INTERACTION);
         }
         dirty
@@ -250,33 +201,25 @@ impl Session {
 
     fn finish_command<T>(
         &mut self,
-        before: &DirtyProbe,
+        before: &ReadModel,
         result: Result<T, String>,
         effects: Vec<Effect>,
     ) -> CommandOutcome<T> {
-        let after = self.dirty_probe();
-        if after.scope_changed(before) {
-            self.scope_epoch += 1;
-        }
         CommandOutcome {
             result,
-            dirty: Self::dirty_diff(before, &after),
+            dirty: self.finish_transition(before),
             effects,
         }
     }
 
     fn finish_step(
         &mut self,
-        before: &DirtyProbe,
+        before: &ReadModel,
         effects: Vec<Effect>,
         explicit: DirtySlices,
     ) -> SessionStep {
-        let after = self.dirty_probe();
-        if after.scope_changed(before) {
-            self.scope_epoch += 1;
-        }
         SessionStep {
-            dirty: Self::dirty_diff(before, &after).union(explicit),
+            dirty: self.finish_transition(before).union(explicit),
             effects,
         }
     }
@@ -291,7 +234,7 @@ impl Session {
         label: &str,
         resolve: impl FnOnce(&AcceptedSnapshot) -> Resolution,
     ) -> CommandOutcome<CommitOutcome> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         let result = self.commit_edit_inner(label, resolve, &mut effects);
         self.finish_command(&before, result, effects)
@@ -340,29 +283,11 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> CommandOutcome<AcceptedSnapshot> {
-        let before = self.dirty_probe();
-        let mut effects = Vec::new();
-        let result = Self::committed_or(self.mutate_inner(
-            None,
-            false,
-            None,
-            |core| core.undo().map(EditOutcome::Committed),
-            &mut effects,
-        ));
-        self.finish_command(&before, result, effects)
+        self.commit_core_change(None, CoreEngine::undo)
     }
 
     pub fn redo(&mut self) -> CommandOutcome<AcceptedSnapshot> {
-        let before = self.dirty_probe();
-        let mut effects = Vec::new();
-        let result = Self::committed_or(self.mutate_inner(
-            None,
-            false,
-            None,
-            |core| core.redo().map(EditOutcome::Committed),
-            &mut effects,
-        ));
-        self.finish_command(&before, result, effects)
+        self.commit_core_change(None, CoreEngine::redo)
     }
 
     pub fn review_electrical_remap(
@@ -371,18 +296,29 @@ impl Session {
         board_id: String,
         expected_fingerprint: String,
     ) -> CommandOutcome<AcceptedSnapshot> {
-        let before = self.dirty_probe();
+        self.commit_core_change(Some(base_revision), |core| {
+            core.review_electrical_remap(base_revision, board_id, expected_fingerprint)
+        })
+    }
+
+    fn commit_core_change(
+        &mut self,
+        revision: Option<u64>,
+        apply: impl FnOnce(&mut CoreEngine) -> Result<CommittedScene, String>,
+    ) -> CommandOutcome<AcceptedSnapshot> {
+        let before = self.model.clone();
         let mut effects = Vec::new();
-        let result = Self::committed_or(self.mutate_inner(
-            Some(base_revision),
+        let result = match self.mutate_inner(
+            revision,
             false,
             None,
-            |core| {
-                core.review_electrical_remap(base_revision, board_id, expected_fingerprint)
-                    .map(EditOutcome::Committed)
-            },
+            |core| apply(core).map(EditOutcome::Committed),
             &mut effects,
-        ));
+        ) {
+            MutateResult::Committed(snapshot) => Ok(snapshot),
+            MutateResult::Rejected(reason) => Err(reason),
+            MutateResult::Preview => Err("history command produced a preview".into()),
+        };
         self.finish_command(&before, result, effects)
     }
 
@@ -396,7 +332,7 @@ impl Session {
         scope: Scope,
         commit: ExportCommitRequest,
     ) -> CommandOutcome<ExportCommitOutcome> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         let result =
             self.export_commit_inner(export_operation_id, token, &scope, commit, &mut effects);
@@ -449,7 +385,7 @@ impl Session {
         target_ids: Vec<String>,
         operation: EditOperation,
     ) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         let base_revision = self
             .model
@@ -482,7 +418,7 @@ impl Session {
         board_id: &str,
         transaction_id: &str,
     ) -> CommandOutcome<bool> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let current = self.model.accepted.as_ref().is_some_and(|accepted| {
             accepted.token == token
                 && accepted.document.revision == revision
@@ -501,7 +437,7 @@ impl Session {
         board_id: String,
         instance_id: Option<String>,
     ) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         let result = self.navigate_inner(board_id, instance_id, &mut effects);
         self.finish_command(&before, result, effects)
@@ -551,7 +487,7 @@ impl Session {
     }
 
     pub fn set_camera(&mut self, center: Vec2, zoom: f64) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let result = if self.model.lifecycle == Lifecycle::Closed {
             Err("session is closed".into())
         } else if center.x.is_finite() && center.y.is_finite() && zoom.is_finite() && zoom > 0.0 {
@@ -561,16 +497,6 @@ impl Session {
             Err("camera values must be finite and zoom positive".into())
         };
         self.finish_command(&before, result, Vec::new())
-    }
-
-    /// Project a history-style mutation (undo/redo/remap) onto its snapshot.
-    /// These paths map `CommittedScene` directly, so `Preview` is unreachable.
-    fn committed_or(result: MutateResult) -> Result<AcceptedSnapshot, String> {
-        match result {
-            MutateResult::Committed(snapshot) => Ok(snapshot),
-            MutateResult::Rejected(reason) => Err(reason),
-            MutateResult::Preview => Err("history command produced a preview".into()),
-        }
     }
 
     fn apply_edit_inner(
@@ -665,7 +591,7 @@ impl Session {
     /// Apply an async host-I/O completion. Keeps `Effect::Settled` inside
     /// `effects` for async lifecycle observation.
     pub fn complete(&mut self, completion: Completion) -> SessionStep {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let completes_open = matches!(
             &completion,
             Completion::Persist {

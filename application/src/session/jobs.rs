@@ -51,7 +51,7 @@ impl Session {
     }
 
     pub fn cancel_generation(&mut self) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         if self.model.lifecycle == Lifecycle::Closed {
             return self.finish_command(&before, Err("session is closed".into()), Vec::new());
         }
@@ -61,14 +61,14 @@ impl Session {
     }
 
     pub fn start_generation(&mut self, operation_id: OperationId, scope: Scope) -> SessionStep {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.start_generation_now(operation_id, scope, &mut effects);
         self.finish_step(&before, effects, DirtySlices::NONE)
     }
 
     pub fn start_export(&mut self, operation_id: OperationId, scope: Scope) -> SessionStep {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.start_export_now(operation_id, scope, &mut effects);
         self.finish_step(&before, effects, DirtySlices::NONE)

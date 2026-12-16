@@ -29,21 +29,21 @@ impl Session {
         operation_id: OperationId,
         document: ProjectDoc,
     ) -> SessionStep {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.open(operation_id, document, &mut effects);
         self.finish_step(&before, effects, DirtySlices::NONE)
     }
 
     pub fn retry_save_op(&mut self, operation_id: OperationId) -> SessionStep {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.retry_save(operation_id, &mut effects);
         self.finish_step(&before, effects, DirtySlices::NONE)
     }
 
     pub fn close_session(&mut self, operation_id: OperationId) -> SessionStep {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let mut effects = Vec::new();
         self.close(operation_id, &mut effects);
         self.finish_step(&before, effects, DirtySlices::NONE)

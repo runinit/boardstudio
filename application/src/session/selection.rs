@@ -8,7 +8,7 @@ impl Session {
         range_part_ids: Vec<String>,
         mode: SelectionMode,
     ) -> CommandOutcome<()> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let result = self.select_parts_inner(part_ids, range_part_ids, mode);
         self.finish_command(&before, result, Vec::new())
     }
@@ -70,7 +70,7 @@ impl Session {
     }
 
     pub fn select_matrix_cell(&mut self, selection: MatrixCellSelection) -> CommandOutcome<bool> {
-        let before = self.dirty_probe();
+        let before = self.model.clone();
         let result = self.select_matrix_cell_inner(selection);
         self.finish_command(&before, result, Vec::new())
     }
