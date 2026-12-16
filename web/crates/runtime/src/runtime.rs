@@ -262,7 +262,6 @@ pub(crate) enum ExportKind {
     },
 }
 
-#[derive(Clone)]
 struct ExportState {
     kind: ExportKind,
     token: SnapshotToken,

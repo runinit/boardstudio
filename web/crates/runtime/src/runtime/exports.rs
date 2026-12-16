@@ -281,12 +281,6 @@ impl Runtime {
         self.session
             .borrow()
             .export_is_current(operation_id, token, scope)
-            && self
-                .workers
-                .exports
-                .borrow()
-                .get(&operation_id)
-                .is_some_and(|state| state.token == token && &state.scope == scope)
     }
 
     pub(super) fn snapshot_current(&self, token: SnapshotToken, scope: &Scope) -> bool {

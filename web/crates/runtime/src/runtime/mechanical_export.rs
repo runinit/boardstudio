@@ -30,35 +30,40 @@ impl Runtime {
         scope: &Scope,
         draft: bool,
     ) -> Result<(Vec<u8>, SnapshotToken), String> {
-        let mut capture = self
+        let valid_handoff = self
             .workers
             .exports
             .borrow()
             .get(&operation_id)
-            .cloned()
-            .ok_or_else(|| "KiCad export owner was cancelled or superseded.".to_owned())?;
-        if !matches!(&capture.kind, ExportKind::PcbHandoff { draft: captured_draft } if *captured_draft == draft)
-            || &capture.scope != scope
-            || capture.token != initial_snapshot.token
-        {
-            return Err("KiCad export no longer matches its captured board.".into());
+            .is_some_and(|state| {
+                matches!(
+                    &state.kind,
+                    ExportKind::PcbHandoff {
+                        draft: captured_draft
+                    } if *captured_draft == draft
+                )
+            });
+        if !valid_handoff {
+            return Err("KiCad export owner was cancelled, superseded, or mismatched.".into());
         }
         let handoff_msg = "KiCad export was cancelled, superseded, or its accepted source changed.";
-        let ensure = |c: &ExportState| {
-            self.export_current(operation_id, c.token, &c.scope)
+        let ensure = |token: SnapshotToken| {
+            self.export_current(operation_id, token, scope)
                 .then_some(())
                 .ok_or_else(|| handoff_msg.to_owned())
         };
-        ensure(&capture)?;
+        let mut token = initial_snapshot.token;
+        ensure(token)?;
         reject_unsaved_pcb_holes(initial_snapshot, scope, draft)?;
         let mut snapshot = initial_snapshot.clone();
         let mut plan =
-            self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, &capture)?;
+            self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, token)?;
         reject_plan_errors(&plan, draft)?;
         if !pcb_wiring_is_applied(&snapshot.document, &plan) {
-            capture = self.commit_pcb_handoff(
+            token = self.commit_pcb_handoff(
                 operation_id,
-                &capture,
+                token,
+                scope,
                 boardstudio_application::ExportCommitRequest::ApplyElectrical {
                     plan: plan.clone(),
                     draft,
@@ -68,10 +73,10 @@ impl Runtime {
                 .accepted_snapshot()
                 .ok_or_else(|| "Accepted board snapshot disappeared after wiring.".to_owned())?;
             reject_unsaved_pcb_holes(&snapshot, scope, draft)?;
-            plan = self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, &capture)?;
+            plan = self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, token)?;
             reject_plan_errors(&plan, draft)?;
         }
-        ensure(&capture)?;
+        ensure(token)?;
         let mut populations = Vec::new();
         for instance in snapshot
             .document
@@ -86,7 +91,7 @@ impl Runtime {
                 &snapshot,
                 scope,
                 Some(&instance.id),
-                &capture,
+                token,
             )?;
             if !draft && population.diagnostics.iter().any(|f| f.severity == "error") {
                 return Err(format!(
@@ -96,7 +101,7 @@ impl Runtime {
             }
             populations.push((instance.name.clone(), population));
         }
-        ensure(&capture)?;
+        ensure(token)?;
         let archive = crate::pcb_handoff::build_handoff(
             crate::pcb_handoff::HandoffSource {
                 operation_id,
@@ -107,16 +112,17 @@ impl Runtime {
                 draft,
             },
             crate::pcb_handoff::HandoffPorts { store: &self.store },
-            || ensure(&capture),
+            || ensure(token),
         )
         .await?;
-        capture = self.commit_pcb_handoff(
+        token = self.commit_pcb_handoff(
             operation_id,
-            &capture,
+            token,
+            scope,
             boardstudio_application::ExportCommitRequest::ProtectElectricalHandoff { plan },
         )?;
-        ensure(&capture)?;
-        Ok((archive, capture.token))
+        ensure(token)?;
+        Ok((archive, token))
     }
 
     /// Share complete physical PCB preparation between export and collision.
@@ -492,13 +498,13 @@ impl Runtime {
         snapshot: &AcceptedSnapshot,
         scope: &Scope,
         instance_id: Option<&str>,
-        capture: &ExportState,
+        token: SnapshotToken,
     ) -> Result<ElectricalPlan, String> {
-        if !self.export_current(operation_id, capture.token, &capture.scope) {
+        if !self.export_current(operation_id, token, scope) {
             return Err("Accepted board changed before wiring resolution.".into());
         }
         let plan = self.resolve_export_wiring(snapshot, &scope.board_id, instance_id);
-        self.export_current(operation_id, capture.token, &capture.scope)
+        self.export_current(operation_id, token, scope)
             .then_some(())
             .ok_or_else(|| {
                 "KiCad export was cancelled, superseded, or its accepted source changed.".to_owned()
@@ -509,19 +515,15 @@ impl Runtime {
     fn commit_pcb_handoff(
         self: &Rc<Self>,
         export_operation_id: OperationId,
-        capture: &ExportState,
+        token: SnapshotToken,
+        scope: &Scope,
         commit: boardstudio_application::ExportCommitRequest,
-    ) -> Result<ExportState, String> {
-        if !self.export_current(export_operation_id, capture.token, &capture.scope) {
+    ) -> Result<SnapshotToken, String> {
+        if !self.export_current(export_operation_id, token, scope) {
             return Err("KiCad export no longer owns the accepted wiring source.".into());
         }
         let outcome = self.apply_sync(|session| {
-            session.export_commit(
-                export_operation_id,
-                capture.token,
-                capture.scope.clone(),
-                commit,
-            )
+            session.export_commit(export_operation_id, token, scope.clone(), commit)
         });
         let accepted = match outcome {
             Ok(boardstudio_application::ExportCommitOutcome::Committed(snapshot)) => snapshot,
@@ -530,20 +532,18 @@ impl Runtime {
             }
             Err(reason) => return Err(format!("Could not accept export wiring change: {reason}")),
         };
-        let mut updated = capture.clone();
-        updated.token = accepted.token;
-        if !self.session.borrow().export_is_current(
-            export_operation_id,
-            updated.token,
-            &updated.scope,
-        ) {
+        if !self.export_current(export_operation_id, accepted.token, scope) {
             return Err("Export wiring changed the captured project or board.".into());
         }
-        self.workers
+        if let Some(state) = self
+            .workers
             .exports
             .borrow_mut()
-            .insert(export_operation_id, updated.clone());
-        Ok(updated)
+            .get_mut(&export_operation_id)
+        {
+            state.token = accepted.token;
+        }
+        Ok(accepted.token)
     }
 
     pub(super) async fn footprint_export_bytes(
