@@ -3653,6 +3653,10 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         };
     for (reason, expected_label) in [
         (
+            BatteryBlockReason::MountOverlap("".into()),
+            "Mount blocks cell · move battery",
+        ),
+        (
             BatteryBlockReason::MountOverlap("M3".into()),
             "Mount M3 blocks cell · move battery",
         ),
@@ -3721,7 +3725,25 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         assert_eq!(summary.tone, StatusBadgeTone::Blocked);
     }
 
-    // The first finding owns the headline. Later distinct details stay in encounter order.
+    // The first finding owns the headline, covered/near obstacles are filtered, and
+    // distinct finding details precede deduplicated uncovered obstacle summaries.
+    let make_obstacle = |blocker_id: &str, kind, label: &str, near| {
+        use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacle;
+        use boardstudio_model::model::Vec2;
+        PlacementObstacle {
+            blocker_id: blocker_id.into(),
+            kind,
+            label: label.into(),
+            deficit_mm: 0.5,
+            near,
+            qualitative: true,
+            marker_pose: MarkerPose {
+                at: Vec2::default(),
+                z: 0.0,
+            },
+        }
+    };
     let mut multiple = base_fit.clone();
     let mount = BatteryBlockReason::MountOverlap("M3".into());
     multiple.findings = vec![
@@ -3730,15 +3752,79 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         mount.into(),
         BatteryBlockReason::ClosureReach("screws too short".into()).into(),
     ];
-    let summary = project(Some(multiple), 18.4, &rigid, None);
+    let mixed_obstacles = {
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacleKind;
+        vec![
+            make_obstacle(
+                "M3",
+                PlacementObstacleKind::SiblingMount,
+                "Covered mount M3",
+                false,
+            ),
+            make_obstacle(
+                "sw9",
+                PlacementObstacleKind::Switch,
+                "SW9 near corridor",
+                true,
+            ),
+            make_obstacle(
+                "u1",
+                PlacementObstacleKind::Component,
+                "U1 body overlaps battery",
+                false,
+            ),
+            make_obstacle(
+                "u1",
+                PlacementObstacleKind::Component,
+                "U1 body overlaps battery",
+                false,
+            ),
+        ]
+    };
+    let mixed_eval = PlacementEvaluation {
+        obstacles: mixed_obstacles,
+        ..battery_evaluation(Some(multiple))
+    };
+    let summary =
+        BatteryPlacementSummary::project(&draft, &[mixed_eval], Some(18.4), &refs, &rigid, None)
+            .expect("mixed conflict summary");
     assert_eq!(summary.status_label, "Mount M3 blocks cell · move battery");
     assert_eq!(
         summary.detail_lines,
         [
             "Mount M3 overlaps battery or cable corridor.",
-            "screws too short"
+            "screws too short",
+            "U1 body overlaps battery",
         ]
     );
+
+    // Obstacle-only fallback skips near hits and promotes the first blocking headline.
+    let obstacle_only = {
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacleKind;
+        PlacementEvaluation {
+            obstacles: vec![
+                make_obstacle("sw2", PlacementObstacleKind::Switch, "SW2 near", true),
+                make_obstacle(
+                    "u1",
+                    PlacementObstacleKind::Component,
+                    "U1 body overlaps battery",
+                    false,
+                ),
+                make_obstacle(
+                    "u1",
+                    PlacementObstacleKind::Component,
+                    "U1 body overlaps battery",
+                    false,
+                ),
+            ],
+            ..battery_evaluation(Some(base_fit.clone()))
+        }
+    };
+    let fallback_summary =
+        BatteryPlacementSummary::project(&draft, &[obstacle_only], Some(18.4), &refs, &rigid, None)
+            .expect("obstacle fallback summary");
+    assert_eq!(fallback_summary.status_label, "U1 intersects cell");
+    assert_eq!(fallback_summary.detail_lines, ["U1 body overlaps battery"]);
 
     // 5. Sandwich fixed-stack conflict with verified spacer suggestion (never mutates layers)
     let sandwich = default_architecture(ArchitectureKind::Sandwich);

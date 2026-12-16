@@ -388,12 +388,58 @@ fn fields_map_to_their_exact_typed_operations() {
     let row0 = row_fields(0, v(2.0, 3.0), 0.0);
     check(&row0, RowOffsetY, Number(-6.0), row_offset(0, 2.0, -6.0));
     check(&row0, RowOffsetReset, zero(), row_offset(0, 0.0, 0.0));
+    let mut shifted_row = row_fields(1, v(4.0, 5.0), 2.0);
+    if let MatrixTransformFields::Row { shift, .. } = &mut shifted_row {
+        *shift = v(1.5, -2.25);
+    }
+    check(
+        &shifted_row,
+        RowShiftX,
+        Number(6.5),
+        place(Change::RowShift {
+            row: 1,
+            value: v(6.5, -2.25),
+        }),
+    );
+    check(
+        &shifted_row,
+        RowShiftY,
+        Number(-8.75),
+        place(Change::RowShift {
+            row: 1,
+            value: v(1.5, -8.75),
+        }),
+    );
     let bend = Change::KeyBend {
         row: 1,
         column: 2,
         value: -3.0,
     };
     check(&key_fields(), KeyBend, Number(-3.0), place(bend));
+    let mut shifted_key = key_fields();
+    if let MatrixTransformFields::Key { shift, .. } = &mut shifted_key {
+        *shift = v(-3.5, 2.75);
+    }
+    check(
+        &shifted_key,
+        KeyShiftX,
+        Number(4.25),
+        place(Change::KeyShift {
+            row: 1,
+            column: 2,
+            value: v(4.25, 2.75),
+        }),
+    );
+    check(
+        &shifted_key,
+        KeyShiftY,
+        Number(-6.5),
+        place(Change::KeyShift {
+            row: 1,
+            column: 2,
+            value: v(-3.5, -6.5),
+        }),
+    );
 
     let spread = Change::ColumnSpread {
         column: 1,
@@ -412,6 +458,12 @@ fn fields_map_to_their_exact_typed_operations() {
     check(&col, ColumnStagger, Number(-1.5), place(stagger));
     check(&col, SplayOriginX, Number(13.0), origin(2, 13.0, 12.0));
     check(&col, SplayOriginY, Number(-2.0), origin(2, 11.0, -2.0));
+    check(
+        &col,
+        SplayOriginMode,
+        OriginMode(false),
+        splay(2, MatrixSplayChange::Origin { world: None }),
+    );
     let unset = column_fields(2, v(0.0, 0.0), 0.0, 8.0, v(11.0, 12.0), false);
     let custom = OriginMode(true);
     check(&unset, SplayOriginMode, custom, origin(2, 11.0, 12.0));
@@ -467,6 +519,53 @@ fn fields_map_to_their_exact_typed_operations() {
             &fields,
             MatrixAnchorParts,
             MatrixTransformValue::AnchorParts(vec![])
+        )
+        .is_err()
+    );
+    let custom_follow = Follow {
+        x: false,
+        y: true,
+        rotation: false,
+    };
+    let retarget_fields = matrix_fields(
+        false,
+        Some(MatrixAnchor {
+            matrix_id: "other".into(),
+            row: 0,
+            column: 1,
+            follow: custom_follow,
+            aggregate: Some(AggregateAnchor {
+                method: average,
+                parts: vec![part(0)],
+            }),
+        }),
+    );
+    check(
+        &retarget_fields,
+        MatrixAnchorPick,
+        MatrixTransformValue::AnchorKey {
+            matrix_id: "third".into(),
+            row: 2,
+            column: 0,
+        },
+        set_anchor(MatrixAnchor {
+            matrix_id: "third".into(),
+            row: 2,
+            column: 0,
+            follow: custom_follow,
+            aggregate: None,
+        }),
+    );
+    assert!(
+        build(
+            &matrix,
+            &matrix_fields(false, None),
+            MatrixAnchorPick,
+            MatrixTransformValue::AnchorKey {
+                matrix_id: "third".into(),
+                row: 2,
+                column: 0,
+            },
         )
         .is_err()
     );
@@ -615,11 +714,8 @@ fn key_edits_preserve_cell_and_assembly_identity() {
 
     // key enabled toggle preserves cell and creates missing cell
     {
-        let disable = |matrix: &Matrix| {
-            let off = MatrixTransformValue::Bool(false);
-            edited_matrix(matrix, &fields, MatrixTransformField::KeyEnabled, off)
-        };
-        let next = disable(&matrix);
+        let off = MatrixTransformValue::Bool(false);
+        let next = edited_matrix(&matrix, &fields, MatrixTransformField::KeyEnabled, off);
         assert_eq!(next.cells.len(), 1);
         assert!(!next.cells[0].enabled);
         assert_eq!(next.cells[0].offset, matrix.cells[0].offset);
@@ -627,20 +723,57 @@ fn key_edits_preserve_cell_and_assembly_identity() {
 
         let mut empty = matrix.clone();
         empty.cells.clear();
-        let cell = &disable(&empty).cells[0];
-        assert_eq!((cell.row, cell.column, cell.enabled), (1, 2, false));
+        let on = MatrixTransformValue::Bool(false);
+        let cell = &edited_matrix(&empty, &fields, MatrixTransformField::KeyEnabled, on).cells[0];
+        assert_eq!(
+            (cell.row, cell.column, cell.enabled, cell.rotation),
+            (1, 2, false, None)
+        );
 
-        // Bulk edits keep earlier changes, append missing cells once and preserve metadata.
-        let mut expected = next;
-        expected.cells.push(MatrixCell {
-            row: 0,
-            column: 1,
-            ..cell.clone()
-        });
+        let missing_cell = |row, column, enabled| MatrixCell {
+            shift: None,
+            bend: None,
+            deleted: false,
+            row,
+            column,
+            enabled,
+            definition_id: None,
+            variant: None,
+            offset: None,
+            rotation: None,
+            assemblies: Vec::new(),
+            assemblies_local: None,
+        };
+
+        // Bulk disable updates existing cells, appends missing ones once, and keeps metadata.
+        let mut expected_disabled = matrix.clone();
+        expected_disabled.cells[0].enabled = false;
+        expected_disabled.cells.push(missing_cell(0, 1, false));
         assert_eq!(
             set_cells_enabled(&matrix, &[(1, 2), (0, 1), (1, 2)], false),
             EditOperation::SetMatrix {
-                matrix: expected,
+                matrix: expected_disabled.clone(),
+                definitions: None
+            }
+        );
+
+        // Bulk enable re-enables disabled cells, appends missing ones enabled, and keeps metadata.
+        let mut expected_enabled = expected_disabled.clone();
+        expected_enabled.cells[0].enabled = true;
+        expected_enabled.cells.push(missing_cell(1, 0, true));
+        assert_eq!(
+            set_cells_enabled(&expected_disabled, &[(1, 2), (1, 0), (1, 2)], true),
+            EditOperation::SetMatrix {
+                matrix: expected_enabled,
+                definitions: None
+            }
+        );
+
+        // Empty coordinate selection leaves the matrix untouched.
+        assert_eq!(
+            set_cells_enabled(&matrix, &[], true),
+            EditOperation::SetMatrix {
+                matrix: matrix.clone(),
                 definitions: None
             }
         );

@@ -1,35 +1,57 @@
 use super::cache::{CLOSURE_PROPOSALS, CasePreparation, RESOLVED_MECHANICAL_CACHE};
 use super::prepare::{preparation_inputs, prepared_case_cached};
 use super::*;
+use crate::test_support::TestDoc;
 use boardstudio_application::{SessionEpoch, SnapshotToken};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+pub(super) fn scope(board_id: &str, instance_id: Option<&str>) -> Scope {
+    Scope {
+        session_epoch: SessionEpoch(1),
+        scope_epoch: 0,
+        document_id: "doc".into(),
+        board_id: board_id.into(),
+        instance_id: instance_id.map(str::to_owned),
+    }
+}
+
+fn doc_with_reference(id: &str, sha256: &str, pose: Pose2, elevation: f64) -> ProjectDoc {
+    TestDoc::new(id)
+        .board("board", &[])
+        .with(|document| {
+            document.assets.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "raw", "name": "routed.kicad_pcb", "mediaType": "application/vnd.kicad.pcb",
+                    "sha256": sha256
+                }))
+                .unwrap(),
+            );
+            document.board_references.push(BoardReference {
+                id: "reference".into(),
+                board_id: "board".into(),
+                asset_id: "raw".into(),
+                enabled: true,
+                pose,
+                elevation,
+                model_assets: Default::default(),
+            });
+        })
+        .build()
+}
+
 /// An opened one-board document plus an enabled PCB reference whose asset hash is `sha256`.
 pub(super) fn snapshot_with_reference(sha256: &str, pose_x: f64) -> (AcceptedSnapshot, Scope) {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
-    document
-        .boards
-        .push(serde_json::from_value(super::behavior_tests::board_json()).unwrap());
-    document.assets.push(
-        serde_json::from_value(serde_json::json!({
-            "id": "raw", "name": "routed.kicad_pcb", "mediaType": "application/vnd.kicad.pcb",
-            "sha256": sha256
-        }))
-        .unwrap(),
-    );
-    document.board_references.push(BoardReference {
-        id: "reference".into(),
-        board_id: "board".into(),
-        asset_id: "raw".into(),
-        enabled: true,
-        pose: Pose2 {
+    let mut document = doc_with_reference(
+        "doc",
+        sha256,
+        Pose2 {
             at: Vec2 { x: pose_x, y: 0. },
             rotation: 0.,
         },
-        elevation: 0.,
-        model_assets: Default::default(),
-    });
+        0.,
+    );
+    document.name = "Fixture".into();
     let opened = CoreEngine::new().open(document).expect("fixture opens");
     let snapshot = AcceptedSnapshot {
         token: SnapshotToken(1),
@@ -37,7 +59,7 @@ pub(super) fn snapshot_with_reference(sha256: &str, pose_x: f64) -> (AcceptedSna
         document: Arc::new(opened.document),
         scene: Arc::new(opened.scene),
     };
-    (snapshot, super::behavior_tests::scope("board", None))
+    (snapshot, scope("board", None))
 }
 
 pub(super) fn flipped_hardware() -> HardwareConfiguration {
@@ -52,22 +74,26 @@ pub(super) fn flipped_hardware() -> HardwareConfiguration {
 
 #[test]
 fn pcb_source_capture_keeps_original_reference_and_composes_physical_reflection_once() {
-    let (mut snapshot, _) = snapshot_with_reference(&"0".repeat(64), 100.);
-    {
-        let document = Arc::make_mut(&mut snapshot.document);
-        document.id = "source-doc".into();
-        document.name = "PCB source".into();
-        let reference = &mut document.board_references[0];
-        reference.pose.at.y = 200.;
-        reference.pose.rotation = 90.;
-        reference.elevation = 3.;
-        document.hardware = Some(flipped_hardware());
-    }
+    let mut document = doc_with_reference(
+        "source-doc",
+        &"0".repeat(64),
+        Pose2 {
+            at: Vec2 { x: 100., y: 200. },
+            rotation: 90.,
+        },
+        3.,
+    );
+    document.name = "PCB source".into();
+    document.hardware = Some(flipped_hardware());
     let opened = CoreEngine::new()
-        .open(snapshot.document.as_ref().clone())
+        .open(document)
         .expect("source fixture must open");
-    snapshot.document = Arc::new(opened.document);
-    snapshot.scene = Arc::new(opened.scene);
+    let snapshot = AcceptedSnapshot {
+        token: SnapshotToken(1),
+        session_epoch: SessionEpoch(1),
+        document: Arc::new(opened.document),
+        scene: Arc::new(opened.scene),
+    };
     let scope = Scope {
         session_epoch: SessionEpoch(1),
         scope_epoch: 0,

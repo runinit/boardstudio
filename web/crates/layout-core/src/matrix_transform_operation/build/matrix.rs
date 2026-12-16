@@ -2,7 +2,7 @@ use super::edit_matrix;
 use crate::matrix_transform_operation::fields::{
     MatrixTransformField as Field, MatrixTransformValue as Value,
 };
-use boardstudio_model::model::{EditOperation, Matrix, MatrixAnchor, Mirror};
+use boardstudio_model::model::{AggregateAnchor, EditOperation, Matrix, MatrixAnchor, Mirror};
 
 pub(super) fn build_matrix_operation(
     matrix: &Matrix,
@@ -56,16 +56,22 @@ pub(super) fn build_matrix_operation(
             return Err("This matrix has no anchor to retarget. Anchor it first.".into());
         }
         (Some(current), Field::MatrixAnchorMethod, Value::AnchorMethod(method)) => {
-            let mut next = current.clone();
-            let Some(aggregate) = &mut next.aggregate else {
+            let Some(aggregate) = current.aggregate.as_ref() else {
                 return Err("Anchor method editing needs an aggregate anchor.".into());
             };
-            aggregate.method = method;
-            next
+            MatrixAnchor {
+                matrix_id: current.matrix_id.clone(),
+                row: current.row,
+                column: current.column,
+                follow: current.follow,
+                aggregate: Some(AggregateAnchor {
+                    method,
+                    parts: aggregate.parts.clone(),
+                }),
+            }
         }
         (Some(current), Field::MatrixAnchorParts, Value::AnchorParts(parts)) => {
-            let mut next = current.clone();
-            let Some(aggregate) = &mut next.aggregate else {
+            let Some(aggregate) = current.aggregate.as_ref() else {
                 return Err("Anchor part editing needs an aggregate anchor.".into());
             };
             if parts.is_empty() {
@@ -74,8 +80,16 @@ pub(super) fn build_matrix_operation(
                     matrix.id
                 ));
             }
-            aggregate.parts = parts;
-            next
+            MatrixAnchor {
+                matrix_id: current.matrix_id.clone(),
+                row: current.row,
+                column: current.column,
+                follow: current.follow,
+                aggregate: Some(AggregateAnchor {
+                    method: aggregate.method,
+                    parts,
+                }),
+            }
         }
         (_, Field::MatrixAnchorMethod | Field::MatrixAnchorParts, _) => {
             return Err("Anchor method and part editing need an aggregate anchor.".into());

@@ -262,10 +262,10 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
     let module = Rc::new(super::cad_worker_qualification_tests::controlled_provider(
         true,
     ));
-    let replies: Rc<RefCell<Vec<WireReply>>> = Rc::new(RefCell::new(Vec::new()));
+    let replies: Rc<RefCell<Vec<(WireReply, bool, u32)>>> = Rc::new(RefCell::new(Vec::new()));
     let captured = replies.clone();
-    let post_message = Closure::<dyn FnMut(JsValue, JsValue)>::new(
-        move |message: JsValue, _transfers: JsValue| {
+    let post_message =
+        Closure::<dyn FnMut(JsValue, JsValue)>::new(move |message: JsValue, transfers: JsValue| {
             if Reflect::get(&message, &"kind".into())
                 .ok()
                 .and_then(|v| v.as_string())
@@ -275,12 +275,21 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
                     .ok()
                     .and_then(|v| v.as_string())
             {
-                captured
-                    .borrow_mut()
-                    .push(serde_json::from_str::<WireReply>(&frame).unwrap());
+                let has_result = Reflect::get(&message, &"result".into())
+                    .ok()
+                    .is_some_and(|v| !v.is_undefined() && !v.is_null());
+                let transfer_len = if transfers.is_undefined() || transfers.is_null() {
+                    0
+                } else {
+                    js_sys::Array::from(&transfers).length()
+                };
+                captured.borrow_mut().push((
+                    serde_json::from_str::<WireReply>(&frame).unwrap(),
+                    has_result,
+                    transfer_len,
+                ));
             }
-        },
-    );
+        });
     let target = Object::new();
     Reflect::set(&target, &"postMessage".into(), post_message.as_ref()).unwrap();
     let scope: DedicatedWorkerGlobalScope = target.unchecked_into();
@@ -320,12 +329,15 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
     assert_eq!(queue.borrow().active_job, None);
     assert_eq!(replies.borrow().len(), 1);
     {
-        let failed = &replies.borrow()[0];
+        let (failed, has_result, transfer_len) = &replies.borrow()[0];
         assert_eq!(failed.header.request_id, "raw-preview-missing");
         assert_eq!(failed.header.job_id, "job-missing");
         assert_eq!(failed.header.identity, identity);
         assert_eq!(failed.header.operation, CadOperation::Preview);
         assert_eq!(failed.outcome, CadReplyOutcome::Failed);
+        assert!(failed.timings.is_none());
+        assert!(!has_result);
+        assert_eq!(*transfer_len, 0);
         assert!(
             failed
                 .error
@@ -366,8 +378,8 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
     }
     assert!(!queue.borrow().active);
     assert_eq!(replies.borrow().len(), 2);
-    assert_eq!(replies.borrow()[1].header.request_id, "raw-preview-case");
-    assert_eq!(replies.borrow()[1].outcome, CadReplyOutcome::Completed);
+    assert_eq!(replies.borrow()[1].0.header.request_id, "raw-preview-case");
+    assert_eq!(replies.borrow()[1].0.outcome, CadReplyOutcome::Completed);
 
     let mut keycap = super::cad_worker_keycaps_tests::spec();
     keycap.id = "k1".into();
@@ -391,8 +403,100 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
     }
     assert!(!queue.borrow().active);
     assert_eq!(replies.borrow().len(), 3);
-    assert_eq!(replies.borrow()[2].header.request_id, "raw-preview-keycaps");
-    assert_eq!(replies.borrow()[2].outcome, CadReplyOutcome::Completed);
+    assert_eq!(
+        replies.borrow()[2].0.header.request_id,
+        "raw-preview-keycaps"
+    );
+    assert_eq!(replies.borrow()[2].0.outcome, CadReplyOutcome::Completed);
+
+    // Every early failure reply preserves envelope identity, empty result/transfers, and untouched queue.
+    let mut unsafe_identity = identity.clone();
+    unsafe_identity.revision = boardstudio_web_host::cad_jobs::MAX_SAFE_INTEGER + 1;
+    let failure_cases = [
+        (
+            "raw-fail-malformed",
+            "job-fail-1",
+            identity.clone(),
+            CadOperation::Preview,
+            serde_json::json!({
+                "requestId": "raw-fail-malformed",
+                "jobId": "job-fail-1",
+                "identity": identity,
+                "operation": "preview",
+                "prepared": "not-an-object"
+            })
+            .to_string(),
+            "invalid type",
+        ),
+        (
+            "raw-fail-keycap-op",
+            "job-fail-2",
+            identity.clone(),
+            CadOperation::PrintKeycaps,
+            serde_json::json!({
+                "requestId": "raw-fail-keycap-op",
+                "jobId": "job-fail-2",
+                "identity": identity,
+                "operation": "print-keycaps"
+            })
+            .to_string(),
+            "Printable keycaps require keycap input",
+        ),
+        (
+            "raw-fail-unsafe-rev",
+            "job-fail-3",
+            unsafe_identity.clone(),
+            CadOperation::Preview,
+            serde_json::json!({
+                "requestId": "raw-fail-unsafe-rev",
+                "jobId": "job-fail-3",
+                "identity": unsafe_identity,
+                "operation": "preview"
+            })
+            .to_string(),
+            "outside the exact JavaScript integer range",
+        ),
+        (
+            "raw-fail-collision-bufs",
+            "job-fail-4",
+            identity.clone(),
+            CadOperation::CollisionQuery,
+            serde_json::json!({
+                "requestId": "raw-fail-collision-bufs",
+                "jobId": "job-fail-4",
+                "identity": identity,
+                "operation": "collision-query"
+            })
+            .to_string(),
+            "leftPositions requires an owned ArrayBuffer",
+        ),
+    ];
+    for (req_id, job_id, case_identity, expected_op, frame, expected_err) in failure_cases {
+        let expected_len = replies.borrow().len() + 1;
+        receive_worker_message(&queue, &scope, &module, worker_message("request", &frame)).unwrap();
+        assert!(!queue.borrow().active);
+        assert!(queue.borrow().pending.is_empty());
+        assert_eq!(queue.borrow().active_request, None);
+        assert_eq!(queue.borrow().active_job, None);
+        assert_eq!(replies.borrow().len(), expected_len);
+        let (reply, has_result, transfer_len) = replies.borrow().last().unwrap().clone();
+        assert_eq!(reply.header.request_id, req_id);
+        assert_eq!(reply.header.job_id, job_id);
+        assert_eq!(reply.header.identity, case_identity);
+        assert_eq!(reply.header.operation, expected_op);
+        assert_eq!(reply.outcome, CadReplyOutcome::Failed);
+        assert!(reply.timings.is_none());
+        assert!(!has_result);
+        assert_eq!(transfer_len, 0);
+        assert!(
+            reply
+                .error
+                .as_deref()
+                .is_some_and(|msg| msg.contains(expected_err)),
+            "expected error containing {expected_err:?}, got {:?}",
+            reply.error
+        );
+    }
 }
 
 // Install a synchronous clock while this test owns the stack. The mock peer exposes the

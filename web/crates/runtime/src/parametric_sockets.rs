@@ -400,6 +400,107 @@ mod tests {
             encode_mcu_spec(McuPinPreset::SquareHeaderPin, (0.0, 5.0), &[], &contacts()).unwrap();
         let mesh = mesh_for_spec(&mcu).unwrap();
         assert_eq!(mesh.positions.len(), 24 * 9);
+
+        // Independently pin exact asymmetric XY/Z contact corners for both hardware owners.
+        let asymmetric_contacts = vec![Vec2 { x: -3.25, y: 1.75 }, Vec2 { x: 4.5, y: -2.25 }];
+        let asymmetric_housing = vec![
+            (
+                [Vec2 { x: -5.0, y: -4.0 }, Vec2 { x: 6.0, y: 4.0 }],
+                -1.25_f64,
+                2.0_f64,
+            ),
+            (
+                [Vec2 { x: -5.0, y: -4.0 }, Vec2 { x: 6.0, y: 4.0 }],
+                0.25_f64,
+                1.5_f64,
+            ),
+        ];
+        let pcb_contacts = encode_pcb_spec(&asymmetric_housing, &asymmetric_contacts, (0.0, 0.0));
+        let pcb_mesh = mesh_for_spec(&pcb_contacts).unwrap();
+        let half_female = (FEMALE_CONTACT_MM / 2.0) as f32;
+        for at in &asymmetric_contacts {
+            let (cx, cy) = (at.x as f32, at.y as f32);
+            for sx in [-half_female, half_female] {
+                for sy in [-half_female, half_female] {
+                    for z in [-1.25_f32, 1.75_f32] {
+                        assert!(
+                            has_vertex(&pcb_mesh.positions, cx + sx, cy + sy, z),
+                            "missing PCB contact corner ({cx}+{sx}, {cy}+{sy}, {z})"
+                        );
+                    }
+                }
+            }
+            assert!(!has_vertex(
+                &pcb_mesh.positions,
+                cx + half_female + 0.1,
+                cy - half_female,
+                -1.25
+            ));
+            assert!(!has_vertex(
+                &pcb_mesh.positions,
+                cy - half_female,
+                cx - half_female,
+                -1.25
+            ));
+        }
+
+        let mcu_contacts = encode_mcu_spec(
+            McuPinPreset::SquareHeaderPin,
+            (-1.5, 3.25),
+            &[],
+            &asymmetric_contacts,
+        )
+        .unwrap();
+        let mcu_mesh = mesh_for_spec(&mcu_contacts).unwrap();
+        assert_eq!(mcu_mesh.positions.len(), 24 * 9);
+        let half_square = 0.32_f32;
+        for at in &asymmetric_contacts {
+            let (cx, cy) = (at.x as f32, at.y as f32);
+            for sx in [-half_square, half_square] {
+                for sy in [-half_square, half_square] {
+                    for z in [-1.5_f32, 3.25_f32] {
+                        assert!(
+                            has_vertex(&mcu_mesh.positions, cx + sx, cy + sy, z),
+                            "missing MCU square contact corner ({cx}+{sx}, {cy}+{sy}, {z})"
+                        );
+                    }
+                }
+            }
+            assert!(!has_vertex(
+                &mcu_mesh.positions,
+                cx + half_square + 0.1,
+                cy - half_square,
+                -1.5
+            ));
+            assert!(!has_vertex(
+                &mcu_mesh.positions,
+                cy - half_square,
+                cx - half_square,
+                -1.5
+            ));
+        }
+
+        // Degenerate or inverted bounds emit zero vertices at the mesh-building boundary.
+        let mut degenerate = MeshArrays::default();
+        push_contact_box(&mut degenerate, asymmetric_contacts[0], 0.0, -1.0, 1.0);
+        push_contact_box(&mut degenerate, asymmetric_contacts[0], -0.2, -1.0, 1.0);
+        push_contact_box(&mut degenerate, asymmetric_contacts[0], 0.32, 2.0, 2.0);
+        push_contact_box(&mut degenerate, asymmetric_contacts[0], 0.32, 2.0, -1.0);
+        push_box(
+            &mut degenerate,
+            Vec2 { x: 2.0, y: 0.0 },
+            Vec2 { x: 1.0, y: 1.0 },
+            0.0,
+            1.0,
+        );
+        push_box(
+            &mut degenerate,
+            Vec2 { x: 0.0, y: 2.0 },
+            Vec2 { x: 1.0, y: 1.0 },
+            0.0,
+            1.0,
+        );
+        assert!(degenerate.positions.is_empty());
     }
 
     #[test]

@@ -1,25 +1,8 @@
+use super::tests::{cache_fixture, flipped_hardware, scope, snapshot_with_reference};
 use super::*;
+use crate::test_support::TestDoc;
 use boardstudio_application::{SessionEpoch, SnapshotToken};
 use std::sync::Arc;
-
-pub(super) fn board_json() -> serde_json::Value {
-    serde_json::json!({
-        "id": "board", "name": "Board", "outlineIds": [], "partIds": [], "netIds": [],
-        "thickness": 1.6, "traces": [], "vias": []
-    })
-}
-
-use super::tests::snapshot_with_reference;
-
-pub(super) fn scope(board_id: &str, instance_id: Option<&str>) -> Scope {
-    Scope {
-        session_epoch: SessionEpoch(1),
-        scope_epoch: 0,
-        document_id: "doc".into(),
-        board_id: board_id.into(),
-        instance_id: instance_id.map(str::to_owned),
-    }
-}
 
 #[test]
 fn pcb_source_capture_blocks_unusable_sources_and_missing_targets() {
@@ -46,7 +29,7 @@ fn case_inputs_reject_targets_that_are_missing_or_belong_to_another_board() {
     let mut other = doc.boards[0].clone();
     other.id = "other-board".into();
     doc.boards.push(other);
-    doc.hardware = Some(super::tests::flipped_hardware());
+    doc.hardware = Some(flipped_hardware());
     let inputs = captured_case_inputs_cached(&snapshot, &scope("board", None)).unwrap();
     assert_eq!(inputs.0.id, snapshot.document.id);
     assert_eq!(inputs.1.revision, snapshot.document.revision);
@@ -86,7 +69,7 @@ fn preparation_refuses_boards_that_are_not_ready_or_beyond_the_cad_integer_range
 
 #[test]
 fn incomplete_board_prepares_auto_case_with_capture_only_contours() {
-    let (snapshot, scope) = super::tests::cache_fixture();
+    let (snapshot, scope) = cache_fixture();
     assert!(!snapshot.scene.readiness.pcb);
     let accepted_contours = &snapshot.scene.board_contours;
     assert!(
@@ -192,20 +175,14 @@ fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
 
 #[test]
 fn disabled_mechanical_case_blocks_capture_preparation() {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
-    document.mechanical_disabled = true;
-    let mut board = board_json();
-    board["outlineIds"] = serde_json::json!(["outline"]);
-    document.boards.push(serde_json::from_value(board).unwrap());
-    document.outline.push(OutlineFeature::Rect {
-        id: "outline".into(),
-        center: Vec2 { x: 25., y: 30. },
-        size: Vec2 { x: 42., y: 31. },
-        radius: 0.,
-        operation: Operation::Add,
-        rotation: None,
-        anchor_part_id: None,
-    });
+    let document = TestDoc::new("doc")
+        .board("board", &[])
+        .rect_outline("board", Vec2 { x: 25., y: 30. }, Vec2 { x: 42., y: 31. })
+        .with(|doc| {
+            doc.name = "Fixture".into();
+            doc.mechanical_disabled = true;
+        })
+        .build();
     let opened = CoreEngine::new().open(document).unwrap();
     let snapshot = AcceptedSnapshot {
         token: SnapshotToken(1),
