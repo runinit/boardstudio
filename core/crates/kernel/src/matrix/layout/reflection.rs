@@ -123,7 +123,7 @@ pub fn reflected(
         cell.rotation = source_cell.and_then(|cell| cell.rotation);
         cell.shift = source_cell.and_then(|cell| cell.shift);
         cell.bend = source_cell.and_then(|cell| cell.bend);
-        // A sync keeps the other half's local companions; a new half copies them, since it has none.
+        // Preserve target-local companions. Copy source-local ones only when requested.
         if cell.assemblies_local != Some(true)
             && (local_companions
                 || !source_cell.is_some_and(|cell| cell.assemblies_local == Some(true)))
@@ -267,9 +267,6 @@ pub fn part_correspondence(doc: &ProjectDoc, part_id: &str) -> Option<(String, L
     None
 }
 
-/// Whether `definition_id` names a controller: controllers keep the plain
-/// reflected heading so both halves share the world rotation.
-/// Ticket 12: evaluation offset of a layout record: the split axis offset by
 #[cfg(test)]
 mod tests {
     use super::*;

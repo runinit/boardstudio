@@ -5,12 +5,8 @@ use crate::model::*;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-/// Ticket 12: board-space position of the half frame an independent part is
-/// placed in: the split axis offset by half the current spacing (the adapted
-/// `max(stored gap, minimum)`, or the stored gap before the first adaptive
-/// pass). `None` for ungrouped parts, parts on unlinked layouts, matrix
-/// members/companions (whose world poses the refresh owns), and legacy pairs
-/// without a stored gap, whose parts stay board-coordinate.
+/// Independent parts use their layout's half frame when it has a gap.
+/// Matrix refresh already owns the world poses of members and companions.
 pub fn part_half_offset(doc: &ProjectDoc, part_id: &str) -> Option<Vec2> {
     let layout = doc
         .layouts

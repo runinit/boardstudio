@@ -1446,8 +1446,7 @@ fn settle_layout_dependents(
     changed: &mut Vec<String>,
     accepted_projection: bool,
 ) -> Result<(), String> {
-    // Unlinked, unanchored parts with no constraint or assembly driver keep
-    // their stored poses. The solver and link sync would have nothing to write.
+    // Unanchored parts without a constraint or assembly driver keep their stored poses.
     if accepted_projection
         && is_column_stagger(operation)
         && doc.constraints.is_empty()

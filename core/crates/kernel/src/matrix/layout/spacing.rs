@@ -10,10 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// prototype's clearance feel; recorded in ADR-0036.
 pub const DEFAULT_SPACING_MARGIN_MM: f64 = 3.0;
 
-/// Ticket 11: default Split gap (mm) proposed at mirrored-pair creation. The
-/// stored gap is `max(requested, default, minimum)`: an explicit wider
-/// placement is kept, anything below the default or the ticket-10 minimum is
-/// raised so the placed pair already shows the adapted gap.
+/// Minimum proposed split gap in mm for a new unanchored pair.
 pub const DEFAULT_CREATION_GAP_MM: f64 = 40.0;
 
 /// Deficits at or below this (mm) count as clear.
@@ -22,15 +19,9 @@ pub(super) const SPACING_EPSILON: f64 = 1e-9;
 /// Backstop for the minimum search; the rigid-halves case converges in one step.
 pub(super) const MAX_SPACING_PASSES: usize = 50;
 
-/// Ticket 11: stored gap proposed for a mirrored pair about to be created from
-/// `matrix` about `axis_x`, without mutating `doc`: `max(requested placement
-/// gap, 40 mm default, ticket-10 minimum)`. The pair is staged in a scratch
-/// copy (origins converted exactly like the commit path, mirror reflected,
-/// temporary link) so the minimum sees the geometry the committed pair
-/// evaluates to at the requested gap. An unsatisfiable minimum (a key
-/// spanning the axis, a fixed part pinning an extent) falls back to the
-/// default floor instead of widening into the red. Anchored matrices stay legacy: the request is
-/// returned unchanged and creation stores no gap.
+/// Stage a temporary link in a scratch document to estimate clearance.
+/// Keep the widest of the requested gap, default and attainable minimum.
+/// Anchored matrices keep their requested gap.
 pub fn proposed_creation_gap(
     doc: &ProjectDoc,
     matrix: &Matrix,
@@ -152,7 +143,7 @@ pub(super) fn rotated_half_width(size: Vec2, rotation_deg: f64) -> f64 {
 }
 
 /// Which layout-owned half sits left of the split axis at the current spacing.
-/// The mapping is decided once per adaptive pass and held fixed through the
+/// The mapping is decided once and held fixed through the
 /// minimum search, so coincident halves at gap zero cannot flip sides
 /// mid-search. Falls back to the source-left convention when a half has no
 /// keys to compare.

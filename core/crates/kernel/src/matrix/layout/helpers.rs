@@ -45,10 +45,8 @@ pub fn companion_mode(doc: &ProjectDoc, companion_id: &str) -> MatrixCompanionMo
     }
 }
 
-/// Board-space position of the half frame a layout record belongs to: the split
-/// axis offset by half the current spacing on the record's side. `None` for
-/// unlinked layouts and legacy pairs without a stored gap. Neither record needs
-/// to be in the document yet, so SetLayout can reframe against the incoming record.
+/// Board-space offset for a layout in a linked frame. Prefer the evaluated
+/// spacing and fall back to the gap supplied with the link.
 pub(super) fn carrier_offset(doc: &ProjectDoc, layout: &Layout) -> Option<Vec2> {
     // A layout carrying the mirror link is always the mirror side: a link
     // source never carries a link of its own.
@@ -186,11 +184,9 @@ fn pair_frame(doc: &ProjectDoc, matrix_id: &str) -> Option<(f64, Option<f64>, Op
     None
 }
 
-/// Board-space position of the half frame a matrix is placed in: the split
-/// axis offset by half the current spacing (the adapted `max(stored gap,
-/// minimum)`, or the stored gap before the first adaptive pass). `None` for
-/// unlinked matrices and legacy pairs without a stored gap, whose origins
-/// stay board-coordinate.
+/// Offset a matrix from the split axis by half the evaluated spacing or
+/// supplied gap. Without either, its origin stays in board coordinates.
+///
 ///
 /// Ticket 17: the Layout canvas anchor badge reads this for the unanchored
 /// matrix anchor (the half origin); evaluation applies the same offset.

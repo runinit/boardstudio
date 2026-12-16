@@ -777,7 +777,7 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
     doc.mechanical = Some(cfg);
     let outline = [rectangle(0.0, 0.0, 40.0, 40.0)];
 
-    // Explicit EnclosureArchitecture::Tray routes through TrayCompiler even if legacy mount=Rigid.
+    // Explicit tray architecture takes precedence over the legacy rigid mount.
     let tray = resolve(&doc, &outline);
     assert!(!tray.generation_blocked, "{:?}", tray.diagnostics);
     let plate = tray
