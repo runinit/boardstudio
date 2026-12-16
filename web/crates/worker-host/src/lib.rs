@@ -6,6 +6,10 @@ pub mod offline;
 #[cfg(any(feature = "cad", feature = "mechanical"))]
 pub mod perf;
 
+// Mechanical workers only write previews. Their tests also read them as the page does.
+#[cfg(any(feature = "cad", all(test, feature = "mechanical")))]
+mod body_mesh;
+
 #[cfg(feature = "cad")]
 pub mod cad_jobs;
 

@@ -627,7 +627,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "cad")]
     #[test]
     fn mechanical_frame_sends_a_preview_mesh_for_every_body_before_the_resolution() {
         let document = sandwich_document("doc-a");
@@ -646,7 +645,10 @@ mod tests {
         let meshes =
             preview_packet::decode(&packet.expect("the packet precedes the reply")).unwrap();
         let bodies = &resolution.assembly.case.bodies;
-        assert!(!bodies.is_empty());
+        assert!(
+            bodies.len() >= 2,
+            "a valid body must precede the failing one"
+        );
         assert_eq!(meshes.len(), bodies.len());
         for (mesh, ir) in meshes.iter().zip(bodies) {
             assert_eq!((&mesh.id, &mesh.name), (&ir.body.id, &ir.body.name));

@@ -160,9 +160,8 @@ pub(super) fn resolve_preview_parametric(
 mod tests {
     use super::*;
     use crate::accepted_mechanical::{
-        MechanicalRequest, MechanicalWorkerFrame, resolve_frame_with_cache,
+        MechanicalRequest, MechanicalWorkerFrame, preview_packet, resolve_frame_with_cache,
     };
-    use boardstudio_body_preview::PreviewMesh;
     use boardstudio_model::model::{
         Contour, EnclosureArchitecture, ExteriorProfileSpec, PlateMethod, TrayProfile, Vec2,
     };
@@ -250,60 +249,6 @@ mod tests {
         .unwrap()
     }
 
-    fn decode_bspv(bytes: &[u8]) -> Result<Vec<(String, PreviewMesh)>, String> {
-        let mut at = 0usize;
-        let take = |at: &mut usize, n: usize| -> Result<&[u8], String> {
-            let end = at
-                .checked_add(n)
-                .filter(|e| *e <= bytes.len())
-                .ok_or("eof")?;
-            let s = &bytes[*at..end];
-            *at = end;
-            Ok(s)
-        };
-        let u32_le = |at: &mut usize| -> Result<u32, String> {
-            Ok(u32::from_le_bytes(
-                take(at, 4)?.try_into().map_err(|_| "u32")?,
-            ))
-        };
-        let str_le = |at: &mut usize| -> Result<String, String> {
-            let n = u32_le(at)? as usize;
-            let s = std::str::from_utf8(take(at, n)?)
-                .map_err(|_| "utf8")?
-                .to_owned();
-            take(at, n.next_multiple_of(4) - n)?;
-            Ok(s)
-        };
-        let f32s = |at: &mut usize| -> Result<Vec<f32>, String> {
-            let n = u32_le(at)? as usize;
-            Ok(take(at, n * 4)?
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_le_bytes(*c))
-                .collect())
-        };
-        if take(&mut at, 4)? != b"BSPV" || u32_le(&mut at)? != 1 {
-            return Err("bad header".into());
-        }
-        let mut out = Vec::new();
-        for _ in 0..u32_le(&mut at)? {
-            let (id, name) = (str_le(&mut at)?, str_le(&mut at)?);
-            out.push((
-                name,
-                PreviewMesh {
-                    id,
-                    positions: f32s(&mut at)?,
-                    normals: f32s(&mut at)?,
-                    edge_starts: f32s(&mut at)?,
-                    edge_ends: f32s(&mut at)?,
-                },
-            ));
-        }
-        assert_eq!(at, bytes.len());
-        Ok(out)
-    }
-
     #[test]
     fn cold_epoch_mismatch_and_revision_mismatch_return_typed_cold_error() {
         let mut cache = WorkerCache::empty();
@@ -364,18 +309,13 @@ mod tests {
         assert!(!reply.blocked);
         assert!(!reply.stack.is_empty());
 
-        let meshes = decode_bspv(&packets[0]).expect("valid BSPV packet");
-        assert!(!meshes.is_empty());
-        assert!(
-            meshes
-                .iter()
-                .any(|(_, m)| m.id == "bottom" && !m.positions.is_empty())
-        );
-        assert!(
-            meshes
-                .iter()
-                .any(|(_, m)| m.id == "plate" && !m.positions.is_empty())
-        );
+        let meshes = preview_packet::decode(&packets[0]).expect("valid BSPV packet");
+        for id in ["bottom", "plate"] {
+            assert!(
+                meshes.iter().any(|m| m.id == id && !m.positions.is_empty()),
+                "{id}"
+            );
+        }
 
         // Replacing with a new revision on the same epoch updates the 1-entry cache.
         let doc_v2 = tray_document("doc-a", 2);
@@ -400,7 +340,11 @@ mod tests {
         .unwrap();
         let v2_reply: ParametricPreviewReply = serde_json::from_slice(&v2_bytes).unwrap();
         assert_eq!(v2_reply.base_revision, 2);
-        assert!(!decode_bspv(&v2_packet.unwrap()).unwrap().is_empty());
+        assert!(
+            !preview_packet::decode(&v2_packet.unwrap())
+                .unwrap()
+                .is_empty()
+        );
 
         // Switching session_epoch evicts the previous project's cached doc.
         let doc_other = tray_document("doc-b", 1);
@@ -451,14 +395,19 @@ mod tests {
         assert_eq!(chamfer_reply.base_revision, 4);
         assert!(!chamfer_reply.blocked);
         let chamfer_meshes =
-            decode_bspv(&chamfer_packet.expect("chamfer preview packet")).expect("valid BSPV");
-        assert!(chamfer_meshes.iter().any(|(_, m)| m.id == "bottom"
-            && !m.positions.is_empty()
-            && !m.edge_starts.is_empty()));
+            preview_packet::decode(&chamfer_packet.expect("chamfer preview packet"))
+                .expect("valid BSPV");
+        assert!(chamfer_meshes.iter().any(|m| {
+            m.id == "bottom"
+                && !m.positions.is_empty()
+                && m.edge_starts
+                    .as_deref()
+                    .is_some_and(|edges| !edges.is_empty())
+        }));
         assert!(
             chamfer_meshes
                 .iter()
-                .any(|(_, m)| m.id == "plate" && !m.positions.is_empty())
+                .any(|m| m.id == "plate" && !m.positions.is_empty())
         );
 
         // When mesh_body genuinely rejects a body (coordinates outside the ±2048 mm grid),
@@ -504,21 +453,5 @@ mod tests {
         .unwrap_err();
         assert!(mesh_err.starts_with("mesh:"), "{mesh_err}");
         assert!(!mesh_sent);
-
-        // One failing body in preview_case_bodies_packet withholds the whole packet.
-        let compiled = resolve_preview_bodies_with_outline(
-            &doc,
-            &board_contours(),
-            &MechanicalTarget::Board {
-                board_id: "board".into(),
-            },
-            None,
-            &MechanicalPreviewPatch::WallThickness(2.5),
-            &PreviewCompileOptions::default(),
-        )
-        .unwrap();
-        let mut bad_body = compiled.bodies[0].clone();
-        bad_body.body.ops.clear();
-        assert!(preview_case_bodies_packet(&[compiled.bodies[0].clone(), bad_body]).is_err());
     }
 }

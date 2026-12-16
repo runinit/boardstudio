@@ -59,13 +59,13 @@ fn push_str(out: &mut Vec<u8>, value: &str) {
     out.resize(out.len().next_multiple_of(4), 0);
 }
 
-#[cfg(feature = "cad")]
+#[cfg(any(feature = "cad", test))]
 pub use decode::decode;
 
-#[cfg(feature = "cad")]
+#[cfg(any(feature = "cad", test))]
 mod decode {
     use super::{MAGIC, VERSION};
-    use crate::cad_jobs::CadBodyMesh;
+    use crate::body_mesh::CadBodyMesh;
     use std::rc::Rc;
 
     struct Reader<'a> {
@@ -161,6 +161,60 @@ mod decode {
         use super::super::encode;
         use super::decode;
         use boardstudio_body_preview::PreviewMesh;
+
+        #[test]
+        fn bspv_v1_pads_utf8_and_carries_explicit_empty_edges() {
+            // Independent wire fixture: é (2 bytes), 底 (3 bytes), one triangle, no edges.
+            #[rustfmt::skip]
+            let wire = &[
+                b'B', b'S', b'P', b'V', 1,0,0,0, 1,0,0,0,
+                2,0,0,0, 0xc3,0xa9,0,0, 3,0,0,0, 0xe5,0xba,0x95,0,
+                9,0,0,0, 0,0,0,0,    0,0,0,0,    0,0,0,0,
+                         0,0,128,63, 0,0,0,0,    0,0,0,0,
+                         0,0,0,0,    0,0,128,63, 0,0,0,0,
+                9,0,0,0, 0,0,0,0,    0,0,0,0,    0,0,128,63,
+                         0,0,0,0,    0,0,0,0,    0,0,128,63,
+                         0,0,0,0,    0,0,0,0,    0,0,128,63,
+                0,0,0,0, 0,0,0,0,
+            ];
+            let mesh = PreviewMesh {
+                id: "é".into(),
+                positions: vec![0., 0., 0., 1., 0., 0., 0., 1., 0.],
+                normals: vec![0., 0., 1., 0., 0., 1., 0., 0., 1.],
+                ..Default::default()
+            };
+            assert_eq!(encode([("底", &mesh)]), wire);
+            let bodies = decode(wire).unwrap();
+            let body = &bodies[0];
+            assert_eq!((body.id.as_str(), body.name.as_str()), ("é", "底"));
+            assert_eq!(&*body.positions, mesh.positions);
+            assert_eq!(&*body.normals, mesh.normals);
+            let json = serde_json::to_value(body).unwrap();
+            for key in ["edgeStarts", "edgeEnds"] {
+                assert_eq!(json[key], serde_json::json!([]));
+            }
+            for end in 0..wire.len() {
+                assert!(decode(&wire[..end]).is_err(), "truncated at {end}");
+            }
+            let mut trailing = *wire;
+            trailing[8] = 0; // No bodies declared, one body left over.
+            assert!(decode(&trailing).is_err());
+            // Version, body count, ID length, UTF-8, name length and position count.
+            for offset in [4, 8, 12, 16, 20, 28] {
+                let mut invalid = *wire;
+                invalid[offset..offset + 4].fill(0xff);
+                assert!(decode(&invalid).is_err(), "offset {offset}");
+            }
+            // Supply all declared floats so only the buffer shapes are invalid.
+            for counts in [[9, 0, 0, 0], [3, 3, 0, 0], [0, 0, 3, 0], [0, 0, 1, 1]] {
+                let mut invalid = wire[..28].to_vec();
+                for count in counts {
+                    invalid.extend([count, 0, 0, 0]);
+                    invalid.resize(invalid.len() + usize::from(count) * 4, 0);
+                }
+                assert!(decode(&invalid).is_err(), "{counts:?}");
+            }
+        }
 
         #[test]
         fn round_trips_bodies_and_rejects_corruption() {
