@@ -209,3 +209,11 @@ Mounted `patchBodies` accepted every position float from the changed Skirt drop 
 `6302e6efa` shared the unbatched upload check and transfer of compatible feature edges. Full scenes consume the last matching candidate once. Patches keep slot order. Across 16 submissions per path, edge endpoints and GPU reuse matched the base with 11 mesh and 9 edge uploads per test body. Net code was −12 production, 0 tests and support, 0 scripts, −12 total.
 
 All 492 native and 39 renderer Chrome IDs matched and passed. Three mutations before and nine after failed as intended, restored exactly and passed on rerun. Scoped quick and 49 mounted Case checkpoints passed. Both sliders delivered changed worker positions through `patchBodies` before commit and preserved Escape, single-revision Enter, exact takeover and Undo. Logs are in `.evidence/reduction-11eae8aed/d3-a6078b930/`.
+
+## D4 contact shadows from `61d94ead6`
+
+`4e505d8a3` shared cap validation, range checks, face ordering, weights and triangle reads. Typed and raw entry points keep their own full-mesh fallback. Net code was −147 production, 0 tests and support, 0 scripts, −147 total.
+
+All 409 grids and finished textures matched the base bit for bit, including 273 full-raster comparisons. The optimized package fell from 1,086,524 to 1,086,203 bytes. Across eight Chrome sessions, starting with the 400-hole raw board cost 2.1% more and starting with a small raw board put the same dense case 2.4% below baseline. The largest increase was 23 µs on a small U8 fixture after warming another source. These timings isolate cap accumulation and grid reset.
+
+All 492 native and 39 renderer Chrome IDs matched and passed. Three mutations before and six after failed as intended, restored exactly and passed on rerun. Scoped quick, 51 page tests and 49 mounted Case checkpoints passed. See `.evidence/reduction-11eae8aed/d4-61d94ead6/`.
