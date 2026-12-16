@@ -319,24 +319,19 @@ pub(super) fn identity_taken(doc: &ProjectDoc, id: &str) -> bool {
             .any(|repair| repair.keep_gaps.iter().any(|gap| gap.id == id))
 }
 
-pub fn snapshot(doc: &ProjectDoc, board_id: &str, prefix: &str) -> Result<OutlineSnapshot, String> {
+/// The version writer assigns final contour IDs after any perimeter edits.
+pub(super) fn snapshot(
+    doc: &ProjectDoc,
+    board_id: &str,
+    prefix: &str,
+) -> Result<OutlineSnapshot, String> {
     let board = doc
         .boards
         .iter()
         .find(|board| board.id == board_id)
         .ok_or_else(|| format!("Unknown board {board_id}"))?;
     if let Some(original) = active_snapshot(doc, board_id) {
-        let mut copy = original.clone();
-        for (index, feature) in copy.features.iter_mut().enumerate() {
-            match feature {
-                OutlineFeature::Polygon { id, .. }
-                | OutlineFeature::Rect { id, .. }
-                | OutlineFeature::PartEnvelope { id, .. } => {
-                    *id = format!("{prefix}:contour:{index}")
-                }
-            }
-        }
-        return Ok(copy);
+        return Ok(original.clone());
     }
     let (cache, _, _) = geometry::outlines(doc, None, &[]);
     generated_snapshot(doc, &cache, board, prefix)

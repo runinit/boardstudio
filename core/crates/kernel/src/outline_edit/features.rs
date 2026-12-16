@@ -109,8 +109,9 @@ pub(super) fn add_feature(
                 outline_versions::snapshot(&super::resolved_doc(doc), board_id, &prefix)?;
             geometry.features.push(feature);
             let name = default_version_name(doc, board_id);
-            push_fixed_version(doc, board_id, &version_id, &name, geometry, None)?;
-            Ok(vec![board_id.clone(), version_id, id])
+            let mut changed = push_fixed_version(doc, board_id, &version_id, name, geometry, None)?;
+            changed.push(id);
+            Ok(changed)
         }
     }
 }
@@ -422,24 +423,26 @@ fn append_version(
     Ok(())
 }
 
-pub(super) fn push_fixed_version(
+// Explicit version IDs are validated before snapshotting. Automatic IDs
+// already passed the same collision check during allocation.
+fn push_fixed_version(
     doc: &mut ProjectDoc,
     board_id: &str,
     version_id: &str,
-    name: &str,
+    name: String,
     geometry: OutlineSnapshot,
     provenance: Option<String>,
-) -> Result<(), String> {
-    version_identity(doc, version_id)?;
+) -> Result<Vec<String>, String> {
     append_version(
         doc,
         board_id,
         version_id,
-        name.to_owned(),
+        name,
         geometry,
         provenance,
         OutlineOwnership::Fixed,
-    )
+    )?;
+    Ok(vec![board_id.to_owned(), version_id.to_owned()])
 }
 
 pub(super) fn create_linked_refinement(
@@ -527,8 +530,21 @@ pub(super) fn copy(
     let prefix = format!("board:{board_id}:version:{version_id}");
     let geometry = outline_versions::snapshot(&super::resolved_doc(doc), board_id, &prefix)?;
     let provenance = active_version_id(doc, board_id);
-    push_fixed_version(doc, board_id, version_id, &name, geometry, provenance)?;
-    Ok(vec![board_id.to_owned(), version_id.to_owned()])
+    push_fixed_version(doc, board_id, version_id, name, geometry, provenance)
+}
+
+fn fixed_geometry(doc: &ProjectDoc, board_id: &str, source: &OutlineVersion) -> OutlineSnapshot {
+    let geometry = &source.geometry;
+    if source.ownership.is_fixed() {
+        return geometry.clone();
+    }
+    OutlineSnapshot {
+        features: outline_versions::resolved_features(&resolved_doc(doc), board_id, source),
+        settings: geometry.settings.clone(),
+        expected_regions: geometry.expected_regions,
+        bridges: geometry.bridges.clone(),
+        protected_gaps: geometry.protected_gaps.clone(),
+    }
 }
 
 pub(super) fn freeze(
@@ -543,31 +559,20 @@ pub(super) fn freeze(
     else {
         return Err("Freeze needs an outline version".into());
     };
-    let board_id = board_id.clone();
-    let version_id = version_id.clone();
     let name = outline_versions::name(name)?;
-    let source = version(doc, &board_id, &version_id)
-        .ok_or_else(|| format!("Outline version {version_id} is missing"))?
-        .clone();
+    let source = version(doc, board_id, version_id)
+        .ok_or_else(|| format!("Outline version {version_id} is missing"))?;
     let new_id = unique_id(doc, "outline-version", edit.seed);
-    // Freeze copies the version's *current resolved projection* into a fixed copy and
-    // retains the source version, so a linked refinement keeps its link.
-    let mut geometry = source.geometry.clone();
-    if !source.ownership.is_fixed() {
-        let resolved =
-            outline_versions::resolved_features(&super::resolved_doc(doc), &board_id, &source);
-        geometry.features = resolved;
-    }
-    append_version(
+    // Freeze retains the linked source and copies its current resolved projection.
+    let geometry = fixed_geometry(doc, board_id, source);
+    push_fixed_version(
         doc,
-        &board_id,
+        board_id,
         &new_id,
         name,
         geometry,
-        Some(source.id),
-        OutlineOwnership::Fixed,
-    )?;
-    Ok(vec![board_id, new_id])
+        Some(version_id.clone()),
+    )
 }
 
 pub(super) fn edit_generated_perimeter(
@@ -609,10 +614,8 @@ pub(super) fn edit_generated_perimeter(
         points: target_points,
         operation,
     };
-    let provenance = active_version_id(doc, board_id);
     let name = default_version_name(doc, board_id);
-    push_fixed_version(doc, board_id, &version_id, &name, geometry, provenance)?;
-    Ok(vec![board_id.to_owned(), version_id])
+    push_fixed_version(doc, board_id, &version_id, name, geometry, None)
 }
 
 pub(super) fn edit_feature_perimeter(
@@ -632,8 +635,7 @@ pub(super) fn edit_feature_perimeter(
     let board_id = board_id.clone();
     let version_id = version_id.clone();
     let source = version(doc, &board_id, &version_id)
-        .ok_or_else(|| format!("Outline version {version_id} is missing"))?
-        .clone();
+        .ok_or_else(|| format!("Outline version {version_id} is missing"))?;
     let replace = |features: &mut Vec<OutlineFeature>| -> Result<bool, String> {
         let Some(current) = features
             .iter_mut()
@@ -676,21 +678,10 @@ pub(super) fn edit_feature_perimeter(
     // Manual perimeter editing of a linked refinement creates a fixed edited copy and
     // retains the linked version.
     let new_id = unique_id(doc, "outline-version", edit.seed);
-    let mut geometry = source.geometry.clone();
-    geometry.features =
-        outline_versions::resolved_features(&super::resolved_doc(doc), &board_id, &source);
+    let mut geometry = fixed_geometry(doc, &board_id, source);
     replace(&mut geometry.features)?;
     let name = default_version_name(doc, &board_id);
-    append_version(
-        doc,
-        &board_id,
-        &new_id,
-        name,
-        geometry,
-        Some(version_id),
-        OutlineOwnership::Fixed,
-    )?;
-    Ok(vec![board_id, new_id])
+    push_fixed_version(doc, &board_id, &new_id, name, geometry, Some(version_id))
 }
 
 pub(super) fn activate(
