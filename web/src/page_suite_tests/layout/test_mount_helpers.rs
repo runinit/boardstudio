@@ -3,8 +3,6 @@ use super::*;
 use futures_util::future::{AbortHandle, Abortable};
 use std::ops::Deref;
 
-pub(super) mod canvas;
-
 pub(super) struct MountedRoot {
     root: web_sys::Element,
     renderer: AbortHandle,

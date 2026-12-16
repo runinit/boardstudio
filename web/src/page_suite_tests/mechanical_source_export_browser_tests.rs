@@ -3,8 +3,7 @@ use boardstudio_web_host::cad_jobs::CadResult;
 use boardstudio_web_runtime::captured_case::prepare_captured_case;
 use boardstudio_web_runtime::runtime::{CadScene, test_hooks};
 use boardstudio_web_runtime::test_support::{
-    firmware_export_test_support::take_deliveries, project_name_test_support as support,
-    source_pcb_test_fixture as fixture,
+    project_name_test_support as support, source_pcb_test_fixture as fixture,
 };
 use std::rc::Rc;
 use wasm_bindgen_test::wasm_bindgen_test;
@@ -79,7 +78,7 @@ async fn invalid_raw_pcb_source_settles_export_without_delivery() {
         runtime.status()
     );
     assert!(
-        take_deliveries(&runtime).is_empty(),
+        support::installed(&runtime).take_deliveries().is_empty(),
         "an invalid raw source must not fall back to a nominal PCB export"
     );
 }

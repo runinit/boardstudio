@@ -1,6 +1,5 @@
 use super::*;
 use crate::page_suite_tests::layout::test_mount_helpers;
-use crate::page_suite_tests::layout::test_mount_helpers::canvas::{scene, switch_document};
 use boardstudio_core::model::{ProjectDoc, SceneDelta};
 use std::sync::Arc;
 use wasm_bindgen::JsCast;

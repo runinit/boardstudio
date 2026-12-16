@@ -4,7 +4,6 @@
 //! detached queue itself lives in `crate::platform`: the wasm backend spawns
 //! for real while the native backend queues for `platform::poll_detached`.
 pub mod builders;
-pub mod firmware_export_test_support;
 pub mod in_process_support;
 pub mod layout_fixtures;
 pub mod project_name_test_support;

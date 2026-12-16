@@ -42,7 +42,7 @@ pub async fn open_document(runtime: &Rc<Runtime>, document: ProjectDoc) {
     assert_eq!(outcome.try_recv(), Ok(Some(TerminalOutcome::Completed)));
 }
 
-pub(super) fn installed(runtime: &Runtime) -> Rc<InProcessAdapters> {
+pub fn installed(runtime: &Runtime) -> Rc<InProcessAdapters> {
     let adapters: Rc<dyn std::any::Any> = test_hooks::installed(runtime);
     adapters
         .downcast()

@@ -1,7 +1,4 @@
 use super::*;
-use crate::page_suite_tests::layout::test_mount_helpers::canvas::{
-    one_key_matrix, one_key_scene, scene, switch_document,
-};
 use crate::page_suite_tests::layout::test_mount_helpers::{MountedRoot, mount};
 use boardstudio_web_ui_shared::test_wait::wait_until;
 use serde_json::json;
