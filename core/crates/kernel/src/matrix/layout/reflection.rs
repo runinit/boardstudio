@@ -212,37 +212,7 @@ pub fn refresh_existing(doc: &mut ProjectDoc) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
 
-    fn board(id: &str, part_ids: Vec<&str>) -> Board {
-        Board {
-            id: id.into(),
-            name: id.into(),
-            outline_ids: vec![],
-            part_ids: part_ids.into_iter().map(str::to_owned).collect(),
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        }
-    }
-
-    fn part(id: &str, x: f64, y: f64) -> Part {
-        Part {
-            id: id.into(),
-            definition_id: "switch".into(),
-            reference: id.into(),
-            pose: Pose2 {
-                at: Vec2 { x, y },
-                rotation: 0.0,
-            },
-            side: Side::Front,
-            anchor: None,
-            keycap: None,
-            outline: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        }
-    }
+    use crate::matrix::fixtures::{board, part};
 
     fn matrix(
         id: &str,
@@ -318,10 +288,10 @@ mod tests {
             matrix(&right, 90.0, Some(Mirror::X), Some(9.0)),
         ];
         doc.parts = vec![
-            part("matrix/left_m/r0c0", 13.0, 0.0),
-            part("matrix/left_m/r0c0/diode", 15.0, 5.0),
-            part(&key, 81.0, 0.0),
-            part(&diode, 79.0, 5.0),
+            part("matrix/left_m/r0c0", "switch", 13.0, 0.0),
+            part("matrix/left_m/r0c0/diode", "switch", 15.0, 5.0),
+            part(&key, "switch", 81.0, 0.0),
+            part(&diode, "switch", 79.0, 5.0),
         ];
         doc.layouts = vec![
             Layout {

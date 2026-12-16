@@ -933,37 +933,7 @@ mod tests {
     use super::*;
     use crate::model::*;
 
-    fn board(id: &str, part_ids: Vec<&str>) -> Board {
-        Board {
-            id: id.into(),
-            name: id.into(),
-            outline_ids: vec![],
-            part_ids: part_ids.into_iter().map(str::to_owned).collect(),
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        }
-    }
-
-    fn part(id: &str, def_id: &str, x: f64, y: f64) -> Part {
-        Part {
-            id: id.into(),
-            definition_id: def_id.into(),
-            reference: id.into(),
-            pose: Pose2 {
-                at: Vec2 { x, y },
-                rotation: 0.0,
-            },
-            side: Side::Front,
-            anchor: None,
-            keycap: None,
-            outline: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        }
-    }
+    use crate::matrix::fixtures::{board, part};
 
     fn anchor_doc() -> ProjectDoc {
         let mut doc = ProjectDoc::empty("pa", "PartAnchors");

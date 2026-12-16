@@ -9,7 +9,7 @@ pub(super) fn allocate_pins<'a>(
     capabilities: &[&'a crate::electrical_profiles::PinCapability],
     locks: &BTreeMap<String, String>,
     baseline: Option<&ElectricalHandoffBaseline>,
-    previous: &BTreeMap<String, String>,
+    previous: Option<&BTreeMap<String, String>>,
     diagnostics: &mut Vec<ElectricalDiagnostic>,
 ) -> (
     BTreeMap<String, &'a crate::electrical_profiles::PinCapability>,
@@ -18,95 +18,81 @@ pub(super) fn allocate_pins<'a>(
     let mut allocated = BTreeMap::new();
     let mut used = BTreeSet::new();
     for function in functions {
-        if let (Some(lock), Some(protected)) = (
-            locks.get(function),
-            baseline.and_then(|item| item.assignments.get(function)),
-        ) {
-            let requested = capabilities
-                .iter()
-                .find(|pin| pin.terminal == lock || pin.firmware_gpio == lock);
-            if !requested
+        let lock = locks.get(function);
+        let protected = baseline.and_then(|item| item.assignments.get(function));
+        let Some(value) = lock.or(protected) else {
+            continue;
+        };
+        let requested = capabilities
+            .iter()
+            .copied()
+            .find(|pin| pin.terminal == value || pin.firmware_gpio == value);
+        if let (Some(_), Some(protected)) = (lock, protected)
+            && !requested
                 .is_some_and(|pin| pin.terminal == protected || pin.firmware_gpio == protected)
+        {
+            diagnostic(
+                diagnostics,
+                "protected-pin-change",
+                format!(
+                    "{function} was handed off on {protected}; review a remap before changing it"
+                ),
+                None,
+            );
+        }
+        match requested {
+            Some(pin) if used.insert(pin.firmware_gpio) => {
+                allocated.insert(function.clone(), pin);
+            }
+            Some(_) => diagnostic(
+                diagnostics,
+                "conflicting-lock",
+                format!("{function} conflicts with another assignment to {value}"),
+                None,
+            ),
+            None => diagnostic(
+                diagnostics,
+                "unavailable-locked-pin",
+                format!(
+                    "{function} requires {value}; review the pin assignment before changing it"
+                ),
+                None,
+            ),
+        }
+    }
+    // Reserve all reusable assignments before choosing any fresh GPIO.
+    for reuse in [true, false] {
+        for function in functions {
+            if allocated.contains_key(function)
+                || locks.contains_key(function)
+                || baseline.is_some_and(|item| item.assignments.contains_key(function))
             {
+                continue;
+            }
+            let previous_pin = if reuse {
+                let Some(id) = previous.and_then(|pins| pins.get(function)) else {
+                    continue;
+                };
+                Some(id)
+            } else {
+                None
+            };
+            if let Some(pin) = capabilities.iter().copied().find(|pin| {
+                previous_pin.is_none_or(|id| pin.terminal == id)
+                    && !used.contains(pin.firmware_gpio)
+            }) {
+                used.insert(pin.firmware_gpio);
+                allocated.insert(function.clone(), pin);
+            } else if !reuse {
                 diagnostic(
                     diagnostics,
-                    "protected-pin-change",
+                    "insufficient-controller-pins",
                     format!(
-                        "{function} was handed off on {protected}; review a remap before changing it"
+                        "No available GPIO for {function}. Choose a larger controller or change wiring mode explicitly."
                     ),
                     None,
                 );
             }
-        }
-        let pinned = locks
-            .get(function)
-            .or_else(|| baseline.and_then(|item| item.assignments.get(function)));
-        if let Some(value) = pinned {
-            match capabilities
-                .iter()
-                .find(|pin| pin.terminal == value || pin.firmware_gpio == value)
-                .copied()
-            {
-                Some(pin) if used.insert(pin.firmware_gpio) => {
-                    allocated.insert(function.clone(), pin);
-                }
-                Some(_) => diagnostic(
-                    diagnostics,
-                    "conflicting-lock",
-                    format!("{function} conflicts with another assignment to {value}"),
-                    None,
-                ),
-                None => diagnostic(
-                    diagnostics,
-                    "unavailable-locked-pin",
-                    format!(
-                        "{function} requires {value}; review the pin assignment before changing it"
-                    ),
-                    None,
-                ),
-            }
-        }
-    }
-    for function in functions {
-        if allocated.contains_key(function)
-            || locks.contains_key(function)
-            || baseline.is_some_and(|item| item.assignments.contains_key(function))
-        {
-            continue;
-        }
-        if let Some(previous_pin) = previous.get(function)
-            && let Some(pin) = capabilities
-                .iter()
-                .find(|pin| pin.terminal == previous_pin && !used.contains(pin.firmware_gpio))
-                .copied()
-        {
-            used.insert(pin.firmware_gpio);
-            allocated.insert(function.clone(), pin);
-        }
-    }
-    for function in functions {
-        if allocated.contains_key(function)
-            || locks.contains_key(function)
-            || baseline.is_some_and(|item| item.assignments.contains_key(function))
-        {
-            continue;
-        }
-        if let Some(pin) = capabilities
-            .iter()
-            .find(|pin| !used.contains(pin.firmware_gpio))
-            .copied()
-        {
-            used.insert(pin.firmware_gpio);
-            allocated.insert(function.clone(), pin);
-        } else {
-            diagnostic(
-                diagnostics,
-                "insufficient-controller-pins",
-                format!(
-                    "No available GPIO for {function}. Choose a larger controller or change wiring mode explicitly."
-                ),
-                None,
-            );
         }
     }
     (allocated, used)

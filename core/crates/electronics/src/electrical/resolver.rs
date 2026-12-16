@@ -109,12 +109,13 @@ impl<'a> ElectricalResolver<'a> {
         }
     }
 
-    fn construct_rgb_chain_nets(&mut self, rgb_parts: &[String], nets: &mut BTreeMap<String, Net>) {
+    fn construct_rgb_chain_nets(
+        &mut self,
+        rgb_parts: &[Option<&Part>],
+        nets: &mut BTreeMap<String, Net>,
+    ) {
         for pair in rgb_parts.windows(2) {
-            let Some(previous) = self.doc.parts.iter().find(|part| part.id == pair[0]) else {
-                continue;
-            };
-            let Some(next) = self.doc.parts.iter().find(|part| part.id == pair[1]) else {
+            let [Some(previous), Some(next)] = pair else {
                 continue;
             };
             let (Some(previous_def), Some(next_def)) =
@@ -155,15 +156,10 @@ impl<'a> ElectricalResolver<'a> {
         let (allocated, locks) = allocated_and_locks;
         let plan = &mut self.plan;
         for (index, key) in keys.iter().enumerate() {
-            let row = if plan.mode == ElectricalMode::Direct {
-                0
+            let (row, column) = if plan.mode == ElectricalMode::Direct {
+                (0, index)
             } else {
-                index / columns.max(1)
-            };
-            let column = if plan.mode == ElectricalMode::Direct {
-                index
-            } else {
-                index % columns.max(1)
+                (index / columns.max(1), index % columns.max(1))
             };
             let row_function = format!("row/{row}");
             let column_function = format!("column/{column}");
@@ -177,20 +173,11 @@ impl<'a> ElectricalResolver<'a> {
                 &key.part.id,
             );
             if plan.mode == ElectricalMode::Direct {
-                add_net(
-                    nets,
-                    &self.prefix,
-                    &format!("direct/{}", key.part.id),
-                    switch_column,
-                );
+                let function = format!("direct/{}", key.part.id);
+                add_net(nets, &self.prefix, &function, switch_column);
                 add_net(nets, &self.prefix, "power/gnd", switch_row);
                 if let Some(pin) = direct {
-                    controller.add_net(
-                        nets,
-                        &self.prefix,
-                        &format!("direct/{}", key.part.id),
-                        pin.terminal,
-                    );
+                    controller.add_net(nets, &self.prefix, &function, pin.terminal);
                     controller.add_net(nets, &self.prefix, "power/gnd", "GND");
                 }
             } else {
@@ -403,7 +390,10 @@ impl<'a> ElectricalResolver<'a> {
         (keys, rows, columns)
     }
 
-    fn collect_peripherals_and_audit_parts(&mut self, keys: &[MatrixKey<'_>]) -> Vec<String> {
+    fn collect_peripherals_and_audit_parts(
+        &mut self,
+        keys: &[MatrixKey<'_>],
+    ) -> Vec<Option<&'a Part>> {
         self.plan.peripherals = crate::electrical_peripherals::describe(self.doc, &self.board.id);
         for finding in crate::modules::connection_findings(self.doc, &self.board.id) {
             self.plan.diagnostics.push(ElectricalDiagnostic {
@@ -418,21 +408,20 @@ impl<'a> ElectricalResolver<'a> {
                 key_id: finding.target_ids.first().cloned(),
             });
         }
-        let rgb_parts = self
-            .plan
-            .peripherals
-            .iter()
-            .filter(|peripheral| peripheral.kind == "rgb")
-            .map(|peripheral| peripheral.part_id.clone())
-            .collect::<Vec<_>>();
-        for peripheral in self
-            .plan
-            .peripherals
-            .iter_mut()
-            .filter(|peripheral| peripheral.kind == "rgb")
-            .skip(1)
-        {
-            peripheral.gpio_terminals.clear();
+        let mut rgb_parts = Vec::new();
+        for peripheral in &mut self.plan.peripherals {
+            if peripheral.kind == "rgb" {
+                if !rgb_parts.is_empty() {
+                    peripheral.gpio_terminals.clear();
+                }
+                // Keep missing links in place so their neighbours never get wired together.
+                rgb_parts.push(
+                    self.doc
+                        .parts
+                        .iter()
+                        .find(|part| part.id == peripheral.part_id),
+                );
+            }
         }
         if self
             .plan
@@ -661,13 +650,12 @@ pub fn resolve(mut request: ElectricalPlanRequest) -> ElectricalPlan {
         .hardware
         .as_ref()
         .and_then(|hardware| hardware.board(&board.id));
-    let prefix = format!("generated/electrical/{}/", board.id);
     let mut resolver = ElectricalResolver {
         doc,
         request: &request,
         board,
         config,
-        prefix: prefix.clone(),
+        prefix: format!("generated/electrical/{}/", board.id),
         plan,
     };
     let resolved_controller = resolver.resolve_controller();
@@ -691,9 +679,7 @@ pub fn resolve(mut request: ElectricalPlanRequest) -> ElectricalPlan {
         &resolved_controller.capabilities,
         &locks,
         baseline,
-        &config
-            .map(|item| item.assignments.clone())
-            .unwrap_or_default(),
+        config.map(|item| &item.assignments),
         &mut resolver.plan.diagnostics,
     );
     resolver.populate_assigned_pins(
@@ -713,7 +699,12 @@ pub fn resolve(mut request: ElectricalPlanRequest) -> ElectricalPlan {
         (&allocated, &locks),
         &mut nets,
     );
-    resolver.plan.nets = finalize_nets(nets, &prefix, &doc.nets, &mut resolver.plan.diagnostics);
+    resolver.plan.nets = finalize_nets(
+        nets,
+        &resolver.prefix,
+        &doc.nets,
+        &mut resolver.plan.diagnostics,
+    );
     resolver.apply_jumpers_and_module_aliases(resolved_controller.profile.as_ref(), &allocated);
     resolver.plan.fingerprint = signature(&(
         resolver.plan.mode,

@@ -35,6 +35,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_MATRIX_PARTS: u32 = 4096;
 pub const OVERRIDE: &str = "layoutOverride";
 const DEFAULT_EDGE_GAP_MM: f64 = 1.0;
+const DEFAULT_EDGE_GAP: Vec2 = Vec2 {
+    x: DEFAULT_EDGE_GAP_MM,
+    y: DEFAULT_EDGE_GAP_MM,
+};
 const SWITCH_ROW_PAD: &str = "one";
 const SWITCH_COLUMN_PAD: &str = "two";
 
@@ -233,19 +237,6 @@ fn validate_matrix_projection(
         return Err("Matrix cells exceed dimensions".into());
     }
     let projection = validated_world_projection(matrix)?;
-    let gap = matrix.edge_gap.unwrap_or(Vec2 {
-        x: DEFAULT_EDGE_GAP_MM,
-        y: DEFAULT_EDGE_GAP_MM,
-    });
-    if !gap.x.is_finite()
-        || !gap.y.is_finite()
-        || gap.x < 0.0
-        || gap.y < 0.0
-        || gap.x >= matrix.pitch.x
-        || gap.y >= matrix.pitch.y
-    {
-        return Err("Matrix edge gap must be nonnegative and smaller than pitch".into());
-    }
     let finite = |point: &Vec2| point.x.is_finite() && point.y.is_finite();
     let mut cells = BTreeSet::new();
     for cell in &matrix.cells {
@@ -333,10 +324,7 @@ pub fn valid_projection_matrix(matrix: &Matrix) -> Result<(), String> {
 
 fn validated_world_projection(matrix: &Matrix) -> Result<kernel::MatrixLayout, String> {
     valid_dimensions(matrix)?;
-    let gap = matrix.edge_gap.unwrap_or(Vec2 {
-        x: DEFAULT_EDGE_GAP_MM,
-        y: DEFAULT_EDGE_GAP_MM,
-    });
+    let gap = matrix.edge_gap.unwrap_or(DEFAULT_EDGE_GAP);
     if !gap.x.is_finite()
         || !gap.y.is_finite()
         || gap.x < 0.0
@@ -634,10 +622,7 @@ pub fn set_matrix(doc: &mut ProjectDoc, incoming: &Matrix) -> Result<Vec<String>
     let board_index = matrix_board_index(&doc.boards, target_id, &old_ids)?;
     let evaluated = with_document_frame(&next, doc, world)?;
 
-    next.edge_gap = Some(next.edge_gap.unwrap_or(Vec2 {
-        x: DEFAULT_EDGE_GAP_MM,
-        y: DEFAULT_EDGE_GAP_MM,
-    }));
+    next.edge_gap = Some(next.edge_gap.unwrap_or(DEFAULT_EDGE_GAP));
     next.board_id = doc.boards.get(board_index).map(|board| board.id.clone());
     let mut changed = materialize_members(doc, &mut next, &old_ids, &evaluated)?;
     let removed = reconcile_membership(doc, &next, &old_ids, board_index);
@@ -917,6 +902,43 @@ fn append_missing_members(part_ids: &mut Vec<String>, members: &[String]) {
 }
 
 #[cfg(test)]
+mod fixtures {
+    use crate::model::{Board, Part, Pose2, Side, Vec2};
+
+    pub(super) fn board(id: &str, part_ids: Vec<&str>) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            outline_ids: vec![],
+            part_ids: part_ids.into_iter().map(str::to_owned).collect(),
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        }
+    }
+
+    pub(super) fn part(id: &str, def_id: &str, x: f64, y: f64) -> Part {
+        Part {
+            id: id.into(),
+            definition_id: def_id.into(),
+            reference: id.into(),
+            pose: Pose2 {
+                at: Vec2 { x, y },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: None,
+            keycap: None,
+            outline: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+}
+
+#[cfg(test)]
 mod projection_tests {
     use super::*;
     use crate::model::Mirror;
@@ -1043,54 +1065,31 @@ mod projection_tests {
         m.pitch.x = f64::NAN;
         assert!(valid_projection_matrix(&m).is_err());
         m.pitch.x = 19.0;
-        {
-            let values = (vec![None; m.columns as usize + 1])
-                .into_iter()
-                .map(|value| value.unwrap_or_default())
-                .collect::<Vec<_>>();
-            m.column_layout
-                .resize_with(values.len().max(m.column_layout.len()), Default::default);
-            for record in &mut m.column_layout {
-                record.splay_origin = Vec2::default();
-            }
-            for (record, value) in m.column_layout.iter_mut().zip(values) {
-                record.splay_origin = value;
-            }
-        }
+        assert!(valid_projection_matrix(&m).is_ok());
+        m.edge_gap = Some(Vec2 {
+            x: m.pitch.x,
+            y: 0.0,
+        });
         assert!(valid_projection_matrix(&m).is_err());
-        {
-            let values = (vec![Some(Vec2 {
-                x: f64::NAN,
-                y: 0.0,
-            })])
-            .into_iter()
-            .map(|value| value.unwrap_or_default())
-            .collect::<Vec<_>>();
-            m.column_layout
-                .resize_with(values.len().max(m.column_layout.len()), Default::default);
-            for record in &mut m.column_layout {
-                record.splay_origin = Vec2::default();
-            }
-            for (record, value) in m.column_layout.iter_mut().zip(values) {
-                record.splay_origin = value;
-            }
-        }
+        // Draft evaluation uses the smaller gap, so both axes must reach pitch here.
+        m.edge_gap = Some(m.pitch);
+        assert!(project_matrix(&m, &[], ProjectionMode::Draft).is_err());
+        m.edge_gap = None;
+        m.column_layout
+            .resize_with(m.columns as usize + 1, Default::default);
+        assert!(valid_projection_matrix(&m).is_err());
+        m.column_layout[0].splay_origin.x = f64::NAN;
+        assert!(valid_projection_matrix(&m).is_err());
+        // Isolate the non-finite origin from the oversized layout.
+        m.column_layout.truncate(m.columns as usize);
         assert!(valid_projection_matrix(&m).is_err());
     }
 
     #[test]
     fn column_basis_applies_splay_mirror_and_matrix_rotation() {
         let mut m = matrix();
-        {
-            let values = vec![0.0];
-            m.column_layout
-                .resize_with(values.len().max(m.column_layout.len()), Default::default);
-            for record in &mut m.column_layout {
-                record.splay = 0.0;
-            }
-            for (record, value) in m.column_layout.iter_mut().zip(values) {
-                record.splay = value;
-            }
+        for record in &mut m.column_layout {
+            record.splay = 0.0;
         }
         m.rotation = Some(90.0);
         m.mirror = None;

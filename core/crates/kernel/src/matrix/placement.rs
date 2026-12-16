@@ -185,10 +185,7 @@ pub fn try_settled_column_stagger(
     let first_column = column as usize;
     let evaluated = super::kernel::evaluate_column_suffix(&input, first_column).ok()?;
     matrix.column_layout = input.column_layout;
-    matrix.edge_gap.get_or_insert(Vec2 {
-        x: super::DEFAULT_EDGE_GAP_MM,
-        y: super::DEFAULT_EDGE_GAP_MM,
-    });
+    matrix.edge_gap.get_or_insert(super::DEFAULT_EDGE_GAP);
     let mut changed = vec![matrix.id.clone()];
     for (index, row, column) in slots {
         let part = &mut doc.parts[index];

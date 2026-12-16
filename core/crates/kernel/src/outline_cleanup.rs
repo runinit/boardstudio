@@ -97,11 +97,8 @@ fn owner_indexed<'a>(p: [f64; 2], indexed: &[EnvelopeBounds<'a>]) -> Option<&'a 
                 best_for_part = 0.0;
                 break;
             }
-            let d = shape[0]
-                .iter()
-                .zip(shape[0].iter().cycle().skip(1))
-                .take(shape[0].len())
-                .map(|(a, b)| distance(p, *a, *b))
+            let d = crate::geometry2d::closed_edges(&shape[0])
+                .map(|(a, b)| distance(p, a, b))
                 .fold(f64::INFINITY, f64::min);
             best_for_part = best_for_part.min(d);
         }

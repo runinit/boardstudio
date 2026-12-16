@@ -4,10 +4,11 @@ mod cleanup;
 #[path = "outline/pcb_features.rs"]
 mod pcb_features;
 use crate::geometry2d::{
-    FloatPath as Path, FloatShapes as Shapes, MAX_ARC_SEGMENTS, MAX_CHORD_ERROR_MM, OutlineClipper,
-    SCALE, add, check_persisted_path_size, distance, path_cross as cross, path_sub as sub,
-    persisted_simple, polygon_path, rounded_rect_path as rect, scale, shapes_ref_to_contours,
-    simple, snap, sub as delta,
+    BooleanOverlayRule::Union, FloatPath as Path, FloatShapes as Shapes, MAX_ARC_SEGMENTS,
+    MAX_CHORD_ERROR_MM, OutlineClipper, SCALE, add, check_persisted_path_size, closed_edges,
+    distance, path_cross as cross, path_sub as sub, persisted_simple, polygon_path,
+    rounded_rect_path as rect, scale, shapes_ref_to_contours, simple, snap, snap_path,
+    sub as delta,
 };
 use crate::model::{
     Board, Contour, CornerStyle, CourtyardSource, ExactRing, FlexSlotSpec, MountingTabInterface,
@@ -18,7 +19,6 @@ use boardstudio_contracts::{path_contains, path_signed_area};
 pub(super) use cleanup::automatic_bridge_id;
 pub(crate) use cleanup::clean_ring;
 use i_overlay::{
-    core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     i_float::{
         adapter::FloatPointAdapter,
         float::rect::FloatRect,
@@ -67,13 +67,11 @@ fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
         && (0..2).all(|i| p[i] >= a[i].min(b[i]) - 1e-8 && p[i] <= a[i].max(b[i]) + 1e-8)
 }
 
-fn snap_shapes(shapes: &mut Shapes) {
-    for shape in shapes {
-        for ring in shape {
-            for point in ring {
-                point[0] = snap(point[0]);
-                point[1] = snap(point[1]);
-            }
+fn union_batch(clipper: &mut OutlineClipper, shapes: &mut Shapes, batch: &Shapes) {
+    *shapes = clipper.overlay_non_zero(shapes, batch, Union);
+    for ring in shapes.iter_mut().flatten() {
+        for p in ring {
+            *p = [snap(p[0]), snap(p[1])];
         }
     }
 }
@@ -107,15 +105,14 @@ fn nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
 fn bridge_endpoint_less(p: [f64; 2], n: [f64; 2], best: [[f64; 2]; 2]) -> bool {
     // Canonical unordered endpoint order so near-tied bridge sites resolve
     // identically regardless of shape/vertex iteration order or ring direction.
+    let compare =
+        |a: &[f64; 2], b: &[f64; 2]| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]));
     let mut candidate = [p, n];
-    candidate.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
     let mut current = best;
-    current.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
-    candidate[0][0]
-        .total_cmp(&current[0][0])
-        .then_with(|| candidate[0][1].total_cmp(&current[0][1]))
-        .then_with(|| candidate[1][0].total_cmp(&current[1][0]))
-        .then_with(|| candidate[1][1].total_cmp(&current[1][1]))
+    candidate.sort_by(compare);
+    current.sort_by(compare);
+    compare(&candidate[0], &current[0])
+        .then_with(|| compare(&candidate[1], &current[1]))
         .is_lt()
 }
 
@@ -123,11 +120,7 @@ fn polygon_centroid(ring: &Path) -> [f64; 2] {
     let mut area2 = 0.0;
     let mut cx = 0.0;
     let mut cy = 0.0;
-    for (p, q) in ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .take(ring.len())
-    {
+    for (p, q) in closed_edges(ring) {
         let cross = p[0] * q[1] - q[0] * p[1];
         area2 += cross;
         cx += (p[0] + q[0]) * cross;
@@ -144,23 +137,6 @@ fn polygon_centroid(ring: &Path) -> [f64; 2] {
     } else {
         [0.0, 0.0]
     }
-}
-
-fn bridge_tie_less(
-    p: [f64; 2],
-    n: [f64; 2],
-    pair_center: [f64; 2],
-    best: &([f64; 2], [f64; 2], f64),
-) -> bool {
-    let mid = [(p[0] + n[0]) * 0.5, (p[1] + n[1]) * 0.5];
-    let center_dist = length(sub(mid, pair_center));
-    if center_dist < best.2 - 1e-9 {
-        return true;
-    }
-    if (center_dist - best.2).abs() <= 1e-9 {
-        return bridge_endpoint_less(p, n, [best.0, best.1]);
-    }
-    false
 }
 
 fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
@@ -180,22 +156,21 @@ fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
                 (&shapes[i][0], &shapes[j][0]),
                 (&shapes[j][0], &shapes[i][0]),
             ] {
-                let samples = a
-                    .iter()
-                    .zip(a.iter().cycle().skip(1))
-                    .take(a.len())
+                let samples = closed_edges(a)
                     .map(|(p, q)| [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0])
                     .chain(a.iter().copied());
                 for p in samples {
-                    for (q, r) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
-                        let n = nearest(p, *q, *r);
+                    for (q, r) in closed_edges(b) {
+                        let n = nearest(p, q, r);
                         let distance = length(sub(n, p));
                         let mid = [(p[0] + n[0]) * 0.5, (p[1] + n[1]) * 0.5];
                         let center_dist = length(sub(mid, pair_center));
                         if distance < best.0 - 1e-9 {
                             best = (distance, p, n, center_dist);
                         } else if (distance - best.0).abs() <= 1e-9
-                            && bridge_tie_less(p, n, pair_center, &(best.1, best.2, best.3))
+                            && (center_dist < best.3 - 1e-9
+                                || ((center_dist - best.3).abs() <= 1e-9
+                                    && bridge_endpoint_less(p, n, [best.1, best.2])))
                         {
                             best = (best.0.min(distance), p, n, center_dist);
                         }
@@ -600,13 +575,7 @@ fn union_part_envelopes<'a>(
             if index + 1 == prefix_len
                 && let Some(reuse) = reuse.as_deref_mut()
             {
-                shapes = clipper.overlay(
-                    &shapes,
-                    &pending_batch,
-                    OverlayRule::Union,
-                    FillRule::NonZero,
-                );
-                snap_shapes(&mut shapes);
+                union_batch(clipper, &mut shapes, &pending_batch);
                 pending_batch.clear();
                 reuse
                     .cache
@@ -617,13 +586,7 @@ fn union_part_envelopes<'a>(
         envelopes.push((p.id.as_str(), expanded));
     }
     if !pending_batch.is_empty() {
-        shapes = clipper.overlay(
-            &shapes,
-            &pending_batch,
-            OverlayRule::Union,
-            FillRule::NonZero,
-        );
-        snap_shapes(&mut shapes);
+        union_batch(clipper, &mut shapes, &pending_batch);
     }
     Ok((shapes, notices, envelopes, port_keepouts, bodies))
 }
@@ -968,12 +931,8 @@ impl Bridging<'_> {
                     [b.x + ux * h + uy * h, b.y + uy * h - ux * h],
                     [a.x - ux * h + uy * h, a.y - uy * h - ux * h],
                 ];
-                *shapes =
-                    self.clipper
-                        .overlay(&*shapes, &path, OverlayRule::Union, FillRule::NonZero);
-                corridors =
-                    self.clipper
-                        .overlay(&corridors, &path, OverlayRule::Union, FillRule::NonZero);
+                *shapes = self.clipper.overlay_non_zero(shapes, &path, Union);
+                corridors = self.clipper.overlay_non_zero(&corridors, &path, Union);
             }
             if let Some(path) = corridors.first().and_then(|shape| shape.first()) {
                 self.record(Some(&connection.id), connection.width, path, &points);
@@ -992,9 +951,7 @@ impl Bridging<'_> {
     ) -> Result<(), String> {
         while shapes.len() > 1 {
             let (web, ends) = bridge(shapes, width);
-            let bridged =
-                self.clipper
-                    .overlay(&*shapes, &web, OverlayRule::Union, FillRule::NonZero);
+            let bridged = self.clipper.overlay_non_zero(shapes, &web, Union);
             // Case preparation accepts separate regions when the default web
             // fails to join the islands or would introduce an invalid ring.
             if !required
@@ -1032,9 +989,7 @@ impl Bridging<'_> {
             }
             let width = minimum_width + 0.01;
             let (web, ends) = bridge(&cores, width);
-            let widened =
-                self.clipper
-                    .overlay(&*shapes, &web, OverlayRule::Union, FillRule::NonZero);
+            let widened = self.clipper.overlay_non_zero(shapes, &web, Union);
             let after = widened
                 .outline_fixed_scale(&style, SCALE)
                 .map_err(|_| "Connection repair is outside supported coordinates")?;
@@ -1049,17 +1004,17 @@ impl Bridging<'_> {
 }
 // Finishing must not make a cutout cross an exterior or another cutout.
 fn rings_intersect(a: &Path, b: &Path) -> bool {
-    for (p, q) in a.iter().zip(a.iter().cycle().skip(1)).take(a.len()) {
-        for (r, s) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
-            let c1 = cross(sub(*q, *p), sub(*r, *p));
-            let c2 = cross(sub(*q, *p), sub(*s, *p));
-            let c3 = cross(sub(*s, *r), sub(*p, *r));
-            let c4 = cross(sub(*s, *r), sub(*q, *r));
+    for (p, q) in closed_edges(a) {
+        for (r, s) in closed_edges(b) {
+            let c1 = cross(sub(q, p), sub(r, p));
+            let c2 = cross(sub(q, p), sub(s, p));
+            let c3 = cross(sub(s, r), sub(p, r));
+            let c4 = cross(sub(s, r), sub(q, r));
             if (c1 * c2 < 0.0 && c3 * c4 < 0.0)
-                || on_segment(*p, *q, *r)
-                || on_segment(*p, *q, *s)
-                || on_segment(*r, *s, *p)
-                || on_segment(*r, *s, *q)
+                || on_segment(p, q, r)
+                || on_segment(p, q, s)
+                || on_segment(r, s, p)
+                || on_segment(r, s, q)
             {
                 return true;
             }
@@ -1149,14 +1104,7 @@ pub(super) fn finish(
                 },
                 |_, _| {},
             );
-            for p in &mut out {
-                p[0] = snap(p[0]);
-                p[1] = snap(p[1]);
-            }
-            out.dedup();
-            if out.len() > 1 && out.first() == out.last() {
-                out.pop();
-            }
+            snap_path(&mut out);
             finished.push(out);
         }
         result.push(finished);
@@ -1309,32 +1257,23 @@ fn finish_ring(
             // Travelling prev -> p -> next, a left turn bends around material on the left.
             let turn = cross([-a[0], -a[1]], b);
             let chamfer = corners == CornerStyle::Chamfer;
-            if tangent > 0.0
-                && (turn > 0.0) == *material_left
-                && cuts(&removed_corner_region(
+            let mut cuts_at = |t| {
+                cuts(&removed_corner_region(
                     p,
                     u,
                     v,
                     theta,
-                    tangent,
+                    t,
                     chamfer,
                     chord_error,
                     max_segments,
                 ))
-            {
+            };
+            if tangent > 0.0 && (turn > 0.0) == *material_left && cuts_at(tangent) {
                 let (mut lo, mut hi) = (0.0, tangent);
                 for _ in 0..16 {
                     let mid = (lo + hi) / 2.0;
-                    if cuts(&removed_corner_region(
-                        p,
-                        u,
-                        v,
-                        theta,
-                        mid,
-                        chamfer,
-                        chord_error,
-                        max_segments,
-                    )) {
+                    if cuts_at(mid) {
                         hi = mid;
                     } else {
                         lo = mid;
@@ -1713,6 +1652,23 @@ mod validation_tests {
         )
     }
 
+    fn flush(
+        part: &Part,
+        definition: &PartDefinition,
+        honor_margin: bool,
+        expanded: Shapes,
+    ) -> Shapes {
+        flush_port_envelope(
+            part,
+            definition,
+            &part.pose,
+            honor_margin,
+            0.0,
+            expanded,
+            &mut vec![],
+        )
+    }
+
     #[test]
     fn port_flush_envelopes_stop_at_the_port_face_for_edge_access_footprints() {
         for source in [
@@ -1735,15 +1691,7 @@ mod validation_tests {
                 datum_extent(&expanded, &datum) > 1.0,
                 "{source}: the 3 mm margin must carry the envelope past the datum"
             );
-            let flushed = flush_port_envelope(
-                &part,
-                &definition,
-                &part.pose,
-                true,
-                0.0,
-                expanded.clone(),
-                &mut vec![],
-            );
+            let flushed = flush(&part, &definition, true, expanded.clone());
             let flush = datum_extent(&flushed, &datum);
             assert!(
                 flush.abs() < 0.001,
@@ -1796,15 +1744,7 @@ mod validation_tests {
         assert!((datum.out.x + 1.0).abs() < 1e-9 && datum.out.y.abs() < 1e-9);
         assert!((datum.at.x + 2.845).abs() < 1e-9);
         let expanded = expanded_world_envelope(&part, &definition, 3.0);
-        let flushed = flush_port_envelope(
-            &part,
-            &definition,
-            &part.pose,
-            true,
-            0.0,
-            expanded,
-            &mut vec![],
-        );
+        let flushed = flush(&part, &definition, true, expanded);
         assert!(datum_extent(&flushed, &datum).abs() < 0.001);
         for point in required_support_points(&part, &definition, &part.pose) {
             assert!(shapes_contain(&flushed, point));
@@ -1822,28 +1762,12 @@ mod validation_tests {
             margin: Some(5.0),
             allow_body_overhang: false,
         });
-        let kept = flush_port_envelope(
-            &part,
-            &definition,
-            &part.pose,
-            true,
-            0.0,
-            expanded.clone(),
-            &mut vec![],
-        );
+        let kept = flush(&part, &definition, true, expanded.clone());
         assert_eq!(
             kept, expanded,
             "an explicit margin keeps the unclipped envelope"
         );
-        let reclipped = flush_port_envelope(
-            &part,
-            &definition,
-            &part.pose,
-            false,
-            0.0,
-            expanded,
-            &mut vec![],
-        );
+        let reclipped = flush(&part, &definition, false, expanded);
         let interfaces = crate::ports::resolve_interfaces(&part, &definition);
         let datum =
             crate::ports::datum_world(part.side.clone(), &part.pose, &interfaces[0]).unwrap();
@@ -1868,15 +1792,7 @@ mod validation_tests {
         });
         let part = port_test_part(source, Side::Front);
         let expanded = expanded_world_envelope(&part, &definition, 3.0);
-        let flushed = flush_port_envelope(
-            &part,
-            &definition,
-            &part.pose,
-            true,
-            0.0,
-            expanded.clone(),
-            &mut vec![],
-        );
+        let flushed = flush(&part, &definition, true, expanded.clone());
         assert_eq!(
             flushed, expanded,
             "the clip must never run behind required pads"

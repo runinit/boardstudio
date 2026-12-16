@@ -18,10 +18,8 @@ pub(super) fn discover_keys<'a>(
         if matrix.board_id.as_ref().is_some_and(|id| id != &board.id) {
             continue;
         }
-        let prefix = format!("matrix/{}/", matrix.id);
-        let mut members = BTreeMap::new();
-        for row in 0..matrix.rows {
-            for column in 0..matrix.columns {
+        for column in 0..matrix.columns {
+            for row in 0..matrix.rows {
                 if matrix
                     .cells
                     .iter()
@@ -29,21 +27,15 @@ pub(super) fn discover_keys<'a>(
                 {
                     continue;
                 }
-                members.insert((row, column), format!("{prefix}r{row}c{column}"));
-            }
-        }
-        for column in 0..matrix.columns {
-            for row in 0..matrix.rows {
-                let Some(id) = members.get(&(row, column)) else {
-                    continue;
-                };
+                let id = boardstudio_model::matrix::member_id(&matrix.id, row, column);
                 let Some(part) = doc
                     .parts
                     .iter()
-                    .find(|part| part.id == *id && board.part_ids.contains(&part.id))
+                    .find(|part| part.id == id && board.part_ids.contains(&part.id))
                 else {
                     continue;
                 };
+                let id = part.id.as_str();
                 let Some(definition) = definition(doc, part) else {
                     continue;
                 };
@@ -52,22 +44,21 @@ pub(super) fn discover_keys<'a>(
                 {
                     continue;
                 }
-                let companions = doc
+                let prefix = format!("{id}/");
+                let mut companions = doc
                     .parts
                     .iter()
                     .filter(|candidate| {
-                        candidate.id.starts_with(&format!("{id}/"))
-                            && board.part_ids.contains(&candidate.id)
+                        candidate.id.starts_with(&prefix) && board.part_ids.contains(&candidate.id)
                     })
                     .filter_map(|candidate| {
-                        let definition = doc
-                            .definitions
-                            .iter()
-                            .find(|definition| definition.id == candidate.definition_id)?;
-                        diode_terminals(definition).map(|_| (candidate, definition))
-                    })
-                    .collect::<Vec<_>>();
-                if mode == ElectricalMode::Matrix && companions.len() != 1 {
+                        let def = super::helpers::definition(doc, candidate)?;
+                        diode_terminals(def).map(|_| (candidate, def))
+                    });
+                let diode = companions.next();
+                if mode == ElectricalMode::Matrix
+                    && (diode.is_none() || companions.next().is_some())
+                {
                     diagnostic(
                         diagnostics,
                         "matrix-diode-required",
@@ -92,7 +83,7 @@ pub(super) fn discover_keys<'a>(
                     part,
                     definition,
                     matrix,
-                    diode: companions.first().copied(),
+                    diode,
                 });
             }
         }
