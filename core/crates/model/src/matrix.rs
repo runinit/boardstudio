@@ -1,6 +1,5 @@
 pub mod kernel;
 pub mod splay;
-pub const OVERRIDE_PROPERTY: &str = "layoutOverride";
 pub const LAYOUT_OVERRIDE: &str = "layoutOverride";
 
 pub fn mark_layout_override(part: &mut crate::model::Part) {

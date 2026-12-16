@@ -51,6 +51,9 @@ pub struct MatrixTransformController {
     /// The bundled catalogue's definitions, loaded once per document reversibility, so a key can
     /// pick an assembly or attach a component the document does not hold yet.
     pub catalogue: Signal<Vec<PartDefinition>>,
+    pub(super) resolved_document: Option<
+        Memo<Option<boardstudio_web_ui_model::PtrArc<boardstudio_model::model::ProjectDoc>>>,
+    >,
 }
 
 fn selected_matrix_id(selected: &ScopedTreeContext) -> Option<&str> {
@@ -72,6 +75,7 @@ pub fn use_workspace_matrix_transform(
     let store = boardstudio_web_ui_model::try_use_app_store();
     if let Some(store) = store {
         let _ = store.document.read();
+        let _ = store.resolved_document.read();
     }
     let rev = runtime
         .model()
@@ -125,16 +129,31 @@ pub fn use_workspace_matrix_transform(
         splay_affect,
         aggregate_pick_draft: use_signal(|| None),
         catalogue,
+        resolved_document: store.map(|s| s.resolved_document),
     }
 }
 
 impl MatrixTransformController {
+    pub(super) fn resolved_document(
+        &self,
+        snapshot: &boardstudio_application::AcceptedSnapshot,
+    ) -> std::sync::Arc<boardstudio_model::model::ProjectDoc> {
+        if let Some(memo) = self.resolved_document
+            && let Some(doc) = memo.peek().as_ref()
+            && doc.0.id == snapshot.document.id
+            && doc.0.revision == snapshot.document.revision
+        {
+            return doc.0.clone();
+        }
+        boardstudio_application::resolved_document_arc(&snapshot.document)
+    }
+
     pub(super) fn parts(&self) -> Option<(String, TreeContext, MatrixTransformFields)> {
         let selected = self.selected.as_ref()?;
         let scope = self.runtime.0.scope().filter(|s| s == &selected.scope)?;
         let snapshot = self.runtime.0.model().accepted?;
         let matrix_id = selected_matrix_id(selected)?;
-        let resolved = boardstudio_application::resolved_document(&snapshot.document);
+        let resolved = self.resolved_document(&snapshot);
         let matrix = matrix_by_id(&resolved, matrix_id)?;
         let fields = transform_fields(
             &resolved,

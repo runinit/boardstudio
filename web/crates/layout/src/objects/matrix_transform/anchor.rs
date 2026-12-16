@@ -69,7 +69,7 @@ pub(super) fn anchor_controls(
         .scope()
         .zip(controller.runtime.0.model().accepted)
         .and_then(|(scope, snapshot)| {
-            let resolved = boardstudio_application::resolved_document(&snapshot.document);
+            let resolved = controller.resolved_document(&snapshot);
             let active = layout_for_matrix(&resolved.layouts, &scope.board_id, &owner.matrix_id)?;
             let (pair, partner) = same_board_layout_pair(&resolved, &active.id)?;
             Some((
