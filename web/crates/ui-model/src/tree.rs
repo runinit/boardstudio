@@ -1135,7 +1135,7 @@ pub(super) use selection::component_context_for_explicit_part;
 pub(super) use selection::context_is_resolvable;
 pub use selection::{
     active_board_scope_matches, component_context_for_finding_part, context_for_cell,
-    context_for_part, context_label, resolve_selection, selection_context_is_current,
+    context_for_part, resolve_selection, selection_context_is_current,
 };
 #[cfg(test)]
 #[path = "tree_tests.rs"]

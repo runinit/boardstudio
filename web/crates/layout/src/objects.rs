@@ -59,8 +59,8 @@ pub use mirrored_pair::{
 use shared_types::focus_add_object;
 pub use shared_types::{
     ScopedTreeContext, TreeContext, TreeNudgeRequest, TreeSelectRequest,
-    component_context_for_finding_part, context_for_cell, context_for_part, context_label,
-    matrix_id_for_context, publish_layout_target, resolve_selection, stop_space_pan,
+    component_context_for_finding_part, context_for_cell, context_for_part, matrix_id_for_context,
+    publish_layout_target, resolve_selection, stop_space_pan,
 };
 pub use workspace_state::{
     ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, ComponentInspectorDrafts,

@@ -7,8 +7,8 @@ use dioxus::prelude::*;
 
 pub use boardstudio_web_ui_model::tree::{
     ScopedTreeContext, TreeContext, TreeNudgeRequest, TreeSelectRequest,
-    component_context_for_finding_part, context_for_cell, context_for_part, context_label,
-    matrix_id_for_context, resolve_selection,
+    component_context_for_finding_part, context_for_cell, context_for_part, matrix_id_for_context,
+    resolve_selection,
 };
 /// Keep Space activation on controls from starting canvas pan: native control
 /// activation must not become the canvas's Space-pan shortcut.
