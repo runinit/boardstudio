@@ -471,15 +471,12 @@ fn write_settings_if_changed(
     }
 }
 
-fn read_settings(side: PanelSide, mut storage_warning: Signal<bool>) -> PanelSettings {
-    let stored =
-        match dom::storage_get_checked(&format!("boardstudio:v2:panel:{}", side.storage_side())) {
-            Ok(stored) => stored,
-            Err(_) => {
-                storage_warning.set(true);
-                None
-            }
-        };
+fn panel_storage_key(side: PanelSide) -> String {
+    format!("boardstudio:v2:panel:{}", side.storage_side())
+}
+
+fn read_settings(side: PanelSide, storage_warning: Signal<bool>) -> PanelSettings {
+    let stored = read_preference(storage_warning, &panel_storage_key(side));
     let Some(value) =
         stored.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
     else {
@@ -490,21 +487,14 @@ fn read_settings(side: PanelSide, mut storage_warning: Signal<bool>) -> PanelSet
     decode_settings(mode, width)
 }
 
-fn write_settings(side: PanelSide, value: PanelSettings, mut storage_warning: Signal<bool>) {
+fn write_settings(side: PanelSide, value: PanelSettings, storage_warning: Signal<bool>) {
     let Ok(json) = serde_json::to_string(&serde_json::json!({
         "mode": value.mode.as_str(),
         "width": value.width,
     })) else {
         return;
     };
-    if dom::storage_set_checked(
-        &format!("boardstudio:v2:panel:{}", side.storage_side()),
-        &json,
-    )
-    .is_err()
-    {
-        storage_warning.set(true);
-    }
+    write_preference(storage_warning, &panel_storage_key(side), &json);
 }
 
 const SHEET_HEIGHT_STORAGE_KEY: &str = "boardstudio:v2:panel:sheet-height";
@@ -924,17 +914,12 @@ mod tests {
         let _dom = mount_dom(fixture, stash.clone());
         let warning = stash.get().expect("warning signal");
 
-        assert_eq!(normalize_workbench_theme("original"), "original");
-        assert_eq!(normalize_workbench_theme("shadcn"), "shadcn");
-        assert_eq!(normalize_workbench_theme("aubergine"), "aubergine");
         assert_eq!(normalize_workbench_theme("unknown"), "original");
-
-        write_workbench_theme_preference(warning, "aubergine");
-        assert_eq!(read_workbench_theme_preference(warning), "aubergine");
-        write_workbench_theme_preference(warning, "shadcn");
-        assert_eq!(read_workbench_theme_preference(warning), "shadcn");
-        write_workbench_theme_preference(warning, "original");
-        assert_eq!(read_workbench_theme_preference(warning), "original");
+        for theme in ["aubergine", "shadcn", "original"] {
+            assert_eq!(normalize_workbench_theme(theme), theme);
+            write_workbench_theme_preference(warning, theme);
+            assert_eq!(read_workbench_theme_preference(warning), theme);
+        }
     }
 
     #[test]
