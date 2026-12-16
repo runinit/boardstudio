@@ -110,9 +110,9 @@ fn compare_commit(
 }
 
 fn guard(engine: &CoreEngine, cmd: &EditCommand) -> bool {
-    let (draft, mut changed, _) = engine.settle_edit_draft(&cmd.operation, false).unwrap();
-    let settled = engine.project_settled_draft(&draft, &mut changed).unwrap();
-    can_reuse_mirrored_outline(cmd, engine.resolved.geometry(), settled.geometry())
+    let (draft, _, _) = engine.settle_edit_draft(&cmd.operation, false).unwrap();
+    let settled = CoreEngine::checked_projection(&draft).unwrap().unwrap();
+    can_reuse_mirrored_outline(cmd, engine.geometry(), settled.geometry())
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn mirrored_wall_commit_matches_forced_full_scene_and_history() {
     let mut preview = cmd.clone();
     preview.phase = EditPhase::Preview;
     assert!(!guard(&warm, &preview));
-    let accepted = warm.resolved.geometry();
+    let accepted = warm.geometry();
     let mut changed = accepted.clone();
     changed.parts[0].pose.at.x = -0.0;
     assert_eq!(accepted.parts[0].pose.at.x.to_bits(), 0.0f64.to_bits());

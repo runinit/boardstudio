@@ -370,6 +370,8 @@ fn matched_preview_of_a_mirrored_move_reprojects_the_commit() {
     let sources = [source_id.clone()];
     let target_id = engine
         .resolved
+        .as_ref()
+        .unwrap()
         .affected_targets(&sources)
         .next()
         .unwrap()

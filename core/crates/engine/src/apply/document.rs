@@ -33,36 +33,18 @@ fn apply_set_wiring_mode(
     mode: electrical::ElectricalMode,
 ) -> Result<Vec<String>, String> {
     require_board(doc, board_id)?;
-    if doc
+    let current = doc
         .hardware
         .as_ref()
-        .and_then(|hardware| {
-            hardware
-                .boards
-                .iter()
-                .find(|configuration| configuration.board_id == board_id)
-        })
-        .map_or(electrical::ElectricalMode::Matrix, |configuration| {
-            configuration.mode
-        })
-        == mode
-    {
+        .and_then(|hardware| hardware.board(board_id))
+        .map_or(electrical::ElectricalMode::Matrix, |board| board.mode);
+    if current == mode {
         return Ok(Vec::new());
     }
-    let hardware = doc.hardware.get_or_insert_with(Default::default);
-    if let Some(configuration) = hardware
-        .boards
-        .iter_mut()
-        .find(|configuration| configuration.board_id == board_id)
-    {
-        configuration.mode = mode;
-    } else {
-        hardware.boards.push(ElectricalBoardConfiguration {
-            board_id: board_id.to_owned(),
-            mode,
-            ..Default::default()
-        });
-    }
+    doc.hardware
+        .get_or_insert_with(Default::default)
+        .board_mut_or_insert(board_id)
+        .mode = mode;
     Ok(vec![board_id.to_owned()])
 }
 

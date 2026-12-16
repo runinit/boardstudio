@@ -57,7 +57,7 @@ pub struct CommittedScene {
 #[derive(Debug)]
 pub struct PreparedOpen {
     document: ProjectDoc,
-    resolved: Box<ResolvedDoc>,
+    resolved: Option<Box<ResolvedDoc>>,
 }
 
 #[derive(Debug)]
@@ -68,7 +68,7 @@ pub enum EditOutcome {
 
 pub struct CoreEngine {
     document: ProjectDoc,
-    resolved: Box<ResolvedDoc>,
+    resolved: Option<Box<ResolvedDoc>>,
     undo: Vec<ProjectDoc>,
     redo: Vec<ProjectDoc>,
     contours: Vec<Contour>,
@@ -146,13 +146,19 @@ impl Default for CoreEngine {
 
 impl CoreEngine {
     fn refresh_resolved(&mut self) {
-        *self.resolved = mirrored_half::project_document(&self.document);
+        self.resolved = mirrored_half::project_if_paired(&self.document).map(Box::new);
+    }
+
+    fn geometry(&self) -> &ProjectDoc {
+        self.resolved
+            .as_deref()
+            .map_or(&self.document, ResolvedDoc::geometry)
     }
 
     pub fn new() -> Self {
         let document = ProjectDoc::empty("untitled", "Untitled");
         Self {
-            resolved: Box::new(mirrored_half::project_document(&document)),
+            resolved: None,
             document,
             undo: vec![],
             redo: vec![],

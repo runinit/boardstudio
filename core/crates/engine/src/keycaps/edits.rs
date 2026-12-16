@@ -106,18 +106,7 @@ pub(crate) fn apply_key_edit(
                 return Err(format!("Key {key_id} does not belong to board {board_id}"));
             }
             let hardware = doc.hardware.get_or_insert_with(Default::default);
-            let index = hardware
-                .boards
-                .iter()
-                .position(|board| board.board_id == *board_id)
-                .unwrap_or_else(|| {
-                    hardware.boards.push(ElectricalBoardConfiguration {
-                        board_id: board_id.clone(),
-                        ..Default::default()
-                    });
-                    hardware.boards.len() - 1
-                });
-            let board = &mut hardware.boards[index];
+            let board = hardware.board_mut_or_insert(board_id);
             board.key_bindings.insert(key_id.clone(), binding.clone());
             if let Some(map) = &mut doc.keymap {
                 let value = if let Some(code) = binding

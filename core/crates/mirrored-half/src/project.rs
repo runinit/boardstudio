@@ -31,11 +31,14 @@ impl ResolvedDoc {
 
 /// Borrow unpaired documents and move the projected geometry out for read-only callers.
 pub fn resolved_document(document: &ProjectDoc) -> std::borrow::Cow<'_, ProjectDoc> {
-    if document.mirrored_pairs.is_empty() {
-        std::borrow::Cow::Borrowed(document)
-    } else {
-        std::borrow::Cow::Owned(project_document(document).geometry)
-    }
+    project_if_paired(document).map_or(std::borrow::Cow::Borrowed(document), |projected| {
+        std::borrow::Cow::Owned(projected.geometry)
+    })
+}
+
+/// Only paired documents need separate geometry and a source-to-target index.
+pub fn project_if_paired(document: &ProjectDoc) -> Option<ResolvedDoc> {
+    (!document.mirrored_pairs.is_empty()).then(|| project_document(document))
 }
 
 pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {

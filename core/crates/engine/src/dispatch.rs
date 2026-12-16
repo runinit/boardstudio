@@ -122,11 +122,8 @@ impl CoreEngine {
         if let Some(map) = &canonical.keymap {
             keymap::validate(map)?;
         }
-        let resolved = mirrored_half::project_document(&canonical);
-        if let Some(message) = validate::duplicate_top_level_identity(resolved.geometry()) {
-            return Err(message);
-        }
-        let geometry = resolved.geometry();
+        let resolved = Self::checked_projection(&canonical)?;
+        let geometry = resolved.as_ref().map_or(&canonical, ResolvedDoc::geometry);
         for profile in geometry
             .definitions
             .iter()
@@ -154,7 +151,7 @@ impl CoreEngine {
         }
         Ok(PreparedOpen {
             document: canonical,
-            resolved: Box::new(resolved),
+            resolved: resolved.map(Box::new),
         })
     }
 
@@ -286,6 +283,18 @@ impl CoreEngine {
         Ok((self.document.revision, scenes))
     }
 
+    fn review_wiring(&self, plan: &electrical::ElectricalPlan) -> electrical::ElectricalPlan {
+        electrical::resolve(electrical::ElectricalPlanRequest {
+            document: self.geometry().clone(),
+            instance_id: plan.instance_id.clone(),
+            mode: plan.mode,
+            locks: Default::default(),
+            controller_profile: plan.controller_profile.clone(),
+            board_id: plan.board_id.clone(),
+            controller_part_id: plan.controller_part_id.clone(),
+        })
+    }
+
     pub fn apply_electrical(
         &mut self,
         base_revision: u64,
@@ -295,15 +304,7 @@ impl CoreEngine {
         if base_revision != self.document.revision {
             return Err("Stale base revision".into());
         }
-        let reviewed = electrical::resolve(electrical::ElectricalPlanRequest {
-            document: self.resolved.geometry().clone(),
-            instance_id: plan.instance_id.clone(),
-            mode: plan.mode,
-            locks: Default::default(),
-            controller_profile: plan.controller_profile.clone(),
-            board_id: plan.board_id.clone(),
-            controller_part_id: plan.controller_part_id.clone(),
-        });
+        let reviewed = self.review_wiring(&plan);
         if reviewed.fingerprint != plan.fingerprint {
             return Err("The wiring inputs changed; resolve again before applying".into());
         }
@@ -373,28 +374,11 @@ impl CoreEngine {
         if plan.board_id.as_deref() != Some(&board_id) {
             return Err("The handoff belongs to a different PCB".into());
         }
-        let reviewed = electrical::resolve(electrical::ElectricalPlanRequest {
-            document: self.resolved.geometry().clone(),
-            instance_id: None,
-            mode: plan.mode,
-            locks: Default::default(),
-            controller_profile: plan.controller_profile.clone(),
-            board_id: plan.board_id.clone(),
-            controller_part_id: plan.controller_part_id.clone(),
-        });
-        if plan.instance_id.is_some() || reviewed.fingerprint != plan.fingerprint {
+        if plan.instance_id.is_some() || self.review_wiring(&plan).fingerprint != plan.fingerprint {
             return Err("The handoff no longer matches the PCB wiring".into());
         }
         let hw = self.document.hardware.get_or_insert_with(Default::default);
-        let index = hw.boards.iter().position(|b| b.board_id == board_id);
-        let index = index.unwrap_or_else(|| {
-            hw.boards.push(ElectricalBoardConfiguration {
-                board_id: board_id.clone(),
-                ..Default::default()
-            });
-            hw.boards.len() - 1
-        });
-        let board = &mut hw.boards[index];
+        let board = hw.board_mut_or_insert(&board_id);
         let mut assignments = board
             .protected_handoff
             .as_ref()
@@ -527,7 +511,9 @@ impl CoreEngine {
             && matches!(command.operation, EditOperation::ReplaceDocument { .. })
             && replacement_keeps_scene(&self.document, &mut next);
         mirrored_half::validate_pairs(&next)?;
-        let resolved = self.project_settled_draft(&next, &mut changed)?;
+        let projected = Self::checked_projection(&next)?;
+        self.include_targets(&mut changed, projected.as_ref());
+        let resolved = projected.as_ref().map_or(&next, ResolvedDoc::geometry);
         let move_preview = move_preview
             .filter(|_| self.document.mirrored_pairs.is_empty() && move_scene_can_publish(&next));
         let mirrored = !next.mirrored_pairs.is_empty() || !self.document.mirrored_pairs.is_empty();
@@ -535,12 +521,11 @@ impl CoreEngine {
         let allow_mirrored_outline_reuse = true;
         let mirrored_outline_reused = mirrored
             && allow_mirrored_outline_reuse
-            && can_reuse_mirrored_outline(&command, self.resolved.geometry(), resolved.geometry());
+            && can_reuse_mirrored_outline(&command, self.geometry(), resolved);
         let (outline, board_geometry, preview_scene) = if let Some(preview) = move_preview {
             (Some(preview.outline), None, Some(preview.scene))
         } else if mirrored {
-            let outline =
-                (!mirrored_outline_reused).then(|| outlines(resolved.geometry(), None, &[]));
+            let outline = (!mirrored_outline_reused).then(|| outlines(resolved, None, &[]));
             (outline, None, None)
         } else if reuse_scene || !affects_outline(&command.operation) {
             (None, None, None)
@@ -556,16 +541,13 @@ impl CoreEngine {
                     (cache, contours, findings)
                 });
             let mut findings = findings.clone();
-            findings.extend(preview_electrical_loss_findings(
-                self.resolved.geometry(),
-                resolved.geometry(),
-            ));
+            findings.extend(preview_electrical_loss_findings(self.geometry(), resolved));
             return self
                 .scene_with_board_geometry(
                     SceneInput {
                         transaction: &command.transaction_id,
                         changed,
-                        document: resolved.geometry(),
+                        document: resolved,
                         contours,
                         geom_findings: &findings,
                         cache,
@@ -631,7 +613,7 @@ impl CoreEngine {
         SceneInput {
             transaction,
             changed,
-            document: self.resolved.geometry(),
+            document: self.geometry(),
             contours: &self.contours,
             geom_findings: &self.findings,
             cache: &self.outline_cache,
@@ -818,26 +800,28 @@ impl CoreEngine {
         Ok((draft, changed, layout_settled))
     }
 
-    /// Project a settled draft and extend the change list with affected mirror targets.
-    fn project_settled_draft(
-        &self,
-        draft: &ProjectDoc,
-        changed: &mut Vec<String>,
-    ) -> Result<mirrored_half::ResolvedDoc, String> {
-        let resolved = mirrored_half::project_document(draft);
-        let affected: Vec<_> = self
-            .resolved
-            .affected_targets(changed)
-            .chain(resolved.affected_targets(changed))
-            .cloned()
-            .collect();
-        changed.extend(affected);
-        changed.sort();
-        changed.dedup();
-        if let Some(message) = validate::duplicate_top_level_identity(resolved.geometry()) {
+    fn checked_projection(document: &ProjectDoc) -> Result<Option<ResolvedDoc>, String> {
+        let projection = mirrored_half::project_if_paired(document);
+        let geometry = projection.as_ref().map_or(document, ResolvedDoc::geometry);
+        if let Some(message) = validate::duplicate_top_level_identity(geometry) {
             return Err(message);
         }
-        Ok(resolved)
+        Ok(projection)
+    }
+
+    // Include targets from both sides of an edit, including pairs it removed.
+    fn include_targets(&self, changed: &mut Vec<String>, draft: Option<&ResolvedDoc>) {
+        let targets: Vec<_> = self
+            .resolved
+            .as_deref()
+            .into_iter()
+            .chain(draft)
+            .flat_map(|projection| projection.affected_targets(changed))
+            .cloned()
+            .collect();
+        changed.extend(targets);
+        changed.sort();
+        changed.dedup();
     }
 
     fn preview_edit(&mut self, command: EditCommand) -> Result<SceneDelta, String> {
@@ -845,20 +829,22 @@ impl CoreEngine {
         // membership, and prune outline versions, even for a single drag.
         let (draft, mut changed, layout_settled) =
             self.settle_edit_draft(&command.operation, true)?;
-        let resolved_draft = self.project_settled_draft(&draft, &mut changed)?;
+        let projected = Self::checked_projection(&draft)?;
+        self.include_targets(&mut changed, projected.as_ref());
+        let resolved_draft = projected.as_ref().map_or(&draft, ResolvedDoc::geometry);
         let ((cache, contours, mut findings), board_geometry) =
-            self.edited_outlines(resolved_draft.geometry(), &command, layout_settled);
+            self.edited_outlines(resolved_draft, &command, layout_settled);
         if !draft.mirrored_pairs.is_empty() {
             findings.extend(preview_electrical_loss_findings(
-                self.resolved.geometry(),
-                resolved_draft.geometry(),
+                self.geometry(),
+                resolved_draft,
             ));
         }
         let scene = self.scene_with_board_geometry(
             SceneInput {
                 transaction: &command.transaction_id,
                 changed,
-                document: resolved_draft.geometry(),
+                document: resolved_draft,
                 contours: &contours,
                 geom_findings: &findings,
                 cache: &cache,
@@ -964,10 +950,7 @@ impl CoreEngine {
         self.identity_ledger.capture(&self.document);
         self.refresh_resolved();
         self.recompute_outlines();
-        let targets: Vec<_> = self.resolved.affected_targets(&changed).cloned().collect();
-        changed.extend(targets);
-        changed.sort();
-        changed.dedup();
+        self.include_targets(&mut changed, None);
         self.project_committed_scene(transaction, changed, true, None)
     }
 
@@ -994,8 +977,7 @@ impl CoreEngine {
 
     fn recompute_outlines(&mut self) {
         self.stagger_preview = None;
-        (self.outline_cache, self.contours, self.findings) =
-            outlines(self.resolved.geometry(), None, &[]);
+        (self.outline_cache, self.contours, self.findings) = outlines(self.geometry(), None, &[]);
         // `refresh_recovery` only writes per-board recovery snapshots. The
         // mirrored projection above already reflects `self.document`, so
         // re-project only when the snapshots actually changed.
@@ -1879,7 +1861,7 @@ mod open_regression_tests {
         assert_eq!(added.layouts[0].matrix_ids, ["left-main", "thumb"]);
         assert!(added.layouts[1].matrix_ids.is_empty());
         assert_eq!(added.matrices.len(), before.matrices.len() + 1);
-        let projected = engine.resolved.geometry();
+        let projected = engine.geometry();
         let right = &projected.layouts[1].matrix_ids;
         assert_eq!(right.len(), 2);
         let thumb = projected
@@ -1895,7 +1877,7 @@ mod open_regression_tests {
         let mut undone = engine.undo().unwrap().document;
         undone.revision = before.revision;
         assert_eq!(undone, before);
-        assert_eq!(engine.resolved.geometry().layouts[1].matrix_ids.len(), 1);
+        assert_eq!(engine.geometry().layouts[1].matrix_ids.len(), 1);
     }
 
     fn single_matrix_like(name: &str, rows: u32, columns: u32, origin: Vec2) -> ProjectDoc {
@@ -1996,6 +1978,10 @@ mod open_regression_tests {
                 .unwrap_or_else(|message| panic!("{name} open: {message}"));
             let prepared = CoreEngine::prepare_open(&doc)
                 .unwrap_or_else(|message| panic!("{name} prepare_open: {message}"));
+            assert_eq!(
+                prepared.resolved.is_none(),
+                prepared.document.mirrored_pairs.is_empty()
+            );
             let single_pass = CoreEngine::new()
                 .open_prepared(prepared)
                 .unwrap_or_else(|message| panic!("{name} open_prepared: {message}"));
