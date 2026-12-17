@@ -18,15 +18,15 @@ fn record_phases(phases: &mut Vec<&'static str>) -> impl FnMut(&'static str) -> 
     }
 }
 
-fn full_assembly_data(
-    ir: &PreparedCaseAssemblyIR,
-    keys: &[String],
-) -> Result<CaseResultData, String> {
-    assembly_data_timed(ir, keys, false).map(|(result, _)| result)
+fn assembly_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<CaseResultData, String> {
+    assembly_data_timed(ir, keys).map(|(result, _)| result)
 }
 
-fn step_only_data(ir: &PreparedCaseAssemblyIR, keys: &[String]) -> Result<(u64, Vec<u8>), String> {
-    assembly_data_timed(ir, keys, true).map(|(result, _)| {
+fn assembly_step_data(
+    ir: &PreparedCaseAssemblyIR,
+    keys: &[String],
+) -> Result<(u64, Vec<u8>), String> {
+    assembly_data_timed(ir, keys).map(|(result, _)| {
         assert!(result.bodies.is_none());
         (result.revision, result.step)
     })
@@ -309,7 +309,10 @@ fn exact_consumers_reuse_exact_layered_case_entries() {
 }
 
 fn assert_exact_reuse(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
-    for (index, operation) in ["exact", "step", "stl", "analysis"].into_iter().enumerate() {
+    for (index, operation) in ["assembly", "step", "stl", "analysis"]
+        .into_iter()
+        .enumerate()
+    {
         let mut ir = body.clone();
         // STL and analysis look up geometry without a scope.
         ir.body.pose = boardstudio_contracts::Pose3::translation(index as f64, 0., 0.);
@@ -341,16 +344,13 @@ fn assert_exact_reuse(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
         assert!(std::rc::Rc::ptr_eq(&mesh, warm.mesh.as_ref().unwrap()));
 
         match operation {
-            "exact" => {
-                let result = full_assembly_data(&assembly, keys).unwrap();
-                let bodies = result.bodies.expect("exact results carry per-body meshes");
-                assert_eq!(bodies.len(), 1);
-                assert_eq!(bodies[0].mesh.positions, exact_mesh.positions);
-                assert_eq!(bodies[0].mesh.normals, exact_mesh.normals);
+            "assembly" => {
+                let result = assembly_data(&assembly, keys).unwrap();
+                assert!(result.bodies.is_none());
                 assert_eq!(result.step, cold_step());
             }
             "step" => {
-                let (_, actual) = step_only_data(&assembly, keys).unwrap();
+                let (_, actual) = assembly_step_data(&assembly, keys).unwrap();
                 assert_eq!(actual, cold_step());
             }
             "stl" => {
@@ -387,15 +387,16 @@ fn assert_exact_reuse(body: &PreparedCaseIR, analytic_volume: Option<f64>) {
 
 #[test]
 fn generated_case_facade_preserves_holed_plate_analytic_material_and_step() {
-    let assembly = single_body(holed_plate());
-    let result = full_assembly_data(&assembly, &[String::new()])
+    let ir = holed_plate();
+    let assembly = single_body(ir.clone());
+    let result = assembly_data(&assembly, &[String::new()])
         .expect("existing prepared plate builds through exact assembly facade");
     assert_eq!(result.revision, 1);
-    let bodies = result.bodies.expect("exact results carry per-body meshes");
-    assert_eq!(bodies.len(), 1);
-    assert!((mesh_volume(&bodies[0].mesh) - 14400.).abs() < 1e-5);
-    assert_eq!(bodies[0].mesh.positions.len(), bodies[0].mesh.normals.len());
-    let bounds = mesh_bounds(&bodies[0].mesh);
+    assert!(result.bodies.is_none());
+    let mesh = preview_mesh(&ir, "case-facade");
+    assert!((mesh_volume(&mesh) - 14400.).abs() < 1e-5);
+    assert_eq!(mesh.positions.len(), mesh.normals.len());
+    let bounds = mesh_bounds(&mesh);
     assert_eq!(bounds, [[0., 0., 0.], [120., 80., 2.]]);
     let step = String::from_utf8(result.step).unwrap();
     assert_eq!(
@@ -440,8 +441,8 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
     let local = preview_mesh(&ir.bodies[1], "");
     ir.bodies[1].body.pose = boardstudio_contracts::Pose3::translation(100., 0., 0.);
     let empty_keys = [String::new(), String::new()];
-    let (revision, cached_step) = step_only_data(&ir, &empty_keys).unwrap();
-    let result = full_assembly_data(&ir, &empty_keys).unwrap();
+    let (revision, cached_step) = assembly_step_data(&ir, &empty_keys).unwrap();
+    let result = assembly_data(&ir, &empty_keys).unwrap();
     assert_eq!(result.revision, 42);
     assert_eq!(revision, result.revision);
     assert_eq!(cached_step, result.step);
@@ -449,22 +450,20 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
         boardstudio_cad::import_step(cached_step).unwrap().bounds(),
         [[0., 0., 0.], [160., 40., 20.]],
     );
-    let bodies = result.bodies.unwrap();
-    assert!((bodies.iter().map(|b| mesh_volume(&b.mesh)).sum::<f64>() - 18244.).abs() < 1e-5);
-    assert_eq!(
-        bodies
-            .iter()
-            .map(|b| (b.id.as_str(), b.name.as_str()))
-            .collect::<Vec<_>>(),
-        [("bottom", "Bottom's tray"), ("top", "Top lid")]
-    );
-    for (body, expected_z) in bodies.iter().zip([[0., 8.], [12., 20.]]) {
-        assert!((mesh_volume(&body.mesh) - 9122.).abs() < 1e-5);
-        assert_eq!(mesh_bounds(&body.mesh).map(|p| p[2]), expected_z);
+    assert!(result.bodies.is_none());
+    // Per-body meshes now come from preview (the live mesh path), in prepared order.
+    let meshes: Vec<_> = ir
+        .bodies
+        .iter()
+        .map(|body| preview_mesh(body, ""))
+        .collect();
+    assert!((meshes.iter().map(|m| mesh_volume(m)).sum::<f64>() - 18244.).abs() < 1e-5);
+    for (mesh, expected_z) in meshes.iter().zip([[0., 8.], [12., 20.]]) {
+        assert!((mesh_volume(mesh) - 9122.).abs() < 1e-5);
+        assert_eq!(mesh_bounds(mesh).map(|p| p[2]), expected_z);
     }
-    assert_eq!(bodies[1].mesh.positions.len(), local.positions.len());
-    for (world, local) in bodies[1]
-        .mesh
+    assert_eq!(meshes[1].positions.len(), local.positions.len());
+    for (world, local) in meshes[1]
         .positions
         .as_chunks::<3>()
         .0
@@ -486,7 +485,7 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
 }
 
 #[test]
-fn cold_step_only_exports_reuse_warm_models_without_eviction() {
+fn cold_step_exports_reuse_warm_models_without_eviction() {
     let body = holed_plate();
     // Warm a preview entry that a cold manufacturing export must not displace.
     let warm = preview_mesh(&body, "step-evict-control");
@@ -496,7 +495,7 @@ fn cold_step_only_exports_reuse_warm_models_without_eviction() {
     cold.body.name = "Cold Step".into();
     let ir = single_body(cold.clone());
     let key = "cold-step".to_string();
-    let (revision, bytes) = step_only_data(&ir, std::slice::from_ref(&key)).unwrap();
+    let (revision, bytes) = assembly_step_data(&ir, std::slice::from_ref(&key)).unwrap();
     assert_eq!(revision, cold.revision);
     assert!(!bytes.is_empty());
     let expected = boardstudio_cad::export_step_bodies(&[boardstudio_cad::StepBody {
@@ -651,13 +650,9 @@ fn cached_export_attaches_current_body_identity_without_copying_exact_geometry()
     renamed.body.id = "new-id".into();
     renamed.body.name = "New body's name".into();
     let ir = single_body(renamed.clone());
-    let result = full_assembly_data(&ir, std::slice::from_ref(&key)).unwrap();
+    let result = assembly_data(&ir, std::slice::from_ref(&key)).unwrap();
     assert_eq!(result.revision, 99);
-    let bodies = result.bodies.unwrap();
-    assert_eq!(
-        (bodies[0].id.as_str(), bodies[0].name.as_str()),
-        ("new-id", "New body's name")
-    );
+    assert!(result.bodies.is_none());
     let step = String::from_utf8(result.step).unwrap();
     assert_eq!(
         step_products(&step),
@@ -677,20 +672,14 @@ fn stale_assembly_and_unsafe_revision_fail_even_with_warm_cache() {
         bodies: vec![body.clone()],
     };
     assert!(
-        full_assembly_data(&assembly, std::slice::from_ref(&key))
-            .err()
-            .unwrap()
-            .contains("stale body revision")
-    );
-    assert!(
-        step_only_data(&assembly, std::slice::from_ref(&key))
+        assembly_data(&assembly, std::slice::from_ref(&key))
             .err()
             .unwrap()
             .contains("stale body revision")
     );
     assembly.bodies[0].revision = 2;
     assert_eq!(
-        full_assembly_data(&assembly, std::slice::from_ref(&key))
+        assembly_data(&assembly, std::slice::from_ref(&key))
             .unwrap()
             .revision,
         2
@@ -709,7 +698,7 @@ fn stale_assembly_and_unsafe_revision_fail_even_with_warm_cache() {
     unnamed.body.id = "  ".into();
     assert!(cache::analysis_body(&unnamed).is_err());
     assert!(
-        full_assembly_data(&assembly, &[])
+        assembly_data(&assembly, &[])
             .err()
             .unwrap()
             .contains("Invalid CAD cache keys")
@@ -718,7 +707,7 @@ fn stale_assembly_and_unsafe_revision_fail_even_with_warm_cache() {
         revision: 1,
         bodies: vec![],
     };
-    assert!(step_only_data(&empty, &[]).is_err());
+    assert!(assembly_data(&empty, &[]).is_err());
 }
 
 fn plain_plate() -> PreparedCaseIR {
@@ -760,11 +749,17 @@ fn an_assembly_retains_all_models_while_its_cache_evicts_earlier_bodies() {
         ir.bodies.push(body);
         keys.push(format!("assembly-lru-{i}"));
     }
-    let result = full_assembly_data(&ir, &keys).unwrap();
-    let bodies = result.bodies.unwrap();
-    assert_eq!(bodies.len(), 65);
-    assert!((bodies.iter().map(|b| mesh_volume(&b.mesh)).sum::<f64>() - 1_248_000.).abs() < 1e-5);
-    let last = bodies[64].mesh.positions.as_chunks::<3>().0;
+    let result = assembly_data(&ir, &keys).unwrap();
+    assert!(result.bodies.is_none());
+    let meshes: Vec<_> = ir
+        .bodies
+        .iter()
+        .zip(&keys)
+        .map(|(body, key)| preview_mesh(body, key))
+        .collect();
+    assert_eq!(meshes.len(), 65);
+    assert!((meshes.iter().map(|m| mesh_volume(m)).sum::<f64>() - 1_248_000.).abs() < 1e-5);
+    let last = meshes[64].positions.as_chunks::<3>().0;
     assert_eq!(
         last.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min),
         192.
@@ -931,8 +926,8 @@ fn repeat_manufacturing_exports_hit_export_cache_without_rebuilding() {
     // STEP-only and STL exports for the same geometry also hit EXPORT_CACHE and produce identical bytes.
     let assembly = single_body(body.clone());
     let keys = ["export-cache-key".to_string()];
-    let (first, step_timing_a) = assembly_data_timed(&assembly, &keys, true).unwrap();
-    let (second, step_timing_b) = assembly_data_timed(&assembly, &keys, true).unwrap();
+    let (first, step_timing_a) = assembly_data_timed(&assembly, &keys).unwrap();
+    let (second, step_timing_b) = assembly_data_timed(&assembly, &keys).unwrap();
     assert_eq!(first.revision, second.revision);
     assert_eq!(first.step, second.step);
     assert!(step_timing_a.bodies[0].cache_hit);

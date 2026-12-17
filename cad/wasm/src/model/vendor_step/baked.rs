@@ -12,8 +12,11 @@ const MAX_BAKED_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Metadata {
-    bounds: BoundsDto,
-    vendor: VendorStepDto,
+    bounds: CadBounds,
+    // Serialized CadVendorStep without the typed-array buffer fields: those
+    // travel in the binary sections below (and default to empty on decode
+    // of payloads that omit them).
+    vendor: serde_json::Value,
     unknown_reasons: Vec<String>,
 }
 
@@ -32,10 +35,24 @@ fn encode(bytes: Vec<u8>, source_sha256: String) -> Result<Vec<u8>, String> {
     if !asset.vendor_step.line_occurrences.is_empty() {
         return Err("preview bake does not support source lines".into());
     }
+    let mut vendor_value =
+        serde_json::to_value(&asset.vendor_step).map_err(|error| error.to_string())?;
+    if let Some(vendor_object) = vendor_value.as_object_mut() {
+        for key in [
+            "surfacePositionsMmF64",
+            "triangleFaceOccurrenceIndices",
+            "lineSegmentsMmF64",
+            "lineRenderPositions",
+            "lineOccurrences",
+            "segmentLineOccurrenceIndices",
+        ] {
+            vendor_object.remove(key);
+        }
+    }
     let metadata = serde_json::to_vec(&Metadata {
         bounds: asset.bounds,
         unknown_reasons: reasons.clone(),
-        vendor: asset.vendor_step,
+        vendor: vendor_value,
     })
     .map_err(|error| error.to_string())?;
     let qualification::PreparedAnalysisView::Vendor(view) = asset.analysis.export_view() else {
@@ -154,9 +171,10 @@ fn decode(bytes: &[u8], expected_sha: &str) -> Result<ReadStepAsset, String> {
         .ok_or_else(invalid)?;
     let Metadata {
         bounds,
-        mut vendor,
+        vendor: vendor_value,
         unknown_reasons,
     } = serde_json::from_slice(metadata).map_err(|_| invalid())?;
+    let mut vendor: CadVendorStep = serde_json::from_value(vendor_value).map_err(|_| invalid())?;
     if vendor.source_sha256 != expected_sha
         || !boardstudio_contracts::is_sha256_hex(expected_sha)
         || vendor.import_options.target_deflection_mm.is_some()

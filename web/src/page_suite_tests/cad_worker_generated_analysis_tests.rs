@@ -1,9 +1,8 @@
 use boardstudio_core::model::{PreparedCaseAssemblyIR, PreparedCaseIR};
 use boardstudio_web_host::cad_jobs::{CadOperation, CadReplyOutcome, CadSnapshotIdentity};
 use boardstudio_web_host::cad_worker::test_hooks::{
-    WireReply, WorkerQueue, decode_result, decode_result_for, js_message, receive_worker_message,
-    result_transfers, run_request, validate_generated_payload_fields, worker_message,
-    yield_to_worker,
+    WireReply, WorkerQueue, decode_result, js_message, receive_worker_message, result_transfers,
+    run_request, validate_generated_payload_fields, worker_message, yield_to_worker,
 };
 use js_sys::{Float64Array, Object, Reflect, Uint32Array};
 use std::{cell::RefCell, rc::Rc};
@@ -684,7 +683,7 @@ fn worker_watchdog_tracks_only_started_requests_and_terminates_on_stall() {
 }
 
 #[wasm_bindgen_test]
-fn exact_decode_rejects_retired_aggregate_mesh_while_read_step_keeps_mesh() {
+fn decode_keeps_aggregate_mesh() {
     let result = Object::new();
     Reflect::set(&result, &"revision".into(), &1.0.into()).unwrap();
     Reflect::set(&result, &"bodies".into(), &js_sys::Array::new()).unwrap();
@@ -703,14 +702,6 @@ fn exact_decode_rejects_retired_aggregate_mesh_while_read_step_keeps_mesh() {
     .unwrap();
     Reflect::set(&result, &"mesh".into(), &mesh).unwrap();
 
-    let exact_err = decode_result_for(CadOperation::Exact, result.clone().into())
-        .expect_err("Exact reply carrying retired aggregate mesh must be rejected");
-    assert!(
-        exact_err.contains("retired aggregate mesh"),
-        "unexpected error: {exact_err}"
-    );
-
-    let read_step = decode_result_for(CadOperation::ReadStep, result.into())
-        .expect("ReadStep reply still decodes aggregate mesh");
-    assert!(read_step.mesh.is_some());
+    let decoded = decode_result(result.into()).expect("aggregate mesh still decodes");
+    assert!(decoded.mesh.is_some());
 }

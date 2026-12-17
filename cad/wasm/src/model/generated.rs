@@ -1,9 +1,10 @@
 use super::common::{
-    BodyMeshData, CaseResultData, MeshData, case_result_to_js, deserialize, deserialize_json,
-    js_error, mesh_to_js, set,
+    CaseResultData, MeshData, case_result_to_js, deserialize, deserialize_json, js_error,
+    mesh_to_js, set,
 };
 use boardstudio_contracts::{
-    ExportMeshOptions, PreparedCaseAssemblyIR, PreparedCaseIR, StlVerificationReport,
+    CadGeneratedFaceOccurrence, CadGeneratedSourceFace, ExportMeshOptions, PreparedCaseAssemblyIR,
+    PreparedCaseIR, StlVerificationReport,
 };
 use js_sys::{Object, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};
@@ -97,22 +98,6 @@ pub fn preview_body_json(
     with_timing(result, &timing)
 }
 
-/// Warm the exact-model cache (model AND mesh) for one body without
-/// transferring the mesh. The worker's `Exact` pre-warming calls this
-/// instead of `preview_body_json` so no discarded `Float32Array` is allocated,
-/// while `export_cached_assembly_json` still hits fully warm entries.
-#[wasm_bindgen]
-pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, JsValue> {
-    let pre_start = cache::now_ms();
-    let ir: PreparedCaseIR = deserialize_json(input_json)?;
-    let parse_ms = (cache::now_ms() - pre_start).max(0.0);
-    let (_, mut timing) = cache::body_timed(&ir, &key, true, &mut |_| Ok(())).map_err(js_error)?;
-    timing.pre_ms += parse_ms;
-    let result = Object::new();
-    set(&result, "warmed", &JsValue::from_bool(true))?;
-    with_timing(result.into(), &timing)
-}
-
 fn preview_body_data(
     ir: &PreparedCaseIR,
     key: &str,
@@ -129,7 +114,6 @@ fn preview_body_data(
 fn assembly_data_timed(
     ir: &PreparedCaseAssemblyIR,
     keys: &[String],
-    step_only: bool,
 ) -> Result<(CaseResultData, AssemblyTiming), String> {
     if ir.bodies.is_empty() {
         return Err("Case assembly requires at least one body".into());
@@ -144,30 +128,14 @@ fn assembly_data_timed(
         return Err("Case assembly contains a stale body revision".into());
     }
     // Keep every exact model alive through export, even across LRU evictions.
+    // STEP exports publish only to the export cache, preserving warm previews.
     let mut models = Vec::with_capacity(ir.bodies.len());
     let mut timings = Vec::with_capacity(ir.bodies.len());
-    let mut bodies = (!step_only).then(|| Vec::with_capacity(ir.bodies.len()));
-    for (body, key) in ir.bodies.iter().zip(keys) {
-        let (model, timing) = if let Some(bodies) = &mut bodies {
-            let (entry, timing) = cache::body_timed(body, key, true, &mut |_| Ok(()))?;
-            bodies.push(BodyMeshData {
-                id: body.body.id.clone(),
-                name: body.body.name.clone(),
-                mesh: entry
-                    .mesh
-                    .clone()
-                    .ok_or("Exact assembly body has no mesh")?,
-            });
-            (entry.model.clone(), timing)
-        } else {
-            // Cold STEP exports publish only to the export cache, preserving warm previews.
-            cache::manufacturing_model_timed(body)?
-        };
+    for body in &ir.bodies {
+        let (model, timing) = cache::manufacturing_model_timed(body)?;
         models.push(model);
         timings.push(timing);
     }
-    // Full-export timing includes STEP body projection, STEP-only measures serialization.
-    let export_start = (!step_only).then(cache::now_ms);
     let step_bodies = ir
         .bodies
         .iter()
@@ -178,17 +146,15 @@ fn assembly_data_timed(
             model,
         })
         .collect::<Vec<_>>();
-    let export_start = export_start.unwrap_or_else(cache::now_ms);
+    let export_start = cache::now_ms();
     let step = boardstudio_cad::export_step_bodies(&step_bodies)?;
     let export_ms = (cache::now_ms() - export_start).max(0.0);
 
-    // Exact results carry per-body meshes only; no concatenated legacy mesh
-    // travels beside `bodies`.
     Ok((
         CaseResultData {
             revision: ir.revision,
             step,
-            bodies,
+            bodies: None,
         },
         AssemblyTiming {
             bodies: timings,
@@ -199,16 +165,12 @@ fn assembly_data_timed(
 
 /// Export a prepared case assembly from already-serialized JSON payloads.
 #[wasm_bindgen]
-pub fn export_cached_assembly_json(
-    input_json: &str,
-    keys_json: &str,
-    step_only: bool,
-) -> Result<JsValue, JsValue> {
+pub fn export_cached_assembly_json(input_json: &str, keys_json: &str) -> Result<JsValue, JsValue> {
     let pre_start = cache::now_ms();
     let ir: PreparedCaseAssemblyIR = deserialize_json(input_json)?;
     let keys: Vec<String> = deserialize_json(keys_json)?;
     let parse_ms = (cache::now_ms() - pre_start).max(0.0);
-    let (data, mut timing) = assembly_data_timed(&ir, &keys, step_only).map_err(js_error)?;
+    let (data, mut timing) = assembly_data_timed(&ir, &keys).map_err(js_error)?;
     if let Some(first) = timing.bodies.first_mut() {
         first.pre_ms += parse_ms;
     }
@@ -219,22 +181,6 @@ pub fn export_cached_assembly_json(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GeneratedBodyAnalysisOptions {
     target_deflection_mm: Option<f64>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GeneratedSourceFaceDto<'a> {
-    solid_index: u32,
-    shell_index: u32,
-    face_index: u32,
-    support_kind: &'a str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GeneratedFaceOccurrenceDto {
-    source_face_index: u32,
-    solid_occurrence_index: u32,
 }
 
 #[cfg(test)]
@@ -282,11 +228,11 @@ pub fn analyze_generated_body(input: JsValue, options: JsValue) -> Result<JsValu
         .source_faces
         .iter()
         .map(|face| {
-            Ok(GeneratedSourceFaceDto {
+            Ok(CadGeneratedSourceFace {
                 solid_index: u32::try_from(face.solid_index).map_err(js_error)?,
                 shell_index: u32::try_from(face.shell_index).map_err(js_error)?,
                 face_index: u32::try_from(face.face_index).map_err(js_error)?,
-                support_kind: &face.support_kind,
+                support_kind: face.support_kind.clone(),
             })
         })
         .collect::<Result<Vec<_>, JsValue>>()?;
@@ -294,7 +240,7 @@ pub fn analyze_generated_body(input: JsValue, options: JsValue) -> Result<JsValu
         .face_occurrences
         .iter()
         .map(|face| {
-            Ok(GeneratedFaceOccurrenceDto {
+            Ok(CadGeneratedFaceOccurrence {
                 source_face_index: u32::try_from(face.source_face_index).map_err(js_error)?,
                 solid_occurrence_index: u32::try_from(face.solid_occurrence_index)
                     .map_err(js_error)?,

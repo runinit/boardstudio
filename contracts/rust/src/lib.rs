@@ -10,10 +10,12 @@ mod export;
 pub mod keycap_roof;
 mod part_types;
 mod polygon;
+pub mod polygon_inset;
 mod primitives;
 pub mod qualification;
 mod ring_topology;
 mod socket_hardware;
+pub mod step_wire;
 
 pub use self::export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
 pub use self::part_types::{
@@ -21,8 +23,17 @@ pub use self::part_types::{
     ReservedNet, SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
 };
 pub use self::polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
+pub use self::polygon_inset::{
+    PolygonInset, box_hit, box2, edges_cross, in_poly, inset_ccw_polygon, poly_dist, seg_dist,
+    signed_area_2d, simplify_collinear, strictly_inside, strictly_outside,
+};
 pub use self::primitives::{
     MAX_COORDINATE_MM, MechanicalDrillShape, MechanicalShape, Side, Vec2, Vec3,
+};
+pub use self::step_wire::{
+    CadBounds, CadGeneratedAnalysis, CadGeneratedFaceOccurrence, CadGeneratedSourceFace,
+    CadStepAccuracy, CadStepFaceOccurrence, CadStepLineOccurrence, CadStepPrecision,
+    CadStepSourceFace, CadStepUncertainty, CadVendorStep,
 };
 
 pub use self::collision::{
