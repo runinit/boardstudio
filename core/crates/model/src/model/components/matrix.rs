@@ -64,7 +64,6 @@ pub struct EdgeAnchor {
 /// own. Anchor retargets, Follow changes and Detach are separate operations
 /// because they re-solve the values to keep the pose.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
 pub enum PartAnchorValueChange {
     Spread(f64),
     Stagger(f64),

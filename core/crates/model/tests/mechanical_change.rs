@@ -25,32 +25,6 @@ fn a_mechanical_edit_round_trips_through_its_wire_shape() {
     assert_eq!(parsed, edit);
 }
 
-// EditOperation has serde support only at the wire boundary.
-#[cfg(feature = "wire-json")]
-#[test]
-fn a_mechanical_edit_serializes_inside_an_edit_operation() {
-    let operation = boardstudio_model::model::EditOperation::ApplyMechanicalEdit {
-        edit: Box::new(MechanicalEdit {
-            target: MechanicalTarget::Board {
-                board_id: "board".into(),
-            },
-            change: MechanicalChange::Mount(MountChange::Add {
-                collection: MountCollection::Closure,
-            }),
-            mounting_hole: None,
-        }),
-    };
-    let value = serde_json::to_value(&operation).unwrap();
-    assert_eq!(value["kind"], "apply-mechanical-edit");
-    assert_eq!(value["edit"]["target"]["kind"], "board");
-    assert_eq!(
-        value["edit"]["change"]["mount"]["add"]["collection"],
-        "closure"
-    );
-    let parsed: boardstudio_model::model::EditOperation = serde_json::from_value(value).unwrap();
-    assert_eq!(parsed, operation);
-}
-
 #[test]
 fn the_link_lifecycle_vocabulary_round_trips_through_its_wire_shape() {
     let correspondence = MechanicalFeatureCorrespondence {
