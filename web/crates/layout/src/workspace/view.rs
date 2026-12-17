@@ -5,9 +5,7 @@ use crate::canvas_interaction::{CanvasEvent, CanvasMode};
 use crate::companion_placement::companion_placement_projection;
 use crate::component_dispatch;
 use crate::component_inspector::layout_component_inspector_projection;
-use crate::inspector::{
-    CompanionPlacementAction, LayoutComponentInspectorAction, LayoutComponentInspectorLifetime,
-};
+use crate::inspector::{CompanionPlacementAction, LayoutComponentInspectorAction};
 use crate::objects::{
     self, LayoutToolbarConfig, LayoutTransformActions, LayoutWorkspaceState, TreeContext,
     TreeSelectRequest, use_existing_half, use_key_size,
@@ -524,7 +522,6 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
         workspace,
     );
     let key_size = use_key_size(runtime.clone(), model, adapter.selected_context, workspace);
-    let lifetime = use_hook(|| Rc::new(LayoutComponentInspectorLifetime::default()));
     let selection_state =
         use_canvas_selection_state(store, model, &snapshot.document, scope, owner, scene_bounds);
 
@@ -534,7 +531,7 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
         Workspace::Layout,
         selected_tree_context.as_ref(),
     );
-    let component_inspector_generation = lifetime.update(component_inspector_key);
+    let component_inspector_generation = crate::use_owner_generation(&component_inspector_key);
     let component_inspector = use_memo(use_reactive(
         (
             owner,
@@ -675,7 +672,7 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
             component_dispatch::dispatch_layout_component_inspector_action(
                 &runtime,
                 &adapter,
-                &lifetime,
+                component_inspector_generation,
                 (workspace, panels),
                 drafts,
                 action,

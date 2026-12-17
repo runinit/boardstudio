@@ -3,9 +3,7 @@ mod tree;
 
 use crate::case_display::is_inspector_visible;
 use crate::case_selection::selected_part_summary;
-use crate::mechanical_settings::{
-    MechanicalSettings, MechanicalSettingsFeedback, use_mechanical_settings,
-};
+use crate::mechanical_settings::{MechanicalSettings, use_mechanical_settings};
 use crate::runtime::CadScene;
 use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
@@ -20,6 +18,7 @@ use boardstudio_web_ui_model::{
     selection::SelectionAdapter,
     use_app_store,
 };
+use boardstudio_web_ui_shared::scoped_commit::FieldFeedback;
 use boardstudio_web_ui_shared::{
     inspector_fields::{SelectField, TextField, ToggleField},
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
@@ -99,12 +98,11 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
         selection,
         tree_expanded: use_signal(BTreeSet::new),
         edit_mode: use_signal(|| None::<usize>),
-        request_sequence: use_hook(|| CopyValue::new(0_u64)),
-        feedback: use_signal(|| Rc::<[MechanicalSettingsFeedback]>::from([])),
+        feedback: use_signal(|| None::<FieldFeedback>),
     }
 }
 
-/// Project-scoped Case workspace state (selection, tree disclosure, request ids & feedback).
+/// Project-scoped Case workspace state (selection, tree disclosure & feedback).
 /// Case and finding navigation share one target signal without synchronization effects.
 pub fn use_case_workspace_state() -> CaseWorkspaceState {
     let state = use_case_workspace_state_signals();
@@ -128,11 +126,7 @@ impl CaseWorkspaceState {
         self.tree_expanded
     }
 
-    pub(crate) fn request_sequence(self) -> CopyValue<u64> {
-        self.request_sequence
-    }
-
-    pub(crate) fn feedback(self) -> Signal<Rc<[MechanicalSettingsFeedback]>> {
+    pub(crate) fn feedback(self) -> Signal<Option<FieldFeedback>> {
         self.feedback
     }
 

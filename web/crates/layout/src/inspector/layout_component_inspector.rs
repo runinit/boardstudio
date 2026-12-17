@@ -9,18 +9,14 @@ pub use crate::inspector_types::{
     ComponentHeader, ComponentInspectorView, ComponentLayoutBinding, ComponentPosition,
     ComponentRelations, LayoutComponentInspectorOwner,
 };
-use crate::objects::{
-    ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, LayoutWorkspaceState,
-};
+use crate::objects::LayoutWorkspaceState;
 use boardstudio_application::Scope;
 use boardstudio_model::model::{
     Constraint, ConstraintRelation, Follow, HalfExceptionState, OffsetAxes, PartAnchorValueChange,
     PartOutline, Vec2,
 };
 use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_shared::inspector_fields::{
-    CheckboxField, DraftField, NumericField, SelectField,
-};
+use boardstudio_web_ui_shared::inspector_fields::{CheckboxField, NumericField, SelectField};
 use boardstudio_web_ui_shared::inspector_primitives::{
     PanelAccordion, PanelSection, RelationCard, RelationLine, StatusBadgeTone,
 };
@@ -31,10 +27,6 @@ use boardstudio_web_ui_shared::ui::checkbox::CheckboxState;
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use boardstudio_web_ui_shared::ui::icons;
 use dioxus::prelude::*;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutComponentInspectorOwnerKey {
@@ -44,34 +36,12 @@ pub struct LayoutComponentInspectorOwnerKey {
     pub selected_part_ids: Vec<String>,
 }
 
-#[derive(Default)]
-pub struct LayoutComponentInspectorLifetime {
-    current: Cell<u64>,
-    key: RefCell<Option<LayoutComponentInspectorOwnerKey>>,
-}
-
-impl LayoutComponentInspectorLifetime {
-    pub fn update(&self, key: Option<LayoutComponentInspectorOwnerKey>) -> u64 {
-        let mut current_key = self.key.borrow_mut();
-        if *current_key != key {
-            self.current.set(self.current.get().wrapping_add(1).max(1));
-            *current_key = key;
-        }
-        self.current.get()
-    }
-
-    pub fn current_generation(&self) -> u64 {
-        self.current.get()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutComponentInspectorAction {
     SetPosition {
         owner: LayoutComponentInspectorOwner,
         axis: ComponentPositionAxis,
         value: f64,
-        submitted_draft: String,
     },
     AssignLayout {
         owner: LayoutComponentInspectorOwner,
@@ -80,7 +50,6 @@ pub enum LayoutComponentInspectorAction {
     SetOutline {
         owner: LayoutComponentInspectorOwner,
         outline: PartOutline,
-        submitted_draft: String,
     },
     SetConstraint {
         owner: LayoutComponentInspectorOwner,
@@ -179,39 +148,6 @@ mod mirror;
 mod outline;
 mod properties;
 
-/// Owner-tagged margin draft wiring for the outline section: the entry signal,
-/// the current owner identity for tagging commits, and the derived display
-/// string.
-#[derive(Clone, Copy)]
-struct MarginDraft<'a> {
-    signal: Signal<Option<ComponentInspectorDraftEntry>>,
-    identity: &'a ComponentInspectorDraftOwner,
-    display: &'a str,
-}
-
-/// Purely derive the displayed string for one draft field: a dirty entry tagged
-/// with the current owner shows its text, anything else (no entry, a clean
-/// entry, or an entry from a previous owner) shows the accepted value. Zero
-/// signal writes during render; the dispatcher clears the entry on commit.
-fn draft_display(
-    entry: &Option<ComponentInspectorDraftEntry>,
-    owner: &ComponentInspectorDraftOwner,
-    accepted: &str,
-) -> String {
-    entry.as_ref().map_or_else(
-        || accepted.to_owned(),
-        |entry| {
-            DraftField {
-                owner: &entry.owner,
-                accepted_baseline: &entry.baseline,
-                draft: &entry.text,
-            }
-            .display_value(owner, accepted)
-            .to_owned()
-        },
-    )
-}
-
 #[component]
 pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element {
     let layout_state = use_context::<LayoutWorkspaceState>();
@@ -222,80 +158,10 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     let placement = &view.placement;
     let layout_binding = &view.layout_binding;
     let relations = &view.relations;
-    // Selection lifetime is independent from the accepted snapshot. A newer
-    // accepted revision must refresh action admission without discarding
-    // unrelated dirty fields or the user's selected Inspector tab.
-    let identity: ComponentInspectorDraftOwner = (
-        owner.scope.clone(),
-        owner.context_generation,
-        owner.part_id.clone(),
-        owner.selected_part_ids.clone(),
-    );
-    let drafts = layout_state.component_inspector();
-    let mut x = drafts.x;
-    let mut y = drafts.y;
-    let margin = drafts.margin;
-    let x_failure = drafts.x_failure;
-    let y_failure = drafts.y_failure;
-    let margin_failure = drafts.margin_failure;
+    let error = layout_state.component_inspector().error;
     let layout_choice = use_memo(use_reactive((&layout_binding.layout_id,), |(layout,)| {
         Some(layout.unwrap_or_default())
     }));
-    let error = drafts.error;
-    let initial_position = placement.position;
-    let initial_outline = placement.outline.clone();
-    let accepted_x = format!("{:.2}", initial_position.x);
-    let accepted_y = format!("{:.2}", initial_position.y);
-    let accepted_margin = initial_outline
-        .margin
-        .map(|v| v.to_string())
-        .unwrap_or_default();
-    let x_display = draft_display(&x(), &identity, &accepted_x);
-    let y_display = draft_display(&y(), &identity, &accepted_y);
-    let margin_display = draft_display(&margin(), &identity, &accepted_margin);
-    let mut position_error = error;
-    // Non-reactive commit context: refreshing a CopyValue during render never
-    // schedules an update, and keeps the commit closure Copy so both position
-    // fields can own it.
-    let mut commit_context = use_hook(|| {
-        CopyValue::new((
-            identity.clone(),
-            accepted_x.clone(),
-            accepted_y.clone(),
-            owner.clone(),
-        ))
-    });
-    commit_context.set((
-        identity.clone(),
-        accepted_x.clone(),
-        accepted_y.clone(),
-        owner.clone(),
-    ));
-    let commit_action = props.on_action;
-    let commit_position = move |axis, value: f64| {
-        let (owner_identity, baseline_x, baseline_y, action_owner) = commit_context.read().clone();
-        let draft = value.to_string();
-        let baseline = match axis {
-            ComponentPositionAxis::X => baseline_x,
-            ComponentPositionAxis::Y => baseline_y,
-        };
-        let entry = Some(ComponentInspectorDraftEntry {
-            owner: owner_identity,
-            baseline,
-            text: draft.clone(),
-        });
-        match axis {
-            ComponentPositionAxis::X => x.set(entry),
-            ComponentPositionAxis::Y => y.set(entry),
-        }
-        position_error.set(None);
-        commit_action.call(LayoutComponentInspectorAction::SetPosition {
-            owner: action_owner,
-            axis,
-            value,
-            submitted_draft: draft,
-        });
-    };
     let group_selection = header.selection_count > 1;
     let pos_locked = position_unavailable(header, relations);
     let mirrors = mirror::mirror_controls(&owner, relations, props.on_action);
@@ -307,23 +173,12 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         props.on_action,
         error,
     );
-    let outline = outline::outline_controls(
-        &owner,
-        placement,
-        header.locked,
-        props.on_action,
-        error,
-        MarginDraft {
-            signal: margin,
-            identity: &identity,
-            display: &margin_display,
-        },
-    );
+    let outline =
+        outline::outline_controls(&owner, placement, header.locked, props.on_action, error);
     let constraint = constraint::use_constraint_controls(
         relations,
         &header.reference,
-        &identity,
-        owner.clone(),
+        &owner,
         props.on_action,
         error,
     );
@@ -364,19 +219,8 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                         }
                     }
                 }
-                {properties::position_fields(
-                    &owner,
-                    placement,
-                    pos_locked,
-                    &x_display,
-                    &y_display,
-                    commit_position,
-                )}
-                if let Some(message) = x_failure()
-                    .or_else(&*y_failure)
-                    .or_else(&*margin_failure)
-                    .or_else(&*error)
-                {
+                {properties::position_fields(&owner, placement, pos_locked, error, props.on_action)}
+                if let Some(message) = error() {
                     FieldError { "{message}" }
                 }
             }

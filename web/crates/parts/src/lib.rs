@@ -31,7 +31,6 @@ pub mod parts_import_footprint;
 #[path = "parts/mechanical_profile.rs"]
 pub mod parts_mechanical_profile;
 pub mod parts_new_component;
-pub mod parts_view_generation;
 
 #[path = "parts/preview_logic.rs"]
 mod preview_logic;

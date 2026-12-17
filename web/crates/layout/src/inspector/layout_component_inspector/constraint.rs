@@ -60,8 +60,7 @@ impl ConstraintDraft {
 pub(super) fn use_constraint_controls(
     relations: &ComponentRelations,
     reference: &str,
-    identity: &ComponentInspectorDraftOwner,
-    owner: LayoutComponentInspectorOwner,
+    owner: &LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     mut error: Signal<Option<String>>,
 ) -> Element {
@@ -82,7 +81,7 @@ pub(super) fn use_constraint_controls(
     let mut draft = use_signal(|| initial_draft);
     let reset_part_id = part_id.clone();
     let reset_board_parts = relations.board_parts.clone();
-    let accepted_constraint = (identity.clone(), relations.active_constraint.clone());
+    let accepted_constraint = (owner.clone(), relations.active_constraint.clone());
     use_effect(use_reactive(
         (&accepted_constraint,),
         move |((_, constraint),)| {

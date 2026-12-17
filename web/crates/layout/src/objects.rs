@@ -60,6 +60,5 @@ pub use shared_types::{
     publish_layout_target, resolve_selection, stop_space_pan,
 };
 pub use workspace_state::{
-    ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, ComponentInspectorDrafts,
-    LayoutWorkspaceState, use_layout_workspace_state,
+    ComponentInspectorDrafts, LayoutWorkspaceState, use_layout_workspace_state,
 };

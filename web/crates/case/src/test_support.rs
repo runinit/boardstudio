@@ -428,11 +428,9 @@ pub(crate) fn test_sender_scope() -> Scope {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn use_test_sender() -> Sender {
     let identity = use_signal(|| ScopedOwner::new(test_sender_scope(), SnapshotToken(0), 1));
-    let sequence = use_hook(|| CopyValue::new(0_u64));
     let on_request = use_callback(|_: MechanicalSettingsRequest| {});
     Sender {
         identity: identity.into(),
-        sequence,
         on_request,
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 use boardstudio_web_ui_shared::inspector_primitives::SubSection;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 struct AnchorDraft {

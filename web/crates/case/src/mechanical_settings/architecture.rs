@@ -650,7 +650,6 @@ pub(super) fn submit_draft_patch(send: Sender, patch: MechanicalSettingsPatch, b
     let field_id = super::MechanicalSettingsPatchExt::field_id(&patch);
     submit_settings_request(
         &identity,
-        send.sequence,
         send.on_request,
         field_id,
         MechanicalSettingsEdit::Change(patch),

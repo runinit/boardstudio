@@ -1,4 +1,5 @@
 use super::*;
+use boardstudio_web_ui_shared::scoped_commit::FieldFeedback;
 
 mod request;
 mod scene;
@@ -24,7 +25,6 @@ use source::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct MechanicalSettingsRequest {
     pub identity: ScopedOwner,
-    pub request_id: u64,
     pub field_id: String,
     pub edit: MechanicalSettingsEdit,
 }
@@ -37,20 +37,6 @@ pub enum MechanicalSettingsEdit {
         change: MechanicalSettingsPatch,
         fingerprint: String,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MechanicalSettingsFeedbackState {
-    Landed,
-    Failed,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MechanicalSettingsFeedback {
-    pub request_id: u64,
-    pub field_id: String,
-    pub state: MechanicalSettingsFeedbackState,
-    pub message: Option<String>,
 }
 
 /// One gasket support the shared viewer selects and the inspector resizes or unlinks.
@@ -81,7 +67,6 @@ pub(crate) struct MechanicalEditStatus {
     pub(crate) disabled_reason: Option<String>,
     pub(crate) mismatch: Option<String>,
     pub(crate) transport: HardwareTransport,
-    pub(crate) request_sequence: CopyValue<u64>,
     pub(crate) on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
@@ -149,7 +134,7 @@ pub struct MechanicalSettingsState {
     pub(crate) status: Option<MechanicalEditStatus>,
     pub(crate) source: Option<Source>,
     pub(crate) scene: Option<MechanicalSceneData>,
-    pub(crate) feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
+    pub(crate) feedback: Signal<Option<FieldFeedback>>,
     pub(crate) hole_error: Option<String>,
     pub(crate) retry_hole: EventHandler<()>,
     /// Mechanical resolution settled for the current snapshot (settings are
@@ -260,7 +245,6 @@ pub fn use_mechanical_settings(
     let quiet_model = use_memo(move || !(store.has_gesture)() && !(store.is_previewing)())();
     let instance_current =
         crate::workspace::use_case_instance_current(store, store.instance_selection)();
-    let request_sequence = case_state.request_sequence();
     let mut feedback = case_state.feedback();
     let hole = use_mounting_hole();
     // Production mounts PlacementDraftController at the router (web/src/shell/router.rs), so this hook forwards the single loaded mounting-hole definition to it.
@@ -274,8 +258,8 @@ pub fn use_mechanical_settings(
     let current = accepted_current(&runtime);
     let feedback_scope = current.as_ref().map(|(_, scope)| scope.clone());
     use_effect(use_reactive((&feedback_scope,), move |_| {
-        if !feedback.peek().is_empty() {
-            feedback.set(Rc::from([]));
+        if feedback.peek().is_some() {
+            feedback.set(None);
         }
     }));
     let key = current
@@ -352,13 +336,7 @@ pub fn use_mechanical_settings(
         .filter(|_| in_case)
         .zip(source)
         .map(|((accepted, scope), source)| {
-            let status = gate.status(
-                &accepted,
-                &scope,
-                configuration.as_deref(),
-                request_sequence,
-                on_request,
-            );
+            let status = gate.status(&accepted, &scope, configuration.as_deref(), on_request);
             (
                 Some(status),
                 Some(source),
@@ -432,7 +410,6 @@ impl EditGate {
         accepted: &AcceptedSnapshot,
         scope: &Scope,
         configuration: Option<&MechanicalConfiguration>,
-        request_sequence: CopyValue<u64>,
         on_request: EventHandler<MechanicalSettingsRequest>,
     ) -> MechanicalEditStatus {
         let mismatch = configuration
@@ -474,7 +451,6 @@ impl EditGate {
                 .hardware
                 .as_ref()
                 .map_or(HardwareTransport::None, |hardware| hardware.transport),
-            request_sequence,
             on_request,
         }
     }

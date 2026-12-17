@@ -734,7 +734,6 @@ mod render_tests {
             let token: SnapshotToken = accepted.token;
             let request = MechanicalSettingsRequest {
                 identity: ScopedOwner::new(scope, token, accepted.document.revision),
-                request_id: 1,
                 field_id: "test".into(),
                 edit: MechanicalSettingsEdit::Change(edit),
             };
@@ -1006,7 +1005,6 @@ mod render_tests {
                     accepted.token,
                     accepted.document.revision,
                 ),
-                request_id: 1,
                 field_id: "test".into(),
                 edit: MechanicalSettingsEdit::Change(change),
             };
@@ -1682,7 +1680,6 @@ fn construction_sender(
         let mut request = use_signal(|| None);
         let send = Sender {
             identity: use_signal(|| owner).into(),
-            sequence: use_hook(|| CopyValue::new(0)),
             on_request: use_callback(move |req| request.set(Some(req))),
         };
         use_context_provider(|| (send, request));
@@ -1774,7 +1771,6 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
         ))
     );
     assert_eq!(stale.field_id, patch.field_id());
-    assert_eq!(stale.request_id, 1);
     assert_eq!(
         plan_patch(&stale, None, &renamed).expect_err("stale construction must fail at planning"),
         "The keyboard changed; review the settings and try again."
@@ -1787,7 +1783,6 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
 
     let fresh = submit(renamed.document.revision);
     assert_eq!(fresh.identity, current);
-    assert_eq!(fresh.request_id, 2);
     let next = runtime
         .commit(
             "mechanical-settings",
@@ -1845,12 +1840,11 @@ fn stale_board_scope_request_is_rejected_without_mutating_the_document() {
             .build()
     }
 
-    fn enable_request(runtime: &Rc<Runtime>, request_id: u64) -> MechanicalSettingsRequest {
+    fn enable_request(runtime: &Rc<Runtime>) -> MechanicalSettingsRequest {
         let accepted = runtime.model().accepted.expect("accepted snapshot");
         let scope = runtime.scope().expect("live scope");
         MechanicalSettingsRequest {
             identity: ScopedOwner::capture(&accepted, scope),
-            request_id,
             field_id: "test".into(),
             edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::Enable),
         }
@@ -1859,7 +1853,7 @@ fn stale_board_scope_request_is_rejected_without_mutating_the_document() {
     // A live request still lands, so the stale rejection below is meaningful.
     let live_rt = open_test_runtime(two_board_doc("live-scope-live"));
     live_rt.navigate("board-a".into(), None).unwrap();
-    let live_request = enable_request(&live_rt, 1);
+    let live_request = enable_request(&live_rt);
     dispatch_on(&live_rt, &live_request).expect("live scope request lands");
     let landed = live_rt.model().accepted.expect("accepted snapshot");
     assert!(
@@ -1871,7 +1865,7 @@ fn stale_board_scope_request_is_rejected_without_mutating_the_document() {
     // runtime has navigated to board-b: no commit, no revision advance.
     let stale_rt = open_test_runtime(two_board_doc("live-scope-stale"));
     stale_rt.navigate("board-a".into(), None).unwrap();
-    let stale_request = enable_request(&stale_rt, 1);
+    let stale_request = enable_request(&stale_rt);
     let before = stale_rt.model().accepted.expect("accepted snapshot");
     assert_eq!(before.document.mechanical, None);
     stale_rt.navigate("board-b".into(), None).unwrap();
@@ -3018,7 +3012,6 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
             let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
             let send = Sender {
                 identity: identity.into(),
-                sequence: status.request_sequence,
                 on_request: status.on_request,
             };
             rsx! {
@@ -3291,7 +3284,6 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
                 disabled_reason: None,
                 mismatch: None,
                 transport: HardwareTransport::Wired,
-                request_sequence: use_hook(|| CopyValue::new(0u64)),
                 on_request: use_callback(|_| {}),
             };
             let source = Source {
@@ -3320,7 +3312,7 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
                 status: Some(status),
                 source: Some(source),
                 scene: Some(scene),
-                feedback: use_signal(|| Rc::from([])),
+                feedback: use_signal(|| None),
                 hole_error: None,
                 retry_hole: use_callback(|()| {}),
                 resolution_settled: true,
@@ -3406,11 +3398,9 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
                 let identity = use_memo(move || {
                     ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
                 });
-                let sequence = use_hook(|| CopyValue::new(0u64));
                 let on_request = use_callback(|_| {});
                 let send = Sender {
                     identity: identity.into(),
-                    sequence,
                     on_request,
                 };
                 let _ = HardwareTransport::Wired;
@@ -4165,7 +4155,6 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
             let token: SnapshotToken = accepted.token;
             let request = MechanicalSettingsRequest {
                 identity: ScopedOwner::new(scope.clone(), token, accepted.document.revision),
-                request_id: 1,
                 field_id: "exterior-profile".into(),
                 edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::SetExteriorProfile(
                     profile,
@@ -4483,13 +4472,11 @@ fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
                 let identity = use_memo(move || {
                     ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision)
                 });
-                let sequence = use_hook(|| CopyValue::new(0u64));
                 let on_request = use_callback(move |req: MechanicalSettingsRequest| {
                     requests.borrow_mut().push(req);
                 });
                 let send = Sender {
                     identity: identity.into(),
-                    sequence,
                     on_request,
                 };
                 let _ = use_reactive_slot(());

@@ -1,7 +1,7 @@
 //! The Layout board-level Inspector and its accepted-session rename action.
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Lifecycle, ReadModel, Resolution, Scope, SnapshotToken,
+    AcceptedSnapshot, EditResolver, Lifecycle, ReadModel, Resolution, Scope,
 };
 use boardstudio_model::model::{Contour, CornerStyle, EditOperation, Operation, OutlineFeature};
 use boardstudio_web_ui_model::Workspace;
@@ -12,7 +12,7 @@ use boardstudio_web_ui_shared::inspector_primitives::{
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use super::objects::{ScopedTreeContext, TreeContext};
 
@@ -23,17 +23,9 @@ struct ContextIdentity {
     workspace: Workspace,
 }
 
-#[derive(Default)]
-struct ContextGeneration {
-    identity: Option<ContextIdentity>,
-    value: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BoardInspectorOwner {
     scope: Scope,
-    token: SnapshotToken,
-    revision: u64,
     context: ContextIdentity,
     generation: u64,
     board_id: String,
@@ -43,7 +35,6 @@ struct BoardInspectorOwner {
 #[derive(Clone, PartialEq)]
 pub struct BoardInspectorProjection {
     owner: BoardInspectorOwner,
-    pub board_name: String,
     pub outline_status: &'static str,
     pub outline_ready: bool,
     pub outline_mode: String,
@@ -65,7 +56,6 @@ pub struct BoardRenameAction {
 pub struct BoardInspectorState {
     pub projection: Option<BoardInspectorProjection>,
     pub on_rename: EventHandler<BoardRenameAction>,
-    mounted: CopyValue<bool>,
     failure: Signal<Option<String>>,
 }
 
@@ -77,31 +67,23 @@ pub fn use_board_inspector(
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
 ) -> BoardInspectorState {
-    let context_generation = use_hook(|| Rc::new(RefCell::new(ContextGeneration::default())));
-    let mounted = use_hook(|| CopyValue::new(false));
     let mut failure = use_signal(|| None::<String>);
     let selected = selected_context.read().clone();
     let current_workspace = workspace();
     let context = context_identity(&runtime, selected.clone(), current_workspace);
-    let generation = {
-        let mut tracker = context_generation.borrow_mut();
-        if tracker.identity.as_ref() != Some(&context) {
-            tracker.value = tracker.value.wrapping_add(1);
-            tracker.identity = Some(context.clone());
-        }
-        tracker.value
-    };
+    let generation = crate::use_owner_generation(&context);
+    let mut generation_cell = use_hook(|| CopyValue::new(generation));
+    generation_cell.set(generation);
     let projection = project_current(&runtime, model, selected.as_ref(), context, generation);
     let on_rename = use_callback({
         let runtime = runtime.clone();
-        let context_generation = context_generation.clone();
+        let generation_cell = generation_cell;
         move |action: BoardRenameAction| {
             let owner = &action.owner;
             let current_context =
                 context_identity(&runtime, selected_context.read().clone(), workspace());
-            if !*mounted.read()
-                || workspace() != Workspace::Layout
-                || context_generation.borrow().value != owner.generation
+            if workspace() != Workspace::Layout
+                || generation_cell() != owner.generation
                 || current_context != owner.context
                 || runtime.scope().as_ref() != Some(&owner.scope)
             {
@@ -159,7 +141,6 @@ pub fn use_board_inspector(
     BoardInspectorState {
         projection,
         on_rename,
-        mounted,
         failure,
     }
 }
@@ -311,14 +292,11 @@ fn project_current(
     Some(BoardInspectorProjection {
         owner: BoardInspectorOwner {
             scope,
-            token: snapshot.token,
-            revision: snapshot.document.revision,
             context,
             generation,
             board_id: board.id.clone(),
             accepted_name: board.name.clone(),
         },
-        board_name: board.name.clone(),
         outline_status,
         outline_ready,
         outline_mode,
@@ -366,27 +344,21 @@ pub fn BoardInspector(
         BoardInspectorBody {
             projection: projection,
             on_rename: state.on_rename,
-            mounted: state.mounted,
             failure: state.failure,
             on_edit_outline: on_edit_outline,
         }
     }
 }
 
-/// Mounted only while a projection is visible, so `mounted` (which gates
-/// [`use_board_inspector`] rename commits) tracks projection visibility and the
-/// lifecycle hooks below never run conditionally.
+/// Mounted only while a projection is visible, so the lifecycle hooks below
+/// never run conditionally.
 #[component]
 fn BoardInspectorBody(
     projection: BoardInspectorProjection,
     on_rename: EventHandler<BoardRenameAction>,
-    mounted: CopyValue<bool>,
     failure: Signal<Option<String>>,
     on_edit_outline: Option<EventHandler<()>>,
 ) -> Element {
-    let mut mounted = mounted;
-    use_hook(move || mounted.set(true));
-    use_drop(move || mounted.set(false));
     let owner = projection.owner.clone();
     let accepted_name = projection.owner.accepted_name.clone();
     rsx! {
@@ -468,8 +440,6 @@ mod tests {
         BoardInspectorProjection {
             owner: BoardInspectorOwner {
                 scope: scope.clone(),
-                token: SnapshotToken(1),
-                revision: 1,
                 context: ContextIdentity {
                     scope: Some(scope),
                     selected: None,
@@ -479,7 +449,6 @@ mod tests {
                 board_id: "board".into(),
                 accepted_name: "Board".into(),
             },
-            board_name: "Board".into(),
             outline_status: "Ready",
             outline_ready: true,
             outline_mode: "Auto-fit".into(),
@@ -494,32 +463,37 @@ mod tests {
 
     #[test]
     fn board_inspector_mounts_and_unmounts_cleanly_across_projection_transitions() {
-        type FixtureStash =
-            Rc<Cell<Option<(Signal<Option<BoardInspectorProjection>>, CopyValue<bool>)>>>;
+        type FixtureStash = Rc<Cell<Option<Signal<Option<BoardInspectorProjection>>>>>;
         fn fixture(stash: FixtureStash) -> Element {
             let projection = use_signal(|| None::<BoardInspectorProjection>);
-            let mounted = use_hook(|| CopyValue::new(false));
-            stash.set(Some((projection, mounted)));
+            stash.set(Some(projection));
             let state = BoardInspectorState {
                 projection: projection(),
                 on_rename: EventHandler::new(|_| {}),
-                mounted,
                 failure: use_signal(|| None::<String>),
             };
             rsx! { BoardInspector { state } }
         }
 
-        let stash = Rc::new(Cell::new(None));
+        let stash = FixtureStash::default();
         let mut dom = VirtualDom::new_with_props(fixture, stash.clone());
-        dom.rebuild_in_place();
-        let (mut projection, mounted) = stash.take().expect("fixture signals");
-        assert!(!*mounted.read(), "unmounted while projection is None");
+        let initial = format!("{:?}", dom.rebuild_to_vec());
+        let mut projection = stash.take().expect("fixture signals");
+        assert!(
+            !initial.contains("Board Inspector"),
+            "renders nothing while projection is None"
+        );
         projection.set(Some(sample_projection()));
-        dom.render_immediate_to_vec();
-        assert!(*mounted.read(), "mounted while projection is Some");
+        assert!(
+            format!("{:?}", dom.render_immediate_to_vec()).contains("Board Inspector"),
+            "mounts while projection is Some"
+        );
         projection.set(None);
-        dom.render_immediate_to_vec();
-        assert!(!*mounted.read(), "unmounted after projection clears");
+        let cleared = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(
+            !cleared.contains("Board Inspector"),
+            "unmounts after projection clears"
+        );
     }
 
     #[test]
@@ -539,7 +513,6 @@ mod tests {
             let state = BoardInspectorState {
                 projection: Some(projection),
                 on_rename: EventHandler::new(|_| {}),
-                mounted: use_hook(|| CopyValue::new(false)),
                 failure: use_signal(|| None::<String>),
             };
             rsx! {

@@ -5,11 +5,11 @@
 use super::layout_rail::{GLYPH_ANCHOR, LayoutTransformRuntime, raise_toast};
 use super::shared_types::TreeContext;
 use crate::anchor_pick::{
-    AnchorPickCandidates, PickTarget, anchor_is_target, anchor_key_label, anchor_pick_candidates,
-    pick_commit, preview_anchor_poses,
+    AnchorPickCandidates, PickCommit, PickTarget, anchor_is_target, anchor_key_label,
+    anchor_pick_candidates, pick_commit, preview_anchor_poses,
 };
 use crate::canvas_interaction::{CanvasMode, LayoutInteraction};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, SnapshotToken};
 use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{Matrix, MatrixScene, Pose2, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::transform_feedback::{FeedbackDelta, FeedbackEvent, FeedbackState};
@@ -44,11 +44,20 @@ impl AnchorPickOwner {
     }
 }
 
-fn pick_resolver(context: TreeContext, target: PickTarget) -> EditResolver {
+/// Resolve one anchor pick commit against the accepted snapshot it is handed.
+/// The commit is evaluated once by the caller on the same synchronous stack;
+/// the resolver only re-checks that the snapshot it runs against is still the
+/// submitted one before submitting the precomputed operation.
+fn pick_resolver(
+    context: TreeContext,
+    commit: PickCommit,
+    token: SnapshotToken,
+    revision: u64,
+) -> EditResolver {
     EditResolver::new("layout-anchor-pick", move |accepted: &AcceptedSnapshot| {
-        let Some(commit) = pick_commit(&accepted.document, &context, &target) else {
+        if accepted.token != token || accepted.document.revision != revision {
             return Resolution::Retire("The anchor target is no longer available.".into());
-        };
+        }
         let owner = match &context {
             TreeContext::Matrix { matrix_id } => matrix_id.clone(),
             TreeContext::Component {
@@ -57,7 +66,7 @@ fn pick_resolver(context: TreeContext, target: PickTarget) -> EditResolver {
             } => part_id.clone(),
             _ => return Resolution::Retire("The selection can no longer anchor.".into()),
         };
-        Resolution::submit(vec![owner], commit.operation)
+        Resolution::submit(vec![owner], commit.operation.clone())
     })
 }
 
@@ -183,27 +192,35 @@ pub fn LayoutAnchorPickOverlay(
             if interaction.current() != Some(mode) || runtime.model().gesture.is_some() {
                 return;
             }
+            // Single evaluation: the labels and the committed operation come
+            // from one `pick_commit` call against the live accepted snapshot;
+            // the resolver runs synchronously against that same snapshot.
+            let before = runtime.model().accepted.as_ref().and_then(|accepted| {
+                pick_commit(&accepted.document, &context, &target)
+                    .map(|commit| (accepted.token, accepted.document.revision, commit))
+            });
+            let Some((token, revision, commit)) = before else {
+                runtime.report("The anchor target is no longer available.");
+                disarm();
+                return;
+            };
             // The labels name the anchor before the edit lands.
-            let before = runtime
-                .model()
-                .accepted
-                .and_then(|accepted| pick_commit(&accepted.document, &context, &target));
+            let labels = (
+                commit.item_label.clone(),
+                commit.old_anchor_label.clone(),
+                commit.new_anchor_label.clone(),
+            );
             match runtime.commit(
                 "layout-anchor-pick",
-                pick_resolver(context.clone(), target.clone()),
+                pick_resolver(context.clone(), commit, token, revision),
             ) {
                 Ok(snapshot) if anchor_is_target(&snapshot.document, &context, &target) => {
-                    if let Some(commit) = before {
-                        raise_toast(
-                            feedback,
-                            toast_gen,
-                            format!(
-                                "{} anchored to {}",
-                                commit.item_label, commit.new_anchor_label
-                            ),
-                            FeedbackDelta::Text(format!("was {}", commit.old_anchor_label)),
-                        );
-                    }
+                    raise_toast(
+                        feedback,
+                        toast_gen,
+                        format!("{} anchored to {}", labels.0, labels.2),
+                        FeedbackDelta::Text(format!("was {}", labels.1)),
+                    );
                 }
                 Ok(_) => runtime.report("The anchor target is no longer available."),
                 Err(message) => runtime.report(message),

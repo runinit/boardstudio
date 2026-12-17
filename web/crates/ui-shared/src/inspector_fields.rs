@@ -18,27 +18,6 @@ use crate::ui::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-/// A draft belongs to the owner and accepted value against which it was edited.
-pub struct DraftField<'a, K> {
-    pub owner: &'a K,
-    pub accepted_baseline: &'a str,
-    pub draft: &'a str,
-}
-
-impl<K: PartialEq> DraftField<'_, K> {
-    fn dirty_for(&self, owner: &K) -> bool {
-        self.owner == owner && self.draft != self.accepted_baseline
-    }
-
-    pub fn display_value<'a>(&'a self, owner: &K, accepted: &'a str) -> &'a str {
-        if self.dirty_for(owner) {
-            self.draft
-        } else {
-            accepted
-        }
-    }
-}
-
 /// Touch-target sizing shared by inspector controls on narrow/coarse-pointer viewports.
 pub const TOUCH_CLS: &str =
     "max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch";
@@ -232,19 +211,17 @@ fn use_commit_field_state(
         if prev.0 != id || prev.1 != accepted || prev.3.as_deref() != owner {
             let current_owner = owner.map(str::to_owned);
             let draft_text = draft.peek().1.clone();
+            // A draft is dirty for its owner when it still differs from the
+            // baseline it was typed against; a draft that already equals the
+            // incoming accepted value is clean: there is nothing left to
+            // preserve even though it differed from the previous baseline,
+            // and the stale dirty marker must not cause a wasted commit on
+            // the next blur/Enter.
             let preserve = owner.is_some()
                 && prev.0 == id
                 && *dirty_epoch.peek() == Some(prev.2)
-                && DraftField {
-                    owner: &prev.3,
-                    accepted_baseline: &prev.1,
-                    draft: &draft_text,
-                }
-                .dirty_for(&current_owner)
-                // A draft that already equals the incoming accepted value is clean:
-                // there is nothing left to preserve even though it differed from
-                // the previous baseline, and the stale dirty marker must not cause
-                // a wasted commit on the next blur/Enter.
+                && prev.3 == current_owner
+                && draft_text != prev.1
                 && draft_text.as_str() != accepted;
             if !preserve {
                 prev.2 += 1;
