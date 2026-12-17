@@ -13,11 +13,3 @@ pub struct PeripheralRequirement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_key_id: Option<String>,
 }
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeripheralRequirementError {
-    pub part_id: String,
-    pub code: String,
-    pub message: String,
-}

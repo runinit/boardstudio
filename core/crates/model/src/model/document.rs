@@ -1013,11 +1013,6 @@ pub enum EditOperation {
         edits: Vec<crate::mechanical::change::MechanicalEdit>,
     },
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OutlineContourEdit {
-    pub contour: u32,
-    pub points: Vec<Vec2>,
-}
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
 pub struct Position {

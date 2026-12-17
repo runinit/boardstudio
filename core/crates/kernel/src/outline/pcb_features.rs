@@ -162,17 +162,6 @@ fn arc_parameters(start: Vec2, end: Vec2, center: Vec2, ccw: bool) -> Option<(f6
         .then_some((first, sweep, radius))
 }
 
-fn arc_point(center: Vec2, angle: f64, radius: f64) -> Vec2 {
-    let (sin, cos) = angle.sin_cos();
-    add(
-        center,
-        Vec2 {
-            x: radius * cos,
-            y: radius * sin,
-        },
-    )
-}
-
 // Flex slots keep 0.00025 mm chord error to preserve near-tangent 0.4 mm slot eligibility
 // and 0.381 mm semicircle arc precision after grid rounding within KiCad's 0.001 mm tolerance.
 const SLOT_CHORD_ERROR_MM: f64 = 0.00025;

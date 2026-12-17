@@ -1,5 +1,4 @@
 use super::features::feature_geometry;
-use super::rings::signed_ring_area;
 use super::*;
 use crate::geometry2d::{
     FloatShapes as Shapes, MAX_ARC_SEGMENTS, MAX_CHORD_ERROR_MM, MAX_PERSISTED_OUTLINE_POINTS,
@@ -8,6 +7,7 @@ use crate::geometry2d::{
 use crate::model::{
     Board, Operation, OutlineFeature, Part, PartDefinition, PartKind, Pose2, ProjectDoc, Side, Vec2,
 };
+use boardstudio_contracts::path_signed_area;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
@@ -103,9 +103,9 @@ fn outline_clipper_matches_fresh_overlays_in_order_and_coordinate_bits() {
 fn ensure_ccw_and_cw_orient_rings() {
     let cw = [[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]];
     let ccw = ensure_ccw(&cw);
-    assert!(signed_ring_area(&ccw) > 0.0);
+    assert!(path_signed_area(&ccw) > 0.0);
     assert_eq!(ensure_ccw(&ccw), ccw);
-    assert!(signed_ring_area(&ensure_cw(&ccw)) < 0.0);
+    assert!(path_signed_area(&ensure_cw(&ccw)) < 0.0);
     assert_eq!(ensure_ccw(&[[1.0, 1.0]]), vec![[1.0, 1.0]]);
 }
 
@@ -119,7 +119,7 @@ fn non_zero_overlay_unions_overlapping_ccw_shapes_in_one_call() {
     assert_eq!(shapes.len(), 1);
     let area: f64 = shapes[0]
         .iter()
-        .map(|path| signed_ring_area(path).abs())
+        .map(|path| path_signed_area(path).abs())
         .sum();
     assert!((area - 24.0).abs() < 1e-9, "union area {area}");
     let mut clipper = OutlineClipper::default();
