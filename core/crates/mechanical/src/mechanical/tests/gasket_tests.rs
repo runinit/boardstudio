@@ -8,6 +8,7 @@ use crate::test_support::{
     two_piece_spec, wedge_and_trim,
 };
 
+#[track_caller]
 fn assert_unblocked_assembly(assembly: &MechanicalAssembly) {
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
 }
@@ -44,6 +45,7 @@ fn v(x: f64, y: f64) -> Vec2 {
     Vec2 { x, y }
 }
 
+#[track_caller]
 fn assert_no_errors(assembly: &MechanicalAssembly) {
     assert!(
         assembly
@@ -262,13 +264,15 @@ fn triangular_and_concave_l_shaped_outlines_generate_gaskets_without_four_side_e
             ])],
         ),
     ];
-    for (_label, contours) in cases {
+    for (label, contours) in cases {
         let assembly = resolve_unblocked(&doc, &contours);
         assert!(
             !assembly
                 .diagnostics
                 .iter()
-                .any(|d| d.id.starts_with("gasket-coverage:"))
+                .any(|d| d.id.starts_with("gasket-coverage:")),
+            "{label}: {:?}",
+            assembly.diagnostics
         );
         assert_prepares(&assembly);
     }

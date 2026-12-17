@@ -65,6 +65,7 @@ fn gasket_arch(
 }
 
 /// Applies each edit in order, expecting every one to land.
+#[track_caller]
 fn apply_each(
     doc: &mut ProjectDoc,
     board_contours: &[BoardContours],

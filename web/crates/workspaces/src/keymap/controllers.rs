@@ -52,13 +52,12 @@ pub fn use_layer_operations(
         };
         let seed = runtime.operation().0;
         let resolve = layer_resolver(scope, op, seed);
-        let next_active: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let next_slot = next_active.clone();
+        let mut next_active: Option<String> = None;
         // The layer edit resolves exactly once, against the snapshot Core applies it to
         // (ADR-0005); the follow-on selection peeks at that same resolution.
         match runtime.commit("keymap-layer", |accepted: &AcceptedSnapshot| {
             let resolution = resolve(accepted);
-            *next_slot.borrow_mut() = match &resolution {
+            next_active = match &resolution {
                 Resolution::Submit(EditCommand {
                     operation:
                         EditOperation::EditKeymap {
@@ -90,7 +89,7 @@ pub fn use_layer_operations(
             resolution
         }) {
             Ok(_) => {
-                if let Some(id) = next_active.borrow_mut().take() {
+                if let Some(id) = next_active {
                     active_layer.set(id);
                 }
                 feedback.set(None);

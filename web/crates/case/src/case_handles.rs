@@ -270,8 +270,7 @@ fn closure_spec_of(configuration: &MechanicalConfiguration) -> Option<&CaseClosu
     }
 }
 
-/// Magnet pocket diameter for a Magnets closure: `diameter + 2.0 *
-/// radial_clearance`. Preserves the exact pocket formula (Discrepancy D).
+/// Magnet pocket diameter for a Magnets closure: `diameter + 2.0 * radial_clearance`.
 fn magnet_pocket_diameter(closure: Option<&CaseClosureSpec>) -> Option<f64> {
     match closure {
         Some(CaseClosureSpec::Magnets {

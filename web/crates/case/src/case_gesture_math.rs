@@ -283,13 +283,12 @@ pub fn move_battery_with_plane(
         .filter(|moved| battery_fits_constraints(moved, sloped, constraints))
 }
 
-/// Yaw the cell toward `point` around its center, snapping magnetically to the
-/// cardinal/diagonal yaws within 1.5 degrees and to whole degrees otherwise.
+/// Yaw the cell and its rigid cable exit around its center without contour clipping,
+/// snapping magnetically to the cardinal/diagonal yaws within 1.5 degrees and to whole degrees otherwise.
 ///
 /// `start_angle_offset_deg` is the arm angle subtracted on drag start so the
-/// cell does not jump to the pointer. `None` when the pointer is on the cell
-/// center or the rotated keepout no longer fits the case.
-/// Yaw the cell and its rigid cable exit around its center without contour clipping.
+/// cell does not jump to the pointer; returns `None` when the pointer is on the
+/// cell center or non-finite.
 pub fn rotate_battery_pose(
     point: Vec2,
     start_angle_offset_deg: f64,

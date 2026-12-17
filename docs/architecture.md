@@ -94,7 +94,7 @@ while portable `.bsproj` archive packing/unpacking continues to pass JSON
 metadata through `boardstudio_core_engine::archive::request` unconditionally.
 
 `Runtime` (`web/crates/runtime/src/runtime.rs`) wraps a real `Session` with
-direct typed entry points (`commit`, `commit_with`, `undo`, `redo`,
+direct typed entry points (`commit`, `undo`, `redo`,
 `select_parts`, `navigate`, `set_camera`, `preview_edit`, `clear_preview`,
 `open_project`, `scope`, `scope_epoch`, `model`) and calls stateless functions
 from `boardstudio-core-artifact`. Effect execution lives in

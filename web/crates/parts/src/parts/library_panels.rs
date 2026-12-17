@@ -51,6 +51,17 @@ impl CatalogSelection {
     }
 }
 
+// A workspace transition invalidates the create action mounted here: the
+// effect subscribes to workspace only. Reading the generation through
+// `peek` avoids subscribing to the signal this transition deliberately
+// advances.
+fn use_parts_view_generation(workspace: Signal<Workspace>, mut view_generation: Signal<u64>) {
+    use_effect(use_reactive((&workspace(),), move |_| {
+        let next_generation = (*view_generation.peek()).saturating_add(1);
+        view_generation.set(next_generation);
+    }));
+}
+
 /// Dedicated `Parts > Catalog` tab: search, category filter, flat groups, and sticky placement footer.
 #[component]
 pub fn PartsLibraryPanel(
@@ -82,14 +93,7 @@ pub fn PartsLibraryPanel(
     };
     let mut generation = selection.generation;
     let catalogue = use_catalogue(&snapshot, &scope);
-    // A workspace transition invalidates the create action mounted here: the
-    // effect subscribes to workspace only. Reading the generation through
-    // `peek` avoids subscribing to the signal this transition deliberately
-    // advances.
-    use_effect(use_reactive((&workspace(),), move |_| {
-        let next_generation = (*view_generation.peek()).saturating_add(1);
-        view_generation.set(next_generation);
-    }));
+    use_parts_view_generation(workspace, view_generation);
 
     let active_category = category();
     let search = query().trim().to_lowercase();
@@ -456,13 +460,10 @@ mod tests {
 
     type Probe = Rc<Cell<Option<(Signal<Workspace>, Signal<u64>)>>>;
 
-    /// Mirrors the workspace-change effect inlined in [`super::PartsLibraryPanel`].
+    /// Mounts the production workspace-change hook [`super::use_parts_view_generation`].
     #[component]
     fn GenerationProbe(workspace: Signal<Workspace>, view_generation: Signal<u64>) -> Element {
-        use_effect(use_reactive((&workspace(),), move |_| {
-            let next_generation = (*view_generation.peek()).saturating_add(1);
-            view_generation.set(next_generation);
-        }));
+        super::use_parts_view_generation(workspace, view_generation);
         rsx! {}
     }
 

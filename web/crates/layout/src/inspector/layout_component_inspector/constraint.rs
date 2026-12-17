@@ -57,18 +57,21 @@ impl ConstraintDraft {
     }
 }
 
-pub(super) fn use_constraint_controls(
+/// Tracks the unsaved constraint form draft for the current selection.
+///
+/// Excludes `snapshot_token` and `revision` from the reset key so unrelated
+/// accepted edits on the same part (position, outline, another part) do not
+/// wipe an unsaved constraint draft; only a scope, generation, or selection
+/// change, or a change to `active_constraint`, resets the draft.
+fn use_constraint_draft(
     relations: &ComponentRelations,
-    reference: &str,
     owner: &LayoutComponentInspectorOwner,
-    on_action: EventHandler<LayoutComponentInspectorAction>,
     mut error: Signal<Option<String>>,
-) -> Element {
-    let part_id = owner.part_id.clone();
+) -> Signal<ConstraintDraft> {
     let initial_offset = offset_drafts(
         relations.active_constraint.as_ref(),
         &relations.board_parts,
-        &part_id,
+        &owner.part_id,
     );
     let initial_draft = ConstraintDraft::from_accepted(
         relations.active_constraint.as_ref(),
@@ -79,12 +82,17 @@ pub(super) fn use_constraint_controls(
         initial_offset.rotation,
     );
     let mut draft = use_signal(|| initial_draft);
-    let reset_part_id = part_id.clone();
     let reset_board_parts = relations.board_parts.clone();
-    let accepted_constraint = (owner.clone(), relations.active_constraint.clone());
+    let draft_identity = (
+        owner.scope.clone(),
+        owner.context_generation,
+        owner.part_id.clone(),
+        owner.selected_part_ids.clone(),
+    );
+    let accepted_constraint = (draft_identity, relations.active_constraint.clone());
     use_effect(use_reactive(
         (&accepted_constraint,),
-        move |((_, constraint),)| {
+        move |(((_, _, reset_part_id, _), constraint),)| {
             let drafts = offset_drafts(constraint.as_ref(), &reset_board_parts, &reset_part_id);
             draft.set(ConstraintDraft::from_accepted(
                 constraint.as_ref(),
@@ -97,6 +105,18 @@ pub(super) fn use_constraint_controls(
             error.set(None);
         },
     ));
+    draft
+}
+
+pub(super) fn use_constraint_controls(
+    relations: &ComponentRelations,
+    reference: &str,
+    owner: &LayoutComponentInspectorOwner,
+    on_action: EventHandler<LayoutComponentInspectorAction>,
+    error: Signal<Option<String>>,
+) -> Element {
+    let part_id = owner.part_id.clone();
+    let mut draft = use_constraint_draft(relations, owner, error);
     let has_active_constraint = relations.active_constraint.is_some();
     // A choice on a saved offset converts it at once; a new one only sets the default.
     let mut choose_offset_axes = {
@@ -358,5 +378,142 @@ pub(super) fn use_constraint_controls(
                     p { class: "od-hint m-0", "Add another part on this board to create a layout constraint." }
                 }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component_offset::BoardPartChoice;
+    use boardstudio_application::{SessionEpoch, SnapshotToken};
+    use boardstudio_model::model::ConstraintEndpoint;
+    use std::{
+        cell::Cell,
+        future::Future,
+        rc::Rc,
+        task::{Context, Waker},
+    };
+
+    type DraftProbe = Rc<
+        Cell<
+            Option<(
+                Signal<LayoutComponentInspectorOwner>,
+                Signal<ComponentRelations>,
+                Signal<Option<String>>,
+                Signal<ConstraintDraft>,
+            )>,
+        >,
+    >;
+
+    fn host() -> Element {
+        let probe = use_context::<DraftProbe>();
+        let owner = use_signal(|| LayoutComponentInspectorOwner {
+            scope: Scope {
+                session_epoch: SessionEpoch(1),
+                scope_epoch: 0,
+                document_id: "doc".into(),
+                board_id: "board".into(),
+                instance_id: None,
+            },
+            snapshot_token: SnapshotToken(1),
+            revision: 1,
+            context_generation: 1,
+            part_id: "p1".into(),
+            selected_part_ids: vec!["p1".into()],
+        });
+        let relations = use_signal(|| ComponentRelations {
+            board_parts: vec![
+                BoardPartChoice {
+                    id: "p1".into(),
+                    reference: "U1".into(),
+                    matrix_key: false,
+                },
+                BoardPartChoice {
+                    id: "p2".into(),
+                    reference: "U2".into(),
+                    matrix_key: false,
+                },
+            ],
+            active_constraint: None,
+            relationship_summary: String::new(),
+            mirrored_half: None,
+        });
+        let error = use_signal(|| None::<String>);
+        let draft = use_constraint_draft(&relations(), &owner(), error);
+        let _ = error();
+        probe.set(Some((owner, relations, error, draft)));
+        rsx! {}
+    }
+
+    fn flush(dom: &mut VirtualDom) {
+        for _ in 0..8 {
+            let work = {
+                let mut pending = std::pin::pin!(dom.wait_for_work());
+                pending
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+            };
+            if work.is_pending() {
+                return;
+            }
+            dom.render_immediate_to_vec();
+        }
+        panic!("constraint draft host did not settle");
+    }
+
+    #[test]
+    fn unsaved_constraint_draft_survives_unrelated_accepted_commit_and_resets_on_selection_or_constraint_change()
+     {
+        let probe = DraftProbe::default();
+        let mut dom = VirtualDom::new(host);
+        dom.provide_root_context(probe.clone());
+        dom.rebuild_in_place();
+        flush(&mut dom);
+
+        let (mut owner, mut relations, mut error, mut draft) = probe.get().unwrap();
+        draft.write().offset_x = "42".into();
+        error.set(Some("dirty".into()));
+        flush(&mut dom);
+
+        // Unrelated accepted commit advances token and revision without
+        // changing the owner identity or active constraint.
+        {
+            let mut next = owner.write();
+            next.snapshot_token = SnapshotToken(2);
+            next.revision = 2;
+        }
+        flush(&mut dom);
+        assert_eq!(draft.read().offset_x, "42");
+        assert_eq!(error.read().as_deref(), Some("dirty"));
+
+        // Selecting another part resets the unsaved draft and error.
+        {
+            let mut next = owner.write();
+            next.part_id = "p2".into();
+            next.selected_part_ids = vec!["p2".into()];
+        }
+        flush(&mut dom);
+        assert_eq!(draft.read().offset_x, "0");
+        assert_eq!(draft.read().source_part_id, "p1");
+        assert!(error.read().is_none());
+
+        // Changing the active constraint on the same part syncs to the accepted values.
+        draft.write().offset_x = "99".into();
+        relations.write().active_constraint = Some(Constraint::Framed {
+            id: "c1".into(),
+            source: ConstraintEndpoint::Part {
+                part_id: "p1".into(),
+            },
+            target: ConstraintEndpoint::Part {
+                part_id: "p2".into(),
+            },
+            relation: ConstraintRelation::Offset {
+                offset: Vec2 { x: 12.5, y: -3.0 },
+                rotation: 0.0,
+            },
+        });
+        flush(&mut dom);
+        assert_eq!(draft.read().offset_x, "12.5");
+        assert_eq!(draft.read().offset_y, "-3");
     }
 }

@@ -827,12 +827,12 @@ fn disabled_deleted_and_omitted_cells_still_carry() {
 #[test]
 fn nonfinite_anchors_and_evaluation_overflow_are_rejected() {
     let input = LayoutInput::default();
-    let invalid_anchor = key_anchor(
-        Vec2::default(),
-        f64::NAN,
-        Follow::default(),
-        FollowBasis::World,
-    );
+    let follow_none = Follow {
+        x: false,
+        y: false,
+        rotation: false,
+    };
+    let invalid_anchor = key_anchor(Vec2::default(), f64::NAN, follow_none, FollowBasis::World);
     assert!(
         evaluate(&input, invalid_anchor).is_err(),
         "Follow cannot mask invalid input"
@@ -860,7 +860,7 @@ fn nonfinite_anchors_and_evaluation_overflow_are_rejected() {
             y: 0.0,
         },
         0.0,
-        Follow::default(),
+        follow_none,
         FollowBasis::World,
     );
     assert!(

@@ -224,9 +224,15 @@ impl InternalGasket<'_> {
         } else {
             self.build_pad_pockets(chosen, &mut shells);
         }
+        let seam_groove = self
+            .two_piece
+            .and_then(|two_piece| two_piece.overlap.as_ref())
+            .map(|overlap| resolve_seam_groove(overlap, self.env, self.settings))
+            .transpose()?
+            .flatten();
         self.assemble_case_shells(shells, out, live_step_interior)?;
         self.build_gasket_elements(chosen, o_ring_cs, out)?;
-        self.build_seam_gasket_elements(out)?;
+        self.build_seam_gasket_elements(seam_groove, out)?;
         self.finalize_case_stack(chosen, out);
         Ok(())
     }
@@ -1407,14 +1413,12 @@ impl InternalGasket<'_> {
     /// feeds back into compression, travel, or preload. The matching bottom
     /// groove void lands via the shared `apply_seam_seat` (see the coordinator
     /// marker in `assemble_shells`).
-    fn build_seam_gasket_elements(&self, out: &mut CompiledEnclosure) -> Result<(), String> {
-        let Some(overlap) = self
-            .two_piece
-            .and_then(|two_piece| two_piece.overlap.as_ref())
-        else {
-            return Ok(());
-        };
-        let Some(groove) = resolve_seam_groove(overlap, self.env, self.settings)? else {
+    fn build_seam_gasket_elements(
+        &self,
+        seam_groove: Option<crate::compilers::overlap::SeamGroove>,
+        out: &mut CompiledEnclosure,
+    ) -> Result<(), String> {
+        let Some(groove) = seam_groove else {
             return Ok(());
         };
         let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);

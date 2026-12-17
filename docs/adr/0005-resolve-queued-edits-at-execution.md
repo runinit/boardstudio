@@ -90,3 +90,7 @@ the accepted value is the confirmation. Failures keep their inline message.
 ## Update (2026-11-25)
 
 P7-1 replaced the remaining synchronous `Event::ResolveEdit` / `Effect::Settled` actor round-trip with direct synchronous `Session::commit_edit(label, resolve) -> CommandOutcome<CommitOutcome>` (and `Runtime::commit` / `Runtime::commit_with`). All ADR-0005 guarantees remain unchanged: commits resolve against the live `&AcceptedSnapshot` with `Session` stamping `base_revision`, `preview_edit` hardcodes `EditPhase::Preview`, gestures/exports/electrical remap review retain strict captured-revision checks, and retired edits remain silent.
+
+## Update (2026-12-17)
+
+`EditResolver` and `Runtime::commit_with` were retired in favor of the single synchronous `Runtime::commit(label, impl FnOnce(&AcceptedSnapshot) -> Resolution)` entry point.
