@@ -19,8 +19,6 @@ use boardstudio_model::mechanical::change::MountCollection;
 const Z_EPSILON: f64 = 1e-6;
 /// Minimum magnetic rail length epsilon, matching compiler `magnetic_rails.rs`.
 const RAIL_LENGTH_EPSILON: f64 = 1e-9;
-/// Peer-mount spacing beyond touching, matching `move_case_mount`.
-const MOUNT_PEER_GAP_MM: f64 = 0.5;
 
 fn z_overlaps(a: (f64, f64), b: (f64, f64)) -> bool {
     a.0 < b.1 - Z_EPSILON && a.1 > b.0 + Z_EPSILON
@@ -802,9 +800,9 @@ fn check_magnetic_siblings(
         return;
     }
     let is_magnetic = magnetic_target(snapshot, target).is_some();
-    let mut check = |sibling: Lowered, kind, required| {
+    let mut check = |sibling: Lowered, kind, required, amber_shortfall| {
         for (gap, marker_pose) in peer_gaps(lowered, &sibling, required) {
-            if let Some((deficit_mm, near)) = classify(gap, required, true) {
+            if let Some((deficit_mm, near)) = classify(gap, required, amber_shortfall) {
                 hits.push(LiveInterference {
                     target_id: lowered.target_id.clone(),
                     blocker_id: sibling.target_id.clone(),
@@ -822,7 +820,7 @@ fn check_magnetic_siblings(
         if !ignored(&rail.id)
             && let Some(sibling) = lower_rail(snapshot, rail)
         {
-            check(sibling, LiveBlockerKind::SiblingMagneticRail, wall);
+            check(sibling, LiveBlockerKind::SiblingMagneticRail, wall, true);
         }
     }
     for (mount, collection) in &snapshot.mounts {
@@ -836,7 +834,14 @@ fn check_magnetic_siblings(
                 },
             )
         {
-            check(sibling, LiveBlockerKind::SiblingMount, MOUNT_PEER_GAP_MM);
+            // Magnet pockets closer than `config.clearance` fail the
+            // compiler's closure-land conflict check.
+            check(
+                sibling,
+                LiveBlockerKind::SiblingMount,
+                snapshot.clearance,
+                !matches!(target, DragTarget::Mount { .. }),
+            );
         }
     }
     if is_magnetic && snapshot.gasket_style != Some(GasketStyle::ORing) {
@@ -849,7 +854,12 @@ fn check_magnetic_siblings(
                     },
                 )
             {
-                check(sibling, LiveBlockerKind::SiblingGasket, snapshot.clearance);
+                check(
+                    sibling,
+                    LiveBlockerKind::SiblingGasket,
+                    snapshot.clearance,
+                    true,
+                );
             }
         }
     }
@@ -866,8 +876,8 @@ fn check_siblings(
         return;
     };
     let is_magnetic = magnetic_target(snapshot, target).is_some();
-    let mut record = |id: &str, kind, band, gap, marker, required| {
-        if let Some((deficit_mm, near)) = classify(gap, required, true) {
+    let mut record = |id: &str, kind, band, gap, marker, required, amber_shortfall| {
+        if let Some((deficit_mm, near)) = classify(gap, required, amber_shortfall) {
             hits.push(LiveInterference {
                 target_id: lowered.target_id.clone(),
                 blocker_id: id.to_owned(),
@@ -909,18 +919,16 @@ fn check_siblings(
         // Both circles resolve analytically inside `signed_gap`, which never
         // reads the polygon points; skip the dead 32-gon allocation.
         let (gap, marker) = signed_gap(&shape.points, shape.circle, &[], Some((mount.at, radius)));
-        let required = if target_mount_id.is_some() {
-            MOUNT_PEER_GAP_MM
-        } else {
-            snapshot.clearance
-        };
+        // Two mounts closer than `config.clearance` fail the compiler's
+        // mount-overlap / closure-land check, so the shortfall blocks.
         record(
             &mount.id,
             LiveBlockerKind::SiblingMount,
             band,
             gap,
             marker,
-            required,
+            snapshot.clearance,
+            target_mount_id.is_none(),
         );
     }
     let target_support = match target {
@@ -966,6 +974,7 @@ fn check_siblings(
             gap,
             marker,
             required,
+            true,
         );
     }
     // The battery normally participates as a snapshot keepout; only fall back
@@ -984,7 +993,15 @@ fn check_siblings(
             && is_finite_polygon(&points)
         {
             let (gap, marker) = signed_gap(&shape.points, shape.circle, &points, None);
-            record("battery", LiveBlockerKind::Battery, band, gap, marker, 0.0);
+            record(
+                "battery",
+                LiveBlockerKind::Battery,
+                band,
+                gap,
+                marker,
+                0.0,
+                true,
+            );
         }
     }
 }

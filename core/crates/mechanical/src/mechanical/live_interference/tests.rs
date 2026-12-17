@@ -268,19 +268,30 @@ fn walls_corners_and_holes_report_case_wall_hits() {
 fn siblings_cover_mounts_supports_tracks_and_tabs() {
     let mut snapshot = base_snapshot();
     snapshot.mounts = vec![(boss("m2", v(50.0, 30.0), 5.0), MountCollection::Suspension)];
-    for (at, expected_deficit, expected_near) in
-        [(v(54.0, 30.0), 1.5, false), (v(55.25, 30.0), -0.25, true)]
-    {
+    // A dragged mount needs `r1 + r2 + config.clearance` to its peers, the
+    // compiler's mount-overlap rule; any shortfall blocks.
+    for (clearance, at, expected) in [
+        (0.5, v(54.0, 30.0), Some(1.5)),
+        (0.5, v(55.25, 30.0), Some(0.25)),
+        (1.0, v(55.75, 30.0), Some(0.25)),
+        (0.25, v(55.25, 30.0), None),
+    ] {
+        snapshot.clearance = clearance;
         let hits = evaluate_drag(
             &snapshot,
             &drag_mount("m1", at, 5.0, MountCollection::Closure),
         );
-        assert_eq!(hits.len(), 1, "{at:?}");
+        let Some(expected_deficit) = expected else {
+            assert!(hits.is_empty(), "{clearance} {at:?}: {hits:?}");
+            continue;
+        };
+        assert_eq!(hits.len(), 1, "{clearance} {at:?}");
         assert_eq!(hits[0].kind, LiveBlockerKind::SiblingMount);
         assert_eq!(hits[0].blocker_id, "m2");
         assert_close(hits[0].deficit_mm, expected_deficit);
-        assert_eq!(hits[0].near, expected_near);
+        assert!(!hits[0].near, "{clearance} {at:?}");
     }
+    snapshot.clearance = 0.5;
     let hits = evaluate_drag(
         &snapshot,
         &DragTarget::GasketTab {

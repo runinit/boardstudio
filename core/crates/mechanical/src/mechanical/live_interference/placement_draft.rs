@@ -59,10 +59,6 @@ use boardstudio_model::mechanical::change::{
     MechanicalTarget, MountChange, MountCollection, PairChange,
 };
 
-/// Minimum spacing between two same-kind draft items, matching the live
-/// evaluator's peer-mount gap (`move_case_mount`).
-const PEER_GAP_MM: f64 = 0.5;
-
 /// Draft id of the board's single battery cell. `MechanicalBattery` carries no
 /// id of its own; this matches the live-interference `"battery"` target and
 /// keepout owner and the 3D scene's `"battery"` body.
@@ -1272,9 +1268,7 @@ impl PlacementDraft {
                     .iter()
                     .any(|(pinned_magnetic, peer, pinned_geometry)| {
                         if is_magnetic || *pinned_magnetic {
-                            let required = magnetic_min_wall(snapshot)
-                                .max(snapshot.clearance)
-                                .max(PEER_GAP_MM);
+                            let required = magnetic_min_wall(snapshot).max(snapshot.clearance);
                             return lowered.as_ref().zip(peer.as_ref()).is_some_and(|(a, b)| {
                                 peer_gaps(a, b, required).any(|(gap, _)| gap + 1e-6 < required)
                             });
@@ -1288,7 +1282,8 @@ impl PlacementDraft {
                                 }
                                 let (a_points, a_circle) = a.footprint();
                                 let (b_points, b_circle) = b.footprint();
-                                signed_gap(a_points, a_circle, b_points, b_circle).0 < PEER_GAP_MM
+                                signed_gap(a_points, a_circle, b_points, b_circle).0
+                                    < snapshot.clearance
                             })
                     });
             if !conflicts {
