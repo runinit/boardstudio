@@ -7,10 +7,10 @@
 use crate::support::fixture::{
     self, outline_document as fixture, outline_snapshot as document, scene,
 };
+use boardstudio_core::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
 use boardstudio_core::{CoreEngine, EditOutcome, model::*};
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: serde_json::Value) -> SceneDelta {
-    let operation = serde_json::from_value(operation).expect("outline command contract");
+fn edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> SceneDelta {
     scene(engine.commit_edit(fixture::commit(
         "outline-edit",
         "outline-edit",
@@ -36,25 +36,36 @@ fn two_versions() -> (CoreEngine, serde_json::Value) {
     let first = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            // Ticket 37: raw CopyOutline is deleted; Copy is the live typed copy.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "refined", "name": "Linked refinement"}},
-                "seed": 1, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "refined".into(),
+                    name: "Linked refinement".into(),
+                },
+                seed: 1,
+                reviewed: None,
+            }),
+        },
     );
     edit(
         &mut engine,
         first.revision,
-        serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "edited", "name": "Edited outline"}},
-                "seed": 2, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "edited".into(),
+                    name: "Edited outline".into(),
+                },
+                seed: 2,
+                reviewed: None,
+            }),
+        },
     );
     let saved = serde_json::to_value(document(&mut engine)).unwrap();
     (engine, saved)
@@ -100,10 +111,16 @@ fn a_legacy_project_reopens_with_its_generated_outline_versions_selection_and_id
     let generated = edit(
         &mut engine,
         opened.revision,
-        // Ticket 37: raw SelectOutline is deleted; Activate is the live typed select.
-        serde_json::json!({"kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "board", "boardId": "main"},
-            "change": "activate", "seed": 3, "reviewed": null}}),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Activate,
+                seed: 3,
+                reviewed: None,
+            }),
+        },
     );
     assert!(
         generated.board_readiness[0].outline,
@@ -113,10 +130,12 @@ fn a_legacy_project_reopens_with_its_generated_outline_versions_selection_and_id
     let moved = edit(
         &mut engine,
         generated.revision,
-        serde_json::json!({
-            "kind": "move-parts",
-            "positions": [{ "id": "main/U1", "at": { "x": 24.0, "y": 35.0 } }]
-        }),
+        EditOperation::MoveParts {
+            positions: vec![Position {
+                id: "main/U1".into(),
+                at: Vec2 { x: 24.0, y: 35.0 },
+            }],
+        },
     );
     assert_ne!(
         moved.board_contours, generated.board_contours,
@@ -125,9 +144,17 @@ fn a_legacy_project_reopens_with_its_generated_outline_versions_selection_and_id
     let fixed = edit(
         &mut engine,
         moved.revision,
-        serde_json::json!({"kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "version", "boardId": "main", "versionId": "edited"},
-            "change": "activate", "seed": 4, "reviewed": null}}),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "main".into(),
+                    version_id: "edited".into(),
+                },
+                change: OutlineChange::Activate,
+                seed: 4,
+                reviewed: None,
+            }),
+        },
     );
     assert_eq!(
         fixed.board_contours, opened.board_contours,
@@ -232,13 +259,19 @@ fn origin_provenance_does_not_make_an_edited_copy_follow_its_source_version_or_c
     let copied = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "copy", "name": "Edited copy"}},
-                "seed": 5, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "copy".into(),
+                    name: "Edited copy".into(),
+                },
+                seed: 5,
+                reviewed: None,
+            }),
+        },
     );
     assert_eq!(copied.board_contours, opened.board_contours);
     let accepted = document(&mut engine);
@@ -268,10 +301,17 @@ fn origin_provenance_does_not_make_an_edited_copy_follow_its_source_version_or_c
         &mut engine,
         copied.revision,
         // Ticket 37: raw SetOutline is deleted; SetFeature on the version is live.
-        serde_json::json!({ "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "version", "boardId": "main", "versionId": "refined"},
-            "change": {"set-feature": {"feature": feature}},
-            "seed": 6, "reviewed": null } }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "main".into(),
+                    version_id: "refined".into(),
+                },
+                change: OutlineChange::SetFeature { feature },
+                seed: 6,
+                reviewed: None,
+            }),
+        },
     );
     let after = serde_json::to_value(document(&mut engine)).unwrap();
     assert_ne!(
@@ -289,17 +329,26 @@ fn origin_provenance_does_not_make_an_edited_copy_follow_its_source_version_or_c
     let generated = edit(
         &mut engine,
         source_edited.revision,
-        serde_json::json!({ "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "board", "boardId": "main"},
-            "change": "activate", "seed": 7, "reviewed": null } }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Activate,
+                seed: 7,
+                reviewed: None,
+            }),
+        },
     );
     let moved = edit(
         &mut engine,
         generated.revision,
-        serde_json::json!({
-            "kind": "move-parts",
-            "positions": [{ "id": "main/U1", "at": { "x": 24.0, "y": 35.0 } }]
-        }),
+        EditOperation::MoveParts {
+            positions: vec![Position {
+                id: "main/U1".into(),
+                at: Vec2 { x: 24.0, y: 35.0 },
+            }],
+        },
     );
     assert_ne!(
         moved.board_contours, generated.board_contours,
@@ -308,9 +357,17 @@ fn origin_provenance_does_not_make_an_edited_copy_follow_its_source_version_or_c
     let fixed = edit(
         &mut engine,
         moved.revision,
-        serde_json::json!({ "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "version", "boardId": "main", "versionId": "copy"},
-            "change": "activate", "seed": 8, "reviewed": null } }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "main".into(),
+                    version_id: "copy".into(),
+                },
+                change: OutlineChange::Activate,
+                seed: 8,
+                reviewed: None,
+            }),
+        },
     );
     assert_eq!(
         fixed.board_contours, opened.board_contours,
@@ -391,15 +448,19 @@ fn copy(engine: &mut CoreEngine, revision: u64, version_id: &str) -> Result<Edit
         transaction_id: "copy-outline".into(),
         phase: EditPhase::Commit,
         target_ids: vec![],
-        operation: serde_json::from_value(serde_json::json!({
-            // Ticket 37: raw CopyOutline is deleted; Copy is the live typed copy.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": version_id, "name": version_id}},
-                "seed": 9, "reviewed": null
-            }
-        }))
-        .expect("outline command contract"),
+        operation: EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: version_id.into(),
+                    name: version_id.into(),
+                },
+                seed: 9,
+                reviewed: None,
+            }),
+        },
     })
 }
 
@@ -446,13 +507,19 @@ fn a_new_version_identity_cannot_collide_with_another_persisted_outline_namespac
     let copied = edit(
         &mut engine,
         generated.revision,
-        serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "first", "name": "First"}},
-                "seed": 14, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "first".into(),
+                    name: "First".into(),
+                },
+                seed: 14,
+                reviewed: None,
+            }),
+        },
     );
     let accepted = document(&mut engine);
     let saved_version = &accepted.board_outlines[0].versions[0];

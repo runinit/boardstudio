@@ -44,14 +44,25 @@ fn open() -> CoreEngine {
     scene(engine.open(doc));
     let mut source = matrix();
     source.board_id = Some("board".into());
-    let command: EditCommand = serde_json::from_value(serde_json::json!({
-    "baseRevision":0,"transactionId":"pair","phase":"commit","targetIds":[],
-    "operation":{"kind":"create-mirrored-pair","matrix":source,
-        "left":{"id":"left-layout","name":"Left","boardId":"board","matrixIds":["m"],"partIds":[]},
-        "right":{"id":"right-layout","name":"Right","boardId":"board","matrixIds":["right"],"partIds":[]},
-        "axisX": 0}
-    }))
-    .unwrap();
+    let command = EditCommand {
+        base_revision: 0,
+        transaction_id: "pair".into(),
+        phase: EditPhase::Commit,
+        target_ids: vec![],
+        operation: EditOperation::CreateMirroredPair {
+            matrix: Box::new(source),
+            left: serde_json::from_value(serde_json::json!(
+                {"id":"left-layout","name":"Left","boardId":"board","matrixIds":["m"],"partIds":[]}
+            ))
+            .unwrap(),
+            right: serde_json::from_value(serde_json::json!(
+                {"id":"right-layout","name":"Right","boardId":"board","matrixIds":["right"],"partIds":[]}
+            ))
+            .unwrap(),
+            axis_x: 0.0,
+            definitions: None,
+        },
+    };
     let (_, document) = scene(engine.commit_edit(command));
     let mut paired = document;
     paired.revision = 0;

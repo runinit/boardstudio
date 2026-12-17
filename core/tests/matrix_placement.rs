@@ -204,12 +204,12 @@ fn convert_case(label: &str, column: u32, configure: impl FnOnce(&mut Matrix)) -
 fn wire_placement(
     engine: &mut CoreEngine,
     before: &ProjectDoc,
-    change: serde_json::Value,
+    change: MatrixPlacementChange,
 ) -> (SceneDelta, ProjectDoc) {
-    let operation: EditOperation = serde_json::from_value(serde_json::json!({
-        "kind": "set-matrix-placement", "matrixId": "main", "change": change
-    }))
-    .unwrap();
+    let operation = EditOperation::SetMatrixPlacement {
+        matrix_id: "main".into(),
+        change,
+    };
     commit_edit(engine, before, operation)
 }
 

@@ -219,7 +219,15 @@ fn grouped_matrix_cell_actions_are_atomic_across_unlinked_matrices() {
     other.id = "other".into();
     other.origin.x = 60.0;
     let (_, before) = commit(&mut engine, doc.revision, fixture::set_matrix(other));
-    let operation = serde_json::from_value(serde_json::json!({"kind":"set-matrix-cells-enabled", "cells":{"main":[[0,0]],"other":[[0,1]]}, "enabled":false})).expect("Core must support grouped matrix enable changes atomically");
+    let operation = EditOperation::SetMatrixCellsEnabled {
+        cells: [
+            ("main".to_owned(), vec![(0, 0)]),
+            ("other".to_owned(), vec![(0, 1)]),
+        ]
+        .into_iter()
+        .collect(),
+        enabled: false,
+    };
     let (geometry, disabled) = commit(&mut engine, before.revision, operation);
     assert!(
         geometry
@@ -233,7 +241,15 @@ fn grouped_matrix_cell_actions_are_atomic_across_unlinked_matrices() {
             .iter()
             .all(|matrix| matrix.part_ids.len() == 1)
     );
-    let operation = serde_json::from_value(serde_json::json!({"kind":"set-matrix-cells-enabled", "cells":{"main":[[0,0]],"other":[[0,1]]}, "enabled":true})).unwrap();
+    let operation = EditOperation::SetMatrixCellsEnabled {
+        cells: [
+            ("main".to_owned(), vec![(0, 0)]),
+            ("other".to_owned(), vec![(0, 1)]),
+        ]
+        .into_iter()
+        .collect(),
+        enabled: true,
+    };
     let (_, enabled) = commit(&mut engine, disabled.revision, operation);
     assert!(
         enabled
@@ -241,7 +257,14 @@ fn grouped_matrix_cell_actions_are_atomic_across_unlinked_matrices() {
             .iter()
             .all(|matrix| matrix.part_ids.len() == 2)
     );
-    let operation = serde_json::from_value(serde_json::json!({"kind":"remove-selected-matrix-cells", "cells":{"main":[[0,0]],"other":[[0,1]]}})).expect("Core must delete a grouped selection atomically");
+    let operation = EditOperation::RemoveSelectedMatrixCells {
+        cells: [
+            ("main".to_owned(), vec![(0, 0)]),
+            ("other".to_owned(), vec![(0, 1)]),
+        ]
+        .into_iter()
+        .collect(),
+    };
     let (geometry, deleted) = commit(&mut engine, enabled.revision, operation);
     assert!(
         geometry

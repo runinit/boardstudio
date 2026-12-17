@@ -11,12 +11,12 @@ use std::path::Path;
 use regex::Regex;
 use serde_json::{Value, json};
 
-fn export_request(request: Value) -> Result<Value, String> {
+fn export_request(
+    request: Value,
+) -> Result<boardstudio_core::model::ExportArtifact, String> {
     let request: PrepareExportRequest =
         serde_json::from_value(request).map_err(|error| error.to_string())?;
-    kicad::export(request)
-        .map(|artifact| serde_json::to_value(&artifact).expect("export JSON"))
-        .map_err(|error| error.message)
+    kicad::export(request).map_err(|error| error.message)
 }
 
 fn export(
@@ -24,13 +24,13 @@ fn export(
     target: Value,
     contours: &Value,
     model_paths: Value,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<boardstudio_core::model::ArtifactFile>, String> {
     let reply = export_request(json!({
         "snapshotToken": "snapshot", "expectedRevision": document["revision"],
         "document": document, "target": target, "contours": contours,
         "modelPaths": model_paths,
     }))?;
-    Ok(reply["files"].as_array().expect("files").clone())
+    Ok(reply.files)
 }
 
 fn export_board(document: &Value, board_id: &str, contours: &Value) -> Result<String, String> {
@@ -47,11 +47,10 @@ fn export_board(document: &Value, board_id: &str, contours: &Value) -> Result<St
     )?;
     Ok(files
         .iter()
-        .find(|file| file["filename"] == format!("{name}.kicad_pcb"))
-        .expect("native artifact omitted the board")["content"]
-        .as_str()
-        .unwrap()
-        .to_owned())
+        .find(|file| file.filename == format!("{name}.kicad_pcb"))
+        .expect("native artifact omitted the board")
+        .content
+        .clone())
 }
 
 fn export_footprint(
@@ -68,10 +67,7 @@ fn export_footprint(
     let file = files
         .first()
         .expect("native artifact omitted the footprint");
-    Ok((
-        file["filename"].as_str().unwrap().to_owned(),
-        file["content"].as_str().unwrap().to_owned(),
-    ))
+    Ok((file.filename.clone(), file.content.clone()))
 }
 
 fn import_footprint(source: &str, id: &str) -> Result<Value, String> {

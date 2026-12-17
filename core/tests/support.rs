@@ -54,29 +54,51 @@ pub(crate) mod fixture {
             .map(|committed| committed_json(&committed))
     }
 
-    /// Apply a full JSON edit command through the typed engine entry point.
+    /// Replace the accepted document from raw JSON through the typed entry
+    /// point, running the same format preflight as `open_json` first so
+    /// unsupported-version refusals keep their located messages.
+    pub fn replace_json(
+        engine: &mut CoreEngine,
+        id: &str,
+        revision: u64,
+        target_ids: &[&str],
+        document: &Value,
+    ) -> Result<Value, String> {
+        format_preflight(document)?;
+        let document: ProjectDoc =
+            serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
+        commit_op(
+            engine,
+            id,
+            revision,
+            target_ids,
+            EditOperation::ReplaceDocument {
+                document: Box::new(document),
+            },
+        )
+    }
+
+    /// Apply a typed edit command through the engine entry point.
     /// Commits resolve to `{"scene", "document"}`, previews to `{"scene"}`.
-    pub fn apply_json(engine: &mut CoreEngine, command: &Value) -> Result<Value, String> {
-        let command: EditCommand =
-            serde_json::from_value(command.clone()).map_err(|error| error.to_string())?;
+    pub fn apply_command(
+        engine: &mut CoreEngine,
+        command: EditCommand,
+    ) -> Result<Value, String> {
         engine
             .apply_edit(command)
             .map(|outcome| outcome_json(&outcome))
     }
 
-    /// Commit a JSON operation at a base revision through the typed entry point.
-    pub fn commit_json(
+    /// Commit a typed operation at a base revision through the engine entry
+    /// point. `ReplaceDocument` admission checks format and version on the
+    /// typed document inside the engine, so no JSON preflight is needed.
+    pub fn commit_op(
         engine: &mut CoreEngine,
         id: &str,
         revision: u64,
         target_ids: &[&str],
-        operation: Value,
+        operation: EditOperation,
     ) -> Result<Value, String> {
-        if operation["kind"] == "replace-document" {
-            format_preflight(&operation["document"])?;
-        }
-        let operation: EditOperation =
-            serde_json::from_value(operation).map_err(|error| error.to_string())?;
         engine
             .commit_edit(EditCommand {
                 base_revision: revision,

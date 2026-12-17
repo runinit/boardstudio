@@ -1,6 +1,6 @@
 use crate::support::fixture;
 use boardstudio_core::{CoreEngine, EditOutcome, model::*};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 fn fixture() -> ProjectDoc {
@@ -24,8 +24,11 @@ fn open(doc: ProjectDoc) -> CoreEngine {
     engine
 }
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> Result<EditOutcome, String> {
-    let operation: EditOperation = serde_json::from_value(operation).expect("test edit operation");
+fn edit(
+    engine: &mut CoreEngine,
+    revision: u64,
+    operation: EditOperation,
+) -> Result<EditOutcome, String> {
     engine.apply_edit(EditCommand {
         base_revision: revision,
         transaction_id: "keymap".into(),
@@ -35,8 +38,16 @@ fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> Result<Edit
     })
 }
 
-fn edit_keymap(key_id: &str, keycode: &str) -> Value {
-    json!({"kind":"edit-keymap","change":{"kind":"binding","layerId":"base","keyId":key_id,"binding":{"kind":"key-press","keycode":keycode}}})
+fn edit_keymap(key_id: &str, keycode: &str) -> EditOperation {
+    EditOperation::EditKeymap {
+        change: KeymapChange::Binding {
+            layer_id: "base".into(),
+            key_id: key_id.into(),
+            binding: KeyBinding::KeyPress {
+                keycode: keycode.into(),
+            },
+        },
+    }
 }
 
 fn key_press(keycode: &str) -> KeyBinding {
@@ -103,7 +114,12 @@ fn matrix_and_key_edits_merge_fields_and_distinguish_blank_from_inherited() {
     let doc = document(edit(
         &mut engine,
         0,
-        json!({"kind":"set-matrix-keycaps","matrixId":"m","change":{"kind":"profile","value":"dsa"}}),
+        EditOperation::SetMatrixKeycaps {
+            matrix_id: "m".into(),
+            change: KeycapMatrixChange::Profile {
+                value: Some(KeycapProfile::Dsa),
+            },
+        },
     ));
     assert_eq!(
         doc.keycaps.as_ref().unwrap().matrices["m"].wall_thickness,
@@ -112,7 +128,10 @@ fn matrix_and_key_edits_merge_fields_and_distinguish_blank_from_inherited() {
     let doc = document(edit(
         &mut engine,
         1,
-        json!({"kind":"set-matrix-keycaps","matrixId":"m","change":{"kind":"wall-thickness","value":1.5}}),
+        EditOperation::SetMatrixKeycaps {
+            matrix_id: "m".into(),
+            change: KeycapMatrixChange::WallThickness { value: 1.5 },
+        },
     ));
     assert_eq!(
         doc.keycaps.as_ref().unwrap().matrices["m"].profile,
@@ -121,12 +140,22 @@ fn matrix_and_key_edits_merge_fields_and_distinguish_blank_from_inherited() {
     document(edit(
         &mut engine,
         2,
-        json!({"kind":"set-keycap-key","keyId":"matrix/m/r0c0","change":{"kind":"color","value":"#ff0000"}}),
+        EditOperation::SetKeycapKey {
+            key_id: "matrix/m/r0c0".into(),
+            change: KeycapKeyChange::Color {
+                value: Some("#ff0000".into()),
+            },
+        },
     ));
     let doc = document(edit(
         &mut engine,
         3,
-        json!({"kind":"set-keycap-key","keyId":"matrix/m/r0c0","change":{"kind":"legend","value":""}}),
+        EditOperation::SetKeycapKey {
+            key_id: "matrix/m/r0c0".into(),
+            change: KeycapKeyChange::Legend {
+                value: Some(String::new()),
+            },
+        },
     ));
     let settings = &doc.keycaps.as_ref().unwrap().keys["matrix/m/r0c0"];
     assert_eq!(settings.legend.as_deref(), Some(""));
@@ -134,7 +163,10 @@ fn matrix_and_key_edits_merge_fields_and_distinguish_blank_from_inherited() {
     let doc = document(edit(
         &mut engine,
         4,
-        json!({"kind":"set-keycap-key","keyId":"matrix/m/r0c0","change":{"kind":"legend","value":null}}),
+        EditOperation::SetKeycapKey {
+            key_id: "matrix/m/r0c0".into(),
+            change: KeycapKeyChange::Legend { value: None },
+        },
     ));
     let settings = &doc.keycaps.as_ref().unwrap().keys["matrix/m/r0c0"];
     assert!(settings.legend.is_none());
@@ -147,7 +179,13 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
     let doc = document(edit(
         &mut engine,
         0,
-        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"colorway","color":"#112233","legendColor":"#ddeeff"}}),
+        EditOperation::SetKeycapBoard {
+            board_id: "board".into(),
+            change: KeycapBoardChange::Colorway {
+                color: "#112233".into(),
+                legend_color: "#ddeeff".into(),
+            },
+        },
     ));
     assert_eq!(doc.revision, 1);
     let board = &doc.keycaps.as_ref().unwrap().boards["board"];
@@ -159,8 +197,20 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
     assert!(undone.keycaps.is_none(), "one undo restores both colours");
 
     for operation in [
-        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"colorway","color":"#112233","legendColor":"white"}}),
-        json!({"kind":"set-keycap-board","boardId":"missing","change":{"kind":"colorway","color":"#112233","legendColor":"#ddeeff"}}),
+        EditOperation::SetKeycapBoard {
+            board_id: "board".into(),
+            change: KeycapBoardChange::Colorway {
+                color: "#112233".into(),
+                legend_color: "white".into(),
+            },
+        },
+        EditOperation::SetKeycapBoard {
+            board_id: "missing".into(),
+            change: KeycapBoardChange::Colorway {
+                color: "#112233".into(),
+                legend_color: "#ddeeff".into(),
+            },
+        },
     ] {
         assert!(edit(&mut engine, undone.revision, operation).is_err());
         assert!(fixture::document(engine.snapshot()).keycaps.is_none());
@@ -169,7 +219,13 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
     document(edit(
         &mut engine,
         undone.revision,
-        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"colorway","color":"#445566","legendColor":"#ffffff"}}),
+        EditOperation::SetKeycapBoard {
+            board_id: "board".into(),
+            change: KeycapBoardChange::Colorway {
+                color: "#445566".into(),
+                legend_color: "#ffffff".into(),
+            },
+        },
     ));
 }
 
@@ -177,12 +233,43 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
 fn invalid_targets_values_and_stale_revisions_are_atomic() {
     let mut engine = open(fixture());
     for operation in [
-        json!({"kind":"edit-keymap","change":{"kind":"binding","layerId":"missing","keyId":"matrix/m/r0c0","binding":{"kind":"key-press","keycode":"A"}}}),
-        json!({"kind":"set-matrix-keycaps","matrixId":"missing","change":{"kind":"profile","value":"dsa"}}),
-        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"clearance","value":-1}}),
-        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"color","value":"red"}}),
-        json!({"kind":"set-keycap-key","keyId":"matrix/m/r0c0","change":{"kind":"units","value":{"x":0,"y":1}}}),
-        json!({"kind":"set-keycap-key","keyId":"missing","change":{"kind":"legend","value":"A"}}),
+        EditOperation::EditKeymap {
+            change: KeymapChange::Binding {
+                layer_id: "missing".into(),
+                key_id: "matrix/m/r0c0".into(),
+                binding: KeyBinding::KeyPress {
+                    keycode: "A".into(),
+                },
+            },
+        },
+        EditOperation::SetMatrixKeycaps {
+            matrix_id: "missing".into(),
+            change: KeycapMatrixChange::Profile {
+                value: Some(KeycapProfile::Dsa),
+            },
+        },
+        EditOperation::SetKeycapBoard {
+            board_id: "board".into(),
+            change: KeycapBoardChange::Clearance { value: -1.0 },
+        },
+        EditOperation::SetKeycapBoard {
+            board_id: "board".into(),
+            change: KeycapBoardChange::Color {
+                value: "red".into(),
+            },
+        },
+        EditOperation::SetKeycapKey {
+            key_id: "matrix/m/r0c0".into(),
+            change: KeycapKeyChange::Units {
+                value: Some(Vec2 { x: 0.0, y: 1.0 }),
+            },
+        },
+        EditOperation::SetKeycapKey {
+            key_id: "missing".into(),
+            change: KeycapKeyChange::Legend {
+                value: Some("A".into()),
+            },
+        },
     ] {
         assert!(edit(&mut engine, 0, operation).is_err());
         let snapshot = fixture::document(engine.snapshot());
@@ -193,13 +280,21 @@ fn invalid_targets_values_and_stale_revisions_are_atomic() {
     document(edit(
         &mut engine,
         0,
-        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"color","value":"#123456"}}),
+        EditOperation::SetKeycapBoard {
+            board_id: "board".into(),
+            change: KeycapBoardChange::Color {
+                value: "#123456".into(),
+            },
+        },
     ));
     assert!(
         edit(
             &mut engine,
             0,
-            json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"clearance","value":1}})
+            EditOperation::SetKeycapBoard {
+                board_id: "board".into(),
+                change: KeycapBoardChange::Clearance { value: 1.0 },
+            }
         )
         .is_err()
     );

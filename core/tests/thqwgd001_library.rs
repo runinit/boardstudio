@@ -16,12 +16,12 @@ fn catalogue_definition(id: &str) -> Value {
         .clone()
 }
 
-/// Export through the typed KiCad pipeline, returning the artifact as JSON.
-fn export_pcb(request: Value) -> Result<Value, String> {
+/// Export through the typed KiCad pipeline.
+fn export_pcb(
+    request: Value,
+) -> Result<boardstudio_core::model::ExportArtifact, String> {
     let request: PrepareExportRequest = serde_json::from_value(request).unwrap();
-    artifact::kicad::export(request)
-        .map(|output| serde_json::to_value(&output).unwrap())
-        .map_err(|error| error.message)
+    artifact::kicad::export(request).map_err(|error| error.message)
 }
 
 /// Preview through the typed KiCad pipeline, returning the preview as JSON.

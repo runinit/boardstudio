@@ -31,9 +31,9 @@ pub(crate) fn commit_to(
     id: &str,
     revision: u64,
     target_ids: &[&str],
-    operation: serde_json::Value,
+    operation: EditOperation,
 ) -> Result<serde_json::Value, String> {
-    fixture::commit_json(engine, id, revision, target_ids, operation)
+    fixture::commit_op(engine, id, revision, target_ids, operation)
 }
 
 pub(crate) fn mechanical_edit(

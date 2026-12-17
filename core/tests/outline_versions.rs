@@ -1,10 +1,10 @@
 use crate::support::fixture::{
     self, outline_document as fixture, outline_snapshot as document, scene,
 };
+use boardstudio_core::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
 use boardstudio_core::{CoreEngine, model::*};
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: serde_json::Value) -> SceneDelta {
-    let operation = serde_json::from_value(operation).expect("outline command contract");
+fn edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> SceneDelta {
     scene(engine.commit_edit(fixture::commit(
         "outline-edit",
         "outline-edit",
@@ -20,22 +20,30 @@ fn fixed_copy_preserves_shape_when_components_move_and_generated_stays_available
     let copied = edit(
         &mut engine,
         original.revision,
-        serde_json::json!({
-            // Ticket 37: raw CopyOutline is deleted; Copy is the live typed copy.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "fixed", "name": "My outline"}},
-                "seed": 1, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "fixed".into(),
+                    name: "My outline".into(),
+                },
+                seed: 1,
+                reviewed: None,
+            }),
+        },
     );
     assert_eq!(original.board_contours, copied.board_contours);
     let moved = edit(
         &mut engine,
         copied.revision,
-        serde_json::json!({
-            "kind": "move-parts", "positions": [{ "id": "main/U1", "at": { "x": 24.0, "y": 35.0 } }]
-        }),
+        EditOperation::MoveParts {
+            positions: vec![Position {
+                id: "main/U1".into(),
+                at: Vec2 { x: 24.0, y: 35.0 },
+            }],
+        },
     );
     assert_eq!(copied.board_contours, moved.board_contours);
     assert!(
@@ -70,13 +78,16 @@ fn fixed_copy_preserves_shape_when_components_move_and_generated_stays_available
     let generated = edit(
         &mut engine,
         active_fixed.revision,
-        serde_json::json!({
-            // Ticket 37: raw SelectOutline is deleted; Activate is the live typed select.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": "activate", "seed": 2, "reviewed": null
-            }
-        }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Activate,
+                seed: 2,
+                reviewed: None,
+            }),
+        },
     );
     assert_ne!(copied.board_contours, generated.board_contours);
     assert!(
@@ -98,18 +109,36 @@ fn editing_one_version_leaves_other_versions_and_generated_source_intact() {
     let first = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({ "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "board", "boardId": "main"},
-            "change": {"copy": {"version_id": "a", "name": "First"}},
-            "seed": 1, "reviewed": null } }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "a".into(),
+                    name: "First".into(),
+                },
+                seed: 1,
+                reviewed: None,
+            }),
+        },
     );
     let second = edit(
         &mut engine,
         first.revision,
-        serde_json::json!({ "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "board", "boardId": "main"},
-            "change": {"copy": {"version_id": "b", "name": "Second"}},
-            "seed": 2, "reviewed": null } }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "b".into(),
+                    name: "Second".into(),
+                },
+                seed: 2,
+                reviewed: None,
+            }),
+        },
     );
     let saved = document(&mut engine);
     let mut feature = saved.board_outlines[0].versions[1].geometry.features[0].clone();
@@ -120,10 +149,17 @@ fn editing_one_version_leaves_other_versions_and_generated_source_intact() {
         &mut engine,
         second.revision,
         // Ticket 37: raw SetOutline is deleted; SetFeature on the version is live.
-        serde_json::json!({ "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "version", "boardId": "main", "versionId": "b"},
-            "change": {"set-feature": {"feature": feature}},
-            "seed": 3, "reviewed": null } }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "main".into(),
+                    version_id: "b".into(),
+                },
+                change: OutlineChange::SetFeature { feature },
+                seed: 3,
+                reviewed: None,
+            }),
+        },
     );
     assert_ne!(modified.board_contours, opened.board_contours);
     let after = document(&mut engine);
@@ -136,9 +172,17 @@ fn editing_one_version_leaves_other_versions_and_generated_source_intact() {
     let selected = edit(
         &mut engine,
         modified.revision,
-        serde_json::json!({ "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "version", "boardId": "main", "versionId": "a"},
-            "change": "activate", "seed": 4, "reviewed": null } }),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "main".into(),
+                    version_id: "a".into(),
+                },
+                change: OutlineChange::Activate,
+                seed: 4,
+                reviewed: None,
+            }),
+        },
     );
     assert_eq!(selected.board_contours, opened.board_contours);
 }
@@ -150,17 +194,21 @@ fn first_drawn_feature_and_its_fixed_copy_undo_together() {
     let copied = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            // Ticket 37: raw CopyOutline-with-feature is deleted; AddFeature
-            // authors the fixed copy with the hole in one typed edit.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"add-feature": {"feature": { "id": "hole", "kind": "polygon",
+        EditOperation::ApplyOutlineEdit {
+                edit: Box::new(OutlineEdit {
+                    target: OutlineEditTarget::Board {
+                        board_id: "main".into(),
+                    },
+                    change: OutlineChange::AddFeature {
+                feature: serde_json::from_value(serde_json::json!({ "id": "hole", "kind": "polygon",
                     "points": [{"x":-2.5,"y":-2.5},{"x":2.5,"y":-2.5},{"x":2.5,"y":2.5},{"x":-2.5,"y":2.5}],
-                    "operation":"subtract" }}},
-                "seed": 5, "reviewed": null
-            }
-        }),
+                    "operation":"subtract" }))
+                .expect("hole feature fixture"),
+            },
+                    seed: 5,
+                    reviewed: None,
+                }),
+            },
     );
     assert!(
         copied.board_contours[0]
@@ -191,10 +239,19 @@ fn copying_keeps_an_authored_rounded_cutout_as_a_world_cad_primitive() {
     let copied = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({"kind":"apply-outline-edit","edit": {
-            "target": {"kind": "board", "boardId": "main"},
-            "change": {"copy": {"version_id": "cad-copy", "name": "CAD copy"}},
-            "seed": 6, "reviewed": null}}),
+        EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: "main".into(),
+                },
+                change: OutlineChange::Copy {
+                    version_id: "cad-copy".into(),
+                    name: "CAD copy".into(),
+                },
+                seed: 6,
+                reviewed: None,
+            }),
+        },
     );
     assert_eq!(opened.board_contours, copied.board_contours);
     assert!(document(&mut engine).board_outlines[0].versions[0].geometry.features.iter().any(|feature| matches!(feature,

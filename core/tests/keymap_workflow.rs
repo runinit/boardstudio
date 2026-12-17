@@ -74,7 +74,16 @@ fn public_keymap_edit_and_undo_preserve_keycaps() {
     let doc: ProjectDoc = serde_json::from_value(value).unwrap();
     let mut engine = CoreEngine::new();
     engine.open(doc.clone()).unwrap();
-    let operation: EditOperation = serde_json::from_value(json!({"kind":"edit-keymap","change":{"kind":"binding","layerId":"base","keyId":"key","binding":{"kind":"mod-tap","hold":"LSHIFT","tap":"A"}}})).unwrap();
+    let operation = EditOperation::EditKeymap {
+        change: KeymapChange::Binding {
+            layer_id: "base".into(),
+            key_id: "key".into(),
+            binding: KeyBinding::ModTap {
+                hold: "LSHIFT".into(),
+                tap: "A".into(),
+            },
+        },
+    };
     let reply = engine.commit_edit(EditCommand {
         base_revision: 0,
         transaction_id: "binding".into(),

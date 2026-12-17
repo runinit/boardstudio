@@ -93,15 +93,23 @@ fn add_part(
 }
 
 fn mirrored_pair_command(base: u64) -> EditCommand {
-    let operation: EditOperation = serde_json::from_value(serde_json::json!({
-        "kind": "create-mirrored-pair",
-        "matrix": {"id": "left-matrix", "rows": 2, "columns": 3, "pitch": {"x": 19, "y": 19},
-            "origin": {"x": -20, "y": 5}, "mirror": "x", "definitionId": "switch", "boardId": "board", "partIds": []},
-        "left": {"id": "left-layout", "name": "Left half", "boardId": "board", "matrixIds": ["left-matrix"], "partIds": []},
-        "right": {"id": "right-layout", "name": "Right half", "boardId": "board", "matrixIds": ["right-matrix"], "partIds": []},
-        "axisX": 10
-    }))
-    .unwrap();
+    let operation = EditOperation::CreateMirroredPair {
+        matrix: Box::new(
+            serde_json::from_value(serde_json::json!({"id": "left-matrix", "rows": 2, "columns": 3, "pitch": {"x": 19, "y": 19},
+                "origin": {"x": -20, "y": 5}, "mirror": "x", "definitionId": "switch", "boardId": "board", "partIds": []}))
+                .unwrap(),
+        ),
+        left: serde_json::from_value(serde_json::json!(
+            {"id": "left-layout", "name": "Left half", "boardId": "board", "matrixIds": ["left-matrix"], "partIds": []}
+        ))
+        .unwrap(),
+        right: serde_json::from_value(serde_json::json!(
+            {"id": "right-layout", "name": "Right half", "boardId": "board", "matrixIds": ["right-matrix"], "partIds": []}
+        ))
+        .unwrap(),
+        axis_x: 10.0,
+        definitions: None,
+    };
     EditCommand {
         base_revision: base,
         transaction_id: "pair".into(),

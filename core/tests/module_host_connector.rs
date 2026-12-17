@@ -1,7 +1,10 @@
 use crate::support::fixture;
 use crate::support::query;
 use boardstudio_core::CoreEngine;
-use boardstudio_core::model::{Contour, ExportTarget, PrepareExportRequest, ProjectDoc, Vec2};
+use boardstudio_core::model::{
+    Contour, EditCommand, EditOperation, EditPhase, ExportTarget, ModuleDefinition, MountedModule,
+    PartDefinition, PrepareExportRequest, ProjectDoc, Vec2,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -73,15 +76,29 @@ fn attach(
     definition: Value,
     host: Option<Value>,
 ) -> Result<Value, String> {
-    let mut operation =
-        json!({"kind":"set-mounted-module","instance":instance,"definition":definition});
-    if let Some(host) = host {
-        operation["hostConnectorDefinition"] = host;
-    }
-    fixture::apply_json(
+    let operation = EditOperation::SetMountedModule {
+        instance: Box::new(
+            serde_json::from_value::<MountedModule>(instance).expect("mounted module fixture"),
+        ),
+        definition: Some(Box::new(
+            serde_json::from_value::<ModuleDefinition>(definition)
+                .expect("module definition fixture"),
+        )),
+        host_connector_definition: host.map(|host| {
+            Box::new(
+                serde_json::from_value::<PartDefinition>(host).expect("host connector fixture"),
+            )
+        }),
+    };
+    fixture::apply_command(
         engine,
-        &json!({"baseRevision":0,"transactionId":id,"phase":"commit","targetIds":[target],
-        "operation":operation}),
+        EditCommand {
+            base_revision: 0,
+            transaction_id: id.into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![target.into()],
+            operation,
+        },
     )
 }
 

@@ -88,12 +88,16 @@ fn reviewed_linked_version_edit_retires_only_when_its_source_changes_or_loses_pa
             OutlineEditDisposition::Changed
         );
         let source_edit = if remove_part {
-            serde_json::json!({ "kind": "remove-parts", "ids": ["b"] })
+            EditOperation::RemoveParts {
+                ids: vec!["b".into()],
+            }
         } else {
-            serde_json::json!({
-                "kind": "move-parts",
-                "positions": [{ "id": "b", "at": { "x": 22.0, "y": 0.0 } }]
-            })
+            EditOperation::MoveParts {
+                positions: vec![Position {
+                    id: "b".into(),
+                    at: Vec2 { x: 22.0, y: 0.0 },
+                }],
+            }
         };
         raw_edit(&mut engine, base_revision, source_edit);
         let accepted = document(&mut engine);

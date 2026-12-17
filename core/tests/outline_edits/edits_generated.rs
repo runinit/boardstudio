@@ -263,11 +263,12 @@ fn out_of_range_settings_are_refused_with_no_mutation() {
             let refused = reply(
                 &mut engine,
                 created.revision,
-                serde_json::json!({
+                serde_json::from_value(serde_json::json!({
                     "target": target,
                     "change": { change: { field: value } },
                     "seed": 90
-                }),
+                }))
+                .expect("outline edit fixture"),
             );
             let Err(message) = refused else {
                 panic!("{change} {value} on {target} must be refused");

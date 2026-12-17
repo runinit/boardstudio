@@ -300,10 +300,12 @@ fn a_relevant_generated_shape_change_retires_a_reviewed_edit() {
     raw_edit(
         &mut engine,
         unrelated.revision,
-        serde_json::json!({
-            "kind": "move-parts",
-            "positions": [{ "id": "b", "at": { "x": 20.0, "y": 0.0 } }]
-        }),
+        EditOperation::MoveParts {
+            positions: vec![Position {
+                id: "b".into(),
+                at: Vec2 { x: 20.0, y: 0.0 },
+            }],
+        },
     );
     let accepted = document(&mut engine);
     assert_eq!(
@@ -381,10 +383,12 @@ fn linked_refinement_creation_and_freeze_are_atomic() {
     let moved = raw_edit(
         &mut engine,
         created.revision,
-        serde_json::json!({
-            "kind": "move-parts",
-            "positions": [{ "id": "b", "at": { "x": 22.0, "y": 0.0 } }]
-        }),
+        EditOperation::MoveParts {
+            positions: vec![Position {
+                id: "b".into(),
+                at: Vec2 { x: 22.0, y: 0.0 },
+            }],
+        },
     );
     let linked_after = board_bounds(&moved, "board");
     assert!(
@@ -422,10 +426,12 @@ fn linked_refinement_creation_and_freeze_are_atomic() {
     raw_edit(
         &mut engine,
         frozen.revision,
-        serde_json::json!({
-            "kind": "move-parts",
-            "positions": [{ "id": "b", "at": { "x": 14.0, "y": 0.0 } }]
-        }),
+        EditOperation::MoveParts {
+            positions: vec![Position {
+                id: "b".into(),
+                at: Vec2 { x: 14.0, y: 0.0 },
+            }],
+        },
     );
     let accepted = document(&mut engine);
     let fixed = version_of(&accepted, "outline-version-6").unwrap();

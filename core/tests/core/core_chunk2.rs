@@ -348,8 +348,7 @@ fn matrix_mirror_rotation_and_bad_dimensions() {
 fn deleting_matrix_removes_its_container_and_parts_in_one_edit() {
     let (mut engine, _, _) = open_engine(matrix_doc());
     let (_, before) = commit(&mut engine, 0, fixture::set_matrix(matrix(2, 2)));
-    let operation: EditOperation =
-        serde_json::from_value(serde_json::json!({"kind":"remove-matrix", "id":"main"})).unwrap();
+    let operation = EditOperation::RemoveMatrix { id: "main".into() };
     let (_, removed) = commit(&mut engine, before.revision, operation);
     assert!(removed.matrices.is_empty());
     assert!(

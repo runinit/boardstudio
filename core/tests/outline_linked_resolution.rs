@@ -12,6 +12,7 @@
 //! active version "refined" (linked) and fixed version "edited" (30x30 fixed square
 //! polygon, bounds -30..30).
 use crate::support::fixture::{self, outline_snapshot as document, scene};
+use boardstudio_core::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
 use boardstudio_core::{CoreEngine, model::*};
 
 const ENVELOPE: &str = "board:board:version:refined:contour:0";
@@ -125,8 +126,7 @@ fn open(engine: &mut CoreEngine, document: serde_json::Value) -> SceneDelta {
     scene(engine.open(serde_json::from_value(document).expect("fixture is a valid document")))
 }
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: serde_json::Value) -> SceneDelta {
-    let operation = serde_json::from_value(operation).expect("outline command contract");
+fn edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> SceneDelta {
     scene(engine.commit_edit(fixture::commit("edit", "edit", revision, operation)))
 }
 
@@ -138,10 +138,12 @@ fn move_part(engine: &mut CoreEngine, revision: u64, id: &str, at: (f64, f64)) -
     edit(
         engine,
         revision,
-        serde_json::json!({
-            "kind": "move-parts",
-            "positions": [{ "id": id, "at": { "x": at.0, "y": at.1 } }]
-        }),
+        EditOperation::MoveParts {
+            positions: vec![Position {
+                id: id.into(),
+                at: Vec2 { x: at.0, y: at.1 },
+            }],
+        },
     )
 }
 
@@ -270,12 +272,14 @@ fn linked_refinements_use_the_live_included_component_set() {
     let added = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            "kind": "add-part",
-            "boardId": "board",
-            "part": { "id": "c", "definitionId": "switch", "reference": "SW3", "side": "front",
-                      "pose": { "at": { "x": 14.0, "y": 9.0 }, "rotation": 0.0 } }
-        }),
+EditOperation::AddPart {
+            part: serde_json::from_value(serde_json::json!({ "id": "c", "definitionId": "switch", "reference": "SW3", "side": "front",
+                      "pose": { "at": { "x": 14.0, "y": 9.0 }, "rotation": 0.0 } }))
+            .expect("part fixture"),
+            board_id: Some("board".into()),
+            definition: None,
+            layout_id: None,
+        },
     );
     assert_eq!(bounds(&added, "board"), (-8.0, -8.0, 22.0, 17.0));
 
@@ -283,7 +287,9 @@ fn linked_refinements_use_the_live_included_component_set() {
     let removed = edit(
         &mut engine,
         added.revision,
-        serde_json::json!({ "kind": "remove-parts", "ids": ["c"] }),
+        EditOperation::RemoveParts {
+            ids: vec!["c".into()],
+        },
     );
     assert_eq!(bounds(&removed, "board"), (-8.0, -8.0, 22.0, 8.0));
 
@@ -306,7 +312,9 @@ fn removing_a_source_cleans_only_its_dependent_choices_in_one_undo() {
     let removed = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({ "kind": "remove-parts", "ids": ["b"] }),
+        EditOperation::RemoveParts {
+            ids: vec!["b".into()],
+        },
     );
     for cleaned in ["b", "link-ab", "gap-b", CUTOUT] {
         assert!(
@@ -374,15 +382,21 @@ fn changing_one_refinements_margin_updates_only_that_refinement() {
     let adjusted = edit(
         &mut engine,
         opened.revision,
-        serde_json::json!({
-            // Ticket 37: raw SetOutline is deleted; SetFeature on the version is live.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "version", "boardId": "board", "versionId": "refined"},
-                "change": {"set-feature": {"feature": { "kind": "part-envelope", "id": ENVELOPE, "partIds": ["a", "b"],
-                             "margin": 3.0, "operation": "add", "settings": settings() }}},
-                "seed": 21, "reviewed": null
-            }
-        }),
+EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "board".into(),
+                    version_id: "refined".into(),
+                },
+                change: OutlineChange::SetFeature {
+                    feature: serde_json::from_value(serde_json::json!({ "kind": "part-envelope", "id": ENVELOPE, "partIds": ["a", "b"],
+                             "margin": 3.0, "operation": "add", "settings": settings() }))
+                    .expect("envelope feature fixture"),
+                },
+                seed: 21,
+                reviewed: None,
+            }),
+        },
     );
     assert_eq!(bounds(&adjusted, "board"), (-10.0, -10.0, 24.0, 10.0));
 
@@ -476,16 +490,23 @@ fn a_failed_resolution_stays_linked_with_located_findings_and_resumes_after_a_re
     let repaired = edit(
         &mut engine,
         moved.revision,
-        serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "version", "boardId": "board", "versionId": "refined"},
-                "change": {"set-feature": {"feature": { "kind": "polygon", "id": "board:board:version:refined:cutout:bad",
+EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "board".into(),
+                    version_id: "refined".into(),
+                },
+                change: OutlineChange::SetFeature {
+                    feature: serde_json::from_value(serde_json::json!({ "kind": "polygon", "id": "board:board:version:refined:cutout:bad",
                              "anchorPartId": "a", "operation": "add",
                              "points": [{ "x": 3.0, "y": 3.0 }, { "x": 7.0, "y": 3.0 },
-                                        { "x": 7.0, "y": 7.0 }, { "x": 3.0, "y": 7.0 }] }}},
-                "seed": 22, "reviewed": null
-            }
-        }),
+                                        { "x": 7.0, "y": 7.0 }, { "x": 3.0, "y": 7.0 }] }))
+                    .expect("polygon feature fixture"),
+                },
+                seed: 22,
+                reviewed: None,
+            }),
+        },
     );
     assert!(
         !repaired
@@ -708,9 +729,12 @@ fn removing_matrix_content_cleans_linked_choices_in_the_same_edit() {
         let mut engine = CoreEngine::new();
         let opened = open(&mut engine, matrix_choices_fixture());
         let operation = if whole_matrix {
-            serde_json::json!({ "kind": "remove-matrix", "id": "main" })
+            EditOperation::RemoveMatrix { id: "main".into() }
         } else {
-            serde_json::json!({ "kind": "remove-matrix-cells", "matrixId": "main", "cells": [[0, 1]] })
+            EditOperation::RemoveMatrixCells {
+                matrix_id: "main".into(),
+                cells: vec![(0, 1)],
+            }
         };
         let removed = edit(&mut engine, opened.revision, operation);
         let cleaned: &[&str] = if whole_matrix {

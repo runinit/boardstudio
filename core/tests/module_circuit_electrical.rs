@@ -1,8 +1,12 @@
 use crate::support::fixture;
 use crate::support::session::builders::import_module_board;
 use boardstudio_core::CoreEngine;
-use boardstudio_core::model::{HardwareSource, ModuleCircuitRepair};
+use boardstudio_core::model::{
+    EditCommand, EditOperation, EditPhase, HardwareSource, ModuleCircuitRepair, ModuleDefinition,
+    Pose2, Side, Vec2,
+};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const HAPTIC_SOURCE: &str = include_str!(
     "../../catalogue/modules/sources/sadekbaroudi-vik/pcb/haptic-drv2605l/haptic-drv2605l.kicad_pcb"
@@ -69,16 +73,27 @@ fn embed_with_joins(
     definition: Value,
     joins: Value,
 ) -> Result<Value, String> {
-    fixture::apply_json(
+    fixture::apply_command(
         engine,
-        &json!({
-            "baseRevision":revision, "transactionId":format!("embed-{id}"),
-            "phase":"commit", "targetIds":[id], "operation":{
-            "kind":"embed-module-circuit", "id":id, "definition":definition,
-            "hostBoardId":"host", "pose":{"at":{"x":0,"y":0},"rotation":0},
-            "side":"front", "joins":joins
-            }
-        }),
+        EditCommand {
+            base_revision: revision,
+            transaction_id: format!("embed-{id}"),
+            phase: EditPhase::Commit,
+            target_ids: vec![id.into()],
+            operation: EditOperation::EmbedModuleCircuit {
+                id: id.into(),
+                definition: serde_json::from_value::<ModuleDefinition>(definition)
+                    .expect("module definition fixture"),
+                host_board_id: "host".into(),
+                pose: Pose2 {
+                    at: Vec2::default(),
+                    rotation: 0.0,
+                },
+                side: Side::Front,
+                joins: serde_json::from_value::<BTreeMap<String, String>>(joins)
+                    .expect("joins fixture"),
+            },
+        },
     )
 }
 
@@ -326,12 +341,15 @@ fn removing_an_embedded_circuit_preserves_existing_host_net_copper() {
     let mut definition = imported_haptic("haptic");
     definition["electrical"] = json!({"protocol":"nonstandard","requiredSignals":[]});
     let _embedded = embed(&mut engine, 0, "copy", definition).expect("embed copy");
-    let removed = fixture::apply_json(
+    let removed = fixture::apply_command(
         &mut engine,
-        &json!({
-            "baseRevision":1,"transactionId":"remove","phase":"commit","targetIds":["copy"],
-            "operation":{"kind":"remove-embedded-circuit","id":"copy"}
-        }),
+        EditCommand {
+            base_revision: 1,
+            transaction_id: "remove".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec!["copy".into()],
+            operation: EditOperation::RemoveEmbeddedCircuit { id: "copy".into() },
+        },
     )
     .expect("remove copy");
     assert!(
