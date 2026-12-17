@@ -1,5 +1,5 @@
-use crate::support::fixture::request;
 use crate::support::query;
+use crate::support::session::builders::{import_module_board, resolve_modules};
 use crate::support::session::resolve_case;
 use boardstudio_core::{CoreEngine, artifact, model::*};
 use serde_json::{Value, json};
@@ -35,8 +35,7 @@ fn host_outline() -> Vec<Contour> {
 /// The resolved assembly, asserting the blocked gate the same way every
 /// board-support test does. Returned owned so callers keep plain indexing.
 fn resolved_assembly(doc: &Value, blocked: bool) -> Value {
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", doc, host_outline());
-    let assembly = resolved["assembly"].clone();
+    let assembly = resolve_case(doc, host_outline());
     assert_eq!(
         assembly["generationBlocked"], blocked,
         "{}",
@@ -93,7 +92,7 @@ fn host_export(token: &str, project: ProjectDoc) -> Result<ExportArtifact, Artif
 }
 
 fn host_preview(token: &str, project: ProjectDoc) -> Value {
-    match artifact::kicad::preview(PrepareExportRequest {
+    let preview = artifact::kicad::preview(PrepareExportRequest {
         snapshot_token: token.into(),
         expected_revision: 0,
         document: project,
@@ -102,26 +101,34 @@ fn host_preview(token: &str, project: ProjectDoc) -> Value {
         },
         contours: host_outline(),
         model_paths: Default::default(),
-    }) {
-        Ok(result) => json!({ "kind": "preview-board", "result": result }),
-        Err(error) => json!({ "kind": "error", "error": error }),
-    }
+    })
+    .expect("preview board");
+    serde_json::to_value(&preview).expect("preview JSON")
+}
+
+fn resolve_with_top(doc: &Value, preview_top_z: f64) -> Value {
+    let document: ProjectDoc = serde_json::from_value(doc.clone()).expect("test document model");
+    let resolution = CoreEngine::resolve_modules(&document, "host", Some(preview_top_z))
+        .expect("modules resolve");
+    serde_json::to_value(&resolution).expect("modules JSON")
+}
+
+fn prepare_case(ir: &Value) -> Value {
+    let ir: CaseAssemblyIR = serde_json::from_value(ir.clone()).expect("case IR model");
+    let prepared = CoreEngine::prepare_case(&ir).expect("case prepares");
+    serde_json::to_value(&prepared).expect("prepared case JSON")
 }
 
 #[test]
 fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
     let doc = document();
-    let module_scene = request(
-        &mut CoreEngine::new(),
-        json!({"id":"modules","kind":"resolve-modules","document":doc.clone(),"boardId":"host","previewTopZ":0.8}),
-    );
-    assert_eq!(module_scene["kind"], "modules-resolved", "{module_scene}");
-    let resolved_support = &module_scene["result"]["modules"][0]["mountSupports"][0];
+    let module_scene = resolve_with_top(&doc, 0.8);
+    let resolved_support = &module_scene["modules"][0]["mountSupports"][0];
     assert_eq!(resolved_support["mountId"], "mh1");
     assert!((resolved_support["at"]["x"].as_f64().unwrap() - 25.0).abs() < 1e-8);
     assert!((resolved_support["at"]["y"].as_f64().unwrap() + 10.0).abs() < 1e-8);
     assert!((resolved_support["holeDiameter"].as_f64().unwrap() - 2.8).abs() < 1e-8);
-    let support_preview = module_scene["result"]["preview"]["bodies"]
+    let support_preview = module_scene["preview"]["bodies"]
         .as_array()
         .unwrap()
         .iter()
@@ -161,12 +168,8 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
         .as_array()
         .unwrap();
     assert!((width_of(inner_contour) - 2.8).abs() < 0.05, "{standoff}");
-    let prepared = request(
-        &mut CoreEngine::new(),
-        json!({"id":"standoff","kind":"prepare-case","ir":{"revision":0,"bodies":[standoff]}}),
-    );
-    assert_eq!(prepared["kind"], "case-prepared", "{prepared}");
-    let prepared_standoff = &prepared["ir"]["bodies"][0];
+    let prepared = prepare_case(&json!({"revision":0,"bodies":[standoff]}));
+    let prepared_standoff = &prepared["bodies"][0];
     assert_eq!(
         prepared_standoff["body"]["id"],
         "module-standoff/module-1/mh1"
@@ -220,24 +223,17 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
         1,
         "only the explicit host mounting hole is exported"
     );
-    let preview: Value = serde_json::from_str(&artifact::request(
-        &json!({"id":"preview","kind":"preview-board","revision":0,"source":board}).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(preview["kind"], "preview-board", "{preview}");
+    let preview = artifact::preview_board(board, 0).expect("preview board");
+    let preview: Value = serde_json::to_value(&preview).expect("preview JSON");
     assert!(
-        preview["result"]["holes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|hole| {
-                let points = hole.as_array().unwrap();
-                let (min_x, max_x, min_y, max_y) = point_bounds(points);
-                (min_x - 23.6).abs() < 0.01
-                    && (max_x - 26.4).abs() < 0.01
-                    && (min_y + 11.4).abs() < 0.01
-                    && (max_y + 8.6).abs() < 0.01
-            }),
+        preview["holes"].as_array().unwrap().iter().any(|hole| {
+            let points = hole.as_array().unwrap();
+            let (min_x, max_x, min_y, max_y) = point_bounds(points);
+            (min_x - 23.6).abs() < 0.01
+                && (max_x - 26.4).abs() < 0.01
+                && (min_y + 11.4).abs() < 0.01
+                && (max_y + 8.6).abs() < 0.01
+        }),
         "{preview}"
     );
 }
@@ -277,18 +273,15 @@ fn board_attached_supports_contact_below_host_with_back_facing_module() {
 fn invalid_board_standoff_endpoint_is_blocked_without_guessing_a_host_drill() {
     let mut doc = document();
     doc["modules"][0]["mountSupports"][0]["z"] = json!(0.7);
-    let module_scene = request(
-        &mut CoreEngine::new(),
-        json!({"id":"modules","kind":"resolve-modules","document":doc.clone(),"boardId":"host"}),
-    );
+    let module_scene = resolve_modules(&doc);
     assert!(
-        has_entry(&module_scene["result"]["findings"], |finding| {
+        has_entry(&module_scene["findings"], |finding| {
             finding["id"] == "module/module-1/host-drill"
                 && finding["scope"] == "pcb"
                 && finding["severity"] == "error"
         }),
         "{}",
-        module_scene["result"]["findings"]
+        module_scene["findings"]
     );
     let assembly = resolved_assembly(&doc, true);
     assert!(
@@ -353,19 +346,18 @@ fn missing_or_partial_board_mount_configuration_blocks_pcb_fabrication() {
             },
             project,
         );
-        assert_eq!(preview["kind"], "preview-board", "{preview}");
         assert!(
-            has_entry(&preview["result"]["diagnostics"], |diagnostic| {
+            has_entry(&preview["diagnostics"], |diagnostic| {
                 diagnostic
                     .as_str()
                     .unwrap()
                     .contains("omits 1 unconfigured source mounting drill")
             }),
             "{}",
-            preview["result"]["diagnostics"]
+            preview["diagnostics"]
         );
         assert_eq!(
-            preview["result"]["holes"].as_array().unwrap().len(),
+            preview["holes"].as_array().unwrap().len(),
             expected_holes,
             "preview includes only configured host drills (partial={partial})"
         );
@@ -387,14 +379,15 @@ fn pinned_splitter_edge_mounts_keep_standoffs_with_partial_contact_warning() {
     let source = include_str!(
         "../../catalogue/modules/sources/sadekbaroudi-vik/pcb/vik-splitter/vik-splitter.kicad_pcb"
     );
-    let imported: Value = serde_json::from_str(&artifact::request(&json!({
-        "id":"import","kind":"import-module-board","definitionId":"vik:splitter","name":"VIK splitter",
-        "source":source,
-        "provenance":{"repository":"https://github.com/sadekbaroudi/vik","revision":"cd5d16e4cd9137a229fc673412a89d75f4e64553","path":"pcb/vik-splitter","license":"CC-BY-SA-4.0"},
-        "family":"expansion","variant":"source population"
-    }).to_string())).unwrap();
-    assert_eq!(imported["kind"], "import-module-board", "{imported}");
-    let mut definition = imported["result"].clone();
+    let mut definition = import_module_board(
+        "vik:splitter",
+        "VIK splitter",
+        source,
+        &json!({"repository":"https://github.com/sadekbaroudi/vik","revision":"cd5d16e4cd9137a229fc673412a89d75f4e64553","path":"pcb/vik-splitter","license":"CC-BY-SA-4.0"}),
+        "expansion",
+        "source population",
+        None,
+    );
     definition["id"] = json!("vik:splitter");
     let mounts = definition["mounts"].as_array().unwrap();
     assert_eq!(mounts.len(), 2);
@@ -415,8 +408,8 @@ fn pinned_splitter_edge_mounts_keep_standoffs_with_partial_contact_warning() {
     }]);
     let mut outline = host_outline();
     outline[0].points = rect_points(-60.0, -60.0, 60.0, 60.0);
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, outline);
-    let assembly = &resolved["assembly"];
+    let resolved = resolve_case(&doc, outline);
+    let assembly = &resolved;
     let support_findings = assembly["diagnostics"]
         .as_array()
         .unwrap()
@@ -480,8 +473,8 @@ fn board_standoff_without_module_pcb_contact_is_blocked() {
     let mut doc = document();
     doc["moduleDefinitions"][0]["mounts"][0]["at"]["x"] = json!(20.0);
     doc["modules"][0]["at"] = json!({"x":-20.0,"y":5.0});
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
-    let assembly = &resolved["assembly"];
+    let resolved = resolve_case(&doc, host_outline());
+    let assembly = &resolved;
     assert!(
         has_entry(&assembly["diagnostics"], |finding| {
             finding["id"] == "module/module-1/board-support/mh1"

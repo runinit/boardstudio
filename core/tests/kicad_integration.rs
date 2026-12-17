@@ -4,22 +4,19 @@
 //! which drove the same boundary through a Node subprocess.
 use crate::support::query::{arr, empty_project};
 use crate::support::session::{TestDir, run_kicad_cli, temp_dir};
+use boardstudio_core::artifact::{self, kicad};
+use boardstudio_core::model::{FootprintCompileJob, PrepareExportRequest};
 use std::path::Path;
 
 use regex::Regex;
 use serde_json::{Value, json};
 
-fn artifact(request: Value) -> Result<Value, String> {
-    let reply: Value =
-        serde_json::from_str(&boardstudio_core::artifact::request(&request.to_string()))
-            .expect("artifact reply is JSON");
-    if reply["kind"] == "error" {
-        return Err(reply["error"]["message"]
-            .as_str()
-            .unwrap_or("Rust artifact request failed")
-            .to_owned());
-    }
-    Ok(reply)
+fn export_request(request: Value) -> Result<Value, String> {
+    let request: PrepareExportRequest =
+        serde_json::from_value(request).map_err(|error| error.to_string())?;
+    kicad::export(request)
+        .map(|artifact| serde_json::to_value(&artifact).expect("export JSON"))
+        .map_err(|error| error.message)
 }
 
 fn export(
@@ -28,14 +25,12 @@ fn export(
     contours: &Value,
     model_paths: Value,
 ) -> Result<Vec<Value>, String> {
-    let reply = artifact(json!({
-        "id": "export", "kind": "export-pcb", "request": {
-            "snapshotToken": "snapshot", "expectedRevision": document["revision"],
-            "document": document, "target": target, "contours": contours,
-            "modelPaths": model_paths,
-        },
+    let reply = export_request(json!({
+        "snapshotToken": "snapshot", "expectedRevision": document["revision"],
+        "document": document, "target": target, "contours": contours,
+        "modelPaths": model_paths,
     }))?;
-    Ok(reply["result"]["files"].as_array().expect("files").clone())
+    Ok(reply["files"].as_array().expect("files").clone())
 }
 
 fn export_board(document: &Value, board_id: &str, contours: &Value) -> Result<String, String> {
@@ -80,19 +75,19 @@ fn export_footprint(
 }
 
 fn import_footprint(source: &str, id: &str) -> Result<Value, String> {
-    Ok(artifact(json!({
-        "id": format!("import:{id}"), "kind": "import-footprint", "definitionId": id, "source": source,
-    }))?["result"]
-        .clone())
+    artifact::import_footprint(source, id)
+        .map(|compiled| serde_json::to_value(&compiled).expect("footprint JSON"))
+        .map_err(|error| error.message)
 }
 
 fn compile_footprint(definition: &Value, side: &str) -> Value {
-    artifact(json!({
-        "id": "compile", "kind": "compile-footprints",
-        "jobs": [{ "id": definition["id"], "definition": definition, "side": side }],
-    }))
-    .expect("compile")["result"][0]
-        .clone()
+    let job = FootprintCompileJob {
+        id: definition["id"].as_str().expect("definition id").to_owned(),
+        definition: serde_json::from_value(definition.clone()).expect("definition"),
+        side: serde_json::from_value(json!(side)).expect("side"),
+    };
+    let compiled = artifact::compile_footprints(&[job]).expect("compile");
+    serde_json::to_value(&compiled[0]).expect("compiled JSON")
 }
 
 fn fixture() -> (Value, Value) {
@@ -226,10 +221,10 @@ fn exports_front_and_back_copper_traces_and_vias() {
 fn rejects_stale_revisions_and_conflicting_net_assignments() {
     let (mut doc, contours) = fixture();
     assert_error(
-        artifact(json!({ "id": "stale", "kind": "export-pcb", "request": {
+        export_request(json!({
             "snapshotToken": "stale", "expectedRevision": 1, "document": doc,
             "target": { "kind": "board", "boardId": "main" }, "contours": contours, "modelPaths": {},
-        } })),
+        })),
         "committed current v2 revision",
     );
     doc["definitions"][0]["pads"][0]["netId"] = json!("another");
@@ -570,10 +565,7 @@ const RICH_SOURCE: &str = r#"(footprint "Rich Imported Ω" (version 20240108) (g
 )"#;
 
 fn import_source(id: &str, source: &str) -> Value {
-    let reply = artifact(json!({ "id": format!("import-{id}"), "kind": "import-footprint", "definitionId": id, "source": source })).unwrap();
-    assert_eq!(reply["kind"], "import-footprint");
-    assert_eq!(reply["id"], format!("import-{id}"));
-    reply["result"].clone()
+    import_footprint(source, id).unwrap()
 }
 
 fn board_document(definition: &Value, conflicting: bool) -> Value {

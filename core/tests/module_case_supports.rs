@@ -1,8 +1,14 @@
-use crate::support::fixture::request;
 use crate::support::query;
 use crate::support::session::resolve_case;
 use boardstudio_core::CoreEngine;
+use boardstudio_core::model::CaseAssemblyIR;
 use serde_json::{Value, json};
+
+fn prepare_case(ir: &Value) -> Value {
+    let ir: CaseAssemblyIR = serde_json::from_value(ir.clone()).expect("case IR model");
+    let prepared = CoreEngine::prepare_case(&ir).expect("case prepares");
+    serde_json::to_value(&prepared).expect("prepared case JSON")
+}
 
 fn document(supports: Value, above: bool) -> (Value, Value) {
     let mut doc = query::module_host_document();
@@ -22,8 +28,8 @@ fn explicit_module_support_becomes_a_preparable_case_boss() {
         json!([{"mountId":"mh1","outerDiameter":6,"holeDiameter":2.2,"z":-1.8,"height":1}]),
         false,
     );
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, contours);
-    let assembly = &resolved["assembly"];
+    let resolved = resolve_case(&doc, contours);
+    let assembly = &resolved;
     assert_eq!(
         assembly["generationBlocked"], false,
         "{}",
@@ -52,12 +58,8 @@ fn explicit_module_support_becomes_a_preparable_case_boss() {
     assert_eq!(hole["op"], "subtract-cylinder");
     assert!((hole["radius"].as_f64().unwrap() - 1.1).abs() < 1e-8);
     assert!((bottom["body"]["z"].as_f64().unwrap() + 9.2).abs() < 1e-8);
-    let prepared = request(
-        &mut CoreEngine::new(),
-        json!({"id":"prepare","kind":"prepare-case","ir":assembly["case"]}),
-    );
-    assert_eq!(prepared["kind"], "case-prepared", "{prepared}");
-    let prepared_boss = prepared["ir"]["bodies"]
+    let prepared = prepare_case(&assembly["case"]);
+    let prepared_boss = prepared["bodies"]
         .as_array()
         .unwrap()
         .iter()
@@ -77,8 +79,8 @@ fn above_module_support_bridges_to_case_plate_and_prepares() {
         json!([{"mountId":"mh1","outerDiameter":6,"holeDiameter":2.2,"z":0.8,"height":1}]),
         true,
     );
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, contours);
-    let assembly = &resolved["assembly"];
+    let resolved = resolve_case(&doc, contours);
+    let assembly = &resolved;
     assert_eq!(
         assembly["generationBlocked"], false,
         "{}",
@@ -106,35 +108,25 @@ fn above_module_support_bridges_to_case_plate_and_prepares() {
             .abs()
             < 1e-8
     );
-    let prepared = request(
-        &mut CoreEngine::new(),
-        json!({"id":"prepare","kind":"prepare-case","ir":assembly["case"]}),
-    );
-    assert_eq!(prepared["kind"], "case-prepared", "{prepared}");
+    let _prepared = prepare_case(&assembly["case"]);
 }
 
 #[test]
 fn case_attached_module_with_mounts_cannot_export_without_designer_supports() {
     let (doc, contours) = document(json!([]), false);
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, contours);
-    let findings = resolved["assembly"]["diagnostics"].as_array().unwrap();
+    let resolved = resolve_case(&doc, contours);
+    let findings = resolved["diagnostics"].as_array().unwrap();
     assert!(
         findings
             .iter()
             .any(|finding| finding["id"] == "module/module-1/mount-support/mh1"),
         "{findings:?}"
     );
-    assert_eq!(resolved["assembly"]["generationBlocked"], true);
-    assert!(
-        resolved["assembly"]["findingMarkers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(
-                |marker| marker["findingId"] == "module/module-1/mount-support/mh1"
-                    && marker["contours"][0]["points"].as_array().unwrap().len() == 128
-            )
-    );
+    assert_eq!(resolved["generationBlocked"], true);
+    assert!(resolved["findingMarkers"].as_array().unwrap().iter().any(
+        |marker| marker["findingId"] == "module/module-1/mount-support/mh1"
+            && marker["contours"][0]["points"].as_array().unwrap().len() == 128
+    ));
 }
 
 #[test]
@@ -149,15 +141,15 @@ fn annular_support_must_have_uninterrupted_case_material_at_its_anchor_face() {
         .push(json!({"hole":true,"points":[
             {"x":1.8,"y":-0.2},{"x":2.3,"y":-0.2},{"x":2.3,"y":0.2},{"x":1.8,"y":0.2}
         ]}));
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, contours);
-    let findings = resolved["assembly"]["diagnostics"].as_array().unwrap();
+    let resolved = resolve_case(&doc, contours);
+    let findings = resolved["diagnostics"].as_array().unwrap();
     assert!(
         findings
             .iter()
             .any(|finding| finding["id"] == "module/module-1/mount-support/mh1"),
         "{findings:?}"
     );
-    assert_eq!(resolved["assembly"]["generationBlocked"], true);
+    assert_eq!(resolved["generationBlocked"], true);
 }
 
 #[test]
@@ -181,8 +173,8 @@ fn internal_gasket_keeps_the_fixed_module_support_on_the_final_floor() {
         "pad": {"autoSize": true, "lengthMm": 80.0, "widthMm": 3.0}
     });
 
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, contours);
-    let assembly = &resolved["assembly"];
+    let resolved = resolve_case(&doc, contours);
+    let assembly = &resolved;
     assert_eq!(
         assembly["generationBlocked"], false,
         "{}",
@@ -197,13 +189,8 @@ fn internal_gasket_keeps_the_fixed_module_support_on_the_final_floor() {
     let floor =
         bottom["body"]["z"].as_f64().unwrap() + bottom["body"]["thickness"].as_f64().unwrap();
     assert!((floor + 7.2).abs() < 1e-8, "{floor}");
-    let prepared = request(
-        &mut CoreEngine::new(),
-        json!({
-            "id":"prepare","kind":"prepare-case","ir":assembly["case"]
-        }),
-    );
-    let bottom = prepared["ir"]["bodies"]
+    let prepared = prepare_case(&assembly["case"]);
+    let bottom = prepared["bodies"]
         .as_array()
         .unwrap()
         .iter()

@@ -9,12 +9,10 @@ fn modern_outline_source_ids_match_legacy_source_geometry() {
         &format!("(uuid {outline_id})"),
     );
     assert_ne!(legacy, modern, "the control changes only identifier keys");
-    let expected = read_source(&legacy);
-    assert_eq!(expected["kind"], "read-board-source", "{expected}");
-    let actual = read_source(&modern);
-    assert_eq!(actual["kind"], "read-board-source", "{actual}");
-    assert_eq!(actual["result"], expected["result"]);
-    let primitives = actual["result"]["pcbSource"]["contours"][0]["primitives"]
+    let expected = read_source(&legacy).expect("legacy reads");
+    let actual = read_source(&modern).expect("modern reads");
+    assert_eq!(actual, expected);
+    let primitives = actual["pcbSource"]["contours"][0]["primitives"]
         .as_array()
         .unwrap();
     assert_eq!(primitives.len(), 4);
@@ -37,10 +35,10 @@ fn outline_source_identity_policy_keeps_nonempty_legacy_precedence() {
         let reply = read_source(&format!(
             r#"(kicad_pcb (general (thickness 1.6))
                     (gr_circle (center 0 0) (end 2 0) (layer "Edge.Cuts") {identity}))"#
-        ));
-        assert_eq!(reply["kind"], "read-board-source", "{identity}: {reply}");
+        ))
+        .expect("circle reads");
         assert_eq!(
-            reply["result"]["pcbSource"]["contours"][0]["primitives"][0]["sourceId"], expected,
+            reply["pcbSource"]["contours"][0]["primitives"][0]["sourceId"], expected,
             "{identity}"
         );
     }
@@ -73,11 +71,8 @@ fn outline_source_rejects_missing_empty_and_duplicate_modern_identities() {
             })
             .collect();
         let reply = read_source(&format!("(kicad_pcb (general (thickness 1.6)) {curves})"));
-        assert_eq!(reply["kind"], "error", "{identities:?}: {reply}");
-        assert!(
-            reply["error"]["message"].as_str().unwrap().contains(reason),
-            "{reply}"
-        );
+        let reply = reply.unwrap_err();
+        assert!(reply.message.contains(reason), "{identities:?}: {reply:?}");
     }
 }
 
@@ -104,15 +99,11 @@ fn direct_board_source_refuses_unsupported_via_depths() {
         let source = source_board_with(&format!(
             "(via {kind} (at 10 10) (size 0.8) (drill 0.4) {layers} (uuid via-depth))"
         ));
-        let reply = read_placed_source(&source, (100, 200), 90, true);
-        assert_eq!(
-            reply["kind"], "error",
-            "{kind} must refuse physical drilling: {reply}"
-        );
-        let message = reply["error"]["message"].as_str().unwrap();
+        let reply = read_placed_source(&source, (100, 200), 90, true).unwrap_err();
+        let message = &reply.message;
         assert!(
             message.contains("via-depth") && message.contains(reason),
-            "{message}"
+            "{kind} must refuse physical drilling: {message}"
         );
     }
 }
@@ -127,28 +118,18 @@ fn through_vias_keep_uuid_centres_and_diameters_with_slots_and_source_placement(
         let source = source_board_with(&format!(
             "(via {flag} (at 8 6) (size 0.8) (drill 0.4) (layers {layers}) ({identity} through-via))"
         ));
-        let reply = read_placed_source(&source, (100, 200), 90, true);
-        assert_eq!(reply["kind"], "read-board-source", "{reply}");
+        let reply = read_placed_source(&source, (100, 200), 90, true).expect("via reads");
         assert_eq!(
-            reply["result"]["roundDrills"],
+            reply["roundDrills"],
             json!([{
                 "id":"through-via", "at":{"x":106.,"y":192.}, "kind":"hole", "holeDiameter":0.4
             }])
         );
-        assert_eq!(
-            reply["result"]["pcbSource"]["slots"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        let imported = import(source, "fixture:through-via");
-        assert_eq!(
-            imported["result"]["board"]["roundDrills"][0]["id"],
-            "through-via"
-        );
+        assert_eq!(reply["pcbSource"]["slots"].as_array().unwrap().len(), 1);
+        let imported = import(source, "fixture:through-via").expect("via imports");
+        assert_eq!(imported["board"]["roundDrills"][0]["id"], "through-via");
         assert!(
-            !imported["result"]["gates"]
+            !imported["gates"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -163,9 +144,9 @@ fn direct_board_source_preserves_a_circular_outline_hole_without_refitting() {
         r#"(kicad_pcb (general (thickness 1.6))
                 (gr_circle (center 10 20) (end 11 20) (layer "Edge.Cuts") (tstamp inner))
                 (gr_circle (center 10 20) (end 15 20) (layer "Edge.Cuts") (tstamp outer)))"#,
-    );
-    assert_eq!(result["kind"], "read-board-source", "{result}");
-    let board = &result["result"];
+    )
+    .expect("circles read");
+    let board = &result;
     let contours = board["pcbSource"]["contours"].as_array().unwrap();
     assert_eq!(contours.len(), 2);
     for (id, radius, owner) in [
@@ -208,8 +189,8 @@ fn direct_board_source_names_intersecting_touching_and_ambiguous_outline_sources
         (r#"(gr_poly (pts (xy 0 0) (xy 10 0) (xy 5 5) (xy 10 10) (xy 0 10) (xy 5 5)) (layer "Edge.Cuts") (tstamp self-touch))"#.into(), vec!["self-touch"]),
     ] {
         let result = read_source(&format!("(kicad_pcb (general (thickness 1.6)) {outline})"));
-        assert_eq!(result["kind"], "error", "ambiguous geometry must refuse: {result}");
-        let message = result["error"]["message"].as_str().unwrap();
+        let result = result.unwrap_err();
+        let message = &result.message;
         for id in expected_ids {
             assert!(message.contains(id), "missing source {id}: {message}");
         }
@@ -237,9 +218,9 @@ fn direct_board_source_preserves_nested_islands_and_nearest_hole_owners() {
             (0, 0),
             0,
             flipped,
-        );
-        assert_eq!(result["kind"], "read-board-source", "{result}");
-        let board = &result["result"];
+        )
+        .expect("islands read");
+        let board = &result;
         let contours = board["pcbSource"]["contours"].as_array().unwrap();
         assert_eq!(contours.len(), 4);
         for (id, radius, owner) in [
@@ -262,19 +243,15 @@ fn direct_board_source_preserves_nested_islands_and_nearest_hole_owners() {
         }
         let body = json!({"id":"nested-islands","name":"Nested islands","boardId":"board",
             "role":"plate","thickness":1.6,"z":0.,"pcb_source":board["pcbSource"]});
-        let reply: Value = serde_json::from_str(
-            &CoreEngine::new().request(
-                &json!({
-                    "id":"prepare-nested","kind":"prepare-case","ir":{"revision":3,"bodies":[{
-                        "revision":3,"body":body,"contours":board["contours"]
-                    }]}
-                })
-                .to_string(),
-            ),
-        )
+        let ir: boardstudio_core::model::CaseAssemblyIR = serde_json::from_value(json!({
+            "revision":3,"bodies":[{
+                "revision":3,"body":body,"contours":board["contours"]
+            }]
+        }))
         .unwrap();
-        assert_eq!(reply["kind"], "case-prepared", "{reply}");
-        let prepared = &reply["ir"]["bodies"][0];
+        let reply = CoreEngine::prepare_case(&ir).expect("case prepares");
+        let reply: Value = serde_json::to_value(&reply).unwrap();
+        let prepared = &reply["bodies"][0];
         assert_eq!(prepared["body"], body);
         let regions = prepared["regions"].as_array().unwrap();
         assert_eq!(regions.len(), 2);
@@ -293,11 +270,9 @@ fn direct_board_source_classifies_a_hole_inside_a_major_arc_without_changing_the
                 (gr_arc (start 55 50) (mid 45 50) (end 50 55) (layer "Edge.Cuts") (tstamp major))
                 (gr_line (start 50 55) (end 55 50) (layer "Edge.Cuts") (tstamp chord))
                 (gr_circle (center 50 48) (end 50.5 48) (layer "Edge.Cuts") (tstamp hole)))"#,
-    );
-    assert_eq!(result["kind"], "read-board-source", "{result}");
-    let contours = result["result"]["pcbSource"]["contours"]
-        .as_array()
-        .unwrap();
+    )
+    .expect("arc reads");
+    let contours = result["pcbSource"]["contours"].as_array().unwrap();
     let outer = contours
         .iter()
         .find(|c| c["id"] == "outline/major")
@@ -327,13 +302,8 @@ fn direct_board_source_enforces_the_existing_module_contour_budget() {
         .collect::<Vec<_>>()
         .join("\n");
     let result = read_source(&format!("(kicad_pcb (general (thickness 1.6)) {loops})"));
-    assert_eq!(result["kind"], "error", "{result}");
-    assert!(
-        result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("1000-contour")
-    );
+    let result = result.unwrap_err();
+    assert!(result.message.contains("1000-contour"), "{result:?}");
 }
 
 #[test]
@@ -344,10 +314,9 @@ fn direct_board_source_keeps_unknown_thickness_and_refuses_incomplete_outlines()
         source, missing_thickness,
         "fixture contains authored thickness"
     );
-    let result = read_source(&missing_thickness);
-    assert_eq!(result["kind"], "read-board-source", "{result}");
+    let result = read_source(&missing_thickness).expect("thickness reads");
     assert!(
-        result["result"].get("thickness").is_none(),
+        result.get("thickness").is_none(),
         "preview defaults must not become source dimensions"
     );
     for extra in [
@@ -355,9 +324,9 @@ fn direct_board_source_keeps_unknown_thickness_and_refuses_incomplete_outlines()
         r#"(gr_line (start 30 30) (end 40 40) (layer "Edge.Cuts") (tstamp unmatched-edge))"#,
     ] {
         let result = read_source(&source_board_with(extra));
-        assert_eq!(
-            result["kind"], "error",
-            "incomplete source must refuse as a whole: {result}"
+        assert!(
+            result.is_err(),
+            "incomplete source must refuse as a whole: {result:?}"
         );
     }
 }
@@ -379,9 +348,9 @@ fn direct_board_source_retains_raw_origin_curves_and_drills_through_placement() 
     .into_iter()
     .enumerate()
     {
-        let result = read_placed_source(source, (tx, 200), rotation, flipped);
-        assert_eq!(result["kind"], "read-board-source", "{result}");
-        let board = &result["result"];
+        let result =
+            read_placed_source(source, (tx, 200), rotation, flipped).expect("source reads");
+        let board = &result;
         assert_eq!(board["thickness"], 1.6);
         let primitives = board["pcbSource"]["contours"][0]["primitives"]
             .as_array()
@@ -424,17 +393,19 @@ fn direct_board_source_retains_raw_origin_curves_and_drills_through_placement() 
                 .iter()
                 .map(|hole| json!({"points":hole,"hole":true})),
         );
-        let reply: Value = serde_json::from_str(&CoreEngine::new().request(&json!({
-            "id":"prepare-source", "kind":"prepare-case", "ir":{"revision":7,"bodies":[{
+        let ir: boardstudio_core::model::CaseAssemblyIR = serde_json::from_value(json!({
+            "revision":7,"bodies":[{
                 "revision":7,"contours":contours,"body":{
                     "id":"pcb-reference","name":"Routed PCB","boardId":"board","role":"plate",
                     "thickness":1.6,"z":1.4,
                     "pcb_source":board["pcbSource"]
                 }
             }]}
-        }).to_string())).unwrap();
-        assert_eq!(reply["kind"], "case-prepared", "{reply}");
-        let prepared = &reply["ir"]["bodies"][0];
+        ))
+        .unwrap();
+        let reply = CoreEngine::prepare_case(&ir).expect("case prepares");
+        let reply: Value = serde_json::to_value(&reply).unwrap();
+        let prepared = &reply["bodies"][0];
         assert_eq!(prepared["body"]["pcb_source"], board["pcbSource"]);
         // Drills survive via pcb_source.drills, matching the round drills.
         assert_eq!(
@@ -461,9 +432,8 @@ fn legacy_board_arcs_preserve_compatibility_holes_and_exact_support() {
             (layer "Edge.Cuts") (width 0.05) (tstamp outline-line))
           (via (at 10 {hole_y}) (size 2) (drill 1) (layers "F.Cu" "B.Cu") (tstamp drill)))"#
         );
-        let result = import(source, "fixture:legacy-arc");
-        assert_eq!(result["kind"], "import-module-board", "{result}");
-        let board = &result["result"]["board"];
+        let result = import(source, "fixture:legacy-arc").expect("arc imports");
+        let board = &result["board"];
         assert_eq!(
             board["holes"].as_array().map(Vec::len),
             Some(1),
@@ -484,18 +454,12 @@ fn legacy_board_arcs_preserve_compatibility_holes_and_exact_support() {
         assert!((support["center"]["y"].as_f64().unwrap() - center_y).abs() < 1e-12);
         assert_eq!(support["radiusMm"], 5.0);
         assert_eq!(support["sweepRadians"].as_f64(), Some(sweep));
-        assert!(
-            result["result"]["gates"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|gate| {
-                    !matches!(
-                        gate["code"].as_str(),
-                        Some("board-hole-geometry" | "board-source-profile")
-                    )
-                })
-        );
+        assert!(result["gates"].as_array().unwrap().iter().all(|gate| {
+            !matches!(
+                gate["code"].as_str(),
+                Some("board-hole-geometry" | "board-source-profile")
+            )
+        }));
     }
 }
 
@@ -515,18 +479,14 @@ fn board_preview_preserves_midpoint_arcs_and_refuses_invalid_arc_definitions() {
               (gr_rect (start 0 0) (end 30 30) (layer "Edge.Cuts"))
               (gr_arc {definition} (layer "F.SilkS") (width 0.15)))"#
         );
-        let result: Value = serde_json::from_str(&boardstudio_core::artifact::request(
-            &json!({"id":"preview","kind":"preview-board","source":source,"revision":17})
-                .to_string(),
-        ))
-        .unwrap();
+        let result = preview(&source, 17);
         if !valid {
-            assert_eq!(result["kind"], "error", "{definition}: {result}");
+            assert!(result.is_err(), "{definition}: {result:?}");
             continue;
         }
-        assert_eq!(result["kind"], "preview-board", "{result}");
-        assert_eq!(result["result"]["revision"], 17);
-        let points = result["result"]["surfaces"]
+        let result = result.expect("arc previews");
+        assert_eq!(result["revision"], 17);
+        let points = result["surfaces"]
             .as_array()
             .unwrap()
             .iter()
@@ -595,18 +555,13 @@ fn board_source_operations_keep_their_own_error_envelopes_and_validation_order()
     assert!(error_of(&preview(&oversized, 3)).1.contains("32 MiB"));
     // Import has no whole-source cap: only its hole geometry is gated.
     let padded = format!("{}{}", source_board_with(""), " ".repeat(32 * 1024 * 1024));
-    let imported = import(padded, "fixture:padded");
-    assert_eq!(imported["kind"], "import-module-board", "{imported}");
+    let imported = import(padded, "fixture:padded").expect("padded imports");
     assert!(
-        imported["result"]["gates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|gate| {
-                gate["code"] == "board-hole-geometry"
-                    && gate["message"].as_str().unwrap().contains("32 MiB")
-            }),
+        imported["gates"].as_array().unwrap().iter().any(|gate| {
+            gate["code"] == "board-hole-geometry"
+                && gate["message"].as_str().unwrap().contains("32 MiB")
+        }),
         "{imported}"
     );
-    assert!(!imported["result"]["board"]["pcbSource"].is_null());
+    assert!(!imported["board"]["pcbSource"].is_null());
 }

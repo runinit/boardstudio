@@ -1,10 +1,10 @@
 //! Ticket 01: document admission rejects ambiguous identities and revision
 //! exhaustion before any accepted state or history changes.
-use crate::support::fixture::{self, request, wire_open as open};
+use crate::support::fixture::{self, open_json};
 use crate::support::query::{arr, empty_project};
 use crate::support::session::{
     builders::{layout_record, unconstrained},
-    wire_commit_to, wire_snapshot_doc,
+    commit_to, snapshot_doc,
 };
 use boardstudio_core::CoreEngine;
 use serde_json::{Value, json};
@@ -37,8 +37,13 @@ fn baseline() -> Value {
     document
 }
 
-fn set_wiring(engine: &mut CoreEngine, id: &str, revision: u64, mode: &str) -> Value {
-    wire_commit_to(
+fn set_wiring(
+    engine: &mut CoreEngine,
+    id: &str,
+    revision: u64,
+    mode: &str,
+) -> Result<Value, String> {
+    commit_to(
         engine,
         id,
         revision,
@@ -55,14 +60,14 @@ fn duplicate(document: &mut Value, collection: &str) {
     entries.push(first);
 }
 
-fn assert_error(reply: &Value) {
-    assert_eq!(reply["kind"], "error", "expected an error, got {reply}");
+fn assert_error(reply: &Result<Value, String>) {
+    assert!(reply.is_err(), "expected an error, got {reply:?}");
 }
 
 /// A refusal for the stated reason, not merely any refusal.
-fn assert_refused(reply: &Value, reason: &str) {
+fn assert_refused(reply: &Result<Value, String>, reason: &str) {
     assert_error(reply);
-    let message = reply["message"].as_str().unwrap_or_default();
+    let message = reply.as_ref().unwrap_err();
     assert!(
         message.contains(reason),
         "expected a refusal containing {reason:?}, got {message:?}"
@@ -82,9 +87,8 @@ fn grouped_v7_records_and_layout_membership_round_trip_through_core() {
     ]);
     document["layouts"] = json!([layout_record(&["matrix"])]);
     let mut engine = CoreEngine::new();
-    let reply = open(&mut engine, "grouped", &document);
-    assert_eq!(reply["kind"], "scene", "{reply}");
-    let saved = wire_snapshot_doc(&mut engine);
+    let reply = open_json(&mut engine, &document).expect("grouped");
+    let saved = snapshot_doc(&mut engine);
     assert_eq!(saved["formatVersion"], 10);
     assert_eq!(
         saved["matrices"][0]["columnLayout"],
@@ -102,14 +106,11 @@ fn grouped_v7_records_and_layout_membership_round_trip_through_core() {
     };
     near(&projected[0], -1.0, 3.0);
     near(&projected[1], 33.0, 7.0);
-    assert_eq!(
-        open(&mut CoreEngine::new(), "round-trip", &saved)["kind"],
-        "scene"
-    );
+    open_json(&mut CoreEngine::new(), &saved).expect("round-trip");
     let mut old = document;
     old["formatVersion"] = json!(6);
-    assert_error(&open(&mut engine, "old", &old));
-    assert_eq!(wire_snapshot_doc(&mut engine), saved);
+    assert_error(&open_json(&mut engine, &old));
+    assert_eq!(snapshot_doc(&mut engine), saved);
 }
 
 #[test]
@@ -117,8 +118,8 @@ fn grouped_layout_validation_refuses_bad_lists_and_unresolved_anchors_atomically
     let mut document = unconstrained(baseline());
     document["layouts"] = json!([layout_record(&["matrix"])]);
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "valid", &document)["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &document).expect("valid");
+    let accepted = snapshot_doc(&mut engine);
     for (field, value, reason) in [
         (
             "columnLayout",
@@ -153,47 +154,47 @@ fn grouped_layout_validation_refuses_bad_lists_and_unresolved_anchors_atomically
     ] {
         let mut invalid = document.clone();
         invalid["matrices"][0][field] = value;
-        assert_refused(&open(&mut engine, "invalid-layout", &invalid), reason);
-        assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+        assert_refused(&open_json(&mut engine, &invalid), reason);
+        assert_eq!(snapshot_doc(&mut engine), accepted);
     }
     let mut empty = document;
     empty["layouts"][0]["matrixIds"] = json!([]);
     assert_refused(
-        &open(&mut engine, "empty-layout", &empty),
+        &open_json(&mut engine, &empty),
         "Layout matrix membership must be nonempty",
     );
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 }
 
 #[test]
 fn rigid_column_translation_uses_steps_under_bend_and_preserves_other_columns() {
     let document = unconstrained(baseline());
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "start", &document)["kind"], "scene");
+    open_json(&mut engine, &document).expect("start");
     let mut matrix = document["matrices"][0].clone();
     matrix["rows"] = json!(2);
     matrix["columns"] = json!(3);
     matrix["columnLayout"] = json!([{"splay": 12.0}, {"rotation": 18.0}]);
     matrix["rowLayout"] = json!([{"bend": 30.0}]);
-    let mut accepted = fixture::wire_commit(
+    let mut accepted = fixture::commit_json(
         &mut engine,
         "setup",
-        "setup",
         0,
+        &[],
         json!({"kind":"set-matrix","matrix":matrix}),
-    );
-    assert_eq!(accepted["kind"], "scene", "{accepted}");
+    )
+    .expect("setup");
     for column in 0..3 {
-        let edited = fixture::wire_commit(
+        let edited = fixture::commit_json(
             &mut engine,
             "align",
-            "align",
             accepted["document"]["revision"].as_u64().unwrap(),
+            &[],
             json!({"kind":"set-matrix-placement","matrixId":"matrix", "change":{
                 "kind":"column-translation", "column":column, "delta":{"x":3.0,"y":4.0}
             }}),
-        );
-        assert_eq!(edited["kind"], "scene", "{edited}");
+        )
+        .expect("align");
         for row in 0..2 {
             for other in 0..3 {
                 let id = format!("matrix/matrix/r{row}c{other}");
@@ -223,21 +224,21 @@ fn explicit_steps_survive_pitch_edits_and_compaction_drops_only_removed_records(
     let mut document = unconstrained(baseline());
     document["parameters"]["unrelated"] = json!({"keep": [1, 2, 3]});
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "steps", &document)["kind"], "scene");
+    open_json(&mut engine, &document).expect("steps");
     let mut matrix = document["matrices"][0].clone();
     matrix["rows"] = json!(4);
     matrix["columns"] = json!(4);
     matrix["columnLayout"] = json!([{}, {"spread": -5.0, "stagger": 2.0}, {"spread": 30.0}]);
     matrix["rowLayout"] = json!([{}, {"padding": 0.0}, {"padding": -4.0}]);
     let set = |engine: &mut CoreEngine, revision: u64, matrix: Value| {
-        let reply = fixture::wire_commit(
+        let reply = fixture::commit_json(
             engine,
             "steps",
-            "steps",
             revision,
+            &[],
             json!({"kind":"set-matrix","matrix":matrix}),
-        );
-        assert_eq!(reply["kind"], "scene", "{reply}");
+        )
+        .expect("steps");
         reply
     };
     let initial = set(&mut engine, 0, matrix);
@@ -270,14 +271,14 @@ fn explicit_steps_survive_pitch_edits_and_compaction_drops_only_removed_records(
     matrix["columns"] = json!(4);
     let grown = set(&mut engine, 3, matrix);
     assert_eq!(key(&grown, 2, 2), json!({"x":35.0,"y":52.0}));
-    let compacted = fixture::wire_commit(
+    let compacted = fixture::commit_json(
         &mut engine,
         "remove-first-column",
-        "remove-first-column",
         4,
+        &[],
         json!({"kind":"remove-matrix-column","matrixId":"matrix","column":0}),
-    );
-    assert_eq!(compacted["kind"], "scene", "{compacted}");
+    )
+    .expect("remove-first-column");
     assert!(
         compacted["document"]["matrices"][0]["columnLayout"][0]
             .get("spread")
@@ -296,16 +297,17 @@ fn incompatible_and_malformed_format_inputs_refuse_and_preserve_history() {
 
     for route in ["open", "replace"] {
         let mut engine = CoreEngine::new();
-        assert_eq!(open(&mut engine, "open", &baseline())["kind"], "scene");
-        let committed = fixture::wire_commit(
+        open_json(&mut engine, &baseline()).expect("open");
+        let committed = fixture::commit_json(
             &mut engine,
             "wiring",
-            "wiring",
             0,
+            &[],
             json!({"kind":"set-wiring-mode","boardId":"board","mode":"direct"}),
-        );
-        assert_eq!(committed["kind"], "scene", "{committed}");
-        let accepted = wire_snapshot_doc(&mut engine);
+        )
+        .expect("wiring");
+        assert_eq!(committed["scene"]["revision"], 1);
+        let accepted = snapshot_doc(&mut engine);
 
         let mut cases: Vec<(Value, &str)> = vec![
             json!(CURRENT_VERSION - 1),
@@ -338,30 +340,23 @@ fn incompatible_and_malformed_format_inputs_refuse_and_preserve_history() {
 
         for (candidate, explanation) in cases {
             let reply = if route == "open" {
-                open(&mut engine, "refused", &candidate)
+                open_json(&mut engine, &candidate)
             } else {
-                fixture::wire_commit(
+                fixture::commit_json(
                     &mut engine,
                     "refused",
-                    "refused",
                     accepted["revision"].as_u64().unwrap(),
+                    &[],
                     json!({"kind":"replace-document","document":candidate}),
                 )
             };
             assert_refused(&reply, explanation);
-            assert_eq!(
-                wire_snapshot_doc(&mut engine),
-                accepted,
-                "{route} changed state"
-            );
+            assert_eq!(snapshot_doc(&mut engine), accepted, "{route} changed state");
         }
-        assert_eq!(
-            request(&mut engine, json!({"kind":"undo","id":"undo"}))["kind"],
-            "scene",
-            "{route} cleared Undo"
-        );
-        let redone = request(&mut engine, json!({"kind":"redo","id":"redo"}));
-        assert_eq!(redone["kind"], "scene", "{route} cleared Redo");
+        fixture::undo_json(&mut engine)
+            .unwrap_or_else(|message| panic!("{route} cleared Undo: {message}"));
+        let redone = fixture::redo_json(&mut engine)
+            .unwrap_or_else(|message| panic!("{route} cleared Redo: {message}"));
         let mut restored = redone["document"].clone();
         restored["revision"] = accepted["revision"].clone();
         assert_eq!(restored, accepted, "{route} changed history contents");
@@ -371,16 +366,15 @@ fn incompatible_and_malformed_format_inputs_refuse_and_preserve_history() {
 #[test]
 fn malformed_json_text_is_refused_without_changing_accepted_state() {
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "open", &baseline())["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &baseline()).expect("open");
+    let accepted = snapshot_doc(&mut engine);
     for text in ["{not json", "{\"kind\":\"open\",\"document\":{\"format\":"] {
-        let reply: Value = serde_json::from_str(&engine.request(text)).unwrap();
-        assert_error(&reply);
-        assert_eq!(
-            wire_snapshot_doc(&mut engine),
-            accepted,
-            "{text} changed state"
-        );
+        // The typed boundary never sees malformed text: JSON parsing refuses
+        // it before any engine entry point runs.
+        let parsed = serde_json::from_str::<Value>(text);
+        assert!(parsed.is_err(), "expected a parse refusal for {text}");
+        assert_error(&parsed.map_err(|error| error.to_string()));
+        assert_eq!(snapshot_doc(&mut engine), accepted, "{text} changed state");
     }
 }
 
@@ -397,27 +391,23 @@ fn duplicate_identity_is_rejected_on_open_and_replacement() {
         let mut candidate = baseline();
         duplicate(&mut candidate, collection);
         let mut engine = CoreEngine::new();
-        let reply = open(&mut engine, "duplicate", &candidate);
+        let reply = open_json(&mut engine, &candidate);
         assert_refused(&reply, "Duplicate");
-        assert_eq!(
-            wire_snapshot_doc(&mut engine)["revision"],
-            0,
-            "{collection}"
-        );
+        assert_eq!(snapshot_doc(&mut engine)["revision"], 0, "{collection}");
 
-        assert_eq!(open(&mut engine, "open", &baseline())["kind"], "scene");
-        let accepted = wire_snapshot_doc(&mut engine);
+        open_json(&mut engine, &baseline()).expect("open");
+        let accepted = snapshot_doc(&mut engine);
         candidate["revision"] = accepted["revision"].clone();
-        let reply = fixture::wire_commit(
+        let reply = fixture::commit_json(
             &mut engine,
             "replace",
-            "replace",
             accepted["revision"].as_u64().unwrap(),
+            &[],
             json!({"kind":"replace-document","document":candidate}),
         );
         assert_refused(&reply, "Duplicate");
         assert_eq!(
-            wire_snapshot_doc(&mut engine),
+            snapshot_doc(&mut engine),
             accepted,
             "{collection} state moved"
         );
@@ -427,14 +417,14 @@ fn duplicate_identity_is_rejected_on_open_and_replacement() {
 #[test]
 fn max_revision_open_is_rejected_without_replacing_the_accepted_document() {
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "open", &baseline())["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &baseline()).expect("open");
+    let accepted = snapshot_doc(&mut engine);
 
     let mut exhausted = baseline();
     exhausted["revision"] = json!(u64::MAX);
-    let reply = open(&mut engine, "exhausted", &exhausted);
+    let reply = open_json(&mut engine, &exhausted);
     assert_refused(&reply, "revision is exhausted");
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 }
 
 #[test]
@@ -442,17 +432,16 @@ fn max_minus_one_advances_to_max_then_refuses_the_next_advance_atomically() {
     let mut engine = CoreEngine::new();
     let mut document = baseline();
     document["revision"] = json!(u64::MAX - 1);
-    assert_eq!(open(&mut engine, "open", &document)["kind"], "scene");
+    open_json(&mut engine, &document).expect("open");
 
-    let at_max = set_wiring(&mut engine, "advance", u64::MAX - 1, "direct");
-    assert_eq!(at_max["kind"], "scene");
+    let at_max = set_wiring(&mut engine, "advance", u64::MAX - 1, "direct").expect("advance");
     assert_eq!(at_max["scene"]["revision"], u64::MAX);
-    let accepted = wire_snapshot_doc(&mut engine);
+    let accepted = snapshot_doc(&mut engine);
     assert_eq!(accepted["revision"], u64::MAX);
 
     let refused = set_wiring(&mut engine, "refused", u64::MAX, "matrix");
     assert_refused(&refused, "revision is exhausted");
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 }
 
 #[test]
@@ -461,25 +450,22 @@ fn max_revision_undo_and_redo_are_refused_with_their_history_intact() {
         let mut engine = CoreEngine::new();
         let mut document = baseline();
         document["revision"] = json!(start);
-        assert_eq!(open(&mut engine, "open", &document)["kind"], "scene");
-        let committed = set_wiring(&mut engine, "commit", start, "direct");
+        open_json(&mut engine, &document).expect("open");
+        let committed = set_wiring(&mut engine, "commit", start, "direct").expect("commit");
         let at_max = if exhausted_operation == "redo" {
-            request(&mut engine, json!({"kind":"undo","id":"undo"}))
+            fixture::undo_json(&mut engine).expect("undo")
         } else {
             committed
         };
         assert_eq!(at_max["scene"]["revision"], u64::MAX);
-        let accepted = wire_snapshot_doc(&mut engine);
-        let reply = request(
-            &mut engine,
-            json!({"kind":exhausted_operation,"id":exhausted_operation}),
-        );
+        let accepted = snapshot_doc(&mut engine);
+        let reply = if exhausted_operation == "redo" {
+            fixture::redo_json(&mut engine)
+        } else {
+            fixture::undo_json(&mut engine)
+        };
         assert_refused(&reply, "revision is exhausted");
-        assert_eq!(
-            wire_snapshot_doc(&mut engine),
-            accepted,
-            "{exhausted_operation}"
-        );
+        assert_eq!(snapshot_doc(&mut engine), accepted, "{exhausted_operation}");
     }
 }
 
@@ -494,44 +480,39 @@ fn remap_review_at_max_refuses_before_clearing_a_matching_protected_handoff() {
         }]
     });
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "open", &document)["kind"], "scene");
+    open_json(&mut engine, &document).expect("open");
 
-    let committed = set_wiring(&mut engine, "commit", u64::MAX - 1, "direct");
+    let committed = set_wiring(&mut engine, "commit", u64::MAX - 1, "direct").expect("commit");
     assert_eq!(committed["scene"]["revision"], u64::MAX);
-    let accepted = wire_snapshot_doc(&mut engine);
+    let accepted = snapshot_doc(&mut engine);
     assert_eq!(
         accepted["hardware"]["boards"][0]["protectedHandoff"]["fingerprint"],
         "reviewed-fingerprint"
     );
 
-    let refused = request(
-        &mut engine,
-        json!({
-            "kind":"review-electrical-remap","id":"remap","baseRevision":u64::MAX,
-            "boardId":"board","expectedFingerprint":"reviewed-fingerprint"
-        }),
-    );
+    let refused = engine
+        .review_electrical_remap(u64::MAX, "board".into(), "reviewed-fingerprint".into())
+        .map(|_| Value::Null);
     assert_refused(&refused, "revision is exhausted");
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 }
 
 #[test]
 fn refused_open_preserves_nonempty_history() {
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "open", &baseline())["kind"], "scene");
+    open_json(&mut engine, &baseline()).expect("open");
     assert_eq!(
-        set_wiring(&mut engine, "commit", 0, "direct")["scene"]["revision"],
+        set_wiring(&mut engine, "commit", 0, "direct").expect("commit")["scene"]["revision"],
         1
     );
 
     let mut duplicate_parts = baseline();
     duplicate(&mut duplicate_parts, "parts");
-    assert_error(&open(&mut engine, "duplicate", &duplicate_parts));
+    assert_error(&open_json(&mut engine, &duplicate_parts));
 
-    let accepted = wire_snapshot_doc(&mut engine);
+    let accepted = snapshot_doc(&mut engine);
     assert_eq!(accepted["revision"], 1);
-    let undone = request(&mut engine, json!({"kind":"undo","id":"undo"}));
-    assert_eq!(undone["kind"], "scene");
+    let undone = fixture::undo_json(&mut engine).expect("undo");
     assert_eq!(undone["scene"]["revision"], 2);
     assert!(undone["document"].get("hardware").is_none());
 }
@@ -556,17 +537,17 @@ fn zero_and_negative_steps_are_accepted_while_axis_zero_steps_are_refused() {
     let mut valid = two_matrix_document();
     valid["matrices"][0]["columnLayout"] = json!([{}, {"spread": -4.0}]);
     valid["matrices"][0]["rowLayout"] = json!([]);
-    assert_eq!(open(&mut engine, "negative", &valid)["kind"], "scene");
+    open_json(&mut engine, &valid).expect("negative");
     valid["matrices"][0]["columnLayout"] = json!([{}, {"spread": 0.0}]);
-    assert_eq!(open(&mut engine, "zero", &valid)["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &valid).expect("zero");
+    let accepted = snapshot_doc(&mut engine);
     let mut axis_zero = valid.clone();
     axis_zero["matrices"][0]["columnLayout"] = json!([{"spread": 3.0}]);
     assert_refused(
-        &open(&mut engine, "axis-zero", &axis_zero),
+        &open_json(&mut engine, &axis_zero),
         "no Spread or Padding at axis zero",
     );
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 }
 
 #[test]
@@ -574,8 +555,8 @@ fn anchors_must_resolve_to_an_in_range_key_in_the_same_layout() {
     let mut engine = CoreEngine::new();
     let mut valid = two_matrix_document();
     valid["matrices"][1]["anchor"] = json!({"matrixId": "matrix", "row": 0, "column": 1});
-    assert_eq!(open(&mut engine, "valid", &valid)["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &valid).expect("valid");
+    let accepted = snapshot_doc(&mut engine);
     let mut cases = Vec::new();
     let mut out_of_range = valid.clone();
     out_of_range["matrices"][1]["anchor"]["column"] = json!(2);
@@ -614,8 +595,8 @@ fn anchors_must_resolve_to_an_in_range_key_in_the_same_layout() {
         "Each layout must own distinct matrices on its board",
     ));
     for (name, case, reason) in cases {
-        assert_refused(&open(&mut engine, name, &case), reason);
-        assert_eq!(wire_snapshot_doc(&mut engine), accepted, "{name}");
+        assert_refused(&open_json(&mut engine, &case), reason);
+        assert_eq!(snapshot_doc(&mut engine), accepted, "{name}");
     }
 }
 
@@ -626,7 +607,7 @@ fn anchors_without_any_layout_are_refused_not_read_as_world_origin() {
     document["matrices"][1]["anchor"] = json!({"matrixId": "matrix", "row": 0, "column": 0});
     document["layouts"] = json!([]);
     assert_refused(
-        &open(&mut engine, "no-layout", &document),
+        &open_json(&mut engine, &document),
         "must belong to a Layout",
     );
 }
@@ -635,8 +616,8 @@ fn anchors_without_any_layout_are_refused_not_read_as_world_origin() {
 fn non_finite_evaluated_layouts_and_empty_ownership_are_refused() {
     let mut engine = CoreEngine::new();
     let valid = two_matrix_document();
-    assert_eq!(open(&mut engine, "valid", &valid)["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &valid).expect("valid");
+    let accepted = snapshot_doc(&mut engine);
     let mut overflow = valid.clone();
     overflow["matrices"][0]["columnLayout"] =
         json!([{}, {"offset": {"x": 1e308, "y": 0.0}, "stagger": 1e308}]);
@@ -671,13 +652,13 @@ fn non_finite_evaluated_layouts_and_empty_ownership_are_refused() {
             "Each layout must own distinct matrices on its board",
         ),
     ] {
-        assert_refused(&open(&mut engine, name, &case), reason);
-        assert_eq!(wire_snapshot_doc(&mut engine), accepted, "{name}");
+        assert_refused(&open_json(&mut engine, &case), reason);
+        assert_eq!(snapshot_doc(&mut engine), accepted, "{name}");
     }
 }
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> Value {
-    fixture::wire_commit(engine, "probe", "probe", revision, json!(operation))
+fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> Result<Value, String> {
+    fixture::commit_json(engine, "probe", revision, &[], operation)
 }
 
 #[test]
@@ -685,9 +666,8 @@ fn edits_that_orphan_an_anchor_or_empty_a_layout_are_refused_atomically() {
     let mut engine = CoreEngine::new();
     let mut document = two_matrix_document();
     document["matrices"][1]["anchor"] = json!({"matrixId": "matrix", "row": 0, "column": 1});
-    let opened = open(&mut engine, "valid", &document);
-    assert_eq!(opened["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    let opened = open_json(&mut engine, &document).expect("valid");
+    let accepted = snapshot_doc(&mut engine);
     let laid_out = arr(&opened["scene"]["matrixScenes"])
         .iter()
         .find(|scene| scene["matrixId"] == "second")
@@ -698,9 +678,8 @@ fn edits_that_orphan_an_anchor_or_empty_a_layout_are_refused_atomically() {
     shrunk["partIds"] = json!(["a"]);
     // Ticket 19: shrinking detaches dependants with their frame instead of
     // refusing. The anchor never retargets the new key at the old coordinate.
-    let reply = edit(&mut engine, 0, json!({"kind":"set-matrix","matrix":shrunk}));
-    assert_eq!(reply["kind"], "scene", "{reply}");
-    let detached = wire_snapshot_doc(&mut engine);
+    edit(&mut engine, 0, json!({"kind":"set-matrix","matrix":shrunk})).expect("detach");
+    let detached = snapshot_doc(&mut engine);
     assert_eq!(detached["matrices"][1]["anchor"], json!(null));
     assert_eq!(
         detached["matrices"][1]["origin"],
@@ -723,7 +702,7 @@ fn edits_that_orphan_an_anchor_or_empty_a_layout_are_refused_atomically() {
         ),
         "anchor target missing is missing",
     );
-    assert_eq!(wire_snapshot_doc(&mut engine), detached);
+    assert_eq!(snapshot_doc(&mut engine), detached);
 }
 
 #[test]
@@ -736,8 +715,7 @@ fn an_anchor_without_follow_follows_all_three_components() {
         if let Some(follow) = follow {
             document["matrices"][1]["anchor"]["follow"] = follow;
         }
-        let reply = open(&mut engine, "follow", &document);
-        assert_eq!(reply["kind"], "scene", "{reply}");
+        let reply = open_json(&mut engine, &document).expect("follow");
         reply["scene"]["matrixScenes"][1]["cells"][0]["pose"].clone()
     };
     let default = pose(None);
@@ -768,8 +746,8 @@ fn anchor_keys_stay_free_of_constraints_and_self_anchors_are_refused() {
     let mut engine = CoreEngine::new();
     let mut document = two_matrix_document();
     document["matrices"][1]["anchor"] = json!({"matrixId": "matrix", "row": 0, "column": 1});
-    assert_eq!(open(&mut engine, "valid", &document)["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &document).expect("valid");
+    let accepted = snapshot_doc(&mut engine);
     let mut constrained = document.clone();
     for (old, new) in [
         ("a", "matrix/matrix/r0c0"),
@@ -812,8 +790,8 @@ fn anchor_keys_stay_free_of_constraints_and_self_anchors_are_refused() {
             "Layout components must be independent parts on the same board",
         ),
     ] {
-        assert_refused(&open(&mut engine, name, &case), reason);
-        assert_eq!(wire_snapshot_doc(&mut engine), accepted, "{name}");
+        assert_refused(&open_json(&mut engine, &case), reason);
+        assert_eq!(snapshot_doc(&mut engine), accepted, "{name}");
     }
 }
 
@@ -839,18 +817,11 @@ fn oversized_matrices_are_refused_atomically_on_open_edit_and_draft_projection()
     let document = anchored_document();
     for (rows, columns) in [(u32::MAX, 2), (1, u32::MAX), (ONE_OVER_PART_LIMIT, 1)] {
         let mut engine = CoreEngine::new();
-        assert_eq!(open(&mut engine, "valid", &document)["kind"], "scene");
-        let accepted = wire_snapshot_doc(&mut engine);
+        open_json(&mut engine, &document).expect("valid");
+        let accepted = snapshot_doc(&mut engine);
         let oversized = with_dimensions(&document, rows, columns);
-        assert_refused(
-            &open(&mut engine, "oversized", &oversized),
-            DIMENSION_REFUSAL,
-        );
-        assert_eq!(
-            wire_snapshot_doc(&mut engine),
-            accepted,
-            "open {rows}x{columns}"
-        );
+        assert_refused(&open_json(&mut engine, &oversized), DIMENSION_REFUSAL);
+        assert_eq!(snapshot_doc(&mut engine), accepted, "open {rows}x{columns}");
 
         let mut matrix = accepted["matrices"][0].clone();
         matrix["rows"] = json!(rows);
@@ -862,18 +833,17 @@ fn oversized_matrices_are_refused_atomically_on_open_edit_and_draft_projection()
         );
         assert_refused(&reply, DIMENSION_REFUSAL);
         assert_eq!(
-            wire_snapshot_doc(&mut engine),
+            snapshot_doc(&mut engine),
             accepted,
             "set-matrix {rows}x{columns}"
         );
-        let reply = request(
-            &mut engine,
-            json!({"kind":"project-matrices","id":"project","baseRevision":0,"matrices":[matrix]}),
-        );
+        let draft: Vec<boardstudio_core::model::Matrix> =
+            serde_json::from_value(json!([matrix])).expect("draft matrices");
+        let reply = engine.project_matrices(0, draft).map(|_| Value::Null);
         // The golden transcript pins the kernel's wording for draft projections.
         assert_refused(&reply, "invalid matrix dimensions");
         assert_eq!(
-            wire_snapshot_doc(&mut engine),
+            snapshot_doc(&mut engine),
             accepted,
             "project {rows}x{columns}"
         );
@@ -885,8 +855,8 @@ fn oversized_matrices_are_refused_atomically_on_open_edit_and_draft_projection()
 fn cells_beyond_the_matrix_dimensions_are_refused_by_set_matrix() {
     let mut engine = CoreEngine::new();
     let document = anchored_document();
-    assert_eq!(open(&mut engine, "valid", &document)["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &document).expect("valid");
+    let accepted = snapshot_doc(&mut engine);
     let mut matrix = accepted["matrices"][1].clone();
     matrix["cells"] = json!([
         {"row":0,"column":0,"enabled":true},
@@ -894,20 +864,20 @@ fn cells_beyond_the_matrix_dimensions_are_refused_by_set_matrix() {
     ]);
     let reply = edit(&mut engine, 0, json!({"kind":"set-matrix","matrix":matrix}));
     assert_refused(&reply, "Matrix cells exceed dimensions");
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 }
 
 #[test]
 fn retired_fields_and_socket_tags_are_refused_at_typed_boundaries() {
     let mut engine = CoreEngine::new();
     let valid = baseline();
-    assert_eq!(open(&mut engine, "valid", &valid)["kind"], "scene");
-    let accepted = wire_snapshot_doc(&mut engine);
+    open_json(&mut engine, &valid).expect("valid");
+    let accepted = snapshot_doc(&mut engine);
 
     let mut with_scripts = valid.clone();
     with_scripts["scripts"] = json!([]);
-    assert_refused(&open(&mut engine, "with-scripts", &with_scripts), "scripts");
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_refused(&open_json(&mut engine, &with_scripts), "scripts");
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 
     let reply = edit(
         &mut engine,
@@ -921,16 +891,13 @@ fn retired_fields_and_socket_tags_are_refused_at_typed_boundaries() {
         }),
     );
     assert_refused(&reply, "itemKind");
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 
     for retired_socket in [json!("mill-max-low"), json!("pin-header")] {
         let mut with_socket_open = valid.clone();
         with_socket_open["parts"][0]["properties"] = json!({"socket": retired_socket});
-        assert_refused(
-            &open(&mut engine, "open-retired-socket", &with_socket_open),
-            "invalid socket",
-        );
-        assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+        assert_refused(&open_json(&mut engine, &with_socket_open), "invalid socket");
+        assert_eq!(snapshot_doc(&mut engine), accepted);
 
         let reply = edit(
             &mut engine,
@@ -949,7 +916,7 @@ fn retired_fields_and_socket_tags_are_refused_at_typed_boundaries() {
             }),
         );
         assert_refused(&reply, "invalid socket");
-        assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+        assert_eq!(snapshot_doc(&mut engine), accepted);
 
         assert_refused(
             &edit(
@@ -959,6 +926,6 @@ fn retired_fields_and_socket_tags_are_refused_at_typed_boundaries() {
             ),
             "invalid socket",
         );
-        assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+        assert_eq!(snapshot_doc(&mut engine), accepted);
     }
 }

@@ -1,4 +1,4 @@
-use crate::support::fixture::{self, request};
+use crate::support::fixture::{apply_json, open_json, redo_json, snapshot_json, undo_json};
 use crate::support::session::resolve_case;
 use boardstudio_core::{CoreEngine, model::ProjectDoc};
 use serde_json::{Value, json};
@@ -21,31 +21,25 @@ fn contours() -> Value {
 #[test]
 fn configuration_is_undoable_persistent_and_resolution_is_stateless() {
     let mut engine = CoreEngine::new();
-    assert_eq!(
-        request(
-            &mut engine,
-            json!({"kind":"open","id":"open","document":document()})
-        )["kind"],
-        "scene"
-    );
-    let changed = request(
+    open_json(&mut engine, &document()).expect("mechanical document opens");
+    let changed = apply_json(
         &mut engine,
         // Ticket 37: raw SetMechanical is deleted; Enable is the live typed establish.
-        json!({"kind":"edit","id":"edit","command":{"baseRevision":0,"transactionId":"configure","phase":"commit","targetIds":[],"operation":{"kind":"apply-mechanical-edit","edit":{"target":{"kind":"board","boardId":"board"},"change":"enable"}}}}),
-    );
-    assert_eq!(changed["kind"], "scene");
+        &json!({"baseRevision":0,"transactionId":"configure","phase":"commit","targetIds":[],"operation":{"kind":"apply-mechanical-edit","edit":{"target":{"kind":"board","boardId":"board"},"change":"enable"}}}),
+    )
+    .expect("mechanical enable commits");
     let established = changed["document"]["mechanical"].clone();
     assert!(established.is_object(), "{established}");
     let saved = changed["document"].clone();
-    let resolved = resolve_case(&mut engine, "resolve", &saved, contours());
-    assert_eq!(resolved["assembly"]["revision"], 1);
-    let snapshot = fixture::wire_snapshot(&mut engine, "snapshot");
+    let resolved = resolve_case(&saved, contours());
+    assert_eq!(resolved["revision"], 1);
+    let snapshot = snapshot_json(&mut engine).expect("snapshot");
     assert_eq!(snapshot["document"], saved);
-    let undone = request(&mut engine, json!({"kind":"undo","id":"undo"}));
+    let undone = undo_json(&mut engine).expect("undo");
     assert!(undone["document"].get("mechanical").is_none());
-    let redone = request(&mut engine, json!({"kind":"redo","id":"redo"}));
+    let redone = redo_json(&mut engine).expect("redo");
     assert_eq!(redone["document"]["mechanical"], established);
-    let reopened = fixture::wire_open(&mut CoreEngine::new(), "reopen", &saved);
+    let reopened = open_json(&mut CoreEngine::new(), &saved).expect("reopen");
     assert_eq!(reopened["document"]["mechanical"], established);
 }
 
@@ -53,20 +47,14 @@ fn configuration_is_undoable_persistent_and_resolution_is_stateless() {
 fn opening_allowance_is_explicit_shared_and_preserves_nominal_geometry() {
     let mut doc = document();
     doc["mechanical"] = configuration();
-    let nominal = resolve_case(&mut CoreEngine::new(), "nominal", &doc, contours());
+    let nominal = resolve_case(&doc, contours());
     let mut config = configuration();
     config["openingAllowance"] = json!(0.2);
     doc["mechanical"] = config;
-    let result = resolve_case(&mut CoreEngine::new(), "resolve", &doc, contours());
-    let assembly = &result["assembly"];
-    assert_eq!(
-        assembly["nominalPlateContours"],
-        nominal["assembly"]["plateContours"]
-    );
-    assert_eq!(
-        assembly["plateContours"][0],
-        nominal["assembly"]["plateContours"][0]
-    );
+    let result = resolve_case(&doc, contours());
+    let assembly = &result;
+    assert_eq!(assembly["nominalPlateContours"], nominal["plateContours"]);
+    assert_eq!(assembly["plateContours"][0], nominal["plateContours"][0]);
     let points = assembly["plateContours"][1]["points"].as_array().unwrap();
     let min_x = points
         .iter()
@@ -95,10 +83,8 @@ fn negative_opening_allowance_shrinks_without_losing_nominal_dimensions() {
     let mut config = configuration();
     config["openingAllowance"] = json!(-0.2);
     doc["mechanical"] = config;
-    let result = resolve_case(&mut CoreEngine::new(), "resolve", &doc, contours());
-    let points = result["assembly"]["plateContours"][1]["points"]
-        .as_array()
-        .unwrap();
+    let result = resolve_case(&doc, contours());
+    let points = result["plateContours"][1]["points"].as_array().unwrap();
     let min_x = points
         .iter()
         .map(|p| p["x"].as_f64().unwrap())
@@ -112,9 +98,9 @@ fn holes_outside_the_material_are_diagnostics_not_silently_dropped() {
     doc["mechanical"] = configuration();
     let mut rings = contours();
     rings.as_array_mut().unwrap().push(json!({"hole":true,"points":[{"x":90,"y":90},{"x":95,"y":90},{"x":95,"y":95},{"x":90,"y":95}]}));
-    let result = resolve_case(&mut CoreEngine::new(), "resolve", &doc, rings);
+    let result = resolve_case(&doc, rings);
     assert!(
-        result["assembly"]["diagnostics"]
+        result["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
@@ -130,9 +116,9 @@ fn manual_mounts_must_leave_material_for_their_full_boss() {
     config["mounts"] =
         json!([{"id":"edge","at":{"x":-1,"y":5},"kind":"hole","holeDiameter":3,"bossDiameter":6}]);
     doc["mechanical"] = config;
-    let result = resolve_case(&mut CoreEngine::new(), "resolve", &doc, contours());
+    let result = resolve_case(&doc, contours());
     assert!(
-        result["assembly"]["diagnostics"]
+        result["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
@@ -150,8 +136,8 @@ fn hardware_and_critical_fit_specs_require_real_targets_and_valid_dimensions() {
     config["hardware"] = json!([{"id":"screw","partId":"plate","featureId":"missing","designation":"M2 screw","thread":"M2 x 0.4","length":6,"quantity":2}]);
     config["criticalFits"] = json!([{"id":"fit","partId":"missing","label":"Retention","from":{"x":0,"y":0},"to":{"x":0,"y":0},"tolerance":"+0.05/-0.00 mm"}]);
     doc["mechanical"] = config;
-    let resolved = resolve_case(&mut CoreEngine::new(), "specs", &doc, contours());
-    let findings = resolved["assembly"]["diagnostics"].as_array().unwrap();
+    let resolved = resolve_case(&doc, contours());
+    let findings = resolved["diagnostics"].as_array().unwrap();
     assert!(
         findings
             .iter()
@@ -174,7 +160,7 @@ fn hardware_and_critical_fit_specs_persist_and_match_generated_parts() {
     config["criticalFits"] = json!([{"id":"fit","partId":"plate","label":"Opening","from":{"x":10,"y":10},"to":{"x":20,"y":10},"tolerance":"+0.05/-0.00 mm"}]);
     doc["mechanical"] = config.clone();
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &doc);
+    let opened = open_json(&mut engine, &doc).expect("mechanical document opens");
     assert_eq!(
         serde_json::from_value::<boardstudio_core::model::MechanicalConfiguration>(
             opened["document"]["mechanical"].clone()
@@ -182,9 +168,9 @@ fn hardware_and_critical_fit_specs_persist_and_match_generated_parts() {
         .unwrap(),
         serde_json::from_value::<boardstudio_core::model::MechanicalConfiguration>(config).unwrap()
     );
-    let resolved = resolve_case(&mut engine, "specs", &opened["document"], contours());
+    let resolved = resolve_case(&opened["document"], contours());
     assert!(
-        !resolved["assembly"]["diagnostics"]
+        !resolved["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
@@ -201,8 +187,8 @@ fn mechanical_diagnostics_keep_validation_order_before_outline_checks() {
     let mut config = configuration();
     config["plateThickness"] = json!(0.0);
     doc["mechanical"] = config;
-    let result = resolve_case(&mut CoreEngine::new(), "order", &doc, json!([]));
-    let findings = result["assembly"]["diagnostics"].as_array().unwrap();
+    let result = resolve_case(&doc, json!([]));
+    let findings = result["diagnostics"].as_array().unwrap();
     assert_eq!(
         findings
             .iter()
@@ -223,8 +209,8 @@ fn battery_stack_and_body_preserve_declared_layer_order() {
         "cableWidth":2
     });
     doc["mechanical"] = config;
-    let result = resolve_case(&mut CoreEngine::new(), "battery", &doc, contours());
-    let assembly = &result["assembly"];
+    let result = resolve_case(&doc, contours());
+    let assembly = &result;
     let stack = assembly["stack"].as_array().unwrap();
     let battery = stack.iter().find(|layer| layer["id"] == "battery").unwrap();
     assert!(
@@ -265,14 +251,8 @@ fn mount_suggestions_search_beyond_obstructed_corners() {
     for (x, y) in [(0.0, 0.0), (50.0, 0.0), (50.0, 30.0), (0.0, 30.0)] {
         boundary.push(json!({"hole":true,"points":[{"x":x,"y":y},{"x":x+10.0,"y":y},{"x":x+10.0,"y":y+10.0},{"x":x,"y":y+10.0}]}));
     }
-    let result = resolve_case(&mut CoreEngine::new(), "mounts", &doc, boundary);
-    assert_eq!(
-        result["assembly"]["suggestedMounts"]
-            .as_array()
-            .unwrap()
-            .len(),
-        4
-    );
+    let result = resolve_case(&doc, boundary);
+    assert_eq!(result["suggestedMounts"].as_array().unwrap().len(), 4);
 }
 
 #[test]
@@ -281,8 +261,8 @@ fn closure_screws_have_matching_plate_holes_and_case_bosses() {
     let mut config = configuration();
     config["closureMounts"] = json!([{"closureKind":"screw","id":"closure-1","at":{"x":40,"y":25},"kind":"boss","holeDiameter":2.2,"bossDiameter":6,"height":8.1}]);
     doc["mechanical"] = config;
-    let result = resolve_case(&mut CoreEngine::new(), "closure", &doc, contours());
-    let bodies = result["assembly"]["case"]["bodies"].as_array().unwrap();
+    let result = resolve_case(&doc, contours());
+    let bodies = result["case"]["bodies"].as_array().unwrap();
     let plate = bodies
         .iter()
         .find(|body| body["body"]["id"] == "plate")
@@ -315,14 +295,8 @@ fn mount_suggestions_do_not_drill_through_copper_pads() {
     doc["definitions"] = json!([{"id":"copper", "name":"Copper keepout", "kind":"custom", "courtyard":[], "pads":[{"id":"1","number":"1","at":{"x":30,"y":20},"size":{"x":60,"y":40},"shape":"rect"}]}]);
     doc["parts"] = json!([{"id":"copper-part","definitionId":"copper","reference":"U1","pose":{"at":{"x":0,"y":0},"rotation":0},"side":"front"}]);
     doc["boards"][0]["partIds"] = json!(["copper-part"]);
-    let result = resolve_case(&mut CoreEngine::new(), "mounts", &doc, contours());
-    assert_eq!(
-        result["assembly"]["suggestedMounts"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
+    let result = resolve_case(&doc, contours());
+    assert_eq!(result["suggestedMounts"].as_array().unwrap().len(), 0);
 }
 
 #[test]
@@ -338,8 +312,8 @@ fn resolve_mechanical_rejects_blank_and_retired_constraints_versions() {
             "constraintsVersion": bad_version
         }]);
         doc["mechanical"] = cfg;
-        let result = resolve_case(&mut CoreEngine::new(), "bad-version", &doc, contours());
-        let assembly = &result["assembly"];
+        let result = resolve_case(&doc, contours());
+        let assembly = &result;
         assert_eq!(
             assembly["generationBlocked"], true,
             "version {bad_version:?} must block export: {assembly}"

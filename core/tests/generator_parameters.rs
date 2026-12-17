@@ -305,15 +305,9 @@ fn current_document_with_unconvertible_text() -> Value {
 #[test]
 fn a_current_project_that_keeps_unconvertible_number_text_opens_with_a_warning() {
     let mut engine = CoreEngine::new();
-    let opened: Value = serde_json::from_str(&engine.request(
-        &json!({ "id": "open", "kind": "open", "document": current_document_with_unconvertible_text() })
-            .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(
-        opened["kind"], "scene",
-        "current-schema saved text remains a warning, not an edit: {opened}"
-    );
+    let opened: Value =
+        fixture::open_json(&mut engine, &current_document_with_unconvertible_text())
+            .expect("current-schema saved text remains a warning, not an edit");
     let found: Vec<&Value> = arr(&opened["scene"]["findings"])
         .iter()
         .filter(|finding| {
@@ -341,12 +335,9 @@ fn a_current_project_that_keeps_unconvertible_number_text_opens_with_a_warning()
 #[test]
 fn a_project_that_opened_with_number_text_still_takes_replace_document_and_unrelated_edits() {
     let mut engine = CoreEngine::new();
-    let opened: Value = serde_json::from_str(&engine.request(
-        &json!({ "id": "open", "kind": "open", "document": current_document_with_unconvertible_text() })
-            .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let opened: Value =
+        fixture::open_json(&mut engine, &current_document_with_unconvertible_text())
+            .expect("legacy text document opens");
     let document: ProjectDoc = serde_json::from_value(opened["document"].clone()).unwrap();
     // The page replaces the whole document for many settings; the legacy text is still in it.
     let mut renamed = document.clone();
@@ -376,11 +367,9 @@ fn a_project_that_opened_with_number_text_still_takes_replace_document_and_unrel
 #[test]
 fn text_for_a_number_is_still_refused_when_an_edit_writes_it() {
     let mut engine = CoreEngine::new();
-    let opened: Value = serde_json::from_str(&engine.request(
-        &json!({ "id": "open", "kind": "open", "document": current_document_with_unconvertible_text() })
-            .to_string(),
-    ))
-    .unwrap();
+    let opened: Value =
+        fixture::open_json(&mut engine, &current_document_with_unconvertible_text())
+            .expect("legacy text document opens");
     let revision = opened["document"]["revision"].as_u64().unwrap();
     // The legacy text is "two"; writing a different text value is a new bad value.
     let bad = part("h3", HOLE_DEFINITION, json!({ "hole_size": "three" }));

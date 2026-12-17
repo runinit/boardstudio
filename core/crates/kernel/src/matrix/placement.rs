@@ -518,10 +518,12 @@ fn translate_frame(matrix: &mut Matrix, delta: Vec2, doc: &ProjectDoc) -> Result
 #[derive(Clone, Copy)]
 pub enum Reported {
     /// Preserve the edit closure's ID list. `SetMatrix`'s matrix and generated-member
-    /// report is pinned by `core/tests/fixtures/boundary/transcript.json`.
+    /// report is pinned by `core/tests/matrix_companions.rs`
+    /// (`set_matrix_origin_and_rotation_carry_an_authored_companion_with_its_key`).
     PreserveEditReport,
-    /// Every part the edit touched, moved or not. A splay uses this: the golden
-    /// transcript pins that it reports every matrix member.
+    /// Every part the edit touched, moved or not. A splay uses this: the
+    /// preview/commit scene-equality check in `core/tests/matrix_placement.rs`
+    /// pins that both modes project every matrix member.
     Touched,
     /// Only parts whose projection actually moved.
     Moved,

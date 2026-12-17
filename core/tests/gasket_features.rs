@@ -1,4 +1,5 @@
 //! Public prepared-CAD contract for the internal gasket construction.
+use crate::support::fixture;
 use crate::support::query::{arr, ids};
 use crate::support::session::{paired_instance, resolve_mechanical, resolve_request};
 use boardstudio_core::{CoreEngine, model::*};
@@ -210,15 +211,20 @@ fn assert_blocked(resolved: Value) -> Value {
 
 fn assert_resolve_error(document: Value, fragment: &str) {
     let contours = json!([{"hole": false, "points": [{"x": 0, "y": 0}, {"x": 100, "y": 0}, {"x": 100, "y": 70}, {"x": 0, "y": 70}]}]);
-    let reply = crate::support::fixture::request(
-        &mut CoreEngine::new(),
-        json!({"kind": "resolve-mechanical", "id": "resolve", "document": document, "contours": contours}),
-    );
-    assert_eq!(reply["kind"], "error", "{reply}");
-    assert!(
-        reply["message"].as_str().unwrap_or("").contains(fragment),
-        "{reply}"
-    );
+    let result = serde_json::from_value::<ProjectDoc>(document)
+        .map_err(|error| error.to_string())
+        .and_then(|document| {
+            serde_json::from_value::<Vec<Contour>>(contours)
+                .map_err(|error| error.to_string())
+                .map(|contours| CoreEngine::resolve_mechanical(&document, &contours))
+        });
+    match result {
+        Ok(assembly) => panic!(
+            "expected a resolve error containing {fragment}, got {}",
+            serde_json::to_value(&assembly).unwrap()
+        ),
+        Err(message) => assert!(message.contains(fragment), "{message}"),
+    }
 }
 
 fn remove_tuning_field(document: &mut Value, field: &str) {
@@ -249,23 +255,14 @@ fn adoption_reachability_case(id: &str) -> (Value, Value, PreparedCaseIR) {
     let mut authored = original.clone();
     authored["mechanical"] = case["request"]["document"]["mechanical"].clone();
     let mut engine = CoreEngine::new();
-    let call = |engine: &mut CoreEngine, input: Value| {
-        serde_json::from_str::<Value>(&engine.request(&input.to_string())).unwrap()
-    };
-    let opened = call(
-        &mut engine,
-        json!({"kind":"open","id":"open","document":authored}),
-    );
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let opened = fixture::open_json(&mut engine, &authored).expect("authored document opens");
     let edited = opened;
-    assert_eq!(edited["kind"], "scene", "{edited}");
     assert_eq!(
         edited["document"]["mechanical"], case["request"]["document"]["mechanical"],
         "the authored mechanical is established"
     );
-    let resolved = call(&mut engine, case["request"].clone());
-    assert_eq!(resolved["kind"], "mechanical-resolved", "{resolved}");
-    let assembly = &resolved["assembly"];
+    let resolved = resolve_request(case["request"].clone());
+    let assembly = &resolved;
     assert_eq!(assembly["generationBlocked"], false, "{resolved}");
     assert!(
         arr(&assembly["diagnostics"])
@@ -1114,7 +1111,7 @@ fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
 
 // Wave CMR-2C: end-to-end Core + prepared CaseIR coverage for continuous
 // magnetic rails (Bar and DiscArray) and discrete circular magnets. These
-// exercise the same `resolve-mechanical` wire path as the fixture tests
+// exercise the same typed `resolve-mechanical` path as the fixture tests
 // above, then lower the resolved assembly through `CoreEngine::prepare_case`.
 
 fn magnetic_document(

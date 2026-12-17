@@ -6,26 +6,18 @@ fn module_import_rejects_duplicate_source_references_before_namespacing_a_circui
         "(fp_text reference \"J1002\"",
         "(fp_text reference \"J1001\"",
     );
-    let result = import(source, "fixture:duplicate");
-    assert_eq!(
-        result["kind"], "error",
-        "duplicate references must not collapse local part identities"
-    );
+    let result = import(source, "fixture:duplicate").unwrap_err();
     assert!(
-        result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("duplicate footprint reference"),
-        "{result}"
+        result.message.contains("duplicate footprint reference"),
+        "duplicate references must not collapse local part identities: {result:?}"
     );
 }
 
 #[test]
 fn module_import_gives_unannotated_footprints_unique_circuit_identities() {
     let source = VIK_SPLITTER.to_owned();
-    let result = import(source, "fixture:splitter");
-    assert_eq!(result["kind"], "import-module-board", "{result}");
-    let parts = result["result"]["circuit"]["parts"].as_array().unwrap();
+    let result = import(source, "fixture:splitter").expect("splitter imports");
+    let parts = result["circuit"]["parts"].as_array().unwrap();
     let ids: std::collections::BTreeSet<_> = parts
         .iter()
         .map(|part| part["id"].as_str().unwrap())

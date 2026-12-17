@@ -300,29 +300,26 @@ fn the_evaluator_retires_an_edit_that_targets_a_removed_member() {
 fn a_malformed_mirrored_half_record_is_refused_on_open_and_replace() {
     let mut engine = boardstudio_core::CoreEngine::new();
     let mut document = serde_json::to_value(pair_document()).unwrap();
-    let accepted = fixture::wire_open(&mut engine, "valid", &document);
-    assert_eq!(accepted["kind"], "scene");
+    let accepted = fixture::open_json(&mut engine, &document).expect("valid document opens");
     document["mirroredPairs"] = json!([{
         "id":"invalid-pair","source":{"kind":"secondBoard","id":"board"},
         "destination":{"kind":"secondBoard","id":"ghost"},
         "mapping":{"at":{"x":0,"y":0},"rotation":0},"overrides":[]
     }]);
-    for candidate in [
-        json!({"kind":"open","id":"open","document":document}),
-        json!({"kind":"edit","id":"replace","command":{
-            "baseRevision":accepted["document"]["revision"],"transactionId":"replace","phase":"commit",
-            "targetIds":[],"operation":{"kind":"replace-document","document":document}
-        }}),
+    let revision = accepted["document"]["revision"].clone();
+    for refusal in [
+        fixture::open_json(&mut engine, &document),
+        fixture::apply_json(
+            &mut engine,
+            &json!({
+                "baseRevision":revision,"transactionId":"replace","phase":"commit",
+                "targetIds":[],"operation":{"kind":"replace-document","document":document}
+            }),
+        ),
     ] {
-        let refusal = fixture::request(&mut engine, candidate);
-        assert_eq!(refusal["kind"], "error");
-        assert!(
-            refusal["message"]
-                .as_str()
-                .unwrap()
-                .contains("invalid-pair")
-        );
-        let snapshot = fixture::request(&mut engine, json!({"kind":"snapshot","id":"snapshot"}));
+        let message = refusal.unwrap_err();
+        assert!(message.contains("invalid-pair"), "{message}");
+        let snapshot = fixture::snapshot_json(&mut engine).expect("snapshot");
         assert_eq!(snapshot["document"], accepted["document"]);
     }
 }

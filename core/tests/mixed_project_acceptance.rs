@@ -1,9 +1,14 @@
 //! Public acceptance flow for one mixed host/module project.
 //! Module envelope values below are explicit test fixtures, not upstream hardware claims.
-use crate::support::fixture::{self, request};
+use crate::support::fixture;
 use crate::support::query;
+use crate::support::session::builders::{import_module_board, resolve_modules};
 use crate::support::session::resolve_case;
-use boardstudio_core::{CoreEngine, artifact_request};
+use boardstudio_core::CoreEngine;
+use boardstudio_core::archive;
+use boardstudio_core::artifact::kicad;
+use boardstudio_core::firmware::FirmwareRequest;
+use boardstudio_core::model::{CaseAssemblyIR, PrepareExportRequest};
 use serde_json::{Value, json};
 
 const THQ_LIBRARY: &str = include_str!("../../catalogue/parts/imported-parts.json");
@@ -80,34 +85,34 @@ fn base_document() -> Value {
 }
 
 fn import_haptic() -> Value {
-    let source = HAPTIC_SOURCE;
     let provenance = json!({"repository":"https://github.com/sadekbaroudi/vik","revision":"cd5d16e4cd9137a229fc673412a89d75f4e64553",
         "path":"pcb/haptic-drv2605l/haptic-drv2605l.kicad_pcb","license":"CERN-OHL-S-2.0"});
-    let reply: Value = serde_json::from_str(&artifact_request(&json!({
-        "id":"haptic-import","kind":"import-module-board","definitionId":"vik:haptic-fixture","name":"DRV2605L fixture",
-        "source":source,"provenance":provenance,"family":"feedback","variant":"source"
-    }).to_string())).unwrap();
-    assert_eq!(reply["kind"], "import-module-board", "{reply}");
-    reply["result"].clone()
+    import_module_board(
+        "vik:haptic-fixture",
+        "DRV2605L fixture",
+        HAPTIC_SOURCE,
+        &provenance,
+        "feedback",
+        "source",
+        None,
+    )
 }
 
 #[test]
 fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() {
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &base_document());
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let opened = fixture::open_json(&mut engine, &base_document()).expect("mixed document opens");
     let mut replacement = opened["document"]["matrices"][0].clone();
     let tactile = thq_definition("thqwgd001:c-2pin-reversible");
     replacement["cells"][1]["definitionId"] = json!(tactile["id"]);
     replacement["cells"][1]["variant"] = json!(tactile["id"]);
-    let replaced = request(
+    let replaced = fixture::apply_json(
         &mut engine,
-        json!({"id":"matrix-replace","kind":"edit","command":{
-            "baseRevision":opened["document"]["revision"],"transactionId":"mixed/replace-matrix","phase":"commit","targetIds":["matrix"],
+        &json!({"baseRevision":opened["document"]["revision"],"transactionId":"mixed/replace-matrix","phase":"commit","targetIds":["matrix"],
             "operation":{"kind":"set-matrix","matrix":replacement,"definitions":[tactile]}
-        }}),
-    );
-    assert_eq!(replaced["kind"], "scene", "{replaced}");
+        }),
+    )
+    .expect("matrix replace commits");
     assert!(
         replaced["document"]["parts"]
             .as_array()
@@ -118,14 +123,13 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
     assert_eq!(replaced["document"]["modules"].as_array().unwrap().len(), 3);
 
     let haptic = import_haptic();
-    let embedded = request(
+    let embedded = fixture::apply_json(
         &mut engine,
-        json!({"id":"embed-haptic","kind":"edit","command":{
-            "baseRevision":replaced["document"]["revision"],"transactionId":"mixed/embed-haptic","phase":"commit","targetIds":["embedded/haptic"],
+        &json!({"baseRevision":replaced["document"]["revision"],"transactionId":"mixed/embed-haptic","phase":"commit","targetIds":["embedded/haptic"],
             "operation":{"kind":"embed-module-circuit","id":"embedded/haptic","definition":haptic,"hostBoardId":"host","pose":{"at":{"x":10,"y":30},"rotation":0},"side":"front","joins":{}}
-        }}),
-    );
-    assert_eq!(embedded["kind"], "scene", "{embedded}");
+        }),
+    )
+    .expect("haptic embed commits");
     let document = &embedded["document"];
     let circuit = &document["embeddedCircuits"][0];
     assert!(!circuit["partIds"].as_array().unwrap().is_empty());
@@ -144,12 +148,8 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
             .any(|definition| definition["id"] == "vik:haptic-fixture")
     );
 
-    let resolved = request(
-        &mut engine,
-        json!({"id":"modules","kind":"resolve-modules","document":document,"boardId":"host","previewTopZ":1.6}),
-    );
-    assert_eq!(resolved["kind"], "modules-resolved", "{resolved}");
-    let layers = resolved["result"]["modules"].as_array().unwrap();
+    let resolved = resolve_modules(document);
+    let layers = resolved["modules"].as_array().unwrap();
     assert!(
         layers
             .iter()
@@ -162,10 +162,10 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
     );
 
     let contours = json!([{"hole":false,"points":[{"x":-55,"y":-40},{"x":55,"y":-40},{"x":55,"y":40},{"x":-55,"y":40}]}]);
-    let mechanical = resolve_case(&mut engine, "case", document, contours.clone());
-    assert_eq!(mechanical["assembly"]["generationBlocked"], true);
+    let mechanical = resolve_case(document, contours.clone());
+    assert_eq!(mechanical["generationBlocked"], true);
     assert!(
-        mechanical["assembly"]["diagnostics"]
+        mechanical["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
@@ -178,35 +178,30 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
                         .any(|id| id == "fixture/above")
             }),
         "{}",
-        mechanical["assembly"]["diagnostics"]
+        mechanical["diagnostics"]
     );
     assert!(
-        mechanical["assembly"]["modules"]
+        mechanical["modules"]
             .as_array()
             .unwrap()
             .iter()
             .any(|module| module["id"] == "fixture/above")
     );
     assert!(
-        mechanical["assembly"]["modules"]
+        mechanical["modules"]
             .as_array()
             .unwrap()
             .iter()
             .any(|module| module["id"] == "fixture/below")
     );
-    let case = &mechanical["assembly"]["case"];
-    let prepared = request(
-        &mut engine,
-        json!({"id":"case-prepare","kind":"prepare-case","ir":case}),
-    );
-    assert_eq!(
-        prepared["kind"], "case-prepared",
-        "{}",
-        mechanical["assembly"]["diagnostics"]
-    );
-    assert!(prepared["ir"]["bodies"].as_array().unwrap().len() >= 2);
+    let case = &mechanical["case"];
+    let ir: CaseAssemblyIR = serde_json::from_value(case.clone()).unwrap();
+    let prepared = CoreEngine::prepare_case(&ir)
+        .unwrap_or_else(|message| panic!("{message}: {}", mechanical["diagnostics"]));
+    let prepared = serde_json::to_value(&prepared).unwrap();
+    assert!(prepared["bodies"].as_array().unwrap().len() >= 2);
 
-    let firmware = json!({"kind":"generate-firmware","id":"mixed-firmware","request":{
+    let firmware = json!({
         "controller_profile":"ceoloide/mcu_nice_nano","board_name":"host","mode":"matrix",
         "rows":[{"terminal":"P21","gpio":"P0.31"}],"columns":[{"terminal":"P20","gpio":"P0.29"}],
         "keys":[{"id":"matrix/matrix/r0c0","row":0,"column":0},{"id":"matrix/matrix/r0c1","row":0,"column":1}],
@@ -217,15 +212,10 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
             {"id":"fixture/below","name":"Illustrative below","protocol":"pass-through","gates":[]},
             {"id":"module/encoder","name":"EC11 VIK","catalogueRow":"ec11-evqwgd001","source":document["moduleDefinitions"][2]["source"],"protocol":"gpio","rotaryProfile":document["moduleDefinitions"][2]["electrical"]["rotaryProfile"],"gates":[]}
         ],"physicalInstances":[],"moduleFindings":[],"embeddedCircuitIds":["embedded/haptic"]}
-    }});
-    let firmware = request(&mut engine, firmware);
-    assert_eq!(firmware["kind"], "error", "{}", firmware);
-    assert!(
-        firmware["message"]
-            .as_str()
-            .unwrap()
-            .contains("Embedded module circuits")
-    );
+    });
+    let firmware_request: FirmwareRequest = serde_json::from_value(firmware).unwrap();
+    let message = CoreEngine::generate_firmware(&firmware_request).unwrap_err();
+    assert!(message.contains("Embedded module circuits"));
 
     // Host preview captures host-owned and explicitly embedded footprints;
     // above/below module BOMs remain separate while fabrication stays gated.
@@ -234,38 +224,24 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
         "target":{"kind":"board","boardId":"host"},"contours":contours,
         "modelPaths":{"bundled-model:thqwgd001/THQWGD001C [2pin] #1.stp":"models/thq-tactile.step"}
     });
-    let fabrication: Value = serde_json::from_str(&artifact_request(
-        &json!({"id":"host-fabrication","kind":"export-pcb","request":export_request}).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(fabrication["kind"], "error", "{fabrication}");
+    let request: PrepareExportRequest = serde_json::from_value(export_request.clone()).unwrap();
+    let fabrication = kicad::export(request).unwrap_err();
     assert!(
-        fabrication["error"]["message"]
-            .as_str()
-            .unwrap()
+        fabrication
+            .message
             .contains("Physical encoder part identity")
     );
     // Preview still assembles host-owned and explicitly embedded footprints.
-    let preview: Value = serde_json::from_str(&artifact_request(
-        &json!({"id":"host-preview-finish","kind":"preview-pcb","request":export_request})
-            .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(preview["kind"], "preview-board", "{preview}");
-    assert!(preview["result"]["diagnostics"].as_array().is_some());
+    let request: PrepareExportRequest = serde_json::from_value(export_request).unwrap();
+    let preview =
+        kicad::preview(request).unwrap_or_else(|error| panic!("preview: {}", error.message));
+    let preview = serde_json::to_value(&preview).unwrap();
+    assert!(preview["diagnostics"].as_array().is_some());
 
     let project_json = serde_json::to_string(document).unwrap();
-    let (packed, buffers) = boardstudio_core::archive::request(
-        &json!({"kind":"pack-project","projectJson":project_json,"assets":[]}).to_string(),
-        &[],
-    );
-    let packed: Value = serde_json::from_str(&packed).unwrap();
-    assert_eq!(packed["kind"], "packed", "{packed}");
-    let (unpacked, _) =
-        boardstudio_core::archive::request(&json!({"kind":"unpack-project"}).to_string(), &buffers);
-    let unpacked: Value = serde_json::from_str(&unpacked).unwrap();
-    assert_eq!(unpacked["kind"], "unpacked", "{unpacked}");
-    let roundtrip: Value = serde_json::from_str(unpacked["projectJson"].as_str().unwrap()).unwrap();
+    let packed = archive::pack_project(&project_json, None, &[], &[]).expect("pack project");
+    let (roundtrip_json, _, _) = archive::unpack_project(&packed).expect("unpack project");
+    let roundtrip: Value = serde_json::from_str(&roundtrip_json).unwrap();
     assert_eq!(roundtrip["embeddedCircuits"], document["embeddedCircuits"]);
     assert_eq!(roundtrip["modules"], document["modules"]);
     assert_eq!(roundtrip["matrices"], document["matrices"]);

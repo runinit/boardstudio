@@ -128,7 +128,9 @@ pub fn update(
                         ..Default::default()
                     }
                 };
-                // The hold inverse order is pinned by core/tests/fixtures/boundary/transcript.json.
+                // The hold inverse order is pinned by
+                // `core/tests/matrix_placement/placement_origins.rs`
+                // (`rigid_column_align_and_origin_hold_use_steps_under_bend_splay_and_mirrors`).
                 let local = frame.inverse_vector(delta);
                 Vec2 {
                     x: current.relative_origin.x + local.x,

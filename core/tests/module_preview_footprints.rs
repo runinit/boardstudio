@@ -1,5 +1,4 @@
-use crate::support::fixture::request;
-use boardstudio_core::CoreEngine;
+use crate::support::session::builders::resolve_modules;
 use serde_json::{Value, json};
 
 const MODULE_LIBRARY: &str = include_str!("../../catalogue/modules/imported-modules.json");
@@ -65,13 +64,8 @@ fn mounted_module_resolves_source_footprints_in_host_frame_without_host_ownershi
         }
     ]);
 
-    let mut engine = CoreEngine::new();
-    let resolved = request(
-        &mut engine,
-        json!({"id":"resolve","kind":"resolve-modules","document":document.clone(),"boardId":"host"}),
-    );
-    assert_eq!(resolved["kind"], "modules-resolved", "{resolved}");
-    let modules = resolved["result"]["modules"].as_array().unwrap();
+    let resolved = resolve_modules(&document);
+    let modules = resolved["modules"].as_array().unwrap();
     let module = modules
         .iter()
         .find(|module| module["id"] == "mounted/haptic")

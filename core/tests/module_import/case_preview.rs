@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn source_backed_module_board_is_one_complete_case_body() {
-    let imported = import(FRONT_SLOT.into(), "fixture:two-islands");
-    let mut definition = imported["result"].clone();
+    let imported = import(FRONT_SLOT.into(), "fixture:two-islands").expect("slot imports");
+    let mut definition = imported.clone();
     let mut second = definition["board"]["contours"][0].clone();
     for point in second["points"].as_array_mut().unwrap() {
         point["x"] = (point["x"].as_f64().unwrap() + 30.0).into();
@@ -26,8 +26,7 @@ fn source_backed_module_board_is_one_complete_case_body() {
         .unwrap()
         .push(second);
     let result = resolve_source_modules(vec![definition]);
-    assert_eq!(result["kind"], "modules-resolved", "{result}");
-    let bodies = result["result"]["preview"]["bodies"].as_array().unwrap();
+    let bodies = result["preview"]["bodies"].as_array().unwrap();
     assert_eq!(
         bodies.len(),
         1,
@@ -45,7 +44,7 @@ fn source_backed_module_board_is_one_complete_case_body() {
 
 #[test]
 fn source_failure_blocks_whole_exact_preview_and_retains_model_placements() {
-    let valid = import(FRONT_SLOT.into(), "fixture:valid")["result"].clone();
+    let valid = import(FRONT_SLOT.into(), "fixture:valid").expect("slot imports");
     let mut invalid = valid.clone();
     invalid["id"] = "fixture:invalid".into();
     invalid["board"]
@@ -57,21 +56,14 @@ fn source_failure_blocks_whole_exact_preview_and_retains_model_placements() {
     }));
     invalid["models"] = json!([{"assetId":"retained-model","offset":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0},"scale":{"x":1,"y":1,"z":1}}]);
     let result = resolve_source_modules(vec![valid, invalid]);
-    assert_eq!(result["kind"], "modules-resolved", "{result}");
     assert!(
-        result["result"]["preview"].is_null(),
+        result["preview"].is_null(),
         "must not accept a partial exact assembly: {result}"
     );
-    assert_eq!(result["result"]["modules"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        result["result"]["modelPlacements"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(result["modules"].as_array().unwrap().len(), 2);
+    assert_eq!(result["modelPlacements"].as_array().unwrap().len(), 1);
     assert!(
-        result["result"]["findings"]
+        result["findings"]
             .as_array()
             .unwrap()
             .iter()
@@ -87,10 +79,9 @@ fn source_failure_blocks_whole_exact_preview_and_retains_model_placements() {
 #[test]
 fn source_backed_preview_retains_legacy_voids_without_duplicate_mount_cuts() {
     for (raw, expected_holes, expected_drills) in [(FRONT_SLOT, 1, 0), (VIK_SPLITTER, 38, 38)] {
-        let definition = import(raw.into(), "fixture:compatibility-voids")["result"].clone();
+        let definition = import(raw.into(), "fixture:compatibility-voids").expect("slot imports");
         let result = resolve_source_modules(vec![definition]);
-        assert_eq!(result["kind"], "modules-resolved", "{result}");
-        let bodies = result["result"]["preview"]["bodies"].as_array().unwrap();
+        let bodies = result["preview"]["bodies"].as_array().unwrap();
         assert_eq!(bodies.len(), 1);
         let body = &bodies[0];
         let regions = body["regions"].as_array().unwrap();

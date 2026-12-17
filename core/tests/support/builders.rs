@@ -212,7 +212,7 @@ pub(crate) fn assert_typed_cell(
     );
 }
 
-/// The scene pose of one matrix key inside wire scene projections.
+/// The scene pose of one matrix key inside JSON scene projections.
 pub(crate) fn scene_pose(scenes: &Value, matrix: &str, row: u64, column: u64) -> (f64, f64, f64) {
     let scene = scenes
         .as_array()
@@ -233,48 +233,47 @@ pub(crate) fn scene_pose(scenes: &Value, matrix: &str, row: u64, column: u64) ->
     )
 }
 
-/// Open a wire document on a fresh engine, asserting the scene reply.
+/// Open a JSON document on a fresh engine through the typed entry point.
+/// Ok carries the engine with `{"scene", "document"}`; Err carries the refusal.
 #[track_caller]
-pub(crate) fn open_wire_engine(document: Value) -> (CoreEngine, Value) {
+pub(crate) fn open_value_engine(document: Value) -> Result<(CoreEngine, Value), String> {
+    let document: ProjectDoc = serde_json::from_value(document).expect("test document model");
     let mut engine = CoreEngine::new();
-    let reply: Value = serde_json::from_str(
-        &engine.request(&json!({"kind": "open", "id": "open", "document": document}).to_string()),
-    )
-    .unwrap();
-    assert_eq!(reply["kind"], "scene", "{reply}");
-    (engine, reply)
+    engine.open(document).map(|committed| {
+        (
+            engine,
+            serde_json::json!({
+                "scene": serde_json::to_value(&committed.scene).expect("scene JSON"),
+                "document": serde_json::to_value(&committed.document).expect("document JSON"),
+            }),
+        )
+    })
 }
 
-/// Request the draft matrix projection for already-opened wire matrices.
+/// Request the draft matrix projection for already-opened matrices.
+/// Returns the projection revision with `{"revision", "matrixScenes"}`.
 #[track_caller]
 pub(crate) fn draft_projection(engine: &mut CoreEngine, matrices: &Value) -> Value {
-    let reply: Value = serde_json::from_str(
-        &engine
-            .request(
-                &json!({"kind": "project-matrices", "id": "draft", "baseRevision": 0, "matrices": matrices})
-                    .to_string(),
-            ),
-    )
-    .unwrap();
-    assert_eq!(reply["kind"], "matrix-projections", "{reply}");
-    reply
+    let matrices: Vec<Matrix> =
+        serde_json::from_value(matrices.clone()).expect("test matrices model");
+    let (revision, scenes) = engine
+        .project_matrices(0, matrices)
+        .expect("draft projection");
+    serde_json::json!({"revision": revision, "matrixScenes": scenes})
 }
 
 /// Resolve a modules document against the shared host board, asserting success.
+/// Returns the typed resolution as JSON (the retired reply's `result` payload).
 #[track_caller]
-pub(crate) fn resolve_modules(engine: &mut CoreEngine, id: &str, document: &Value) -> Value {
-    let reply: Value = serde_json::from_str(
-        &engine.request(
-            &json!({"id": id, "kind": "resolve-modules", "document": document, "boardId": "host"})
-                .to_string(),
-        ),
-    )
-    .unwrap();
-    assert_eq!(reply["kind"], "modules-resolved", "{reply}");
-    reply
+pub(crate) fn resolve_modules(document: &Value) -> Value {
+    let document: ProjectDoc =
+        serde_json::from_value(document.clone()).expect("test document model");
+    let resolution = CoreEngine::resolve_modules(&document, "host", None).expect("modules resolve");
+    serde_json::to_value(&resolution).expect("modules JSON")
 }
 
-/// Run an `import-module-board` artifact request, asserting success.
+/// Run an `import-module-board` artifact import, asserting success.
+/// Returns the imported definition as JSON (the retired reply's `result`).
 #[track_caller]
 pub(crate) fn import_module_board(
     definition_id: &str,
@@ -285,18 +284,22 @@ pub(crate) fn import_module_board(
     variant: &str,
     repair: Option<&str>,
 ) -> Value {
-    let mut request = json!({
-        "id": "import", "kind": "import-module-board", "definitionId": definition_id,
-        "name": name, "source": source, "provenance": provenance,
-        "family": family, "variant": variant,
-    });
-    if let Some(repair) = repair {
-        request["repair"] = repair.into();
-    }
-    let reply: Value =
-        serde_json::from_str(&boardstudio_core::artifact::request(&request.to_string())).unwrap();
-    assert_eq!(reply["kind"], "import-module-board", "{reply}");
-    reply["result"].clone()
+    use boardstudio_core::model::{HardwareSource, ModuleCircuitRepair};
+    let provenance: HardwareSource =
+        serde_json::from_value(provenance.clone()).expect("test provenance model");
+    let repair: Option<ModuleCircuitRepair> =
+        repair.map(|name| serde_json::from_value(json!(name)).expect("test repair model"));
+    let definition = boardstudio_core::artifact::import_module_board(
+        source,
+        definition_id,
+        name,
+        provenance,
+        family.into(),
+        variant.into(),
+        repair,
+    )
+    .expect("module board imports");
+    serde_json::to_value(&definition).expect("module definition JSON")
 }
 
 /// A document layout record on the shared host board with no loose parts.

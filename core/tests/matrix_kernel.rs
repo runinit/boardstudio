@@ -1,7 +1,8 @@
 //! Core's staged carried-layout kernel publishes poses, frames and contributions.
 //! These tests pin the geometry to committed parity fixtures and worked examples.
 
-use crate::support::session::builders::{draft_projection, open_wire_engine, scene_pose};
+use crate::support::fixture;
+use crate::support::session::builders::{draft_projection, open_value_engine, scene_pose};
 use boardstudio_core::layout_kernel::{
     ColumnLayout, Follow, FollowBasis, KeyLayout, LayoutInput, MatrixLayout, RawAnchorContext,
     RowLayout, aggregate_average, aggregate_intersection, evaluate,
@@ -404,22 +405,13 @@ fn production_core_actual_draft_and_materialized_keys_match_committed_fixtures()
                     document["layouts"] = json!([{"id":"layout","name":"Layout","boardId":"board","partIds":[],"matrixIds":inputs.iter().map(|input| input["id"].clone()).collect::<Vec<_>>()}]);
                 }
                 let mut engine = CoreEngine::new();
-                let opened: Value = serde_json::from_str(&engine.request(
-                    &json!({"kind":"open","id":"fixture","document":document}).to_string(),
-                ))
-                .unwrap();
+                let opened = fixture::open_json(&mut engine, &document);
                 if case["links"].is_array() {
-                    assert_eq!(opened["kind"], "error", "{}: {opened}", case["id"]);
-                    assert!(
-                        opened["message"]
-                            .as_str()
-                            .is_some_and(|message| message.contains("mirrorLink")),
-                        "{}: {opened}",
-                        case["id"]
-                    );
+                    let message = opened.unwrap_err();
+                    assert!(message.contains("mirrorLink"), "{}: {message}", case["id"]);
                     continue;
                 }
-                assert_eq!(opened["kind"], "scene", "{}: {opened}", case["id"]);
+                let opened = opened.expect("open");
                 let draft = draft_projection(&mut engine, &opened["document"]["matrices"]);
                 for expected in expected.as_array().unwrap() {
                     let id = format!(
@@ -934,7 +926,7 @@ fn column_bases_origins_and_prefix_exclude_own_rotation() {
 /// Core projects `document` through its public requests, returning the opened scene's
 /// cells, the draft projection's cells and the persisted part ids.
 fn open_and_project(document: Value) -> (Value, Value, Vec<String>) {
-    let (mut engine, opened) = open_wire_engine(document);
+    let (mut engine, opened) = open_value_engine(document).expect("open");
     let draft = draft_projection(&mut engine, &opened["document"]["matrices"]);
     let parts = opened["document"]["parts"]
         .as_array()
@@ -1103,8 +1095,7 @@ fn saved_poses_and_member_ids_of_existing_parts_are_read_in_every_mirror_mode() 
         for part in document["parts"].as_array_mut().unwrap() {
             part["properties"] = json!({"layoutOverride":1});
         }
-        let (_engine, opened) = open_wire_engine(document);
-        assert_eq!(opened["kind"], "scene", "{name}: {opened}");
+        let (_engine, opened) = open_value_engine(document).expect("open");
         let scene = opened["scene"]["matrixScenes"]
             .as_array()
             .unwrap()

@@ -92,30 +92,30 @@ fn add_part(
     }
 }
 
-fn mirrored_pair_request(base: u64, phase: &str) -> String {
-    serde_json::json!({
-        "kind": "edit", "id": "pair",
-        "command": {"baseRevision": base, "transactionId": "pair", "phase": phase, "targetIds": [],
-            "operation": {"kind": "create-mirrored-pair",
-                "matrix": {"id": "left-matrix", "rows": 2, "columns": 3, "pitch": {"x": 19, "y": 19},
-                    "origin": {"x": -20, "y": 5}, "mirror": "x", "definitionId": "switch", "boardId": "board", "partIds": []},
-                "left": {"id": "left-layout", "name": "Left half", "boardId": "board", "matrixIds": ["left-matrix"], "partIds": []},
-                "right": {"id": "right-layout", "name": "Right half", "boardId": "board", "matrixIds": ["right-matrix"], "partIds": []},
-                "axisX": 10
-            }
-        }
-    }).to_string()
+fn mirrored_pair_command(base: u64) -> EditCommand {
+    let operation: EditOperation = serde_json::from_value(serde_json::json!({
+        "kind": "create-mirrored-pair",
+        "matrix": {"id": "left-matrix", "rows": 2, "columns": 3, "pitch": {"x": 19, "y": 19},
+            "origin": {"x": -20, "y": 5}, "mirror": "x", "definitionId": "switch", "boardId": "board", "partIds": []},
+        "left": {"id": "left-layout", "name": "Left half", "boardId": "board", "matrixIds": ["left-matrix"], "partIds": []},
+        "right": {"id": "right-layout", "name": "Right half", "boardId": "board", "matrixIds": ["right-matrix"], "partIds": []},
+        "axisX": 10
+    }))
+    .unwrap();
+    EditCommand {
+        base_revision: base,
+        transaction_id: "pair".into(),
+        phase: EditPhase::Commit,
+        target_ids: vec![],
+        operation,
+    }
 }
 
 fn linked_pair() -> (CoreEngine, ProjectDoc) {
     let mut engine = CoreEngine::new();
     engine.open(matrix_doc()).unwrap();
-    let response = engine.request(&mirrored_pair_request(0, "commit"));
-    let reply: CoreReply = serde_json::from_str(&response).unwrap();
-    let CoreReply::Scene { document, .. } = reply else {
-        panic!("expected scene: {reply:?}")
-    };
-    (engine, *document)
+    let (_, document) = scene(engine.commit_edit(mirrored_pair_command(0)));
+    (engine, document)
 }
 
 fn matrix(rows: u32, columns: u32) -> Matrix {

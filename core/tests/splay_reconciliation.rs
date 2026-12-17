@@ -44,18 +44,16 @@ fn open() -> CoreEngine {
     scene(engine.open(doc));
     let mut source = matrix();
     source.board_id = Some("board".into());
-    let request = serde_json::json!({"kind":"edit","id":"pair","command":{
+    let command: EditCommand = serde_json::from_value(serde_json::json!({
     "baseRevision":0,"transactionId":"pair","phase":"commit","targetIds":[],
     "operation":{"kind":"create-mirrored-pair","matrix":source,
         "left":{"id":"left-layout","name":"Left","boardId":"board","matrixIds":["m"],"partIds":[]},
         "right":{"id":"right-layout","name":"Right","boardId":"board","matrixIds":["right"],"partIds":[]},
         "axisX": 0}
-    }});
-    let reply: CoreReply = serde_json::from_str(&engine.request(&request.to_string())).unwrap();
-    let CoreReply::Scene { document, .. } = reply else {
-        panic!("expected scene: {reply:?}")
-    };
-    let mut paired = *document;
+    }))
+    .unwrap();
+    let (_, document) = scene(engine.commit_edit(command));
+    let mut paired = document;
     paired.revision = 0;
     scene(engine.open(paired));
     engine

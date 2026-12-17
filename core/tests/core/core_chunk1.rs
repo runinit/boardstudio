@@ -31,13 +31,7 @@ fn open_preserves_generator_and_copper() {
         net_id: None,
     });
     let mut engine = CoreEngine::new();
-    let reply = fixture::wire_open(&mut engine, "open", &doc);
-    let CoreReply::Scene {
-        document: reopened, ..
-    } = serde_json::from_value(reply).unwrap()
-    else {
-        panic!("expected scene reply");
-    };
+    let reopened = fixture::document(engine.open(doc));
     assert_eq!(
         reopened.definitions[0].generator.as_ref().unwrap().source,
         "builtin:mx-switch"

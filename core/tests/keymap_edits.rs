@@ -1,5 +1,5 @@
 use crate::support::fixture;
-use boardstudio_core::{CoreEngine, model::*};
+use boardstudio_core::{CoreEngine, EditOutcome, model::*};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -24,8 +24,15 @@ fn open(doc: ProjectDoc) -> CoreEngine {
     engine
 }
 
-fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> CoreReply {
-    serde_json::from_str(&engine.request(&json!({"id":"edit","kind":"edit","command":{"baseRevision":revision,"transactionId":"keymap","phase":"commit","targetIds":[],"operation":operation}}).to_string())).unwrap()
+fn edit(engine: &mut CoreEngine, revision: u64, operation: Value) -> Result<EditOutcome, String> {
+    let operation: EditOperation = serde_json::from_value(operation).expect("test edit operation");
+    engine.apply_edit(EditCommand {
+        base_revision: revision,
+        transaction_id: "keymap".into(),
+        phase: EditPhase::Commit,
+        target_ids: vec![],
+        operation,
+    })
 }
 
 fn edit_keymap(key_id: &str, keycode: &str) -> Value {
@@ -38,11 +45,8 @@ fn key_press(keycode: &str) -> KeyBinding {
     }
 }
 
-fn document(reply: CoreReply) -> ProjectDoc {
-    let CoreReply::Scene { document, .. } = reply else {
-        panic!("expected committed scene: {reply:?}")
-    };
-    *document
+fn document(result: Result<EditOutcome, String>) -> ProjectDoc {
+    fixture::committed_outcome(result).1
 }
 
 #[test]
@@ -151,20 +155,14 @@ fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
         (board.color.as_str(), board.legend_color.as_str()),
         ("#112233", "#ddeeff")
     );
-    let undone = document(
-        serde_json::from_str(&engine.request(&json!({"kind":"undo","id":"undo"}).to_string()))
-            .unwrap(),
-    );
+    let undone = fixture::document(engine.undo());
     assert!(undone.keycaps.is_none(), "one undo restores both colours");
 
     for operation in [
         json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"colorway","color":"#112233","legendColor":"white"}}),
         json!({"kind":"set-keycap-board","boardId":"missing","change":{"kind":"colorway","color":"#112233","legendColor":"#ddeeff"}}),
     ] {
-        assert!(matches!(
-            edit(&mut engine, undone.revision, operation),
-            CoreReply::Error { .. }
-        ));
+        assert!(edit(&mut engine, undone.revision, operation).is_err());
         assert!(fixture::document(engine.snapshot()).keycaps.is_none());
     }
     // The rejections above were validation failures, not a stale base revision.
@@ -186,10 +184,7 @@ fn invalid_targets_values_and_stale_revisions_are_atomic() {
         json!({"kind":"set-keycap-key","keyId":"matrix/m/r0c0","change":{"kind":"units","value":{"x":0,"y":1}}}),
         json!({"kind":"set-keycap-key","keyId":"missing","change":{"kind":"legend","value":"A"}}),
     ] {
-        assert!(matches!(
-            edit(&mut engine, 0, operation),
-            CoreReply::Error { .. }
-        ));
+        assert!(edit(&mut engine, 0, operation).is_err());
         let snapshot = fixture::document(engine.snapshot());
         assert_eq!(snapshot.revision, 0);
         assert!(snapshot.keycaps.is_none());
@@ -200,14 +195,14 @@ fn invalid_targets_values_and_stale_revisions_are_atomic() {
         0,
         json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"color","value":"#123456"}}),
     ));
-    assert!(matches!(
+    assert!(
         edit(
             &mut engine,
             0,
             json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"clearance","value":1}})
-        ),
-        CoreReply::Error { .. }
-    ));
+        )
+        .is_err()
+    );
 }
 
 #[test]

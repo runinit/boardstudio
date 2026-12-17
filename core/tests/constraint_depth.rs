@@ -1,6 +1,6 @@
 //! Ticket 03: the public Core boundary refuses over-budget constraint traversal
 //! on Open and edit without changing accepted state.
-use crate::support::fixture::{self, request};
+use crate::support::fixture::{self, apply_json, open_json};
 use boardstudio_core::CoreEngine;
 use serde_json::{Value, json};
 
@@ -52,24 +52,35 @@ fn chain_document(count: usize, with_board: bool) -> Value {
     document
 }
 
-fn open(engine: &mut CoreEngine, id: &str, document: &Value) -> Value {
-    fixture::wire_open(engine, id, &document)
+fn open(engine: &mut CoreEngine, document: &Value) -> Result<Value, String> {
+    open_json(engine, document)
 }
 
 fn snapshot(engine: &mut CoreEngine) -> Value {
-    fixture::wire_snapshot(engine, "snapshot")["document"].clone()
+    fixture::snapshot_json(engine).expect("snapshot")["document"].clone()
+}
+
+fn commit(
+    engine: &mut CoreEngine,
+    id: &str,
+    revision: u64,
+    target_ids: &[&str],
+    operation: Value,
+) -> Result<Value, String> {
+    apply_json(
+        engine,
+        &json!({
+            "baseRevision": revision, "transactionId": id, "phase": "commit",
+            "targetIds": target_ids, "operation": operation
+        }),
+    )
 }
 
 #[test]
 fn deeply_acyclic_open_is_refused_without_overflowing_the_native_stack() {
     let mut engine = CoreEngine::new();
-    let reply = open(&mut engine, "deep", &chain_document(12_000, false));
-    assert_eq!(reply["kind"], "error");
-    assert!(
-        reply["message"].as_str().unwrap().contains("depth exceeds"),
-        "{}",
-        reply["message"]
-    );
+    let error = open(&mut engine, &chain_document(12_000, false)).unwrap_err();
+    assert!(error.contains("depth exceeds"), "{error}");
     assert_eq!(snapshot(&mut engine)["revision"], 0);
 }
 
@@ -81,47 +92,36 @@ fn at_budget_open_succeeds_and_an_edit_above_budget_is_refused_atomically() {
         "pose":{"at":{"x":-10.0,"y":0.0},"rotation":0.0},"side":"front"
     }));
     let mut engine = CoreEngine::new();
-    assert_eq!(open(&mut engine, "open", &document)["kind"], "scene");
+    open(&mut engine, &document).expect("open");
 
-    let committed = request(
+    let committed = commit(
         &mut engine,
-        json!({
-            "kind":"edit","id":"commit","command":{
-                "baseRevision":0,"transactionId":"commit","phase":"commit","targetIds":["board"],
-                "operation":{"kind":"set-wiring-mode","boardId":"board","mode":"direct"}
-            }
-        }),
-    );
+        "commit",
+        0,
+        &["board"],
+        json!({"kind":"set-wiring-mode","boardId":"board","mode":"direct"}),
+    )
+    .expect("commit");
     assert_eq!(committed["scene"]["revision"], 1);
     let accepted = snapshot(&mut engine);
 
-    let refused = request(
+    let refused = commit(
         &mut engine,
-        json!({
-            "kind":"edit","id":"deep-edit","command":{
-                "baseRevision":1,"transactionId":"deep-edit","phase":"commit","targetIds":["extra"],
-                "operation":{"kind":"set-constraint","constraint":{
-                    "kind":"framed","id":"deep",
-                    "source":{"kind":"part","partId":"p00000"},
-                    "target":{"kind":"part","partId":"extra"},
-                    "relation":{"kind":"offset","offset":{"x":10,"y":0},"rotation":0}
-                }}
-            }
-        }),
-    );
-    assert_eq!(refused["kind"], "error");
-    assert!(
-        refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("depth exceeds"),
-        "{}",
-        refused["message"]
-    );
+        "deep-edit",
+        1,
+        &["extra"],
+        json!({"kind":"set-constraint","constraint":{
+            "kind":"framed","id":"deep",
+            "source":{"kind":"part","partId":"p00000"},
+            "target":{"kind":"part","partId":"extra"},
+            "relation":{"kind":"offset","offset":{"x":10,"y":0},"rotation":0}
+        }}),
+    )
+    .unwrap_err();
+    assert!(refused.contains("depth exceeds"), "{refused}");
     assert_eq!(snapshot(&mut engine), accepted);
 
-    let undone = request(&mut engine, json!({"kind":"undo","id":"undo"}));
-    assert_eq!(undone["kind"], "scene");
+    let undone = fixture::undo_json(&mut engine).expect("undo");
     assert_eq!(undone["scene"]["revision"], 2);
     assert!(undone["document"].get("hardware").is_none());
 }
@@ -131,33 +131,27 @@ fn refused_deep_open_preserves_the_accepted_document_and_history() {
     let mut engine = CoreEngine::new();
     let mut accepted_document = chain_document(MAX_DEPENDENCY_DEPTH, true);
     accepted_document["revision"] = json!(4);
+    open(&mut engine, &accepted_document).expect("open");
     assert_eq!(
-        open(&mut engine, "open", &accepted_document)["kind"],
-        "scene"
-    );
-    assert_eq!(
-        request(
+        commit(
             &mut engine,
-            json!({
-                "kind":"edit","id":"commit","command":{
-                    "baseRevision":4,"transactionId":"commit","phase":"commit","targetIds":["board"],
-                    "operation":{"kind":"set-wiring-mode","boardId":"board","mode":"direct"}
-                }
-            })
-        )["scene"]["revision"],
+            "commit",
+            4,
+            &["board"],
+            json!({"kind":"set-wiring-mode","boardId":"board","mode":"direct"}),
+        )
+        .expect("commit")["scene"]["revision"],
         5
     );
     let accepted = snapshot(&mut engine);
 
     let mut deep = chain_document(MAX_DEPENDENCY_DEPTH + 1, true);
     deep["revision"] = json!(accepted["revision"]);
-    let refused = open(&mut engine, "deep", &deep);
-    assert_eq!(refused["kind"], "error");
-    assert!(refused["message"].as_str().unwrap().contains("depth"));
+    let refused = open(&mut engine, &deep).unwrap_err();
+    assert!(refused.contains("depth"), "{refused}");
     assert_eq!(snapshot(&mut engine), accepted);
 
-    let undone = request(&mut engine, json!({"kind":"undo","id":"undo"}));
-    assert_eq!(undone["kind"], "scene");
+    let undone = fixture::undo_json(&mut engine).expect("undo");
     assert_eq!(undone["scene"]["revision"], 6);
     assert!(undone["document"].get("hardware").is_none());
 }
@@ -174,11 +168,6 @@ fn cycle_detection_keeps_precedence_over_the_depth_budget() {
         "relation":{"kind":"offset","offset":{"x":10,"y":0},"rotation":0}
     }));
     let mut engine = CoreEngine::new();
-    let reply = open(&mut engine, "cycle", &document);
-    assert_eq!(reply["kind"], "error");
-    assert!(
-        reply["message"].as_str().unwrap().contains("cycle"),
-        "{}",
-        reply["message"]
-    );
+    let error = open(&mut engine, &document).unwrap_err();
+    assert!(error.contains("cycle"), "{error}");
 }
