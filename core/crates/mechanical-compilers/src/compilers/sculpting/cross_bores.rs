@@ -1,4 +1,5 @@
 use super::*;
+use crate::geometry::exact_ring_bounds;
 use crate::geometry2d::contour_bounds;
 use crate::mechanical::rules::effective_wall_thickness;
 /// Cross-bore pilot radius (M2.2 clearance) shared by every side-panel fastener.
@@ -38,21 +39,6 @@ fn orthogonal_side_segments(contours: &[Contour], face: f64, along_x: bool) -> V
         }
     }
     merged
-}
-
-fn exact_ring_bounds(ring: &ExactRing) -> (Vec2, Vec2) {
-    let mut lo = ring.start;
-    let mut hi = ring.start;
-    for seg in &ring.segments {
-        let p = match seg {
-            RingSegment::Line { end } | RingSegment::Arc { end, .. } => *end,
-        };
-        lo.x = lo.x.min(p.x);
-        lo.y = lo.y.min(p.y);
-        hi.x = hi.x.max(p.x);
-        hi.y = hi.y.max(p.y);
-    }
-    (lo, hi)
 }
 
 /// Returns `true` when a candidate horizontal cross-bore stays clear of every
@@ -404,8 +390,8 @@ pub(super) fn apply_side_panel_cross_bores(
 
 #[cfg(test)]
 mod tests {
-    use super::bore_stock_band;
-    use crate::model::{BodyOp, BodyRole, CaseBody, ExactRing};
+    use super::{bore_stock_band, cross_bore_is_clear};
+    use crate::model::{BodyOp, BodyRole, CaseBody, ExactRing, RingSegment, Vec2, Vec3};
 
     fn extrude(id: &str, z_min: f64, z_max: f64) -> BodyOp {
         BodyOp::Extrude {
@@ -457,6 +443,57 @@ mod tests {
             ..CaseBody::default()
         };
         assert_eq!(bore_stock_band(&body), Some((2.0, 10.0)));
+    }
+
+    #[test]
+    fn cross_bore_is_blocked_by_arc_bulge_between_endpoints() {
+        // Bore along +X from (0, 0, 5) with radius 1.1 and depth 2 has
+        // clearance box x in [-0.4, 2.4], y in [-1.5, 1.5], z in [3.5, 6.5].
+        // Both arc endpoints (7, +/-3.464) lie outside that box, but the
+        // 240-degree arc around (5, 0) bulges through (1, 0) inside it.
+        let start = Vec2 {
+            x: 7.0,
+            y: 3.464_101_615_137_754_4,
+        };
+        let ring = ExactRing {
+            start,
+            segments: vec![
+                RingSegment::Arc {
+                    end: Vec2 {
+                        x: 7.0,
+                        y: -start.y,
+                    },
+                    center: Vec2 { x: 5.0, y: 0.0 },
+                    ccw: true,
+                },
+                RingSegment::Line { end: start },
+            ],
+        };
+        let body = CaseBody {
+            ops: vec![BodyOp::SubtractPrism {
+                id: "pocket:0".into(),
+                ring,
+                z_min: 4.0,
+                z_max: 6.0,
+                semantic: None,
+            }],
+            ..CaseBody::default()
+        };
+        assert!(!cross_bore_is_clear(
+            &body,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 5.0
+            },
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0
+            },
+            1.1,
+            2.0,
+        ));
     }
 
     #[test]
