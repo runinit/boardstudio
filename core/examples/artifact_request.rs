@@ -14,6 +14,10 @@ fn error_reply(id: &str, error: ArtifactError) -> String {
     serde_json::to_string(&json!({"kind": "error", "id": id, "error": error})).unwrap()
 }
 
+fn req_str(value: &Value, field: &str) -> Option<String> {
+    value.get(field).and_then(Value::as_str).map(str::to_owned)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -38,11 +42,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
         let reply = match kind {
             "import-footprint" => {
-                let definition_id = value
-                    .get("definitionId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let source = value.get("source").and_then(Value::as_str).unwrap_or("");
+                let Some(definition_id) = req_str(&value, "definitionId") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid definitionId".into())
+                    );
+                    continue;
+                };
+                let Some(source) = req_str(&value, "source") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid source".into())
+                    );
+                    continue;
+                };
+                let definition_id = &definition_id;
+                let source = &source;
                 match artifact::import_footprint(source, definition_id) {
                     Ok(result) => serde_json::to_string(&json!({
                         "kind": "import-footprint",
@@ -54,7 +69,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "extract-mechanical" => {
-                let source = value.get("source").and_then(Value::as_str).unwrap_or("");
+                let Some(source) = req_str(&value, "source") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid source".into())
+                    );
+                    continue;
+                };
+                let source = &source;
                 let mappings: Vec<MechanicalPurposeMapping> = match value.get("mappings") {
                     Some(raw) => match serde_json::from_value(raw.clone()) {
                         Ok(mappings) => mappings,
@@ -63,7 +85,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             continue;
                         }
                     },
-                    None => Vec::new(),
+                    None => {
+                        println!("{}", parse_error_reply(&id, "missing mappings".into()));
+                        continue;
+                    }
                 };
                 let max_deviation_mm = match value.get("maxDeviationMm").and_then(Value::as_f64) {
                     Some(value) => value,
@@ -86,23 +111,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "import-module-board" => {
-                let definition_id = value
-                    .get("definitionId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let name = value.get("name").and_then(Value::as_str).unwrap_or("");
-                let source = value.get("source").and_then(Value::as_str).unwrap_or("");
+                let Some(definition_id) = req_str(&value, "definitionId") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid definitionId".into())
+                    );
+                    continue;
+                };
+                let Some(name) = req_str(&value, "name") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid name".into())
+                    );
+                    continue;
+                };
+                let Some(source) = req_str(&value, "source") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid source".into())
+                    );
+                    continue;
+                };
+                let definition_id = &definition_id;
+                let name = &name;
+                let source = &source;
                 let provenance_value = value.get("provenance").cloned();
-                let family = value
-                    .get("family")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let variant = value
-                    .get("variant")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
+                let Some(family) = req_str(&value, "family") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid family".into())
+                    );
+                    continue;
+                };
+                let Some(variant) = req_str(&value, "variant") else {
+                    println!(
+                        "{}",
+                        parse_error_reply(&id, "missing or invalid variant".into())
+                    );
+                    continue;
+                };
                 let repair: Option<ModuleCircuitRepair> = match value.get("repair") {
                     None | Some(Value::Null) => None,
                     Some(raw) => match serde_json::from_value(raw.clone()) {

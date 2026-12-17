@@ -50,6 +50,23 @@ fn swing_origin_changes_only_the_origin_and_swing_reset_restores_poses() {
 }
 
 #[test]
+fn splay_origin_reports_the_matrix_and_every_member_including_unmoved_columns() {
+    let (mut engine, _, doc) = fixture(3, 3);
+    let operation: EditOperation = serde_json::from_value(serde_json::json!(
+        {"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin","world":{"x":5.0,"y":-12.0}}})).unwrap();
+    let (scene, _) = commit_edit(&mut engine, &doc, operation);
+    // The golden transcript pinned this reporting set: a column-1 splay origin
+    // reports the matrix and all members, even columns whose geometry stays.
+    let mut expected = vec!["main".to_owned()];
+    for row in 0..3 {
+        for column in 0..3 {
+            expected.push(member("main", row, column));
+        }
+    }
+    assert_eq!(scene.changed_ids, expected);
+}
+
+#[test]
 fn relative_origin_field_holds_keys_by_writing_only_the_nearest_steps() {
     let (mut engine, _, doc) = fixture(3, 3);
     let mut matrix = doc.matrices[0].clone();
