@@ -32,7 +32,7 @@ pub enum SetupIntent {
     ReversibleLayout(bool),
 }
 
-/// The reviewed `LinkMirrorPair` payload for a setup-established mechanical pair.
+/// The `MirrorPairLink` payload for a topology-established mechanical pair.
 ///
 /// This is the pair data the proposal returns so the Case adapter can submit one typed edit
 /// and the Session settles the complete pair with one Undo step. The persisted pair
@@ -559,7 +559,7 @@ fn eligible_halves(
     })
 }
 
-/// The typed `LinkMirrorPair` payload for two eligible halves, or `None`.
+/// The typed `MirrorPairLink` payload for two eligible halves, or `None`.
 ///
 /// A target is ineligible (and proposes nothing) when the halves are the same or
 /// missing instance, an instance is already owned by a pair, an instance's board is

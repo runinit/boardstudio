@@ -12,16 +12,6 @@ from urllib.request import urlopen
 drag = importlib.import_module("run-drag-browser")
 
 
-
-
-
-
-
-
-
-
-
-
 def _eval_dispatch(*rules, default=True):
     """Build an evaluate() side_effect from ordered (predicate, result) rules.
 
@@ -559,8 +549,76 @@ class DragBrowserTests(unittest.TestCase):
             stuck.restore_project(target, max_undos=2)
         self.assertEqual(stuck.undo.call_count, 2)
 
+    def test_idle_handles_hidden_fails_closed_on_visible_handle_or_probe_error(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(return_value=[])
+        with contextlib.redirect_stdout(io.StringIO()):
+            smoke.assert_idle_handles_hidden("with magnetic rails outside edit mode")
+        _, prefixes, exact_ids = smoke.evaluate.call_args.args
+        self.assertEqual(prefixes, ["gasket-handle:", "case-mount:", "mag-rail-handle:"])
+        self.assertEqual(exact_ids, ["case-battery", "case-battery-rotate"])
 
+        for bad_return in (["mag-rail-handle:rail-1"], None):
+            with self.subTest(bad_return=bad_return):
+                failing = drag.Smoke(Mock())
+                failing.evaluate = Mock(return_value=bad_return)
+                with self.assertRaisesRegex(RuntimeError, "hidden edit handles"):
+                    failing.assert_idle_handles_hidden()
 
+    def test_magnetic_escape_aborts_before_sending_escape_when_orbit_does_not_move(self):
+        smoke = drag.Smoke(Mock())
+        smoke._prepare_magnetic_rails = Mock()
+        smoke.assert_idle_handles_hidden = Mock()
+        smoke.project = Mock(return_value={"revision": 1})
+        smoke._edit_magnetic_rails = Mock()
+        smoke.exact_geometry_ready = Mock(return_value=True)
+        smoke.case_canvas_rect = Mock(return_value={"left": 0, "top": 0, "width": 400, "height": 300})
+        smoke.case_live_state = Mock(return_value={"cameraPose": [1.0, 2.0, 3.0, 0.0, 0.0, 0.0]})
+        smoke.placement_open = Mock()
+        smoke.require_placement_slice = Mock()
+        smoke.case_handle_point = Mock(return_value=None)
+        smoke.evaluate = Mock(return_value=True)
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(drag, "key", wraps=drag.key) as key:
+            with self.assertRaisesRegex(RuntimeError, "orbit did not move"):
+                smoke.case_magnetic_tour()
+            key.assert_not_called()
+
+    def test_case_socket_tour_fails_closed_on_stuck_socket_and_missing_cards(self):
+        rows_before = {"revision": 1, "parts": [{"id": "mcu-1", "properties": {}}]}
+        stuck = drag.Smoke(Mock())
+        stuck.open_openings_section = Mock()
+        stuck.project = Mock(return_value=rows_before)
+        stuck.mounting_card_count = Mock(return_value=1)
+        stuck.evaluate = Mock(return_value="MCU mounting")
+        stuck.select_text = Mock(return_value="Library default · direct")
+        stuck.select_option = Mock()
+        stuck.persisted_after = Mock(return_value=rows_before)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "exactly one part socket"):
+            stuck.case_socket_tour()
+
+        tour_before = {"revision": 1, "parts": []}
+        no_cards = drag.Smoke(Mock())
+        no_cards.open_openings_section = Mock()
+        no_cards.project = Mock(return_value=tour_before)
+        no_cards.mounting_card_count = Mock(return_value=0)
+        no_cards.add_controller_via_catalog = Mock(return_value="mcu-1")
+        no_cards.open_workspace = Mock()
+        no_cards.evaluate = Mock(side_effect=_eval_dispatch(
+            (_has("querySelector('h3')"), "MCU mounting"),
+            (_has("querySelector('p.od-hint')"), "Place a controller to configure mounting"),
+            default=True,
+        ))
+        orig_wait_for = drag.wait_for
+
+        def fast_timeout_wait_for(fn, desc, timeout=10):
+            return orig_wait_for(fn, desc, min(timeout, 0.05))
+
+        with patch.object(drag, "wait_for", side_effect=fast_timeout_wait_for), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "cards after controller placement"):
+            no_cards.case_socket_tour()
+        no_cards.add_controller_via_catalog.assert_called_once_with()
 
     def test_controller_fixture_part_helpers(self):
         self.assertEqual(drag.part_ids_of({}), set())
