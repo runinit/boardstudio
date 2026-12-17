@@ -2485,6 +2485,15 @@ fn overlap_edge_clearance_blocks_pockets_undercutting_the_skirt_seat() {
     );
     assert!(blocked.generation_blocked);
     assert!(battery_pocket(body(&blocked, "bottom")).is_none());
+    // The battery fit that live placement also solves reports the blocker
+    // first (battery-only targets); sculpting does not add a second copy.
+    let skirt: Vec<_> = blocked
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.id == "mechanical:battery-pocket-skirt-clearance")
+        .collect();
+    assert_eq!(skirt.len(), 1, "{skirt:?}");
+    assert_eq!(skirt[0].target_ids, vec!["battery".to_owned()], "{skirt:?}");
 
     let mut clear = overlap_two_piece_doc(0.0);
     near_edge(&mut clear);

@@ -1,6 +1,5 @@
 //! Closure-style feature builders: screw-land and magnetic-closure features.
 use super::super::shared::*;
-use super::constants::*;
 use super::envelope::{InternalEnvelope, closure_land};
 use super::state::InternalGasket;
 use crate::compilers::shared::CompiledEnclosure;

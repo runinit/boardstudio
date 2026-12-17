@@ -2258,7 +2258,18 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
         .map(|closure| &closure.mount)
         .expect("resolved magnet")
         .clone();
-    let off_perimeter = v(mount.at.x + 0.35, mount.at.y + 0.35);
+    let site = evaluator
+        .snapshot
+        .closure_sites
+        .iter()
+        .min_by(|a, b| {
+            crate::geometry2d::distance(a.center, mount.at)
+                .total_cmp(&crate::geometry2d::distance(b.center, mount.at))
+        })
+        .expect("magnet site")
+        .clone();
+    // Inside the case ring the resolver rejects a magnet outright.
+    let off_perimeter = add(site.center, scale(site.normal, -10.0));
     let off_item = closure_at(&mount, off_perimeter);
     draft.place(off_item.clone());
     let off_eval = evaluator.evaluate_item(&draft, &off_item);
@@ -2268,6 +2279,21 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
             && o.kind == PlacementObstacleKind::CaseWall),
         "off-perimeter discrete magnet must report magnet-site obstacle: {:?}",
         off_eval.obstacles
+    );
+    // A radial shift outboard of the track (a diameter or clearance edit
+    // moves the track) stays inside the published band: the resolver
+    // re-centers the magnet, so live placement must not flag it.
+    let shifted = add(site.center, scale(site.normal, 1.5));
+    let shifted_item = closure_at(&mount, shifted);
+    draft.place(shifted_item.clone());
+    let shifted_eval = evaluator.evaluate_item(&draft, &shifted_item);
+    assert!(
+        shifted_eval
+            .obstacles
+            .iter()
+            .all(|o| o.blocker_id != BLOCKER_CLOSURE_SITE),
+        "a radially shifted magnet is within the compiler's band: {:?}",
+        shifted_eval.obstacles
     );
 
     let snapped = evaluator
@@ -2285,28 +2311,45 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
         snapped_eval.obstacles
     );
 
-    // Confirm the snapped closure position compiles without rejection.
-    let (mut document, contours) = magnetic_document(magnets_spec());
-    let config = document.mechanical.as_mut().unwrap();
-    config.closure_mounts = Some(
-        assembly
-            .suggested_mounts
-            .iter()
-            .map(|m| {
-                let mut closure = m.clone();
-                if closure.mount.id == mount.id {
-                    closure.mount.at = snapped;
-                }
-                closure
-            })
-            .collect(),
-    );
-    let recompiled = crate::mechanical::resolve(&document, &contours);
-    assert!(
-        !recompiled.generation_blocked,
-        "{:?}",
-        recompiled.diagnostics
-    );
+    // Both the snapped and the radially shifted positions compile, and the
+    // shifted magnet is re-centered onto its track.
+    for at in [snapped, shifted] {
+        let (mut document, contours) = magnetic_document(magnets_spec());
+        let config = document.mechanical.as_mut().unwrap();
+        config.closure_mounts = Some(
+            assembly
+                .suggested_mounts
+                .iter()
+                .map(|m| {
+                    let mut closure = m.clone();
+                    if closure.mount.id == mount.id {
+                        closure.mount.at = at;
+                    }
+                    closure
+                })
+                .collect(),
+        );
+        let recompiled = crate::mechanical::resolve(&document, &contours);
+        assert!(
+            !recompiled.generation_blocked,
+            "{at:?}: {:?}",
+            recompiled.diagnostics
+        );
+        if at == shifted {
+            let resolved = recompiled
+                .suggested_mounts
+                .iter()
+                .find(|closure| closure.mount.id == mount.id)
+                .expect("resolved magnet");
+            let (normal, _) = ClosureSiteTolerance::offsets(
+                site.center,
+                site.normal,
+                site.tangent,
+                resolved.mount.at,
+            );
+            assert!(normal.abs() < 1e-6, "{at:?} resolved off track by {normal}");
+        }
+    }
 }
 
 #[test]

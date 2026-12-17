@@ -16,10 +16,5 @@ pub(super) const OFFSET_GRID_ALLOWANCE: f64 = 0.002;
 // O-ring cord bites the carrier edge by this radial interference per side
 // (plan §2.9: 0.25–0.40 mm/side).
 pub(super) const O_RING_INTERFERENCE_MM: f64 = 0.3;
-// Magnet pocket diametral glue/fit allowance (plan §3.4: Ø3.1 pockets for
-// Ø3 mm magnets).
-pub(super) const MAGNET_POCKET_ALLOWANCE_MM: f64 = 0.1;
-// Minimum solid wall around a magnet pocket and blind roof over one.
-pub(super) const MAGNET_MIN_WALL_MM: f64 = 1.0;
 // Floor hard-stop boss footprint diameter.
 pub(super) const HARD_STOP_DIAMETER_MM: f64 = 6.0;

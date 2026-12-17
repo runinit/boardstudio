@@ -176,6 +176,49 @@ pub struct MechanicalClosureSite {
     pub center: Vec2,
     pub tangent: Vec2,
     pub normal: Vec2,
+    /// Band within which the compiler matches a saved closure to this site.
+    pub tolerance: ClosureSiteTolerance,
+}
+
+/// Saved-closure match band around a closure site, owned by the gasket
+/// compiler and shared with live placement. Normal offsets are signed
+/// (positive = outboard along the site normal).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosureSiteTolerance {
+    pub inboard_mm: f64,
+    pub outboard_mm: f64,
+    pub along_mm: f64,
+}
+
+impl ClosureSiteTolerance {
+    /// Screws stay at their authored position: only grid noise is accepted.
+    pub const EXACT: Self = Self {
+        inboard_mm: 1e-2,
+        outboard_mm: 1e-2,
+        along_mm: 0.51,
+    };
+
+    /// Signed normal and along-track offsets of `at` from a site frame.
+    pub fn offsets(center: Vec2, normal: Vec2, tangent: Vec2, at: Vec2) -> (f64, f64) {
+        let (dx, dy) = (at.x - center.x, at.y - center.y);
+        (
+            dx * normal.x + dy * normal.y,
+            dx * tangent.x + dy * tangent.y,
+        )
+    }
+
+    /// Distance outside the band; `0.0` when the offsets match.
+    pub fn deficit(&self, normal: f64, along: f64) -> f64 {
+        let normal_excess = if normal >= 0.0 {
+            normal - self.outboard_mm
+        } else {
+            -normal - self.inboard_mm
+        };
+        normal_excess
+            .max(0.0)
+            .hypot((along.abs() - self.along_mm).max(0.0))
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]

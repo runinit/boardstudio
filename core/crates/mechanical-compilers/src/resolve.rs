@@ -539,6 +539,24 @@ fn check_mounts_clearances_and_bosses(
                         vec!["battery".into()],
                     );
                 }
+                BatteryBlockReason::PocketSkirtClearance { edge_clearance_mm } => {
+                    issue_unique(
+                        "battery-pocket-skirt-clearance",
+                        &format!(
+                            "The recessed battery pocket breaks the {edge_clearance_mm:.2} mm overlap edge clearance to the shell wall; narrow the cell or move it inward. The pocket was not cut."
+                        ),
+                        vec!["battery".into()],
+                    );
+                }
+                BatteryBlockReason::PocketHardware { part_id, volume_id } => {
+                    issue_unique(
+                        "battery-under-controller-pocket",
+                        &format!(
+                            "The recessed battery pocket would break into socket hardware '{volume_id}' under controller {part_id:?}; route the cable exit through the corridor open ends. The pocket was not cut."
+                        ),
+                        vec!["battery".into(), part_id.clone()],
+                    );
+                }
                 _ => {}
             }
         }

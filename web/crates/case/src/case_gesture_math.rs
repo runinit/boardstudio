@@ -8,7 +8,6 @@ use boardstudio_core_mechanical::mechanical::gasket::{
     StraightRailRun, apply_rail_pose, current_straight_rail_run, rail_channel_offset,
     straight_rail_runs,
 };
-use boardstudio_core_mechanical::mechanical::keepouts::edge_distance;
 use boardstudio_core_mechanical::mechanical::rules::{
     GASKET_SUPPORT_LENGTH_STEP_MM, is_standard_gasket_support_length,
 };
@@ -18,7 +17,7 @@ use boardstudio_core_mechanical::mechanical::{
 };
 use boardstudio_model::model::{
     Contour, MAX_COORDINATE_MM, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack,
-    Mount, MountKind, ResolvedMagneticRail, Vec2, normalize_battery_angle_deg, polygon_contains,
+    ResolvedMagneticRail, Vec2, normalize_battery_angle_deg,
 };
 use std::collections::BTreeMap;
 
@@ -171,63 +170,6 @@ pub fn project_gasket(
     Some(next)
 }
 
-/// Move one mount when the point respects the case edge, openings, and peers.
-pub fn move_case_mount(
-    point: Vec2,
-    id: &str,
-    mounts: &[Mount],
-    constraints: &MountMoveConstraints,
-) -> Option<Vec<Mount>> {
-    if !point.x.is_finite() || !point.y.is_finite() {
-        return None;
-    }
-    let original = mounts.iter().find(|mount| mount.id == id)?;
-    let radius = mount_radius(original);
-    let margin = radius + 0.5;
-    if !radius.is_finite() || radius <= 0.0 {
-        return None;
-    }
-    if !constraints
-        .outer
-        .iter()
-        .any(|outer| polygon_contains(outer, point) && edge_distance(outer, point) >= margin)
-    {
-        return None;
-    }
-    if constraints
-        .holes
-        .iter()
-        .any(|hole| polygon_contains(hole, point) || edge_distance(hole, point) < margin)
-    {
-        return None;
-    }
-    if mounts.iter().any(|other| {
-        if other.id == id {
-            return false;
-        }
-        let other_radius = mount_radius(other);
-        !other_radius.is_finite()
-            || other_radius <= 0.0
-            || (point.x - other.at.x).hypot(point.y - other.at.y) < radius + other_radius + 0.5
-    }) {
-        return None;
-    }
-    Some(
-        mounts
-            .iter()
-            .map(|mount| {
-                if mount.id == id {
-                    let mut moved = mount.clone();
-                    moved.at = point;
-                    moved
-                } else {
-                    mount.clone()
-                }
-            })
-            .collect(),
-    )
-}
-
 /// Whether the cell-and-cable keepout stays inside the case material and clear
 /// of every opening, using Core's exact polygon overlay rather than a
 /// vertex-only containment test (an edge can cross the case rim or a slot
@@ -327,15 +269,6 @@ pub fn rotate_battery_with_plane(
         .filter(|rotated| battery_fits_constraints(rotated, sloped, constraints))
 }
 
-/// Mount keep-out radius from its kind and diameters.
-pub fn mount_radius(mount: &Mount) -> f64 {
-    if mount.kind == MountKind::Boss {
-        mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
-    } else {
-        mount.hole_diameter / 2.0
-    }
-}
-
 /// Move one magnetic rail along straight perimeter runs, clamping ends away from
 /// corners and updating `anchor`, `at`, `channel_center`, `tangent`, `normal`,
 /// and `disc_centers`.
@@ -429,7 +362,7 @@ pub fn resize_magnetic_rail(
 mod tests {
     use super::*;
     use boardstudio_core_mechanical::mechanical::gasket::magnetic_rail_disc_centers;
-    use boardstudio_model::model::{MagneticRailProfile, Mount, MountKind, Vec2};
+    use boardstudio_model::model::{MagneticRailProfile, Vec2};
 
     fn outer() -> Vec<Vec2> {
         vec![
@@ -445,69 +378,6 @@ mod tests {
             outer: vec![outer()],
             holes: vec![],
         }
-    }
-
-    fn mount(id: &str, x: f64, y: f64) -> Mount {
-        Mount {
-            id: id.into(),
-            at: Vec2 { x, y },
-            kind: MountKind::Boss,
-            hole_diameter: 2.0,
-            boss_diameter: Some(4.0),
-            height: Some(5.0),
-        }
-    }
-
-    #[test]
-    fn valid_mount_move_updates_only_the_dragged_mount() {
-        let mounts = vec![mount("mount-1", 20.0, 20.0), mount("mount-2", 80.0, 80.0)];
-        let moved = move_case_mount(
-            Vec2 { x: 30.0, y: 30.0 },
-            "mount-1",
-            &mounts,
-            &constraints(),
-        )
-        .expect("interior point respects the edge");
-        assert_eq!(moved[0].at, Vec2 { x: 30.0, y: 30.0 });
-        assert_eq!(moved[1].at, Vec2 { x: 80.0, y: 80.0 });
-    }
-
-    #[test]
-    fn mount_move_rejects_outside_collisions_and_nonfinite_points() {
-        let mounts = vec![mount("mount-1", 20.0, 20.0), mount("mount-2", 30.0, 30.0)];
-        // Outside the 100x100 outer contour.
-        assert!(
-            move_case_mount(
-                Vec2 { x: 200.0, y: 200.0 },
-                "mount-1",
-                &mounts,
-                &constraints()
-            )
-            .is_none()
-        );
-        // Overlapping the peer mount (radius 2 + 2 + 0.5 keep-out).
-        assert!(
-            move_case_mount(
-                Vec2 { x: 31.0, y: 30.0 },
-                "mount-1",
-                &mounts,
-                &constraints()
-            )
-            .is_none()
-        );
-        // Non-finite drag points never move.
-        assert!(
-            move_case_mount(
-                Vec2 {
-                    x: f64::NAN,
-                    y: 30.0
-                },
-                "mount-1",
-                &mounts,
-                &constraints()
-            )
-            .is_none()
-        );
     }
 
     fn battery() -> MechanicalBattery {

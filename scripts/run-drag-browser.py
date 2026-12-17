@@ -1184,8 +1184,8 @@ class Smoke:
         mount_handle = self.case_handle_point(f"case-mount:suspension/{mount_id}")
         self.arm_case_live()
         # End the mount tour slightly shifted inside the valid board region so
-        # move_case_mount accepts the drop while the tour still proves live
-        # amber/red highlights against switches and walls.
+        # the drop can clear while the tour still proves live amber/red
+        # highlights against switches and walls.
         mount_tour = tour + [(mount_handle["x"] + 8, mount_handle["y"] + 4)]
         samples = self.drag_legs((mount_handle["x"], mount_handle["y"]), mount_tour, steps=3)
         state = self.case_live_state()

@@ -5,7 +5,10 @@ use super::{
     dfm,
     keepouts::{Keepout, KeepoutKind, KeepoutMap},
     rules::{GasketFoam, GasketSettings, GasketSpec},
-    tilt::{ResolvedUnderside, SlopedUnderside, supports_solid_battery_pocket},
+    tilt::{
+        ResolvedUnderside, SlopedUnderside, overlap_spec_for_architecture,
+        pocket_clears_overlap_skirt, supports_solid_battery_pocket,
+    },
 };
 use crate::{
     geometry::{
@@ -420,6 +423,16 @@ pub enum BatteryBlockReason {
         required_mm: f64,
     },
     InvalidDatums,
+    /// The recessed pocket breaks the overlap skirt's edge-clearance web to
+    /// the shell wall.
+    PocketSkirtClearance {
+        edge_clearance_mm: f64,
+    },
+    /// The recessed pocket breaks into socket hardware under a controller.
+    PocketHardware {
+        part_id: String,
+        volume_id: String,
+    },
     ClosureReach(String),
     SandwichLayer(String),
     /// Solid sandwich layer collides with PCB or components rather than the battery itself.
@@ -795,11 +808,22 @@ pub fn recessed_cnc_pocket_for_fit(
     battery: &MechanicalBattery,
     fit: &BatteryFitResult,
 ) -> Option<(ExactRing, Vec<Vec2>, (f64, f64))> {
+    dfm::cavity_corner_radius(config, "bottom", fit.floor_z - fit.datums.battery_z)?;
+    recessed_pocket_for_fit(config, outer_contours, battery, fit)
+}
+
+/// Returns `(ring, sampled_points, (battery_z, floor_z))` of the pocket the
+/// sculpting pass cuts when `fit` recesses the cell.
+pub fn recessed_pocket_for_fit(
+    config: &MechanicalConfiguration,
+    outer_contours: &[Contour],
+    battery: &MechanicalBattery,
+    fit: &BatteryFitResult,
+) -> Option<(ExactRing, Vec<Vec2>, (f64, f64))> {
     if !fit.is_recessed() || fit.floor_z <= fit.datums.battery_z + 1e-6 {
         return None;
     }
     let depth = fit.floor_z - fit.datums.battery_z;
-    dfm::cavity_corner_radius(config, "bottom", depth)?;
     let slope = fit
         .sloped
         .then(|| {
@@ -941,47 +965,87 @@ pub fn flat_floor_badge_conflicts(
     conflicts
 }
 
-/// Validates a recessed CNC cutter pocket boundary against enclosure boundaries and
-/// mounts/closures using exact arc geometry so cutter expansion cannot bypass checks.
-#[allow(clippy::too_many_arguments)]
-pub fn check_recessed_pocket_access(
+/// What a recessed battery pocket boundary is checked against, shared by
+/// battery placement ([`solve_battery_fit`]) and the sculpting pass that cuts
+/// the pocket into `body_id`.
+pub struct PocketCheckInputs<'a> {
+    pub config: &'a MechanicalConfiguration,
+    pub body_id: &'a str,
+    pub board_contours: &'a [Contour],
+    pub base_board_contours: Option<&'a [Contour]>,
+    pub shell_contours: &'a [Contour],
+    pub mounts: &'a [Mount],
+    pub closure_mounts: &'a [Mount],
+    pub gasket_mode: bool,
+}
+
+impl<'a> BatteryFitContext<'a> {
+    fn pocket_inputs(&self) -> PocketCheckInputs<'a> {
+        PocketCheckInputs {
+            config: self.config,
+            body_id: "bottom",
+            board_contours: self.board_contours,
+            base_board_contours: self.base_board_contours,
+            shell_contours: self.outer_contours,
+            mounts: self.mounts,
+            closure_mounts: self.closure_mounts,
+            gasket_mode: self.gasket_mode,
+        }
+    }
+}
+
+/// Every case rule a recessed pocket of `depth_mm` must satisfy: a CNC
+/// cutter-filleted boundary stays inside the enclosure outlines and clear of
+/// mounts/closures (exact arcs, so cutter expansion cannot bypass the check),
+/// and an overlap skirt keeps its edge-clearance web to the shell wall.
+pub fn recessed_pocket_blockers(
+    inputs: &PocketCheckInputs<'_>,
     pocket_ring: &ExactRing,
     pocket_pts: &[Vec2],
-    board_contours: &[Contour],
-    base_board_contours: Option<&[Contour]>,
-    outer_contours: &[Contour],
-    mounts: &[Mount],
-    closure_mounts: &[Mount],
-    gasket_mode: bool,
+    depth_mm: f64,
     findings: &mut Vec<BatteryFitFinding>,
 ) {
     if pocket_ring.segments.is_empty() || pocket_pts.len() < 3 {
         return;
     }
-    let boundary_breach = !exact_ring_within_contours(pocket_ring, pocket_pts, board_contours)
-        || (gasket_mode
-            && base_board_contours
-                .is_some_and(|base| !exact_ring_within_contours(pocket_ring, pocket_pts, base)))
-        || (!outer_contours.is_empty()
-            && !exact_ring_within_contours(pocket_ring, pocket_pts, outer_contours));
-    if boundary_breach
-        && !findings.iter().any(|f| {
-            matches!(
-                f.reason,
-                BatteryBlockReason::CableContainment | BatteryBlockReason::PocketContainment
-            )
-        })
-    {
-        findings.push(BatteryBlockReason::PocketContainment.into());
-    }
-    for m in mounts.iter().chain(closure_mounts) {
-        if mount_hits_exact_ring(pocket_ring, m)
-            && !findings
-                .iter()
-                .any(|f| matches!(&f.reason, BatteryBlockReason::MountOverlap(id) if id == &m.id))
+    if dfm::cavity_corner_radius(inputs.config, inputs.body_id, depth_mm).is_some() {
+        let boundary_breach =
+            !exact_ring_within_contours(pocket_ring, pocket_pts, inputs.board_contours)
+                || (inputs.gasket_mode
+                    && inputs.base_board_contours.is_some_and(|base| {
+                        !exact_ring_within_contours(pocket_ring, pocket_pts, base)
+                    }))
+                || (!inputs.shell_contours.is_empty()
+                    && !exact_ring_within_contours(pocket_ring, pocket_pts, inputs.shell_contours));
+        if boundary_breach
+            && !findings.iter().any(|f| {
+                matches!(
+                    f.reason,
+                    BatteryBlockReason::CableContainment | BatteryBlockReason::PocketContainment
+                )
+            })
         {
-            findings.push(BatteryBlockReason::MountOverlap(m.id.clone()).into());
+            findings.push(BatteryBlockReason::PocketContainment.into());
         }
+        for m in inputs.mounts.iter().chain(inputs.closure_mounts) {
+            if mount_hits_exact_ring(pocket_ring, m)
+                && !findings.iter().any(
+                    |f| matches!(&f.reason, BatteryBlockReason::MountOverlap(id) if id == &m.id),
+                )
+            {
+                findings.push(BatteryBlockReason::MountOverlap(m.id.clone()).into());
+            }
+        }
+    }
+    if let Some(overlap) = overlap_spec_for_architecture(&inputs.config.architecture)
+        && !pocket_clears_overlap_skirt(pocket_pts, inputs.shell_contours, &overlap)
+    {
+        findings.push(
+            BatteryBlockReason::PocketSkirtClearance {
+                edge_clearance_mm: overlap.edge_clearance_mm.max(0.0),
+            }
+            .into(),
+        );
     }
 }
 
@@ -1002,6 +1066,48 @@ fn pocket_geometry(
         slope,
         d.floor_z - d.battery_z,
     )
+}
+
+fn frame_center(ctx: &BatteryFitContext<'_>) -> Vec2 {
+    let (lo, hi) = ctx
+        .frame_bounds
+        .unwrap_or_else(|| contour_bounds(ctx.outer_contours));
+    Vec2 {
+        x: (lo.x + hi.x) / 2.0,
+        y: (lo.y + hi.y) / 2.0,
+    }
+}
+
+/// Weight-bay conflicts of a pocket ring, kept by `keep`, as fit findings.
+fn push_weight_conflicts(
+    ctx: &BatteryFitContext<'_>,
+    d: &EnclosureDatums,
+    pocket_ring: &ExactRing,
+    findings: &mut Vec<BatteryFitFinding>,
+    keep: impl Fn(&FlatFloorWeightConflict) -> bool,
+) {
+    for conflict in flat_floor_weight_conflicts(
+        ctx.config,
+        d,
+        pocket_ring,
+        frame_center(ctx),
+        ctx.outer_contours,
+        ctx.min_pocket_floor_mm,
+    )
+    .into_iter()
+    .filter(|conflict| keep(conflict))
+    {
+        findings.push(
+            BatteryBlockReason::WeightOverlap {
+                weight_id: conflict.weight_id,
+                exposed: conflict.exposed,
+                fastener_overlap: conflict.fastener_overlap,
+                remaining_web_mm: conflict.remaining_web_mm,
+                required_mm: conflict.required_mm,
+            }
+            .into(),
+        );
+    }
 }
 
 struct WedgeSolve {
@@ -1044,18 +1150,16 @@ fn wedge(
     let mut pose = None;
     let mut pocket_floor_stock_mm = None;
     if let Some((b, (ring, p))) = pocket {
-        if dfm::cavity_corner_radius(ctx.config, "bottom", d.floor_z - d.battery_z).is_some() {
-            check_recessed_pocket_access(
-                &ring,
-                &p,
-                ctx.board_contours,
-                ctx.base_board_contours,
-                ctx.outer_contours,
-                ctx.mounts,
-                ctx.closure_mounts,
-                ctx.gasket_mode,
-                findings,
-            );
+        recessed_pocket_blockers(
+            &ctx.pocket_inputs(),
+            &ring,
+            &p,
+            d.floor_z - d.battery_z,
+            findings,
+        );
+        if d.battery_sloped {
+            // A sloped pocket cannot be cut around an internal weight bay.
+            push_weight_conflicts(ctx, d, &ring, findings, |conflict| !conflict.exposed);
         }
         let stock = if d.battery_sloped {
             let cap =
@@ -1299,57 +1403,23 @@ pub fn solve_battery_fit(
                 .into(),
             );
         }
-        let needs_cnc_check =
-            dfm::cavity_corner_radius(c, "bottom", d.floor_z - d.battery_z).is_some();
-        if needs_cnc_check || !c.attachments.weights.is_empty() || !c.attachments.badges.is_empty()
+        let depth = d.floor_z - d.battery_z;
+        if dfm::cavity_corner_radius(c, "bottom", depth).is_some()
+            || overlap_spec_for_architecture(&c.architecture).is_some()
+            || !c.attachments.weights.is_empty()
+            || !c.attachments.badges.is_empty()
         {
-            let (pocket_ring, pocket_pts) = build_battery_pocket_geometry(
-                c,
-                "bottom",
-                ctx.outer_contours,
-                b,
-                None,
-                d.floor_z - d.battery_z,
-            );
-            if needs_cnc_check {
-                check_recessed_pocket_access(
-                    &pocket_ring,
-                    &pocket_pts,
-                    ctx.board_contours,
-                    ctx.base_board_contours,
-                    ctx.outer_contours,
-                    ctx.mounts,
-                    ctx.closure_mounts,
-                    ctx.gasket_mode,
-                    &mut findings,
-                );
-            }
-            let (lo, hi) = ctx
-                .frame_bounds
-                .unwrap_or_else(|| contour_bounds(ctx.outer_contours));
-            let frame_center = Vec2 {
-                x: (lo.x + hi.x) / 2.0,
-                y: (lo.y + hi.y) / 2.0,
-            };
-            for conflict in flat_floor_weight_conflicts(
-                c,
-                &d,
+            let (pocket_ring, pocket_pts) =
+                build_battery_pocket_geometry(c, "bottom", ctx.outer_contours, b, None, depth);
+            recessed_pocket_blockers(
+                &ctx.pocket_inputs(),
                 &pocket_ring,
-                frame_center,
-                ctx.outer_contours,
-                ctx.min_pocket_floor_mm,
-            ) {
-                findings.push(
-                    BatteryBlockReason::WeightOverlap {
-                        weight_id: conflict.weight_id,
-                        exposed: conflict.exposed,
-                        fastener_overlap: conflict.fastener_overlap,
-                        remaining_web_mm: conflict.remaining_web_mm,
-                        required_mm: conflict.required_mm,
-                    }
-                    .into(),
-                );
-            }
+                &pocket_pts,
+                depth,
+                &mut findings,
+            );
+            push_weight_conflicts(ctx, &d, &pocket_ring, &mut findings, |_| true);
+            let frame_center = frame_center(ctx);
             for conflict in flat_floor_badge_conflicts(
                 c,
                 &d,

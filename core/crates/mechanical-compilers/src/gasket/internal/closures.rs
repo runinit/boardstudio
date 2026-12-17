@@ -10,7 +10,7 @@ use super::validation::remaining_wall;
 use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{
     aabbs_overlap, add, overlaps, points_bounds, polygon_within_contours as contained,
-    regular_polygon, scale, sub,
+    regular_polygon, scale,
 };
 use crate::model::*;
 
@@ -47,11 +47,10 @@ struct ClosureSitePolicy<'a> {
     clear_extra: f64,
     /// Every saved closure stays fixed to its authored position.
     all_saved_fixed: bool,
-    /// Reject mounts that sit inside the case ring instead of outboard of it.
-    outboard_check: bool,
-    /// Normal-error limit for matching a saved mount to a site (tighter for
-    /// screws, a radial shift for magnets).
-    max_normal_err: f64,
+    /// Band for matching a saved mount to a site, published with every site
+    /// so live placement applies the same rule: exact for screws, a radial
+    /// shift outboard of the case ring for magnets.
+    site_tolerance: ClosureSiteTolerance,
     /// Pick the nearest matching site instead of the first one.
     pick_closest_match: bool,
     /// Stop after placing fixed saved closures (screws keep their exact set).
@@ -194,10 +193,11 @@ impl InternalGasket<'_> {
         c: &Candidate,
         policy: &ClosureSitePolicy<'_>,
     ) -> Result<(f64, f64, Candidate), ClosureMismatch> {
-        let delta = sub(mount.at, (policy.center)(c));
-        let normal_err = (delta.x * c.normal.x + delta.y * c.normal.y).abs();
-        let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
+        let center = (policy.center)(c);
+        let (normal, along) = ClosureSiteTolerance::offsets(center, c.normal, c.tangent, mount.at);
+        let normal_err = normal.abs();
         let along_abs = along.abs();
+        let tolerance = policy.site_tolerance;
         let fail = |stage: u8, detail: String| {
             Err(ClosureMismatch {
                 stage,
@@ -206,30 +206,33 @@ impl InternalGasket<'_> {
                 detail,
             })
         };
-        if policy.outboard_check {
-            let from_ring = sub(mount.at, c.at);
-            if from_ring.x * c.normal.x + from_ring.y * c.normal.y <= 0. {
+        if tolerance.deficit(normal, 0.0) > 0. {
+            if policy.kind != ClosureMountKind::Magnet {
+                return fail(
+                    1,
+                    format!("the mount is {normal_err:.2} mm off the closure track"),
+                );
+            }
+            let ring_offset = (center.x - c.at.x) * c.normal.x + (center.y - c.at.y) * c.normal.y;
+            if normal <= -ring_offset {
                 return fail(
                     0,
                     "the mount lies inside the case ring instead of outboard of it".into(),
                 );
             }
-            if normal_err > policy.max_normal_err {
-                return fail(
-                    1,
-                    format!(
-                        "the mount is {normal_err:.1} mm off the magnet track (limit {:.1} mm)",
-                        policy.max_normal_err
-                    ),
-                );
-            }
-        } else if normal_err > policy.max_normal_err {
+            let limit = if normal >= 0. {
+                tolerance.outboard_mm
+            } else {
+                tolerance.inboard_mm
+            };
             return fail(
                 1,
-                format!("the mount is {normal_err:.2} mm off the closure track"),
+                format!(
+                    "the mount is {normal_err:.1} mm off the magnet track (limit {limit:.1} mm)"
+                ),
             );
         }
-        if along_abs > 0.51 {
+        if along_abs > tolerance.along_mm {
             return fail(
                 2,
                 format!(
@@ -504,6 +507,7 @@ impl InternalGasket<'_> {
                     center: (policy.center)(c),
                     tangent: c.tangent,
                     normal: c.normal,
+                    tolerance: policy.site_tolerance,
                 })
             })
             .collect();
@@ -705,6 +709,7 @@ impl InternalGasket<'_> {
                 return Err("Magnetic closure needs magnet dimensions.".into());
             };
             let land_half = self.magnet_land_half();
+            let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
             let policy = ClosureSitePolicy {
                 slot_offset,
                 prefix_kind: "magnet",
@@ -723,8 +728,12 @@ impl InternalGasket<'_> {
                 },
                 clear_extra: self.env.clearance.max(1.),
                 all_saved_fixed: false,
-                outboard_check: true,
-                max_normal_err: self.env.outer_offset.max(land_half * 2.),
+                // Inboard, the band ends at the case ring the track follows.
+                site_tolerance: ClosureSiteTolerance {
+                    inboard_mm: max_radial_shift.min(self.env.rail_inner + land_half),
+                    outboard_mm: max_radial_shift,
+                    along_mm: ClosureSiteTolerance::EXACT.along_mm,
+                },
                 pick_closest_match: true,
                 stop_after_fixed: false,
                 preserve_saved_at: false,
@@ -746,8 +755,7 @@ impl InternalGasket<'_> {
                 wall_ok: &|_| true,
                 clear_extra: 1.,
                 all_saved_fixed: true,
-                outboard_check: false,
-                max_normal_err: 1e-2,
+                site_tolerance: ClosureSiteTolerance::EXACT,
                 pick_closest_match: false,
                 stop_after_fixed: true,
                 preserve_saved_at: true,
@@ -923,8 +931,16 @@ mod tests {
             wall_ok,
             clear_extra: 1.0,
             all_saved_fixed: !magnet,
-            outboard_check: magnet,
-            max_normal_err: if magnet { 8.0 } else { 1e-2 },
+            // Test centers sit on the ring, so the magnet band ends there.
+            site_tolerance: if magnet {
+                ClosureSiteTolerance {
+                    inboard_mm: 0.0,
+                    outboard_mm: 8.0,
+                    along_mm: ClosureSiteTolerance::EXACT.along_mm,
+                }
+            } else {
+                ClosureSiteTolerance::EXACT
+            },
             pick_closest_match: magnet,
             stop_after_fixed: !magnet,
             preserve_saved_at: !magnet,

@@ -59,10 +59,6 @@ use boardstudio_model::mechanical::change::{
     MechanicalTarget, MountChange, MountCollection, PairChange,
 };
 
-/// Minimum spacing between two same-kind draft items, matching the live
-/// evaluator's peer-mount gap (`move_case_mount`).
-const PEER_GAP_MM: f64 = 0.5;
-
 /// Draft id of the board's single battery cell. `MechanicalBattery` carries no
 /// id of its own; this matches the live-interference `"battery"` target and
 /// keepout owner and the 3D scene's `"battery"` body.
@@ -1272,9 +1268,7 @@ impl PlacementDraft {
                     .iter()
                     .any(|(pinned_magnetic, peer, pinned_geometry)| {
                         if is_magnetic || *pinned_magnetic {
-                            let required = magnetic_min_wall(snapshot)
-                                .max(snapshot.clearance)
-                                .max(PEER_GAP_MM);
+                            let required = magnetic_min_wall(snapshot).max(snapshot.clearance);
                             return lowered.as_ref().zip(peer.as_ref()).is_some_and(|(a, b)| {
                                 peer_gaps(a, b, required).any(|(gap, _)| gap + 1e-6 < required)
                             });
@@ -1288,7 +1282,8 @@ impl PlacementDraft {
                                 }
                                 let (a_points, a_circle) = a.footprint();
                                 let (b_points, b_circle) = b.footprint();
-                                signed_gap(a_points, a_circle, b_points, b_circle).0 < PEER_GAP_MM
+                                signed_gap(a_points, a_circle, b_points, b_circle).0
+                                    < snapshot.clearance
                             })
                     });
             if !conflicts {
@@ -1862,10 +1857,11 @@ impl PlacementEvaluator {
         self.accepted_floor_z()
     }
 
-    /// Snaps a dragged or nudged gasket closure (screw or magnet) to the
-    /// closest eligible closure site in the mount's own region (any region for
-    /// hand-added closures), within the resolver's match tolerance
-    /// (`<= 1e-2` normal / `<= 0.5` tangential).
+    /// Snaps a dragged or nudged gasket closure (screw or magnet) onto the
+    /// track of the closest eligible closure site in the mount's own region
+    /// (any region for hand-added closures). The snap lands on the track and
+    /// slides at most half a site pitch (1 mm sampling) along it, inside every
+    /// site's [`ClosureSiteTolerance`].
     pub fn snap_closure_site(&self, mount_id: &str, point: Vec2) -> Option<Vec2> {
         let sites = &self.snapshot.closure_sites;
         if sites.is_empty() {
@@ -1885,13 +1881,14 @@ impl PlacementEvaluator {
                         .hypot(other.center.y - (site.center.y + dir * site.tangent.y))
                         <= 0.1
             };
+            let slide = site.tolerance.along_mm.min(0.5);
             let min_along = if idx > 0 && continues(&sites[idx - 1], -1.0) {
-                -0.5
+                -slide
             } else {
                 0.0
             };
             let max_along = if idx + 1 < sites.len() && continues(&sites[idx + 1], 1.0) {
-                0.5
+                slide
             } else {
                 0.0
             };
@@ -2937,6 +2934,16 @@ impl PlacementEvaluator {
                 BatteryBlockReason::ClosureReach(message) => {
                     wall("closure-reach".into(), message.clone(), fit.floor_z)
                 }
+                BatteryBlockReason::PocketSkirtClearance { edge_clearance_mm } => wall(
+                    "pocket-skirt".into(),
+                    format!("{edge_clearance_mm:.2} mm overlap skirt web"),
+                    fit.floor_z,
+                ),
+                BatteryBlockReason::PocketHardware { volume_id, .. } => wall(
+                    format!("pocket-hardware:{volume_id}"),
+                    format!("socket hardware {volume_id}"),
+                    fit.floor_z,
+                ),
                 BatteryBlockReason::SandwichLayer(layer_id)
                 | BatteryBlockReason::SandwichOccupiedLayer(layer_id) => {
                     let label =
