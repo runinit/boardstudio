@@ -15,41 +15,94 @@ pub(crate) mod session;
 
 pub(crate) mod fixture {
     use boardstudio_core::{CommittedScene, CoreEngine, EditOutcome, model::*};
-    use serde::Serialize;
     use serde_json::{Value, json};
 
-    /// Send the public JSON request, including deliberately malformed model inputs.
-    pub fn request(engine: &mut CoreEngine, input: Value) -> Value {
-        serde_json::from_str(&engine.request(&input.to_string())).unwrap()
+    /// The scene/document pair the retired scene reply carried, minus its
+    /// `kind`/`id` envelope. Helpers below build it from typed engine results
+    /// so JSON-indexing assertions keep working without the wire protocol.
+    fn committed_json(committed: &CommittedScene) -> Value {
+        serde_json::json!({
+            "scene": serde_json::to_value(&committed.scene).expect("scene JSON"),
+            "document": serde_json::to_value(&committed.document).expect("document JSON"),
+        })
     }
 
-    pub fn wire_open(engine: &mut CoreEngine, id: &str, document: &impl Serialize) -> Value {
-        request(
-            engine,
-            json!({"kind": "open", "id": id, "document": document}),
-        )
+    fn outcome_json(outcome: &EditOutcome) -> Value {
+        match outcome {
+            EditOutcome::Committed(committed) => committed_json(committed),
+            EditOutcome::Preview(scene) => json!({"scene": scene}),
+        }
     }
 
-    pub fn wire_commit(
+    /// The retired envelope ran the document-format preflight on the raw JSON
+    /// before decoding. The typed entry points take decoded documents, so the
+    /// JSON helpers run that same preflight first to keep refusal reasons.
+    fn format_preflight(document: &Value) -> Result<(), String> {
+        boardstudio_core::document_format::require_current_value(document)
+    }
+
+    /// Open a JSON document through the typed engine entry point.
+    /// Ok carries `{"scene", "document"}`; Err carries the refusal message.
+    /// Undecodable inputs are refused like the retired envelope decode was,
+    /// leaving accepted state untouched.
+    pub fn open_json(engine: &mut CoreEngine, document: &Value) -> Result<Value, String> {
+        format_preflight(document)?;
+        let document: ProjectDoc =
+            serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
+        engine
+            .open(document)
+            .map(|committed| committed_json(&committed))
+    }
+
+    /// Apply a full JSON edit command through the typed engine entry point.
+    /// Commits resolve to `{"scene", "document"}`, previews to `{"scene"}`.
+    pub fn apply_json(engine: &mut CoreEngine, command: &Value) -> Result<Value, String> {
+        let command: EditCommand =
+            serde_json::from_value(command.clone()).map_err(|error| error.to_string())?;
+        engine
+            .apply_edit(command)
+            .map(|outcome| outcome_json(&outcome))
+    }
+
+    /// Commit a JSON operation at a base revision through the typed entry point.
+    pub fn commit_json(
         engine: &mut CoreEngine,
         id: &str,
-        transaction_id: &str,
         revision: u64,
+        target_ids: &[&str],
         operation: Value,
-    ) -> Value {
-        request(
-            engine,
-            json!({
-                "kind": "edit", "id": id, "command": {
-                    "baseRevision": revision, "transactionId": transaction_id,
-                    "phase": "commit", "targetIds": [], "operation": operation
-                }
-            }),
-        )
+    ) -> Result<Value, String> {
+        if operation["kind"] == "replace-document" {
+            format_preflight(&operation["document"])?;
+        }
+        let operation: EditOperation =
+            serde_json::from_value(operation).map_err(|error| error.to_string())?;
+        engine
+            .commit_edit(EditCommand {
+                base_revision: revision,
+                transaction_id: id.into(),
+                phase: EditPhase::Commit,
+                target_ids: target_ids.iter().map(|id| id.to_string()).collect(),
+                operation,
+            })
+            .map(|committed| committed_json(&committed))
     }
 
-    pub fn wire_snapshot(engine: &mut CoreEngine, id: &str) -> Value {
-        request(engine, json!({"kind": "snapshot", "id": id}))
+    /// Snapshot through the typed engine entry point.
+    pub fn snapshot_json(engine: &mut CoreEngine) -> Result<Value, String> {
+        engine
+            .snapshot()
+            .map(|committed| committed_json(&committed))
+    }
+
+    /// Undo through the typed engine entry point.
+    pub fn undo_json(engine: &mut CoreEngine) -> Result<Value, String> {
+        engine.undo().map(|committed| committed_json(&committed))
+    }
+
+    /// Redo through the typed engine entry point.
+    pub fn redo_json(engine: &mut CoreEngine) -> Result<Value, String> {
+        engine.redo().map(|committed| committed_json(&committed))
     }
 
     pub fn mechanical(board_id: &str) -> MechanicalConfiguration {
@@ -235,19 +288,6 @@ pub(crate) mod fixture {
             Ok(EditOutcome::Committed(committed)) => (committed.scene, committed.document),
             Ok(EditOutcome::Preview(_)) => panic!("expected committed edit, got preview"),
             Err(message) => panic!("expected committed edit: {message}"),
-        }
-    }
-
-    /// Unwrap a wire-JSON scene reply into its scene and document.
-    /// Covers the named wire-shape tests that drive `CoreEngine::request` directly.
-    #[track_caller]
-    pub fn wire_scene_and_document(reply: &str) -> (SceneDelta, ProjectDoc) {
-        let decoded: CoreReply = serde_json::from_str(reply).expect("wire scene reply");
-        match decoded {
-            CoreReply::Scene {
-                scene, document, ..
-            } => (scene, *document),
-            other => panic!("expected wire scene: {other:?}"),
         }
     }
 

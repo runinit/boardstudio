@@ -129,14 +129,12 @@ fn curved_key_world_move_changes_only_its_independent_offset() {
 #[test]
 fn named_row_shift_carries_later_keys_without_changing_offsets() {
     let (mut engine, _, before) = fixture(3, 2);
-    let reply = engine.request(&serde_json::json!({
-        "kind": "edit", "id": "shift", "command": {
-            "baseRevision": before.revision, "transactionId": "shift", "phase": "commit", "targetIds": [],
-            "operation": { "kind": "set-matrix-placement", "matrixId": "main",
-                "change": { "kind": "row-shift", "row": 1, "value": { "x": 4.0, "y": -3.0 } } }
-        }
-    }).to_string());
-    let (changed, after) = fixture::wire_scene_and_document(&reply);
+    let operation: EditOperation = serde_json::from_value(serde_json::json!(
+        { "kind": "set-matrix-placement", "matrixId": "main",
+            "change": { "kind": "row-shift", "row": 1, "value": { "x": 4.0, "y": -3.0 } } }
+    ))
+    .unwrap();
+    let (changed, after) = commit_edit(&mut engine, &before, operation);
     for row in 0..3 {
         for column in 0..2 {
             let id = member("main", row, column);

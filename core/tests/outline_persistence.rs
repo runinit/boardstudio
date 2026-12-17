@@ -6,7 +6,8 @@
 //! same explicit ownership and geometry, and a document this build writes must already
 //! be at the current integrated format version.
 use crate::support::fixture::{self, outline_snapshot as accepted, scene};
-use boardstudio_core::model::{ArchiveAssetBuffer, ArchiveReply, ProjectDoc, SceneDelta};
+use boardstudio_core::archive::{ArchiveAssetBuffer, ArchiveEntry};
+use boardstudio_core::model::{ProjectDoc, SceneDelta};
 use boardstudio_core::{CoreEngine, archive, document_format};
 use sha2::{Digest, Sha256};
 
@@ -21,14 +22,7 @@ fn edit(engine: &mut CoreEngine, revision: u64, operation: &serde_json::Value) -
 }
 
 fn unpack_project(bytes: &[u8]) -> (String, Vec<ArchiveAssetBuffer>, Vec<Vec<u8>>) {
-    let (reply, buffers) = archive::request(r#"{"kind":"unpack-project"}"#, &[bytes.to_vec()]);
-    match serde_json::from_str(&reply).expect("archive reply") {
-        ArchiveReply::Unpacked {
-            project_json,
-            assets,
-        } => (project_json, assets, buffers),
-        other => panic!("expected an unpacked project, got {other:?}"),
-    }
+    archive::unpack_project(bytes).expect("archive unpacks")
 }
 
 /// A stored document carrying linked ownership and an edited copy, built from the small
@@ -113,26 +107,13 @@ fn archive_migration_and_browser_writeback_agree_on_ownership_reservation_and_ge
     // Archive path: pack the stored document with its assets, then unpack it again.
     let entries = assets
         .iter()
-        .map(|asset| {
-            serde_json::json!({
-                "path": format!("assets/{}", asset.sha256),
-                "bufferIndex": asset.buffer_index,
-            })
+        .map(|asset| ArchiveEntry {
+            path: format!("assets/{}", asset.sha256),
+            buffer_index: asset.buffer_index,
         })
         .collect::<Vec<_>>();
-    let (reply, packed) = archive::request(
-        &serde_json::json!({
-            "kind": "pack-project", "projectJson": stored, "assets": entries
-        })
-        .to_string(),
-        &buffers,
-    );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&reply).unwrap()["kind"],
-        "packed",
-        "{reply}"
-    );
-    let (archived_json, _, _) = unpack_project(&packed[0]);
+    let packed = archive::pack_project(&stored, None, &entries, &buffers).expect("pack project");
+    let (archived_json, _, _) = unpack_project(&packed);
 
     // Browser path: the same stored JSON through the storage load and writeback.
     let mut archive_engine = CoreEngine::new();

@@ -1,6 +1,5 @@
-use crate::support::fixture::request;
 use boardstudio_core::CoreEngine;
-use boardstudio_core::model::Contour;
+use boardstudio_core::model::{Contour, ProjectDoc};
 use serde_json::{Value, json};
 
 fn splitter() -> Value {
@@ -32,11 +31,8 @@ fn splitter_service_clearance_is_bounded_and_preserves_only_holes_that_survive_o
     document["moduleDefinitions"] = json!([definition.clone()]);
     document["modules"] = json!([{"id":"mounted","definitionId":definition["id"],"hostBoardId":"board","hostFace":"back","facingFace":"back","at":{"x":27,"y":0},"rotation":0,"gap":3,"attachment":"board","detached":false,"serviceClearance":1}]);
 
-    let resolved = request(
-        &mut CoreEngine::new(),
-        json!({"kind":"resolve-modules","id":"clearance","document":document,"boardId":"board"}),
-    );
-    assert_eq!(resolved["kind"], "modules-resolved", "{resolved}");
+    let typed: ProjectDoc = serde_json::from_value(document).expect("test document model");
+    CoreEngine::resolve_modules(&typed, "board", None).expect("modules resolve");
 
     // The real source has 2.2 mm mount holes, 1.1 mm pad drills, and 0.3 mm vias.
     // At 1 mm positive clearance, the latter holes vanish while the mount holes

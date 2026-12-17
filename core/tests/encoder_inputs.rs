@@ -1,4 +1,4 @@
-use crate::support::fixture::{self, request, scene_and_document as scene};
+use crate::support::fixture::{self, scene_and_document as scene};
 use boardstudio_core::{CoreEngine, model::*};
 use serde_json::json;
 
@@ -115,12 +115,14 @@ fn pcb_export_rejects_different_nets_on_repeated_physical_pad_numbers() {
     let part_id = doc.parts[0].id.clone();
     doc.nets=serde_json::from_value(json!([{ "id":"a","name":"A","pins":[{"partId":part_id,"padId":"A"}]},{"id":"b","name":"B","pins":[{"partId":part_id,"padId":"C"}]}])).unwrap();
     doc.boards[0].net_ids = vec!["a".into(), "b".into()];
-    let reply:serde_json::Value=serde_json::from_str(&boardstudio_core::artifact::request(&json!({"id":"unsafe","kind":"export-pcb","request":{"snapshotToken":"committed","expectedRevision":0,"document":doc,"target":{"kind":"board","boardId":"board"},"contours":[{"hole":false,"points":[{"x":-10,"y":-10},{"x":10,"y":-10},{"x":10,"y":10},{"x":-10,"y":10}]}],"modelPaths":{}}}).to_string())).unwrap();
-    assert_eq!(
-        reply["kind"], "error",
-        "A stateless export must enforce repeated-terminal net consistency"
+    let export: PrepareExportRequest = serde_json::from_value(json!({"snapshotToken":"committed","expectedRevision":0,"document":doc,"target":{"kind":"board","boardId":"board"},"contours":[{"hole":false,"points":[{"x":-10,"y":-10},{"x":10,"y":-10},{"x":10,"y":10},{"x":-10,"y":10}]}],"modelPaths":{}})).unwrap();
+    let message = boardstudio_core::artifact::kicad::export(export)
+        .unwrap_err()
+        .message;
+    assert!(
+        message.contains("1"),
+        "A stateless export must enforce repeated-terminal net consistency: {message}"
     );
-    assert!(reply["error"]["message"].as_str().unwrap().contains("1"));
 }
 
 #[test]
@@ -136,10 +138,11 @@ fn explicit_input_profile_works_without_a_source_name_or_encoder_category() {
         "rotary":{"a":"A","b":"C","common":"B","steps":80,"triggersPerRotation":20,"driver":"ec11"}
     });
     let mut engine = CoreEngine::new();
-    let reply = engine.request(&json!({"id":"open","kind":"open","document":value}).to_string());
-    let (_, doc) = fixture::wire_scene_and_document(&reply);
-    let request =
-        serde_json::from_value(json!({"document":doc,"boardId":"board","mode":"matrix"})).unwrap();
+    let reply = fixture::open_json(&mut engine, &value).expect("open");
+    let request = serde_json::from_value(
+        json!({"document":reply["document"],"boardId":"board","mode":"matrix"}),
+    )
+    .unwrap();
     let plan = boardstudio_core::electrical::resolve(request);
     let encoder = plan
         .peripherals
@@ -212,11 +215,14 @@ fn reversible_contacts_compile_as_distinct_physical_pads_on_one_terminal() {
     def.terminals
         .insert("A".into(), vec!["A".into(), "A-back".into()]);
     def.generator = None;
-    let reply:serde_json::Value=serde_json::from_str(&boardstudio_core::artifact::request(&json!({
-        "id":"compile","kind":"compile-footprints","jobs":[{"id":"encoder","definition":def,"side":"front"}]
-    }).to_string())).unwrap();
-    assert_eq!(reply["kind"], "compile-footprints", "{reply}");
-    let pads = reply["result"][0]["geometry"]["pads"].as_array().unwrap();
+    let job = FootprintCompileJob {
+        id: "encoder".into(),
+        definition: def.clone(),
+        side: Side::Front,
+    };
+    let compiled = boardstudio_core::artifact::compile_footprints(&[job]).expect("compile");
+    let reply = serde_json::to_value(&compiled).unwrap();
+    let pads = reply[0]["geometry"]["pads"].as_array().unwrap();
     assert_eq!(pads.iter().filter(|p| p["number"] == "A").count(), 2);
     assert_ne!(pads[0]["id"], pads[5]["id"]);
 }
@@ -553,15 +559,15 @@ fn press_only_profiles_obey_matrix_direct_and_unassigned_modes() {
     let key = "matrix/main/r0c0";
     for (revision, mode, assignments) in [(0, "unassigned", 0), (1, "direct", 0), (2, "matrix", 1)]
     {
-        let reply = request(
+        let reply = fixture::apply_json(
             &mut engine,
-            json!({"kind":"edit","id":"mode","command":{
+            &json!({
                 "baseRevision":revision,"transactionId":"mode","phase":"commit","targetIds":[key],
                 "operation":{"kind":"set-input-scan-mode","partId":key,"mode":mode}
-            }}),
-        );
+            }),
+        )
+        .expect("mode edit");
         let document = &reply["document"];
-        assert_eq!(reply["kind"], "scene", "{reply}");
         let plan = boardstudio_core::electrical::resolve(
             serde_json::from_value(json!({"document":document,"boardId":"board","mode":"matrix"}))
                 .unwrap(),

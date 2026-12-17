@@ -1,4 +1,4 @@
-use crate::support::fixture::{self, request};
+use crate::support::fixture;
 use crate::support::query;
 use boardstudio_core::CoreEngine;
 use boardstudio_core::model::{Contour, ExportTarget, PrepareExportRequest, ProjectDoc, Vec2};
@@ -72,16 +72,16 @@ fn attach(
     instance: Value,
     definition: Value,
     host: Option<Value>,
-) -> Value {
+) -> Result<Value, String> {
     let mut operation =
         json!({"kind":"set-mounted-module","instance":instance,"definition":definition});
     if let Some(host) = host {
         operation["hostConnectorDefinition"] = host;
     }
-    request(
+    fixture::apply_json(
         engine,
-        json!({"id":id,"kind":"edit","command":{"baseRevision":0,"transactionId":id,"phase":"commit","targetIds":[target],
-        "operation":operation}}),
+        &json!({"baseRevision":0,"transactionId":id,"phase":"commit","targetIds":[target],
+        "operation":operation}),
     )
 }
 
@@ -108,8 +108,7 @@ fn attaching_a_module_adds_and_links_a_source_host_footprint_in_one_undoable_edi
         "geometry":{"features":[{"kind":"rect","id":"fixed-outline","center":{"x":0,"y":0},"size":{"x":80,"y":80},"radius":0,"operation":"add"}],
         "settings":{"corners":"sharp","size":2,"bridgeWidth":10},"expectedRegions":1}}]}]);
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &document);
-    assert_eq!(opened["kind"], "scene");
+    let opened = fixture::open_json(&mut engine, &document).expect("open host");
     let reviewed_outline = opened["document"]["boardOutlines"][0].clone();
     let reviewed_contours = opened["scene"]["boardContours"].clone();
 
@@ -125,8 +124,8 @@ fn attaching_a_module_adds_and_links_a_source_host_footprint_in_one_undoable_edi
         instance,
         definition,
         Some(host_connector()),
-    );
-    assert_eq!(added["kind"], "scene", "{added}");
+    )
+    .expect("attach module");
     assert_eq!(
         added["document"]["boardOutlines"][0], reviewed_outline,
         "connector creation must preserve the authored outline snapshot"
@@ -213,8 +212,7 @@ fn attaching_a_module_adds_and_links_a_source_host_footprint_in_one_undoable_edi
         );
     }
 
-    let undo = request(&mut engine, json!({"id":"undo","kind":"undo"}));
-    assert_eq!(undo["kind"], "scene", "{undo}");
+    let undo = fixture::undo_json(&mut engine).expect("undo attach");
     assert!(
         undo["document"]
             .get("modules")
@@ -242,7 +240,7 @@ fn reusing_a_host_connector_preserves_its_manual_pose_and_board_ownership() {
     document["definitions"] = json!([host]);
     document["parts"] = json!([{"id":"manual-host","definitionId":host["id"],"reference":"J9","pose":{"at":{"x":-17.5,"y":6.25},"rotation":90},"side":"back"}]);
     let mut engine = CoreEngine::new();
-    fixture::wire_open(&mut engine, "open", &document);
+    fixture::open_json(&mut engine, &document).expect("open host");
     let module = json!({"id":"module/reuse","definitionId":"module-reuse","hostBoardId":"pcb","hostFace":"back","facingFace":"front",
         "at":{"x":10,"y":8},"rotation":15,"gap":3,"attachment":"board","serviceClearance":0,
         "connection":{"hostConnectorPartId":"manual-host","modulePortId":"input","busId":"manual-bus","assignments":{},"cableType":"type-a-12-0.5","railVoltages":{}}});
@@ -254,8 +252,8 @@ fn reusing_a_host_connector_preserves_its_manual_pose_and_board_ownership() {
         module,
         definition,
         None,
-    );
-    assert_eq!(added["kind"], "scene", "{added}");
+    )
+    .expect("attach module");
     assert_eq!(added["document"]["parts"].as_array().unwrap().len(), 1);
     assert_eq!(
         added["document"]["parts"][0]["pose"],
@@ -283,7 +281,7 @@ fn reusing_a_host_connector_preserves_its_manual_pose_and_board_ownership() {
 fn automatic_placement_rejects_a_host_connector_that_would_fall_outside_the_board() {
     let document = host_document(10.0);
     let mut engine = CoreEngine::new();
-    fixture::wire_open(&mut engine, "open", &document);
+    fixture::open_json(&mut engine, &document).expect("open host");
     let definition = module_definition("module-tight", "Tight board module", 8.0, 6.0);
     let mut instance = json!({"id":"module/tight","definitionId":"module-tight","hostBoardId":"pcb","hostFace":"front","facingFace":"back",
         "at":{"x":0,"y":0},"rotation":0,"gap":3,"attachment":"board","serviceClearance":0,
@@ -296,12 +294,10 @@ fn automatic_placement_rejects_a_host_connector_that_would_fall_outside_the_boar
         definition.clone(),
         Some(host_connector()),
     );
-    assert_eq!(rejected["kind"], "error", "{rejected}");
+    let rejected = rejected.unwrap_err();
     assert!(
-        rejected["message"]
-            .as_str()
-            .unwrap()
-            .contains("No clear nearby host-PCB position")
+        rejected.contains("No clear nearby host-PCB position"),
+        "{rejected}"
     );
     instance.as_object_mut().unwrap().remove("connection");
     let no_connector = attach(
@@ -311,8 +307,8 @@ fn automatic_placement_rejects_a_host_connector_that_would_fall_outside_the_boar
         instance,
         definition,
         None,
-    );
-    assert_eq!(no_connector["kind"], "scene", "{no_connector}");
+    )
+    .expect("attach plain module");
     assert!(
         no_connector["document"]["parts"]
             .as_array()

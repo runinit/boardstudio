@@ -1,10 +1,12 @@
-use crate::support::fixture::{self, request};
+use crate::support::fixture;
 use crate::support::query::{self, any, arr, module_host_document};
 use crate::support::session::{
     builders::{import_module_board, resolve_modules},
-    module_engine, resolve_case, wire_commit_to,
+    commit_to, module_engine, resolve_case,
 };
 use boardstudio_core::CoreEngine;
+use boardstudio_core::electrical::ElectricalPlanRequest;
+use boardstudio_core::model::{CaseAssemblyIR, ProjectDoc};
 use serde_json::{Value, json};
 
 fn definition() -> Value {
@@ -85,17 +87,14 @@ fn invalid_model_scale_cannot_enter_a_project_module_snapshot() {
         let mut engine = module_engine();
         let mut invalid = definition();
         invalid["models"] = json!([{"assetId":"source.step","offset":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0},"scale":{"x":scale,"y":1,"z":1}}]);
-        let reply = fixture::wire_commit(
+        fixture::commit_json(
             &mut engine,
             "invalid",
-            "invalid",
             0,
+            &[],
             json!({"kind":"set-module-definition","definition":invalid}),
-        );
-        assert_eq!(
-            reply["kind"], "error",
-            "Invalid scale must leave the document unchanged: {reply}"
-        );
+        )
+        .expect_err("Invalid scale must leave the document unchanged");
     }
 }
 
@@ -104,27 +103,24 @@ fn removing_unknown_assembly_gate_requires_reviewed_geometry() {
     let mut engine = module_engine();
     let mut gated = definition();
     gated["gates"] = json!([{"output":"mechanical","code":"assembled-envelope","message":"Assembly dimensions remain unknown"}]);
-    let before = fixture::wire_commit(
+    fixture::commit_json(
         &mut engine,
-        "attach",
         "attach",
         0,
+        &[],
         json!({"kind":"set-mounted-module","instance":placement("front","back",3.0),"definition":gated}),
-    );
-    assert_eq!(before["kind"], "scene");
+    )
+    .expect("attach");
     gated["gates"] = json!([]);
-    let reply = fixture::wire_commit(
+    fixture::commit_json(
         &mut engine,
         "clear",
-        "clear",
         1,
+        &[],
         json!({"kind":"set-module-definition","definition":gated}),
-    );
-    assert_eq!(
-        reply["kind"], "error",
-        "Missing assembly dimensions cannot become a qualified bare PCB"
-    );
-    let undo = request(&mut engine, json!({"id":"undo","kind":"undo"}));
+    )
+    .expect_err("Missing assembly dimensions cannot become a qualified bare PCB");
+    let undo = fixture::undo_json(&mut engine).expect("undo");
     assert_eq!(undo["document"]["revision"], 2);
     assert!(
         undo["document"]
@@ -136,35 +132,36 @@ fn removing_unknown_assembly_gate_requires_reviewed_geometry() {
 #[test]
 fn project_module_profiles_are_editable_and_undoable_without_rewriting_provenance() {
     let mut engine = module_engine();
-    let before = fixture::wire_commit(
+    let before = fixture::commit_json(
         &mut engine,
         "attach",
-        "attach",
         0,
+        &[],
         json!({"kind":"set-mounted-module","instance":placement("front","back",3.0),"definition":definition()}),
-    );
+    )
+    .expect("attach");
     let mut changed = before["document"]["moduleDefinitions"][0].clone();
     changed["volumes"] = json!([{"id":"body","purpose":"occupied","source":"Measured actuator drawing, revision A","qualified":true,"geometry":{"points":[{"x":-5,"y":-3},{"x":5,"y":-3},{"x":5,"y":3},{"x":-5,"y":3}],"z":0.8,"height":2.0}}]);
-    let edited = wire_commit_to(
+    let edited = commit_to(
         &mut engine,
         "profile",
         1,
         &["reference"],
         json!({"kind":"set-module-definition","definition":changed}),
-    );
-    assert_eq!(edited["kind"], "scene", "{edited}");
+    )
+    .expect("profile");
     assert_eq!(arr(&edited["scene"]["moduleScenes"][0]["volumes"]).len(), 1);
     let mut invalid = changed.clone();
     invalid["source"]["revision"] = json!("unrelated-new-source");
-    let rejected = fixture::wire_commit(
+    fixture::commit_json(
         &mut engine,
         "invalid",
-        "invalid",
         2,
+        &[],
         json!({"kind":"set-module-definition","definition":invalid}),
-    );
-    assert_eq!(rejected["kind"], "error");
-    let undo = request(&mut engine, json!({"id":"undo","kind":"undo"}));
+    )
+    .unwrap_err();
+    let undo = fixture::undo_json(&mut engine).expect("undo");
     assert_eq!(
         undo["document"]["moduleDefinitions"],
         before["document"]["moduleDefinitions"]
@@ -179,13 +176,12 @@ fn module_preview_uses_the_resolved_frame_and_preserves_board_holes() {
     let mut instance = placement("back", "back", 3.0);
     instance["rotation"] = json!(0);
     let doc = mounted_doc(def, json!([instance]));
-    let mut engine = CoreEngine::new();
-    let reply = request(
-        &mut engine,
-        json!({"id":"preview","kind":"resolve-modules","document":doc,"boardId":"host","previewTopZ":1.6}),
-    );
-    assert_eq!(reply["kind"], "modules-resolved", "{reply}");
-    let preview = &reply["result"]["preview"];
+    let typed: ProjectDoc = serde_json::from_value(doc).expect("test document model");
+    let reply = serde_json::to_value(
+        CoreEngine::resolve_modules(&typed, "host", Some(1.6)).expect("modules resolve"),
+    )
+    .expect("modules JSON");
+    let preview = &reply["preview"];
     let body = &preview["bodies"][0];
     assert!((body["body"]["z"].as_f64().unwrap() + 4.6).abs() < 1e-9);
     // BodyOp preview carries the mount drill as an Extrude hole.
@@ -195,7 +191,7 @@ fn module_preview_uses_the_resolved_frame_and_preserves_board_holes() {
         .find(|op| op["op"] == "extrude")
         .expect("preview board has an Extrude");
     assert_eq!(arr(&extrude["holes"]).len(), 1, "{body}");
-    let transform = arr(&reply["result"]["modelPlacements"][0]["matrix"]);
+    let transform = arr(&reply["modelPlacements"][0]["matrix"]);
     // Independent rigid-frame expectation: flipped X/Z, translated host-top frame + view offset.
     assert_eq!(transform[0], -1.0);
     assert_eq!(transform[5], 1.0);
@@ -209,22 +205,22 @@ fn module_preview_uses_the_resolved_frame_and_preserves_board_holes() {
 fn two_embedded_circuits_own_their_definitions_and_internal_nets_and_undo_atomically() {
     let mut engine = module_engine();
     let circuit = haptic();
-    let first = wire_commit_to(
+    let first = commit_to(
         &mut engine,
         "first",
         0,
         &["first"],
         json!({"kind":"embed-module-circuit","id":"first","definition":circuit,"hostBoardId":"host","pose":{"at":{"x":-20,"y":0},"rotation":90},"side":"front","joins":{}}),
-    );
-    assert_eq!(first["kind"], "scene", "{first}");
-    let second = wire_commit_to(
+    )
+    .expect("first");
+    let second = commit_to(
         &mut engine,
         "second",
         1,
         &["second"],
         json!({"kind":"embed-module-circuit","id":"second","definition":circuit,"hostBoardId":"host","pose":{"at":{"x":20,"y":0},"rotation":0},"side":"back","joins":{}}),
-    );
-    assert_eq!(second["kind"], "scene", "{second}");
+    )
+    .expect("second");
     let doc = &second["document"];
     let parts = arr(&doc["parts"]);
     let one = parts
@@ -279,7 +275,7 @@ fn two_embedded_circuits_own_their_definitions_and_internal_nets_and_undo_atomic
         doc.get("modules")
             .is_none_or(|m| m.as_array().unwrap().is_empty())
     );
-    let undone = request(&mut engine, json!({"id":"undo","kind":"undo"}));
+    let undone = fixture::undo_json(&mut engine).expect("undo");
     assert_eq!(undone["document"]["parts"], first["document"]["parts"]);
     assert_eq!(undone["document"]["nets"], first["document"]["nets"]);
 }
@@ -287,14 +283,14 @@ fn two_embedded_circuits_own_their_definitions_and_internal_nets_and_undo_atomic
 #[test]
 fn copying_the_unrepaired_haptic_retains_its_precise_electrical_blocker() {
     let mut engine = module_engine();
-    let reply = fixture::wire_commit(
+    let reply = fixture::commit_json(
         &mut engine,
         "copy",
-        "copy",
         0,
+        &[],
         json!({"kind":"embed-module-circuit","id":"source","definition":haptic(),"hostBoardId":"host","pose":{"at":{"x":0,"y":0},"rotation":0},"side":"front","joins":{}}),
-    );
-    assert_eq!(reply["kind"], "scene", "{reply}");
+    )
+    .expect("copy");
     let finding = arr(&reply["scene"]["findings"])
         .iter()
         .find(|finding| finding["id"].as_str().unwrap().ends_with("pullup-supply"))
@@ -356,8 +352,7 @@ fn modules_on_the_same_physical_i2c_contacts_report_address_conflicts_with_local
     b["connection"]["busId"] = json!("different-label-same-wires");
     let doc = mounted_doc(def, json!([a, b]));
     let mut engine = CoreEngine::new();
-    let reply = fixture::wire_open(&mut engine, "open", &doc);
-    assert_eq!(reply["kind"], "scene", "{reply}");
+    let reply = fixture::open_json(&mut engine, &doc).expect("open");
     let finding = arr(&reply["scene"]["findings"])
         .iter()
         .find(|f| f["id"].as_str().unwrap().ends_with("/i2c-address"))
@@ -381,7 +376,7 @@ fn modules_on_the_same_physical_i2c_contacts_report_address_conflicts_with_local
     scoped["modules"][0]["hostInstanceId"] = json!("left");
     scoped["modules"][1]["hostInstanceId"] = json!("right");
     scoped["hardware"] = json!({"topology":"split","transport":"wireless","boards":[],"instances":[{"id":"left","name":"Left","boardId":"host","half":"left","role":"central","flipped":false,"constructionLinked":false},{"id":"right","name":"Right","boardId":"host","half":"right","role":"peripheral","flipped":false,"constructionLinked":false}]});
-    let isolated = fixture::wire_open(&mut engine, "scoped", &scoped);
+    let isolated = fixture::open_json(&mut engine, &scoped).expect("scoped");
     assert!(
         !any(&isolated["scene"], "findings", |finding| finding["id"]
             .as_str()
@@ -393,14 +388,15 @@ fn modules_on_the_same_physical_i2c_contacts_report_address_conflicts_with_local
     scoped["definitions"] = json!([{"id":"controller","name":"Controller","kind":"controller","courtyard":[],"pads":[],"terminals":{"P1":["clock"],"P0":["data"]}}]);
     scoped["parts"] = json!([{"id":"mcu","definitionId":"controller","reference":"U1","pose":{"at":{"x":0,"y":0},"rotation":0},"side":"front"}]);
     scoped["boards"][0]["partIds"] = json!(["mcu"]);
-    let plan = request(
-        &mut engine,
-        json!({"id":"wiring","kind":"resolve-electrical","request":{"document":scoped,"boardId":"host","instanceId":"left","mode":"matrix","locks":{},"controllerPartId":"mcu","controllerProfile":"ceoloide/mcu_nice_nano"}}),
-    );
-    assert_eq!(plan["kind"], "electrical-resolved", "{plan}");
-    assert_eq!(plan["plan"]["controllerPartId"], "mcu");
+    let electrical_request: ElectricalPlanRequest = serde_json::from_value(
+        json!({"document":scoped,"boardId":"host","instanceId":"left","mode":"matrix","locks":{},"controllerPartId":"mcu","controllerProfile":"ceoloide/mcu_nice_nano"}),
+    )
+    .expect("electrical request model");
+    let plan = serde_json::to_value(CoreEngine::resolve_electrical(electrical_request))
+        .expect("electrical plan JSON");
+    assert_eq!(plan["controllerPartId"], "mcu");
     assert!(
-        !any(&plan["plan"], "diagnostics", |finding| finding["code"]
+        !any(&plan, "diagnostics", |finding| finding["code"]
             .as_str()
             .unwrap()
             .ends_with("/i2c-address")),
@@ -425,7 +421,7 @@ fn private_module_contacts_use_actual_wires_across_mounted_and_embedded_devices(
     second["connection"]["assignments"]["cs"] = json!("P0");
     doc["modules"] = json!([first, second]);
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &doc);
+    let opened = fixture::open_json(&mut engine, &doc).expect("open");
     let conflict = arr(&opened["scene"]["findings"])
         .iter()
         .find(|finding| {
@@ -439,18 +435,18 @@ fn private_module_contacts_use_actual_wires_across_mounted_and_embedded_devices(
         assert!(arr(&conflict["targetIds"]).contains(&json!(id)));
     }
     doc["modules"].as_array_mut().unwrap().pop();
-    fixture::wire_open(&mut engine, "reopen", &doc);
+    fixture::open_json(&mut engine, &doc).expect("reopen");
     let mut embedded = haptic();
     embedded["electrical"] = json!({"protocol":"spi","requiredSignals":["cs"],"logicVoltage":3.3});
     embedded["circuit"]["ports"]["cs"] = embedded["circuit"]["ports"]["scl"].clone();
-    let copied = fixture::wire_commit(
+    let copied = fixture::commit_json(
         &mut engine,
         "copy",
-        "copy",
         0,
+        &[],
         json!({"kind":"embed-module-circuit","id":"driver","definition":embedded,"hostBoardId":"host","pose":{"at":{"x":-20,"y":0},"rotation":0},"side":"front","joins":{"cs":"shared-wire"}}),
-    );
-    assert_eq!(copied["kind"], "scene", "{copied}");
+    )
+    .expect("copy");
     let conflict = arr(&copied["scene"]["findings"])
         .iter()
         .find(|finding| {
@@ -478,17 +474,17 @@ fn mounted_and_embedded_fixed_addresses_share_the_actual_wire_ledger() {
     doc["boards"][0]["netIds"] = json!(["clock-net", "data-net"]);
     doc["nets"] = json!([{"id":"clock-net","name":"SCL","pins":[{"partId":"mcu","padId":"clock"}]},{"id":"data-net","name":"SDA","pins":[{"partId":"mcu","padId":"data"}]}]);
     let mut engine = CoreEngine::new();
-    fixture::wire_open(&mut engine, "open", &doc);
+    fixture::open_json(&mut engine, &doc).expect("open");
     let mut driver = haptic();
     driver["electrical"]["i2cAddress"] = json!(90);
-    let reply = fixture::wire_commit(
+    let reply = fixture::commit_json(
         &mut engine,
         "copy",
-        "copy",
         0,
+        &[],
         json!({"kind":"embed-module-circuit","id":"driver","definition":driver,"hostBoardId":"host","pose":{"at":{"x":-20,"y":0},"rotation":0},"side":"front","joins":{"scl":"clock-net","sda":"data-net"}}),
-    );
-    assert_eq!(reply["kind"], "scene", "{reply}");
+    )
+    .expect("copy");
     let finding = arr(&reply["scene"]["findings"])
         .iter()
         .find(|f| f["id"].as_str().unwrap().ends_with("/i2c-address"))
@@ -508,9 +504,8 @@ fn case_preparation_accounts_for_the_same_below_module_extent_and_function_openi
     let mut doc = mounted_doc(def, json!([instance]));
     doc["mechanical"] = query::rigid_mechanical("host", 3.5);
     let contours = json!([{"hole":false,"points":[{"x":-40,"y":-40},{"x":40,"y":-40},{"x":40,"y":40},{"x":-40,"y":40}]}]);
-    let mut engine = CoreEngine::new();
-    let resolved = resolve_case(&mut engine, "case", &doc, contours);
-    let bottom = arr(&resolved["assembly"]["case"]["bodies"])
+    let resolved = resolve_case(&doc, contours);
+    let bottom = arr(&resolved["case"]["bodies"])
         .iter()
         .find(|b| b["body"]["id"] == "bottom")
         .unwrap();
@@ -535,21 +530,13 @@ fn case_preparation_accounts_for_the_same_below_module_extent_and_function_openi
         (s["end"]["x"].as_f64().unwrap().abs() - 3.0).abs() < 1e-9
             && (s["end"]["y"].as_f64().unwrap().abs() - 3.0).abs() < 1e-9
     }));
-    assert!(
-        (resolved["assembly"]["modules"][0]["board"][0]["z"]
-            .as_f64()
-            .unwrap()
-            + 6.2)
-            .abs()
-            < 1e-9
-    );
+    assert!((resolved["modules"][0]["board"][0]["z"].as_f64().unwrap() + 6.2).abs() < 1e-9);
     assert_eq!(doc["outline"][0]["size"], json!({"x":80,"y":80}));
-    let prepared = request(
-        &mut engine,
-        json!({"id":"prepare","kind":"prepare-case","ir":resolved["assembly"]["case"]}),
-    );
-    assert_eq!(prepared["kind"], "case-prepared", "{prepared}");
-    assert_eq!(prepared["ir"]["revision"], doc["revision"]);
+    let ir: CaseAssemblyIR =
+        serde_json::from_value(resolved["case"].clone()).expect("case IR model");
+    let prepared = CoreEngine::prepare_case(&ir).expect("case prepares");
+    let prepared_json = serde_json::to_value(&prepared).expect("prepared case JSON");
+    assert_eq!(prepared_json["revision"], doc["revision"]);
 }
 
 #[test]
@@ -575,8 +562,8 @@ fn module_clearance_cannot_pass_through_solid_case_material() {
         if boss {
             doc["mechanical"]["mounts"] = json!([{"id":"user-boss","at":{"x":0,"y":0},"kind":"boss","holeDiameter":2.2,"bossDiameter":6,"height":8}]);
         }
-        let reply = resolve_case(&mut CoreEngine::new(), "case", &doc, contours.clone());
-        let collisions = arr(&reply["assembly"]["diagnostics"])
+        let reply = resolve_case(&doc, contours.clone());
+        let collisions = arr(&reply["diagnostics"])
             .iter()
             .filter(|finding| finding["id"].as_str().unwrap().contains("case-material"))
             .collect::<Vec<_>>();
@@ -584,15 +571,15 @@ fn module_clearance_cannot_pass_through_solid_case_material() {
             !collisions.is_empty(),
             blocked,
             "{face}, aperture {aperture}, x {x}: {}",
-            reply["assembly"]["diagnostics"]
+            reply["diagnostics"]
         );
         if blocked {
             assert!(collisions.iter().all(|finding| {
                 finding["severity"] == "error"
                     && arr(&finding["targetIds"]).contains(&json!("module-1"))
             }));
-            assert_eq!(reply["assembly"]["generationBlocked"], true);
-            let markers = reply["assembly"]["findingMarkers"]
+            assert_eq!(reply["generationBlocked"], true);
+            let markers = reply["findingMarkers"]
                 .as_array()
                 .expect("Case failures need localized Rust geometry");
             assert!(collisions.iter().all(|finding| {
@@ -621,17 +608,16 @@ fn a_module_follows_only_its_selected_host_instance_and_physical_flip_once() {
     let mut doc = mounted_doc(definition(), json!([m]));
     doc["hardware"] = json!({"topology":"split","transport":"wireless","boards":[],"instances":[{"id":"right","name":"Right","boardId":"host","half":"right","role":"peripheral","flipped":true,"constructionLinked":false},{"id":"left","name":"Left","boardId":"host","half":"left","role":"central","flipped":false,"constructionLinked":false}]});
     doc["physicalInstanceId"] = json!("right");
-    let mut engine = CoreEngine::new();
-    let result = resolve_modules(&mut engine, "resolve", &doc);
-    let module = &result["result"]["modules"][0];
+    let result = resolve_modules(&doc);
+    let module = &result["modules"][0];
     assert_eq!(module["at"]["x"].as_f64(), Some(-15.0));
     assert_eq!(module["at"]["y"].as_f64(), Some(7.0));
     assert_eq!(module["rotation"].as_f64(), Some(-30.0));
     assert_eq!(module["flipped"], true);
     assert_eq!(module["midplaneZ"], json!(-4.6));
     doc["physicalInstanceId"] = json!("left");
-    let other = resolve_modules(&mut engine, "resolve", &doc);
-    assert_eq!(other["result"]["modules"], json!([]));
+    let other = resolve_modules(&doc);
+    assert_eq!(other["modules"], json!([]));
 }
 
 #[test]
@@ -645,10 +631,9 @@ fn module_service_clearance_checks_both_axes_and_host_pcb_material() {
     b["id"] = json!("module-2");
     b["gap"] = json!(5.3);
     doc["modules"] = json!([a, b]);
-    let mut engine = CoreEngine::new();
-    let vertical = resolve_modules(&mut engine, "vertical", &doc);
+    let vertical = resolve_modules(&doc);
     assert!(
-        any(&vertical["result"], "findings", |f| f["id"]
+        any(&vertical, "findings", |f| f["id"]
             .as_str()
             .unwrap()
             .contains("/collision/")),
@@ -658,9 +643,9 @@ fn module_service_clearance_checks_both_axes_and_host_pcb_material() {
     doc["modules"][1]["serviceClearance"] = json!(0.6);
     doc["modules"][1]["gap"] = json!(3);
     doc["modules"][1]["at"]["x"] = json!(26);
-    let lateral = resolve_modules(&mut engine, "lateral", &doc);
+    let lateral = resolve_modules(&doc);
     assert!(
-        any(&lateral["result"], "findings", |f| f["id"]
+        any(&lateral, "findings", |f| f["id"]
             .as_str()
             .unwrap()
             .contains("/collision/")),
@@ -669,9 +654,9 @@ fn module_service_clearance_checks_both_axes_and_host_pcb_material() {
     doc["modules"] = json!([a]);
     doc["modules"][0]["serviceClearance"] = json!(0);
     doc["moduleDefinitions"][0]["volumes"] = json!([{"id":"body","purpose":"occupied","source":"fixture","qualified":true,"geometry":{"points":[{"x":-3,"y":-3},{"x":3,"y":-3},{"x":3,"y":3},{"x":-3,"y":3}],"z":-4.5,"height":1}}]);
-    let host = resolve_modules(&mut engine, "host", &doc);
+    let host = resolve_modules(&doc);
     assert!(
-        any(&host["result"], "findings", |f| f["id"]
+        any(&host, "findings", |f| f["id"]
             .as_str()
             .unwrap()
             .ends_with("/host-pcb")),
@@ -686,16 +671,15 @@ fn module_collision_checks_include_z_and_focus_the_intersection() {
     b["id"] = json!("module-2");
     let mut doc = mounted_doc(definition(), json!([a, b]));
     let mut engine = CoreEngine::new();
-    let clear = resolve_modules(&mut engine, "clear", &doc);
-    assert_eq!(clear["kind"], "modules-resolved", "{clear}");
-    assert!(!any(&clear["result"], "findings", |f| f["id"]
+    let clear = resolve_modules(&doc);
+    assert!(!any(&clear, "findings", |f| f["id"]
         .as_str()
         .unwrap()
         .contains("collision")));
     doc["modules"][1]["hostFace"] = json!("front");
     doc["modules"][1]["facingFace"] = json!("back");
     doc["modules"][1]["at"]["x"] = json!(35.0);
-    let clash = fixture::wire_open(&mut engine, "clash", &doc);
+    let clash = fixture::open_json(&mut engine, &doc).expect("clash");
     let finding = arr(&clash["scene"]["findings"])
         .iter()
         .find(|f| f["id"].as_str().unwrap().contains("collision"))
@@ -730,10 +714,8 @@ fn case_fixed_modules_check_relative_gasket_travel_against_host_components() {
         "pad":{"autoSize":true,"lengthMm":80.0,"widthMm":3.0}},
         "plateThickness":1.5,"plateFoamThickness":0,"pcbThickness":1.6,"bottomFoamThickness":0,
         "bottomThickness":2,"plateToPcb":3.5,"wallThickness":2,"clearance":0.2,"profiles":[],"mounts":[]});
-    let mut engine = CoreEngine::new();
-    let reply = resolve_modules(&mut engine, "fixed", &doc);
-    assert_eq!(reply["kind"], "modules-resolved", "{reply}");
-    let finding = arr(&reply["result"]["findings"])
+    let reply = resolve_modules(&doc);
+    let finding = arr(&reply["findings"])
         .iter()
         .find(|finding| finding["id"].as_str().unwrap().contains("host-component"))
         .expect(
@@ -741,9 +723,9 @@ fn case_fixed_modules_check_relative_gasket_travel_against_host_components() {
         );
     assert!(arr(&finding["targetIds"]).contains(&json!("body")));
     doc["modules"][0]["attachment"] = json!("board");
-    let together = resolve_modules(&mut engine, "together", &doc);
+    let together = resolve_modules(&doc);
     assert!(
-        !any(&together["result"], "findings", |finding| finding["id"]
+        !any(&together, "findings", |finding| finding["id"]
             .as_str()
             .unwrap()
             .contains("host-component")),
@@ -755,66 +737,51 @@ fn case_fixed_modules_check_relative_gasket_travel_against_host_components() {
 fn module_attachment_is_atomic_and_resolves_facing_surface_gap_above_and_below() {
     let mut engine = CoreEngine::new();
     let original = module_host_document();
-    assert_eq!(
-        request(
-            &mut engine,
-            json!({"id":"open","kind":"open","document":original})
-        )["kind"],
-        "scene"
-    );
-    let reply = wire_commit_to(
+    fixture::open_json(&mut engine, &original).expect("open");
+    let reply = commit_to(
         &mut engine,
         "attach",
         0,
         &["module-1"],
         json!({"kind":"set-mounted-module","instance":placement("front","back",3.0),"definition":definition()}),
-    );
-    assert_eq!(reply["kind"], "scene", "{reply}");
+    )
+    .expect("attach");
     let above = reply["document"].clone();
     assert_eq!(
         above["parts"],
         json!([]),
         "Mounted copper must stay out of the host"
     );
-    let resolved = resolve_modules(&mut engine, "resolve", &above);
-    assert_eq!(resolved["result"]["modules"][0]["midplaneZ"], json!(4.6));
-    assert_eq!(resolved["result"]["modules"][0]["flipped"], false);
+    let resolved = resolve_modules(&above);
+    assert_eq!(resolved["modules"][0]["midplaneZ"], json!(4.6));
+    assert_eq!(resolved["modules"][0]["flipped"], false);
     // Existing mechanical consumers use host top at zero: module bottom = gap.
-    assert_eq!(
-        resolved["result"]["modules"][0]["board"][0]["z"],
-        json!(3.0)
-    );
-    let bad = wire_commit_to(
+    assert_eq!(resolved["modules"][0]["board"][0]["z"], json!(3.0));
+    commit_to(
         &mut engine,
         "bad",
         1,
         &["module-1"],
         json!({"kind":"set-mounted-module","instance":placement("back","front",-1.0)}),
-    );
-    assert_eq!(bad["kind"], "error", "{bad}");
+    )
+    .unwrap_err();
     assert_eq!(
-        request(&mut engine, json!({"id":"snapshot","kind":"snapshot"}))["document"],
+        fixture::snapshot_json(&mut engine).expect("snapshot")["document"],
         above
     );
-    let below = wire_commit_to(
+    let below = commit_to(
         &mut engine,
         "below",
         1,
         &["module-1"],
         json!({"kind":"set-mounted-module","instance":placement("back","front",3.0)}),
-    );
-    let resolved = resolve_modules(&mut engine, "resolve", &below["document"]);
-    assert_eq!(resolved["result"]["modules"][0]["midplaneZ"], json!(-4.6));
-    assert!(
-        (resolved["result"]["modules"][0]["board"][0]["z"]
-            .as_f64()
-            .unwrap()
-            + 6.2)
-            .abs()
-            < 1e-9
-    );
+    )
+    .expect("below");
+    let resolved = resolve_modules(&below["document"]);
+    assert_eq!(resolved["modules"][0]["midplaneZ"], json!(-4.6));
+    assert!((resolved["modules"][0]["board"][0]["z"].as_f64().unwrap() + 6.2).abs() < 1e-9);
     assert_eq!(
-        request(&mut engine, json!({"id":"undo","kind":"undo"}))["document"]["modules"],
+        fixture::undo_json(&mut engine).expect("undo")["document"]["modules"],
         above["modules"]
     );
 }
@@ -824,12 +791,15 @@ fn pinned_splitter_import_preserves_real_outline_mounts_and_reversed_interface_c
     let source = include_str!(
         "../../catalogue/modules/sources/sadekbaroudi-vik/pcb/vik-splitter/vik-splitter.kicad_pcb"
     );
-    let reply:Value = serde_json::from_str(&boardstudio_core::artifact::request(&json!({
-        "id":"import","kind":"import-module-board","definitionId":"vik:splitter","name":"VIK splitter",
-        "source":source,"provenance":definition()["source"],"family":"expansion","variant":"source population"
-    }).to_string())).unwrap();
-    assert_eq!(reply["kind"], "import-module-board", "{reply}");
-    let imported = &reply["result"];
+    let imported = import_module_board(
+        "vik:splitter",
+        "VIK splitter",
+        source,
+        &definition()["source"],
+        "expansion",
+        "source population",
+        None,
+    );
     let nets = arr(&imported["circuit"]["nets"]);
     // Preserve the literal source net name; the interface role is separate.
     let sclk = nets.iter().find(|n| n["name"] == "SCLK_IN").unwrap();

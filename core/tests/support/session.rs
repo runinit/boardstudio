@@ -26,22 +26,14 @@ pub(crate) fn dimension_change(field: MechanicalDimension, value: f64) -> Mechan
     MechanicalChange::SetDimension { field, value }
 }
 
-pub(crate) fn wire_commit_to(
+pub(crate) fn commit_to(
     engine: &mut CoreEngine,
     id: &str,
     revision: u64,
     target_ids: &[&str],
     operation: serde_json::Value,
-) -> serde_json::Value {
-    fixture::request(
-        engine,
-        serde_json::json!({
-            "kind": "edit", "id": id, "command": {
-                "baseRevision": revision, "transactionId": id, "phase": "commit",
-                "targetIds": target_ids, "operation": operation
-            }
-        }),
-    )
+) -> Result<serde_json::Value, String> {
+    fixture::commit_json(engine, id, revision, target_ids, operation)
 }
 
 pub(crate) fn mechanical_edit(
@@ -331,45 +323,43 @@ pub(crate) fn both_instance_inputs(
 #[track_caller]
 pub(crate) fn module_engine() -> CoreEngine {
     let mut engine = CoreEngine::new();
-    fixture::wire_open(
-        &mut engine,
-        "open",
-        &crate::support::query::module_host_document(),
-    );
+    let document: ProjectDoc =
+        serde_json::from_value(crate::support::query::module_host_document())
+            .expect("host document model");
+    engine.open(document).expect("host document opens");
     engine
 }
 
-/// The wire snapshot's document without the reply envelope.
+/// The snapshot's document as JSON, without the reply envelope.
 #[track_caller]
-pub(crate) fn wire_snapshot_doc(engine: &mut CoreEngine) -> Value {
-    fixture::wire_snapshot(engine, "snapshot")["document"].clone()
+pub(crate) fn snapshot_doc(engine: &mut CoreEngine) -> Value {
+    serde_json::to_value(fixture::document(engine.snapshot())).expect("snapshot document JSON")
 }
 
-/// Send a mechanical resolution request, returning its assembly.
-/// Shares the `resolve-mechanical` invocation previously repeated per suite.
+/// Resolve a mechanical document against explicit contours through the typed
+/// engine entry point, returning its assembly as JSON.
 #[track_caller]
 pub(crate) fn resolve_request(request: Value) -> Value {
-    let reply: Value =
-        serde_json::from_str(&CoreEngine::new().request(&request.to_string())).unwrap();
-    reply["assembly"].clone()
+    let document: ProjectDoc =
+        serde_json::from_value(request["document"].clone()).expect("resolve document model");
+    let contours: Vec<Contour> =
+        serde_json::from_value(request["contours"].clone()).expect("resolve contours model");
+    serde_json::to_value(CoreEngine::resolve_mechanical(&document, &contours))
+        .expect("assembly JSON")
 }
 
-/// Resolve a mechanical document against explicit contours, asserting the
-/// `mechanical-resolved` reply. Covers the repeated `resolve-mechanical`
-/// request sequences in the mounted-module suites.
+/// Resolve a mechanical document against explicit contours, returning its
+/// assembly as JSON. Covers the repeated `resolve-mechanical`
+/// sequences in the mounted-module suites.
 #[track_caller]
-pub(crate) fn resolve_case(
-    engine: &mut CoreEngine,
-    id: &str,
-    document: &Value,
-    contours: impl serde::Serialize,
-) -> Value {
-    let reply = fixture::request(
-        engine,
-        serde_json::json!({"id":id,"kind":"resolve-mechanical","document":document,"contours":contours}),
-    );
-    assert_eq!(reply["kind"], "mechanical-resolved", "{reply}");
-    reply
+pub(crate) fn resolve_case(document: &Value, contours: impl serde::Serialize) -> Value {
+    let contours: Vec<Contour> =
+        serde_json::from_value(serde_json::to_value(&contours).expect("contours JSON"))
+            .expect("resolve contours model");
+    let document: ProjectDoc =
+        serde_json::from_value(document.clone()).expect("resolve document model");
+    serde_json::to_value(CoreEngine::resolve_mechanical(&document, &contours))
+        .expect("assembly JSON")
 }
 
 /// Resolve a mechanical document against a `width` x `height` contour.

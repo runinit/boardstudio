@@ -13,17 +13,17 @@ fn swing_origin_changes_only_the_origin_and_swing_reset_restores_poses() {
         },
     ];
     let (_, before) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
-    let request = |revision, world: serde_json::Value| {
-        serde_json::json!({
-        "kind":"edit","id":"swing","command":{"baseRevision":revision,"transactionId":format!("swing-{revision}"),"phase":"commit","targetIds":[],
-        "operation":{"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin-swing","world":world}}}
-    }).to_string()
+    let operation = |world: serde_json::Value| -> EditOperation {
+        serde_json::from_value(serde_json::json!(
+        {"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin-swing","world":world}}
+    ))
+        .unwrap()
     };
-    let reply = engine.request(&request(
-        before.revision,
-        serde_json::json!({"x":22.0,"y":2.0}),
-    ));
-    let (swing_scene, after) = fixture::wire_scene_and_document(&reply);
+    let (swing_scene, after) = commit_edit(
+        &mut engine,
+        &before,
+        operation(serde_json::json!({"x":22.0,"y":2.0})),
+    );
     let mut expected = before.matrices[0].clone();
     expected.column_layout[1].splay_origin = Vec2 { x: 3.0, y: 2.0 };
     assert_eq!(after.matrices[0], expected);
@@ -44,8 +44,7 @@ fn swing_origin_changes_only_the_origin_and_swing_reset_restores_poses() {
             at(&after, &member("main", row, 2))
         );
     }
-    let reply = engine.request(&request(after.revision, serde_json::Value::Null));
-    let (_, reset) = fixture::wire_scene_and_document(&reply);
+    let (_, reset) = commit_edit(&mut engine, &after, operation(serde_json::Value::Null));
     assert_eq!(reset.matrices, before.matrices);
     assert_eq!(reset.parts, before.parts);
 }
@@ -62,11 +61,9 @@ fn relative_origin_field_holds_keys_by_writing_only_the_nearest_steps() {
         },
     ];
     let (_, before) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
-    let reply=engine.request(&serde_json::json!({"kind":"edit","id":"relative","command":{
-        "baseRevision":before.revision,"transactionId":"relative","phase":"commit","targetIds":[],
-        "operation":{"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin-relative","value":{"x":2.0,"y":3.0}}}
-    }}).to_string());
-    let (_, after) = fixture::wire_scene_and_document(&reply);
+    let operation: EditOperation = serde_json::from_value(serde_json::json!(
+        {"kind":"set-matrix-splay","matrixId":"main","column":1,"change":{"kind":"origin-relative","value":{"x":2.0,"y":3.0}}})).unwrap();
+    let (_, after) = commit_edit(&mut engine, &before, operation);
     assert_same_poses(&before, &after, "relative field holds");
     assert_eq!(
         after.matrices[0].column_layout[1].splay_origin,

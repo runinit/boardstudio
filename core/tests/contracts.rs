@@ -3,28 +3,9 @@ use boardstudio_core::model::*;
 #[test]
 fn artifact_import_protocol_preserves_authoritative_source_in_document_json() {
     let source = "(footprint \"Fixture\" (layer \"F.Cu\") (fp_rect (start -2 -2) (end 2 2) (layer \"F.CrtYd\") (width 0.05)))";
-    let request = ArtifactRequest::ImportFootprint {
-        id: "import-1".into(),
-        definition_id: "fixture".into(),
-        source: source.into(),
-    };
-    let request_value = serde_json::to_value(request).unwrap();
-    assert_eq!(request_value["kind"], "import-footprint");
-    assert_eq!(request_value["definitionId"], "fixture");
-    let reply_json: serde_json::Value = serde_json::from_str(&boardstudio_core::artifact::request(
-        &request_value.to_string(),
-    ))
-    .unwrap();
-    assert_eq!(reply_json["kind"], "import-footprint");
-    assert_eq!(reply_json["id"], "import-1");
-    assert_eq!(reply_json["result"]["definition"]["id"], "fixture");
-    let reply: ArtifactReply = serde_json::from_value(reply_json).unwrap();
-    let ArtifactReply::ImportFootprint {
-        result: imported, ..
-    } = reply
-    else {
-        panic!("expected imported footprint reply");
-    };
+    let imported =
+        boardstudio_core::artifact::import_footprint(source, "fixture").expect("import footprint");
+    assert_eq!(imported.definition.id, "fixture");
     let mut authored_envelope = imported.definition.clone();
     authored_envelope
         .envelope_source
@@ -37,24 +18,12 @@ fn artifact_import_protocol_preserves_authoritative_source_in_document_json() {
         Vec2 { x: 10.0, y: 4.0 },
         Vec2 { x: -10.0, y: 4.0 },
     ];
-    let projected: ArtifactReply = serde_json::from_str(&boardstudio_core::artifact::request(
-        &serde_json::to_string(&ArtifactRequest::CompileFootprints {
-            id: "authored-envelope".into(),
-            jobs: vec![FootprintCompileJob {
-                id: "authored-envelope-job".into(),
-                definition: authored_envelope.clone(),
-                side: Side::Back,
-            }],
-        })
-        .unwrap(),
-    ))
-    .unwrap();
-    let ArtifactReply::CompileFootprints {
-        result: compiled, ..
-    } = projected
-    else {
-        panic!("expected compiled imported footprint reply");
-    };
+    let compiled = boardstudio_core::artifact::compile_footprints(&[FootprintCompileJob {
+        id: "authored-envelope-job".into(),
+        definition: authored_envelope.clone(),
+        side: Side::Back,
+    }])
+    .expect("compile authored envelope");
     assert_eq!(compiled[0].geometry.courtyard, authored_envelope.courtyard);
     assert_eq!(compiled[0].geometry.side, Side::Back);
     assert_eq!(
@@ -64,26 +33,17 @@ fn artifact_import_protocol_preserves_authoritative_source_in_document_json() {
 
     let mut unsupported = imported.definition.clone();
     unsupported.kicad_source.as_mut().unwrap().format_version = 2;
-    let unsupported_reply: ArtifactReply =
-        serde_json::from_str(&boardstudio_core::artifact::request(
-            &serde_json::to_string(&ArtifactRequest::CompileFootprints {
-                id: "unsupported".into(),
-                jobs: vec![FootprintCompileJob {
-                    id: "unsupported-job".into(),
-                    definition: unsupported,
-                    side: Side::Front,
-                }],
-            })
-            .unwrap(),
-        ))
-        .unwrap();
+    let unsupported_error =
+        boardstudio_core::artifact::compile_footprints(&[FootprintCompileJob {
+            id: "unsupported-job".into(),
+            definition: unsupported,
+            side: Side::Front,
+        }])
+        .unwrap_err();
     assert!(matches!(
-        unsupported_reply,
-        ArtifactReply::Error {
-            error: ArtifactError {
-                code: ArtifactErrorCode::Unsupported,
-                ..
-            },
+        unsupported_error,
+        ArtifactError {
+            code: ArtifactErrorCode::Unsupported,
             ..
         }
     ));
@@ -111,13 +71,7 @@ fn artifact_import_protocol_preserves_authoritative_source_in_document_json() {
     assert!(authored.definitions[0].kicad_source.is_none());
 
     let mut engine = boardstudio_core::CoreEngine::new();
-    engine.request(
-        &serde_json::to_string(&CoreRequest::Open {
-            id: "open".into(),
-            document: document.clone(),
-        })
-        .unwrap(),
-    );
+    engine.open(document.clone()).expect("open");
     let mut replacement = document.clone();
     replacement.name = "Replaced".into();
     let command = EditCommand {
@@ -129,43 +83,27 @@ fn artifact_import_protocol_preserves_authoritative_source_in_document_json() {
             document: Box::new(replacement),
         },
     };
-    let commit: CoreReply = serde_json::from_str(
-        &engine.request(
-            &serde_json::to_string(&CoreRequest::Edit {
-                id: "replace".into(),
-                command,
-            })
-            .unwrap(),
-        ),
-    )
-    .unwrap();
-    assert!(matches!(commit, CoreReply::Scene { .. }));
-    let undo: CoreReply = serde_json::from_str(
-        &engine.request(&serde_json::to_string(&CoreRequest::Undo { id: "undo".into() }).unwrap()),
-    )
-    .unwrap();
-    let CoreReply::Scene {
-        document: undone, ..
-    } = undo
-    else {
-        panic!("expected undo scene");
-    };
+    let commit = engine.apply_edit(command).expect("replace");
+    assert!(matches!(
+        commit,
+        boardstudio_core::EditOutcome::Committed(_)
+    ));
+    let undone = engine.undo().expect("undo");
     assert_eq!(
-        undone.definitions[0].kicad_source.as_ref().unwrap().source,
+        undone.document.definitions[0]
+            .kicad_source
+            .as_ref()
+            .unwrap()
+            .source,
         source
     );
-    let redo: CoreReply = serde_json::from_str(
-        &engine.request(&serde_json::to_string(&CoreRequest::Redo { id: "redo".into() }).unwrap()),
-    )
-    .unwrap();
-    let CoreReply::Scene {
-        document: redone, ..
-    } = redo
-    else {
-        panic!("expected redo scene");
-    };
+    let redone = engine.redo().expect("redo");
     assert_eq!(
-        redone.definitions[0].kicad_source.as_ref().unwrap().source,
+        redone.document.definitions[0]
+            .kicad_source
+            .as_ref()
+            .unwrap()
+            .source,
         source
     );
 }

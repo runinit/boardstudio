@@ -29,21 +29,10 @@ fn modern_outline_primitives_retain_exact_legacy_geometry_through_module_import(
     ] {
         let legacy = format!("(kicad_pcb (general (thickness 1.6)) {graphics})");
         let modern = legacy.replace("(tstamp ", "(uuid ");
-        let expected = import(legacy, name);
-        let actual = import(modern, name);
-        assert_eq!(
-            expected["kind"], "import-module-board",
-            "{name}: {expected}"
-        );
-        assert_eq!(actual["kind"], "import-module-board", "{name}: {actual}");
-        assert!(
-            !actual["result"]["board"]["pcbSource"].is_null(),
-            "{name}: {actual}"
-        );
-        assert_eq!(
-            actual["result"]["board"], expected["result"]["board"],
-            "{name}"
-        );
+        let expected = import(legacy, name).expect("legacy imports");
+        let actual = import(modern, name).expect("modern imports");
+        assert!(!actual["board"]["pcbSource"].is_null(), "{name}: {actual}");
+        assert_eq!(actual["board"], expected["board"], "{name}");
     }
 }
 
@@ -58,9 +47,9 @@ fn unsupported_via_depth_gates_module_exact_geometry_and_retains_source_provenan
         let source = source_board_with(&format!(
             "(via {kind} (at 10 10) (size 0.8) (drill 0.4) (layers {layers}) (uuid refused-via))"
         ));
-        let imported = import(source, "fixture:refused-via");
+        let imported = import(source, "fixture:refused-via").expect("via imports");
         assert_source_gate(&imported, "refused-via");
-        let definition = &imported["result"];
+        let definition = &imported;
         assert_eq!(
             definition["source"]["repository"],
             "https://example.invalid/repo"
@@ -84,11 +73,10 @@ fn unsupported_via_depth_gates_module_exact_geometry_and_retains_source_provenan
                 .is_empty()
         );
         let resolved = resolve_source_modules(vec![definition.clone()]);
-        assert_eq!(resolved["kind"], "modules-resolved", "{resolved}");
-        assert!(resolved["result"]["preview"].is_null(), "{resolved}");
-        assert_eq!(resolved["result"]["modules"].as_array().unwrap().len(), 1);
+        assert!(resolved["preview"].is_null(), "{resolved}");
+        assert_eq!(resolved["modules"].as_array().unwrap().len(), 1);
         assert!(
-            resolved["result"]["findings"]
+            resolved["findings"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -103,10 +91,9 @@ fn unsupported_via_depth_gates_module_exact_geometry_and_retains_source_provenan
 #[test]
 fn module_import_retains_source_outline_support_and_every_round_drill() {
     let source = VIK_SPLITTER;
-    let result = import(source.to_owned(), "fixture:splitter");
-    assert_eq!(result["kind"], "import-module-board", "{result}");
+    let result = import(source.to_owned(), "fixture:splitter").expect("splitter imports");
 
-    let board = &result["result"]["board"];
+    let board = &result["board"];
     let source_profile = board.get("pcbSource").unwrap_or_else(|| {
         panic!("the source board outline must survive import as exact authored curves")
     });
@@ -254,7 +241,7 @@ fn module_import_retains_source_outline_support_and_every_round_drill() {
         );
     }
 
-    let selected_mounts = result["result"]["mounts"].as_array().unwrap();
+    let selected_mounts = result["mounts"].as_array().unwrap();
     let selected_mounts = selected_mounts
         .iter()
         .filter(|mount| (mount["diameter"].as_f64().unwrap() - 2.2).abs() < 1e-12)
@@ -329,12 +316,11 @@ fn module_import_preserves_absolute_pad_angle_and_offset_on_both_board_sides() {
     let back = import(
         include_str!("../fixtures/pcb_back_slot.kicad_pcb").to_owned(),
         "fixture:back-offset-slot",
-    );
-    let front = import(FRONT_SLOT.to_owned(), "fixture:front-offset-slot");
-    assert_eq!(back["kind"], "import-module-board", "{back}");
-    assert_eq!(front["kind"], "import-module-board", "{front}");
-    let board = &back["result"]["board"];
-    let front_board = &front["result"]["board"];
+    )
+    .expect("back imports");
+    let front = import(FRONT_SLOT.to_owned(), "fixture:front-offset-slot").expect("front imports");
+    let board = &back["board"];
+    let front_board = &front["board"];
     assert!(
         board["roundDrills"]
             .as_array()
@@ -417,18 +403,14 @@ fn module_import_preserves_absolute_pad_angle_and_offset_on_both_board_sides() {
 #[test]
 fn module_import_retains_drilled_pads_in_legacy_module_containers() {
     let source = FRONT_SLOT.replace("(footprint ", "(module ");
-    let result = import(source, "fixture:legacy-slot");
-    assert_eq!(result["kind"], "import-module-board", "{result}");
-    let slots = result["result"]["board"]["pcbSource"]["slots"]
-        .as_array()
-        .unwrap();
+    let result = import(source, "fixture:legacy-slot").expect("legacy imports");
+    let slots = result["board"]["pcbSource"]["slots"].as_array().unwrap();
     assert_eq!(slots.len(), 1, "legacy pad drill must not disappear");
     assert_eq!(slots[0]["geometry"]["rotationDegrees"], 23.0);
 }
 
-fn assert_source_gate(result: &Value, detail: &str) {
-    assert_eq!(result["kind"], "import-module-board", "{result}");
-    let definition = &result["result"];
+fn assert_source_gate(definition: &Value, detail: &str) {
+    let result = definition;
     assert!(definition["board"]["pcbSource"].is_null(), "{result}");
     assert!(
         definition["gates"].as_array().unwrap().iter().any(|gate| {
@@ -457,7 +439,7 @@ fn module_import_refuses_unsupported_outline_records_instead_of_partial_source()
             "nested-outline",
         ),
     ] {
-        assert_source_gate(&import(source, id), detail);
+        assert_source_gate(&import(source, id).expect("outline imports"), detail);
     }
 }
 
@@ -468,9 +450,8 @@ fn module_import_keeps_nested_holes_and_disconnected_islands_in_all_views() {
             "(gr_circle (center {x} 10) (end {} 10) (layer \"Edge.Cuts\") (tstamp {id}))",
             x + 2
         );
-        let result = import(source_board_with(&extra), id);
-        assert_eq!(result["kind"], "import-module-board", "{result}");
-        let board = &result["result"]["board"];
+        let result = import(source_board_with(&extra), id).expect("loop imports");
+        let board = &result["board"];
         let source = board["pcbSource"]["contours"].as_array().unwrap();
         assert_eq!(source.len(), 2);
         let circle = source
@@ -490,14 +471,8 @@ fn module_import_keeps_nested_holes_and_disconnected_islands_in_all_views() {
             usize::from(x == 10)
         );
         assert_eq!(board["pcbSource"]["slots"].as_array().unwrap().len(), 1);
-        assert!(
-            !result["result"]["gates"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|gate| {
-                    gate["code"] == "board-source-profile" || gate["code"] == "board-hole-geometry"
-                })
-        );
+        assert!(!result["gates"].as_array().unwrap().iter().any(|gate| {
+            gate["code"] == "board-source-profile" || gate["code"] == "board-hole-geometry"
+        }));
     }
 }

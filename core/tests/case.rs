@@ -166,15 +166,19 @@ fn adoption_inventory_keeps_all_source_drills_slots_and_outline_segments() {
             include_str!("../../cad/core/tests/fixtures/adoption/pcb-drill-in-slot.json"),
         ),
     ] {
-        let reply: serde_json::Value = serde_json::from_str(&boardstudio_core::artifact::request(
-            &serde_json::json!({"id":"adoption-source","kind":"read-board-source",
-                "source":source,"placement":{"at":{"x":0.,"y":0.},"rotation":0.},
-                "flipped":false})
-            .to_string(),
-        ))
+        let board: serde_json::Value = serde_json::to_value(
+            boardstudio_core::artifact::read_board_source(
+                source,
+                Pose2 {
+                    at: Vec2 { x: 0.0, y: 0.0 },
+                    rotation: 0.0,
+                },
+                false,
+            )
+            .expect("adoption board source reads"),
+        )
         .unwrap();
-        assert_eq!(reply["kind"], "read-board-source", "{reply}");
-        let board = &reply["result"];
+        let board = &board;
         let literal: PreparedCaseIR = serde_json::from_str(literal).unwrap();
         let actual_source: CasePcbSource =
             serde_json::from_value(board["pcbSource"].clone()).unwrap();
@@ -210,25 +214,22 @@ fn adoption_inventory_keeps_all_source_drills_slots_and_outline_segments() {
             assert_eq!(primitive["sourceId"], "edge");
             assert_eq!(primitive["segmentIndex"], index);
         }
-        let prepared: serde_json::Value = serde_json::from_str(
-            &CoreEngine::new().request(
-                &serde_json::json!({"id":"adoption-pcb","kind":"prepare-case","ir":{
-                "revision":1,"bodies":[{"revision":1,"contours":board["contours"],
-                    "body":{"id":"pcb","name":"PCB","boardId":"board","role":"plate",
-                        "thickness":1.6,"pcb_source":board["pcbSource"]}}]}})
-                .to_string(),
-            ),
-        )
+        let ir: CaseAssemblyIR = serde_json::from_value(serde_json::json!({
+            "revision":1,"bodies":[{"revision":1,"contours":board["contours"],
+                "body":{"id":"pcb","name":"PCB","boardId":"board","role":"plate",
+                    "thickness":1.6,"pcb_source":board["pcbSource"]}}]}))
         .unwrap();
-        assert_eq!(prepared["kind"], "case-prepared", "{prepared}");
+        let prepared: serde_json::Value =
+            serde_json::to_value(CoreEngine::prepare_case(&ir).expect("adoption case prepares"))
+                .unwrap();
         assert_eq!(
-            prepared["ir"]["bodies"][0]["body"]["pcb_source"],
+            prepared["bodies"][0]["body"]["pcb_source"],
             board["pcbSource"]
         );
         // Drills survive preparation via pcb_source.drills, matching the
         // round-drill mounts exactly.
         assert_eq!(
-            prepared["ir"]["bodies"][0]["body"]["pcb_source"]["drills"]
+            prepared["bodies"][0]["body"]["pcb_source"]["drills"]
                 .as_array()
                 .unwrap()
                 .len(),

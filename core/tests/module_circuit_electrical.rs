@@ -1,5 +1,7 @@
-use crate::support::fixture::{self, request};
+use crate::support::fixture;
+use crate::support::session::builders::import_module_board;
 use boardstudio_core::CoreEngine;
+use boardstudio_core::model::{HardwareSource, ModuleCircuitRepair};
 use serde_json::{Value, json};
 
 const HAPTIC_SOURCE: &str = include_str!(
@@ -7,20 +9,25 @@ const HAPTIC_SOURCE: &str = include_str!(
 );
 
 fn imported_haptic(id: &str) -> Value {
-    let source = json!({
-        "id":"import", "kind":"import-module-board", "definitionId":id,
-        "name":"DRV2605L reference circuit", "source":HAPTIC_SOURCE,
-        "provenance":{"repository":"https://github.com/sadekbaroudi/vik",
-            "revision":"cd5d16e4cd9137a229fc673412a89d75f4e64553",
-            "path":"pcb/haptic-drv2605l/haptic-drv2605l.kicad_pcb",
-            "license":"CERN-OHL-S-2.0"},
-        "family":"feedback", "variant":"3V3 pullups with JP1 bridged",
-        "repair":"drv2605l-pullups3v3"
-    });
-    let reply: Value =
-        serde_json::from_str(&boardstudio_core::artifact::request(&source.to_string())).unwrap();
-    assert_eq!(reply["kind"], "import-module-board", "{reply}");
-    reply["result"].clone()
+    let provenance: HardwareSource = serde_json::from_value(json!({
+        "repository":"https://github.com/sadekbaroudi/vik",
+        "revision":"cd5d16e4cd9137a229fc673412a89d75f4e64553",
+        "path":"pcb/haptic-drv2605l/haptic-drv2605l.kicad_pcb",
+        "license":"CERN-OHL-S-2.0"
+    }))
+    .unwrap();
+    let repair: ModuleCircuitRepair = serde_json::from_value(json!("drv2605l-pullups3v3")).unwrap();
+    let definition = boardstudio_core::artifact::import_module_board(
+        HAPTIC_SOURCE,
+        id,
+        "DRV2605L reference circuit",
+        provenance,
+        "feedback".into(),
+        "3V3 pullups with JP1 bridged".into(),
+        Some(repair),
+    )
+    .expect("haptic imports");
+    serde_json::to_value(&definition).expect("module definition JSON")
 }
 
 fn host_document() -> Value {
@@ -40,7 +47,12 @@ fn host_document() -> Value {
     document
 }
 
-fn embed(engine: &mut CoreEngine, revision: u64, id: &str, definition: Value) -> Value {
+fn embed(
+    engine: &mut CoreEngine,
+    revision: u64,
+    id: &str,
+    definition: Value,
+) -> Result<Value, String> {
     embed_with_joins(
         engine,
         revision,
@@ -56,17 +68,15 @@ fn embed_with_joins(
     id: &str,
     definition: Value,
     joins: Value,
-) -> Value {
-    request(
+) -> Result<Value, String> {
+    fixture::apply_json(
         engine,
-        json!({
-            "id":format!("embed-{id}"), "kind":"edit", "command":{
-                "baseRevision":revision, "transactionId":format!("embed-{id}"),
-                "phase":"commit", "targetIds":[id], "operation":{
-                "kind":"embed-module-circuit", "id":id, "definition":definition,
-                "hostBoardId":"host", "pose":{"at":{"x":0,"y":0},"rotation":0},
-                "side":"front", "joins":joins
-                }
+        &json!({
+            "baseRevision":revision, "transactionId":format!("embed-{id}"),
+            "phase":"commit", "targetIds":[id], "operation":{
+            "kind":"embed-module-circuit", "id":id, "definition":definition,
+            "hostBoardId":"host", "pose":{"at":{"x":0,"y":0},"rotation":0},
+            "side":"front", "joins":joins
             }
         }),
     )
@@ -96,18 +106,18 @@ fn repaired_haptic_import_records_the_electrical_profile_needed_for_shared_bus_c
 fn kiwano_import_marks_only_the_real_vik_module_connector_and_preserves_contact_order() {
     let source =
         include_str!("../../catalogue/modules/sources/Ariamelon-Kiwano/PCB/Kiwano.kicad_pcb");
-    let request = json!({
-        "id":"kiwano", "kind":"import-module-board", "definitionId":"kiwano",
-        "name":"Kiwano", "source":source,
-        "provenance":{"repository":"https://github.com/Ariamelon/Kiwano",
+    let definition = import_module_board(
+        "kiwano",
+        "Kiwano",
+        source,
+        &json!({"repository":"https://github.com/Ariamelon/Kiwano",
             "revision":"1f59c4cd6c829ef414e1f67927971d8f2da21fad",
-            "path":"PCB/Kiwano.kicad_pcb", "license":"CERN-OHL-S-2.0"},
-        "family":"pointing", "variant":"trackball"
-    });
-    let reply: Value =
-        serde_json::from_str(&boardstudio_core::artifact::request(&request.to_string())).unwrap();
-    assert_eq!(reply["kind"], "import-module-board", "{reply}");
-    let definition = &reply["result"];
+            "path":"PCB/Kiwano.kicad_pcb", "license":"CERN-OHL-S-2.0"}),
+        "pointing",
+        "trackball",
+        None,
+    );
+    let definition = &definition;
     let interfaces = definition["interfaces"].as_array().unwrap();
     assert_eq!(
         interfaces.len(),
@@ -137,13 +147,10 @@ fn kiwano_import_marks_only_the_real_vik_module_connector_and_preserves_contact_
 #[test]
 fn two_repaired_haptics_on_the_same_nets_report_the_source_derived_parallel_pullup_value() {
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &host_document());
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let _opened = fixture::open_json(&mut engine, &host_document()).expect("open host");
     let definition = imported_haptic("haptic");
-    let first = embed(&mut engine, 0, "first", definition.clone());
-    assert_eq!(first["kind"], "scene", "{first}");
-    let second = embed(&mut engine, 1, "second", definition);
-    assert_eq!(second["kind"], "scene", "{second}");
+    embed(&mut engine, 0, "first", definition.clone()).expect("embed first");
+    let second = embed(&mut engine, 1, "second", definition).expect("embed second");
     let finding = second["scene"]["findings"]
         .as_array()
         .unwrap()
@@ -169,16 +176,15 @@ fn two_repaired_haptics_on_the_same_nets_report_the_source_derived_parallel_pull
 #[test]
 fn embedded_circuit_requires_explicit_host_signal_and_matching_power_rail_joins() {
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &host_document());
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let _opened = fixture::open_json(&mut engine, &host_document()).expect("open host");
     let unjoined = embed_with_joins(
         &mut engine,
         0,
         "unjoined",
         imported_haptic("haptic"),
         json!({}),
-    );
-    assert_eq!(unjoined["kind"], "scene", "{unjoined}");
+    )
+    .expect("embed unjoined");
     assert!(
         unjoined["scene"]["findings"]
             .as_array()
@@ -202,16 +208,15 @@ fn embedded_circuit_requires_explicit_host_signal_and_matching_power_rail_joins(
     );
 
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &host_document());
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let _opened = fixture::open_json(&mut engine, &host_document()).expect("open host");
     let crossed_rails = embed_with_joins(
         &mut engine,
         0,
         "crossed",
         imported_haptic("haptic"),
         json!({"gnd":"rail-3v3","v3v3":"ground","scl":"clock","sda":"data"}),
-    );
-    assert_eq!(crossed_rails["kind"], "scene", "{crossed_rails}");
+    )
+    .expect("embed crossed");
     assert!(
         crossed_rails["scene"]["findings"]
             .as_array()
@@ -279,8 +284,7 @@ fn modules_on_one_host_connector_cannot_assign_a_shared_contact_to_different_mcu
         mounted("module-b", "P0", "P1")
     ]);
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &document);
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let opened = fixture::open_json(&mut engine, &document).expect("open host");
     let conflict = opened["scene"]["findings"]
         .as_array()
         .unwrap()
@@ -318,22 +322,18 @@ fn removing_an_embedded_circuit_preserves_existing_host_net_copper() {
         "drill":0.3, "netId":"clock"
     }]);
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &document);
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let _opened = fixture::open_json(&mut engine, &document).expect("open host");
     let mut definition = imported_haptic("haptic");
     definition["electrical"] = json!({"protocol":"nonstandard","requiredSignals":[]});
-    let embedded = embed(&mut engine, 0, "copy", definition);
-    assert_eq!(embedded["kind"], "scene", "{embedded}");
-    let removed = request(
+    let _embedded = embed(&mut engine, 0, "copy", definition).expect("embed copy");
+    let removed = fixture::apply_json(
         &mut engine,
-        json!({
-            "id":"remove", "kind":"edit", "command":{
-                "baseRevision":1,"transactionId":"remove","phase":"commit","targetIds":["copy"],
-                "operation":{"kind":"remove-embedded-circuit","id":"copy"}
-            }
+        &json!({
+            "baseRevision":1,"transactionId":"remove","phase":"commit","targetIds":["copy"],
+            "operation":{"kind":"remove-embedded-circuit","id":"copy"}
         }),
-    );
-    assert_eq!(removed["kind"], "scene", "{removed}");
+    )
+    .expect("remove copy");
     assert!(
         removed["document"]["boards"][0]["netIds"]
             .as_array()
@@ -366,18 +366,14 @@ fn removing_an_embedded_circuit_preserves_existing_host_net_copper() {
 #[test]
 fn circuit_ports_must_resolve_to_real_source_nets_before_embedding() {
     let mut engine = CoreEngine::new();
-    let opened = fixture::wire_open(&mut engine, "open", &host_document());
-    assert_eq!(opened["kind"], "scene", "{opened}");
+    let _opened = fixture::open_json(&mut engine, &host_document()).expect("open host");
     let mut definition = imported_haptic("haptic");
     definition["circuit"]["ports"]["scl"] = json!("missing-local-net");
-    let reply = embed(&mut engine, 0, "invalid", definition);
-    assert_eq!(
-        reply["kind"], "error",
+    let reply = embed(&mut engine, 0, "invalid", definition).unwrap_err();
+    assert!(
+        !reply.is_empty(),
         "Broken source port must not disappear during embedding: {reply}"
     );
-    let accepted = embed(&mut engine, 0, "invalid", imported_haptic("haptic"));
-    assert_eq!(
-        accepted["kind"], "scene",
-        "Rejected source must not consume the document revision: {accepted}"
-    );
+    let _accepted = embed(&mut engine, 0, "invalid", imported_haptic("haptic"))
+        .expect("Rejected source must not consume the document revision");
 }

@@ -206,15 +206,11 @@ fn wire_placement(
     before: &ProjectDoc,
     change: serde_json::Value,
 ) -> (SceneDelta, ProjectDoc) {
-    let reply = engine.request(&serde_json::json!({
-        "kind": "edit", "id": "named", "command": {
-            "baseRevision": before.revision, "transactionId": format!("named-{}", before.revision),
-            "phase": "commit", "targetIds": [], "operation": {
-                "kind": "set-matrix-placement", "matrixId": "main", "change": change
-            }
-        }
-    }).to_string());
-    fixture::wire_scene_and_document(&reply)
+    let operation: EditOperation = serde_json::from_value(serde_json::json!({
+        "kind": "set-matrix-placement", "matrixId": "main", "change": change
+    }))
+    .unwrap();
+    commit_edit(engine, before, operation)
 }
 
 fn internal_constraint_translation(column: Option<u32>) {

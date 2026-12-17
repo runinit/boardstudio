@@ -200,24 +200,10 @@ fn preview_commit_scene_archive_reopen_and_undo_carry_the_anchored_mirrored_grou
     // The saved archive round-trips the committed document byte-identically in
     // structure, then reopens with identical poses, anchors and mirror links.
     let project_json = serde_json::to_string(&committed).unwrap();
-    let (packed, buffers) = archive::request(
-        &serde_json::json!({"kind": "pack-project", "projectJson": project_json, "assets": []})
-            .to_string(),
-        &[],
-    );
-    let packed_reply: ArchiveReply = serde_json::from_str(&packed).unwrap();
-    assert!(
-        matches!(packed_reply, ArchiveReply::Packed),
-        "pack must succeed: {packed}"
-    );
-    let (unpacked, _) = archive::request(
-        &serde_json::json!({"kind": "unpack-project"}).to_string(),
-        &buffers,
-    );
-    let project_json = match serde_json::from_str::<ArchiveReply>(&unpacked).unwrap() {
-        ArchiveReply::Unpacked { project_json, .. } => project_json,
-        other => panic!("unpack must succeed: {other:?}"),
-    };
+    let packed = archive::pack_project(&project_json, None, &[], &[])
+        .unwrap_or_else(|message| panic!("pack must succeed: {message}"));
+    let (project_json, _, _) = archive::unpack_project(&packed)
+        .unwrap_or_else(|message| panic!("unpack must succeed: {message}"));
     let reloaded: ProjectDoc = serde_json::from_str(&project_json).unwrap();
     assert_eq!(reloaded.matrices, committed.matrices);
     assert_eq!(reloaded.layouts, committed.layouts);

@@ -4,9 +4,8 @@
 //! upstream Ergogen resolves `aggregate` before `affect`.
 use crate::support::fixture::{
     self, key_part as typed_key, member, part_at as at, scene_and_document as typed_scene,
-    wire_open as open,
 };
-use crate::support::session::{Session, builders::assert_typed_cell, error, wire_snapshot_doc};
+use crate::support::session::{Session, builders::assert_typed_cell, error, snapshot_doc};
 use boardstudio_core::{CoreEngine, model::*};
 use serde_json::json;
 
@@ -397,9 +396,8 @@ fn aggregate_anchor_refuses_a_real_single_key_alongside_aggregate() {
     ))
     .unwrap();
     let mut engine = CoreEngine::new();
-    let reply = open(&mut engine, "baseline", &document);
-    assert_eq!(reply["kind"], "scene", "{reply}");
-    let accepted = wire_snapshot_doc(&mut engine);
+    fixture::open_json(&mut engine, &document).expect("baseline opens");
+    let accepted = snapshot_doc(&mut engine);
     // A real single key next to the aggregate arm: both arms are populated,
     // so the union grammar must refuse the document at deserialization and
     // leave the accepted session intact.
@@ -407,16 +405,12 @@ fn aggregate_anchor_refuses_a_real_single_key_alongside_aggregate() {
     anchor["matrixId"] = json!("main");
     anchor["row"] = json!(0);
     anchor["column"] = json!(2);
-    let reply = open(&mut engine, "both-arms", &document);
-    assert_eq!(reply["kind"], "error", "{reply}");
+    let message = fixture::open_json(&mut engine, &document).unwrap_err();
     assert!(
-        reply["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("aggregate"),
-        "both-arms refusal must name the aggregate arm, got {reply}"
+        message.contains("aggregate"),
+        "both-arms refusal must name the aggregate arm, got {message}"
     );
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
+    assert_eq!(snapshot_doc(&mut engine), accepted);
 }
 
 fn intersect_anchor(parts: Vec<AnchorPart>) -> MatrixAnchor {
@@ -652,9 +646,8 @@ fn aggregate_union_keeps_saved_single_key_anchors_byte_identical() {
     .unwrap();
     document["matrices"][1]["anchor"] = serde_json::from_str(saved).unwrap();
     let mut engine = CoreEngine::new();
-    let reply = open(&mut engine, "legacy-single", &document);
-    assert_eq!(reply["kind"], "scene", "{reply}");
-    let stored: ProjectDoc = serde_json::from_value(wire_snapshot_doc(&mut engine)).unwrap();
+    fixture::open_json(&mut engine, &document).expect("legacy document opens");
+    let stored: ProjectDoc = serde_json::from_value(snapshot_doc(&mut engine)).unwrap();
     let stored_anchor = stored
         .matrices
         .iter()

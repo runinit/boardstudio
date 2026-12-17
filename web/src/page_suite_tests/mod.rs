@@ -2,6 +2,7 @@ mod cad_runtime_borrow_tests;
 mod cad_worker_generated_analysis_tests;
 mod cad_worker_keycaps_tests;
 mod cad_worker_qualification_tests;
+mod constraint_depth_tests;
 mod document_core_tests;
 mod layout;
 mod mechanical_source_export_browser_tests;

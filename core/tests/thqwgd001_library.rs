@@ -1,6 +1,7 @@
 use crate::support::query;
 use crate::support::session::resolve_case;
 use boardstudio_core::artifact;
+use boardstudio_core::model::PrepareExportRequest;
 use serde_json::{Value, json};
 
 fn catalogue_definition(id: &str) -> Value {
@@ -15,12 +16,27 @@ fn catalogue_definition(id: &str) -> Value {
         .clone()
 }
 
-/// Drive one artifact request and parse its JSON reply.
-fn artifact_call(id: &str, kind: &str, request: Value) -> Value {
-    serde_json::from_str(&artifact::request(
-        &json!({"id":id,"kind":kind,"request":request}).to_string(),
-    ))
-    .unwrap()
+/// Export through the typed KiCad pipeline, returning the artifact as JSON.
+fn export_pcb(request: Value) -> Result<Value, String> {
+    let request: PrepareExportRequest = serde_json::from_value(request).unwrap();
+    artifact::kicad::export(request)
+        .map(|output| serde_json::to_value(&output).unwrap())
+        .map_err(|error| error.message)
+}
+
+/// Preview through the typed KiCad pipeline, returning the preview as JSON.
+fn preview_pcb(request: Value) -> Result<Value, String> {
+    let request: PrepareExportRequest = serde_json::from_value(request).unwrap();
+    artifact::kicad::preview(request)
+        .map(|preview| serde_json::to_value(&preview).unwrap())
+        .map_err(|error| error.message)
+}
+
+/// Preview parsed board source, returning the preview as JSON.
+fn preview_board(source: &str, revision: u64) -> Result<Value, String> {
+    artifact::preview_board(source, revision)
+        .map(|preview| serde_json::to_value(&preview).unwrap())
+        .map_err(|error| error.message)
 }
 
 #[test]
@@ -30,26 +46,20 @@ fn unqualified_thqwgd001_cannot_be_exported_as_a_fabrication_ready_footprint() {
     document
         .definitions
         .push(serde_json::from_value(definition).unwrap());
-    let reply: Value = artifact_call(
-        "unqualified",
-        "export-pcb",
-        json!({
-            "snapshotToken":"committed", "expectedRevision":0,
-            "document":document,
-            "target":{"kind":"standalone-footprints","definitionIds":["thqwgd001:c-4pin-reversible"]},
-            "contours":[],"modelPaths":{}
-        }),
-    );
-    assert_eq!(
-        reply["kind"], "error",
+    let export = export_pcb(json!({
+        "snapshotToken":"committed", "expectedRevision":0,
+        "document":document,
+        "target":{"kind":"standalone-footprints","definitionIds":["thqwgd001:c-4pin-reversible"]},
+        "contours":[],"modelPaths":{}
+    }));
+    assert!(
+        export.is_err(),
         "Published files do not establish reversible hardware qualification"
     );
+    let message = export.unwrap_err();
     assert!(
-        reply["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Physical encoder part identity"),
-        "{reply}"
+        message.contains("Physical encoder part identity"),
+        "{message}"
     );
 }
 
@@ -105,24 +115,15 @@ fn routed_and_drilled_helpers_keep_distinct_public_export_gates() {
         document
             .definitions
             .push(serde_json::from_value(definition).unwrap());
-        let reply: Value = artifact_call(
-            id,
-            "export-pcb",
-            json!({
-                "snapshotToken":"helper-gate", "expectedRevision":0,
-                "document":document,
-                "target":{"kind":"standalone-footprints","definitionIds":[id]},
-                "contours":[], "modelPaths":{}
-            }),
-        );
-        assert_eq!(reply["kind"], "error", "{id}: {reply}");
-        assert!(
-            reply["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains(expected),
-            "{id}: {reply}"
-        );
+        let export = export_pcb(json!({
+            "snapshotToken":"helper-gate", "expectedRevision":0,
+            "document":document,
+            "target":{"kind":"standalone-footprints","definitionIds":[id]},
+            "contours":[], "modelPaths":{}
+        }));
+        assert!(export.is_err(), "{id}");
+        let message = export.unwrap_err();
+        assert!(message.contains(expected), "{id}: {message}");
     }
 }
 
@@ -216,10 +217,7 @@ fn exported_preview(id: &str, side: &str) -> Value {
         (model_id, "models/thq.stp".into()),
         "source-datum",
     );
-    serde_json::from_str(&artifact::request(
-        &json!({"id":"preview-thq","kind":"preview-board","revision":1,"source":board}).to_string(),
-    ))
-    .unwrap()
+    preview_board(&board, 1).unwrap()
 }
 
 fn paired_project(
@@ -286,8 +284,7 @@ fn exported_front_and_back_pad_holes_and_model_datums_match_source_placement() {
         let definition = catalogue_definition(id);
         for side in ["front", "back"] {
             let preview = exported_preview(id, side);
-            assert_eq!(preview["kind"], "preview-board", "{id} {side}: {preview}");
-            let holes = preview["result"]["holes"].as_array().unwrap();
+            let holes = preview["holes"].as_array().unwrap();
             let centers: Vec<(f64, f64)> = holes
                 .iter()
                 .map(|hole| {
@@ -331,7 +328,7 @@ fn exported_front_and_back_pad_holes_and_model_datums_match_source_placement() {
                     expected.1
                 );
             }
-            let models = preview["result"]["models"].as_array().unwrap();
+            let models = preview["models"].as_array().unwrap();
             assert_eq!(models.len(), 1, "{id} {side}");
             assert_eq!(models[0]["side"], side);
             assert_eq!(models[0]["pose"]["at"]["x"], 11.0);
@@ -438,15 +435,12 @@ fn reviewed_geometry_fixture_exports_portable_models_and_selected_slot_helpers()
         } else {
             assert!(board.contains("fp_line") && board.contains("Edge.Cuts"));
         }
-        let preview: Value = serde_json::from_str(&artifact::request(
-            &json!({"id":"preview","kind":"preview-board","revision":0,"source":board}).to_string(),
-        ))
-        .unwrap();
+        let preview = preview_board(&board, 0);
         if helper.ends_with("-drill") {
-            assert_eq!(preview["kind"], "preview-board", "{preview}");
-            assert_eq!(preview["result"]["models"].as_array().unwrap().len(), 1);
-            assert_eq!(preview["result"]["models"][0]["rotation"]["z"], 0.0);
-            let holes = preview["result"]["holes"].as_array().unwrap();
+            let preview = preview.unwrap();
+            assert_eq!(preview["models"].as_array().unwrap().len(), 1);
+            assert_eq!(preview["models"][0]["rotation"]["z"], 0.0);
+            let holes = preview["holes"].as_array().unwrap();
             for pad in catalogue_definition(helper)["pads"].as_array().unwrap() {
                 let x = pad["at"]["x"].as_f64().unwrap();
                 let y = pad["at"]["y"].as_f64().unwrap();
@@ -475,13 +469,8 @@ fn reviewed_geometry_fixture_exports_portable_models_and_selected_slot_helpers()
             // The published routed helper is open and needs an explicitly
             // reviewed contour integration; preserve this gate rather than
             // manufacturing a closed slot from the author's construction lines.
-            assert_eq!(preview["kind"], "error");
-            assert!(
-                preview["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("outline is open")
-            );
+            let message = preview.unwrap_err();
+            assert!(message.contains("outline is open"), "{message}");
         }
     }
 }
@@ -493,26 +482,24 @@ fn nominal_preview_keeps_unqualified_models_visible_without_enabling_fabrication
         .asset_id
         .clone();
     let request = json!({"snapshotToken":"nominal","expectedRevision":0,"document":document,"target":{"kind":"board","boardId":"board"},"contours":[{"hole":false,"points":[{"x":-30,"y":-30},{"x":55,"y":-30},{"x":55,"y":30},{"x":-30,"y":30}]}],"modelPaths":{asset_id:"models/encoder.stp"}});
-    let preview: Value = artifact_call("preview", "preview-pcb", request.clone());
-    assert_eq!(preview["kind"], "preview-board", "{preview}");
-    assert_eq!(preview["result"]["models"].as_array().unwrap().len(), 2);
+    let preview: Value = preview_pcb(request.clone()).unwrap();
+    assert_eq!(preview["models"].as_array().unwrap().len(), 2);
     assert!(
-        preview["result"]["models"]
+        preview["models"]
             .as_array()
             .unwrap()
             .iter()
             .all(|m| m["path"] == "${KIPRJMOD}/models/encoder.stp")
     );
-    let exported: Value = artifact_call("cannot-bypass", "export-pcb", request);
-    assert_eq!(
-        exported["kind"], "error",
+    let exported = export_pcb(request);
+    assert!(
+        exported.is_err(),
         "Preview preparation must not bypass export qualification"
     );
 }
 
 #[test]
 fn case_preparation_uses_the_footprint_surface_datum_and_retains_qualification_gates() {
-    use boardstudio_core::CoreEngine;
     for (side, reaches_plate) in [("front", true), ("back", false)] {
         let mut document = serde_json::to_value(placed_project(25.)).unwrap();
         document["parts"].as_array_mut().unwrap().truncate(1);
@@ -520,9 +507,9 @@ fn case_preparation_uses_the_footprint_surface_datum_and_retains_qualification_g
         document["boards"][0]["partIds"] = json!(["a"]);
         document["mechanical"] = query::rigid_mechanical("board", 3.5);
         let contours = json!([{"hole":false,"points":[{"x":-30,"y":-30},{"x":30,"y":-30},{"x":30,"y":30},{"x":-30,"y":30}]}]);
-        let reply = resolve_case(&mut CoreEngine::new(), "case", &document, contours);
-        assert_eq!(reply["assembly"]["generationBlocked"], true);
-        let findings = reply["assembly"]["diagnostics"].as_array().unwrap();
+        let assembly = resolve_case(&document, contours);
+        assert_eq!(assembly["generationBlocked"], true);
+        let findings = assembly["diagnostics"].as_array().unwrap();
         assert!(
             findings
                 .iter()
