@@ -704,8 +704,7 @@ fn exact_decode_rejects_retired_aggregate_mesh_while_read_step_keeps_mesh() {
     Reflect::set(&result, &"mesh".into(), &mesh).unwrap();
 
     let exact_err = decode_result_for(CadOperation::Exact, result.clone().into())
-        .err()
-        .expect("Exact reply carrying retired aggregate mesh must be rejected");
+        .expect_err("Exact reply carrying retired aggregate mesh must be rejected");
     assert!(
         exact_err.contains("retired aggregate mesh"),
         "unexpected error: {exact_err}"

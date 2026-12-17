@@ -79,6 +79,7 @@ pub(super) fn collision_mesh_buffers(
     ]
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
     decode_result_inner(value)
 }
