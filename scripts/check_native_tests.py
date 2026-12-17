@@ -314,6 +314,13 @@ def verify(outputs: list[str], *, full: bool, update: bool = False,
         return False, False
     known = {name for names in baseline.values() for name in names}
     new = sum(1 for names in run.executed.values() for name in names if name not in known)
-    print(f"check: native tests: all {sum(len(names) for names in baseline.values())} baselined "
-          f"test(s) executed" + (f"; {new} new, record with --update-native-baseline" if new else ""))
+    suffix = f"; {new} new, record with --update-native-baseline" if new else ""
+    if full:
+        print(f"check: native tests: all {sum(len(names) for names in baseline.values())} baselined "
+              f"test(s) executed{suffix}")
+        return True, False
+    ran = sorted(set(baseline) & run.binaries)
+    checked = sum(len(baseline[binary]) for binary in ran)
+    print(f"check: native tests: all {checked} baselined test(s) in ran binaries executed "
+          f"({', '.join(ran)}){suffix}")
     return True, False

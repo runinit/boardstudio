@@ -203,6 +203,22 @@ class VerifyTests(unittest.TestCase):
                                  (False, False))
             self.assertIn("--update-native-baseline", stderr.getvalue())
 
+    def test_partial_pass_reports_only_the_ran_binaries(self):
+        valid = CORE_OUTPUT.replace("drops_pairs ... FAILED", "drops_pairs ... ok").replace(
+            "FAILED. 2 passed; 1 failed", "ok. 3 passed; 0 failed")
+        durable = valid[valid.index("Running tests/durable_session.rs"):]
+        with tempfile.TemporaryDirectory() as directory:
+            baseline_path = Path(directory) / "baseline.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(guard.verify([valid], full=True, update=True, baseline_path=baseline_path),
+                                 (True, True))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(guard.verify([durable], full=False, baseline_path=baseline_path),
+                                 (True, False))
+            self.assertIn("all 1 baselined test(s) in ran binaries executed (durable_session)",
+                          out.getvalue())
+
     def test_no_binary_output_fails_closed_for_full_update_and_unrecognized_text(self):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(guard.verify([], full=True), (False, False))
