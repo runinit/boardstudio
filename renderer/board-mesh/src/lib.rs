@@ -5,9 +5,11 @@ pub mod geometry;
 pub mod text;
 mod wire;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use wire::decode_board_local_geometry;
 pub use wire::{
     BoardMeshHeader, BoardMeshKey, BoardMeshSections, board_mesh_header_bounds,
-    decode_board_local_geometry, encode_board_local_geometry,
+    encode_board_local_geometry,
 };
 
 pub use board::{

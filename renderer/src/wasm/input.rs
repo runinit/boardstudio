@@ -22,76 +22,13 @@ pub(super) struct SceneInput {
     pub(super) legend_atlas: Option<LegendAtlasInput>,
     pub(super) legend_decals: Option<LegendDecalsInput>,
     pub(super) assembly_roles: std::collections::HashMap<String, String>,
-    pub(super) halves: Vec<SceneHalfInput>,
-}
-
-/// Companion half payload inside a multi-half `SceneInput` with an explicit
-/// `half_id`, 4x4 column-major transform, and per-half scene objects.
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub(super) struct SceneHalfInput {
+    #[serde(default)]
     pub(super) half_id: String,
-    #[serde(deserialize_with = "optional_float_buffer")]
+    #[serde(default, deserialize_with = "optional_float_buffer")]
     pub(super) transform: Option<Vec<f32>>,
+    #[serde(default)]
     pub(super) mirrored: bool,
-    pub(super) theme: String,
-    pub(super) board_style: String,
-    pub(super) view: String,
-    pub(super) selected_layer: String,
-    pub(super) keep_camera: bool,
-    pub(super) hidden: Vec<String>,
-    pub(super) board: Option<BoardInput>,
-    pub(super) mesh_templates: Vec<MeshTemplateInput>,
-    pub(super) models: Vec<LoadedModelInput>,
-    pub(super) packed_template_models: Option<PackedTemplateItemsInput>,
-    pub(super) bodies: Vec<BodyInput>,
-    pub(super) packed_template_bodies: Option<PackedTemplateItemsInput>,
-    pub(super) module_bodies: Vec<ModuleBodyInput>,
-    pub(super) mechanical_stack: Vec<StackLayerInput>,
-    pub(super) reference: Option<ReferenceInput>,
-    pub(super) legend_atlas: Option<LegendAtlasInput>,
-    pub(super) legend_decals: Option<LegendDecalsInput>,
-    pub(super) assembly_roles: std::collections::HashMap<String, String>,
-}
-
-impl SceneHalfInput {
-    pub(super) fn into_scene_input(
-        self,
-        fallback_revision: u64,
-        fallback_theme: &str,
-        fallback_style: &str,
-    ) -> SceneInput {
-        SceneInput {
-            revision: fallback_revision,
-            theme: if self.theme.is_empty() {
-                fallback_theme.to_owned()
-            } else {
-                self.theme
-            },
-            board_style: if self.board_style.is_empty() {
-                fallback_style.to_owned()
-            } else {
-                self.board_style
-            },
-            view: self.view,
-            selected_layer: self.selected_layer,
-            keep_camera: self.keep_camera,
-            hidden: self.hidden,
-            board: self.board,
-            mesh_templates: self.mesh_templates,
-            models: self.models,
-            packed_template_models: self.packed_template_models,
-            bodies: self.bodies,
-            packed_template_bodies: self.packed_template_bodies,
-            module_bodies: self.module_bodies,
-            mechanical_stack: self.mechanical_stack,
-            reference: self.reference,
-            legend_atlas: self.legend_atlas,
-            legend_decals: self.legend_decals,
-            assembly_roles: self.assembly_roles,
-            halves: Vec::new(),
-        }
-    }
+    pub(super) halves: Vec<SceneInput>,
 }
 
 #[derive(Default, Deserialize)]

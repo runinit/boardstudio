@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 mod case;
 mod collision;
 mod export;
+pub mod feature_edges;
 pub mod keycap_roof;
 mod part_types;
 mod polygon;
@@ -18,6 +19,9 @@ mod socket_hardware;
 pub mod step_wire;
 
 pub use self::export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
+pub use self::feature_edges::{
+    FxBuildHasher, FxHasher, feature_edges_from_triangles, quantize_coord, quantize_point,
+};
 pub use self::part_types::{
     EnvelopeOrigin, EnvelopeSource, MatrixTerminals, Pad, PadShape, PartKind, PartModel,
     ReservedNet, SocketConstruction, SocketContactGroup, SocketLayout, SocketRequirement,
