@@ -1,7 +1,8 @@
 use crate::support::fixture::{
     self, outline_document as fixture, outline_snapshot as document, scene,
 };
-use boardstudio_core::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
+use crate::support::session::builders::outline_op;
+use boardstudio_core::outline_edit::{OutlineChange, OutlineEditTarget};
 use boardstudio_core::{CoreEngine, model::*};
 
 fn edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> SceneDelta {
@@ -11,21 +12,6 @@ fn edit(engine: &mut CoreEngine, revision: u64, operation: EditOperation) -> Sce
         revision,
         operation,
     )))
-}
-
-/// A typed outline edit applying `change` to `target` at `seed`.
-///
-/// Pure construction shared by this module's setups: each call site keeps
-/// its exact target, change and seed inline, and no assertion moves in here.
-fn outline_op(target: OutlineEditTarget, change: OutlineChange, seed: u64) -> EditOperation {
-    EditOperation::ApplyOutlineEdit {
-        edit: Box::new(OutlineEdit {
-            target,
-            change,
-            seed,
-            reviewed: None,
-        }),
-    }
 }
 
 #[test]
