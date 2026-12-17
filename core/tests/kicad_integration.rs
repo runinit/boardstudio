@@ -3,8 +3,8 @@
 //! Ported from `kicad/test/export.test.ts` and `kicad/test/source.test.ts`,
 //! which drove the same boundary through a Node subprocess.
 use crate::support::query::{arr, empty_project};
-use crate::support::session::{run_kicad_cli, temp_dir};
-use std::path::{Path, PathBuf};
+use crate::support::session::{TestDir, run_kicad_cli, temp_dir};
+use std::path::Path;
 
 use regex::Regex;
 use serde_json::{Value, json};
@@ -664,7 +664,7 @@ fn global_kicad(root: (f64, f64, f64), local: (f64, f64)) -> (f64, f64) {
     )
 }
 
-fn plot(board: &str, layers: &str, label: &str) -> (PathBuf, String) {
+fn plot(board: &str, layers: &str, label: &str) -> (TestDir, String) {
     let directory = temp_dir(label);
     let path = directory.join("board.kicad_pcb");
     std::fs::write(&path, board).unwrap();
@@ -679,11 +679,11 @@ fn plot(board: &str, layers: &str, label: &str) -> (PathBuf, String) {
         path_str(&svg),
         path_str(&path),
     ]);
-    (path, std::fs::read_to_string(&svg).unwrap())
+    (directory, std::fs::read_to_string(&svg).unwrap())
 }
 
 /// Pad rows as KiCad's own Python API reads them; `None` without `pcbnew`.
-fn pcbnew_pads(path: &Path) -> Option<Vec<Value>> {
+fn pcbnew_pads(directory: &TestDir) -> Option<Vec<Value>> {
     let has = crate::support::kicad_command("python3")
         .args(["-c", "import pcbnew"])
         .output()
@@ -695,7 +695,7 @@ fn pcbnew_pads(path: &Path) -> Option<Vec<Value>> {
     }
     let script = "import json, pcbnew, sys\nboard = pcbnew.LoadBoard(sys.argv[1])\nrows = [{\"ref\": fp.GetReference(), \"number\": pad.GetNumber(), \"x\": pcbnew.ToMM(pad.GetPosition().x), \"y\": pcbnew.ToMM(pad.GetPosition().y), \"angle\": pad.GetOrientationDegrees()} for fp in board.GetFootprints() for pad in fp.Pads()]\nprint(json.dumps(rows))";
     let output = crate::support::kicad_command("python3")
-        .args(["-c", script, path_str(path)])
+        .args(["-c", script, path_str(&directory.join("board.kicad_pcb"))])
         .output()
         .unwrap();
     assert!(
@@ -761,13 +761,13 @@ fn native_board_export_preserves_untouched_source_spans_and_kicad_10_parses_and_
     assert!(uuids.contains(&group[2].to_owned()));
     assert_eq!(board.matches("(net 1 \"SHARED\")").count(), 5);
 
-    let (path, plotted) = plot(
+    let (directory, plotted) = plot(
         &board,
         "F.Cu,B.Cu,F.SilkS,B.SilkS,F.CrtYd,B.CrtYd",
         "source",
     );
     assert!(plotted.contains("<svg"));
-    if let Some(rows) = pcbnew_pads(&path) {
+    if let Some(rows) = pcbnew_pads(&directory) {
         for (reference, x, y, angle) in [
             ("J1", 14.402716, -11.807724, 67.0),
             ("J2", 11.208174, -9.400463, 187.0),
@@ -818,9 +818,9 @@ fn imported_source_without_a_pad_angle_preserves_the_absolute_angle_on_both_boar
         r"\(pad 1 smd rect \(at 2 -3 254\)",
     );
 
-    let (path, plotted) = plot(&board, "F.Cu,B.Cu,F.CrtYd,B.CrtYd", "angle");
+    let (directory, plotted) = plot(&board, "F.Cu,B.Cu,F.CrtYd,B.CrtYd", "angle");
     assert!(plotted.contains("<svg"));
-    if let Some(rows) = pcbnew_pads(&path) {
+    if let Some(rows) = pcbnew_pads(&directory) {
         let angle = |reference: &str| {
             rows.iter().find(|row| row["ref"] == reference).unwrap()["angle"]
                 .as_f64()

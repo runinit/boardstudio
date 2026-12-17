@@ -56,15 +56,37 @@ pub(crate) fn mechanical_edit(
     }
 }
 
-pub(crate) fn temp_dir(label: &str) -> std::path::PathBuf {
+pub(crate) struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    pub(crate) fn join(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("Failed to clean {}: {error}", self.0.display());
+        }
+    }
+}
+
+pub(crate) fn temp_dir(label: &str) -> TestDir {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let directory = std::env::temp_dir().join(format!(
-        "boardstudio-{label}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
-    directory
+    loop {
+        let directory = std::env::temp_dir().join(format!(
+            "boardstudio-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&directory) {
+            Ok(()) => return TestDir(directory),
+            // Never claim an existing directory after PID reuse.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("Failed to create {}: {error}", directory.display()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -404,6 +426,5 @@ pub(crate) fn kicad_board_parses(content: &str) -> bool {
         .arg(&board)
         .output()
         .unwrap();
-    let _ = std::fs::remove_dir_all(&directory);
     status.status.success()
 }
