@@ -714,12 +714,12 @@ mod tests {
             board_id: scope.board_id.clone(),
         };
         let fingerprint = |document: &ProjectDoc, revision| {
-            let snapshot = AcceptedSnapshot {
-                token: SnapshotToken(7),
-                session_epoch: scope.session_epoch,
-                document: Arc::new(document.clone()),
-                scene: Arc::new(scene(revision)),
-            };
+            let snapshot = AcceptedSnapshot::new(
+                SnapshotToken(7),
+                scope.session_epoch,
+                Arc::new(document.clone()),
+                Arc::new(scene(revision)),
+            );
             let inputs =
                 effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target)
                     .unwrap();
@@ -905,12 +905,12 @@ mod tests {
             board_id: "left".into(),
         };
         let fp = |doc: &ProjectDoc| {
-            let snapshot = AcceptedSnapshot {
-                token: SnapshotToken(7),
-                session_epoch: scope.session_epoch,
-                document: Arc::new(doc.clone()),
-                scene: Arc::new(fingerprint_scene(doc.revision, "rev-1".into())),
-            };
+            let snapshot = AcceptedSnapshot::new(
+                SnapshotToken(7),
+                scope.session_epoch,
+                Arc::new(doc.clone()),
+                Arc::new(fingerprint_scene(doc.revision, "rev-1".into())),
+            );
             let inputs =
                 effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target)
                     .unwrap();
@@ -996,12 +996,12 @@ mod tests {
 
         let left_scope = make_scope("left");
         let right_scope = make_scope("right");
-        let snapshot = AcceptedSnapshot {
-            token: SnapshotToken(101),
-            session_epoch: left_scope.session_epoch,
-            document: make_doc(1, 1.6),
-            scene: make_scene(1),
-        };
+        let snapshot = AcceptedSnapshot::new(
+            SnapshotToken(101),
+            left_scope.session_epoch,
+            make_doc(1, 1.6),
+            make_scene(1),
+        );
 
         let start = computes();
         let first = physical_case_fingerprint(&snapshot, &left_scope).unwrap();
@@ -1023,12 +1023,12 @@ mod tests {
         );
         assert_eq!(computes(), start + 2, "second scope call hits the cache");
 
-        let bumped_revision = AcceptedSnapshot {
-            token: SnapshotToken(102),
-            session_epoch: left_scope.session_epoch,
-            document: make_doc(2, 1.6),
-            scene: make_scene(2),
-        };
+        let bumped_revision = AcceptedSnapshot::new(
+            SnapshotToken(102),
+            left_scope.session_epoch,
+            make_doc(2, 1.6),
+            make_scene(2),
+        );
         let rev_fp = physical_case_fingerprint(&bumped_revision, &left_scope).unwrap();
         assert_eq!(rev_fp, first);
         assert_eq!(
@@ -1059,12 +1059,12 @@ mod tests {
         // Keep > capacity snapshots alive to verify the bounded ring cap.
         let kept: Vec<_> = (0..12_u64)
             .map(|idx| {
-                let snap = AcceptedSnapshot {
-                    token: SnapshotToken(200 + idx),
-                    session_epoch: left_scope.session_epoch,
-                    document: make_doc(10 + idx, 1.6),
-                    scene: make_scene(10 + idx),
-                };
+                let snap = AcceptedSnapshot::new(
+                    SnapshotToken(200 + idx),
+                    left_scope.session_epoch,
+                    make_doc(10 + idx, 1.6),
+                    make_scene(10 + idx),
+                );
                 let _ = physical_case_fingerprint(&snap, &left_scope);
                 snap
             })

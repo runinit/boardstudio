@@ -91,16 +91,14 @@ fn compare(
         instance_id: instance_id.map(str::to_owned),
     };
     let direct_scene: SceneDelta = serde_json::from_slice(&wire(&scene)).unwrap();
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(document.revision),
-        session_epoch: scope.session_epoch,
-        document: Arc::new(document),
-        scene: Arc::new(scene),
-    };
-    let direct = AcceptedSnapshot {
-        scene: Arc::new(direct_scene),
-        ..snapshot.clone()
-    };
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(document.revision),
+        scope.session_epoch,
+        Arc::new(document),
+        Arc::new(scene),
+    );
+    let mut direct = snapshot.clone();
+    direct.scene = Arc::new(direct_scene);
     let read = |snapshot: &AcceptedSnapshot| {
         clear_captured_case_caches();
         let (assembly, config) = resolved_mechanical_cached(snapshot, &scope).unwrap();

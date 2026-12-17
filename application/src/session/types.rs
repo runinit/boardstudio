@@ -18,11 +18,65 @@ pub struct SnapshotToken(pub u64);
 pub struct JobId(pub u64);
 
 #[derive(Clone, Debug)]
+struct ResolvedProjection {
+    source: Arc<ProjectDoc>,
+    resolved: Arc<ProjectDoc>,
+}
+
+#[derive(Clone, Debug)]
 pub struct AcceptedSnapshot {
     pub token: SnapshotToken,
     pub session_epoch: SessionEpoch,
     pub document: Arc<ProjectDoc>,
     pub scene: Arc<SceneDelta>,
+    resolved: ResolvedProjection,
+}
+
+impl AcceptedSnapshot {
+    pub fn new(
+        token: SnapshotToken,
+        session_epoch: SessionEpoch,
+        document: Arc<ProjectDoc>,
+        scene: Arc<SceneDelta>,
+    ) -> Self {
+        let resolved = crate::resolved_document_arc(&document);
+        Self::with_resolved(token, session_epoch, document, scene, resolved)
+    }
+
+    pub fn with_resolved(
+        token: SnapshotToken,
+        session_epoch: SessionEpoch,
+        document: Arc<ProjectDoc>,
+        scene: Arc<SceneDelta>,
+        resolved: Arc<ProjectDoc>,
+    ) -> Self {
+        Self {
+            token,
+            session_epoch,
+            resolved: ResolvedProjection {
+                source: Arc::clone(&document),
+                resolved,
+            },
+            document,
+            scene,
+        }
+    }
+
+    pub fn resolved_document(&self) -> Arc<ProjectDoc> {
+        if Arc::ptr_eq(&self.resolved.source, &self.document) {
+            Arc::clone(&self.resolved.resolved)
+        } else {
+            crate::resolved_document_arc(&self.document)
+        }
+    }
+
+    pub fn resolved(&self) -> std::borrow::Cow<'_, ProjectDoc> {
+        if Arc::ptr_eq(&self.resolved.source, &self.document) {
+            std::borrow::Cow::Borrowed(self.resolved.resolved.as_ref())
+        } else {
+            crate::resolved_document(&self.document)
+        }
+    }
 }
 
 impl PartialEq for AcceptedSnapshot {
@@ -450,12 +504,7 @@ mod tests {
         document: Arc<ProjectDoc>,
         scene: Arc<SceneDelta>,
     ) -> AcceptedSnapshot {
-        AcceptedSnapshot {
-            token: SnapshotToken(token),
-            session_epoch: SessionEpoch(epoch),
-            document,
-            scene,
-        }
+        AcceptedSnapshot::new(SnapshotToken(token), SessionEpoch(epoch), document, scene)
     }
 
     fn empty_scene() -> SceneDelta {
@@ -501,5 +550,42 @@ mod tests {
         assert_ne!(base, different_token);
         assert_ne!(base, different_epoch);
         assert_ne!(base, different_doc);
+    }
+
+    #[test]
+    fn accepted_snapshot_reuses_resolved_arc_invalidates_on_make_mut_and_releases_weak() {
+        let canonical = Arc::new(ProjectDoc::empty("project", "Test"));
+        let scene = Arc::new(empty_scene());
+        let weak_doc = Arc::downgrade(&canonical);
+        let unpaired = AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::clone(&canonical),
+            Arc::clone(&scene),
+        );
+        assert!(Arc::ptr_eq(&unpaired.resolved_document(), &canonical));
+        assert!(matches!(unpaired.resolved(), std::borrow::Cow::Borrowed(_)));
+        drop(canonical);
+        // `document`, `resolved.source`, and zero-copy `resolved.resolved` all share the `Arc`.
+        assert_eq!(weak_doc.strong_count(), 3);
+        drop(unpaired);
+        assert_eq!(weak_doc.strong_count(), 0);
+
+        let paired_doc = Arc::new(ProjectDoc::empty("paired", "Paired"));
+        let projected = Arc::new(ProjectDoc::empty("projected", "Projected"));
+        let mut snapshot = AcceptedSnapshot::with_resolved(
+            SnapshotToken(2),
+            SessionEpoch(1),
+            Arc::clone(&paired_doc),
+            Arc::clone(&scene),
+            Arc::clone(&projected),
+        );
+        assert!(Arc::ptr_eq(&snapshot.resolved_document(), &projected));
+        assert_eq!(snapshot.resolved().id, "projected");
+
+        Arc::make_mut(&mut snapshot.document).name = "Mutated".into();
+        let recomputed = snapshot.resolved_document();
+        assert!(!Arc::ptr_eq(&recomputed, &projected));
+        assert_eq!(recomputed.name, "Mutated");
     }
 }

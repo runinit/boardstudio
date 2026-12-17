@@ -401,12 +401,12 @@ mod tests {
                 "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
             }))
             .expect("scene fixture");
-        let snapshot = AcceptedSnapshot {
-            session_epoch: SessionEpoch(1),
-            token: SnapshotToken(1),
-            document: std::sync::Arc::new(ProjectDoc::empty("doc", "Doc")),
-            scene: std::sync::Arc::new(scene),
-        };
+        let snapshot = AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            std::sync::Arc::new(ProjectDoc::empty("doc", "Doc")),
+            std::sync::Arc::new(scene),
+        );
         let scope = lease(1).identity().scope.clone();
         let definition: PartDefinition = serde_json::from_value(serde_json::json!({
             "id": "definition", "name": "Definition", "kind": "custom",

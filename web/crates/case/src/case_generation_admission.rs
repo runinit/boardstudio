@@ -193,12 +193,12 @@ mod tests {
     #[test]
     fn a_case_conflict_naming_one_half_blocks_only_that_half() {
         let (document, scene) = conflicted_pair_scene();
-        let snapshot = AcceptedSnapshot {
-            token: boardstudio_application::SnapshotToken(1),
-            session_epoch: boardstudio_application::SessionEpoch(1),
-            document: std::sync::Arc::new(document),
-            scene: std::sync::Arc::new(scene),
-        };
+        let snapshot = AcceptedSnapshot::new(
+            boardstudio_application::SnapshotToken(1),
+            boardstudio_application::SessionEpoch(1),
+            std::sync::Arc::new(document),
+            std::sync::Arc::new(scene),
+        );
         for (instance_id, expected) in [(Some("right"), false), (Some("left"), true), (None, false)]
         {
             let scope = Scope {

@@ -50,7 +50,7 @@ pub fn ModuleProfileEditor(
     let selection_generation = use_context::<PartsSelectionGeneration>().0;
     let workspace = use_context::<WorkspaceState>().0;
     if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
-        let _ = app.document.read();
+        let _ = app.accepted.read();
         let _ = app.scope.read();
     }
     let baseline = ModuleProfileDraft::from_definition(&definition);

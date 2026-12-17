@@ -53,12 +53,12 @@ pub(super) fn snapshot_with_reference(sha256: &str, pose_x: f64) -> (AcceptedSna
     );
     document.name = "Fixture".into();
     let opened = CoreEngine::new().open(document).expect("fixture opens");
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(opened.document),
-        scene: Arc::new(opened.scene),
-    };
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(1),
+        SessionEpoch(1),
+        Arc::new(opened.document),
+        Arc::new(opened.scene),
+    );
     (snapshot, scope("board", None))
 }
 
@@ -88,12 +88,12 @@ fn pcb_source_capture_keeps_original_reference_and_composes_physical_reflection_
     let opened = CoreEngine::new()
         .open(document)
         .expect("source fixture must open");
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(opened.document),
-        scene: Arc::new(opened.scene),
-    };
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(1),
+        SessionEpoch(1),
+        Arc::new(opened.document),
+        Arc::new(opened.scene),
+    );
     let scope = Scope {
         session_epoch: SessionEpoch(1),
         scope_epoch: 0,
@@ -180,12 +180,12 @@ pub(super) fn cache_fixture() -> (AcceptedSnapshot, Scope) {
     let opened = CoreEngine::new()
         .open(document)
         .expect("live fixture must open");
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: std::sync::Arc::new(opened.document),
-        scene: std::sync::Arc::new(opened.scene),
-    };
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(1),
+        SessionEpoch(1),
+        std::sync::Arc::new(opened.document),
+        std::sync::Arc::new(opened.scene),
+    );
     let scope = Scope {
         session_epoch: SessionEpoch(1),
         scope_epoch: 0,

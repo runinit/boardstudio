@@ -137,11 +137,7 @@ pub fn use_encoder_inputs(
                 _ => (None, false),
             };
             Some(EncoderInputProjection {
-                encoders: Rc::from(encoder_choices(
-                    &boardstudio_application::resolved_document(&snap.document),
-                    &scope.board_id,
-                    plan,
-                )),
+                encoders: Rc::from(encoder_choices(&snap.resolved(), &scope.board_id, plan)),
                 electrical_plan_settled: settled,
             })
         }) as Rc<dyn Fn() -> Option<EncoderInputProjection>>

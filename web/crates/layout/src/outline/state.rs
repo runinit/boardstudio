@@ -198,8 +198,7 @@ pub fn use_outline_state(
     workspace: Signal<Workspace>,
 ) -> OutlineUiState {
     let store = boardstudio_web_ui_model::use_app_store();
-    let meta = (store.snapshot_meta)();
-    let _ = store.document.read();
+    let meta = store.snapshot_meta();
     let _ = store.scope.read();
     let (editing_points, drawing_operation) =
         (use_signal(|| false), use_signal(|| None::<OutlineDrawTool>));

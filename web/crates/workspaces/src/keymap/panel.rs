@@ -112,7 +112,7 @@ pub fn KeymapNavigation(
                                         let runtime = store.runtime();
                                         if let Some((scope, snapshot)) = runtime.scope().zip(runtime.model().accepted) {
                                             removal.set(LayerRemovalReview::new(
-                                                &store.resolved_document_or(&snapshot), scope, snapshot.token, &id_rem,
+                                                &snapshot.resolved(), scope, snapshot.token, &id_rem,
                                             ));
                                         }
                                     },

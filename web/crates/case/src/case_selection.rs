@@ -100,12 +100,12 @@ mod tests {
             }))
             .expect("fixture scene");
         ReadModel {
-            accepted: Some(boardstudio_application::AcceptedSnapshot {
-                session_epoch: SessionEpoch(1),
-                token: boardstudio_application::SnapshotToken(7),
-                document: Arc::new(document),
-                scene: Arc::new(scene),
-            }),
+            accepted: Some(boardstudio_application::AcceptedSnapshot::new(
+                boardstudio_application::SnapshotToken(7),
+                SessionEpoch(1),
+                Arc::new(document),
+                Arc::new(scene),
+            )),
             active_board_id: "board-1".into(),
             selected_part_ids: vec!["part-1".into()],
             ..ReadModel::default()

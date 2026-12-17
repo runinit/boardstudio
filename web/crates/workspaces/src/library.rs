@@ -79,7 +79,7 @@ pub fn Library() -> Element {
     let pending_unreadable = use_signal(|| None::<UnreadableProject>);
     use_context_provider(|| pending_delete);
 
-    let current = store.document.read().as_ref().map(|d| d.0.clone());
+    let current = store.accepted.read().as_ref().map(|a| a.document.clone());
     let current_id = current.as_ref().map(|d| d.id.clone());
 
     use_project_tool_effect(store, rename_open, demo_open);
@@ -127,7 +127,7 @@ pub fn LibrarySidePanel() -> Element {
     let shared = try_use_context::<LibrarySavedProjects>();
     let mut recent = use_signal(Vec::<Arc<ProjectDoc>>::new);
     let mounted = use_mounted();
-    let current = store.document.read().as_ref().map(|d| d.0.clone());
+    let current = store.accepted.read().as_ref().map(|a| a.document.clone());
     let list_id = current.as_ref().map(|d| d.id.clone());
     use_effect(use_reactive!(|list_id| {
         let _ = &list_id;

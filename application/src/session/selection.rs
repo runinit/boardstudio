@@ -25,7 +25,7 @@ impl Session {
         let Some(snapshot) = &self.model.accepted else {
             return Err("no accepted document is open".into());
         };
-        let document = crate::resolved_document(&snapshot.document);
+        let document = snapshot.resolved();
         let valid: HashSet<_> = document.parts.iter().map(|part| part.id.as_str()).collect();
         let mut incoming = part_ids;
         incoming.retain(|id| valid.contains(id.as_str()));
@@ -75,7 +75,7 @@ impl Session {
         if !self.scope_is_current(&scope) {
             return Ok(false);
         }
-        let document = crate::resolved_document(&snapshot.document);
+        let document = snapshot.resolved();
         let board = document
             .boards
             .iter()
@@ -152,7 +152,7 @@ impl Session {
         let Some(snapshot) = &self.model.accepted else {
             return;
         };
-        let resolved = crate::resolved_document(&snapshot.document);
+        let resolved = snapshot.resolved();
         let parts = resolved
             .parts
             .iter()

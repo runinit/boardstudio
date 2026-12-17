@@ -324,11 +324,11 @@ mod tests {
             "origin": {"x": 0.0, "y": 0.0}, "definitionId": "switch", "partIds": [], "boardId": "board"
         }))
         .unwrap();
-        let snapshot = AcceptedSnapshot {
-            token: boardstudio_application::SnapshotToken(1),
-            session_epoch: boardstudio_application::SessionEpoch(1),
-            document: Arc::new(document),
-            scene: Arc::new(SceneDelta {
+        let snapshot = AcceptedSnapshot::new(
+            boardstudio_application::SnapshotToken(1),
+            boardstudio_application::SessionEpoch(1),
+            Arc::new(document),
+            Arc::new(SceneDelta {
                 module_scenes: vec![],
                 revision: 0,
                 transaction_id: "setup".into(),
@@ -347,7 +347,7 @@ mod tests {
                     case_ready: false,
                 },
             }),
-        };
+        );
         let Resolution::Submit(command) =
             create_matrix_resolver("board".into(), matrix, vec![])(&snapshot)
         else {

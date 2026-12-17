@@ -177,7 +177,6 @@ pub(super) fn use_layout_assembly(
     let retained = input.bundle.tree_cell_anchor.clone();
     let inspector = input.bundle.matrix_transform_inspector.clone();
     let workspace = input.store.workspace;
-    let store = input.store;
     let pick_stage = bridge.map(|stage| {
         (
             stage.pick_at_client.clone(),
@@ -221,17 +220,7 @@ pub(super) fn use_layout_assembly(
         let Some(accepted) = model.accepted.as_ref() else {
             return;
         };
-        // During a reentrant publication the store may still hold the preceding document.
-        let resolved = if store
-            .document
-            .peek()
-            .as_ref()
-            .is_some_and(|raw| Arc::ptr_eq(&raw.0, &accepted.document))
-        {
-            store.resolved_document_or(accepted)
-        } else {
-            boardstudio_application::resolved_document_arc(&accepted.document)
-        };
+        let resolved = accepted.resolved_document();
         // Mounted-module clicks route only when idle (never hijacking active pick modes).
         if mode.is_none()
             && let Some(reference) = raw_ref.as_deref()
@@ -285,11 +274,7 @@ pub(super) fn use_layout_assembly(
         else {
             return;
         };
-        let Some(source) = SelectionSource::from_geometry(
-            std::borrow::Cow::Borrowed(&resolved),
-            &accepted.scene,
-            &model.active_board_id,
-        ) else {
+        let Some(source) = SelectionSource::from_snapshot(accepted, &model.active_board_id) else {
             return;
         };
         let retained_anchor = tree_cell_anchor_for_owner(&retained, &owner);

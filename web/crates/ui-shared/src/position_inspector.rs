@@ -118,7 +118,7 @@ pub fn move_parts_resolver(
 pub fn PositionInspector() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
-        let _ = store.document.read();
+        let _ = store.accepted.read();
         let _ = store.selection.read();
     }
     let commit = use_scoped_commit(runtime.clone());

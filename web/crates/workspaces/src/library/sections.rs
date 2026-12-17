@@ -212,7 +212,8 @@ pub(super) fn RenameProjectBar(
 ) -> Element {
     let store = boardstudio_web_ui_model::use_app_store();
     let mut name_failure = use_signal(|| None::<String>);
-    let owner = (*store.snapshot_meta.read())
+    let owner = store
+        .snapshot_meta()
         .map(|m| boardstudio_web_ui_model::ScopedOwner::for_document(m.session_epoch, project_id));
     rsx! {
         div { class: "library-rename-bar",

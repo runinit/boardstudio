@@ -174,12 +174,12 @@ mod tests {
             "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
         }))
         .expect("scene delta");
-        AcceptedSnapshot {
-            session_epoch: SessionEpoch(epoch),
-            token: SnapshotToken(token),
-            document: Arc::new(doc),
-            scene: Arc::new(scene),
-        }
+        AcceptedSnapshot::new(
+            SnapshotToken(token),
+            SessionEpoch(epoch),
+            Arc::new(doc),
+            Arc::new(scene),
+        )
     }
 
     fn scope(epoch: u64, doc_id: &str, board_id: &str) -> Scope {

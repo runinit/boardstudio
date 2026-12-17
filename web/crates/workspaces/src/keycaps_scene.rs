@@ -168,22 +168,25 @@ pub(crate) fn use_board_key_selection(
     board_id: &str,
 ) -> impl Fn(&ReadModel, &Scope, &str) -> bool + Clone + 'static {
     let document = PtrArc(snapshot.document.clone());
+    let resolved_key = PtrArc(snapshot.resolved_document());
     let board_id = board_id.to_owned();
-    let supported_ids = use_memo(use_reactive((&document, &board_id), |(doc, board_id)| {
-        let doc = boardstudio_application::resolved_document(&doc);
-        let ids: HashSet<_> = doc
-            .boards
-            .iter()
-            .find(|board| board.id == board_id)
-            .map(|board| {
-                let keys = BoardKeys::new(&doc, board);
-                keys.iter(&doc.parts)
-                    .map(|(part, _)| part.id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        Rc::new(ids)
-    }))();
+    let supported_ids = use_memo(use_reactive(
+        (&document, &resolved_key, &board_id),
+        |(_, doc, board_id)| {
+            let ids: HashSet<_> = doc
+                .boards
+                .iter()
+                .find(|board| board.id == board_id)
+                .map(|board| {
+                    let keys = BoardKeys::new(&doc, board);
+                    keys.iter(&doc.parts)
+                        .map(|(part, _)| part.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Rc::new(ids)
+        },
+    ))();
     move |model, scope, key_id| {
         let Some(snapshot) = model.accepted.as_ref() else {
             return false;
@@ -192,7 +195,7 @@ pub(crate) fn use_board_key_selection(
             return supported_ids.contains(key_id);
         }
         // A commit may reach the runtime before the workspace renders its new index.
-        let resolved = boardstudio_application::resolved_document(&snapshot.document);
+        let resolved = snapshot.resolved();
         let doc: &ProjectDoc = &resolved;
         doc.boards
             .iter()
@@ -218,7 +221,7 @@ pub fn project(
     {
         return None;
     }
-    let resolved = boardstudio_application::resolved_document(&snapshot.document);
+    let resolved = snapshot.resolved();
     let doc: &ProjectDoc = &resolved;
     let board = doc.boards.iter().find(|b| b.id == active_board_id)?;
     let board_settings = doc

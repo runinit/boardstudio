@@ -41,7 +41,7 @@ pub fn project(
         return None;
     }
     // Mirrored halves exist only in the resolved document.
-    let resolved = boardstudio_application::resolved_document(&snapshot.document);
+    let resolved = snapshot.resolved();
     let doc: &boardstudio_model::model::ProjectDoc = &resolved;
     let board = doc.boards.iter().find(|b| b.id == board_id)?;
     let saved_map = doc.keymap.as_ref().filter(|k| !k.layers.is_empty());
@@ -233,12 +233,7 @@ mod tests {
                 rotation: 25.0,
             },
         });
-        let snap = AcceptedSnapshot {
-            session_epoch: SessionEpoch(1),
-            token: SnapshotToken(1),
-            document: Arc::new(doc),
-            scene,
-        };
+        let snap = AcceptedSnapshot::new(SnapshotToken(1), SessionEpoch(1), Arc::new(doc), scene);
         let scope = Scope {
             session_epoch: SessionEpoch(1),
             scope_epoch: 0,

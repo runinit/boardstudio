@@ -15,7 +15,7 @@ use crate::workbench_actions::{
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode, SnapshotToken};
 use boardstudio_model::model::{Finding, ProjectDoc, Severity, Vec2};
 use boardstudio_web_ui_model::{
-    AppStore, Workspace,
+    AppStore, PtrArc, Workspace,
     finding_navigation::{
         self, CaseTargetSelection, FindingNavigationTarget, FocusedFinding, KeycapsFitState,
         LayoutFindingRequest, LayoutFindingReturnTarget, LayoutFindingSource, LiveNavigationOwner,
@@ -416,10 +416,8 @@ impl FindingNavigator {
             let workspace = self.workspace;
             let mut return_target = self.return_target;
             move || {
-                let _ = store.document.read();
-                let _ = store.scene.read();
+                let _ = store.accepted.read();
                 let _ = store.scope.read();
-                let _ = store.snapshot_meta.read();
                 let _ = workspace();
                 let selection = (adapter.selected_context)();
                 let Some(target) = return_target.peek().clone() else {
@@ -446,7 +444,7 @@ impl FindingNavigator {
                     let _ = focus_layout_finding_return_destination();
                 }
                 let _ = store.scope.read();
-                let _ = store.snapshot_meta.read();
+                let _ = store.accepted.read();
                 let current_workspace = (navigator.workspace)();
                 let Some(request) = pending() else {
                     return;
@@ -494,7 +492,7 @@ impl FindingNavigator {
                 (self.workspace)(),
                 observed_navigation_selection,
                 (store.scope)(),
-                (store.snapshot_meta)(),
+                store.snapshot_meta(),
                 (store.previews.cad_scene)(),
                 (store.previews.model_delivery_tick)(),
             ),
@@ -575,7 +573,7 @@ impl FindingNavigator {
 #[component]
 pub fn LayoutFindingsInspector(
     open: bool,
-    document: Rc<ProjectDoc>,
+    document: PtrArc<ProjectDoc>,
     findings: Vec<Finding>,
     source: LayoutFindingSource,
     on_close: EventHandler<()>,
@@ -646,7 +644,7 @@ pub fn LayoutFindingsInspector(
 #[component]
 fn LayoutFindingRow(
     finding: Finding,
-    document: Rc<ProjectDoc>,
+    document: PtrArc<ProjectDoc>,
     source: LayoutFindingSource,
     on_navigate: EventHandler<LayoutFindingRequest>,
 ) -> Element {

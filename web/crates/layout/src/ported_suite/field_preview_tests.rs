@@ -91,7 +91,7 @@ fn spread_preview(harness: &SelectionHarness, context: &TreeContext) -> Option<F
     let accepted = model.accepted.as_ref().expect("accepted document");
     // The hovered field resolves against the resolved document and live
     // accepted scenes from the Editor-provided preview source.
-    let document = boardstudio_application::resolved_document(&accepted.document);
+    let document = accepted.resolved();
     field_preview(
         &document,
         &accepted.scene.matrix_scenes,

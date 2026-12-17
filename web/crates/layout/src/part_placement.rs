@@ -44,11 +44,7 @@ pub(crate) fn use_placement_durability_ready(store: Option<AppStore>) -> Memo<bo
         store.is_some_and(|store| {
             placement_durability_ready(
                 &store.durability.read(),
-                store
-                    .snapshot_meta
-                    .read()
-                    .as_ref()
-                    .map(|meta| meta.revision),
+                store.snapshot_meta().map(|meta| meta.revision),
             )
         })
     })
@@ -593,7 +589,7 @@ mod browser {
         let durability_ready = use_placement_durability_ready(store);
         let source = store.map(|store| {
             (
-                (store.snapshot_meta)(),
+                store.snapshot_meta(),
                 (store.scope)(),
                 (store.lifecycle)(),
                 durability_ready(),

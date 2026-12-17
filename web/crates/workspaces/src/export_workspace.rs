@@ -77,7 +77,7 @@ pub fn ExportWorkspace(
     let wiring = use_context::<SharedPcbWiring>();
     let runtime = store.runtime();
     let snap = store.accepted_snapshot();
-    let snap_meta = *store.snapshot_meta.read();
+    let snap_meta = store.snapshot_meta();
     let scope = store.scope.read().clone();
     let _ = store.instance_selection.0.read();
     let source = snap.as_ref().and_then(|snapshot| {

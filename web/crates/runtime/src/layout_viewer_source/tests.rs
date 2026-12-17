@@ -45,11 +45,11 @@ fn accepted(imported: bool) -> (AcceptedSnapshot, Scope) {
         board_id: "left".into(),
         instance_id: Some("flipped-left".into()),
     };
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(11),
-        session_epoch: scope.session_epoch,
-        document: Arc::new(document),
-        scene: Arc::new(SceneDelta {
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(11),
+        scope.session_epoch,
+        Arc::new(document),
+        Arc::new(SceneDelta {
             module_scenes: vec![],
             revision: 7,
             transaction_id: "accepted".into(),
@@ -78,7 +78,7 @@ fn accepted(imported: bool) -> (AcceptedSnapshot, Scope) {
                 case_ready: false,
             },
         }),
-    };
+    );
     (snapshot, scope)
 }
 

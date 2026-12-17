@@ -1,7 +1,7 @@
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_core_electronics::electrical::materialize;
-use boardstudio_model::model::{EditOperation, ProjectDoc};
+use boardstudio_model::model::EditOperation;
 use boardstudio_web_ui_model::{
     setup_guide::{SetupGuidePreferences, SetupGuideStage, stage_readiness},
     wiring::PcbWiringResolution,
@@ -76,12 +76,11 @@ pub(super) fn use_guide_wiring(
 
 pub(super) fn guide_stage_readiness(
     snapshot: Option<&AcceptedSnapshot>,
-    resolved_document: Option<&ProjectDoc>,
     board_id: &str,
     resolution: &PcbWiringResolution,
 ) -> [bool; 5] {
     snapshot.map_or([false; 5], |snap| {
-        let doc = resolved_document.unwrap_or(&snap.document);
+        let doc = snap.resolved();
         let wiring = match resolution {
             PcbWiringResolution::Current { identity, plan }
                 if identity.scope.document_id == doc.id
@@ -94,6 +93,6 @@ pub(super) fn guide_stage_readiness(
             }
             _ => None,
         };
-        stage_readiness(doc, board_id, &snap.scene, wiring)
+        stage_readiness(doc.as_ref(), board_id, &snap.scene, wiring)
     })
 }

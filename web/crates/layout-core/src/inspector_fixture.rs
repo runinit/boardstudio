@@ -108,11 +108,11 @@ pub(super) fn fixture() -> (ReadModel, boardstudio_web_ui_model::tree::ScopedTre
             .expect("the fixture selects a part")
             .locked = Some(true);
     });
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(13),
-        session_epoch: scope.session_epoch,
-        document: Arc::new(document),
-        scene: Arc::new(SceneDelta {
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(13),
+        scope.session_epoch,
+        Arc::new(document),
+        Arc::new(SceneDelta {
             module_scenes: vec![],
             revision: 9,
             transaction_id: "accepted-fixture".into(),
@@ -131,7 +131,7 @@ pub(super) fn fixture() -> (ReadModel, boardstudio_web_ui_model::tree::ScopedTre
                 case_ready: false,
             },
         }),
-    };
+    );
     let mut model = ReadModel {
         accepted: Some(snapshot),
         active_board_id: "board".into(),

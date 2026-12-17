@@ -21,12 +21,12 @@ fn test_scope() -> Scope {
 fn test_snapshot(token: u64, revision: u64) -> AcceptedSnapshot {
     let mut document = ProjectDoc::empty("doc", "Doc");
     document.revision = revision;
-    AcceptedSnapshot {
-        token: SnapshotToken(token),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(document),
-        scene: empty_scene(revision),
-    }
+    AcceptedSnapshot::new(
+        SnapshotToken(token),
+        SessionEpoch(1),
+        Arc::new(document),
+        empty_scene(revision),
+    )
 }
 
 fn test_body(id: &str, positions: &[f32]) -> CadBodyMesh {

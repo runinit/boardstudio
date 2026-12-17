@@ -116,7 +116,7 @@ fn release_warm_3d() {
 pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::Scope>>) {
     let store = boardstudio_web_ui_model::try_use_app_store();
     let lifecycle = store.map(|store| store.lifecycle);
-    let snapshot_meta = store.map(|store| store.snapshot_meta);
+    let accepted = store.map(|store| store.accepted);
     let release_after_close = move || {
         // Canvas cleanup can park during the same diff that drops the Editor.
         boardstudio_web_host::dom::request_frame(move || {
@@ -142,13 +142,12 @@ pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::
         if closed || scope.read().is_none() {
             return None;
         }
-        Some(snapshot_meta.and_then(|meta| (*meta.read()).map(|meta| meta.session_epoch)))
+        Some(accepted.and_then(|accepted| accepted.read().as_ref().map(|snap| snap.session_epoch)))
     };
     let previous = use_hook(|| {
-        let initial = scope
-            .peek()
-            .is_some()
-            .then(|| snapshot_meta.and_then(|meta| (*meta.peek()).map(|meta| meta.session_epoch)));
+        let initial = scope.peek().is_some().then(|| {
+            accepted.and_then(|accepted| accepted.peek().as_ref().map(|snap| snap.session_epoch))
+        });
         Rc::new(RefCell::new(initial))
     });
     use_effect(move || {
@@ -167,7 +166,7 @@ pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::
 pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
-        let _ = store.snapshot_meta.read();
+        let _ = store.accepted.read();
     }
     let key = runtime.scope().zip(
         runtime
@@ -197,7 +196,7 @@ pub fn use_layout_preview_source(
     // on parent re-renders as before.
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
-        let _ = store.snapshot_meta.read();
+        let _ = store.accepted.read();
         let _ = store.previews.model_delivery_tick.read();
     }
     let alive = use_hook(|| Rc::new(Cell::new(true)));

@@ -11,7 +11,7 @@ pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
         let runtime = runtime.clone();
         move || {
             let _ = (store.scope)();
-            let _ = (store.snapshot_meta)();
+            let _ = store.snapshot_meta();
             (!closed())
                 .then(|| runtime.native_case_preview_key())
                 .flatten()
@@ -106,7 +106,7 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
             // the preview signal still points at the same completed result.
             drop(store.previews.cad_scene.read());
             let _ = (store.scope)();
-            let _ = (store.snapshot_meta)();
+            let _ = store.snapshot_meta();
             runtime.cad_scene()
         }
     })();

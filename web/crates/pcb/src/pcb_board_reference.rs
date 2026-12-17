@@ -604,7 +604,7 @@ pub fn Editor(
     ));
 
     let app = boardstudio_web_ui_model::store::use_app_store();
-    let _ = app.document.read();
+    let _ = app.accepted.read();
     let request_context = {
         let runtime = runtime.clone();
         let adapter = adapter.clone();

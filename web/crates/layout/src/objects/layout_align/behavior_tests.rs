@@ -20,12 +20,12 @@ fn document(b_x: f64) -> ProjectDoc {
 
 fn snapshot(doc: ProjectDoc) -> AcceptedSnapshot {
     let opened = CoreEngine::new().open(doc).expect("fixture opens");
-    AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(opened.document),
-        scene: Arc::new(opened.scene),
-    }
+    AcceptedSnapshot::new(
+        SnapshotToken(1),
+        SessionEpoch(1),
+        Arc::new(opened.document),
+        Arc::new(opened.scene),
+    )
 }
 
 fn component(part: &str) -> TreeContext {

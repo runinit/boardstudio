@@ -1,7 +1,7 @@
 //! Pure deletion planning for any selected Layout object (parts, gasket tabs,
 //! matrices, rows, columns, keys, and cross-matrix key selections).
 use crate::{canonical_matrix_member, matrix_by_id, scene_by_id};
-use boardstudio_application::{AcceptedSnapshot, ReadModel, resolved_document};
+use boardstudio_application::{AcceptedSnapshot, ReadModel};
 use boardstudio_model::model::EditOperation;
 use boardstudio_web_ui_model::tree::TreeContext;
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,7 +117,7 @@ fn plan_part_deletion(
     selected_part_ids: &[String],
     fallback_part_id: Option<&str>,
 ) -> Option<LayoutDeletePlan> {
-    let resolved = resolved_document(&accepted.document);
+    let resolved = accepted.resolved();
     let board = resolved.boards.iter().find(|board| board.id == board_id)?;
     let board_parts: BTreeSet<&str> = board.part_ids.iter().map(String::as_str).collect();
     let live_parts: BTreeSet<&str> = resolved.parts.iter().map(|part| part.id.as_str()).collect();
@@ -270,12 +270,12 @@ mod tests {
     use std::sync::Arc;
 
     fn snapshot_of(document: ProjectDoc, scene: SceneDelta) -> AcceptedSnapshot {
-        AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(1),
-            document: Arc::new(document),
-            scene: Arc::new(scene),
-        }
+        AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::new(document),
+            Arc::new(scene),
+        )
     }
 
     fn part(id: &str, def_id: &str, x: f64) -> Part {

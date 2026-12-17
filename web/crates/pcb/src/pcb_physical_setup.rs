@@ -140,9 +140,8 @@ pub fn use_physical_setup_provider() -> PhysicalSetupHandle {
         let runtime = runtime.clone();
         let activity = activity.clone();
         move || {
-            let document = (app.document)();
+            let accepted = app.accepted_snapshot();
             let _ = app.scope.read();
-            let _ = app.snapshot_meta.read();
             let _ = app.durability.read();
             let _ = app.lifecycle.read();
             let _ = (app.has_gesture)();
@@ -168,7 +167,7 @@ pub fn use_physical_setup_provider() -> PhysicalSetupHandle {
                     .map(|value| value.message.clone())
             };
             project_setup(
-                document.as_ref().map(|doc| &*doc.0),
+                accepted.as_ref().map(|snap| snap.document.as_ref()),
                 case_owner.as_ref(),
                 visible_feedback(OwnerContext::CaseInspector),
                 visible_feedback(OwnerContext::ProjectGuide),
@@ -184,7 +183,7 @@ pub fn use_physical_setup_provider() -> PhysicalSetupHandle {
         move || {
             let _ = (app.durability)();
             let _ = (app.lifecycle)();
-            let meta = (app.snapshot_meta)();
+            let meta = app.snapshot_meta();
             let scope = (app.scope)();
             let _ = (app.has_gesture)();
             let _ = (app.is_previewing)();

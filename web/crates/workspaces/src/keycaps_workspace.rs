@@ -129,7 +129,7 @@ fn KeycapsWorkspaceBody(
     let colorway_palettes = use_colorway_palette_controller();
 
     let instance_selection = store.instance_selection;
-    let document = store.resolved_document_or(&snapshot);
+    let document = snapshot.resolved_document();
     let layout_owner = selection::workspace_owner(
         Some(render_scope.clone()),
         Some(&snapshot),
@@ -341,7 +341,7 @@ fn KeycapsStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let document = store.resolved_document_or(&snapshot);
+    let document = snapshot.resolved_document();
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
     let selected_ids: BTreeSet<_> = store.selection.read().part_ids.iter().cloned().collect();
     // Memoized world-space bounds and midplane: `use_workspace_canvas` and
@@ -358,7 +358,6 @@ fn KeycapsStage2d(
     let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
         store,
         snapshot: &snapshot,
-        document: document.clone(),
         render_scope: &render_scope,
         layout_owner: &layout_owner,
         assembly_3d,
@@ -476,7 +475,7 @@ fn navigate_keycaps_finding(
         active_board_id: model.active_board_id.clone(),
     };
     let owner = ScopedOwner::lineage(scope).with_workspace(Workspace::Keycaps);
-    let document = store.resolved_document_or(snapshot);
+    let document = snapshot.resolved_document();
     // A Fit finding can link to its Case obstruction and to its physical key in Layout.
     let layers = if matches!(
         request.target,

@@ -324,7 +324,7 @@ pub fn Viewport3D(
     // on parent re-renders as before.
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
-        let _ = store.snapshot_meta.read();
+        let _ = store.accepted.read();
         let _ = store.previews.model_delivery_tick.read();
     }
     let workspace = use_context::<WorkspaceState>().0();
@@ -1369,12 +1369,8 @@ mod host_tests {
                     hole: false,
                 }],
             });
-        let accepted = AcceptedSnapshot {
-            token: SnapshotToken(4),
-            session_epoch: scope.session_epoch,
-            document,
-            scene,
-        };
+        let accepted =
+            AcceptedSnapshot::new(SnapshotToken(4), scope.session_epoch, document, scene);
         let capture = LayoutSourceCapture::capture(
             &accepted,
             &scope,

@@ -779,12 +779,12 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
     use std::sync::Arc;
 
     let before_resolver = engine.undo().expect("undo back to baseline paired size");
-    let accepted_snap = AcceptedSnapshot {
-        token: SnapshotToken(2),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(before_resolver.document.clone()),
-        scene: Arc::new(before_resolver.scene.clone()),
-    };
+    let accepted_snap = AcceptedSnapshot::new(
+        SnapshotToken(2),
+        SessionEpoch(1),
+        Arc::new(before_resolver.document.clone()),
+        Arc::new(before_resolver.scene.clone()),
+    );
     let resolved_selected = crate::keycap_size_logic::resolved_selected_keycap_ids(
         &accepted_snap.document,
         std::slice::from_ref(&partner_key_id),
@@ -842,12 +842,12 @@ fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
         crate::keycap_size_logic::authored_keycap_id(&local_doc.document, &partner_key_id),
         None
     );
-    let local_snap = AcceptedSnapshot {
-        token: SnapshotToken(3),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(local_doc.document.clone()),
-        scene: Arc::new(local_doc.scene.clone()),
-    };
+    let local_snap = AcceptedSnapshot::new(
+        SnapshotToken(3),
+        SessionEpoch(1),
+        Arc::new(local_doc.document.clone()),
+        Arc::new(local_doc.scene.clone()),
+    );
     assert!(matches!(
         crate::keycap_size_logic::resize_resolver_for(
             &local_doc.document,

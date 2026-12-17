@@ -24,19 +24,17 @@ pub(super) fn accepted_current(runtime: &Runtime) -> Option<(AcceptedSnapshot, S
 
 pub(super) fn use_projected_source(
     runtime: &Rc<Runtime>,
-    store: boardstudio_web_ui_model::AppStore,
     key: &Option<SnapshotKey>,
 ) -> Option<Source> {
     use_memo(use_reactive((key,), {
         let runtime = runtime.clone();
-        move |(key,)| project_source(&runtime, store, &key?)
+        move |(key,)| project_source(&runtime, &key?)
     }))()
 }
 
 /// Whether the settled snapshot admits a Case build.
 pub(super) fn use_admission_ready(
     runtime: &Rc<Runtime>,
-    store: boardstudio_web_ui_model::AppStore,
     admission_key: &Option<SnapshotKey>,
     configured: bool,
 ) -> bool {
@@ -49,7 +47,7 @@ pub(super) fn use_admission_ready(
             let Some(accepted) = key.accepted(&runtime) else {
                 return false;
             };
-            let resolved = store.resolved_document_or(&accepted);
+            let resolved = accepted.resolved_document();
             crate::case_generation_admission::is_ready_for_snapshot(
                 &accepted, &resolved, &key.scope, configured,
             )
@@ -74,15 +72,11 @@ impl SnapshotKey {
     }
 }
 
-fn project_source(
-    runtime: &Runtime,
-    store: boardstudio_web_ui_model::AppStore,
-    key: &SnapshotKey,
-) -> Option<Source> {
+fn project_source(runtime: &Runtime, key: &SnapshotKey) -> Option<Source> {
     let accepted = key.accepted(runtime)?;
     let captured = captured_case_inputs_cached(&accepted, &key.scope).ok()?;
     let effective = &captured.0;
-    let resolved = store.resolved_document_or(&accepted);
+    let resolved = accepted.resolved_document();
     let configuration = effective.mechanical.clone().map(Rc::new);
     let instance_id = key.scope.instance_id.as_deref();
     let stored = &accepted.document;

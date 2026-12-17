@@ -74,7 +74,7 @@ fn PcbWorkspaceBody(
     let selection_kind =
         try_use_context::<ActiveSelectionKind>().map_or(fallback_selection_kind, |slot| slot.0);
 
-    let document = store.resolved_document_or(&snapshot);
+    let document = snapshot.resolved_document();
     let layout_owner =
         selection::workspace_owner(Some(render_scope.clone()), Some(&snapshot), Workspace::Pcb);
     let on_view_mode = design_consumer_view_mode_handler(
@@ -88,7 +88,6 @@ fn PcbWorkspaceBody(
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,
         snapshot: &snapshot,
-        document,
         render_scope: &render_scope,
         layout_owner: &layout_owner,
         assembly_3d,

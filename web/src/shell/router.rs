@@ -53,8 +53,7 @@ use std::{
 pub(crate) fn Editor() -> Element {
     let store = use_app_store();
     boardstudio_web_ui_shared::viewport_3d::sources::use_warm_3d_scope_lifetime(store.scope);
-    let has_document =
-        use_memo(move || store.scope.read().is_some() && store.snapshot_meta.read().is_some());
+    let has_document = use_memo(move || store.scope.read().is_some() && (store.has_project)());
     if !has_document() {
         return rsx! {};
     }
@@ -247,7 +246,7 @@ fn use_project_prewarm(store: AppStore) {
         if *store.lifecycle.read() != Lifecycle::Ready {
             return None;
         }
-        (store.snapshot_meta)().map(|meta| meta.session_epoch)
+        store.snapshot_meta().map(|meta| meta.session_epoch)
     });
     let scratch_task = use_hook(|| Rc::new(Cell::new(None::<dioxus::core::Task>)));
     use_effect({
@@ -310,7 +309,7 @@ fn WorkspaceRouter() -> Element {
     use_effect({
         let runtime = runtime.clone();
         let workspace = store.workspace;
-        let snapshot_meta = store.snapshot_meta;
+        let accepted = store.accepted;
         let scope_signal = store.scope;
         let instance_selection = store.instance_selection;
         let prewarm_task = prewarm_task.clone();
@@ -320,7 +319,7 @@ fn WorkspaceRouter() -> Element {
         move || {
             let active_workspace = workspace();
             let in_assembly_3d = (assembly_3d.0)();
-            let meta = snapshot_meta();
+            let accepted = accepted();
             let scope = scope_signal();
             if let Some(prev) = prewarm_task.take() {
                 prev.cancel();
@@ -331,9 +330,10 @@ fn WorkspaceRouter() -> Element {
             {
                 return;
             }
-            let (Some(meta), Some(scope)) = (meta, scope) else {
+            let (Some(accepted), Some(scope)) = (accepted, scope) else {
                 return;
             };
+            let meta = boardstudio_web_ui_model::store::SnapshotMeta::from_accepted(&accepted);
             let Some((_, _, initial_key)) = resolve_idle_prefetch_target(
                 &runtime,
                 meta.token,
@@ -528,8 +528,10 @@ fn WorkspaceRouter() -> Element {
                 .as_ref()
                 .is_some_and(|prefs| prefs.current_stage == SetupGuideStage::Wiring));
     let hardware = use_memo(move || {
-        let document = store.document.read();
-        let hardware = document.as_ref().and_then(|doc| doc.0.hardware.as_ref());
+        let accepted = store.accepted.read();
+        let hardware = accepted
+            .as_ref()
+            .and_then(|snap| snap.document.hardware.as_ref());
         let topology = hardware
             .map(|hardware| hardware.topology)
             .unwrap_or_default();
@@ -590,7 +592,7 @@ fn WorkspaceRouter() -> Element {
         && !(assembly_3d.0)()
         && let Some(snap) = store.accepted_snapshot()
     {
-        let doc = store.resolved_document_or(&snap);
+        let doc = snap.resolved_document();
         let board_id = runtime.model().active_board_id;
         let has_parts =
             !boardstudio_web_ui_model::tree::board_visible_parts(&doc, &board_id).is_empty();

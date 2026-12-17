@@ -359,7 +359,11 @@ fn BoardWiring(
     } else {
         "All matrix rows, columns, and peripherals are mapped to controller pins.".to_owned()
     };
-    let resolved_doc = store.resolved_document.read();
+    let resolved_doc = store
+        .accepted
+        .read()
+        .as_ref()
+        .map(|snap| snap.resolved_document());
     let count_document = resolved_doc.as_deref().unwrap_or(document.as_ref());
     let board_part_ids = count_document
         .boards

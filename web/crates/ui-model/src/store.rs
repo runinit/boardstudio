@@ -34,6 +34,36 @@ impl<T> From<Arc<T>> for PtrArc<T> {
     }
 }
 
+/// `AcceptedSnapshot` wrapper whose `PartialEq` compares tokens and O(1) `Arc::ptr_eq`,
+/// safe for Dioxus `Signal` / `Memo` without hashing or deep-comparing documents.
+#[derive(Clone, Debug)]
+pub struct PtrAccepted(pub boardstudio_application::AcceptedSnapshot);
+
+impl PartialEq for PtrAccepted {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.token == other.0.token
+            && self.0.session_epoch == other.0.session_epoch
+            && Arc::ptr_eq(&self.0.document, &other.0.document)
+            && Arc::ptr_eq(&self.0.scene, &other.0.scene)
+    }
+}
+
+impl Eq for PtrAccepted {}
+
+impl Deref for PtrAccepted {
+    type Target = boardstudio_application::AcceptedSnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<boardstudio_application::AcceptedSnapshot> for PtrAccepted {
+    fn from(value: boardstudio_application::AcceptedSnapshot) -> Self {
+        Self(value)
+    }
+}
+
 /// `Rc<T>` wrapper whose `PartialEq` is O(1) `Rc::ptr_eq`, safe for Dioxus `Memo` and `Props`.
 #[derive(Debug)]
 pub struct PtrRc<T: ?Sized>(pub Rc<T>);
@@ -67,7 +97,7 @@ impl<T> From<Rc<T>> for PtrRc<T> {
 }
 
 mod reactive {
-    use super::{PtrArc, PtrRc};
+    use super::{PtrAccepted, PtrArc, PtrRc};
     #[cfg(any(test, feature = "test-support"))]
     use crate::state::PanelSide;
     use crate::{
@@ -78,7 +108,9 @@ mod reactive {
         AcceptedSnapshot, CameraState, DirtySlices, Durability, GenerationStatus, GestureView,
         Lifecycle, Scope, SelectionMode, SessionEpoch, SnapshotToken, interactions::SnapGuide,
     };
-    use boardstudio_model::model::{ProjectDoc, SceneDelta};
+    #[cfg(test)]
+    use boardstudio_model::model::ProjectDoc;
+    use boardstudio_model::model::SceneDelta;
     use boardstudio_web_runtime::runtime::Runtime;
     use boardstudio_web_runtime::{case_preview::NativePreviewSnapshot, runtime::CadScene};
     use dioxus::prelude::*;
@@ -168,11 +200,10 @@ mod reactive {
 
         // --- Session ReadModel slices ---
         pub lifecycle: Signal<Lifecycle>,
-        pub snapshot_meta: Signal<Option<SnapshotMeta>>,
-        pub document: Signal<Option<PtrArc<ProjectDoc>>>,
-        /// Derived memo replacing `resolved_doc_cache` (`Rc<RefCell>`).
-        pub resolved_document: Memo<Option<PtrArc<ProjectDoc>>>,
-        pub scene: Signal<Option<PtrArc<SceneDelta>>>,
+        /// Atomically synchronized accepted snapshot (`token`, `session_epoch`, canonical `document`, `resolved`, `scene`).
+        pub accepted: Signal<Option<PtrAccepted>>,
+        /// Presence memo so root shell chrome tracks project open/close without firing on document edits.
+        pub has_project: Memo<bool>,
         /// Live drag / edit preview scene; only 2D canvas & preview overlays subscribe.
         pub display_preview: Signal<Option<PtrArc<SceneDelta>>>,
         /// Boolean presence memos so chrome (badges, toolbars) re-renders only on
@@ -309,9 +340,7 @@ mod reactive {
             let initial_scope = runtime.scope();
             let (
                 initial_lifecycle,
-                initial_meta,
-                initial_doc,
-                initial_scene,
+                initial_accepted,
                 initial_preview,
                 initial_snap_guide,
                 initial_selection,
@@ -321,9 +350,7 @@ mod reactive {
                 initial_generation,
                 initial_error,
             ) = runtime.with_model(|m| {
-                let meta = m.accepted.as_ref().map(SnapshotMeta::from_accepted);
-                let doc = m.accepted.as_ref().map(|a| PtrArc(a.document.clone()));
-                let scene = m.accepted.as_ref().map(|a| PtrArc(a.scene.clone()));
+                let accepted = m.accepted.clone().map(PtrAccepted);
                 let preview = m.display_preview.clone().map(PtrArc);
                 let selection = SelectionSlice {
                     part_ids: Rc::new(m.selected_part_ids.clone()),
@@ -332,9 +359,7 @@ mod reactive {
                 };
                 (
                     m.lifecycle.clone(),
-                    meta,
-                    doc,
-                    scene,
+                    accepted,
                     preview,
                     m.snap_guide.clone(),
                     selection,
@@ -354,15 +379,8 @@ mod reactive {
 
             let runtime_val = use_hook(move || CopyValue::new(runtime));
             let lifecycle = use_signal(move || initial_lifecycle);
-            let snapshot_meta = use_signal(move || initial_meta);
-            let document = use_signal(move || initial_doc);
-            let resolved_document = use_memo(move || {
-                document
-                    .read()
-                    .as_ref()
-                    .map(|raw| PtrArc(boardstudio_application::resolved_document_arc(&raw.0)))
-            });
-            let scene = use_signal(move || initial_scene);
+            let accepted = use_signal(move || initial_accepted);
+            let has_project = use_memo(move || accepted.read().is_some());
             let display_preview = use_signal(move || initial_preview);
             let is_previewing = use_memo(move || display_preview.read().is_some());
             let snap_guide = use_signal(move || initial_snap_guide);
@@ -387,10 +405,8 @@ mod reactive {
             Self {
                 runtime: runtime_val,
                 lifecycle,
-                snapshot_meta,
-                document,
-                resolved_document,
-                scene,
+                accepted,
+                has_project,
                 display_preview,
                 is_previewing,
                 has_gesture,
@@ -418,26 +434,16 @@ mod reactive {
             self.runtime.peek().clone()
         }
 
-        /// Reconstruct an `AcceptedSnapshot` cheaply from `Arc` clones while subscribing
-        /// to `snapshot_meta`, `document`, and `scene`.
+        /// Read the active accepted snapshot atomically while subscribing once to `self.accepted`.
         pub fn accepted_snapshot(self) -> Option<AcceptedSnapshot> {
-            let meta = (self.snapshot_meta)()?;
-            let document = self.document.read().as_ref()?.0.clone();
-            let scene = self.scene.read().as_ref()?.0.clone();
-            Some(AcceptedSnapshot {
-                token: meta.token,
-                session_epoch: meta.session_epoch,
-                document,
-                scene,
-            })
+            self.accepted.read().as_ref().map(|a| a.0.clone())
         }
 
-        pub fn resolved_document_or(self, snapshot: &AcceptedSnapshot) -> Arc<ProjectDoc> {
-            self.resolved_document
+        pub fn snapshot_meta(self) -> Option<SnapshotMeta> {
+            self.accepted
                 .read()
                 .as_ref()
-                .map(|doc| doc.0.clone())
-                .unwrap_or_else(|| snapshot.document.clone())
+                .map(|a| SnapshotMeta::from_accepted(&a.0))
         }
 
         /// Subscribe to preview changes, falling back to this render's accepted scene.
@@ -485,8 +491,7 @@ mod reactive {
 
             // Snapshot dirty Session fields into stack locals first so `Session`'s RefCell
             // borrow is dropped before any `Signal::try_write()`.
-            let need_doc = dirty.intersects(DirtySlices::DOCUMENT | DirtySlices::SCOPE);
-            let need_scene =
+            let need_snapshot =
                 dirty.intersects(DirtySlices::SCENE | DirtySlices::DOCUMENT | DirtySlices::SCOPE);
             let need_selection = dirty.contains(DirtySlices::SELECTION);
             let need_camera = dirty.contains(DirtySlices::CAMERA);
@@ -495,25 +500,18 @@ mod reactive {
             let need_interaction = dirty.contains(DirtySlices::INTERACTION);
 
             let next_scope = need_scope.then(|| rt.scope());
-            let session_updates = if need_doc
-                || need_scene
+            let session_updates = if need_snapshot
                 || need_selection
                 || need_camera
                 || need_durability
                 || need_interaction
             {
                 Some(rt.with_model(|m| {
-                    let doc_bundle = need_doc.then(|| {
+                    let snapshot_bundle = need_snapshot.then(|| {
                         (
                             m.lifecycle.clone(),
                             m.last_error.clone(),
-                            m.accepted.as_ref().map(SnapshotMeta::from_accepted),
-                            m.accepted.as_ref().map(|a| a.document.clone()),
-                        )
-                    });
-                    let scene_bundle = need_scene.then(|| {
-                        (
-                            m.accepted.as_ref().map(|a| a.scene.clone()),
+                            m.accepted.clone().map(PtrAccepted),
                             m.display_preview.clone(),
                             m.snap_guide.clone(),
                         )
@@ -527,14 +525,7 @@ mod reactive {
                     let durability = need_durability.then(|| m.durability.clone());
                     let interaction =
                         need_interaction.then(|| (m.gesture.clone(), m.generation.clone()));
-                    (
-                        doc_bundle,
-                        scene_bundle,
-                        selection,
-                        camera,
-                        durability,
-                        interaction,
-                    )
+                    (snapshot_bundle, selection, camera, durability, interaction)
                 }))
             } else {
                 None
@@ -544,17 +535,15 @@ mod reactive {
                 set_if_changed(self.scope, scope);
                 set_if_changed(self.placement_snap_guide, None);
             }
-            if let Some((doc_bundle, scene_bundle, selection, camera, durability, interaction)) =
+            if let Some((snapshot_bundle, selection, camera, durability, interaction)) =
                 session_updates
             {
-                if let Some((lifecycle, last_error, meta, doc)) = doc_bundle {
+                if let Some((lifecycle, last_error, accepted, display_preview, snap_guide)) =
+                    snapshot_bundle
+                {
                     set_if_changed(self.lifecycle, lifecycle);
                     set_if_changed(self.last_error, last_error);
-                    set_if_changed(self.snapshot_meta, meta);
-                    set_arc_opt(self.document, doc);
-                }
-                if let Some((scene, display_preview, snap_guide)) = scene_bundle {
-                    set_arc_opt(self.scene, scene);
+                    set_if_changed(self.accepted, accepted);
                     set_arc_opt(self.display_preview, display_preview);
                     set_if_changed(self.snap_guide, snap_guide);
                 }
@@ -688,7 +677,7 @@ mod reactive {
         #[derive(Clone, Default)]
         struct RenderCounts {
             doc: Rc<Cell<usize>>,
-            resolved: Rc<Cell<usize>>,
+            has_project: Rc<Cell<usize>>,
             camera: Rc<Cell<usize>>,
             selection: Rc<Cell<usize>>,
             durability: Rc<Cell<usize>>,
@@ -706,16 +695,16 @@ mod reactive {
         }
 
         #[component]
-        fn DocReader(counts: RenderCounts) -> Element {
-            let _ = use_app_store().document.read();
+        fn AcceptedReader(counts: RenderCounts) -> Element {
+            let _ = use_app_store().accepted.read();
             counts.doc.set(counts.doc.get() + 1);
             rsx! {}
         }
 
         #[component]
-        fn ResolvedDocReader(counts: RenderCounts) -> Element {
-            let _ = use_app_store().resolved_document.read();
-            counts.resolved.set(counts.resolved.get() + 1);
+        fn HasProjectReader(counts: RenderCounts) -> Element {
+            let _ = (use_app_store().has_project)();
+            counts.has_project.set(counts.has_project.get() + 1);
             rsx! {}
         }
 
@@ -773,8 +762,8 @@ mod reactive {
             let store = use_app_store_test_provider(runtime.0);
             counts.store.set(Some(store));
             rsx! {
-                DocReader { counts: counts.clone() }
-                ResolvedDocReader { counts: counts.clone() }
+                AcceptedReader { counts: counts.clone() }
+                HasProjectReader { counts: counts.clone() }
                 CameraReader { counts: counts.clone() }
                 SelectionReader { counts: counts.clone() }
                 DurabilityReader { counts: counts.clone() }
@@ -813,7 +802,7 @@ mod reactive {
             assert_eq!(
                 (
                     counts.doc.get(),
-                    counts.resolved.get(),
+                    counts.has_project.get(),
                     counts.camera.get(),
                     counts.selection.get(),
                     counts.durability.get(),
@@ -862,11 +851,11 @@ mod reactive {
             assert_eq!(
                 (
                     counts.doc.get(),
-                    counts.resolved.get(),
+                    counts.has_project.get(),
                     counts.durability.get(),
                     counts.scope.get()
                 ),
-                (2, 2, 2, 1)
+                (2, 1, 2, 1)
             );
             rt.release_save();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
@@ -874,9 +863,9 @@ mod reactive {
                 (
                     counts.durability.get(),
                     counts.doc.get(),
-                    counts.resolved.get()
+                    counts.has_project.get()
                 ),
-                (3, 2, 2)
+                (3, 2, 1)
             );
 
             // Undo & Redo update document cleanly without disturbing camera/scope.
@@ -1033,6 +1022,36 @@ mod reactive {
             .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(selected_seen.get(), 1);
+            rt.unsubscribe();
+        }
+
+        #[test]
+        fn has_project_tracks_open_without_churning_on_edits() {
+            let rt = Runtime::new().unwrap();
+            let counts = RenderCounts::default();
+            let mut dom = VirtualDom::new_with_props(
+                TestHost,
+                TestHostProps {
+                    runtime: PtrRc(rt.clone()),
+                    counts: counts.clone(),
+                },
+            );
+            dom.rebuild_in_place();
+            assert_eq!(counts.has_project.get(), 1);
+            assert!(!(counts.store.get().unwrap().has_project)());
+
+            let _ = rt.open_project(test_doc());
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.has_project.get(), 2);
+            assert!((counts.store.get().unwrap().has_project)());
+
+            rt.commit("rename", |accepted: &AcceptedSnapshot| {
+                Resolution::rename_project(accepted, "Still Open")
+            })
+            .unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.doc.get(), 3);
+            assert_eq!(counts.has_project.get(), 2);
             rt.unsubscribe();
         }
     }

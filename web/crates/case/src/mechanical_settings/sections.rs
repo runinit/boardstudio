@@ -232,7 +232,6 @@ pub(super) fn LazyManufacturingSection(
     send: Sender,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let store = use_app_store();
     let (targets, stabilizers) = use_memo(use_reactive(
         (&owner, &config, &assembly),
         move |(owner, config, assembly)| {
@@ -248,7 +247,7 @@ pub(super) fn LazyManufacturingSection(
                     Rc::<[MechanicalStabilizerFit]>::from([]),
                 );
             };
-            let resolved = store.resolved_document_or(&accepted);
+            let resolved = accepted.resolved_document();
             let targets = process_targets(&config, assembly.as_deref());
             let stabilizers = stabilizer_fits(&resolved, &config);
             (Rc::from(targets), Rc::from(stabilizers))

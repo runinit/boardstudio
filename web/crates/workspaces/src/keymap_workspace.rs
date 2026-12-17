@@ -433,7 +433,7 @@ fn KeymapStage2d(
 ) -> Element {
     let store = use_app_store();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let document = store.resolved_document_or(&snapshot);
+    let document = snapshot.resolved_document();
     let document_key = boardstudio_web_ui_model::PtrArc(document.clone());
     let target_z = use_memo(use_reactive(
         (&document_key, &render_scope.board_id),
@@ -447,7 +447,6 @@ fn KeymapStage2d(
     let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
         store,
         snapshot: &snapshot,
-        document,
         render_scope: &render_scope,
         layout_owner: &layout_owner,
         assembly_3d,
@@ -559,11 +558,9 @@ fn use_keymap_export_handler(
         let Some(model) = keymap_action_model(store, &scope) else {
             return;
         };
-        if store
-            .snapshot_meta
-            .peek()
-            .is_none_or(|meta| meta.token != token || meta.revision != revision)
-        {
+        if store.accepted.peek().as_ref().is_none_or(|accepted| {
+            accepted.token != token || accepted.document.revision != revision
+        }) {
             return;
         }
         if !store.instance_selection.is_current(&model) {

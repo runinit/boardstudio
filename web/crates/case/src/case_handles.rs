@@ -750,11 +750,11 @@ mod tests {
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
             .build();
-        let snapshot = boardstudio_application::AcceptedSnapshot {
-            token: boardstudio_application::SnapshotToken(1),
-            session_epoch: boardstudio_application::SessionEpoch(1),
-            document: std::sync::Arc::new(doc),
-            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
+        let snapshot = boardstudio_application::AcceptedSnapshot::new(
+            boardstudio_application::SnapshotToken(1),
+            boardstudio_application::SessionEpoch(1),
+            std::sync::Arc::new(doc),
+            std::sync::Arc::new(boardstudio_model::model::SceneDelta {
                 module_scenes: vec![],
                 revision: 1,
                 transaction_id: String::new(),
@@ -773,7 +773,7 @@ mod tests {
                     case_ready: true,
                 },
             }),
-        };
+        );
         CadScene {
             scope: boardstudio_application::Scope {
                 session_epoch: boardstudio_application::SessionEpoch(1),

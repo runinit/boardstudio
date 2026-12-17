@@ -466,7 +466,7 @@ impl Session {
         }
         if let Some(snapshot) = &self.model.accepted {
             let (board_ok, instance_ok) = {
-                let document = crate::resolved_document(&snapshot.document);
+                let document = snapshot.resolved();
                 let board_ok = document.boards.iter().any(|board| board.id == board_id);
                 let instance_ok = instance_id.as_ref().is_none_or(|id| {
                     document.hardware.as_ref().is_some_and(|h| {
@@ -562,12 +562,15 @@ impl Session {
                 self.retain_export(export_owner, effects);
                 let token = SnapshotToken(self.next_token);
                 self.next_token += 1;
-                let snapshot = AcceptedSnapshot {
+                let document = Arc::new(document);
+                let resolved = self.core.resolved_document_arc(&document);
+                let snapshot = AcceptedSnapshot::with_resolved(
                     token,
-                    session_epoch: epoch,
-                    document: Arc::new(document),
-                    scene: Arc::new(scene),
-                };
+                    epoch,
+                    document,
+                    Arc::new(scene),
+                    resolved,
+                );
                 let revision = snapshot.document.revision;
                 self.model.accepted = Some(snapshot.clone());
                 if export_owner.is_some()

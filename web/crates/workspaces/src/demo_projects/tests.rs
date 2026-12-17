@@ -1096,12 +1096,12 @@ fn worker_board_packets_round_trip_the_two_case_demos() {
     };
     for name in ["Split 42", "Studio 60"] {
         let opened = CoreEngine::new().open(build_demo(name)).unwrap();
-        let accepted = AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(1),
-            document: Arc::new(opened.document),
-            scene: Arc::new(opened.scene),
-        };
+        let accepted = AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::new(opened.document),
+            Arc::new(opened.scene),
+        );
         let scope = Scope {
             session_epoch: accepted.session_epoch,
             scope_epoch: 0,

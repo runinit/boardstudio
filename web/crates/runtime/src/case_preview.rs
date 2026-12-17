@@ -783,12 +783,12 @@ mod capture_error_tests {
         let document_id = document.id.clone();
         let session_epoch = boardstudio_application::SessionEpoch(1);
         let empty_scene = crate::test_support::empty_scene(document.revision);
-        let snapshot = AcceptedSnapshot {
-            token: SnapshotToken(1),
+        let snapshot = AcceptedSnapshot::new(
+            SnapshotToken(1),
             session_epoch,
-            document: Arc::new(document),
-            scene: empty_scene,
-        };
+            Arc::new(document),
+            empty_scene,
+        );
         let scope = Scope {
             session_epoch,
             scope_epoch: 0,

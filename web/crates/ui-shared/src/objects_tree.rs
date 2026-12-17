@@ -163,8 +163,7 @@ pub fn SharedObjectsTree(
     if let Some(store) = store {
         let _ = store.scope.read();
         let _ = store.selection.read();
-        let _ = store.scene.read();
-        let _ = store.snapshot_meta.read();
+        let _ = store.accepted.read();
     }
     let model = runtime.model();
     let Some(snapshot) = model.accepted.clone() else {
@@ -213,13 +212,7 @@ fn SharedObjectsTreeBody(
     model: ReadModel,
     active_scope: Option<Scope>,
 ) -> Element {
-    let store = boardstudio_web_ui_model::try_use_app_store();
-    let raw = boardstudio_web_ui_model::store::PtrArc(snapshot.document.clone());
-    let resolved = use_memo(use_reactive((&raw,), move |(raw,)| {
-        store
-            .and_then(|store| (store.resolved_document)())
-            .unwrap_or_else(|| boardstudio_application::resolved_document_arc(&raw.0).into())
-    }))();
+    let resolved = snapshot.resolved_document();
     let document = &*resolved;
     let board_id = model.active_board_id.clone();
     let mut defaults = tree::default_disclosures(document, &board_id);

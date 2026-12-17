@@ -815,12 +815,12 @@ mod tests {
             "readiness": {"layout": true, "outline": true, "pcb": true, "case": false}
         }))
         .unwrap();
-        AcceptedSnapshot {
-            session_epoch: SessionEpoch(1),
-            token: SnapshotToken(1),
-            document: std::sync::Arc::new(document),
-            scene: std::sync::Arc::new(scene),
-        }
+        AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            std::sync::Arc::new(document),
+            std::sync::Arc::new(scene),
+        )
     }
 
     fn action_on(

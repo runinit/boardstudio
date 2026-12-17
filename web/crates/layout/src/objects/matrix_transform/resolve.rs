@@ -242,12 +242,12 @@ mod tests {
     use std::sync::Arc;
 
     fn snap(doc: ProjectDoc, scene: boardstudio_model::model::SceneDelta) -> AcceptedSnapshot {
-        AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(1),
-            document: Arc::new(doc),
-            scene: Arc::new(scene),
-        }
+        AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::new(doc),
+            Arc::new(scene),
+        )
     }
 
     #[test]

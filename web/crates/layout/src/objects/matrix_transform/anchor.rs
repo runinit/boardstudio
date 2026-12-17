@@ -69,7 +69,7 @@ pub(super) fn anchor_controls(
         .scope()
         .zip(controller.runtime.0.model().accepted)
         .and_then(|(scope, snapshot)| {
-            let resolved = controller.resolved_document(&snapshot);
+            let resolved = snapshot.resolved_document();
             let active = layout_for_matrix(&resolved.layouts, &scope.board_id, &owner.matrix_id)?;
             let (pair, partner) = same_board_layout_pair(&resolved, &active.id)?;
             Some((
@@ -181,7 +181,7 @@ fn unlink_pair_resolver(
                 "The active document changed before unlinking the pair.".into(),
             );
         }
-        let resolved = boardstudio_application::resolved_document(&accepted.document);
+        let resolved = accepted.resolved();
         let current = layout_for_matrix(&resolved.layouts, &captured_scope.board_id, &matrix_id)
             .and_then(|active| same_board_layout_pair(&resolved, &active.id))
             .is_some_and(|(pair, _)| pair.id == pair_id);
@@ -236,12 +236,12 @@ mod tests {
         .build();
         let (document, scene) = open_in_core(paired);
         let opened = boardstudio_core::CommittedScene { scene, document };
-        let snapshot = AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(3),
-            document: Arc::new(opened.document),
-            scene: Arc::new(opened.scene),
-        };
+        let snapshot = AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(3),
+            Arc::new(opened.document),
+            Arc::new(opened.scene),
+        );
         let scope = Scope {
             session_epoch: SessionEpoch(3),
             scope_epoch: 0,

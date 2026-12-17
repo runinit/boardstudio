@@ -52,7 +52,7 @@ pub(super) fn use_placement_and_bridge(
     let matrix_count = if host.active_workspace == Workspace::Layout {
         live_snapshot.as_ref().map_or(0, |snap| {
             boardstudio_web_ui_model::tree::matrices_on_board(
-                &store.resolved_document_or(snap),
+                &snap.resolved(),
                 &model.active_board_id,
             )
             .len()
@@ -73,8 +73,8 @@ pub(super) fn use_placement_and_bridge(
             else {
                 return center;
             };
-            let resolved = store.resolved_document.peek();
-            let document = resolved.as_ref().map_or(&snap.document, |doc| &doc.0);
+            let resolved = snap.resolved();
+            let document = &*resolved;
             let raw_bounds = boardstudio_web_ui_shared::layout_camera::layout_canvas_bounds(
                 document,
                 &snap.scene,
@@ -135,7 +135,7 @@ pub(super) fn use_placement_and_bridge(
         move || {
             let ws = workspace();
             let selected = (adapter.selected_context)();
-            let _ = (store.snapshot_meta)();
+            let _ = store.accepted.read();
             let prev = prev_workspace.replace(ws);
             if ws != Workspace::Layout {
                 return;

@@ -87,8 +87,7 @@ pub(super) fn use_creation_source() {
     let durability_ready = crate::part_placement::use_placement_durability_ready(store);
     if let Some(store) = store {
         let _ = store.scope.read();
-        let _ = store.snapshot_meta.read();
-        let _ = store.document.read();
+        let _ = store.accepted.read();
         let _ = store.lifecycle.read();
         let _ = durability_ready();
         let _ = (store.has_gesture)();

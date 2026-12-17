@@ -28,8 +28,7 @@ pub mod socket;
 pub mod split_focus;
 pub mod state;
 pub mod store;
-pub use store::{AppStore, try_use_app_store, use_app_store};
-pub use store::{PtrArc, PtrRc};
+pub use store::{AppStore, PtrAccepted, PtrArc, PtrRc, try_use_app_store, use_app_store};
 pub mod tree;
 pub mod wiring;
 

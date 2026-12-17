@@ -155,7 +155,7 @@ pub fn MatrixInspector(
 ) -> Element {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
-        let _ = store.document.read();
+        let _ = store.accepted.read();
     }
     let mut error = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);

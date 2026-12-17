@@ -158,6 +158,16 @@ impl CoreEngine {
             .map_or(&self.document, ResolvedDoc::geometry)
     }
 
+    pub fn resolved_document_arc(
+        &self,
+        canonical: &std::sync::Arc<ProjectDoc>,
+    ) -> std::sync::Arc<ProjectDoc> {
+        self.resolved.as_ref().map_or_else(
+            || std::sync::Arc::clone(canonical),
+            |resolved| resolved.geometry_arc(),
+        )
+    }
+
     pub fn new() -> Self {
         let document = ProjectDoc::empty("untitled", "Untitled");
         Self {

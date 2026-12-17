@@ -13,7 +13,7 @@ fn grouped_part_tree(model: &ReadModel, expanded: &BTreeSet<String>) -> Vec<Tree
         return vec![];
     };
     super::grouped_part_tree(
-        &boardstudio_application::resolved_document(&snapshot.document),
+        &snapshot.resolved(),
         &model.active_board_id,
         expanded,
         &snapshot.scene,
@@ -40,13 +40,14 @@ fn synthetic_outline_document() -> ProjectDoc {
 }
 
 fn accepted_model(document: ProjectDoc, board_id: &str) -> ReadModel {
+    let scene = empty_scene(document.revision);
     ReadModel {
-        accepted: Some(AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(1),
-            scene: empty_scene(document.revision),
-            document: Arc::new(document),
-        }),
+        accepted: Some(AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::new(document),
+            scene,
+        )),
         active_board_id: board_id.into(),
         ..ReadModel::default()
     }
@@ -157,12 +158,12 @@ fn part_context_model() -> ReadModel {
         "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
     })).unwrap();
     ReadModel {
-        accepted: Some(AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(1),
-            document: Arc::new(document),
-            scene: Arc::new(scene),
-        }),
+        accepted: Some(AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::new(document),
+            Arc::new(scene),
+        )),
         active_board_id: "main".into(),
         ..ReadModel::default()
     }

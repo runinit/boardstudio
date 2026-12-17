@@ -12,12 +12,12 @@ fn split_42_projects_both_halves_with_role_palette() {
         .document()
         .expect("build demo");
     let board_id = doc.boards[0].id.clone();
-    let snap = AcceptedSnapshot {
-        session_epoch: SessionEpoch(1),
-        token: SnapshotToken(1),
-        document: Arc::new(doc.clone()),
-        scene: empty_scene(0),
-    };
+    let snap = AcceptedSnapshot::new(
+        SnapshotToken(1),
+        SessionEpoch(1),
+        Arc::new(doc.clone()),
+        empty_scene(0),
+    );
     let scope = Scope {
         session_epoch: SessionEpoch(1),
         scope_epoch: 0,

@@ -12,12 +12,11 @@ use crate::tool_dock::DockIcon;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use boardstudio_model::model::{Scope as FindingScope, Severity};
 use boardstudio_web_ui_model::{
-    Workspace,
+    PtrArc, Workspace,
     finding_navigation::{LayoutFindingSource, layout_findings_for_display},
     use_app_store,
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
 
 /// Optional Setup Guide chrome overrides supplied by the page shell directly
 /// in the render tree (no `Signal<Element>` publication).
@@ -107,7 +106,7 @@ pub fn WorkspaceChrome(
             }
             let scope = store.scope.read().clone()?;
             let snapshot = store.accepted_snapshot()?;
-            let document = store.resolved_document_or(&snapshot);
+            let document = snapshot.resolved_document();
             let preview = store.display_preview.read().clone();
             let findings = layout_findings_for_display(
                 &snapshot.scene.findings,
@@ -118,7 +117,7 @@ pub fn WorkspaceChrome(
             Some(rsx! {
                 LayoutFindingsInspector {
                     open: true,
-                    document: Rc::new((*document).clone()),
+                    document: PtrArc(document),
                     findings,
                     source: LayoutFindingSource {
                         workspace,
@@ -220,111 +219,11 @@ pub fn WorkspaceChrome(
             }
         }
     };
-    let mut warnings_open = use_signal(|| false);
-    let warnings_drawer = if is_export {
-        None
-    } else {
-        let findings = store
-            .accepted_snapshot()
-            .map(|snapshot| {
-                let preview = store.display_preview.read().clone();
-                layout_findings_for_display(
-                    &snapshot.scene.findings,
-                    preview.as_ref().map(|p| p.findings.as_slice()),
-                )
-            })
-            .unwrap_or_default();
-        let error_count = findings
-            .iter()
-            .filter(|f| f.severity == Severity::Error)
-            .count();
-        let warning_count = findings
-            .iter()
-            .filter(|f| f.severity == Severity::Warning)
-            .count();
-        let expanded = warnings_open();
-        let title = if warning_count == 1 {
-            "1 warning".to_owned()
-        } else {
-            format!("{warning_count} warnings")
-        };
-        let err_label = if error_count == 1 {
-            "1 error".to_owned()
-        } else {
-            format!("{error_count} errors")
-        };
-        let nav_for_review = navigator.clone();
-        let dot_class = match (error_count, warning_count) {
-            (0, 0) => "status-dot ok",
-            (0, _) => "status-dot",
-            _ => "status-dot error",
-        };
-        Some(rsx! {
-            section { class: "warnings-drawer", id: "warningsDrawer", aria_label: "Warnings",
-                button {
-                    r#type: "button",
-                    class: "warnings-head",
-                    id: "warningsBtn",
-                    aria_expanded: "{expanded}",
-                    aria_controls: "warningsBody",
-                    onclick: move |_| warnings_open.toggle(),
-                    i { class: "{dot_class}", "aria-hidden": "true" }
-                    span { "{title}" }
-                    span { class: "warnings-count", "{err_label}" }
-                    span { class: "warnings-chevron", "aria-hidden": "true",
-                        {DockIcon::ChevronRight.render()}
-                    }
-                }
-                div {
-                    class: "warnings-body",
-                    id: "warningsBody",
-                    hidden: !expanded,
-                    if findings.is_empty() {
-                        p { class: "text-xs text-muted-foreground m-0", "No active findings." }
-                    } else {
-                        ul { class: "warnings-list",
-                            for finding in findings.iter().take(4) {
-                                {
-                                    let (icon, severity_class) = match finding.severity {
-                                        Severity::Error => (DockIcon::Warning, "is-error"),
-                                        Severity::Warning => (DockIcon::Warning, ""),
-                                        Severity::Info => (DockIcon::Info, "is-info"),
-                                    };
-                                    let scope = match finding.scope {
-                                        FindingScope::Layout => "Layout",
-                                        FindingScope::Outline => "Board outline",
-                                        FindingScope::Pcb => "PCB",
-                                        FindingScope::Case => "Case",
-                                    };
-                                    rsx! {
-                                        li { key: "{finding.id}", class: "od-finding-row {severity_class}",
-                                            {icon.render()}
-                                            div {
-                                                strong { "{finding.message}" }
-                                                p { "{scope}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(mut nav) = nav_for_review {
-                            Button {
-                                variant: ButtonVariant::Outline,
-                                size: ButtonSize::Sm,
-                                class: "warnings-review",
-                                onclick: move |_| {
-                                    nav.findings_open.set(true);
-                                    select_panel(nav.panels, Some(PanelSide::Inspector));
-                                },
-                                "Review findings"
-                            }
-                        }
-                    }
-                }
-            }
-        })
-    };
+    let warnings_drawer = (!is_export).then(|| {
+        rsx! {
+            WorkspaceWarningsDrawer {}
+        }
+    });
     rsx! {
         section { class: "flex min-h-0 flex-1 flex-col", "aria-label": "Keyboard editor",
             if is_export {
@@ -337,6 +236,114 @@ pub fn WorkspaceChrome(
                     warnings: warnings_drawer,
                     panel_tabs,
                     {stage}
+                }
+            }
+        }
+    }
+}
+
+/// Isolated warnings drawer subscriber so 60 fps `display_preview` updates do not
+/// re-render `WorkspaceChrome`.
+#[component]
+fn WorkspaceWarningsDrawer() -> Element {
+    let store = use_app_store();
+    let navigator = try_use_context::<FindingNavigator>();
+    let mut warnings_open = use_signal(|| false);
+    let findings = store
+        .accepted_snapshot()
+        .map(|snapshot| {
+            let preview = store.display_preview.read().clone();
+            layout_findings_for_display(
+                &snapshot.scene.findings,
+                preview.as_ref().map(|p| p.findings.as_slice()),
+            )
+        })
+        .unwrap_or_default();
+    let error_count = findings
+        .iter()
+        .filter(|f| f.severity == Severity::Error)
+        .count();
+    let warning_count = findings
+        .iter()
+        .filter(|f| f.severity == Severity::Warning)
+        .count();
+    let expanded = warnings_open();
+    let title = if warning_count == 1 {
+        "1 warning".to_owned()
+    } else {
+        format!("{warning_count} warnings")
+    };
+    let err_label = if error_count == 1 {
+        "1 error".to_owned()
+    } else {
+        format!("{error_count} errors")
+    };
+    let dot_class = match (error_count, warning_count) {
+        (0, 0) => "status-dot ok",
+        (0, _) => "status-dot",
+        _ => "status-dot error",
+    };
+    rsx! {
+        section { class: "warnings-drawer", id: "warningsDrawer", aria_label: "Warnings",
+            button {
+                r#type: "button",
+                class: "warnings-head",
+                id: "warningsBtn",
+                aria_expanded: "{expanded}",
+                aria_controls: "warningsBody",
+                onclick: move |_| warnings_open.toggle(),
+                i { class: "{dot_class}", "aria-hidden": "true" }
+                span { "{title}" }
+                span { class: "warnings-count", "{err_label}" }
+                span { class: "warnings-chevron", "aria-hidden": "true",
+                    {DockIcon::ChevronRight.render()}
+                }
+            }
+            div {
+                class: "warnings-body",
+                id: "warningsBody",
+                hidden: !expanded,
+                if findings.is_empty() {
+                    p { class: "text-xs text-muted-foreground m-0", "No active findings." }
+                } else {
+                    ul { class: "warnings-list",
+                        for finding in findings.iter().take(4) {
+                            {
+                                let (icon, severity_class) = match finding.severity {
+                                    Severity::Error => (DockIcon::Warning, "is-error"),
+                                    Severity::Warning => (DockIcon::Warning, ""),
+                                    Severity::Info => (DockIcon::Info, "is-info"),
+                                };
+                                let scope = match finding.scope {
+                                    FindingScope::Layout => "Layout",
+                                    FindingScope::Outline => "Board outline",
+                                    FindingScope::Pcb => "PCB",
+                                    FindingScope::Case => "Case",
+                                };
+                                rsx! {
+                                    li { key: "{finding.id}", class: "od-finding-row {severity_class}",
+                                        {icon.render()}
+                                        div {
+                                            strong { "{finding.message}" }
+                                            p { "{scope}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(mut nav) = navigator {
+                        Button {
+                            variant: ButtonVariant::Outline,
+                            size: ButtonSize::Sm,
+                            class: "warnings-review",
+                            onclick: move |_| {
+                                nav.findings_open.set(true);
+                                select_panel(nav.panels, Some(PanelSide::Inspector));
+                            },
+                            "Review findings"
+                        }
+                    }
                 }
             }
         }

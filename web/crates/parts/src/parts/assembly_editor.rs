@@ -61,7 +61,7 @@ pub fn SavedAssembliesEditor(
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
     let workspace = use_context::<super::super::WorkspaceState>().0;
     if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
-        let _ = app.document.read();
+        let _ = app.accepted.read();
     }
     let assembly_selection = use_context::<super::PartsAssemblySelection>().0;
     let assembly_orientation = use_context::<super::PartsAssemblyOrientation>().0;

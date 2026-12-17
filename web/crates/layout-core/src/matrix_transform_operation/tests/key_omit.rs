@@ -113,11 +113,11 @@ fn omitted(mut document: ProjectDoc, mirror_id: &str) -> ProjectDoc {
 }
 
 fn snapshot(document: ProjectDoc) -> AcceptedSnapshot {
-    AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(document),
-        scene: Arc::new(SceneDelta {
+    AcceptedSnapshot::new(
+        SnapshotToken(1),
+        SessionEpoch(1),
+        Arc::new(document),
+        Arc::new(SceneDelta {
             module_scenes: vec![],
             revision: 0,
             transaction_id: "key-omit-test".into(),
@@ -136,7 +136,7 @@ fn snapshot(document: ProjectDoc) -> AcceptedSnapshot {
                 case_ready: false,
             },
         }),
-    }
+    )
 }
 
 fn half_exception(mirror_id: &str, state: HalfExceptionState) -> EditOperation {

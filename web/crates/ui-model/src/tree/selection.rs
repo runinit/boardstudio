@@ -55,8 +55,7 @@ pub struct SelectionSource<'a> {
 impl<'a> SelectionSource<'a> {
     pub fn new(model: &'a boardstudio_application::ReadModel) -> Option<Self> {
         let snapshot = model.accepted.as_ref()?;
-        let document = boardstudio_application::resolved_document(&snapshot.document);
-        Self::from_geometry(document, &snapshot.scene, &model.active_board_id)
+        Self::from_snapshot(snapshot, &model.active_board_id)
     }
 
     pub fn for_scope(
@@ -66,19 +65,19 @@ impl<'a> SelectionSource<'a> {
         active_board_scope_matches(model, scope).then(|| Self::new(model))?
     }
 
-    /// Use already resolved geometry with its matching accepted scene.
-    pub fn from_geometry(
-        document: std::borrow::Cow<'a, ProjectDoc>,
-        scene: &'a SceneDelta,
+    /// Use already resolved geometry from an accepted snapshot.
+    pub fn from_snapshot(
+        snapshot: &'a boardstudio_application::AcceptedSnapshot,
         board_id: &str,
     ) -> Option<Self> {
+        let document = snapshot.resolved();
         let board_index = document
             .boards
             .iter()
             .position(|board| board.id == board_id)?;
         Some(Self {
             document,
-            scene,
+            scene: &snapshot.scene,
             board_index,
         })
     }

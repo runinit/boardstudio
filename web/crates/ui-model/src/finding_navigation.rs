@@ -1186,12 +1186,13 @@ mod tests {
             board_id: "b".into(),
             instance_id: None,
         };
-        let accepted = AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: scope.session_epoch,
-            scene: empty_scene(document.revision),
-            document: Arc::new(document),
-        };
+        let scene = empty_scene(document.revision);
+        let accepted = AcceptedSnapshot::new(
+            SnapshotToken(1),
+            scope.session_epoch,
+            Arc::new(document),
+            scene,
+        );
         let owner = LayoutOwnerIdentity {
             scope: Some(scope.clone()),
             token: Some(accepted.token),

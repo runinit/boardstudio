@@ -75,22 +75,15 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     let shared_wiring = try_use_context::<SharedPcbWiring>();
     let guide_preferences = use_guide_preferences();
     let created = (input.created_request)();
-    let _ = store.snapshot_meta.read();
-    let _ = store.document.read();
-    let _ = store.scene.read();
     let snapshot = store.accepted_snapshot();
-    let resolved_document = store
-        .resolved_document
-        .read()
-        .as_ref()
-        .map(|doc| doc.0.clone());
+    let resolved_document = snapshot.as_ref().map(|snap| snap.resolved());
     let model = runtime.model();
     let workspace = use_context::<WorkspaceState>().0;
     let active_workspace = workspace();
-    let project = snapshot.as_ref().map(|snap| {
-        let doc = resolved_document.as_deref().unwrap_or(&snap.document);
-        (doc.id.as_str(), snap.session_epoch, doc.name.as_str())
-    });
+    let project = snapshot
+        .as_ref()
+        .zip(resolved_document.as_deref())
+        .map(|(snap, doc)| (doc.id.as_str(), snap.session_epoch, doc.name.as_str()));
     let (project_id, session_epoch, document_name) = project.unwrap_or(("", SessionEpoch(0), ""));
     use_consume_setup_request(
         input.created_request,
@@ -139,12 +132,8 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     };
 
     let stage = preferences.current_stage;
-    let stage_readiness = guide_stage_readiness(
-        snapshot.as_ref(),
-        resolved_document.as_deref(),
-        &model.active_board_id,
-        &resolution,
-    );
+    let stage_readiness =
+        guide_stage_readiness(snapshot.as_ref(), &model.active_board_id, &resolution);
     let project_name = name_edit.name_value(session_epoch, project_id, document_name);
     let guide_error = name_edit
         .failure_message(session_epoch, project_id)

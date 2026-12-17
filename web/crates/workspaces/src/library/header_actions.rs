@@ -89,7 +89,7 @@ pub fn ProjectHeaderMenu(
     let actions = use_project_actions(Some(ProjectBrowserState(browser)));
     let store = actions.store;
     let mut file_input = use_signal(|| None::<dom::Element>);
-    let has_current = store.document.read().is_some();
+    let has_current = (store.has_project)();
     let tool_request = try_use_context::<ProjectToolRequest>();
     let new_project = use_callback(move |()| actions.start_new());
     let open_project = use_callback(move |()| {
@@ -99,7 +99,12 @@ pub fn ProjectHeaderMenu(
     });
     let save_copy = use_callback(move |()| store.runtime().export_project_copy());
     let setup = use_callback(move |()| {
-        if let Some(id) = store.document.peek().as_ref().map(|d| d.id.clone()) {
+        if let Some(id) = store
+            .accepted
+            .peek()
+            .as_ref()
+            .map(|a| a.document.id.clone())
+        {
             actions.open_setup_guide(id);
         }
     });
@@ -107,7 +112,11 @@ pub fn ProjectHeaderMenu(
     // `ProjectToolRequest` to open rename/demo UI.
     let rename_project = use_callback(move |()| {
         if let Some(mut req) = tool_request
-            && let Some(id) = store.document.peek().as_ref().map(|d| d.id.clone())
+            && let Some(id) = store
+                .accepted
+                .peek()
+                .as_ref()
+                .map(|a| a.document.id.clone())
             && store
                 .runtime()
                 .with_model(|m| m.accepted.as_ref().is_some_and(|s| s.document.id == id))

@@ -15,12 +15,9 @@ use boardstudio_web_runtime::{
     model_delivery::ModelDeliveryRows,
     runtime::{KeycapsCadPreview, KeycapsPreviewInput, Runtime},
 };
-use boardstudio_web_ui_model::{
-    AppStore,
-    finding_navigation::{
-        FindingNavigationTarget, FocusedFinding, KeycapsFitState, finding_navigation_target,
-        target_board_id,
-    },
+use boardstudio_web_ui_model::finding_navigation::{
+    FindingNavigationTarget, FocusedFinding, KeycapsFitState, finding_navigation_target,
+    target_board_id,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -68,18 +65,6 @@ pub(super) fn cached_procedural_snapshot(
     });
     *cache.borrow_mut() = Some(snapshot.clone());
     Some(snapshot)
-}
-
-/// The store's memoized resolved document for `accepted`; without a store (standalone
-/// examples) resolve once, sharing `accepted.document` when it has no mirrored halves.
-pub(super) fn resolved_document_for(
-    store: Option<AppStore>,
-    accepted: &AcceptedSnapshot,
-) -> Arc<ProjectDoc> {
-    if let Some(store) = store {
-        return store.resolved_document_or(accepted);
-    }
-    boardstudio_application::resolved_document_arc(&accepted.document)
 }
 
 #[derive(Clone)]
@@ -157,7 +142,6 @@ pub(super) fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
 
 pub(super) struct AssemblySceneInputs<'a> {
     pub(super) runtime: &'a Runtime,
-    pub(super) store: Option<AppStore>,
     pub(super) current: Option<(Scope, &'a AcceptedSnapshot)>,
     pub(super) canonical_preview: Option<Rc<LayoutPreviewSnapshot>>,
     pub(super) live_display_preview: Option<&'a Arc<SceneDelta>>,
@@ -183,7 +167,7 @@ pub(super) struct ResolvedAssemblyScene {
 pub(super) fn resolve_assembly_scene(inputs: AssemblySceneInputs<'_>) -> ResolvedAssemblyScene {
     let resolved = inputs.current.as_ref().map(|(_, accepted)| {
         inputs.canonical_preview.as_ref().map_or_else(
-            || resolved_document_for(inputs.store, accepted),
+            || accepted.resolved_document(),
             |preview| preview.resolved_document.clone(),
         )
     });
@@ -392,17 +376,17 @@ mod tests {
             board_id: "board-1".into(),
             instance_id: None,
         };
-        let accepted = AcceptedSnapshot {
-            token: SnapshotToken(4),
-            session_epoch: SessionEpoch(1),
-            document: Arc::new(
+        let accepted = AcceptedSnapshot::new(
+            SnapshotToken(4),
+            SessionEpoch(1),
+            Arc::new(
                 TestDoc::new("proc")
                     .board("board-1", &["sw1"])
                     .part("sw1", 0.0, 0.0)
                     .build(),
             ),
-            scene: empty_scene(1),
-        };
+            empty_scene(1),
+        );
         let cache = RefCell::new(None);
         let first = cached_procedural_snapshot(
             &cache,
@@ -427,11 +411,12 @@ mod tests {
             "re-renders reuse one projection source"
         );
 
-        let edited = AcceptedSnapshot {
-            token: SnapshotToken(5),
-            scene: empty_scene(2),
-            ..accepted.clone()
-        };
+        let edited = AcceptedSnapshot::new(
+            SnapshotToken(5),
+            accepted.session_epoch,
+            Arc::clone(&accepted.document),
+            empty_scene(2),
+        );
         let next = cached_procedural_snapshot(
             &cache,
             scope.clone(),

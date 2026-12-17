@@ -104,12 +104,12 @@ mod tests {
             instance_id: None,
         };
         let model = ReadModel {
-            accepted: Some(AcceptedSnapshot {
+            accepted: Some(AcceptedSnapshot::new(
                 token,
-                session_epoch: SessionEpoch(1),
-                document: Arc::new(doc),
-                scene: empty_scene(7),
-            }),
+                SessionEpoch(1),
+                Arc::new(doc),
+                empty_scene(7),
+            )),
             active_board_id: "board-1".into(),
             ..ReadModel::default()
         };

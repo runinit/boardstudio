@@ -214,7 +214,7 @@ pub(super) fn use_project_tool_effect(
             req.0.set(None);
             match tool {
                 ProjectTool::Rename(id) => {
-                    let cur = store.document.peek().as_ref().map(|d| d.0.clone());
+                    let cur = store.accepted.peek().as_ref().map(|a| a.document.clone());
                     if let Some(cur) = cur
                         && cur.id == id
                         && store.runtime().with_model(|m| {

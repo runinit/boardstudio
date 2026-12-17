@@ -273,12 +273,12 @@ pub(super) mod test_support {
             "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
         }))
         .expect("scene delta fixture");
-        AcceptedSnapshot {
-            session_epoch: SessionEpoch(1),
-            token: SnapshotToken(1),
-            document: Arc::new(document),
-            scene: Arc::new(scene),
-        }
+        AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::new(document),
+            Arc::new(scene),
+        )
     }
 
     /// A current matrix plan for `BOARD` carrying the given diagnostic severities.

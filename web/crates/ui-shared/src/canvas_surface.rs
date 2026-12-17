@@ -484,7 +484,6 @@ fn zoom_2d_handler(
 pub struct WorkspaceCanvasInput<'a> {
     pub store: AppStore,
     pub snapshot: &'a AcceptedSnapshot,
-    pub document: Arc<ProjectDoc>,
     pub render_scope: &'a Scope,
     pub layout_owner: &'a LayoutOwnerIdentity,
     pub assembly_3d: Signal<bool>,
@@ -508,7 +507,6 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
     let WorkspaceCanvasInput {
         store,
         snapshot,
-        document,
         render_scope,
         layout_owner,
         assembly_3d,
@@ -516,6 +514,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         workspace_bounds,
         selection_bounds,
     } = input;
+    let document = snapshot.resolved_document();
     let runtime = store.runtime();
     let active_workspace = layout_owner.workspace;
     let scene = store.displayed_scene(snapshot);

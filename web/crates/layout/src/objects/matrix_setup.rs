@@ -223,7 +223,7 @@ pub fn use_matrix_placement(
     let durability_ready = crate::part_placement::use_placement_durability_ready(store);
     let source = store.map(|store| {
         (
-            (store.snapshot_meta)(),
+            store.snapshot_meta(),
             (store.scope)(),
             (store.lifecycle)(),
             durability_ready(),

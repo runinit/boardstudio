@@ -62,7 +62,7 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
     let Some(snapshot) = store.accepted_snapshot() else {
         return rsx! {};
     };
-    let document = store.resolved_document_or(&snapshot);
+    let document = snapshot.resolved_document();
     let board = document
         .boards
         .iter()

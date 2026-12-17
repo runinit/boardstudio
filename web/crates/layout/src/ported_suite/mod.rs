@@ -177,7 +177,7 @@ pub(super) fn badge_for(
 ) -> Option<crate::anchor_badge::AnchorBadge> {
     let model = harness.runtime.model();
     let accepted = model.accepted.as_ref().expect("accepted document");
-    let document = boardstudio_application::resolved_document(&accepted.document);
+    let document = accepted.resolved();
     let scenes: Vec<_> = accepted.scene.matrix_scenes.iter().collect();
     crate::anchor_badge::anchor_badge(&document, &scenes, Some(context))
 }

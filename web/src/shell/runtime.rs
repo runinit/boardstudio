@@ -89,10 +89,10 @@ pub(super) fn use_workbench_runtime(
                 }
                 let prev_scope = store.scope.try_peek().ok().and_then(|s| s.clone());
                 let prev_token = store
-                    .snapshot_meta
+                    .accepted
                     .try_peek()
                     .ok()
-                    .and_then(|m| (*m).map(|meta| meta.token));
+                    .and_then(|a| a.as_ref().map(|s| s.token));
                 store.sync_from_runtime(dirty);
                 let Some(rt) = weak.upgrade() else {
                     return;

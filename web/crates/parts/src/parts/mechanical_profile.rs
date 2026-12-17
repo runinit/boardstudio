@@ -1172,15 +1172,15 @@ mod tests {
     fn delayed_geometry_requires_the_same_live_profile_editor() {
         use boardstudio_web_ui_model::Workspace;
         let scene = serde_json::from_value(serde_json::json!({"revision":0,"transactionId":"t","changedIds":[],"transforms":[],"matrixScenes":[],"contours":[],"boardContours":[],"boardReadiness":[],"findings":[],"readiness":{"layout":true,"outline":false,"pcb":false,"case":false}})).unwrap();
-        let snapshot = AcceptedSnapshot {
-            token: boardstudio_application::SnapshotToken(1),
-            session_epoch: boardstudio_application::SessionEpoch(4),
-            document: std::sync::Arc::new(boardstudio_model::model::ProjectDoc::empty(
+        let snapshot = AcceptedSnapshot::new(
+            boardstudio_application::SnapshotToken(1),
+            boardstudio_application::SessionEpoch(4),
+            std::sync::Arc::new(boardstudio_model::model::ProjectDoc::empty(
                 "project-1",
                 "Fixture",
             )),
-            scene: std::sync::Arc::new(scene),
-        };
+            std::sync::Arc::new(scene),
+        );
         let scope = Scope {
             session_epoch: boardstudio_application::SessionEpoch(4),
             scope_epoch: 2,

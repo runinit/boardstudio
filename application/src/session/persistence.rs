@@ -166,12 +166,14 @@ impl Session {
                     let epoch = self.next_open_epoch();
                     let token = SnapshotToken(self.next_token);
                     self.next_token += 1;
-                    self.model.accepted = Some(AcceptedSnapshot {
+                    let resolved = self.core.resolved_document_arc(&pending.document);
+                    self.model.accepted = Some(AcceptedSnapshot::with_resolved(
                         token,
-                        session_epoch: epoch,
-                        document: pending.document,
-                        scene: pending.scene,
-                    });
+                        epoch,
+                        pending.document,
+                        pending.scene,
+                        resolved,
+                    ));
                     self.model.display_preview = None;
                     self.model.selected_part_ids.clear();
                     self.model.active_instance_id = None;

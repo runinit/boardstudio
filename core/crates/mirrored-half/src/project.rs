@@ -9,13 +9,17 @@ use boardstudio_model::mirrored_half::{
 /// Geometry for consumers. This type has no archive encoder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedDoc {
-    geometry: ProjectDoc,
+    geometry: std::sync::Arc<ProjectDoc>,
     targets_by_source: BTreeMap<String, Vec<String>>,
 }
 
 impl ResolvedDoc {
     pub fn geometry(&self) -> &ProjectDoc {
         &self.geometry
+    }
+
+    pub fn geometry_arc(&self) -> std::sync::Arc<ProjectDoc> {
+        std::sync::Arc::clone(&self.geometry)
     }
 
     pub fn affected_targets<'a>(
@@ -32,7 +36,7 @@ impl ResolvedDoc {
 /// Borrow unpaired documents and move the projected geometry out for read-only callers.
 pub fn resolved_document(document: &ProjectDoc) -> std::borrow::Cow<'_, ProjectDoc> {
     project_if_paired(document).map_or(std::borrow::Cow::Borrowed(document), |projected| {
-        std::borrow::Cow::Owned(projected.geometry)
+        std::borrow::Cow::Owned(std::sync::Arc::unwrap_or_clone(projected.geometry))
     })
 }
 
@@ -60,7 +64,7 @@ pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
         );
     }
     ResolvedDoc {
-        geometry,
+        geometry: std::sync::Arc::new(geometry),
         targets_by_source,
     }
 }

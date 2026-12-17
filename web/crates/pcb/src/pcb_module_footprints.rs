@@ -369,12 +369,12 @@ mod tests {
             models: Vec::new(),
             gates: Vec::new(),
         });
-        let snapshot = AcceptedSnapshot {
-            token: SnapshotToken(1),
-            session_epoch: SessionEpoch(1),
-            document: Arc::new(ProjectDoc::empty("pcb-mod", "PCB Module")),
-            scene: Arc::new(scene),
-        };
+        let snapshot = AcceptedSnapshot::new(
+            SnapshotToken(1),
+            SessionEpoch(1),
+            Arc::new(ProjectDoc::empty("pcb-mod", "PCB Module")),
+            Arc::new(scene),
+        );
         let stash = VisibilityStash::default();
         let mut dom = VirtualDom::new_with_props(
             ModuleFootprintFixture,

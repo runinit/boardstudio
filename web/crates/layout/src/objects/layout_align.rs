@@ -59,13 +59,11 @@ pub fn use_canvas_align(
     let toast = use_toast();
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
-        let _ = store.snapshot_meta.read();
-        let _ = store.document.read();
+        let _ = store.accepted.read();
         let _ = store.lifecycle.read();
         let _ = store.durability.read();
         let _ = (store.has_gesture)();
         let _ = (store.is_previewing)();
-        let _ = store.scene.read();
         let _ = store.selection.read();
     }
     let selected = selected_context.read().clone();

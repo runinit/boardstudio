@@ -235,7 +235,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                 .filter(|selected| selected.scope == scope)?;
             // Selection can change before the tree adapter retires its context.
             drop(store.selection.read());
-            let _ = (store.snapshot_meta)();
+            let _ = store.snapshot_meta();
             runtime.with_model(|model| {
                 selected_part_summary(model, Some(selected)).map(|summary| summary.breadcrumb)
             })
@@ -438,7 +438,7 @@ pub(crate) fn use_case_instance_current(
     let runtime = store.runtime();
     use_memo(move || {
         let _ = (store.scope)();
-        let _ = (store.snapshot_meta)();
+        let _ = store.snapshot_meta();
         runtime.with_model(|model| instance_selection.is_current(model))
     })
 }

@@ -45,9 +45,8 @@ pub fn use_pcb_wiring_shared(runtime: Rc<Runtime>, enabled: bool) -> SharedPcbWi
     let app = boardstudio_web_ui_model::store::use_app_store();
     let identity = enabled
         .then(|| {
-            let _ = app.document.read();
+            let _ = app.accepted.read();
             let _ = app.scope.read();
-            let _ = app.snapshot_meta.read();
             current_input(&runtime)
         })
         .flatten()

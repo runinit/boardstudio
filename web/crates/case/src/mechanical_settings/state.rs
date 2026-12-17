@@ -217,7 +217,7 @@ pub fn use_mechanical_settings(
     let runtime = store.runtime();
     let workspace = store.workspace;
     let case_selection = case_state.selection().target;
-    let _snapshot_meta = (store.snapshot_meta)();
+    let _snapshot_meta = store.snapshot_meta();
     let _scope = (store.scope)();
     let in_case = use_memo(move || workspace() == Workspace::Case)();
     // Outside Case, no CAD preview subscriptions are kept active.
@@ -265,7 +265,7 @@ pub fn use_mechanical_settings(
         current: resolution,
         previous: previous_resolution,
     } = use_accepted_resolution(&key, &runtime, workspace);
-    let mut source = use_projected_source(&runtime, store, &key);
+    let mut source = use_projected_source(&runtime, &key);
 
     let hole_loaded = (hole.definition)().is_some();
     if let Some(source) = source.as_mut() {
@@ -280,7 +280,7 @@ pub fn use_mechanical_settings(
             .is_some_and(|config| config.board_id == scope.board_id)
     });
     let admission_key = key.as_ref().filter(|_| resolution_settled).cloned();
-    let admission_ready = use_admission_ready(&runtime, store, &admission_key, configured);
+    let admission_ready = use_admission_ready(&runtime, &admission_key, configured);
 
     let gate = EditGate {
         in_case,

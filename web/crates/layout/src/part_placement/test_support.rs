@@ -106,11 +106,11 @@ pub(crate) fn accepted(
     use boardstudio_application::{AcceptedSnapshot, SessionEpoch, SnapshotToken};
     use std::sync::Arc;
     let revision = document.revision;
-    AcceptedSnapshot {
-        token: SnapshotToken(token),
-        session_epoch: SessionEpoch(7),
-        document: Arc::new(document),
-        scene: Arc::new(boardstudio_model::model::SceneDelta {
+    AcceptedSnapshot::new(
+        SnapshotToken(token),
+        SessionEpoch(7),
+        Arc::new(document),
+        Arc::new(boardstudio_model::model::SceneDelta {
             module_scenes: vec![],
             revision,
             transaction_id: "controller-placement-test".into(),
@@ -129,7 +129,7 @@ pub(crate) fn accepted(
                 case_ready: false,
             },
         }),
-    }
+    )
 }
 
 pub(crate) fn part(definition_id: &str, id: &str, reference: &str) -> Part {

@@ -37,9 +37,11 @@ pub fn use_setup_project_name(runtime: Rc<Runtime>) -> SetupProjectNameEdit {
     let mut draft = use_signal(|| None::<(SessionEpoch, String, String)>);
     let mut failure = use_signal(|| None::<(SessionEpoch, String, String)>);
     let current_owner = move || {
-        let meta = *store.snapshot_meta.peek();
-        let doc_id = store.document.peek().as_ref().map(|d| d.id.clone());
-        meta.zip(doc_id).map(|(m, id)| (m.session_epoch, id))
+        store
+            .accepted
+            .peek()
+            .as_ref()
+            .map(|a| (a.session_epoch, a.document.id.clone()))
     };
     let on_change = use_callback(move |name: String| {
         if let Some((epoch, id)) = current_owner() {

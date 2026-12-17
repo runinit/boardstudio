@@ -120,7 +120,7 @@ fn LayoutWorkspaceBody(
     });
 
     let model = runtime.model();
-    let document = store.resolved_document_or(&snapshot);
+    let document = snapshot.resolved_document();
     let owner = selection::workspace_owner(
         Some(render_scope.clone()),
         Some(&snapshot),
@@ -130,7 +130,6 @@ fn LayoutWorkspaceBody(
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,
         snapshot: &snapshot,
-        document: document.clone(),
         render_scope: &render_scope,
         layout_owner: &owner,
         assembly_3d: layout_state.assembly_3d(),

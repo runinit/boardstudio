@@ -48,8 +48,7 @@ pub fn AssemblyViewer3d(
     #[props(default)] on_first_frame: Option<EventHandler<u64>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let store = boardstudio_web_ui_model::try_use_app_store();
-    if let Some(store) = store {
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.selection.read();
         let _ = store.display_preview.read();
     }
@@ -90,7 +89,6 @@ pub fn AssemblyViewer3d(
         retained,
     } = resolve_assembly_scene(AssemblySceneInputs {
         runtime: &runtime,
-        store,
         current,
         canonical_preview,
         live_display_preview,
@@ -105,7 +103,6 @@ pub fn AssemblyViewer3d(
 
     let signal_ctx = AssemblySignalContext {
         runtime: runtime.clone(),
-        store,
         selection,
         preview: preview.clone(),
         procedural_fallback: procedural_fallback.clone(),

@@ -109,12 +109,12 @@ fn overlay_test_scene(token: u64, revision: u64, fidelity: CaseSceneFidelity) ->
     };
     let mut document = ProjectDoc::empty("doc", "Doc");
     document.revision = revision;
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(token),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(document),
-        scene: empty_scene(revision),
-    };
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(token),
+        SessionEpoch(1),
+        Arc::new(document),
+        empty_scene(revision),
+    );
     test_scene(scope, snapshot, revision, fidelity, None)
 }
 

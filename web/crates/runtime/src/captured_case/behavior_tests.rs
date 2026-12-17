@@ -184,12 +184,12 @@ fn disabled_mechanical_case_blocks_capture_preparation() {
         })
         .build();
     let opened = CoreEngine::new().open(document).unwrap();
-    let snapshot = AcceptedSnapshot {
-        token: SnapshotToken(1),
-        session_epoch: SessionEpoch(1),
-        document: Arc::new(opened.document),
-        scene: Arc::new(opened.scene),
-    };
+    let snapshot = AcceptedSnapshot::new(
+        SnapshotToken(1),
+        SessionEpoch(1),
+        Arc::new(opened.document),
+        Arc::new(opened.scene),
+    );
     let board_scope = scope("board", None);
     assert!(matches!(
         preparation_inputs(&snapshot, &board_scope),

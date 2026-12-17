@@ -53,7 +53,7 @@ pub(crate) fn use_case_collision_controls() -> Element {
     // Targeted subscriptions replacing the blanket runtime-version read. The
     // readiness check below stays a live runtime read.
     let scope = (store.scope)();
-    let _snapshot_meta = (store.snapshot_meta)();
+    let _snapshot_meta = store.snapshot_meta();
     drop(store.previews.cad_scene.read());
     let preview = store
         .previews

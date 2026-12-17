@@ -495,12 +495,8 @@ mod tests {
     use std::sync::Arc;
 
     fn snapshot(document: ProjectDoc) -> AcceptedSnapshot {
-        AcceptedSnapshot {
-            session_epoch: SessionEpoch(1),
-            token: SnapshotToken(1),
-            scene: empty_scene(document.revision),
-            document: Arc::new(document),
-        }
+        let scene = empty_scene(document.revision);
+        AcceptedSnapshot::new(SnapshotToken(1), SessionEpoch(1), Arc::new(document), scene)
     }
 
     fn two_parts() -> ProjectDoc {

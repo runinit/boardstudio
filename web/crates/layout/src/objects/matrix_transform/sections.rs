@@ -37,8 +37,7 @@ pub fn MatrixTransformInspector(
 ) -> Element {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
-        let _ = store.document.read();
-        let _ = store.scene.read();
+        let _ = store.accepted.read();
     }
     let error = use_signal(|| None::<String>);
     let Some(projection) = controller.projection() else {

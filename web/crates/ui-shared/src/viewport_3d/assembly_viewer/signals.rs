@@ -2,7 +2,7 @@ use super::super::{
     ProceduralLayoutSnapshot, ScopedDisplayChange, ScopedViewerSignal, ViewerSignalKind,
     ViewportSource, geometry::procedural_part_for_pick,
 };
-use super::scene::{resolved_document_for, retained_pick_part};
+use super::scene::retained_pick_part;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode, SnapshotToken};
 use boardstudio_web_runtime::{
@@ -10,7 +10,6 @@ use boardstudio_web_runtime::{
     runtime::{KeycapsCadPreview, Runtime},
 };
 use boardstudio_web_ui_model::{
-    AppStore,
     owner::owner_is_current,
     selection::{ContextRequest, SelectionAdapter, submit_context},
     tree::{TreeContext, context_for_part},
@@ -25,7 +24,6 @@ pub type AssemblyClientPick = (Option<String>, f64, f64, Modifiers);
 #[derive(Clone)]
 pub(super) struct AssemblySignalContext {
     pub(super) runtime: Rc<Runtime>,
-    pub(super) store: Option<AppStore>,
     pub(super) selection: SelectionAdapter,
     pub(super) preview: Option<Rc<LayoutPreviewSnapshot>>,
     pub(super) procedural_fallback: Option<Rc<ProceduralLayoutSnapshot>>,
@@ -54,12 +52,12 @@ fn resolve_pick_part_id(
     reference: &str,
 ) -> Option<String> {
     if ctx.retained {
-        let resolved = resolved_document_for(ctx.store, accepted);
+        let resolved = accepted.resolved_document();
         return retained_pick_part(&resolved, board_id, reference);
     }
     let Some(preview) = ctx.preview.as_ref() else {
         let resolved = ctx.procedural_fallback.as_ref().map_or_else(
-            || resolved_document_for(ctx.store, accepted),
+            || accepted.resolved_document(),
             |procedural| procedural.document.clone(),
         );
         return procedural_part_for_pick(&resolved, board_id, reference);
@@ -158,7 +156,7 @@ pub(super) fn handle_assembly_signal(ctx: &AssemblySignalContext, event: ScopedV
             if let Some(preview) = ctx.preview.as_ref()
                 && let Some(module_id) = if ctx.retained {
                     mounted_module_for_pick(
-                        &resolved_document_for(ctx.store, accepted),
+                        &accepted.resolved_document(),
                         &preview.module_scenes,
                         &event_scope.board_id,
                         &reference,

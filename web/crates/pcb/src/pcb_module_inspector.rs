@@ -56,7 +56,7 @@ fn PcbMountedModuleInspector(
         on_place_component,
     };
     let app = boardstudio_web_ui_model::store::use_app_store();
-    let _ = app.document.read();
+    let _ = app.accepted.read();
     let document = &input.snapshot.document;
     let instance_index = document.modules.iter().position(|module| {
         module.id == input.module_id && module.host_board_id == input.scope.board_id

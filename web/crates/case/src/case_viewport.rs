@@ -104,7 +104,7 @@ fn use_case_keycaps(
     enabled: bool,
 ) -> (Option<Rc<crate::runtime::KeycapsCadPreview>>, Element) {
     let store = use_app_store();
-    let snapshot_meta = (store.snapshot_meta)();
+    let snapshot_meta = store.snapshot_meta();
     let source_meta = use_memo(use_reactive((&snapshot_meta, scope, &enabled), {
         let runtime = runtime.clone();
         move |(snapshot_meta, scope, enabled)| {
@@ -995,7 +995,7 @@ fn CaseViewportStage(
         exact_scene,
         preview,
     } = source;
-    let snapshot_meta = (store.snapshot_meta)();
+    let snapshot_meta = store.snapshot_meta();
     let overlay_scene = use_parametric_overlay(
         &scope,
         exact_scene.as_ref(),
@@ -1195,7 +1195,7 @@ pub(crate) fn CaseViewport(
                 .as_ref()
                 .filter(|selected| selected.scope == scope)?;
             drop(store.selection.read());
-            let _ = (store.snapshot_meta)();
+            let _ = store.snapshot_meta();
             runtime.with_model(|model| {
                 crate::case_selection::selected_part_summary(model, Some(selected))
                     .map(|summary| summary.title)

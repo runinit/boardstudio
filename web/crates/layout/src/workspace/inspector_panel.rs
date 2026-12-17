@@ -456,7 +456,7 @@ pub fn LayoutInspector(
         else {
             return None;
         };
-        let document = store.resolved_document_or(&store.accepted_snapshot()?);
+        let document = store.accepted_snapshot()?.resolved_document();
         LayoutGroupSummaryView::new(&document, board_id, layout_ids)
             .map(|summary| (summary, sel.scope.clone()))
     });

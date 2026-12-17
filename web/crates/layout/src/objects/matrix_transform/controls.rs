@@ -42,14 +42,13 @@ fn TransformNumber(
             else {
                 return;
             };
-            let document = store.resolved_document.peek();
-            let scene = store.scene.peek();
-            let (Some(document), Some(scene)) = (document.as_ref(), scene.as_ref()) else {
+            let Some(snapshot) = store.accepted.peek().clone() else {
                 return;
             };
+            let document = snapshot.resolved_document();
             if let Some(f) = field_preview(
-                document,
-                &scene.matrix_scenes,
+                &document,
+                &snapshot.scene.matrix_scenes,
                 &ctx,
                 field,
                 (controller.splay_affect)(),

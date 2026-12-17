@@ -176,7 +176,7 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
 
     drop(store.previews.cad_scene.read());
     let saved = use_memo(move || {
-        (store.snapshot_meta)().is_some_and(|meta| {
+        store.snapshot_meta().is_some_and(|meta| {
             (store.durability)()
                 == Durability::Saved {
                     revision: meta.revision,
@@ -189,7 +189,7 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
     let generation_busy =
         use_memo(move || matches!(generation_status(), GenerationStatus::Preparing { .. }))();
     let current_scope = (store.scope)();
-    let snapshot_meta = (store.snapshot_meta)();
+    let snapshot_meta = store.snapshot_meta();
     let generation_ready = generation_ready && saved;
     // Read-only model projection without cloning the whole `ReadModel`.
     let snapshot = runtime.with_model(|model| model.accepted.clone());

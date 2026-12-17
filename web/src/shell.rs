@@ -108,7 +108,7 @@ fn WorkbenchApp() -> Element {
             }
         }
     }));
-    let has_project = store.document.read().is_some();
+    let has_project = (store.has_project)();
     rsx! {
         link { rel: "stylesheet", href: "assets/workbench-base.css" }
         link { rel: "stylesheet", href: "assets/tailwind.css" }

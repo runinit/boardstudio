@@ -147,8 +147,7 @@ pub fn SelectedKeysActions() -> Element {
     let workspace = use_context::<WorkspaceState>().0;
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
-        let _ = store.document.read();
-        let _ = store.scene.read();
+        let _ = store.accepted.read();
         let _ = store.selection.read();
     }
     let retained = use_hook(|| Rc::new(RefCell::new(None::<(Owner, Targets, u64)>)));

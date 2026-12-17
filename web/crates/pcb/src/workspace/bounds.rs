@@ -98,12 +98,12 @@ mod tests {
                 rotation: 0.0,
             },
         });
-        let snapshot = AcceptedSnapshot {
-            session_epoch: SessionEpoch(2),
-            token: SnapshotToken(7),
-            document: Arc::new(doc),
-            scene: Arc::new(scene),
-        };
+        let snapshot = AcceptedSnapshot::new(
+            SnapshotToken(7),
+            SessionEpoch(2),
+            Arc::new(doc),
+            Arc::new(scene),
+        );
         let scope = Scope {
             session_epoch: SessionEpoch(2),
             scope_epoch: 1,
