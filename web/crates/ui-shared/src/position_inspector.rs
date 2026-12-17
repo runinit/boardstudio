@@ -8,7 +8,7 @@ use crate::ui::{
     field::FieldError,
 };
 use crate::use_owner_generation;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, ReadModel, Resolution};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Resolution};
 use boardstudio_model::model::{EditOperation, Part, Position, ProjectDoc, Vec2};
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -64,8 +64,8 @@ pub fn move_parts_resolver(
     x: f64,
     y: f64,
     transaction_id: String,
-) -> EditResolver {
-    EditResolver::new("layout-old-position", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let document = &accepted.document;
         let Some(anchor) = part_ids
             .first()
@@ -111,7 +111,7 @@ pub fn move_parts_resolver(
             transaction_id.clone(),
             EditOperation::MoveParts { positions },
         )
-    })
+    }
 }
 
 #[component]
@@ -159,15 +159,17 @@ pub fn PositionInspector() -> Element {
                     return;
                 }
             };
-            let _ = commit.commit("layout-old-position", Some(&field_id), || {
+            let _ = commit.commit(
+                "layout-old-position",
+                Some(&field_id),
                 move_parts_resolver(
                     m.selected_part_ids,
                     m.active_board_id,
                     x,
                     y,
                     format!("position-{}", rt.operation().0),
-                )
-            });
+                ),
+            );
         }
     };
     let submit_click = apply_position.clone();

@@ -381,7 +381,7 @@ fn GeneratorForm(
                 LiveOwner::document(ctx.runtime.scope().as_ref()).with_workspace((ctx.workspace)()),
                 "parts-generator-settings",
                 Some(&definition_id),
-                || generator_apply_resolver(ctx.owner.clone(), candidate, changed),
+                generator_apply_resolver(ctx.owner.clone(), candidate, changed),
             );
             preview.reset(ctx.store);
         }

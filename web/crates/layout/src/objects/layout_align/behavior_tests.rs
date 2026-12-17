@@ -44,8 +44,7 @@ fn align(doc: ProjectDoc, moving: &[&str], reference: &str, command: AlignComman
         moving.iter().map(|id| (*id).to_owned()).collect(),
         reference.into(),
         command,
-    )
-    .resolve(&snapshot(doc))
+    )(&snapshot(doc))
 }
 
 #[test]

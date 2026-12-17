@@ -11,7 +11,7 @@ use crate::pcb_wiring::{
     PcbNetsPanel, PcbWiringInspector, PcbWiringSource, current_plan_for, resolve_selected_net,
 };
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope, SnapshotToken};
 use boardstudio_core_electronics::electrical::ElectricalMode;
 use boardstudio_model::model::{EditOperation, PartKind};
 use boardstudio_web_ui_model::{
@@ -174,9 +174,8 @@ fn PcbWorkspaceBody(
             let Some(board_id) = owner.scope.as_ref().map(|scope| scope.board_id.clone()) else {
                 return;
             };
-            if let Err(message) = runtime.commit(
-                "pcb-wiring-mode",
-                EditResolver::new("pcb-wiring-mode", move |accepted: &AcceptedSnapshot| {
+            if let Err(message) =
+                runtime.commit("pcb-wiring-mode", move |accepted: &AcceptedSnapshot| {
                     if !accepted
                         .document
                         .boards
@@ -206,8 +205,8 @@ fn PcbWorkspaceBody(
                             mode,
                         },
                     )
-                }),
-            ) {
+                })
+            {
                 runtime.report(message);
             }
         }

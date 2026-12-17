@@ -1,6 +1,5 @@
 use super::super::state::GeneratorEditOwner;
-use crate::parts_custom_definition::replacement_commit;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{Asset, EditOperation, Net, PartDefinition, Pin};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,30 +119,26 @@ pub fn generator_apply_resolver(
     owner: GeneratorEditOwner,
     candidate: PartDefinition,
     changed_parameters: BTreeSet<String>,
-) -> EditResolver {
-    EditResolver::new(
-        "parts-generator-settings",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            // ADR-0005: the queued Apply rebases onto the accepted document —
-            // session + document via the ScopedOwner, never token/revision.
-            if !owner.owner.matches_document(accepted)
-                || candidate.id != owner.definition_id
-                || candidate.generator.as_ref().is_none_or(|generator| {
-                    generator.source != owner.source || generator.version != owner.generator_version
-                })
-            {
-                return Resolution::Retire(
-                    "The selected generator definition changed while these settings were open."
-                        .into(),
-                );
-            }
-            match generator_replacement(document, &owner, &candidate, &changed_parameters) {
-                Ok(replacement) => replacement,
-                Err(reason) => Resolution::Retire(reason),
-            }
-        },
-    )
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        // ADR-0005: the queued Apply rebases onto the accepted document —
+        // session + document via the ScopedOwner, never token/revision.
+        if !owner.owner.matches_document(accepted)
+            || candidate.id != owner.definition_id
+            || candidate.generator.as_ref().is_none_or(|generator| {
+                generator.source != owner.source || generator.version != owner.generator_version
+            })
+        {
+            return Resolution::Retire(
+                "The selected generator definition changed while these settings were open.".into(),
+            );
+        }
+        match generator_replacement(document, &owner, &candidate, &changed_parameters) {
+            Ok(replacement) => replacement,
+            Err(reason) => Resolution::Retire(reason),
+        }
+    }
 }
 
 /// Resolve one generator model upload against the accepted document at execution. The
@@ -156,66 +151,62 @@ pub fn generator_model_upload_resolver(
     parameter: String,
     asset: Asset,
     asset_seed: u64,
-) -> EditResolver {
-    EditResolver::new(
-        "parts-generator-settings",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            // ADR-0005: session + document via the ScopedOwner.
-            if !owner.owner.matches_document(accepted)
-                || candidate.id != owner.definition_id
-                || candidate.generator.is_none()
-            {
-                return Resolution::Retire(
-                    "The selected generator definition changed while the model was being saved."
-                        .into(),
-                );
-            }
-            let asset_id = unique_generator_model_id(document, asset_seed);
-            let mut bound = document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == owner.definition_id)
-                .cloned()
-                .unwrap_or_else(|| candidate.clone());
-            let Some(generator) = bound.generator.as_mut() else {
-                return Resolution::Retire("The part is no longer generator-backed.".into());
-            };
-            generator.parameters.insert(
-                parameter.clone(),
-                Value::String(format!("boardstudio-asset:{asset_id}")),
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        // ADR-0005: session + document via the ScopedOwner.
+        if !owner.owner.matches_document(accepted)
+            || candidate.id != owner.definition_id
+            || candidate.generator.is_none()
+        {
+            return Resolution::Retire(
+                "The selected generator definition changed while the model was being saved.".into(),
             );
-            let mut target_ids = match generator_replacement(
-                document,
-                &owner,
-                &bound,
-                &BTreeSet::from([parameter.clone()]),
-            ) {
-                Ok(replacement) => replacement,
-                Err(reason) => return Resolution::Retire(reason),
-            };
-            let Resolution::Submit(command) = &mut target_ids else {
-                return target_ids;
-            };
-            let EditOperation::ReplaceDocument { document } = &mut command.operation else {
-                return Resolution::Retire(
-                    "The model attachment did not produce a document replacement.".into(),
-                );
-            };
-            if document
-                .assets
-                .iter()
-                .any(|existing| existing.id == asset_id)
-            {
-                return Resolution::Retire("The model asset identity is already in use.".into());
-            }
-            let mut asset = asset.clone();
-            asset.id = asset_id.clone();
-            document.assets.push(asset);
-            command.target_ids.push(asset_id);
-            target_ids
-        },
-    )
+        }
+        let asset_id = unique_generator_model_id(document, asset_seed);
+        let mut bound = document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == owner.definition_id)
+            .cloned()
+            .unwrap_or_else(|| candidate.clone());
+        let Some(generator) = bound.generator.as_mut() else {
+            return Resolution::Retire("The part is no longer generator-backed.".into());
+        };
+        generator.parameters.insert(
+            parameter.clone(),
+            Value::String(format!("boardstudio-asset:{asset_id}")),
+        );
+        let mut target_ids = match generator_replacement(
+            document,
+            &owner,
+            &bound,
+            &BTreeSet::from([parameter.clone()]),
+        ) {
+            Ok(replacement) => replacement,
+            Err(reason) => return Resolution::Retire(reason),
+        };
+        let Resolution::Submit(command) = &mut target_ids else {
+            return target_ids;
+        };
+        let EditOperation::ReplaceDocument { document } = &mut command.operation else {
+            return Resolution::Retire(
+                "The model attachment did not produce a document replacement.".into(),
+            );
+        };
+        if document
+            .assets
+            .iter()
+            .any(|existing| existing.id == asset_id)
+        {
+            return Resolution::Retire("The model asset identity is already in use.".into());
+        }
+        let mut asset = asset.clone();
+        asset.id = asset_id.clone();
+        document.assets.push(asset);
+        command.target_ids.push(asset_id);
+        target_ids
+    }
 }
 
 /// The replacement document for one generator candidate, or the retire reason. The
@@ -268,11 +259,11 @@ fn generator_replacement(
     if replacement == *document {
         return Ok(Resolution::Unchanged);
     }
-    Ok(replacement_commit(
+    Ok(Resolution::submit(
+        target_ids,
         EditOperation::ReplaceDocument {
             document: Box::new(replacement),
         },
-        target_ids,
     ))
 }
 

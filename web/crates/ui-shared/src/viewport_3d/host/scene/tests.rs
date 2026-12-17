@@ -141,7 +141,7 @@ fn accepted_pcb_moves_procedural_parts_while_mechanical_bodies_stay_retained() {
     let old = project_source(&old_source, &identity, projection_input()).unwrap();
 
     let _accepted = runtime
-        .commit_with("Move switch", |_| {
+        .commit("Move switch", |_| {
             Resolution::submit(
                 vec!["switch".into()],
                 EditOperation::MoveParts {

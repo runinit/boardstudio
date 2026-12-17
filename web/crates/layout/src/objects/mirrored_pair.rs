@@ -10,7 +10,7 @@ use crate::{
     presentation::canvas_interaction::{CanvasMode, LayoutInteraction},
     runtime::Runtime,
 };
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{EditOperation, Layout, Matrix, MatrixScene, PartDefinition, Vec2};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
@@ -58,8 +58,8 @@ fn mirrored_pair_resolver(
     axis_x: f64,
     right_mid: String,
     definitions: Vec<PartDefinition>,
-) -> EditResolver {
-    EditResolver::new("layout-mirrored-pair", move |acc: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |acc: &AcceptedSnapshot| {
         let doc = &acc.document;
         if !doc.boards.iter().any(|b| b.id == board_id) {
             return Resolution::Retire("The board no longer exists.".into());
@@ -87,7 +87,7 @@ fn mirrored_pair_resolver(
                 definitions: Some(definitions.clone()),
             },
         )
-    })
+    }
 }
 
 #[derive(Clone)]

@@ -4,9 +4,7 @@ use boardstudio_model::model::{
 };
 pub use boardstudio_model::scope::{Scope, SessionEpoch};
 use std::{
-    fmt,
     ops::{BitOr, BitOrAssign},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -178,62 +176,48 @@ impl Resolution {
             operation,
         })
     }
-}
-
-/// The owner-captured intent of a pending edit: a pure function of the accepted snapshot
-/// and the values the owner captured when the user committed. Session calls it exactly
-/// once against the current snapshot before Core receives the command. The
-/// snapshot it receives is exactly the document Core will apply the resolved command to.
-/// A resolver must not read UI state, signals or Runtime.
-#[derive(Clone)]
-pub struct EditResolver {
-    label: String,
-    resolve: Rc<dyn Fn(&AcceptedSnapshot) -> Resolution>,
-}
-
-impl EditResolver {
-    pub fn new(
-        label: impl Into<String>,
-        resolve: impl Fn(&AcceptedSnapshot) -> Resolution + 'static,
-    ) -> Self {
-        Self {
-            label: label.into(),
-            resolve: Rc::new(resolve),
-        }
-    }
 
     /// Rebase a project rename onto the accepted snapshot when the edit runs.
-    /// The caller admits and trims the field value before creating this resolver.
-    pub fn rename_project(label: impl Into<String>, name: String) -> Self {
-        Self::new(label, move |accepted| {
-            if accepted.document.name == name {
-                return Resolution::Unchanged;
-            }
-            Resolution::submit(
-                vec![accepted.document.id.clone()],
-                EditOperation::RenameProject { name: name.clone() },
-            )
-        })
+    /// The caller admits and trims the field value before resolving.
+    pub fn rename_project(accepted: &AcceptedSnapshot, name: impl Into<String>) -> Self {
+        let name = name.into();
+        if accepted.document.name == name {
+            return Self::Unchanged;
+        }
+        Self::submit(
+            vec![accepted.document.id.clone()],
+            EditOperation::RenameProject { name },
+        )
     }
 
-    /// Run the resolver against an accepted snapshot. Session calls this at execution;
-    /// presentation tests with a fake runtime call it to stand in for Session.
-    pub fn resolve(&self, accepted: &AcceptedSnapshot) -> Resolution {
-        (self.resolve)(accepted)
+    /// Clone the accepted document, apply `edit`, and submit the replacement.
+    /// `edit` sees the live snapshot plus a mutable copy of its document and
+    /// returns submit targets or the retire reason; `None` (or an edit that
+    /// leaves the document equal to the accepted one) settles `Unchanged`
+    /// without a Core request (ADR-0005).
+    pub fn replace_document(
+        accepted: &AcceptedSnapshot,
+        edit: impl FnOnce(&AcceptedSnapshot, &mut ProjectDoc) -> Result<Option<Vec<String>>, String>,
+    ) -> Self {
+        let mut next = accepted.document.as_ref().clone();
+        match edit(accepted, &mut next) {
+            Err(reason) => Self::Retire(reason),
+            Ok(None) => Self::Unchanged,
+            Ok(Some(_)) if next == *accepted.document => Self::Unchanged,
+            Ok(Some(target_ids)) => Self::submit(
+                target_ids,
+                EditOperation::ReplaceDocument {
+                    document: Box::new(next),
+                },
+            ),
+        }
     }
 }
 
-impl fmt::Debug for EditResolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "EditResolver({})", self.label)
-    }
-}
-
-impl PartialEq for EditResolver {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.resolve, &other.resolve)
-    }
-}
+/// A boxed one-shot edit resolution for UI plumbing that must hold
+/// heterogeneous resolvers behind one type. Runs once against the snapshot
+/// Core applies the resolved command to (ADR-0005).
+pub type BoxedResolve = Box<dyn FnOnce(&AcceptedSnapshot) -> Resolution>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExportCommitRequest {

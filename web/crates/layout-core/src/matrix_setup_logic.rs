@@ -3,15 +3,15 @@
 //! The production controller (wasm) delegates to this module so the same
 //! resolver runs under `cargo test` without a browser.
 
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{EditOperation, Matrix, PartDefinition};
 
 pub fn create_matrix_resolver(
     board_id: String,
     matrix: Matrix,
     definitions: Vec<PartDefinition>,
-) -> EditResolver {
-    EditResolver::new("layout-matrix-setup", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let document = &accepted.document;
         if !document.boards.iter().any(|board| board.id == board_id) {
             return Resolution::Retire("The board no longer exists.".into());
@@ -90,7 +90,7 @@ pub fn create_matrix_resolver(
                 definitions: Some(definitions.clone()),
             },
         )
-    })
+    }
 }
 
 #[cfg(test)]
@@ -349,7 +349,7 @@ mod tests {
             }),
         };
         let Resolution::Submit(command) =
-            create_matrix_resolver("board".into(), matrix, vec![]).resolve(&snapshot)
+            create_matrix_resolver("board".into(), matrix, vec![])(&snapshot)
         else {
             panic!("setup must submit");
         };

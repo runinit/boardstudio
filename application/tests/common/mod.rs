@@ -66,9 +66,9 @@ pub fn document(session: &Session) -> &ProjectDoc {
 }
 
 pub fn rename(session: &mut Session, name: &str) -> CommandOutcome<CommitOutcome> {
-    let resolver =
-        boardstudio_application::EditResolver::rename_project("rename", name.to_string());
-    session.commit_edit("rename", |accepted| resolver.resolve(accepted))
+    session.commit_edit("rename", |accepted| {
+        boardstudio_application::Resolution::rename_project(accepted, name)
+    })
 }
 
 pub fn drain_saves(

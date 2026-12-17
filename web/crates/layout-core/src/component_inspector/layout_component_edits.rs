@@ -1,5 +1,5 @@
 //! Resolver builders and logical keys for the Layout Component Inspector.
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{
     Board, CompanionPlacementTarget, Constraint, ConstraintEndpoint, EditOperation, Follow,
     MirroredCompanionMode, MirroredCompanionTweak, OffsetAxes, Part, PartAnchorValueChange,
@@ -66,74 +66,70 @@ pub fn position_resolver(
     board_id: String,
     axis: ComponentPositionAxis,
     value: f64,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-inspector-position",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            let (part, board) = match position_target(document, &board_id, &part_id) {
-                Ok(target) => target,
-                Err(reason) => return Resolution::Retire(reason.into()),
-            };
-            if selected_part_ids.first() != Some(&part_id) {
-                return Resolution::Retire(
-                    "The selection changed before this edit ran; the position was not changed."
-                        .into(),
-                );
-            }
-            let Some(selected_parts) = selected_part_ids
-                .iter()
-                .filter(|selected_id| board.part_ids.contains(selected_id))
-                .map(|selected_id| part_of(document, selected_id))
-                .collect::<Option<Vec<_>>>()
-                .filter(|parts| parts.len() == selected_part_ids.len())
-            else {
-                return Resolution::Retire(
-                    "A selected part no longer exists; the position was not changed.".into(),
-                );
-            };
-            // Ticket 13: typed positions are board-space, so an anchored part
-            // edits from its evaluated pose while a detached part edits from
-            // its stored half-frame pose.
-            let base = if part.anchor.is_some() {
-                boardstudio_core_kernel::matrix::layout::evaluated_part_pose(document, part).at
-            } else {
-                part.pose.at
-            };
-            let mut at = base;
-            match axis {
-                ComponentPositionAxis::X => at.x = value,
-                ComponentPositionAxis::Y => at.y = value,
-            }
-            if at == base {
-                return Resolution::Unchanged;
-            }
-            let delta = Vec2 {
-                x: at.x - base.x,
-                y: at.y - base.y,
-            };
-            let positions = selected_parts
-                .into_iter()
-                .map(|selected| {
-                    let board_at = boardstudio_core_kernel::matrix::layout::evaluated_part_pose(
-                        document, selected,
-                    )
-                    .at;
-                    Position {
-                        id: selected.id.clone(),
-                        at: Vec2 {
-                            x: board_at.x + delta.x,
-                            y: board_at.y + delta.y,
-                        },
-                    }
-                })
-                .collect();
-            commit(
-                EditOperation::MoveParts { positions },
-                selected_part_ids.clone(),
-            )
-        },
-    )
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        let (part, board) = match position_target(document, &board_id, &part_id) {
+            Ok(target) => target,
+            Err(reason) => return Resolution::Retire(reason.into()),
+        };
+        if selected_part_ids.first() != Some(&part_id) {
+            return Resolution::Retire(
+                "The selection changed before this edit ran; the position was not changed.".into(),
+            );
+        }
+        let Some(selected_parts) = selected_part_ids
+            .iter()
+            .filter(|selected_id| board.part_ids.contains(selected_id))
+            .map(|selected_id| part_of(document, selected_id))
+            .collect::<Option<Vec<_>>>()
+            .filter(|parts| parts.len() == selected_part_ids.len())
+        else {
+            return Resolution::Retire(
+                "A selected part no longer exists; the position was not changed.".into(),
+            );
+        };
+        // Ticket 13: typed positions are board-space, so an anchored part
+        // edits from its evaluated pose while a detached part edits from
+        // its stored half-frame pose.
+        let base = if part.anchor.is_some() {
+            boardstudio_core_kernel::matrix::layout::evaluated_part_pose(document, part).at
+        } else {
+            part.pose.at
+        };
+        let mut at = base;
+        match axis {
+            ComponentPositionAxis::X => at.x = value,
+            ComponentPositionAxis::Y => at.y = value,
+        }
+        if at == base {
+            return Resolution::Unchanged;
+        }
+        let delta = Vec2 {
+            x: at.x - base.x,
+            y: at.y - base.y,
+        };
+        let positions = selected_parts
+            .into_iter()
+            .map(|selected| {
+                let board_at = boardstudio_core_kernel::matrix::layout::evaluated_part_pose(
+                    document, selected,
+                )
+                .at;
+                Position {
+                    id: selected.id.clone(),
+                    at: Vec2 {
+                        x: board_at.x + delta.x,
+                        y: board_at.y + delta.y,
+                    },
+                }
+            })
+            .collect();
+        commit(
+            EditOperation::MoveParts { positions },
+            selected_part_ids.clone(),
+        )
+    }
 }
 
 /// Resolve an assign-layout edit against the accepted document at execution time. The
@@ -143,86 +139,82 @@ pub fn assign_layout_resolver(
     part_id: String,
     board_id: String,
     layout_id: Option<String>,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-inspector-layout",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            let Some(_) = part_of(document, &part_id) else {
-                return Resolution::Retire("The selected part no longer exists.".into());
-            };
-            let Some(board) = board_of(document, &board_id) else {
-                return Resolution::Retire("The board no longer exists.".into());
-            };
-            if let Some(layout_id) = layout_id.as_ref()
-                && !document
-                    .layouts
-                    .iter()
-                    .any(|layout| layout.id == *layout_id && layout.board_id == board.id)
-            {
-                return Resolution::Retire("The layout no longer exists.".into());
-            }
-            let current_layout = document
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        let Some(_) = part_of(document, &part_id) else {
+            return Resolution::Retire("The selected part no longer exists.".into());
+        };
+        let Some(board) = board_of(document, &board_id) else {
+            return Resolution::Retire("The board no longer exists.".into());
+        };
+        if let Some(layout_id) = layout_id.as_ref()
+            && !document
                 .layouts
                 .iter()
-                .find(|layout| layout.board_id == board.id && layout.part_ids.contains(&part_id));
-            if current_layout.map(|layout| layout.id.as_str()) == layout_id.as_deref() {
-                return Resolution::Unchanged;
+                .any(|layout| layout.id == *layout_id && layout.board_id == board.id)
+        {
+            return Resolution::Retire("The layout no longer exists.".into());
+        }
+        let current_layout = document
+            .layouts
+            .iter()
+            .find(|layout| layout.board_id == board.id && layout.part_ids.contains(&part_id));
+        if current_layout.map(|layout| layout.id.as_str()) == layout_id.as_deref() {
+            return Resolution::Unchanged;
+        }
+        let mut replacement = document.as_ref().clone();
+        for layout in &mut replacement.layouts {
+            if layout.board_id == board.id {
+                layout.part_ids.retain(|member_id| member_id != &part_id);
             }
-            let mut replacement = document.as_ref().clone();
-            for layout in &mut replacement.layouts {
-                if layout.board_id == board.id {
-                    layout.part_ids.retain(|member_id| member_id != &part_id);
-                }
-            }
-            if let Some(layout_id) = layout_id.as_ref()
-                && let Some(layout) = replacement
-                    .layouts
-                    .iter_mut()
-                    .find(|layout| layout.id == *layout_id && layout.board_id == board.id)
-            {
-                layout.part_ids.push(part_id.clone());
-            }
-            let mut target_ids = vec![part_id.clone()];
-            if let Some(layout_id) = layout_id.clone() {
-                target_ids.push(layout_id);
-            }
-            commit(
-                EditOperation::ReplaceDocument {
-                    document: Box::new(replacement),
-                },
-                target_ids,
-            )
-        },
-    )
+        }
+        if let Some(layout_id) = layout_id.as_ref()
+            && let Some(layout) = replacement
+                .layouts
+                .iter_mut()
+                .find(|layout| layout.id == *layout_id && layout.board_id == board.id)
+        {
+            layout.part_ids.push(part_id.clone());
+        }
+        let mut target_ids = vec![part_id.clone()];
+        if let Some(layout_id) = layout_id.clone() {
+            target_ids.push(layout_id);
+        }
+        commit(
+            EditOperation::ReplaceDocument {
+                document: Box::new(replacement),
+            },
+            target_ids,
+        )
+    }
 }
 
 /// Resolve an outline edit against the accepted document at execution time.
-pub fn outline_resolver(part_id: String, outline: PartOutline) -> EditResolver {
-    EditResolver::new(
-        "layout-inspector-outline",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            if part_of(document, &part_id).is_none() {
-                return Resolution::Retire("The selected part no longer exists.".into());
-            }
-            if part_of(document, &part_id).and_then(|part| part.outline.as_ref()) == Some(&outline)
-            {
-                return Resolution::Unchanged;
-            }
-            let mut replacement = document.as_ref().clone();
-            let Some(part) = replacement.parts.iter_mut().find(|part| part.id == part_id) else {
-                return Resolution::Retire("The selected part no longer exists.".into());
-            };
-            part.outline = Some(outline.clone());
-            commit(
-                EditOperation::ReplaceDocument {
-                    document: Box::new(replacement),
-                },
-                vec![part_id.clone()],
-            )
-        },
-    )
+pub fn outline_resolver(
+    part_id: String,
+    outline: PartOutline,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        if part_of(document, &part_id).is_none() {
+            return Resolution::Retire("The selected part no longer exists.".into());
+        }
+        if part_of(document, &part_id).and_then(|part| part.outline.as_ref()) == Some(&outline) {
+            return Resolution::Unchanged;
+        }
+        let mut replacement = document.as_ref().clone();
+        let Some(part) = replacement.parts.iter_mut().find(|part| part.id == part_id) else {
+            return Resolution::Retire("The selected part no longer exists.".into());
+        };
+        part.outline = Some(outline.clone());
+        commit(
+            EditOperation::ReplaceDocument {
+                document: Box::new(replacement),
+            },
+            vec![part_id.clone()],
+        )
+    }
 }
 
 /// Resolve a constraint edit: reuse the existing constraint's id when one already
@@ -233,70 +225,67 @@ pub fn constraint_resolver(
     source_part_id: String,
     values: LayoutConstraintValues,
     id_seed: u64,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-inspector-constraint",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            let Some(_) = part_of(document, &part_id) else {
-                return Resolution::Retire("The selected part no longer exists.".into());
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        let Some(_) = part_of(document, &part_id) else {
+            return Resolution::Retire("The selected part no longer exists.".into());
+        };
+        let Some(board) = board_of(document, &board_id) else {
+            return Resolution::Retire("The board no longer exists.".into());
+        };
+        let existing = match driving_constraint(document, &part_id) {
+            Ok(existing) => existing,
+            Err(message) => return Resolution::Retire(message.into()),
+        };
+        let frame = existing.map(|constraint| {
+            let Constraint::Framed { source, target, .. } = constraint;
+            (source, target)
+        });
+        let source_is_existing_endpoint =
+            frame.is_some() && existing.is_some_and(|c| c.source() == source_part_id);
+        if source_part_id == part_id
+            || (!source_is_existing_endpoint
+                && !board.part_ids.iter().any(|id| id == &source_part_id))
+            || part_of(document, &source_part_id).is_none()
+        {
+            return Resolution::Retire(
+                "The constraint source is no longer available on this board.".into(),
+            );
+        }
+        let constraint_id = existing
+            .map(|constraint| constraint.id().to_owned())
+            .unwrap_or_else(|| format!("layout-component-constraint-{id_seed}"));
+        let relation = values.clone().relation();
+        let constraint = {
+            let source = match frame {
+                Some((source, _)) if source_is_existing_endpoint => source.clone(),
+                _ => ConstraintEndpoint::Part {
+                    part_id: source_part_id.clone(),
+                },
             };
-            let Some(board) = board_of(document, &board_id) else {
-                return Resolution::Retire("The board no longer exists.".into());
+            let target = match frame {
+                Some((_, target)) => target.clone(),
+                None => ConstraintEndpoint::Part {
+                    part_id: part_id.clone(),
+                },
             };
-            let existing = match driving_constraint(document, &part_id) {
-                Ok(existing) => existing,
-                Err(message) => return Resolution::Retire(message.into()),
-            };
-            let frame = existing.map(|constraint| {
-                let Constraint::Framed { source, target, .. } = constraint;
-                (source, target)
-            });
-            let source_is_existing_endpoint =
-                frame.is_some() && existing.is_some_and(|c| c.source() == source_part_id);
-            if source_part_id == part_id
-                || (!source_is_existing_endpoint
-                    && !board.part_ids.iter().any(|id| id == &source_part_id))
-                || part_of(document, &source_part_id).is_none()
-            {
-                return Resolution::Retire(
-                    "The constraint source is no longer available on this board.".into(),
-                );
+            Constraint::Framed {
+                id: constraint_id,
+                source,
+                target,
+                relation,
             }
-            let constraint_id = existing
-                .map(|constraint| constraint.id().to_owned())
-                .unwrap_or_else(|| format!("layout-component-constraint-{id_seed}"));
-            let relation = values.clone().relation();
-            let constraint = {
-                let source = match frame {
-                    Some((source, _)) if source_is_existing_endpoint => source.clone(),
-                    _ => ConstraintEndpoint::Part {
-                        part_id: source_part_id.clone(),
-                    },
-                };
-                let target = match frame {
-                    Some((_, target)) => target.clone(),
-                    None => ConstraintEndpoint::Part {
-                        part_id: part_id.clone(),
-                    },
-                };
-                Constraint::Framed {
-                    id: constraint_id,
-                    source,
-                    target,
-                    relation,
-                }
-            };
-            if document.constraints.contains(&constraint) {
-                return Resolution::Unchanged;
-            }
-            let mut target_ids = vec![constraint.id().to_owned(), part_id.clone()];
-            if !target_ids.iter().any(|id| id == constraint.source()) {
-                target_ids.push(constraint.source().to_owned());
-            }
-            commit(EditOperation::SetConstraint { constraint }, target_ids)
-        },
-    )
+        };
+        if document.constraints.contains(&constraint) {
+            return Resolution::Unchanged;
+        }
+        let mut target_ids = vec![constraint.id().to_owned(), part_id.clone()];
+        if !target_ids.iter().any(|id| id == constraint.source()) {
+            target_ids.push(constraint.source().to_owned());
+        }
+        commit(EditOperation::SetConstraint { constraint }, target_ids)
+    }
 }
 
 /// Resolve a change of axes on a saved offset constraint: the constraint must still drive the
@@ -305,58 +294,55 @@ pub fn offset_axes_resolver(
     part_id: String,
     constraint_id: String,
     to: OffsetAxes,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-inspector-offset-axes",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            let constraint = match driving_constraint(document, &part_id) {
-                Ok(Some(constraint)) if constraint.id() == constraint_id => constraint,
-                Ok(_) => {
-                    return Resolution::Retire("The constraint no longer drives this part.".into());
-                }
-                Err(message) => return Resolution::Retire(message.into()),
-            };
-            match constraint.offset_axes() {
-                Some(axes) if axes == to => return Resolution::Unchanged,
-                Some(_) => {}
-                None => {
-                    return Resolution::Retire("A mirror line has no offset axes.".into());
-                }
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        let constraint = match driving_constraint(document, &part_id) {
+            Ok(Some(constraint)) if constraint.id() == constraint_id => constraint,
+            Ok(_) => {
+                return Resolution::Retire("The constraint no longer drives this part.".into());
             }
-            commit(
-                EditOperation::ConvertOffsetConstraint {
-                    constraint_id: constraint_id.clone(),
-                    to,
-                },
-                vec![constraint_id.clone(), part_id.clone()],
-            )
-        },
-    )
+            Err(message) => return Resolution::Retire(message.into()),
+        };
+        match constraint.offset_axes() {
+            Some(axes) if axes == to => return Resolution::Unchanged,
+            Some(_) => {}
+            None => {
+                return Resolution::Retire("A mirror line has no offset axes.".into());
+            }
+        }
+        commit(
+            EditOperation::ConvertOffsetConstraint {
+                constraint_id: constraint_id.clone(),
+                to,
+            },
+            vec![constraint_id.clone(), part_id.clone()],
+        )
+    }
 }
 
 /// Resolve a constraint removal: the constraint must still drive the part.
-pub fn remove_constraint_resolver(part_id: String, constraint_id: String) -> EditResolver {
-    EditResolver::new(
-        "layout-inspector-remove-constraint",
-        move |accepted: &AcceptedSnapshot| {
-            let document = &accepted.document;
-            if part_of(document, &part_id).is_none() {
-                return Resolution::Retire("The selected part no longer exists.".into());
-            }
-            match driving_constraint(document, &part_id) {
-                Ok(Some(constraint)) if constraint.id() == constraint_id => {}
-                Ok(_) => return Resolution::Retire("The relationship no longer exists.".into()),
-                Err(message) => return Resolution::Retire(message.into()),
-            }
-            commit(
-                EditOperation::RemoveConstraint {
-                    id: constraint_id.clone(),
-                },
-                vec![constraint_id.clone(), part_id.clone()],
-            )
-        },
-    )
+pub fn remove_constraint_resolver(
+    part_id: String,
+    constraint_id: String,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let document = &accepted.document;
+        if part_of(document, &part_id).is_none() {
+            return Resolution::Retire("The selected part no longer exists.".into());
+        }
+        match driving_constraint(document, &part_id) {
+            Ok(Some(constraint)) if constraint.id() == constraint_id => {}
+            Ok(_) => return Resolution::Retire("The relationship no longer exists.".into()),
+            Err(message) => return Resolution::Retire(message.into()),
+        }
+        commit(
+            EditOperation::RemoveConstraint {
+                id: constraint_id.clone(),
+            },
+            vec![constraint_id.clone(), part_id.clone()],
+        )
+    }
 }
 
 pub use super::mirrored_half_state_resolver;
@@ -364,12 +350,11 @@ pub use super::mirrored_half_state_resolver;
 /// Each operation is one Undo entry. Follow changes and detaching preserve the pose.
 /// Picking a key can attach a detached part. All other anchor edits need a live anchor.
 fn anchor_resolver(
-    label: &'static str,
     part_id: String,
     needs_anchor: bool,
     operation: impl Fn(String) -> EditOperation + 'static,
-) -> EditResolver {
-    EditResolver::new(label, move |accepted| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let document = &accepted.document;
         let Some(part) = part_of(document, &part_id) else {
             return Resolution::Retire("The part no longer exists.".into());
@@ -384,11 +369,14 @@ fn anchor_resolver(
             return Resolution::Retire(reason.into());
         }
         commit(operation(part_id.clone()), vec![part_id.clone()])
-    })
+    }
 }
 
-pub fn part_anchor_value_resolver(part_id: String, change: PartAnchorValueChange) -> EditResolver {
-    anchor_resolver("layout-part-anchor-value", part_id, true, move |part_id| {
+pub fn part_anchor_value_resolver(
+    part_id: String,
+    change: PartAnchorValueChange,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    anchor_resolver(part_id, true, move |part_id| {
         EditOperation::SetPartAnchorValues {
             part_id,
             change: change.clone(),
@@ -396,8 +384,11 @@ pub fn part_anchor_value_resolver(part_id: String, change: PartAnchorValueChange
     })
 }
 
-pub fn part_anchor_follow_resolver(part_id: String, follow: Follow) -> EditResolver {
-    anchor_resolver("layout-part-anchor-follow", part_id, true, move |part_id| {
+pub fn part_anchor_follow_resolver(
+    part_id: String,
+    follow: Follow,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    anchor_resolver(part_id, true, move |part_id| {
         EditOperation::SetPartAnchorFollow { part_id, follow }
     })
 }
@@ -411,8 +402,8 @@ pub fn part_anchor_pick_resolver(
     row: u32,
     column: u32,
     follow: Follow,
-) -> EditResolver {
-    anchor_resolver("layout-part-anchor-pick", part_id, false, move |part_id| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    anchor_resolver(part_id, false, move |part_id| {
         EditOperation::SetPartAnchor {
             part_id,
             anchor: boardstudio_model::model::PartAnchor {
@@ -426,9 +417,11 @@ pub fn part_anchor_pick_resolver(
     })
 }
 
-pub fn part_anchor_detach_resolver(part_id: String) -> EditResolver {
-    anchor_resolver("layout-part-anchor-detach", part_id, true, |part_id| {
-        EditOperation::DetachPartAnchor { part_id }
+pub fn part_anchor_detach_resolver(
+    part_id: String,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    anchor_resolver(part_id, true, |part_id| EditOperation::DetachPartAnchor {
+        part_id,
     })
 }
 
@@ -437,57 +430,56 @@ pub fn companion_placement_resolver(
     targets: Vec<CompanionPlacementTarget>,
     mode: MirroredCompanionMode,
     tweak: Option<MirroredCompanionTweak>,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-companion-placement",
-        move |accepted: &AcceptedSnapshot| {
-            let pairs: Vec<_> = accepted
-                .document
-                .mirrored_pairs
-                .iter()
-                .filter(|pair| pair.id == pair_id)
-                .collect();
-            if pairs.len() != 1 {
-                return Resolution::Retire("The mirrored pair is unavailable or ambiguous.".into());
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        let pairs: Vec<_> = accepted
+            .document
+            .mirrored_pairs
+            .iter()
+            .filter(|pair| pair.id == pair_id)
+            .collect();
+        if pairs.len() != 1 {
+            return Resolution::Retire("The mirrored pair is unavailable or ambiguous.".into());
+        }
+        if targets.is_empty() {
+            return Resolution::Retire("No companion placement targets remain selected.".into());
+        }
+        let mut target_ids = vec![pair_id.clone()];
+        for target in &targets {
+            let id = match target {
+                CompanionPlacementTarget::Pair => None,
+                CompanionPlacementTarget::Item { mirror_id } => Some(mirror_id),
+                CompanionPlacementTarget::Row { matrix_id, .. }
+                | CompanionPlacementTarget::Column { matrix_id, .. }
+                | CompanionPlacementTarget::Matrix { matrix_id } => Some(matrix_id),
+            };
+            if let Some(id) = id
+                && !target_ids.contains(id)
+            {
+                target_ids.push(id.clone());
             }
-            if targets.is_empty() {
-                return Resolution::Retire(
-                    "No companion placement targets remain selected.".into(),
-                );
-            }
-            let mut target_ids = vec![pair_id.clone()];
-            for target in &targets {
-                let id = match target {
-                    CompanionPlacementTarget::Pair => None,
-                    CompanionPlacementTarget::Item { mirror_id } => Some(mirror_id),
-                    CompanionPlacementTarget::Row { matrix_id, .. }
-                    | CompanionPlacementTarget::Column { matrix_id, .. }
-                    | CompanionPlacementTarget::Matrix { matrix_id } => Some(matrix_id),
-                };
-                if let Some(id) = id
-                    && !target_ids.contains(id)
-                {
-                    target_ids.push(id.clone());
-                }
-            }
-            Resolution::submit(
-                target_ids,
-                EditOperation::SetCompanionPlacement {
-                    pair_id: pair_id.clone(),
-                    targets: targets.clone(),
-                    mode,
-                    tweak,
-                },
-            )
-        },
-    )
+        }
+        Resolution::submit(
+            target_ids,
+            EditOperation::SetCompanionPlacement {
+                pair_id: pair_id.clone(),
+                targets: targets.clone(),
+                mode,
+                tweak,
+            },
+        )
+    }
 }
 
 /// Resolve a keyboard nudge: a delta intent. Each part's accepted position moves by the
 /// step when the edit runs, so repeated presses queued behind each other compose. A part
 /// that is gone, locked or relationship-driven by then retires the nudge.
-pub fn nudge_resolver(part_ids: Vec<String>, board_id: String, delta: Vec2) -> EditResolver {
-    EditResolver::new("layout-nudge", move |accepted: &AcceptedSnapshot| {
+pub fn nudge_resolver(
+    part_ids: Vec<String>,
+    board_id: String,
+    delta: Vec2,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let document = &accepted.document;
         let mut positions = Vec::with_capacity(part_ids.len());
         for part_id in &part_ids {
@@ -504,7 +496,7 @@ pub fn nudge_resolver(part_ids: Vec<String>, board_id: String, delta: Vec2) -> E
             });
         }
         commit(EditOperation::MoveParts { positions }, part_ids.clone())
-    })
+    }
 }
 
 #[cfg(test)]
@@ -555,8 +547,7 @@ mod tests {
                 "board".into(),
                 axis,
                 value,
-            )
-            .resolve(&snapshot)
+            )(&snapshot)
         };
         assert_eq!(
             moved(edit(ComponentPositionAxis::X, 5.0, &["a", "b"])),
@@ -581,10 +572,8 @@ mod tests {
     fn locked_driven_or_departed_parts_retire_position_and_nudge_edits() {
         let pick = part_anchor_pick_resolver("b".into(), "keys".into(), 2, 3, Follow::default());
         let detached = snapshot(two_parts());
-        assert!(retired(
-            part_anchor_detach_resolver("b".into()).resolve(&detached)
-        ));
-        let Resolution::Submit(command) = pick.resolve(&detached) else {
+        assert!(retired(part_anchor_detach_resolver("b".into())(&detached)));
+        let Resolution::Submit(command) = pick(&detached) else {
             panic!("pick can attach a detached part")
         };
         assert!(
@@ -612,42 +601,44 @@ mod tests {
         for (label, document) in [("locked", locked), ("driven", driven)] {
             let snapshot = snapshot(document);
             assert!(
-                retired(pick.resolve(&snapshot)),
+                retired(part_anchor_pick_resolver(
+                    "b".into(),
+                    "keys".into(),
+                    2,
+                    3,
+                    Follow::default()
+                )(&snapshot)),
                 "{label} part blocks anchor pick"
             );
             let part_ids = || vec!["a".to_owned(), "b".to_owned()];
             assert!(
-                retired(nudge_resolver(part_ids(), "board".into(), step).resolve(&snapshot)),
+                retired(nudge_resolver(part_ids(), "board".into(), step)(&snapshot)),
                 "{label} part blocks the nudge"
             );
             assert!(
-                retired(
-                    position_resolver(
-                        "b".into(),
-                        vec!["b".into()],
-                        "board".into(),
-                        ComponentPositionAxis::X,
-                        1.0
-                    )
-                    .resolve(&snapshot)
-                ),
+                retired(position_resolver(
+                    "b".into(),
+                    vec!["b".into()],
+                    "board".into(),
+                    ComponentPositionAxis::X,
+                    1.0
+                )(&snapshot)),
                 "{label} part blocks the typed position"
             );
         }
         let snapshot = snapshot(off_board);
-        assert!(retired(
-            position_resolver(
-                "a".into(),
-                vec!["a".into(), "b".into()],
-                "board".into(),
-                ComponentPositionAxis::X,
-                3.0
-            )
-            .resolve(&snapshot)
-        ));
-        assert!(retired(
-            nudge_resolver(vec!["gone".into()], "board".into(), step).resolve(&snapshot)
-        ));
+        assert!(retired(position_resolver(
+            "a".into(),
+            vec!["a".into(), "b".into()],
+            "board".into(),
+            ComponentPositionAxis::X,
+            3.0
+        )(&snapshot)));
+        assert!(retired(nudge_resolver(
+            vec!["gone".into()],
+            "board".into(),
+            step
+        )(&snapshot)));
     }
 
     #[test]
@@ -657,8 +648,7 @@ mod tests {
             vec!["a".into(), "b".into()],
             "board".into(),
             Vec2 { x: 0.5, y: -1.0 },
-        )
-        .resolve(&snapshot);
+        )(&snapshot);
         assert_eq!(
             moved(nudged),
             [
@@ -693,8 +683,7 @@ mod tests {
 
         // Assigning to the layout a part already belongs to changes nothing; another layout rewrites it.
         let assign = |layout: Option<&str>| {
-            assign_layout_resolver("a".into(), "board".into(), layout.map(str::to_owned))
-                .resolve(&snapshot)
+            assign_layout_resolver("a".into(), "board".into(), layout.map(str::to_owned))(&snapshot)
         };
         assert_eq!(assign(Some("left")), Resolution::Unchanged);
         assert!(retired(assign(Some("elsewhere"))));
@@ -709,7 +698,7 @@ mod tests {
 
         // Removing a relationship requires it to still drive the part.
         let Resolution::Submit(removal) =
-            remove_constraint_resolver("b".into(), "tie".into()).resolve(&snapshot)
+            remove_constraint_resolver("b".into(), "tie".into())(&snapshot)
         else {
             panic!("the driving relationship can be removed")
         };
@@ -717,11 +706,13 @@ mod tests {
             removal.operation,
             EditOperation::RemoveConstraint { id: "tie".into() }
         );
-        assert!(retired(
-            remove_constraint_resolver("b".into(), "other".into()).resolve(&snapshot)
-        ));
-        assert!(retired(
-            remove_constraint_resolver("a".into(), "tie".into()).resolve(&snapshot)
-        ));
+        assert!(retired(remove_constraint_resolver(
+            "b".into(),
+            "other".into()
+        )(&snapshot)));
+        assert!(retired(remove_constraint_resolver(
+            "a".into(),
+            "tie".into()
+        )(&snapshot)));
     }
 }

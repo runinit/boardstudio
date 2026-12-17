@@ -13,7 +13,7 @@ use crate::matrix_transform_operation::{
     MatrixTransformField as Field, MatrixTransformFields, MatrixTransformValue as Value,
     key_half_exception_at_resolver,
 };
-use boardstudio_application::Resolution;
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{
     AnchorPart, EditOperation, MatrixSplayAffect, PartDefinition, Vec2,
 };
@@ -22,7 +22,7 @@ use boardstudio_web_layout_core::layout_delete::selected_matrix_cells;
 use boardstudio_web_layout_core::{matrix_by_id, rail_drag::nudge_session_is_ready};
 pub use controls::SelectionDeleteControl;
 use dioxus::prelude::*;
-use resolve::{EditSpec, edit_resolver, resolver, transform_fields};
+use resolve::{EditSpec, edit_resolver, transform_fields};
 pub use sections::MatrixTransformInspector;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,8 +334,10 @@ impl MatrixTransformController {
         let cells = selected_matrix_cells(snapshot, &matrix_id, &model.selected_part_ids, focused);
         let affect = (self.splay_affect)();
         let cat = self.catalogue.read().clone();
-        let resolver = match (field, &value, &context) {
-            (Field::DeleteSelection, _, TreeContext::Key { .. }) => resolver(move |accepted| {
+        let resolver: Box<dyn FnOnce(&AcceptedSnapshot) -> Resolution> = match (
+            field, &value, &context,
+        ) {
+            (Field::DeleteSelection, _, TreeContext::Key { .. }) => Box::new(move |accepted| {
                 if boardstudio_model::mirrored_half::derived_matrix(&accepted.document, &matrix_id)
                     .is_some()
                 {
@@ -350,10 +352,10 @@ impl MatrixTransformController {
                 };
                 Resolution::submit(vec![matrix_id.clone()], op)
             }),
-            (Field::KeyOmit, Value::Bool(omit), TreeContext::Key { row, column, .. }) => {
-                key_half_exception_at_resolver(matrix_id, *row, *column, *omit)
-            }
-            _ => edit_resolver(EditSpec {
+            (Field::KeyOmit, Value::Bool(omit), TreeContext::Key { row, column, .. }) => Box::new(
+                key_half_exception_at_resolver(matrix_id, *row, *column, *omit),
+            ),
+            _ => Box::new(edit_resolver(EditSpec {
                 matrix_id,
                 board_id,
                 context,
@@ -362,7 +364,7 @@ impl MatrixTransformController {
                 value,
                 affect,
                 catalogue: cat,
-            }),
+            })),
         };
         runtime
             .commit("layout-matrix-transform", resolver)

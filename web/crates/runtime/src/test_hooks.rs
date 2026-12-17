@@ -82,7 +82,7 @@ pub fn submit_fixed_command(runtime: &Rc<Runtime>, command: boardstudio_model::m
         ..
     } = command;
     runtime
-        .commit_with("test fixed command", move |_| {
+        .commit("test fixed command", move |_| {
             if transaction_id.is_empty() {
                 Resolution::submit(target_ids, operation)
             } else {

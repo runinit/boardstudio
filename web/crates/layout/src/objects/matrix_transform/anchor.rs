@@ -4,7 +4,7 @@ use crate::matrix_transform_operation::{
     MatrixTransformField as Field, MatrixTransformValue as Value,
 };
 use crate::objects::TreeContext;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::mirrored_half::{layout_for_matrix, same_board_layout_pair};
 use boardstudio_model::model::{AggregateMethod, EditOperation, MatrixAnchor};
 use boardstudio_web_ui_shared::inspector_fields::SelectField;
@@ -172,35 +172,31 @@ fn unlink_pair_resolver(
     captured_scope: boardstudio_application::Scope,
     matrix_id: String,
     pair_id: String,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-matrix-unlink",
-        move |accepted: &AcceptedSnapshot| {
-            if accepted.session_epoch != captured_scope.session_epoch
-                || accepted.document.id != captured_scope.document_id
-            {
-                return Resolution::Retire(
-                    "The active document changed before unlinking the pair.".into(),
-                );
-            }
-            let resolved = boardstudio_application::resolved_document(&accepted.document);
-            let current =
-                layout_for_matrix(&resolved.layouts, &captured_scope.board_id, &matrix_id)
-                    .and_then(|active| same_board_layout_pair(&resolved, &active.id))
-                    .is_some_and(|(pair, _)| pair.id == pair_id);
-            if !current {
-                return Resolution::Retire(
-                    "The mirrored pair no longer owns this matrix on the active board.".into(),
-                );
-            }
-            Resolution::submit(
-                vec![pair_id.clone()],
-                EditOperation::UnlinkHalves {
-                    pair_id: pair_id.clone(),
-                },
-            )
-        },
-    )
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        if accepted.session_epoch != captured_scope.session_epoch
+            || accepted.document.id != captured_scope.document_id
+        {
+            return Resolution::Retire(
+                "The active document changed before unlinking the pair.".into(),
+            );
+        }
+        let resolved = boardstudio_application::resolved_document(&accepted.document);
+        let current = layout_for_matrix(&resolved.layouts, &captured_scope.board_id, &matrix_id)
+            .and_then(|active| same_board_layout_pair(&resolved, &active.id))
+            .is_some_and(|(pair, _)| pair.id == pair_id);
+        if !current {
+            return Resolution::Retire(
+                "The mirrored pair no longer owns this matrix on the active board.".into(),
+            );
+        }
+        Resolution::submit(
+            vec![pair_id.clone()],
+            EditOperation::UnlinkHalves {
+                pair_id: pair_id.clone(),
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -258,7 +254,7 @@ mod tests {
         for matrix_id in ["m-left", derived_id.as_str()] {
             assert!(matches!(
                 unlink_pair_resolver(scope.clone(), matrix_id.into(), "pair-1".into())
-                    .resolve(&snapshot),
+                    (&snapshot),
                 Resolution::Submit(edit) if matches!(edit.operation, EditOperation::UnlinkHalves { ref pair_id } if pair_id == "pair-1")
             ));
         }
@@ -270,8 +266,7 @@ mod tests {
                 },
                 "m-left".into(),
                 "pair-1".into(),
-            )
-            .resolve(&snapshot),
+            )(&snapshot),
             Resolution::Retire(_)
         ));
         assert!(matches!(
@@ -282,8 +277,7 @@ mod tests {
                 },
                 "m-left".into(),
                 "pair-1".into(),
-            )
-            .resolve(&snapshot),
+            )(&snapshot),
             Resolution::Retire(_)
         ));
         assert!(matches!(
@@ -294,12 +288,11 @@ mod tests {
                 },
                 "m-left".into(),
                 "pair-1".into(),
-            )
-            .resolve(&snapshot),
+            )(&snapshot),
             Resolution::Retire(_)
         ));
         assert!(matches!(
-            unlink_pair_resolver(scope, "m-left".into(), "other-pair".into()).resolve(&snapshot),
+            unlink_pair_resolver(scope, "m-left".into(), "other-pair".into())(&snapshot),
             Resolution::Retire(_)
         ));
     }

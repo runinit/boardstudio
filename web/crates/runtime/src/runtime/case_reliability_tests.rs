@@ -737,7 +737,7 @@ fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
     );
 
     let adopted = runtime
-        .commit_with("Save mounting holes to PCB", |_| {
+        .commit("Save mounting holes to PCB", |_| {
             Resolution::submit(
                 vec![scope.board_id.clone()],
                 EditOperation::ApplyMechanicalEdit {
@@ -824,7 +824,7 @@ fn non_draft_kicad_handoff_rejects_unsaved_pcb_holes_on_sibling_instance_of_same
     let runtime = open(document);
     // Initialize closures only on the "left" instance; "right" remains Auto with unsaved holes.
     runtime
-        .commit_with("Initialize left closures", |_| {
+        .commit("Initialize left closures", |_| {
             Resolution::submit(
                 vec!["left".into()],
                 EditOperation::ApplyMechanicalEdit {

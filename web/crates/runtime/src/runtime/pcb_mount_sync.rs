@@ -81,7 +81,7 @@ impl Runtime {
             mounting_hole: Some(Box::new(mounting_hole)),
         };
         let board_id = scope.board_id.clone();
-        let snapshot = self.commit_with("sync-pcb-mount-requirements", |live| {
+        let snapshot = self.commit("sync-pcb-mount-requirements", |live| {
             match evaluate_edit(&live.document, &live.scene.board_contours, &edit) {
                 Ok(MechanicalEditDisposition::Unchanged) => Resolution::Unchanged,
                 Ok(MechanicalEditDisposition::Retire) => {

@@ -5,7 +5,7 @@ use crate::inspector::{self, LayoutComponentInspectorAction};
 use crate::objects::{self, ComponentInspectorDrafts};
 use crate::runtime::Runtime;
 use crate::selection::{self, SelectionAdapter};
-use boardstudio_application::ReadModel;
+use boardstudio_application::{BoxedResolve, ReadModel};
 use boardstudio_model::model::{CompanionPlacementTarget, PartAnchorValueChange};
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, state::CompactPanelState};
 use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
@@ -147,12 +147,12 @@ pub fn dispatch_companion_placement_action(
     }
     let result = runtime.commit(
         "layout-companion-placement",
-        edits::companion_placement_resolver(
+        Box::new(edits::companion_placement_resolver(
             action.pair_id,
             action.targets,
             action.mode,
             action.tweak,
-        ),
+        )),
     );
     companion_placement_error.set(result.err());
 }
@@ -194,7 +194,7 @@ pub fn dispatch_layout_component_inspector_action(
     }) {
         return;
     }
-    let (label, resolver) = match action {
+    let (label, resolver): (&str, BoxedResolve) = match action {
         A::SetPosition {
             owner, axis, value, ..
         } if value.is_finite() => (
@@ -202,13 +202,13 @@ pub fn dispatch_layout_component_inspector_action(
                 ComponentPositionAxis::X => "layout-inspector-x",
                 ComponentPositionAxis::Y => "layout-inspector-y",
             },
-            edits::position_resolver(
+            Box::new(edits::position_resolver(
                 owner.part_id,
                 owner.selected_part_ids,
                 owner.scope.board_id,
                 axis,
                 value,
-            ),
+            )),
         ),
         A::AssignLayout { owner, layout_id } => {
             let known = layout_id.as_ref().is_none_or(|lid| {
@@ -228,12 +228,16 @@ pub fn dispatch_layout_component_inspector_action(
             }
             (
                 "layout-inspector-layout",
-                edits::assign_layout_resolver(owner.part_id, owner.scope.board_id, layout_id),
+                Box::new(edits::assign_layout_resolver(
+                    owner.part_id,
+                    owner.scope.board_id,
+                    layout_id,
+                )),
             )
         }
         A::SetOutline { owner, outline, .. } => (
             "layout-inspector-outline",
-            edits::outline_resolver(owner.part_id, outline),
+            Box::new(edits::outline_resolver(owner.part_id, outline)),
         ),
         A::SetConstraint {
             owner,
@@ -241,13 +245,13 @@ pub fn dispatch_layout_component_inspector_action(
             values,
         } if source_part_id != owner.part_id && board.part_ids.contains(&source_part_id) => (
             "layout-inspector-constraint",
-            edits::constraint_resolver(
+            Box::new(edits::constraint_resolver(
                 owner.part_id,
                 owner.scope.board_id,
                 source_part_id,
                 values,
                 runtime.operation().0,
-            ),
+            )),
         ),
         A::ConvertOffsetAxes {
             owner,
@@ -255,14 +259,21 @@ pub fn dispatch_layout_component_inspector_action(
             to,
         } => (
             "layout-inspector-constraint",
-            edits::offset_axes_resolver(owner.part_id, constraint_id, to),
+            Box::new(edits::offset_axes_resolver(
+                owner.part_id,
+                constraint_id,
+                to,
+            )),
         ),
         A::RemoveConstraint {
             owner,
             constraint_id,
         } => (
             "layout-inspector-remove-constraint",
-            edits::remove_constraint_resolver(owner.part_id, constraint_id),
+            Box::new(edits::remove_constraint_resolver(
+                owner.part_id,
+                constraint_id,
+            )),
         ),
         A::NavigateElectrical { .. } => {
             workspace.set(Workspace::Pcb);
@@ -276,15 +287,17 @@ pub fn dispatch_layout_component_inspector_action(
             ..
         } => (
             "layout-mirrored-half-state",
-            edits::mirrored_half_state_resolver(pair_id, mirror_id, state),
+            Box::new(edits::mirrored_half_state_resolver(
+                pair_id, mirror_id, state,
+            )),
         ),
         A::SetPartAnchorValue { owner, change } if part_anchor_value_finite(&change) => (
             "layout-part-anchor-value",
-            edits::part_anchor_value_resolver(owner.part_id, change),
+            Box::new(edits::part_anchor_value_resolver(owner.part_id, change)),
         ),
         A::SetPartAnchorFollow { owner, follow } => (
             "layout-part-anchor-follow",
-            edits::part_anchor_follow_resolver(owner.part_id, follow),
+            Box::new(edits::part_anchor_follow_resolver(owner.part_id, follow)),
         ),
         A::SetPartAnchor {
             owner,
@@ -294,11 +307,17 @@ pub fn dispatch_layout_component_inspector_action(
             follow,
         } => (
             "layout-part-anchor-pick",
-            edits::part_anchor_pick_resolver(owner.part_id, matrix_id, row, column, follow),
+            Box::new(edits::part_anchor_pick_resolver(
+                owner.part_id,
+                matrix_id,
+                row,
+                column,
+                follow,
+            )),
         ),
         A::DetachPartAnchor { owner } => (
             "layout-part-anchor-detach",
-            edits::part_anchor_detach_resolver(owner.part_id),
+            Box::new(edits::part_anchor_detach_resolver(owner.part_id)),
         ),
         _ => return,
     };

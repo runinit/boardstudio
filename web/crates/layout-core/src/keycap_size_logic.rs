@@ -4,7 +4,7 @@
 //! same predicates run under `cargo test` without a browser.
 
 use super::keycap_resize::{self, KeycapPlacement, KeycapResizeInput, ResizeAxis};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
+use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{EditOperation, ProjectDoc, Vec2};
 use std::collections::BTreeSet;
 
@@ -154,8 +154,8 @@ pub fn resize_resolver(
     selected_ids: Vec<String>,
     units: Vec2,
     axis: Option<ResizeAxis>,
-) -> EditResolver {
-    EditResolver::new("layout-key-size", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let document = &accepted.document;
         let placements = placements(document, &accepted.scene.matrix_scenes, &board_id);
         let mut selected = BTreeSet::new();
@@ -192,7 +192,7 @@ pub fn resize_resolver(
                 offsets: plan.offsets,
             },
         )
-    })
+    }
 }
 
 /// Coordinate-based member IDs can be reused after a row or column is removed.
@@ -202,7 +202,7 @@ pub fn resize_resolver_for(
     selected_ids: Vec<String>,
     units: Vec2,
     axis: Option<ResizeAxis>,
-) -> EditResolver {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
     let authored_selected: Vec<_> = selected_ids
         .iter()
         .filter_map(|id| authored_keycap_id(captured, id))
@@ -218,7 +218,7 @@ pub fn resize_resolver_for(
         .map(|matrix| (matrix.id.clone(), matrix.rows, matrix.columns))
         .collect();
     let resolver = resize_resolver(board_id, selected_ids, units, axis);
-    EditResolver::new("layout-key-size", move |accepted: &AcceptedSnapshot| {
+    move |accepted: &AcceptedSnapshot| {
         if topology.iter().any(|(id, rows, columns)| {
             !accepted.document.matrices.iter().any(|matrix| {
                 matrix.id == *id && matrix.rows == *rows && matrix.columns == *columns
@@ -226,8 +226,8 @@ pub fn resize_resolver_for(
         }) {
             return Resolution::Retire("The selected key's matrix topology changed.".into());
         }
-        resolver.resolve(accepted)
-    })
+        resolver(accepted)
+    }
 }
 
 #[cfg(test)]

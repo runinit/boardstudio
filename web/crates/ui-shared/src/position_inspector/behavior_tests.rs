@@ -28,8 +28,7 @@ fn resolve(document: ProjectDoc, ids: &[&str], board: &str, x: f64, y: f64) -> R
         x,
         y,
         "tx".into(),
-    )
-    .resolve(&snapshot(document))
+    )(&snapshot(document))
 }
 
 #[test]

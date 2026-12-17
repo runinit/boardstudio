@@ -1,7 +1,7 @@
 //! Matrix assembly presets: the preset and orientation choices, applying one to a matrix, and
 //! duplicating the whole design as a variant that carries a different preset.
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, Matrix, PartDefinition, ProjectDoc};
 use boardstudio_web_layout_core::matrix_preset_logic::preset_variant;
 pub use boardstudio_web_layout_core::matrix_preset_logic::{
@@ -85,7 +85,7 @@ pub async fn apply_preset(
     runtime
         .commit(
             "layout-matrix-preset",
-            EditResolver::new("layout-matrix-preset", move |accepted: &AcceptedSnapshot| {
+            move |accepted: &AcceptedSnapshot| {
                 let Some(matrix) = accepted.document.matrices.iter().find(|matrix| matrix.id == id) else {
                     return Resolution::Retire("The selected matrix no longer exists.".into());
                 };
@@ -97,7 +97,7 @@ pub async fn apply_preset(
                     return Resolution::Unchanged;
                 }
                 Resolution::submit(vec![id.clone()], EditOperation::SetMatrix { matrix: replacement, definitions: Some(prepared.definitions.clone()) })
-            }),
+            },
         )
         .map(|_| ())
 }

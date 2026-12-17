@@ -650,7 +650,7 @@ mod reactive {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use boardstudio_application::EditResolver;
+        use boardstudio_application::Resolution;
         use boardstudio_model::model::{Board, Part, Pose2, Side, Vec2};
         use std::cell::Cell;
 
@@ -854,10 +854,9 @@ mod reactive {
 
             // Held save + commit + release: release ONLY updates durability, not document readers.
             rt.hold_next_save();
-            rt.commit(
-                "rename",
-                EditResolver::rename_project("rename", "Renamed".into()),
-            )
+            rt.commit("rename", |accepted: &AcceptedSnapshot| {
+                Resolution::rename_project(accepted, "Renamed")
+            })
             .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(
@@ -1028,10 +1027,9 @@ mod reactive {
             dom.rebuild_in_place();
             assert_eq!(selected_seen.get(), 0);
 
-            rt.commit(
-                "rename",
-                EditResolver::rename_project("rename", "Next".into()),
-            )
+            rt.commit("rename", |accepted: &AcceptedSnapshot| {
+                Resolution::rename_project(accepted, "Next")
+            })
             .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(selected_seen.get(), 1);

@@ -12,7 +12,7 @@ use crate::placement_types::{
 };
 use crate::runtime::Runtime;
 use crate::shared_viewer::TransientViewSnapshot;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::battery_fit::HEIGHT_TOLERANCE_MM;
 use boardstudio_core_mechanical::mechanical::battery_search::{
     BatteryReferencePose, BatterySearchOptions,
@@ -788,7 +788,7 @@ impl PlacementDraftSession {
         &mut self,
         accepted: Option<&AcceptedSnapshot>,
         mounting_hole: Option<&PartDefinition>,
-    ) -> Result<Option<EditResolver>, String> {
+    ) -> Result<Option<impl FnOnce(&AcceptedSnapshot) -> Resolution + use<>>, String> {
         let diff = self.diff();
         // A drag back to its start can leave a pin but must not write it.
         if self.mode == DraftCommitMode::InstantOnRelease && !diff.summary.has_changes() {
@@ -809,35 +809,34 @@ impl PlacementDraftSession {
             return Ok(None);
         }
         let (base_revision, owner_id) = (self.base_revision, self.owner_id.clone());
-        let resolver =
-            EditResolver::new("hardware-placement", move |current: &AcceptedSnapshot| {
-                if current.document.revision != base_revision {
-                    return Resolution::Retire(
-                        "The keyboard changed before Apply completed; review placement and retry."
-                            .into(),
-                    );
+        let resolver = move |current: &AcceptedSnapshot| {
+            if current.document.revision != base_revision {
+                return Resolution::Retire(
+                    "The keyboard changed before Apply completed; review placement and retry."
+                        .into(),
+                );
+            }
+            match preview_edits(
+                &current.document,
+                &current.scene.board_contours,
+                base_revision,
+                &edits,
+            )
+            .as_ref()
+            .map(|p| p.disposition)
+            {
+                Ok(MechanicalEditDisposition::Unchanged) => Resolution::Unchanged,
+                Ok(MechanicalEditDisposition::Retire) => {
+                    Resolution::Retire("The mechanical target is no longer available.".into())
                 }
-                match preview_edits(
-                    &current.document,
-                    &current.scene.board_contours,
-                    base_revision,
-                    &edits,
-                )
-                .as_ref()
-                .map(|p| p.disposition)
-                {
-                    Ok(MechanicalEditDisposition::Unchanged) => Resolution::Unchanged,
-                    Ok(MechanicalEditDisposition::Retire) => {
-                        Resolution::Retire("The mechanical target is no longer available.".into())
-                    }
-                    _ => Resolution::submit(
-                        vec![owner_id.clone()],
-                        EditOperation::ApplyMechanicalEdits {
-                            edits: edits.clone(),
-                        },
-                    ),
-                }
-            });
+                _ => Resolution::submit(
+                    vec![owner_id.clone()],
+                    EditOperation::ApplyMechanicalEdits {
+                        edits: edits.clone(),
+                    },
+                ),
+            }
+        };
         Ok(Some(resolver))
     }
 
@@ -919,7 +918,7 @@ pub(super) fn open_session(
 /// Dispatch only after the session signal has been released.
 pub(super) fn commit_prepared_placement(
     runtime: &Rc<Runtime>,
-    resolver: Option<EditResolver>,
+    resolver: Option<impl FnOnce(&AcceptedSnapshot) -> Resolution>,
 ) -> Result<PlacementApplyOutcome, String> {
     let Some(resolver) = resolver else {
         return Ok(PlacementApplyOutcome::Unchanged);

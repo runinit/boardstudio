@@ -2,7 +2,7 @@
 mod reassignment_owner;
 
 use crate::{physical_setup::SetupIntent, runtime::Runtime, selection::SelectionAdapter};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, OperationId, Resolution, Scope};
+use boardstudio_application::{AcceptedSnapshot, OperationId, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, HardwareTopology, HardwareTransport, ProjectDoc};
 use boardstudio_web_catalogue::physical_setup::PreparedSetup;
 use boardstudio_web_ui_model::{
@@ -548,8 +548,8 @@ fn setup_resolver(
     intent: PhysicalSetupIntent,
     seed: u64,
     prepared: Result<PreparedSetup, String>,
-) -> EditResolver {
-    EditResolver::new("physical-setup", move |accepted: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         let prepared = match &prepared {
             Ok(prepared) => prepared,
             Err(reason) => return Resolution::Retire(reason.clone()),
@@ -609,7 +609,7 @@ fn setup_resolver(
                 document: Box::new(proposal),
             },
         )
-    })
+    }
 }
 
 fn navigate_after_setup(

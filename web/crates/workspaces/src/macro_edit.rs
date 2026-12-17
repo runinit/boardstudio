@@ -1,5 +1,5 @@
 //! Macro edit requests and their resolver.
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, KeymapChange, KeymapMacro, MacroChange, MacroStep};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -18,8 +18,12 @@ pub enum MacroEditAction {
     },
 }
 
-pub(crate) fn macro_resolver(scope: Scope, action: MacroEditAction, seed: u64) -> EditResolver {
-    EditResolver::new("keymap-macro", move |accepted: &AcceptedSnapshot| {
+pub(crate) fn macro_resolver(
+    scope: Scope,
+    action: MacroEditAction,
+    seed: u64,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
         if !accepted
             .document
             .boards
@@ -80,7 +84,7 @@ pub(crate) fn macro_resolver(scope: Scope, action: MacroEditAction, seed: u64) -
             vec![scope.board_id.clone()],
             EditOperation::EditKeymap { change },
         )
-    })
+    }
 }
 
 #[cfg(test)]

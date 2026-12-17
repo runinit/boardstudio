@@ -22,7 +22,7 @@ mod test_support;
 pub use browser::{DefinitionLoader, PartPlacementHost, PartPlacementSession, use_part_placement};
 
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Resolution, Scope, SessionEpoch, SnapshotToken,
+    AcceptedSnapshot, Durability, Resolution, Scope, SessionEpoch, SnapshotToken,
 };
 use boardstudio_model::model::{
     EditOperation, MatrixAssembly, MatrixCell, Part, PartDefinition, PartKind, ProjectDoc, Vec2,
@@ -166,21 +166,18 @@ pub(crate) fn placement_resolver(
     part: Part,
     layout_id: Option<String>,
     intent: PlacementIntent,
-) -> EditResolver {
-    EditResolver::new(
-        "layout-component-placement",
-        move |acc: &AcceptedSnapshot| match placement_operation_for_intent(
-            &acc.document,
-            &board_id,
-            &definition,
-            &part,
-            layout_id.as_deref(),
-            intent,
-        ) {
-            Ok(op) => Resolution::submit(vec![part.id.clone()], op),
-            Err(msg) => Resolution::Retire(msg),
-        },
-    )
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |acc: &AcceptedSnapshot| match placement_operation_for_intent(
+        &acc.document,
+        &board_id,
+        &definition,
+        &part,
+        layout_id.as_deref(),
+        intent,
+    ) {
+        Ok(op) => Resolution::submit(vec![part.id.clone()], op),
+        Err(msg) => Resolution::Retire(msg),
+    }
 }
 
 /// Resolve applying a loaded component definition to the selected key.
@@ -188,8 +185,8 @@ pub(crate) fn key_component_resolver(
     scope: Scope,
     selection: ScopedTreeContext,
     definition: PartDefinition,
-) -> EditResolver {
-    EditResolver::new("layout-key-component", move |acc: &AcceptedSnapshot| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |acc: &AcceptedSnapshot| {
         let op = match selected_key_component_operation(
             &acc.document,
             &scope,
@@ -211,7 +208,7 @@ pub(crate) fn key_component_resolver(
             ids.push(definition.id.clone());
         }
         Resolution::submit(ids, op)
-    })
+    }
 }
 
 pub fn selected_key_component_operation(

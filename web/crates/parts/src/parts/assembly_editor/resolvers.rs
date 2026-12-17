@@ -15,8 +15,8 @@ pub(super) fn unique_seed(seed: &str, taken: impl Fn(&str) -> bool) -> String {
 pub(super) fn assembly_save_resolver(
     draft: AssemblyDraft,
     definitions: Vec<PartDefinition>,
-) -> EditResolver {
-    EditResolver::new("parts-assembly-editor", move |accepted| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted| {
         let document = &accepted.document;
         // ADR-0005: the save rebases onto the accepted document — session +
         // document via ScopedOwner, never token or revision.
@@ -75,7 +75,7 @@ pub(super) fn assembly_save_resolver(
                 assets: draft.assets.clone(),
             },
         )
-    })
+    }
 }
 
 pub(super) fn assembly_place_resolver(
@@ -84,8 +84,8 @@ pub(super) fn assembly_place_resolver(
     parts: Vec<Part>,
     assets: Vec<Asset>,
     seed: String,
-) -> EditResolver {
-    EditResolver::new("parts-assembly-place", move |accepted| {
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted| {
         let document = &accepted.document;
         // ADR-0005: session + document via ScopedOwner, never token or revision.
         if !ScopedOwner::for_document(scope.session_epoch, &scope.document_id)
@@ -131,7 +131,7 @@ pub(super) fn assembly_place_resolver(
                 assets: assets.clone(),
             },
         )
-    })
+    }
 }
 
 pub(super) fn assembly_matrix_resolver(
@@ -140,48 +140,45 @@ pub(super) fn assembly_matrix_resolver(
     assembly: AssemblyDefinition,
     prepared: Vec<PartDefinition>,
     seed: String,
-) -> EditResolver {
-    EditResolver::new(
-        "parts-assembly-matrix-apply",
-        move |accepted: &AcceptedSnapshot| {
-            if accepted.document.id != scope.document_id {
-                return Resolution::Retire("The assembly's project changed.".into());
-            }
-            let Some(matrix) = accepted.document.matrices.iter().find(|matrix| {
-                matrix.id == matrix_id && matrix.board_id.as_deref() == Some(&scope.board_id)
-            }) else {
-                return Resolution::Retire("The selected matrix is no longer on this PCB.".into());
-            };
-            let nonce = unique_seed(&seed, |candidate| {
-                accepted.document.definitions.iter().any(|definition| {
-                    definition
-                        .id
-                        .starts_with(&format!("{matrix_id}/assembly-{candidate}/definition/"))
-                })
-            });
-            // The prepared definitions are immutable recipe snapshots. Rebind each member
-            // to its template, while letting the helper derive cells from the latest matrix.
-            let mut recipe = assembly.clone();
-            for (member, definition) in recipe.members.iter_mut().zip(&prepared) {
-                member.definition_id = Some(definition.id.clone());
-            }
-            match matrix_with_assembly(matrix, &recipe, &prepared, &accepted.document, &nonce) {
-                Ok((matrix, mut definitions)) => {
-                    for (definition, template) in definitions.iter_mut().zip(&prepared) {
-                        let id = definition.id.clone();
-                        *definition = template.clone();
-                        definition.id = id;
-                    }
-                    replacement_commit(
-                        EditOperation::SetMatrix {
-                            matrix,
-                            definitions: Some(definitions),
-                        },
-                        vec![matrix_id.clone()],
-                    )
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        if accepted.document.id != scope.document_id {
+            return Resolution::Retire("The assembly's project changed.".into());
+        }
+        let Some(matrix) = accepted.document.matrices.iter().find(|matrix| {
+            matrix.id == matrix_id && matrix.board_id.as_deref() == Some(&scope.board_id)
+        }) else {
+            return Resolution::Retire("The selected matrix is no longer on this PCB.".into());
+        };
+        let nonce = unique_seed(&seed, |candidate| {
+            accepted.document.definitions.iter().any(|definition| {
+                definition
+                    .id
+                    .starts_with(&format!("{matrix_id}/assembly-{candidate}/definition/"))
+            })
+        });
+        // The prepared definitions are immutable recipe snapshots. Rebind each member
+        // to its template, while letting the helper derive cells from the latest matrix.
+        let mut recipe = assembly.clone();
+        for (member, definition) in recipe.members.iter_mut().zip(&prepared) {
+            member.definition_id = Some(definition.id.clone());
+        }
+        match matrix_with_assembly(matrix, &recipe, &prepared, &accepted.document, &nonce) {
+            Ok((matrix, mut definitions)) => {
+                for (definition, template) in definitions.iter_mut().zip(&prepared) {
+                    let id = definition.id.clone();
+                    *definition = template.clone();
+                    definition.id = id;
                 }
-                Err(reason) => Resolution::Retire(reason),
+                Resolution::submit(
+                    vec![matrix_id.clone()],
+                    EditOperation::SetMatrix {
+                        matrix,
+                        definitions: Some(definitions),
+                    },
+                )
             }
-        },
-    )
+            Err(reason) => Resolution::Retire(reason),
+        }
+    }
 }

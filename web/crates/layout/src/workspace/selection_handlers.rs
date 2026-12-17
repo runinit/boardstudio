@@ -3,7 +3,7 @@ use crate::objects::{
     use_canvas_align,
 };
 use crate::runtime::Runtime;
-use boardstudio_application::{EditResolver, ReadModel, Resolution, SelectionMode};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Resolution, SelectionMode};
 use boardstudio_web_layout_core::layout_delete::{plan_delete_at, plan_layout_delete};
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
 use boardstudio_web_ui_model::{
@@ -206,20 +206,17 @@ pub(crate) fn use_layout_delete_action(
                 return;
             }
             let board_id = scope.board_id.clone();
-            let resolver =
-                EditResolver::new("layout-delete", move |accepted| {
-                    match plan_delete_at(
-                        accepted,
-                        &board_id,
-                        &expected_ids,
-                        expected_context.as_ref(),
-                    ) {
-                        Some(plan) => Resolution::submit(plan.targets, plan.operation),
-                        None => Resolution::Retire(
-                            "The selected item is no longer available to delete.".into(),
-                        ),
-                    }
-                });
+            let resolver = move |accepted: &AcceptedSnapshot| match plan_delete_at(
+                accepted,
+                &board_id,
+                &expected_ids,
+                expected_context.as_ref(),
+            ) {
+                Some(plan) => Resolution::submit(plan.targets, plan.operation),
+                None => {
+                    Resolution::Retire("The selected item is no longer available to delete.".into())
+                }
+            };
             match runtime.commit("layout-delete", resolver) {
                 Ok(_) => {
                     let mut selected_context = adapter.selected_context;

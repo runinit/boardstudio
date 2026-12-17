@@ -7,7 +7,7 @@ use crate::encoder::{
 use crate::layer_edit::{KeymapLayerFeedback, KeymapLayerOperation, layer_resolver};
 use crate::macro_edit::{MacroEditAction, macro_resolver};
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope, SnapshotToken};
 use boardstudio_model::model::{EditCommand, EditOperation, KeyBinding, KeymapChange, KeymapMacro};
 use boardstudio_web_ui_model::{Workspace, wiring::PcbWiringResolution};
 use dioxus::prelude::*;
@@ -47,43 +47,50 @@ pub fn use_layer_operations(
         if runtime.scope().as_ref() != Some(&scope) {
             return;
         }
-        let Some(snap) = runtime.model().accepted else {
+        if runtime.model().accepted.is_none() {
             return;
         };
         let seed = runtime.operation().0;
-        let resolver = layer_resolver(scope, op, seed);
-        let next_active = match resolver.resolve(&snap) {
-            Resolution::Submit(EditCommand {
-                operation:
-                    EditOperation::EditKeymap {
-                        change: KeymapChange::AddLayer { id, .. },
-                    },
-                ..
-            }) => Some(id),
-            Resolution::Submit(EditCommand {
-                operation:
-                    EditOperation::EditKeymap {
-                        change: KeymapChange::ReplaceLayer { id, replacement_id },
-                    },
-                ..
-            }) if *active_layer.peek() == id => Some(replacement_id),
-            Resolution::Submit(EditCommand {
-                operation:
-                    EditOperation::EditKeymap {
-                        change: KeymapChange::RemoveLayer { id },
-                    },
-                ..
-            }) if *active_layer.peek() == id => snap
-                .document
-                .keymap
-                .as_ref()
-                .and_then(|map| map.layers.first())
-                .map(|layer| layer.id.clone()),
-            _ => None,
-        };
-        match runtime.commit("keymap-layer", resolver) {
+        let resolve = layer_resolver(scope, op, seed);
+        let next_active: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let next_slot = next_active.clone();
+        // The layer edit resolves exactly once, against the snapshot Core applies it to
+        // (ADR-0005); the follow-on selection peeks at that same resolution.
+        match runtime.commit("keymap-layer", |accepted: &AcceptedSnapshot| {
+            let resolution = resolve(accepted);
+            *next_slot.borrow_mut() = match &resolution {
+                Resolution::Submit(EditCommand {
+                    operation:
+                        EditOperation::EditKeymap {
+                            change: KeymapChange::AddLayer { id, .. },
+                        },
+                    ..
+                }) => Some(id.clone()),
+                Resolution::Submit(EditCommand {
+                    operation:
+                        EditOperation::EditKeymap {
+                            change: KeymapChange::ReplaceLayer { id, replacement_id },
+                        },
+                    ..
+                }) if *active_layer.peek() == *id => Some(replacement_id.clone()),
+                Resolution::Submit(EditCommand {
+                    operation:
+                        EditOperation::EditKeymap {
+                            change: KeymapChange::RemoveLayer { id },
+                        },
+                    ..
+                }) if *active_layer.peek() == *id => accepted
+                    .document
+                    .keymap
+                    .as_ref()
+                    .and_then(|map| map.layers.first())
+                    .map(|layer| layer.id.clone()),
+                _ => None,
+            };
+            resolution
+        }) {
             Ok(_) => {
-                if let Some(id) = next_active {
+                if let Some(id) = next_active.borrow_mut().take() {
                     active_layer.set(id);
                 }
                 feedback.set(None);
@@ -290,18 +297,17 @@ pub fn use_binding_operations(
                     binding,
                 },
             };
-            let resolver =
-                EditResolver::new("keymap-binding", move |accepted: &AcceptedSnapshot| {
-                    if !accepted.document.boards.iter().any(|b| b.id == board_id) {
-                        return Resolution::Retire("This board no longer exists.".into());
-                    }
-                    Resolution::submit(
-                        vec![board_id.clone()],
-                        EditOperation::EditKeymap {
-                            change: change.clone(),
-                        },
-                    )
-                });
+            let resolver = move |accepted: &AcceptedSnapshot| {
+                if !accepted.document.boards.iter().any(|b| b.id == board_id) {
+                    return Resolution::Retire("This board no longer exists.".into());
+                }
+                Resolution::submit(
+                    vec![board_id.clone()],
+                    EditOperation::EditKeymap {
+                        change: change.clone(),
+                    },
+                )
+            };
             error.set(runtime.commit("keymap-binding", resolver).err());
         },
     );

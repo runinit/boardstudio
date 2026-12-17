@@ -84,9 +84,7 @@ pub(in crate::mechanical_settings) fn dispatch_request(
         )
     };
     commit
-        .commit_or_report(&scoped, live, stale, "mechanical-settings", field, || {
-            resolver
-        })
+        .commit_or_report(&scoped, live, stale, "mechanical-settings", field, resolver)
         .map(|_| ())
 }
 
@@ -113,7 +111,7 @@ pub(in crate::mechanical_settings) fn plan_patch(
     request: &MechanicalSettingsRequest,
     hole: Option<Rc<PartDefinition>>,
     accepted: &AcceptedSnapshot,
-) -> Result<EditResolver, String> {
+) -> Result<impl FnOnce(&AcceptedSnapshot) -> Resolution, String> {
     let identity = &request.identity;
     let (change, review) = match &request.edit {
         MechanicalSettingsEdit::Change(change) => (change, None),
@@ -148,7 +146,7 @@ pub(in crate::mechanical_settings) fn plan_patch(
         change: change.clone(),
         mounting_hole,
     };
-    let resolver = EditResolver::new("mechanical-settings", move |accepted: &AcceptedSnapshot| {
+    let resolver = move |accepted: &AcceptedSnapshot| {
         match evaluate_edit(&accepted.document, &accepted.scene.board_contours, &edit) {
             Ok(MechanicalEditDisposition::Unchanged) => return Resolution::Unchanged,
             Ok(MechanicalEditDisposition::Retire) => {
@@ -163,6 +161,6 @@ pub(in crate::mechanical_settings) fn plan_patch(
                 edit: Box::new(edit.clone()),
             },
         )
-    });
+    };
     Ok(resolver)
 }

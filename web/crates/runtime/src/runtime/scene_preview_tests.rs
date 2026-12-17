@@ -41,7 +41,7 @@ fn authored_layout_and_case_share_a_preview_for_the_same_pcb_inputs() {
     runtime.set_native_model_delivery_test(&initial, Default::default());
 
     let mechanical = runtime
-        .commit_with("Change wall thickness", |_| {
+        .commit("Change wall thickness", |_| {
             Resolution::submit(
                 vec![],
                 EditOperation::ApplyMechanicalEdit {

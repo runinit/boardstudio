@@ -4,9 +4,9 @@ use super::model_transform::{
     set_model_axis,
 };
 use super::state::{PartsSelection, PartsSelectionGeneration};
-use crate::parts_custom_definition::{CapturedPartsOwner, replacement_commit};
+use crate::parts_custom_definition::CapturedPartsOwner;
 use crate::{presentation::WorkspaceState, runtime::Runtime};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope};
+use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::{
     CaseOpening, EditOperation, EncoderDriver, HardwareOutput, ModuleDefinition, ModuleVolume,
     PartModel, RotaryProfile, Vec2,
@@ -212,7 +212,7 @@ pub fn ModuleProfileEditor(
                 LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-module-profile",
                 Some(&generation.to_string()),
-                || resolver,
+                resolver,
             );
             if rotary_save {
                 rotary.clear();

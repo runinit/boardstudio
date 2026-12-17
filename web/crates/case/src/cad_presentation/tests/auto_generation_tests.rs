@@ -34,7 +34,7 @@ fn commit_wall_thickness(
     };
 
     runtime
-        .commit_with("Wall thickness", |snapshot| {
+        .commit("Wall thickness", |snapshot| {
             Resolution::Submit(EditCommand {
                 base_revision: snapshot.document.revision,
                 transaction_id: transaction_id.into(),

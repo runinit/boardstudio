@@ -3,8 +3,7 @@
 use super::pcb_board_reference;
 use super::{LayoutOwnerIdentity, SelectionAdapter, active_board_scope_matches};
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
-use boardstudio_model::model::EditOperation;
+use boardstudio_application::{AcceptedSnapshot, BoxedResolve, Resolution};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -90,23 +89,19 @@ pub(crate) fn submit_board_reference_document(
     }
     // Bytes were stored before this intent. Failed or retired edits leave them unreferenced;
     // asset-store cleanup is deliberately outside this migration.
-    let resolver = EditResolver::new(
-        "board-reference-upload",
-        move |accepted: &AcceptedSnapshot| {
+    let resolver = move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |accepted, document| {
             if !accepted
                 .document
                 .boards
                 .iter()
                 .any(|board| board.id == scope.board_id)
             {
-                return Resolution::Retire("The PCB design was deleted.".into());
+                return Err("The PCB design was deleted.".into());
             }
-            let mut document = (*accepted.document).clone();
             for asset in &assets {
                 if document.assets.iter().any(|current| current.id == asset.id) {
-                    return Resolution::Retire(
-                        "The uploaded asset identity is already in use.".into(),
-                    );
+                    return Err("The uploaded asset identity is already in use.".into());
                 }
                 document.assets.push(asset.clone());
             }
@@ -118,9 +113,7 @@ pub(crate) fn submit_board_reference_document(
                             .iter()
                             .any(|reference| reference.id == proposed.id)
                         {
-                            return Resolution::Retire(
-                                "The reference identity is already in use.".into(),
-                            );
+                            return Err("The reference identity is already in use.".into());
                         }
                         document.board_references.push(proposed.clone());
                     }
@@ -132,8 +125,8 @@ pub(crate) fn submit_board_reference_document(
                                     && reference.asset_id == previous.asset_id
                             })
                         else {
-                            return Resolution::Retire(
-                                "The routed-board reference was deleted or replaced.".into(),
+                            return Err(
+                                "The routed-board reference was deleted or replaced.".into()
                             );
                         };
                         if previous.asset_id != proposed.asset_id {
@@ -150,41 +143,30 @@ pub(crate) fn submit_board_reference_document(
                     }
                 }
             }
-            Resolution::submit(
-                vec![scope.board_id.clone()],
-                EditOperation::ReplaceDocument {
-                    document: Box::new(document),
-                },
-            )
-        },
-    );
+            Ok(Some(vec![scope.board_id.clone()]))
+        })
+    };
     runtime.commit(transaction_label, resolver).map(|_| ())
 }
 
 /// The routed-board removal proposal: drop the reference from its board, retiring when
 /// it is already gone.
-fn board_reference_removal_resolver(scope_board_id: String, reference_id: String) -> EditResolver {
-    EditResolver::new("board-reference", move |accepted: &AcceptedSnapshot| {
-        let mut proposed = accepted.document.as_ref().clone();
-        let count = proposed.board_references.len();
-        proposed.board_references.retain(|reference| {
-            reference.id != reference_id || reference.board_id != scope_board_id
-        });
-        if proposed.board_references.len() == count {
-            return Resolution::Retire(
-                "The reference or model asset is no longer available.".into(),
-            );
-        }
-        if proposed == *accepted.document {
-            return Resolution::Unchanged;
-        }
-        Resolution::submit(
-            vec![scope_board_id.clone()],
-            EditOperation::ReplaceDocument {
-                document: Box::new(proposed),
-            },
-        )
-    })
+fn board_reference_removal_resolver(
+    scope_board_id: String,
+    reference_id: String,
+) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
+    move |accepted: &AcceptedSnapshot| {
+        Resolution::replace_document(accepted, |_, replacement| {
+            let count = replacement.board_references.len();
+            replacement.board_references.retain(|reference| {
+                reference.id != reference_id || reference.board_id != scope_board_id
+            });
+            if replacement.board_references.len() == count {
+                return Err("The reference or model asset is no longer available.".into());
+            }
+            Ok(Some(vec![scope_board_id.clone()]))
+        })
+    }
 }
 
 pub(crate) fn dispatch_board_reference_action(
@@ -200,68 +182,64 @@ pub(crate) fn dispatch_board_reference_action(
     }
     let scope = owner.scope.clone()?;
     let reference_id = reference_id.to_owned();
-    let resolver = if action == pcb_board_reference::Action::Remove {
-        board_reference_removal_resolver(scope.board_id, reference_id)
+    let resolver: BoxedResolve = if action == pcb_board_reference::Action::Remove {
+        Box::new(board_reference_removal_resolver(
+            scope.board_id,
+            reference_id,
+        ))
     } else {
-        EditResolver::new("board-reference", move |accepted: &AcceptedSnapshot| {
-            let mut proposed = accepted.document.as_ref().clone();
-            let Some(reference) = proposed.board_references.iter_mut().find(|reference| {
-                reference.id == reference_id && reference.board_id == scope.board_id
-            }) else {
-                return Resolution::Retire(
-                    "The reference or model asset is no longer available.".into(),
-                );
-            };
-            match action.clone() {
-                pcb_board_reference::Action::SetEnabled(enabled) => reference.enabled = enabled,
-                pcb_board_reference::Action::SetPositionX(value) if value.is_finite() => {
-                    reference.pose.at.x = value;
-                }
-                pcb_board_reference::Action::SetPositionY(value) if value.is_finite() => {
-                    reference.pose.at.y = value;
-                }
-                pcb_board_reference::Action::SetRotation(value) if value.is_finite() => {
-                    reference.pose.rotation = value;
-                }
-                pcb_board_reference::Action::SetElevation(value) if value.is_finite() => {
-                    reference.elevation = value;
-                }
-                pcb_board_reference::Action::SetModelAsset { path, asset_id } => {
-                    if asset_id.as_ref().is_some_and(|asset_id| {
-                        !proposed.assets.iter().any(|asset| {
-                            asset.id == *asset_id
-                                && [".step", ".stp", ".stl", ".wrl"].iter().any(|extension| {
-                                    asset.name.to_ascii_lowercase().ends_with(extension)
-                                })
-                        })
-                    }) {
-                        return Resolution::Retire(
-                            "The reference or model asset is no longer available.".into(),
-                        );
+        Box::new(move |accepted: &AcceptedSnapshot| {
+            Resolution::replace_document(accepted, |_, proposed| {
+                let Some(reference) = proposed.board_references.iter_mut().find(|reference| {
+                    reference.id == reference_id && reference.board_id == scope.board_id
+                }) else {
+                    return Err("The reference or model asset is no longer available.".into());
+                };
+                match action.clone() {
+                    pcb_board_reference::Action::SetEnabled(enabled) => reference.enabled = enabled,
+                    pcb_board_reference::Action::SetPositionX(value) if value.is_finite() => {
+                        reference.pose.at.x = value;
                     }
-                    if let Some(asset_id) = asset_id {
-                        reference.model_assets.insert(path, asset_id);
-                    } else {
-                        reference.model_assets.remove(&path);
+                    pcb_board_reference::Action::SetPositionY(value) if value.is_finite() => {
+                        reference.pose.at.y = value;
+                    }
+                    pcb_board_reference::Action::SetRotation(value) if value.is_finite() => {
+                        reference.pose.rotation = value;
+                    }
+                    pcb_board_reference::Action::SetElevation(value) if value.is_finite() => {
+                        reference.elevation = value;
+                    }
+                    pcb_board_reference::Action::SetModelAsset { path, asset_id } => {
+                        if asset_id.as_ref().is_some_and(|asset_id| {
+                            !proposed.assets.iter().any(|asset| {
+                                asset.id == *asset_id
+                                    && [".step", ".stp", ".stl", ".wrl"].iter().any(|extension| {
+                                        asset.name.to_ascii_lowercase().ends_with(extension)
+                                    })
+                            })
+                        }) {
+                            return Err(
+                                "The reference or model asset is no longer available.".into()
+                            );
+                        }
+                        if let Some(asset_id) = asset_id {
+                            reference.model_assets.insert(path, asset_id);
+                        } else {
+                            reference.model_assets.remove(&path);
+                        }
+                    }
+                    pcb_board_reference::Action::Remove => {
+                        unreachable!("separate removal resolver")
+                    }
+                    pcb_board_reference::Action::SetPositionX(_)
+                    | pcb_board_reference::Action::SetPositionY(_)
+                    | pcb_board_reference::Action::SetRotation(_)
+                    | pcb_board_reference::Action::SetElevation(_) => {
+                        return Err("Enter a finite reference position.".into());
                     }
                 }
-                pcb_board_reference::Action::Remove => unreachable!("separate removal resolver"),
-                pcb_board_reference::Action::SetPositionX(_)
-                | pcb_board_reference::Action::SetPositionY(_)
-                | pcb_board_reference::Action::SetRotation(_)
-                | pcb_board_reference::Action::SetElevation(_) => {
-                    return Resolution::Retire("Enter a finite reference position.".into());
-                }
-            }
-            if proposed == *accepted.document {
-                return Resolution::Unchanged;
-            }
-            Resolution::submit(
-                vec![scope.board_id.clone()],
-                EditOperation::ReplaceDocument {
-                    document: Box::new(proposed),
-                },
-            )
+                Ok(Some(vec![scope.board_id.clone()]))
+            })
         })
     };
     Some(runtime.commit("board-reference", resolver))

@@ -89,15 +89,13 @@ pub(super) fn use_generator_model_import(
                 LiveOwner::document(runtime.scope().as_ref()).with_workspace((ctx.workspace)()),
                 "parts-generator-settings",
                 Some(&definition_id),
-                || {
-                    generator_model_upload_resolver(
-                        owner.clone(),
-                        latest_definition,
-                        parameter.clone(),
-                        asset,
-                        asset_seed,
-                    )
-                },
+                generator_model_upload_resolver(
+                    owner.clone(),
+                    latest_definition,
+                    parameter.clone(),
+                    asset,
+                    asset_seed,
+                ),
             );
             if outcome.is_some_and(|result| result.is_ok())
                 && preview.is_alive()

@@ -1008,9 +1008,8 @@ mod render_tests {
                 field_id: "test".into(),
                 edit: MechanicalSettingsEdit::Change(change),
             };
-            let resolution = plan_patch(&request, Some(hole.clone()), &accepted)
-                .unwrap()
-                .resolve(&accepted);
+            let resolution =
+                plan_patch(&request, Some(hole.clone()), &accepted).unwrap()(&accepted);
             match resolution {
                 boardstudio_application::Resolution::Submit(command) => match command.operation {
                     boardstudio_model::model::EditOperation::ApplyMechanicalEdit { edit } => {
@@ -1755,10 +1754,9 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
 
     // The sender has the live token after the rename. Only the staged revision is stale.
     let renamed = runtime
-        .commit(
-            "rename",
-            EditResolver::rename_project("rename", "renamed".into()),
-        )
+        .commit("rename", |accepted: &AcceptedSnapshot| {
+            Resolution::rename_project(accepted, "renamed")
+        })
         .unwrap();
     assert_ne!(renamed.document.revision, reset_draft.base_revision);
     let current = ScopedOwner::capture(&renamed, scope);
@@ -1771,8 +1769,11 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
         ))
     );
     assert_eq!(stale.field_id, patch.field_id());
+    let Err(message) = plan_patch(&stale, None, &renamed) else {
+        panic!("stale construction must fail at planning");
+    };
     assert_eq!(
-        plan_patch(&stale, None, &renamed).expect_err("stale construction must fail at planning"),
+        message,
         "The keyboard changed; review the settings and try again."
     );
     assert_eq!(stale.identity.token, current.token);
@@ -2307,7 +2308,7 @@ fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> Placem
 #[cfg(not(target_arch = "wasm32"))]
 mod placement_draft_case {
     use super::*;
-    use boardstudio_application::{EditResolver, Resolution};
+    use boardstudio_application::Resolution;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         PlacementDraft, PlacementItem,
     };
@@ -2431,17 +2432,14 @@ mod placement_draft_case {
         let revision = accepted.document.revision;
         let board_id = "board".to_string();
         let applied = runtime
-            .commit(
-                "placement-apply",
-                EditResolver::new("placement-apply", move |_| {
-                    Resolution::submit(
-                        vec![board_id.clone()],
-                        EditOperation::ApplyMechanicalEdits {
-                            edits: edits.clone(),
-                        },
-                    )
-                }),
-            )
+            .commit("placement-apply", move |_| {
+                Resolution::submit(
+                    vec![board_id.clone()],
+                    EditOperation::ApplyMechanicalEdits {
+                        edits: edits.clone(),
+                    },
+                )
+            })
             .expect("the placement batch applies");
         assert_eq!(
             applied.document.revision,
