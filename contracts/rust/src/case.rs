@@ -6,9 +6,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BodyRole {
+    #[default]
     Plate,
     TopCase,
     BottomCase,
@@ -20,12 +21,6 @@ pub enum BodyRole {
     Foam,
     GasketElement,
     Spacer,
-}
-
-impl Default for BodyRole {
-    fn default() -> Self {
-        Self::Plate
-    }
 }
 
 impl BodyRole {
