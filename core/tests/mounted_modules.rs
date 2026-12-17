@@ -50,6 +50,37 @@ fn haptic() -> Value {
     )
 }
 
+/// A typed module attachment decoding `instance` (and `definition`, when the
+/// test attaches one) from JSON fixtures.
+///
+/// Pure construction shared by this module's setups: each call site keeps
+/// its exact placement and definition inline, and no assertion moves in here.
+fn attach_module(instance: Value, definition: Option<Value>) -> EditOperation {
+    let definition = definition.map(|definition| {
+        Box::new(
+            serde_json::from_value::<ModuleDefinition>(definition)
+                .expect("module definition fixture"),
+        )
+    });
+    EditOperation::SetMountedModule {
+        instance: Box::new(
+            serde_json::from_value::<MountedModule>(instance).expect("mounted module fixture"),
+        ),
+        definition,
+        host_connector_definition: None,
+    }
+}
+
+/// A typed module-definition update decoding `definition` from its JSON fixture.
+///
+/// Pure construction shared by this module's setups; no assertion moves in here.
+fn set_module_definition(definition: Value) -> EditOperation {
+    EditOperation::SetModuleDefinition {
+        definition: serde_json::from_value::<ModuleDefinition>(definition)
+            .expect("module definition fixture"),
+    }
+}
+
 #[test]
 fn haptic_pullup_repair_is_an_explicit_source_preserving_variant() {
     let original = haptic();
@@ -95,10 +126,7 @@ fn invalid_model_scale_cannot_enter_a_project_module_snapshot() {
             "invalid",
             0,
             &[],
-            EditOperation::SetModuleDefinition {
-                definition: serde_json::from_value::<ModuleDefinition>(invalid)
-                    .expect("module definition fixture"),
-            },
+            set_module_definition(invalid),
         )
         .expect_err("Invalid scale must leave the document unchanged");
     }
@@ -114,31 +142,12 @@ fn removing_unknown_assembly_gate_requires_reviewed_geometry() {
         "attach",
         0,
         &[],
-        EditOperation::SetMountedModule {
-            instance: Box::new(
-                serde_json::from_value::<MountedModule>(placement("front", "back", 3.0))
-                    .expect("mounted module fixture"),
-            ),
-            definition: Some(Box::new(
-                serde_json::from_value::<ModuleDefinition>(gated.clone())
-                    .expect("module definition fixture"),
-            )),
-            host_connector_definition: None,
-        },
+        attach_module(placement("front", "back", 3.0), Some(gated.clone())),
     )
     .expect("attach");
     gated["gates"] = json!([]);
-    fixture::commit_op(
-        &mut engine,
-        "clear",
-        1,
-        &[],
-        EditOperation::SetModuleDefinition {
-            definition: serde_json::from_value::<ModuleDefinition>(gated)
-                .expect("module definition fixture"),
-        },
-    )
-    .expect_err("Missing assembly dimensions cannot become a qualified bare PCB");
+    fixture::commit_op(&mut engine, "clear", 1, &[], set_module_definition(gated))
+        .expect_err("Missing assembly dimensions cannot become a qualified bare PCB");
     let undo = fixture::undo_json(&mut engine).expect("undo");
     assert_eq!(undo["document"]["revision"], 2);
     assert!(
@@ -156,17 +165,7 @@ fn project_module_profiles_are_editable_and_undoable_without_rewriting_provenanc
         "attach",
         0,
         &[],
-        EditOperation::SetMountedModule {
-            instance: Box::new(
-                serde_json::from_value::<MountedModule>(placement("front", "back", 3.0))
-                    .expect("mounted module fixture"),
-            ),
-            definition: Some(Box::new(
-                serde_json::from_value::<ModuleDefinition>(definition())
-                    .expect("module definition fixture"),
-            )),
-            host_connector_definition: None,
-        },
+        attach_module(placement("front", "back", 3.0), Some(definition())),
     )
     .expect("attach");
     let mut changed = before["document"]["moduleDefinitions"][0].clone();
@@ -176,10 +175,7 @@ fn project_module_profiles_are_editable_and_undoable_without_rewriting_provenanc
         "profile",
         1,
         &["reference"],
-        EditOperation::SetModuleDefinition {
-            definition: serde_json::from_value::<ModuleDefinition>(changed.clone())
-                .expect("module definition fixture"),
-        },
+        set_module_definition(changed.clone()),
     )
     .expect("profile");
     assert_eq!(arr(&edited["scene"]["moduleScenes"][0]["volumes"]).len(), 1);
@@ -190,10 +186,7 @@ fn project_module_profiles_are_editable_and_undoable_without_rewriting_provenanc
         "invalid",
         2,
         &[],
-        EditOperation::SetModuleDefinition {
-            definition: serde_json::from_value::<ModuleDefinition>(invalid)
-                .expect("module definition fixture"),
-        },
+        set_module_definition(invalid),
     )
     .unwrap_err();
     let undo = fixture::undo_json(&mut engine).expect("undo");
@@ -836,17 +829,7 @@ fn module_attachment_is_atomic_and_resolves_facing_surface_gap_above_and_below()
         "attach",
         0,
         &["module-1"],
-        EditOperation::SetMountedModule {
-            instance: Box::new(
-                serde_json::from_value::<MountedModule>(placement("front", "back", 3.0))
-                    .expect("mounted module fixture"),
-            ),
-            definition: Some(Box::new(
-                serde_json::from_value::<ModuleDefinition>(definition())
-                    .expect("module definition fixture"),
-            )),
-            host_connector_definition: None,
-        },
+        attach_module(placement("front", "back", 3.0), Some(definition())),
     )
     .expect("attach");
     let above = reply["document"].clone();
@@ -865,14 +848,7 @@ fn module_attachment_is_atomic_and_resolves_facing_surface_gap_above_and_below()
         "bad",
         1,
         &["module-1"],
-        EditOperation::SetMountedModule {
-            instance: Box::new(
-                serde_json::from_value::<MountedModule>(placement("back", "front", -1.0))
-                    .expect("mounted module fixture"),
-            ),
-            definition: None,
-            host_connector_definition: None,
-        },
+        attach_module(placement("back", "front", -1.0), None),
     )
     .unwrap_err();
     assert_eq!(
@@ -884,14 +860,7 @@ fn module_attachment_is_atomic_and_resolves_facing_surface_gap_above_and_below()
         "below",
         1,
         &["module-1"],
-        EditOperation::SetMountedModule {
-            instance: Box::new(
-                serde_json::from_value::<MountedModule>(placement("back", "front", 3.0))
-                    .expect("mounted module fixture"),
-            ),
-            definition: None,
-            host_connector_definition: None,
-        },
+        attach_module(placement("back", "front", 3.0), None),
     )
     .expect("below");
     let resolved = resolve_modules(&below["document"]);
