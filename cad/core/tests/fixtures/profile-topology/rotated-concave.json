@@ -1,5 +1,5 @@
 {
-  "source": "cad/test/fixtures/internal-gasket-v1/rotated-concave.json",
+  "source": "core/tests/fixtures/internal-gasket-v1/rotated-concave.json",
   "outer": [
     [
       0.0,

@@ -35,7 +35,7 @@ fn source_pcb_nested_curve_ownership_survives_core_preparation() {
     );
     let ir = serde_json::from_value(serde_json::json!({"revision":1,"bodies":[{
         "revision":1,"contours":board["contours"],"body":{
-            "id":"pcb","name":"PCB","boardId":"board","kind":"plate","thickness":1.6,
+            "id":"pcb","name":"PCB","boardId":"board","kind":"plate","role":"plate","thickness":1.6,
             "clearance":0.,"pcb_source":board["pcbSource"]
         }
     }]}))

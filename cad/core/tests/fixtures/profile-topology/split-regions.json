@@ -1,5 +1,5 @@
 {
-  "source": "cad/test/fixtures/internal-gasket-v1/split.json",
+  "source": "core/tests/fixtures/internal-gasket-v1/split.json",
   "islands": [
     [
       [

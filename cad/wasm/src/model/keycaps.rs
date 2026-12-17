@@ -109,12 +109,16 @@ include!("keycaps/validation.rs");
 #[wasm_bindgen]
 pub fn build_keycaps(input: JsValue) -> Result<JsValue, JsValue> {
     // serde-wasm-bindgen ignores `#[serde(deny_unknown_fields)]` on JS objects.
-    if let Some(object) = input.dyn_ref::<js_sys::Object>()
-        && !js_sys::Array::is_array(&input)
-        && let Some(unknown) = js_sys::Object::keys(object)
-            .iter()
-            .filter_map(|key| key.as_string())
-            .find(|key| !matches!(key.as_str(), "revision" | "specs" | "printable"))
+    if input.is_null() || !input.is_object() || js_sys::Array::is_array(&input) {
+        return Err(js_error("Invalid CAD input: expected an object"));
+    }
+    // Include non-enumerable own properties so a hidden `export` flag cannot
+    // slip past the unknown-field check.
+    let object: &js_sys::Object = input.unchecked_ref();
+    if let Some(unknown) = js_sys::Object::get_own_property_names(object)
+        .iter()
+        .filter_map(|key| key.as_string())
+        .find(|key| !matches!(key.as_str(), "revision" | "specs" | "printable"))
     {
         return Err(js_error(format!(
             "Invalid CAD input: unknown field `{unknown}`"
@@ -168,7 +172,6 @@ fn build(request: Request) -> Result<CaseResultData, String> {
     Ok(CaseResultData {
         revision: request.revision,
         step: Vec::new(),
-        mesh: MeshData::default(),
         bodies: Some(bodies),
     })
 }

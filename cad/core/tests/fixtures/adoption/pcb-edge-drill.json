@@ -4,6 +4,7 @@
     "id": "pcb-edge-drill",
     "name": "pcb-edge-drill",
     "boardId": "adoption-board",
+    "role": "plate",
     "thickness": 1.6,
     "pcb_source": {
       "contours": [

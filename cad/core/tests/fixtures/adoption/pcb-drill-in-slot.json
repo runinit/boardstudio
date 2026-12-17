@@ -4,6 +4,7 @@
     "id": "pcb-drill-in-slot",
     "name": "pcb-drill-in-slot",
     "boardId": "adoption-board",
+    "role": "plate",
     "thickness": 1.6,
     "pcb_source": {
       "contours": [

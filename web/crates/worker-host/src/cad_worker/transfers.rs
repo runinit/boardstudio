@@ -53,7 +53,6 @@ pub fn result_transfers(operation: &CadOperation, result: &JsValue) -> Result<Ar
         }
         CadOperation::Exact => {
             add_buffer_transfer(&transfers, &Reflect::get(result, &"step".into())?)?;
-            add_mesh_transfers(&transfers, &Reflect::get(result, &"mesh".into())?)?;
             let bodies = Array::from(&Reflect::get(result, &"bodies".into())?);
             for body in bodies.iter() {
                 add_mesh_transfers(&transfers, &body)?;

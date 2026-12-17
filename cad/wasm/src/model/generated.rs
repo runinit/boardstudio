@@ -182,22 +182,12 @@ fn assembly_data_timed(
     let step = boardstudio_cad::export_step_bodies(&step_bodies)?;
     let export_ms = (cache::now_ms() - export_start).max(0.0);
 
-    // The concatenated legacy mesh carries no edges; per-body entries do.
-    let mut mesh = MeshData::default();
-    if let Some(bodies) = &bodies {
-        let total = bodies.iter().map(|body| body.mesh.positions.len()).sum();
-        mesh.positions.reserve_exact(total);
-        mesh.normals.reserve_exact(total);
-        for body in bodies {
-            mesh.positions.extend_from_slice(&body.mesh.positions);
-            mesh.normals.extend_from_slice(&body.mesh.normals);
-        }
-    }
+    // Exact results carry per-body meshes only; no concatenated legacy mesh
+    // travels beside `bodies`.
     Ok((
         CaseResultData {
             revision: ir.revision,
             step,
-            mesh,
             bodies,
         },
         AssemblyTiming {

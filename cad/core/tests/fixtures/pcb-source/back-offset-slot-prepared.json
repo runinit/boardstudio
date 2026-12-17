@@ -4,6 +4,7 @@
     "id": "back-offset-slot",
     "name": "Back offset slot",
     "boardId": "fixture-board",
+    "role": "plate",
     "thickness": 1.6,
     "z": 0.0,
     "pcb_source": {

@@ -6,10 +6,9 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BodyRole {
-    #[default]
     Plate,
     TopCase,
     BottomCase,
@@ -21,6 +20,12 @@ pub enum BodyRole {
     Foam,
     GasketElement,
     Spacer,
+}
+
+impl Default for BodyRole {
+    fn default() -> Self {
+        Self::Plate
+    }
 }
 
 impl BodyRole {
@@ -1163,7 +1168,6 @@ impl ExplosionGroup {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CaseBody {
-    #[serde(default)]
     pub role: BodyRole,
     #[serde(
         rename = "explosionGroup",
@@ -1469,18 +1473,20 @@ mod tests {
     }
 
     #[test]
-    fn missing_role_defaults_to_plate_and_ignores_legacy_kind() {
-        // Pre-cutover documents carried `kind` instead of a typed `role`. The
-        // field is simply absent from the new shape, so serde's `#[default]`
-        // must resolve it to `Plate`; `kind` and legacy `wallHeight` stay
-        // ignored unknown fields and are intentionally not mapped.
+    fn missing_role_fails_instead_of_defaulting_to_plate() {
+        // Post-cutover documents must carry a typed `role`: a missing field
+        // is a hard deserialization error, never a silent `Plate` fallback.
+        // `kind` and legacy `wallHeight` stay ignored unknown fields.
         let legacy = json!({
             "id": "old", "name": "Old", "boardId": "main", "kind": "tray",
             "thickness": 2.0,
             "wallHeight": 12.0, "z": 0.0
         });
-        let body: CaseBody = serde_json::from_value(legacy).unwrap();
-        assert_eq!(body.role, BodyRole::Plate);
+        let error = serde_json::from_value::<CaseBody>(legacy).unwrap_err();
+        assert!(
+            error.to_string().contains("missing field `role`"),
+            "omitted role must fail explicitly, got {error}"
+        );
     }
 
     #[test]

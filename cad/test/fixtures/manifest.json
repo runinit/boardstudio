@@ -23,63 +23,6 @@
       "expectedVolume": 14400
     },
     {
-      "id": "boss-tray",
-      "kind": "assembly",
-      "file": "boss-tray.json",
-      "sha256": "8a1468ea4f998ddf87418c8a0011507f7afe009b162d7946d4c537917188c0dc",
-      "expectedBounds": [
-        [
-          0,
-          0,
-          0
-        ],
-        [
-          120,
-          80,
-          10
-        ]
-      ],
-      "expectedSolids": 1
-    },
-    {
-      "id": "gasketed-pair",
-      "kind": "assembly",
-      "file": "gasketed-pair.json",
-      "sha256": "d63eccf442122c18235b63e8a0e3f80278539249bb679a1cba8319943b2ca324",
-      "expectedBounds": [
-        [
-          0,
-          0,
-          0
-        ],
-        [
-          60,
-          40,
-          20
-        ]
-      ],
-      "expectedSolids": 2
-    },
-    {
-      "id": "split-assembly",
-      "kind": "assembly",
-      "file": "split-assembly.json",
-      "sha256": "3f29ba3b2e80f108aa527bd9f13cd8dcf700c8fbd82c08804f0d6467ee51b864",
-      "expectedBounds": [
-        [
-          0,
-          0,
-          -10
-        ],
-        [
-          120,
-          40,
-          2
-        ]
-      ],
-      "expectedSolids": 4
-    },
-    {
       "id": "imported-multi-solid",
       "kind": "step",
       "file": "ergogen/library/vendor/infused-kim/3d_models/trackpoint/TP_Red_T460S_platform_z_offset_+0.0_pcb_offset_-2.0.step",

@@ -4,6 +4,7 @@
     "id": "source-circle-tracer",
     "name": "Authored circle",
     "boardId": "source-board",
+    "role": "plate",
     "thickness": 2.0,
     "pcb_source": {
       "contours": [
