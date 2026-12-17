@@ -21,7 +21,7 @@ use web_sys::{Event, HtmlCanvasElement};
 wasm_bindgen_test_configure!(run_in_browser);
 
 struct Fixture {
-    canvas: HtmlCanvasElement,
+    slot: web_sys::Element,
     module: JsValue,
     log: Array,
 }
@@ -29,11 +29,10 @@ struct Fixture {
 impl Fixture {
     fn new(fail: &str) -> Self {
         let document = web_sys::window().unwrap().document().unwrap();
-        let canvas: HtmlCanvasElement = document.create_element("canvas").unwrap().unchecked_into();
-        canvas
-            .style()
-            .set_css_text("width:80px;height:60px;display:block");
-        document.body().unwrap().append_child(&canvas).unwrap();
+        let slot = document.create_element("div").unwrap();
+        slot.set_attribute("style", "width:80px;height:60px;display:block")
+            .unwrap();
+        document.body().unwrap().append_child(&slot).unwrap();
         let log = Array::new();
         let module = Function::new_with_args(
             "log, fail",
@@ -69,19 +68,34 @@ impl Fixture {
         )
         .call2(&JsValue::NULL, &log, &fail.into())
         .unwrap();
-        Self {
-            canvas,
-            module,
-            log,
-        }
+        Self { slot, module, log }
+    }
+
+    fn canvas(&self) -> HtmlCanvasElement {
+        self.slot
+            .query_selector("canvas")
+            .unwrap()
+            .unwrap()
+            .unchecked_into()
     }
 
     fn mount(&self) -> Result<RendererPageHost, String> {
-        RendererPageHost::mount(
+        RendererPageHost::acquire_pooled_with_meshes(
             &RendererModule::for_tests(self.module.clone()),
-            Element::from(self.canvas.clone()),
-            serde_json::json!({}),
-            1,
+            Element::from(self.slot.clone()),
+            CanvasAttributes {
+                accessible_name: "Renderer host test",
+                case_viewer: false,
+            },
+            boardstudio_web_host::renderer_host::PooledSceneRequest {
+                input: serde_json::json!({}),
+                meshes: &SceneMeshBuffers::default(),
+                sequence: 1,
+                scene_key: None,
+                case_scene: None,
+                initial_pose: None,
+                initial_display_state: None,
+            },
             Rc::new(|_| {}),
         )
     }
@@ -101,18 +115,18 @@ impl Fixture {
         let init = web_sys::EventInit::new();
         init.set_cancelable(true);
         let event = Event::new_with_event_init_dict(name, &init).unwrap();
-        self.canvas.dispatch_event(&event).unwrap();
+        self.canvas().dispatch_event(&event).unwrap();
         event
     }
 
     fn state(&self) -> Option<String> {
-        self.canvas.get_attribute("data-renderer-state")
+        self.canvas().get_attribute("data-renderer-state")
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.canvas.remove();
+        self.slot.remove();
     }
 }
 
@@ -177,7 +191,7 @@ fn acquire(
         attrs,
         boardstudio_web_host::renderer_host::PooledSceneRequest {
             input: serde_json::json!({}),
-            meshes: None,
+            meshes: &SceneMeshBuffers::default(),
             sequence: 1,
             scene_key: Some(scene_key.to_owned()),
             case_scene: None,
@@ -187,6 +201,14 @@ fn acquire(
         Rc::new(|_| {}),
     )
     .unwrap()
+}
+
+fn submit_scene(
+    host: &RendererPageHost,
+    input: serde_json::Value,
+    sequence: u64,
+) -> Result<bool, String> {
+    host.submit_scene_with_meshes_keyed(input, &SceneMeshBuffers::default(), sequence, None, None)
 }
 
 async fn settle() {
@@ -286,7 +308,7 @@ fn model_buffers_share_only_within_each_complete_packet() {
                 "view": "assembled", "keepCamera": true,
                 "hidden": [], "mechanicalStack": []
             }),
-            Some(source),
+            source,
             sequence,
             None,
             None,
@@ -433,16 +455,20 @@ fn live_preview_packets_replay_after_scene_and_clear_on_cancel_or_acceptance() {
         f.event("webglcontextrestored");
     };
     assert_eq!(
-        f.canvas.get_attribute("data-scene-submissions").as_deref(),
+        f.canvas()
+            .get_attribute("data-scene-submissions")
+            .as_deref(),
         Some("1")
     );
 
     // Rejected submissions preserve the current drag and do not count as uploads.
     let control = Reflect::get(&f.module, &"control".into()).unwrap();
     Reflect::set(&control, &"result".into(), &false.into()).unwrap();
-    assert_eq!(host.submit_scene(serde_json::json!({}), 2), Ok(false));
+    assert_eq!(submit_scene(&host, serde_json::json!({}), 2), Ok(false));
     assert_eq!(
-        f.canvas.get_attribute("data-scene-submissions").as_deref(),
+        f.canvas()
+            .get_attribute("data-scene-submissions")
+            .as_deref(),
         Some("1")
     );
     Reflect::set(&control, &"result".into(), &true.into()).unwrap();
@@ -492,9 +518,11 @@ fn live_preview_packets_replay_after_scene_and_clear_on_cancel_or_acceptance() {
     assert!(f.calls(3, "setLivePreview").is_empty());
 
     host.set_live_preview(Some(&frame)).unwrap();
-    assert_eq!(host.submit_scene(serde_json::json!({}), 3), Ok(true));
+    assert_eq!(submit_scene(&host, serde_json::json!({}), 3), Ok(true));
     assert_eq!(
-        f.canvas.get_attribute("data-scene-submissions").as_deref(),
+        f.canvas()
+            .get_attribute("data-scene-submissions")
+            .as_deref(),
         Some("2")
     );
     restore();
@@ -511,13 +539,13 @@ async fn scene_sequences_are_monotonic_and_only_accepted_updates_draw() {
     let control = Reflect::get(&f.module, &"control".into()).unwrap();
     for (sequence, result) in [(2, false.into()), (3, JsValue::UNDEFINED)] {
         Reflect::set(&control, &"result".into(), &result).unwrap();
-        assert_ne!(host.submit_scene(scene.clone(), sequence), Ok(true));
-        assert!(host.submit_scene(scene.clone(), sequence).is_err());
+        assert_ne!(submit_scene(&host, scene.clone(), sequence), Ok(true));
+        assert!(submit_scene(&host, scene.clone(), sequence).is_err());
     }
     settle().await;
     assert_eq!(f.calls(1, "render").len(), renders);
     Reflect::set(&control, &"result".into(), &true.into()).unwrap();
-    assert_eq!(host.submit_scene(scene, 4), Ok(true));
+    assert_eq!(submit_scene(&host, scene, 4), Ok(true));
     settle().await;
     assert_eq!(f.calls(1, "render").len(), renders + 1);
     assert_eq!(f.calls(1, "setScene").len(), 4);
@@ -526,21 +554,21 @@ async fn scene_sequences_are_monotonic_and_only_accepted_updates_draw() {
 #[wasm_bindgen_test]
 async fn observer_resizes_backing_buffer_and_teardown_stops_draws() {
     let (f, host) = mounted("");
-    f.canvas.style().set_property("width", "125px").unwrap();
+    f.canvas().style().set_property("width", "125px").unwrap();
     settle().await;
     let dpr = web_sys::window().unwrap().device_pixel_ratio().max(1.0);
-    assert_eq!(f.canvas.width(), (125.0 * dpr).round() as u32);
+    assert_eq!(f.canvas().width(), (125.0 * dpr).round() as u32);
     let resize = f.calls(1, "resize");
     assert_eq!(
         resize.last().unwrap().get(2).as_f64(),
-        Some(f64::from(f.canvas.width()))
+        Some(f64::from(f.canvas().width()))
     );
     assert!(host.pick_at_client(10.0, 10.0).unwrap().is_some());
     host.dispose().unwrap();
     host.dispose().unwrap();
     drop(host);
     let log = f.log.length();
-    f.canvas.style().set_property("width", "140px").unwrap();
+    f.canvas().style().set_property("width", "140px").unwrap();
     f.event("webglcontextrestored");
     settle().await;
     assert_eq!(f.log.length(), log);
@@ -550,44 +578,63 @@ async fn observer_resizes_backing_buffer_and_teardown_stops_draws() {
 
 #[wasm_bindgen_test]
 fn dpr_change_replaces_its_listener_and_resizes_the_canvas() {
-    let (f, host) = mounted("");
-    let key = JsValue::from_str("devicePixelRatio");
     let window = web_sys::window().unwrap();
     let window = window.unchecked_ref::<Object>();
+    // Record the resolution queries the host watches, in creation order.
+    let queries = Array::new();
+    let media_key = JsValue::from_str("matchMedia");
+    // `matchMedia` is an own property of the window, so put the original back.
+    let original_media = Reflect::get(window, &media_key).unwrap();
+    Reflect::set(
+        window,
+        &media_key,
+        &Function::new_with_args(
+            "original, queries",
+            "return function (query) {
+                const list = original.call(this, query);
+                if (query.startsWith('(resolution')) queries.push(list);
+                return list;
+            };",
+        )
+        .call2(&JsValue::NULL, &original_media, &queries)
+        .unwrap(),
+    )
+    .unwrap();
+    let (f, host) = mounted("");
+    let key = JsValue::from_str("devicePixelRatio");
     let previous = Object::get_own_property_descriptor(window, &key);
     let descriptor = Object::new();
     Reflect::set(&descriptor, &"configurable".into(), &true.into()).unwrap();
     Reflect::set(&descriptor, &"value".into(), &2.0.into()).unwrap();
     Object::define_property(window, &key, &descriptor);
 
-    let previous_query = host.dpr_media_query().unwrap();
+    let previous_query: web_sys::MediaQueryList = queries.get(0).unchecked_into();
     let dispatched = previous_query.dispatch_event(&Event::new("change").unwrap());
-    let changed_width = f.canvas.width();
-    let current_query = host.dpr_media_query().unwrap();
+    let changed_width = f.canvas().width();
+    let watched = queries.length();
+    // The replaced listener is gone: the stale query must not watch again.
+    let stale = previous_query.dispatch_event(&Event::new("change").unwrap());
+    let rewatched = queries.length();
 
+    Reflect::set(window, &media_key, &original_media).unwrap();
     if previous.is_undefined() {
         Reflect::delete_property(window, &key).unwrap();
     } else {
         Object::define_property(window, &key, previous.unchecked_ref());
     }
     dispatched.unwrap();
+    stale.unwrap();
     assert_eq!(changed_width, 160);
-    assert!(!Object::is(previous_query.as_ref(), current_query.as_ref()));
-    previous_query
-        .dispatch_event(&Event::new("change").unwrap())
-        .unwrap();
-    assert!(Object::is(
-        current_query.as_ref(),
-        host.dpr_media_query().as_ref().unwrap().as_ref()
-    ));
+    assert_eq!(watched, 2, "a DPR change watches a fresh query");
+    assert_eq!(rewatched, watched);
 }
 
 #[wasm_bindgen_test]
 async fn lost_context_blocks_input_and_restoration_replays_latest_packets() {
     let (f, host) = mounted("");
     // Use the real WebGL context if available. The lifecycle still receives native DOM events.
-    let gl = f.canvas.get_context("webgl2").unwrap();
-    assert!(host.submit_scene(serde_json::json!({}), 5).unwrap());
+    let gl = f.canvas().get_context("webgl2").unwrap();
+    assert!(submit_scene(&host, serde_json::json!({}), 5).unwrap());
     host.set_display_state(serde_json::json!({})).unwrap();
     host.set_handles(serde_json::json!([])).unwrap();
     assert!(f.event("webglcontextlost").default_prevented());
@@ -632,7 +679,11 @@ async fn initialization_and_frame_failure_stop_and_release_the_renderer() {
     settle().await;
     assert_eq!(frame.state().as_deref(), Some("frame-failed"));
     assert!(host.fit().is_err());
-    frame.canvas.style().set_property("width", "72px").unwrap();
+    frame
+        .canvas()
+        .style()
+        .set_property("width", "72px")
+        .unwrap();
     settle().await;
     assert_eq!(frame.calls(1, "render").len(), 1);
     drop(host);
@@ -642,19 +693,19 @@ async fn initialization_and_frame_failure_stop_and_release_the_renderer() {
 #[wasm_bindgen_test]
 async fn resize_redraw_failure_parks_the_canvas_and_restore_recovers() {
     let (f, host) = mounted("");
-    assert!(host.submit_scene(serde_json::json!({}), 2).unwrap());
+    assert!(submit_scene(&host, serde_json::json!({}), 2).unwrap());
     settle().await;
     assert!(!f.calls(1, "render").is_empty());
     let control = Reflect::get(&f.module, &"control".into()).unwrap();
     Reflect::set(&control, &"fail".into(), &"render".into()).unwrap();
-    f.canvas.style().set_property("width", "131px").unwrap();
+    f.canvas().style().set_property("width", "131px").unwrap();
     settle().await;
     let dpr = web_sys::window().unwrap().device_pixel_ratio().max(1.0);
     assert_eq!(f.state().as_deref(), Some("frame-failed"));
     // Resize bookkeeping (backing size, CSS size, DPR) completes even though
     // the redraw failed and parked the canvas; DPR/resize counts are host
     // `Cell`s now, so the backing width is the observable proof.
-    assert_eq!(f.canvas.width(), (131.0 * dpr).round() as u32);
+    assert_eq!(f.canvas().width(), (131.0 * dpr).round() as u32);
     assert!(host.fit().is_err(), "a parked canvas refuses input");
 
     Reflect::set(&control, &"fail".into(), &"".into()).unwrap();
@@ -751,7 +802,7 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
         attrs,
         boardstudio_web_host::renderer_host::PooledSceneRequest {
             input: serde_json::json!({}),
-            meshes: None,
+            meshes: &SceneMeshBuffers::default(),
             sequence: 1,
             scene_key: None,
             case_scene: None,
@@ -878,7 +929,7 @@ fn complete_case_scene_survives_a_same_location_incomplete_projection() {
             },
             boardstudio_web_host::renderer_host::PooledSceneRequest {
                 input: serde_json::json!({"label": key}),
-                meshes: None,
+                meshes: &SceneMeshBuffers::default(),
                 sequence: 1,
                 scene_key: Some(key.into()),
                 case_scene: Some(CaseCanvasScene { scope, pcb_ready }),
@@ -923,7 +974,7 @@ fn complete_case_scene_survives_a_same_location_incomplete_projection() {
     let submit = |sequence, pcb_ready| {
         retained.submit_scene_with_meshes_keyed(
             serde_json::json!({"label": "replacement"}),
-            None,
+            &SceneMeshBuffers::default(),
             sequence,
             Some("replacement".into()),
             Some(CaseCanvasScene {
@@ -960,7 +1011,7 @@ fn cold_acquire_applies_initial_display_state_before_set_scene_and_warm_reuse_sk
             },
             boardstudio_web_host::renderer_host::PooledSceneRequest {
                 input: serde_json::json!({}),
-                meshes: None,
+                meshes: &SceneMeshBuffers::default(),
                 sequence: 1,
                 scene_key: Some("phase-b-key".into()),
                 case_scene: None,

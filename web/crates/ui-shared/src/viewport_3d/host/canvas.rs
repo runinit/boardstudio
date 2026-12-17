@@ -545,7 +545,7 @@ impl PendingMount {
                 canvas_attributes(inputs.context),
                 boardstudio_web_host::renderer_host::PooledSceneRequest {
                     input: projection.payload.input.clone(),
-                    meshes: Some(&projection.payload.meshes),
+                    meshes: &projection.payload.meshes,
                     sequence: identity.renderer_sequence,
                     scene_key: projection.payload.warm_scene_key.clone(),
                     case_scene: projection.case_scene(),
@@ -712,7 +712,7 @@ impl AppliedRendererState {
             *interaction.applied.borrow_mut() = Some(identity.clone());
         } else if host.submit_scene_with_meshes_keyed(
             projection.payload.input.clone(),
-            Some(&projection.payload.meshes),
+            &projection.payload.meshes,
             identity.renderer_sequence,
             projection.payload.warm_scene_key.clone(),
             projection.case_scene(),

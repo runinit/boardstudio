@@ -33,22 +33,12 @@ pub fn has_mounted_case_canvas() -> bool {
 /// Prewarming a scratch canvas is a no-op without a browser.
 pub async fn prewarm_scratch_canvas() {}
 
-/// Inert renderer host. Only [`RendererPageHost::mount`] exists to fail;
-/// the remaining methods are unreachable natively (mount never succeeds)
+/// Inert renderer host. Only [`RendererPageHost::acquire_pooled_with_meshes`] exists to fail;
+/// the remaining methods are unreachable natively (acquire never succeeds)
 /// but must link for natively compiled viewport code.
 pub struct RendererPageHost;
 
 impl RendererPageHost {
-    pub fn mount(
-        _module: &RendererModule,
-        _element: crate::dom::Element,
-        _input: serde_json::Value,
-        _sequence: u64,
-        _status: Status,
-    ) -> Result<Self, String> {
-        Err("3D renderer is unavailable in this build".into())
-    }
-
     pub fn acquire_pooled_with_meshes(
         _module: &RendererModule,
         _container: crate::dom::Element,
@@ -56,10 +46,6 @@ impl RendererPageHost {
         _request: super::PooledSceneRequest<'_>,
         _status: Status,
     ) -> Result<Self, String> {
-        Err("3D renderer is unavailable in this build".into())
-    }
-
-    pub fn submit_scene(&self, _input: serde_json::Value, _sequence: u64) -> Result<bool, String> {
         Err("3D renderer is unavailable in this build".into())
     }
 
@@ -78,7 +64,7 @@ impl RendererPageHost {
     pub fn submit_scene_with_meshes_keyed(
         &self,
         _input: serde_json::Value,
-        _meshes: Option<&SceneMeshBuffers>,
+        _meshes: &SceneMeshBuffers,
         _sequence: u64,
         _scene_key: Option<String>,
         _case_scene: Option<CaseCanvasScene<'_>>,

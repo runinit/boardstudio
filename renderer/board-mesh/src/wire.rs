@@ -1,9 +1,9 @@
 //! Board-local mesh packet shared by the worker and renderer.
 
-use crate::BoardLocalGeometry;
 use crate::board::flat_normal_bits;
-#[cfg(any(test, feature = "test-support"))]
-use crate::{BoardBodyGeometry, BoardPrintLayerGeometry, BoardSelectionStrokeGeometry};
+use crate::{
+    BoardBodyGeometry, BoardLocalGeometry, BoardPrintLayerGeometry, BoardSelectionStrokeGeometry,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,7 +275,6 @@ pub trait BoardMeshSections {
 }
 
 impl Section {
-    #[cfg(any(test, feature = "test-support"))]
     fn read<T>(
         &self,
         len: usize,
@@ -290,7 +289,6 @@ impl Section {
         Ok(copy(offset, count))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn floats<const N: usize>(
         &self,
         source: &impl BoardMeshSections,
@@ -300,7 +298,6 @@ impl Section {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn indices(&self, source: &impl BoardMeshSections) -> Result<Vec<u32>, String> {
         self.read(source.payload_len(), 4, |offset, count| {
             source.u32(offset, count)
@@ -309,7 +306,6 @@ impl Section {
 }
 
 impl Mesh {
-    #[cfg(any(test, feature = "test-support"))]
     fn decode(
         self,
         source: &impl BoardMeshSections,
@@ -365,7 +361,6 @@ impl Mesh {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
 fn point_in_aabb(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
     p[0] >= min[0]
         && p[0] <= max[0]
@@ -375,7 +370,6 @@ fn point_in_aabb(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
         && p[2] <= max[2]
 }
 
-#[cfg(any(test, feature = "test-support"))]
 /// Fast sequential (zero-random-access) proof for `board_mesh`'s standard layout:
 /// - `positions[0..v]` are top-cap vertices at constant finite `top_z`,
 /// - `positions[v..2*v]` are bottom-cap vertices at constant finite `bot_z` with
@@ -477,7 +471,6 @@ fn valid_sequential_board_cap_layout(
     true
 }
 
-#[cfg(any(test, feature = "test-support"))]
 /// Verify that a non-zero `cap_index_count` matches `board_mesh`'s exact paired
 /// flat-cap + vertical-wall-remainder layout so `accumulate_board_caps` stays
 /// bit-identical to full-mesh rasterization even on untrusted external packets.
@@ -564,7 +557,6 @@ fn valid_board_cap_layout(
 }
 
 impl BoardMeshHeader {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn decode(
         self,
         source: &impl BoardMeshSections,

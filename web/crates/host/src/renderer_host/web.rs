@@ -316,36 +316,6 @@ fn attach_canvas_to_container(
 }
 
 impl RendererPageHost {
-    /// Test seam for the page suite's renderer tests: attach synchronously to an
-    /// existing `<canvas>` without the warm pool.
-    pub fn mount(
-        module: &RendererModule,
-        element: crate::dom::Element,
-        input: serde_json::Value,
-        sequence: u64,
-        status: Status,
-    ) -> Result<Self, String> {
-        let element: HtmlCanvasElement = element
-            .as_web_sys()
-            .clone()
-            .dyn_into()
-            .map_err(|_| "3D canvas element is not a canvas".to_string())?;
-        let host = Self::construct(module.renderer_constructor()?, element, status)?;
-        host.canvas.install().map_err(js_error)?;
-        host.start(
-            super::PooledSceneRequest {
-                input,
-                meshes: None,
-                sequence,
-                scene_key: None,
-                case_scene: None,
-                initial_pose: None,
-                initial_display_state: None,
-            },
-            false,
-        )
-    }
-
     /// Acquire a warm pooled WebGL2 `<canvas>` (or create a fresh one), attach it
     /// inside `container`, and skip `setScene` when `scene_key` matches the scene
     /// already uploaded on the warm renderer.
@@ -416,7 +386,7 @@ impl RendererPageHost {
                 renderer: RefCell::new(renderer),
                 status: RefCell::new(status),
                 saved_scene_source: RefCell::new(None),
-                packets: RefCell::new([None, None, None, None]),
+                packets: RefCell::new([None, None, None]),
                 scene_base_valid: Cell::new(false),
                 live_proxies: RefCell::new(None),
                 live_proxy_ptrs: RefCell::new(Vec::new()),
@@ -468,10 +438,10 @@ impl RendererPageHost {
         {
             let mut packets = c.packets.borrow_mut();
             if !keep_state {
-                packets[1] = None;
+                packets[0] = None;
             }
+            packets[1] = None;
             packets[2] = None;
-            packets[3] = None;
         }
         clear_live_proxies(c);
         for name in [
@@ -650,16 +620,6 @@ impl RendererPageHost {
         }
         dispose_canvas(&self.canvas)
     }
-
-    /// Test seam for the page suite's renderer tests: the DPR media query listener,
-    /// so tests can replace it without reaching into the private host tuple field.
-    pub fn dpr_media_query(&self) -> Option<web_sys::MediaQueryList> {
-        self.canvas
-            .dpr
-            .borrow()
-            .as_ref()
-            .and_then(|entry| entry.0.clone().dyn_into().ok())
-    }
 }
 
 fn dispose_canvas(c: &Canvas) -> Result<(), String> {
@@ -677,7 +637,7 @@ fn dispose_canvas(c: &Canvas) -> Result<(), String> {
     c.last_display_state.borrow_mut().take();
     c.scene_base_valid.set(false);
     c.saved_scene_source.borrow_mut().take();
-    c.packets.replace([None, None, None, None]);
+    c.packets.replace([None, None, None]);
     clear_live_proxies(c);
     let errors: Vec<_> = [
         c.cancel_frame(),
@@ -878,7 +838,7 @@ mod tests {
                 .start(
                     super::super::PooledSceneRequest {
                         input: serde_json::json!({"keepCamera": keep_camera}),
-                        meshes: None,
+                        meshes: &SceneMeshBuffers::default(),
                         sequence: 1,
                         scene_key: None,
                         case_scene: None,

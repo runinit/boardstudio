@@ -1,7 +1,8 @@
 use super::*;
 use boardstudio_board_mesh::{
-    BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardPerfHooks, BoardSurfaceInput,
-    board_body_palette, board_input_fingerprint, board_selection_stroke, srgba_bytes,
+    BoardContourInput, BoardGeometryInput, BoardLocalGeometry, BoardMeshHeader, BoardMeshSections,
+    BoardPerfHooks, BoardSurfaceInput, board_body_palette, board_input_fingerprint,
+    board_mesh_header_bounds, board_selection_stroke, srgba_bytes,
 };
 use std::cell::RefCell;
 
@@ -27,6 +28,7 @@ struct CachedBoardMeshes {
 #[derive(PartialEq)]
 enum BoardCacheKey<'a> {
     Input(u64),
+    Prebuilt(std::borrow::Cow<'a, str>),
 }
 
 thread_local! {
@@ -51,6 +53,20 @@ fn cached_board_meshes(
     board_style: &str,
     theme: &str,
 ) -> Result<Rc<CachedBoardMeshes>, JsValue> {
+    if board_style == "pcb"
+        && let Some(prebuilt) = &board.prebuilt
+    {
+        let decoded = cache_board_meshes(
+            BoardCacheKey::Prebuilt(std::borrow::Cow::Borrowed(&prebuilt.key)),
+            || decode_prebuilt_board(prebuilt).map_err(|error| JsValue::from_str(&error)),
+        );
+        if decoded.is_ok() {
+            return decoded;
+        }
+        // Contours arrive with every prebuilt packet, so an undecodable or
+        // stale packet still draws the board from them instead of a blank canvas.
+        perf_measure("bs:board_prebuilt_fallback", perf_now());
+    }
     with_board_geometry_input(board, |input| {
         let key = board_input_fingerprint(input, board_style, theme);
         cache_board_meshes(BoardCacheKey::Input(key), || {
@@ -84,6 +100,7 @@ fn cache_board_meshes(
     let built = Rc::new(build()?);
     let key = match key {
         BoardCacheKey::Input(key) => BoardCacheKey::Input(key),
+        BoardCacheKey::Prebuilt(key) => BoardCacheKey::Prebuilt(key.into_owned().into()),
     };
     BOARD_MESH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -93,6 +110,70 @@ fn cache_board_meshes(
         cache.push((key, built.clone()));
     });
     Ok(built)
+}
+
+struct BrowserBoardSections<'a> {
+    buffer: &'a js_sys::ArrayBuffer,
+    payload: usize,
+}
+
+impl BoardMeshSections for BrowserBoardSections<'_> {
+    fn payload_len(&self) -> usize {
+        self.buffer.byte_length() as usize - self.payload
+    }
+
+    fn f32<const N: usize>(&self, offset: usize, count: usize) -> Vec<[f32; N]> {
+        let mut values = vec![[0.0; N]; count];
+        Float32Array::new_with_byte_offset_and_length(
+            self.buffer,
+            (self.payload + offset) as u32,
+            (count * N) as u32,
+        )
+        .copy_to(values.as_flattened_mut());
+        values
+    }
+
+    fn u32(&self, offset: usize, count: usize) -> Vec<u32> {
+        let mut values = vec![0; count];
+        js_sys::Uint32Array::new_with_byte_offset_and_length(
+            self.buffer,
+            (self.payload + offset) as u32,
+            count as u32,
+        )
+        .copy_to(&mut values);
+        values
+    }
+
+    fn colors(&self, offset: usize, count: usize) -> Vec<[u8; 4]> {
+        let mut values = vec![[0; 4]; count];
+        js_sys::Uint8Array::new_with_byte_offset_and_length(
+            self.buffer,
+            (self.payload + offset) as u32,
+            (count * 4) as u32,
+        )
+        .copy_to(values.as_flattened_mut());
+        values
+    }
+}
+
+fn decode_prebuilt_board(prebuilt: &PrebuiltBoardInput) -> Result<CachedBoardMeshes, String> {
+    let bytes = js_sys::Uint8Array::new(prebuilt.buffer.as_ref());
+    if bytes.length() < 4 {
+        return Err("Missing board mesh header length".into());
+    }
+    let mut prefix = [0; 4];
+    bytes.subarray(0, 4).copy_to(&mut prefix);
+    let (end, payload) = board_mesh_header_bounds(prefix, bytes.length() as usize)?;
+    let header: BoardMeshHeader = serde_json::from_slice(&bytes.subarray(4, end as u32).to_vec())
+        .map_err(|error| error.to_string())?;
+    if header.key.key != prebuilt.key {
+        return Err("Stale prebuilt board mesh".into());
+    }
+    let (key, geometry) = header.decode(&BrowserBoardSections {
+        buffer: &prebuilt.buffer,
+        payload,
+    })?;
+    Ok(cached_board_meshes_from_geometry(geometry, key.fingerprint))
 }
 
 struct WasmBoardPerfHooks;

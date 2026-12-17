@@ -137,4 +137,4 @@ Returning **3D → 2D** reads the renderer's live camera pose `(target, yaw, pit
 - **Native vs WASM build parity**:
   - Camera alignment math (`MorphCameraPose`, interpolation, shortest-angle wrap) and procedural layout mesh generation live in pure Rust (`viewport_3d/camera.rs`, `viewport_3d/geometry.rs`) with native `#[test]` coverage; `request_frame` / `now_ms` compile cleanly via `host::dom` inert stubs natively.
 - **Persistent WebGL2 Context Scope**:
-  - Implemented via single-slot warm pooling (`RendererPageHost::acquire_pooled_with_meshes` + `park()` + `clear_warm_pool()`). Direct `RendererPageHost::mount` + `dispose()` remains unchanged for standalone host tests, while live viewports keep at most one detached warm WebGL2 context in memory (discarding/disposing on `webglcontextlost` or pool eviction).
+  - Implemented via single-slot warm pooling (`RendererPageHost::acquire_pooled_with_meshes` + `park()` + `clear_warm_pool()`). Standalone host tests acquire through the same pooled API, while live viewports keep at most one detached warm WebGL2 context in memory (discarding/disposing on `webglcontextlost` or pool eviction).
