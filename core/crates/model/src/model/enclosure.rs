@@ -94,6 +94,12 @@ impl Default for MagneticRailProfile {
     }
 }
 
+/// Diametral glue/fit allowance of a discrete magnet pocket (plan §3.4: Ø3.1
+/// pockets for Ø3 mm magnets).
+pub const MAGNET_POCKET_ALLOWANCE_MM: f64 = 0.1;
+/// Minimum solid wall around, and blind roof over, a discrete magnet pocket.
+pub const MAGNET_MIN_WALL_MM: f64 = 1.0;
+
 fn default_rail_min_wall_mm() -> f64 {
     1.0
 }
@@ -171,6 +177,15 @@ impl CaseClosureSpec {
     pub fn screw_hardware(&self) -> Option<&InternalClosureHardware> {
         match self {
             Self::Screws { hardware, .. } => Some(hardware),
+            _ => None,
+        }
+    }
+
+    /// Cut pocket diameter of a discrete-magnet closure; `None` otherwise.
+    /// `radial_clearance_mm` is the step-lip clearance and never widens the pocket.
+    pub fn magnet_pocket_diameter_mm(&self) -> Option<f64> {
+        match self {
+            Self::Magnets { diameter_mm, .. } => Some(diameter_mm + MAGNET_POCKET_ALLOWANCE_MM),
             _ => None,
         }
     }

@@ -1,8 +1,6 @@
 //! Shared gasket types, tab geometry, and placement helpers.
 
-use super::internal::{
-    MAGNET_MIN_WALL_MM, MAGNET_POCKET_ALLOWANCE_MM, OFFSET_GRID_ALLOWANCE, SOCK_WALL_MM, TAB_MARGIN,
-};
+use super::internal::{OFFSET_GRID_ALLOWANCE, SOCK_WALL_MM, TAB_MARGIN};
 use crate::compilers::shared::CompiledEnclosure;
 pub use crate::geometry2d::paths;
 use crate::geometry2d::{FloatPath, add, distance, inside_outline, overlaps, scale, sub};

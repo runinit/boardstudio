@@ -270,18 +270,6 @@ fn closure_spec_of(configuration: &MechanicalConfiguration) -> Option<&CaseClosu
     }
 }
 
-/// Magnet pocket diameter for a Magnets closure: `diameter + 2.0 * radial_clearance`.
-fn magnet_pocket_diameter(closure: Option<&CaseClosureSpec>) -> Option<f64> {
-    match closure {
-        Some(CaseClosureSpec::Magnets {
-            diameter_mm,
-            radial_clearance_mm,
-            ..
-        }) => Some(*diameter_mm + 2.0 * *radial_clearance_mm),
-        _ => None,
-    }
-}
-
 /// Mount handle Z for one collection: role lookup with its fallback body.
 fn mount_z(
     configuration: &MechanicalConfiguration,
@@ -305,7 +293,7 @@ fn mount_handle_for(
     z: f64,
 ) -> ViewerHandle {
     if collection == Collection::Closure
-        && let Some(pocket) = magnet_pocket_diameter(closure)
+        && let Some(pocket) = closure.and_then(CaseClosureSpec::magnet_pocket_diameter_mm)
     {
         magnet_pocket_handle(mount, z, pocket)
     } else {
@@ -998,7 +986,9 @@ mod tests {
                 mount_id: "closure-mag-0".into(),
             }
         );
-        assert!((pocket.length - 4.9).abs() < 1e-5);
+        // The compiled Ø3.1 pocket (Ø3 + 0.1 allowance) plus the 1.5 mm grip;
+        // the 0.2 mm step-lip radial clearance never widens the pocket.
+        assert!((pocket.length - 4.6).abs() < 1e-5, "{}", pocket.length);
         assert_eq!(viewport_handle(pocket).edit_group, 1);
 
         let rail_h = &handles[1];

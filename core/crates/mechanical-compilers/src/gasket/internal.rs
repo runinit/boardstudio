@@ -27,8 +27,6 @@ use constants::effective_carrier;
 /// without widening `constants.rs` itself.
 pub(crate) const TAB_MARGIN: f64 = constants::TAB_MARGIN;
 pub(crate) const OFFSET_GRID_ALLOWANCE: f64 = constants::OFFSET_GRID_ALLOWANCE;
-pub(crate) const MAGNET_POCKET_ALLOWANCE_MM: f64 = constants::MAGNET_POCKET_ALLOWANCE_MM;
-pub(crate) const MAGNET_MIN_WALL_MM: f64 = constants::MAGNET_MIN_WALL_MM;
 pub(crate) const SOCK_WALL_MM: f64 = constants::SOCK_WALL;
 use envelope::{EnvelopeContext, resolve_internal_envelope};
 use state::InternalGasket;
