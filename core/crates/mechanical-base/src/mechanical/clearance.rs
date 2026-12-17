@@ -564,15 +564,6 @@ pub fn project_with_contours(
     Ok(document)
 }
 
-/// Test adapter that keeps fixture inputs authoritative without changing them.
-#[doc(hidden)]
-pub fn project_closure_clearance(
-    document: &ProjectDoc,
-    mounting_hole: &PartDefinition,
-) -> Result<ProjectDoc, String> {
-    project_owned_closure_clearance(document.clone(), mounting_hole)
-}
-
 /// Builds the generated clearance definition for one hole.
 ///
 /// The template is the normalized bundled `ceoloide/mounting_hole_npth` entry. Its

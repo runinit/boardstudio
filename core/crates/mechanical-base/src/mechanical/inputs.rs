@@ -345,28 +345,6 @@ pub fn owning_pair<'a>(
         .find(|pair| pair.members.iter().any(|member| member == instance_id))
 }
 
-/// Applies the defaults every effective configuration needs on top of its stored value.
-///
-/// Supplies battery height and supported wide-key stabilizer defaults.
-pub fn apply_mechanical_defaults(
-    document: &ProjectDoc,
-    configuration: MechanicalConfiguration,
-    board_id: &str,
-    flipped: bool,
-) -> MechanicalConfiguration {
-    let mut configuration = defaults_for_board(document, configuration, board_id);
-    if wants_wireless_battery(document) && configuration.battery.is_none() {
-        let (contours, _) = case_contours(document, &[], board_id);
-        let contours = if flipped {
-            mirror_contours(contours)
-        } else {
-            contours
-        };
-        preview_battery(document, &mut configuration, &contours, flipped, None);
-    }
-    configuration
-}
-
 pub fn preview_battery(
     document: &ProjectDoc,
     configuration: &mut MechanicalConfiguration,

@@ -79,7 +79,7 @@ fn occupy(doc: &ProjectDoc) -> KeepoutMap {
 #[test]
 fn keepout_entries_have_finite_z_extents() {
     use crate::mechanical::{
-        MechanicalResolver, empty_assembly, part_geometry::collect_part_geometry,
+        MechanicalResolver, empty_assembly, part_geometry::collect_part_geometry_inner,
     };
 
     let mut doc = configured(
@@ -129,7 +129,16 @@ fn keepout_entries_have_finite_z_extents() {
         config,
         result: empty_assembly(doc.revision, &contours),
     };
-    let geometry = collect_part_geometry(&mut resolver, &doc.boards[0], &contours, &mut map);
+    let geometry = collect_part_geometry_inner(
+        &doc,
+        config,
+        &doc.boards[0],
+        &contours,
+        &mut map,
+        Some(&mut resolver.result.plate_contours),
+        &mut resolver.result.diagnostics,
+        &mut resolver.result.generation_blocked,
+    );
     for (owner, volume) in geometry.component_volumes {
         map.add_volume(&owner, KeepoutKind::ComponentBody, &volume, config);
     }

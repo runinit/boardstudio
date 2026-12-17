@@ -335,6 +335,7 @@ impl KeepoutMap {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn overlaps_in_z_range(
         &self,
         points: &[Vec2],

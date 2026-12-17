@@ -966,22 +966,7 @@ pub fn sandwich_raise_top_to_fit(
     sandwich_set_upper_thickness(layers, upper.thickness_mm + (required_top_z - upper.top_z)).ok()
 }
 
-/// Fits the Sandwich top to an occupied component/switch envelope above the
-/// plate: raises the upper frame so the stack top clears `occupied_top_z` by
-/// `clearance_mm`. See [`sandwich_raise_top_to_fit`] for the return contract.
-pub fn sandwich_fit_to_components(
-    layers: &[StackLayerSpec],
-    datums: &EnclosureDatums,
-    occupied_top_z: f64,
-    clearance_mm: f64,
-) -> Option<Vec<StackLayerSpec>> {
-    if !occupied_top_z.is_finite() || !clearance_mm.is_finite() || clearance_mm < 0.0 {
-        return None;
-    }
-    sandwich_raise_top_to_fit(layers, datums, occupied_top_z + clearance_mm)
-}
-
-/// Minimum recommended Sandwich stack top Z: clears switch access above the
+/// Minimum recommended Sandwich stack top Z clears switch access above the
 /// plate, an enclosed USB corridor top, and occupied component tops (each with
 /// clearance). Terms that are `None` or non-finite are ignored; `None` only
 /// when `plate_top_z` itself is not finite.
@@ -1367,7 +1352,7 @@ mod tests {
     #[test]
     fn sandwich_fit_raise_and_bolt_span() {
         let (layers, _, datums) = framed_sandwich();
-        let raised = sandwich_fit_to_components(&layers, &datums, 9.0, 0.5).unwrap();
+        let raised = sandwich_raise_top_to_fit(&layers, &datums, 9.5).unwrap();
         assert_eq!(raised[3].thickness, 4.5);
         assert_eq!(
             sandwich_resolved_top_z(&raised, datums.bottom_z, datums.plate_bottom),
@@ -1382,14 +1367,6 @@ mod tests {
             Some(layers.clone())
         );
         assert_eq!(sandwich_raise_top_to_fit(&layers, &datums, f64::NAN), None);
-        assert_eq!(
-            sandwich_fit_to_components(&layers, &datums, f64::NAN, 0.5),
-            None
-        );
-        assert_eq!(
-            sandwich_fit_to_components(&layers, &datums, 9.0, -0.5),
-            None
-        );
         assert_eq!(
             sandwich_min_recommended_top_z(5.0, 2.0, Some(9.0), Some(7.0), 0.5),
             Some(9.5)

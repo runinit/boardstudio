@@ -3,9 +3,7 @@
 use super::clearance;
 use super::foam::{FoamClearanceCache, add_foam_clearance, fallback_foam_geometry};
 use super::profiles::{is_switch_position, supports_both_choc_versions, transform_part_points};
-use super::types::{
-    MechanicalResolver, board_parts, builtin_profile, definitions_index, push_finding,
-};
+use super::types::{board_parts, builtin_profile, definitions_index, push_finding};
 use crate::geometry2d::same_ring;
 use crate::hash::sha256_hex;
 use crate::model::*;
@@ -868,26 +866,7 @@ fn collect_pcb_holes(
     }
 }
 
-pub fn collect_part_geometry(
-    resolver: &mut MechanicalResolver<'_>,
-    board: &Board,
-    contours: &[Contour],
-    keepouts: &mut super::keepouts::KeepoutMap,
-) -> PartGeometry {
-    let (document, config) = (resolver.document, resolver.config);
-    collect_part_geometry_inner(
-        document,
-        config,
-        board,
-        contours,
-        keepouts,
-        Some(&mut resolver.result.plate_contours),
-        &mut resolver.result.diagnostics,
-        &mut resolver.result.generation_blocked,
-    )
-}
-
-/// Resolver-free core of [`collect_part_geometry`]: collects part geometry
+/// Resolver-free core of `collect_part_geometry`: collects part geometry
 /// into `keepouts` and returns the [`PartGeometry`], recording diagnostics
 /// through `diagnostics`/`generation_blocked`.
 ///
@@ -897,7 +876,7 @@ pub fn collect_part_geometry(
 /// bookkeeping. Plate-cutout unioning stays with the resolver wrapper above
 /// so its diagnostics keep their exact order.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn collect_part_geometry_inner(
+pub fn collect_part_geometry_inner(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     board: &Board,

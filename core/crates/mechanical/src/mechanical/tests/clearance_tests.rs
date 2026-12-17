@@ -380,7 +380,7 @@ fn projects_canonical_and_flipped_instance_union_and_preserves_other_parts() {
     });
 
     let template = mounting_hole_template();
-    let projected = project_closure_clearance(&document, &template).unwrap();
+    let projected = project_owned_closure_clearance(document.clone(), &template).unwrap();
     let generated = generated_part(&projected);
     assert_eq!(
         generated.pose.at,
@@ -455,7 +455,8 @@ fn screw_clearance_uses_hole_diameter_and_empty_mounts_remove_owned_projection()
         )],
         4.0,
     ));
-    let first = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+    let first =
+        project_owned_closure_clearance(document.clone(), &mounting_hole_template()).unwrap();
     let part = generated_part(&first);
     assert_eq!(
         first
@@ -469,7 +470,8 @@ fn screw_clearance_uses_hole_diameter_and_empty_mounts_remove_owned_projection()
     );
     let mut explicit_empty = first.clone();
     explicit_empty.mechanical.as_mut().unwrap().closure_mounts = Some(vec![]);
-    let empty = project_closure_clearance(&explicit_empty, &mounting_hole_template()).unwrap();
+    let empty =
+        project_owned_closure_clearance(explicit_empty.clone(), &mounting_hole_template()).unwrap();
     assert!(
         empty
             .parts
@@ -522,7 +524,8 @@ fn an_unresolvable_instance_does_not_abort_other_boards_clearance_projection() {
     );
     document.hardware = Some(hardware(instances, HardwareTransport::None));
 
-    let projected = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+    let projected =
+        project_owned_closure_clearance(document.clone(), &mounting_hole_template()).unwrap();
     assert_eq!(projected.parts.len(), 2);
     for (board, x) in projected.boards.iter().zip([3.0, 7.0]) {
         let [part_id] = board.part_ids.as_slice() else {
@@ -556,7 +559,8 @@ fn positive_and_negative_zero_deduplicate_to_one_js_compatible_key() {
         ..HardwareConfiguration::default()
     });
 
-    let projected = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+    let projected =
+        project_owned_closure_clearance(document.clone(), &mounting_hole_template()).unwrap();
     let generated = projected
         .parts
         .iter()
@@ -602,7 +606,8 @@ fn suspension_hole_mounts_project_pcb_holes_for_tray_and_rigid() {
     assert!(
         unsaved_pcb_holes(&document, document.mechanical.as_ref().unwrap(), &contours).is_some()
     );
-    let projected_tray = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+    let projected_tray =
+        project_owned_closure_clearance(document.clone(), &mounting_hole_template()).unwrap();
     let tray_part = generated_part(&projected_tray);
     assert_eq!(
         projected_tray
@@ -632,7 +637,8 @@ fn suspension_hole_mounts_project_pcb_holes_for_tray_and_rigid() {
         Some(4.8),
     )];
     document.mechanical = Some(rigid);
-    let projected_rigid = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+    let projected_rigid =
+        project_owned_closure_clearance(document.clone(), &mounting_hole_template()).unwrap();
     let rigid_part = generated_part(&projected_rigid);
     assert_eq!(
         projected_rigid

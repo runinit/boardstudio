@@ -701,7 +701,7 @@ fn pair_construction_round_trips_the_shared_subset_and_leaves_local_fields_untou
     applied.architecture = EnclosureArchitecture::default();
     applied.attachments = ModularAttachments::default();
     applied.exterior_profile = ExteriorProfileSpec::default();
-    apply_construction(&mut applied, &construction);
+    construction.apply_to(&mut applied);
 
     assert_eq!(pair_construction(&applied), construction);
     // Local fields, including the member's own gasket supports, are untouched.
@@ -720,7 +720,7 @@ fn pair_construction_round_trips_the_shared_subset_and_leaves_local_fields_untou
     // A local member without supports keeps none.
     let mut without_supports = configuration.clone();
     without_supports.gasket_supports.clear();
-    apply_construction(&mut without_supports, &construction);
+    construction.apply_to(&mut without_supports);
     assert!(without_supports.gasket_supports.is_empty());
     assert_eq!(without_supports.battery, configuration.battery);
 
@@ -731,7 +731,7 @@ fn pair_construction_round_trips_the_shared_subset_and_leaves_local_fields_untou
     cleared.part_processes = None;
     let mut member = configuration.clone();
     member.opening_allowance = Some(9.0);
-    apply_construction(&mut member, &cleared);
+    cleared.apply_to(&mut member);
     assert_eq!(member.opening_allowance, None);
     assert_eq!(member.part_processes, None);
     assert_eq!(pair_construction(&member), cleared);

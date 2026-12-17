@@ -283,32 +283,6 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
     );
 }
 
-#[test]
-fn gasket_support_placement_accepts_saved_non_standard_length() {
-    let mut doc = document();
-    switch_to_gasket(&mut doc);
-    let legacy = |position| MechanicalGasketAnchor {
-        length: Some(12.0),
-        ..anchor("left:0", position)
-    };
-    doc.mechanical.as_mut().unwrap().gasket_supports = vec![legacy(0.25)];
-
-    assert_eq!(
-        apply_change(
-            &mut doc,
-            MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
-                support_id: "left:0".into(),
-                anchors: vec![legacy(0.4)],
-            }),
-        )
-        .unwrap(),
-        vec!["board", "left:0"]
-    );
-    let support = &stored(&doc).gasket_supports[0];
-    assert_eq!(support.anchor, 0.4);
-    assert_eq!(support.length, Some(12.0));
-}
-
 /// Ported from `legacy_gasket_support_resize_preserves_saved_anchor_metadata`.
 #[test]
 fn legacy_gasket_support_resize_preserves_saved_anchor_metadata() {

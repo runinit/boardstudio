@@ -326,7 +326,12 @@ fn stabilizer_defaults_propose_wide_keys_and_preserve_authored_geometry() {
         profile: Some(profile("custom")),
     };
     config.stabilizers = Some(vec![explicit.clone()]);
-    let result = apply_mechanical_defaults(&document, config, "board", false);
+    let mut configuration = defaults_for_board(&document, config, "board");
+    if wants_wireless_battery(&document) && configuration.battery.is_none() {
+        let (contours, _) = case_contours(&document, &[], "board");
+        preview_battery(&document, &mut configuration, &contours, false, None);
+    }
+    let result = configuration;
     let stabilizers = result.stabilizers.unwrap();
     assert_eq!(stabilizers.len(), 6);
     assert!(stabilizers.contains(&explicit));

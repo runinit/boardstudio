@@ -265,21 +265,6 @@ pub fn pair_construction(configuration: &MechanicalConfiguration) -> SharedEnclo
     SharedEnclosureSpec::from_configuration(configuration)
 }
 
-/// Writes a pair's shared construction subset onto a member configuration.
-///
-/// Only the fields captured by [`pair_construction`] are written. Board
-/// identity and thickness, batteries, mounts, closure mounts, openings,
-/// stabilizers, profiles, hardware specifications and critical fits are left
-/// untouched, and the member's own gasket supports are preserved. Every shared
-/// field is copied unconditionally, so an absent optional field in
-/// `construction` clears the member's stored value.
-pub fn apply_construction(
-    configuration: &mut MechanicalConfiguration,
-    construction: &SharedEnclosureSpec,
-) {
-    construction.apply_to(configuration);
-}
-
 /// The state a member holds for one of its features, addressed by the member's
 /// own feature id. `None` when the pair has no such member feature.
 pub fn member_state(

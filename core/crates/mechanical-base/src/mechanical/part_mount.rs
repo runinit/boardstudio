@@ -48,11 +48,6 @@ pub const INDIVIDUAL_PAD_MM: f64 = 2.0;
 pub const PIN_BODY_MM: f64 = 1.0;
 /// Strip splits when a step exceeds `pitch * GAP_SPLIT_MULTIPLIER`.
 pub const GAP_SPLIT_MULTIPLIER: f64 = 1.5;
-/// Nominal controller envelope height (mm) above/below the seating plane.
-/// Matches `nominal_part_height_mm` for controllers; the MCU board (1.6 mm)
-/// plus components share this budget.
-pub const CONTROLLER_HEIGHT_MM: f64 = 4.8;
-
 /// One populated socket contact group in board frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedSocketGroup {

@@ -232,15 +232,41 @@ fn battery_set_angle_rotates_cable_exit() {
         battery.cable_exit
     );
 
-    let error = apply_change(
+    apply_change(
         &mut document,
-        MechanicalChange::Battery(BatteryChange::SetAngle(400.0)),
+        MechanicalChange::Battery(BatteryChange::SetAngle(270.0)),
     )
-    .expect_err("out-of-range angles are rejected");
-    assert_eq!(
-        error,
-        "Battery angle must be finite and between -360 and 360 degrees."
+    .expect("SetAngle 270 normalizes");
+    let turned = stored_battery(&document);
+    assert_eq!(turned.angle_deg, -90.0);
+    assert!(
+        turned.cable_exit.x.abs() < 1e-9 && (turned.cable_exit.y + 15.0).abs() < 1e-9,
+        "{:?}",
+        turned.cable_exit
     );
+
+    apply_change(
+        &mut document,
+        MechanicalChange::Battery(BatteryChange::SetAngle(360.0)),
+    )
+    .expect("SetAngle 360 wraps to zero");
+    let wrapped = stored_battery(&document);
+    assert_eq!(wrapped.angle_deg, 0.0);
+    assert!((wrapped.cable_exit.x - 15.0).abs() < 1e-9 && wrapped.cable_exit.y.abs() < 1e-9);
+
+    let before = wrapped.clone();
+    for bad in [361.0, -361.0, 400.0, f64::NAN, f64::INFINITY] {
+        let error = apply_change(
+            &mut document,
+            MechanicalChange::Battery(BatteryChange::SetAngle(bad)),
+        )
+        .expect_err("out-of-range angles are rejected");
+        assert_eq!(
+            error,
+            "Battery angle must be finite and between -360 and 360 degrees."
+        );
+        assert_eq!(stored_battery(&document), &before);
+    }
 }
 
 #[test]
