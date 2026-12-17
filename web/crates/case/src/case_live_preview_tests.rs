@@ -9,7 +9,6 @@ fn v(x: f64, y: f64) -> Vec2 {
 
 #[test]
 fn placement_live_frame_builds_primary_and_mirrored_proxies_reuses_buffers_and_tints() {
-    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::ScrewThread;
     use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
 
     let mut cache = PlacementLiveCache::default();
@@ -18,7 +17,6 @@ fn placement_live_frame_builds_primary_and_mirrored_proxies_reuses_buffers_and_t
         mount_id: "m1".into(),
         board_id: "board".into(),
         collection: Collection::Suspension,
-        thread: ScrewThread::M2,
         at: v(20.0, 20.0),
         bore_radius: 1.1,
         outer_radius: 2.25,
@@ -640,12 +638,10 @@ fn bore_spec_key(bore: &ScrewBoreGeometry) -> ProxyShapeKey {
 
 #[test]
 fn proxy_shape_key_ignores_position_and_tracks_size() {
-    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::ScrewThread;
     let bore = ScrewBoreGeometry {
         mount_id: "m1".into(),
         board_id: "board".into(),
         collection: Collection::Suspension,
-        thread: ScrewThread::M2,
         at: v(20.0, 20.0),
         bore_radius: 1.1,
         outer_radius: 2.25,

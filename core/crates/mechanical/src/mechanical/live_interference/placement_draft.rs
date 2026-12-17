@@ -6,8 +6,9 @@
 //! per pointer move, full-size 3D preview descriptors and obstacles attributed
 //! to the exact obstructing part ("USB-C opening", "PCB", "controller", "plate
 //! cutout", ...). Mount centres that the kernel's `case::prepare` would reject
-//! ("lies inside a cutout hole" / "lies outside the case exterior") are
-//! classified with the same wording via [`PlacementEvaluation::kernel_rejection`].
+//! ("lies inside a cutout hole" / "lies outside the case exterior") surface as
+//! red [`PlacementObstacleKind::CutoutHole`] / [`PlacementObstacleKind::CaseExterior`]
+//! obstacles.
 //!
 //! [`PlacementDiff::commit_edits`] lowers the draft to an ordered
 //! batch of mechanical edits. The engine applies it atomically with one
@@ -63,43 +64,6 @@ use boardstudio_model::mechanical::change::{
 /// id of its own; this matches the live-interference `"battery"` target and
 /// keepout owner and the 3D scene's `"battery"` body.
 pub const BATTERY_ITEM_ID: &str = "battery";
-
-/// Metric screw size implied by a mount's clearance hole, using the same
-/// thresholds as the joint compiler's `screw_thread_diameter`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrewThread {
-    M2,
-    M2_5,
-    M3,
-}
-
-impl ScrewThread {
-    pub fn for_hole(hole_diameter: f64) -> Self {
-        if hole_diameter <= 2.4 {
-            Self::M2
-        } else if hole_diameter <= 2.8 {
-            Self::M2_5
-        } else {
-            Self::M3
-        }
-    }
-
-    pub fn nominal_diameter(self) -> f64 {
-        match self {
-            Self::M2 => 2.0,
-            Self::M2_5 => 2.5,
-            Self::M3 => 3.0,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::M2 => "M2",
-            Self::M2_5 => "M2.5",
-            Self::M3 => "M3",
-        }
-    }
-}
 
 /// One placeable item in a draft.
 #[derive(Clone, Debug, PartialEq)]
@@ -170,7 +134,6 @@ pub struct ScrewBoreGeometry {
     pub mount_id: String,
     pub board_id: String,
     pub collection: MountCollection,
-    pub thread: ScrewThread,
     pub at: Vec2,
     pub bore_radius: f64,
     pub outer_radius: f64,
@@ -364,26 +327,6 @@ impl PlacementEvaluation {
     /// No red obstruction (amber shortfalls are allowed).
     pub fn is_clear(&self) -> bool {
         self.obstacles.iter().all(|obstacle| obstacle.near)
-    }
-
-    /// The `case::prepare` error this placement's mount centre would raise on
-    /// body `body_id`, worded exactly like the kernel diagnostic.
-    pub fn kernel_rejection(&self, body_id: &str) -> Option<String> {
-        let Some(PlacementGeometry::ScrewBore(bore)) = &self.geometry else {
-            return None;
-        };
-        let reason = self
-            .obstacles
-            .iter()
-            .find_map(|obstacle| match obstacle.kind {
-                PlacementObstacleKind::CutoutHole if !obstacle.near => Some("inside a cutout hole"),
-                PlacementObstacleKind::CaseExterior => Some("outside the case exterior"),
-                _ => None,
-            })?;
-        Some(format!(
-            "Case body '{body_id}' mount '{}' lies {reason}",
-            bore.mount_id
-        ))
     }
 }
 
@@ -2173,7 +2116,6 @@ impl PlacementEvaluator {
                     mount_id: mount.id.clone(),
                     board_id: board_id.to_owned(),
                     collection: *collection,
-                    thread: ScrewThread::for_hole(mount.hole_diameter),
                     at: mount.at,
                     bore_radius,
                     outer_radius: outer_radius.max(bore_radius),

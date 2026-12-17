@@ -86,8 +86,6 @@ fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
     let Some(PlacementGeometry::ScrewBore(bore)) = evaluator.geometry(&m2) else {
         panic!("closure mount must yield a screw bore");
     };
-    assert_eq!(bore.thread, ScrewThread::M2);
-    assert_eq!(bore.thread.label(), "M2");
     assert_eq!(bore.board_id, "board");
     assert_eq!(bore.collection, MountCollection::Closure);
     assert_point(bore.at, v(5.0, 5.0));
@@ -107,12 +105,9 @@ fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
     let Some(PlacementGeometry::ScrewBore(bore)) = evaluator.geometry(&m3) else {
         panic!("suspension hole must yield a screw bore");
     };
-    assert_eq!(bore.thread, ScrewThread::M3);
-    assert_close(bore.thread.nominal_diameter(), 3.0);
     assert_close(bore.bore_radius, 1.6);
     assert_close(bore.outer_radius, 1.6);
     assert_eq!(bore.z_band, (-6.0, 6.5), "plain holes span the stack");
-    assert_eq!(ScrewThread::for_hole(2.7), ScrewThread::M2_5);
 
     let degenerate = closure_mount(mount("bad", v(f64::NAN, 0.0), 2.2, 4.0, None));
     assert_eq!(evaluator.geometry(&degenerate), None);
@@ -444,22 +439,14 @@ fn obstacles_name_the_exact_obstructing_part() {
 }
 
 #[test]
-fn draft_mount_rejections_name_cutout_and_exterior_obstacles() {
+fn draft_mount_centres_inside_cutouts_and_exterior_are_red_obstacles() {
     let hole = rect(40.0, 20.0, 60.0, 40.0);
     let mut snapshot = snapshot();
     snapshot.holes = vec![hole.clone()];
     let mut evaluator = evaluator(snapshot, &empty_document());
-    for (at, kind, reason) in [
-        (
-            v(50.0, 30.0),
-            PlacementObstacleKind::CutoutHole,
-            "inside a cutout hole",
-        ),
-        (
-            v(120.0, 30.0),
-            PlacementObstacleKind::CaseExterior,
-            "outside the case exterior",
-        ),
+    for (at, kind) in [
+        (v(50.0, 30.0), PlacementObstacleKind::CutoutHole),
+        (v(120.0, 30.0), PlacementObstacleKind::CaseExterior),
     ] {
         let item = plain_hole("m", at);
         let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
@@ -470,15 +457,19 @@ fn draft_mount_rejections_name_cutout_and_exterior_obstacles() {
                 .any(|obstacle| obstacle.kind == kind && !obstacle.near),
             "{evaluation:?}"
         );
-        let rejection = evaluation
-            .kernel_rejection("plate")
-            .expect("rejection names the obstacle");
-        assert!(rejection.contains(reason), "{rejection}");
-        assert!(rejection.contains("'m'"), "{rejection}");
     }
     let item = plain_hole("m", v(20.0, 30.0));
     let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
-    assert_eq!(evaluation.kernel_rejection("plate"), None);
+    assert!(
+        evaluation.obstacles.iter().all(|obstacle| {
+            obstacle.near
+                || !matches!(
+                    obstacle.kind,
+                    PlacementObstacleKind::CutoutHole | PlacementObstacleKind::CaseExterior
+                )
+        }),
+        "{evaluation:?}"
+    );
 }
 
 #[test]
