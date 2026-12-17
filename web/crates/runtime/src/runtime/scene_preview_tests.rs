@@ -91,7 +91,13 @@ fn authored_layout_and_case_share_a_preview_for_the_same_pcb_inputs() {
 
     runtime.navigate(board_id, Some("right".into())).unwrap();
     assert!(cache.borrow().is_some());
-    assert!(runtime.layout_source_generation().is_none());
+    assert!(
+        runtime
+            .previews
+            .layout_preview
+            .with_owner(|owner| owner.source_generation)
+            .is_none()
+    );
     let scope = runtime.scope().unwrap();
     block_on(runtime.prepare_layout_preview(
         scope.clone(),

@@ -55,13 +55,6 @@ impl Runtime {
             .current_error(|owner| self.snapshot_current(owner.snapshot_token, &owner.scope))
     }
 
-    #[cfg(test)]
-    pub(crate) fn layout_source_generation(&self) -> Option<u64> {
-        self.previews
-            .layout_preview
-            .with_owner(|owner| owner.source_generation)
-    }
-
     /// Rows are published once both board and module delivery have settled,
     /// including an empty result for a terminal batch failure.
     pub fn layout_model_delivery(
