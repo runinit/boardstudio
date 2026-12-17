@@ -10,9 +10,7 @@ use crate::{
     presentation::canvas_interaction::{CanvasMode, LayoutInteraction},
     runtime::Runtime,
 };
-use boardstudio_application::{
-    AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope, SnapshotToken,
-};
+use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, Resolution, Scope};
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixCell, MatrixScene, PartDefinition, Vec2,
 };
@@ -30,35 +28,29 @@ use std::{cell::Cell, rc::Rc};
 pub use super::matrix_setup_controller::{
     MatrixSetupController, MatrixSetupCreateRequest, MatrixSetupOwner, MatrixSetupProjection,
 };
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MatrixPlacementOwner {
-    pub scope: Scope,
-    pub board_id: String,
-    pub snapshot_token: SnapshotToken,
-    pub revision: u64,
-}
+pub type MatrixPlacementOwner = MatrixSetupOwner;
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatrixPlacementProjection {
-    pub owner: MatrixPlacementOwner,
+    pub owner: MatrixSetupOwner,
     pub matrix: Matrix,
     pub scene: MatrixScene,
     pub definitions: Vec<PartDefinition>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatrixPlacementMove {
-    pub owner: MatrixPlacementOwner,
+    pub owner: MatrixSetupOwner,
     pub center: Vec2,
 }
 #[derive(Clone, PartialEq)]
 pub struct MatrixPlacementSession {
-    pub cancel_owner: Option<MatrixPlacementOwner>,
+    pub cancel_owner: Option<MatrixSetupOwner>,
     pub placement: Option<MatrixPlacementProjection>,
     pub busy: bool,
     pub error: Option<String>,
     pub on_place: EventHandler<MatrixPlacementSource>,
     pub on_move: EventHandler<MatrixPlacementMove>,
     pub on_commit: EventHandler<MatrixPlacementMove>,
-    pub on_cancel: EventHandler<MatrixPlacementOwner>,
+    pub on_cancel: EventHandler<MatrixSetupOwner>,
 }
 #[derive(Clone)]
 pub struct MatrixPlacementInput {
