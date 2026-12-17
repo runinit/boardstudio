@@ -1,26 +1,5 @@
 use super::*;
 use boardstudio_application::{Scope, SessionEpoch};
-use boardstudio_model::model::{Pose2, Side, Vec2, Vec3};
-
-fn model() -> PcbModel {
-    PcbModel {
-        id: "m".into(),
-        reference: "U1".into(),
-        path: "m.step".into(),
-        pose: Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        },
-        side: Side::Front,
-        offset: Vec3::default(),
-        rotation: Vec3::default(),
-        scale: Vec3 {
-            x: 1.0,
-            y: 1.0,
-            z: 1.0,
-        },
-    }
-}
 
 #[test]
 fn display_preferences_follow_grouped_ids() {
@@ -61,18 +40,6 @@ fn inspector_visibility_needs_every_alias_visible_but_the_tree_needs_only_one() 
     assert!(is_visible(&display, "gasket:s1"));
     assert!(!is_inspector_visible(&display, "gasket:s1"));
     assert!(is_inspector_visible(&display, "plate"));
-}
-
-#[test]
-fn component_models_come_only_from_the_active_source() {
-    let layout = [model()];
-    let physical: [PcbModel; 0] = [];
-    let pick = |source| {
-        component_models_for_source(source, Some(&layout), Some(&physical), None).map(<[_]>::len)
-    };
-    assert_eq!(pick(ComponentModelSource::Layout), Some(1));
-    assert_eq!(pick(ComponentModelSource::Physical), Some(0));
-    assert_eq!(pick(ComponentModelSource::Parts), None);
 }
 
 #[test]

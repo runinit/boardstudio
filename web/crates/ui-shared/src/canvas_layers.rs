@@ -33,14 +33,6 @@ impl CanvasLayer {
         }
     }
 
-    pub fn layout_footprints() -> Self {
-        Self {
-            id: "Footprints".into(),
-            label: "Footprints".into(),
-            target: LayerTarget::LayoutFootprints,
-        }
-    }
-
     pub fn module_hidden(id: impl Into<String>, label: impl Into<String>) -> Self {
         let id = id.into();
         Self {
@@ -248,14 +240,4 @@ pub fn CanvasLayers(props: CanvasLayersProps) -> Element {
             }
         }
     }
-}
-
-pub fn layout_groups() -> Vec<CanvasLayerGroup> {
-    vec![CanvasLayerGroup::ungrouped(vec![
-        CanvasLayer::hidden("Keys", "Switches"),
-        CanvasLayer::hidden("Components", "Components"),
-        CanvasLayer::hidden("Keycaps", "Keycaps"),
-        CanvasLayer::layout_footprints(),
-        CanvasLayer::hidden("Board", "Board"),
-    ])]
 }

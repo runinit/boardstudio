@@ -111,7 +111,6 @@ fn WorkbenchApp() -> Element {
     let has_project = store.document.read().is_some();
     rsx! {
         link { rel: "stylesheet", href: "assets/workbench-base.css" }
-        link { rel: "stylesheet", href: "assets/firmware-keymap-panel.css" }
         link { rel: "stylesheet", href: "assets/tailwind.css" }
         main { id: "m1-workbench", tabindex: "-1", class: "flex h-dvh min-h-0 w-full flex-col overflow-hidden focus:outline-none",
             onkeyup: move |event| layout_input.keyup(event),
@@ -166,7 +165,7 @@ fn LibrarySurface(has_project: bool) -> Element {
         div { class: "library-surface",
             div { class: "library-inner",
                 header::LibraryNavigation { has_project }
-                Library { project_menu: false }
+                Library {}
             }
         }
     }

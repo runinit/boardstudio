@@ -686,10 +686,6 @@ pub mod controller {
     use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, ToggleField};
     use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 
-    pub fn project_setup_controls() -> Element {
-        rsx! { ProjectSetupControls {} }
-    }
-
     #[component]
     pub fn ProjectSetupControls() -> Element {
         let handle = use_context::<PhysicalSetupHandle>();

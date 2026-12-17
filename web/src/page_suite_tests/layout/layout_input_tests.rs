@@ -4,7 +4,7 @@ use boardstudio_application::{Scope, SessionEpoch};
 use boardstudio_core::model::Vec2;
 use boardstudio_web_ui_shared::{
     test_wait::wait_until,
-    ui::dialog::{Dialog, DialogTitle},
+    ui::alert_dialog::{AlertDialog, AlertDialogTitle},
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
@@ -85,7 +85,7 @@ fn CanvasHost() -> Element {
             button { id: "refresh", onclick: move |_| refresh += 1, "Refresh" }
             div { id: "pointer-sync", "Sync target" }
             output { id: "interaction-state", "{state}" }
-            Dialog { open: Some(modal_open()), on_open_change: move |next| modal_open.set(next), DialogTitle { "Modal" } }
+            AlertDialog { open: Some(modal_open()), on_open_change: move |next| modal_open.set(next), AlertDialogTitle { "Modal" } }
         }
     }
 }

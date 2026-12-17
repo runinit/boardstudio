@@ -133,17 +133,6 @@ pub fn offset_values(axes: OffsetAxes, offset: Vec2, rotation: f64) -> LayoutCon
     }
 }
 
-pub fn position_input_disabled(locked: bool) -> bool {
-    locked
-}
-
-pub fn position_commit_value(draft: &str, locked: bool) -> Option<f64> {
-    if locked {
-        return None;
-    }
-    draft.parse::<f64>().ok().filter(|value| value.is_finite())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,9 +356,5 @@ mod tests {
                 }
             );
         }
-        assert!(position_input_disabled(true));
-        assert!(!position_input_disabled(false));
-        assert_eq!(position_commit_value("12.5", true), None);
-        assert_eq!(position_commit_value("12.5", false), Some(12.5));
     }
 }

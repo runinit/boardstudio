@@ -3,7 +3,6 @@ use super::*;
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_model::state::SetupGuideRequest;
 use boardstudio_web_ui_shared::dom;
-use boardstudio_web_ui_shared::project_menu::close_project_menu;
 use boardstudio_web_ui_shared::ui::{
     dropdown_menu::{
         DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
@@ -40,7 +39,6 @@ fn use_project_actions(browser: Option<ProjectBrowserState>) -> ProjectActions {
 
 impl ProjectActions {
     fn start_new(self) {
-        close_project_menu();
         dismiss_browser(self.browser);
         self.creation.start.call(());
     }

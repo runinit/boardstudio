@@ -205,7 +205,7 @@ impl FindingNavigator {
         }
         let mut findings_open = self.findings_open;
         findings_open.set(false);
-        if let Some(element) = crate::dom::get_element_by_id("m1-layout-findings-trigger") {
+        if let Some(element) = crate::dom::get_element_by_id("warningsBtn") {
             crate::dom::focus(&element);
         }
     }

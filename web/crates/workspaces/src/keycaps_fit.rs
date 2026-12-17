@@ -458,7 +458,8 @@ mod lifecycle_tests {
 
     fn mounted_fit() -> Element {
         let probe = use_context::<Probe>();
-        let fit = use_keycaps_fit(probe.runtime, probe.source);
+        let state = use_signal(|| None);
+        let fit = use_keycaps_fit_with_state(probe.runtime, probe.source, state);
         let document = Arc::new(ProjectDoc::empty("document", "Test document"));
         rsx! {
             KeycapsFitInspector {

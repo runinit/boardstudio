@@ -330,7 +330,7 @@ fn LayoutWorkspaceBody(
             LayoutViewControls {
                 is_3d: assembly_3d,
                 on_view_mode: ctx.on_view_mode,
-                on_fit_board: canvas_out.dock_state.actions().fit_board,
+                on_fit_board: canvas_out.actions.fit_board,
             }
         }),
         delete: ctx.delete.label.map(|label| objects::LayoutToolbarDelete {

@@ -360,27 +360,6 @@ pub fn FindingCard(
     }
 }
 
-/// Compact 26px inspector list item (`label` left, tabular `meta` right).
-/// `selected` adds `is-selected` + `aria-current` (3px × 16px left
-/// `--selection-edge` bar).
-#[component]
-pub fn CompactListRow(
-    label: String,
-    meta: String,
-    #[props(into, optional)] title: Option<String>,
-    #[props(default)] selected: bool,
-) -> Element {
-    let tooltip = title.unwrap_or_else(|| label.clone());
-    rsx! {
-        li {
-            class: if selected { "od-net-row is-selected" } else { "od-net-row" },
-            "aria-current": selected.then_some("true"),
-            strong { title: "{tooltip}", "{label}" }
-            span { "{meta}" }
-        }
-    }
-}
-
 /// Top summary card inside a semantic pane (`.od-summary-card`), with optional
 /// status badge, muted subtitle, progress bar, and nested summary lines or controls.
 #[component]
@@ -694,19 +673,14 @@ mod tests {
     fn selected_rows_and_findings_carry_marker_hooks() {
         fn fixture() -> Element {
             rsx! {
-                ul {
-                    CompactListRow { label: "GND".to_owned(), meta: "12".to_owned(), selected: true }
-                    CompactListRow { label: "VCC".to_owned(), meta: "4".to_owned() }
-                }
                 FindingCard { title: "Blocked".to_owned(), message: "Overlap".to_owned(), is_error: true, selected: true }
                 FindingCard { title: "Near".to_owned(), message: "Tight".to_owned() }
             }
         }
 
         let edits = render_edits(fixture);
-        assert_eq!(attr_count(&edits, "aria-current", Text("true".into())), 2);
+        assert_eq!(attr_count(&edits, "aria-current", Text("true".into())), 1);
         let serialized = format!("{edits:?}");
-        assert!(serialized.contains("od-net-row is-selected"));
         assert!(serialized.contains("od-finding-row is-error is-selected"));
     }
 

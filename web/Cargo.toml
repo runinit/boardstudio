@@ -91,9 +91,5 @@ regex = { version = "=1.13.1", default-features = false, features = ["std", "per
 tokio = { version = "=1.53.1", features = ["macros", "rt", "time"] }
 zerocopy = { version = "=0.8.59", default-features = false, features = ["derive", "simd"] }
 
-[[example]]
-name = "case-settings"
-required-features = ["page"]
-
 [lints]
 workspace = true

@@ -3,10 +3,7 @@
 use crate::canvas_navigation::{CanvasNavigationState, ZoomTarget};
 use crate::layout_camera;
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, CameraState, Scope,
-    interactions::{SnapGuide, snap_guide_label},
-};
+use boardstudio_application::{AcceptedSnapshot, CameraState, Scope};
 use boardstudio_model::model::{Position, ProjectDoc, SceneDelta, Vec2};
 use boardstudio_web_ui_model::{
     AppStore, Workspace, finding_navigation,
@@ -496,77 +493,16 @@ pub struct WorkspaceCanvasInput<'a> {
     pub selection_bounds: Option<(f64, f64, f64, f64)>,
 }
 
-pub struct CanvasDockState {
-    footer: crate::canvas_status_footer::StatusFooter,
-    assembly_3d: bool,
-    selection_available: bool,
-    zoom_percent: f64,
-    zoom_scale_ratio: f64,
-    snap_guide: Option<String>,
-    actions: CameraActions,
-}
-
-impl CanvasDockState {
-    #[must_use]
-    pub const fn actions(&self) -> CameraActions {
-        self.actions
-    }
-
-    #[must_use]
-    pub fn with_snap_guide(mut self, guide: Option<&SnapGuide>) -> Self {
-        self.snap_guide = guide.and_then(format_snap_guide_readout);
-        self
-    }
-
-    pub fn render(
-        &self,
-        anchor: Option<crate::canvas_status_footer::AnchorStatus>,
-        view_mode: Option<bool>,
-        on_view_mode: Option<EventHandler<bool>>,
-    ) -> Element {
-        if self.assembly_3d {
-            if anchor.is_some() {
-                rsx! {
-                    crate::canvas_status_footer::CanvasBottomDock {
-                        findings_errors: self.footer.errors,
-                        findings_warnings: self.footer.warnings,
-                        findings_detail: self.footer.detail.clone(),
-                        anchor,
-                        view_mode,
-                        on_view_mode,
-                    }
-                }
-            } else {
-                self.footer
-                    .summary(self.zoom_percent, view_mode, on_view_mode)
-            }
-        } else {
-            self.footer
-                .dock(crate::canvas_status_footer::CanvasDockState {
-                    selection_available: self.selection_available,
-                    zoom_percent: self.zoom_percent,
-                    zoom_scale_ratio: self.zoom_scale_ratio,
-                    snap_guide: self.snap_guide.clone(),
-                    anchor,
-                    view_mode,
-                    on_view_mode,
-                    actions: self.actions,
-                })
-        }
-    }
-}
-
 pub struct WorkspaceCanvasOutput {
     pub svg: SvgRef,
     pub surface_size: Signal<(f64, f64)>,
     pub mount: EventHandler<MountedEvent>,
     pub scene_bounds: SceneBounds,
     pub handlers: Option<CanvasEventHandlers>,
-    pub status: Element,
-    pub dock_state: CanvasDockState,
+    pub actions: CameraActions,
 }
 
-/// Shared 2D/3D canvas camera, gesture handlers, and status footer
+/// Shared 2D/3D canvas camera and gesture handlers
 /// used by Layout, PCB, Keymap, and Keycaps workspaces.
 pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasOutput {
     let WorkspaceCanvasInput {
@@ -752,36 +688,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             gesture_host.is_some().then_some(toggle)
         },
     };
-    let findings = finding_navigation::layout_findings_for_display(
-        &snapshot.scene.findings,
-        store
-            .display_preview
-            .peek()
-            .as_ref()
-            .map(|preview| preview.findings.as_slice()),
-    );
-    let presented = finding_navigation::presented_findings(&findings, &document);
-    let status_footer = crate::canvas_status_footer::StatusFooter::from_findings(&presented);
-    let dock_state = CanvasDockState {
-        footer: status_footer,
-        assembly_3d: assembly_3d(),
-        selection_available: footer_selection_bounds.is_some(),
-        zoom_percent: if assembly_3d() {
-            camera.zoom * 100.0
-        } else {
-            scene_bounds.zoom_percent
-        },
-        zoom_scale_ratio: scene_bounds.keymap_scale_ratio,
-        snap_guide: if active_workspace == Workspace::Pcb {
-            store.snap_guide.read()
-        } else {
-            store.snap_guide.peek()
-        }
-        .as_ref()
-        .and_then(format_snap_guide_readout),
-        actions: cam_actions,
-    };
-    let status = dock_state.render(None, None, None);
+    let _ = (assembly_3d, active_workspace, footer_selection_bounds);
     type HandlerFn<E> = Rc<dyn Fn(E)>;
     fn use_slot_cb<E: 'static>(
         slot: &Rc<RefCell<Option<RawCanvasHandlers>>>,
@@ -837,8 +744,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         mount,
         scene_bounds,
         handlers,
-        status,
-        dock_state,
+        actions: cam_actions,
     }
 }
 
@@ -967,88 +873,9 @@ pub fn svg_canvas_viewport(
     }
 }
 
-/// Format a live [`SnapGuide`] for compact single-line status footer display,
-/// collapsing redundant same-target multi-axis labels and deduplicating repeats.
-#[must_use]
-pub fn format_snap_guide_readout(guide: &SnapGuide) -> Option<String> {
-    let label = snap_guide_label(&guide.lines);
-    let label = if label.is_empty() {
-        guide.label.trim()
-    } else {
-        label.as_str()
-    };
-    (!label.is_empty()).then(|| label.to_owned())
-}
-
 #[cfg(test)]
 mod stage_tests {
-    use super::{PanUi, StageLayerAttrs, StageMode, format_snap_guide_readout, stage_layer_attrs};
-    use boardstudio_application::interactions::{SnapGuide, SnapGuideKind, SnapGuideLine};
-    use boardstudio_model::model::Vec2;
-
-    fn guide_line(kind: SnapGuideKind, label: &str) -> SnapGuideLine {
-        SnapGuideLine {
-            from: Vec2::default(),
-            to: Vec2 { x: 10.0, y: 0.0 },
-            kind,
-            label: label.to_owned(),
-        }
-    }
-
-    fn guide(label: &str, lines: Vec<SnapGuideLine>) -> SnapGuide {
-        SnapGuide {
-            at: Vec2::default(),
-            from: Vec2::default(),
-            to: Vec2::default(),
-            label: label.into(),
-            lines,
-        }
-    }
-
-    #[test]
-    fn snap_guide_readout_collapses_same_target_multi_axis_and_duplicates() {
-        let dual_same = guide(
-            "SW1 · align X · SW1 · align Y",
-            vec![
-                guide_line(SnapGuideKind::AlignmentX, "SW1 · align X"),
-                guide_line(SnapGuideKind::AlignmentY, "SW1 · align Y"),
-            ],
-        );
-        assert_eq!(
-            format_snap_guide_readout(&dual_same).as_deref(),
-            Some("SW1 · align X + Y")
-        );
-
-        let dual_diff = guide(
-            "SW1 · align X · SW2 · center Y",
-            vec![
-                guide_line(SnapGuideKind::AlignmentX, "SW1 · align X"),
-                guide_line(SnapGuideKind::AlignmentY, "SW2 · center Y"),
-            ],
-        );
-        assert_eq!(
-            format_snap_guide_readout(&dual_diff).as_deref(),
-            Some("SW1 · align X · SW2 · center Y")
-        );
-
-        let dup_port = guide(
-            "USB-C flush with board edge",
-            vec![
-                guide_line(SnapGuideKind::PortFlush, "USB-C flush with board edge"),
-                guide_line(SnapGuideKind::PortFlush, "USB-C flush with board edge"),
-            ],
-        );
-        assert_eq!(
-            format_snap_guide_readout(&dup_port).as_deref(),
-            Some("USB-C flush with board edge")
-        );
-
-        let fallback = guide("  Board edge  ", Vec::new());
-        assert_eq!(
-            format_snap_guide_readout(&fallback).as_deref(),
-            Some("Board edge")
-        );
-    }
+    use super::{PanUi, StageLayerAttrs, StageMode, stage_layer_attrs};
 
     #[test]
     fn pan_cursor_follows_armed_then_dragging() {
