@@ -99,9 +99,9 @@ pub fn pack_files(entries: &[ArchiveEntry], buffers: &[Vec<u8>]) -> Result<Vec<u
     }
 }
 
-pub fn unpack_project(
-    buffer: &[u8],
-) -> Result<(String, Vec<ArchiveAssetBuffer>, Vec<Vec<u8>>), String> {
+pub type UnpackedProject = (String, Vec<ArchiveAssetBuffer>, Vec<Vec<u8>>);
+
+pub fn unpack_project(buffer: &[u8]) -> Result<UnpackedProject, String> {
     let buffers = vec![buffer.to_vec()];
     match dispatch(Request::UnpackProject, &buffers, LIMITS)? {
         (

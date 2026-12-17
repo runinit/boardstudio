@@ -363,9 +363,7 @@ mod tests {
         let generators = boardstudio_web_catalogue::catalogue::load_bundled_generators(false)
             .expect("bundled generators");
         for source in SOURCES {
-            let schema = generator_parameter_schema(source.to_owned())
-                .await
-                .expect("generator schema");
+            let schema = generator_parameter_schema(source).expect("generator schema");
             assert_eq!(
                 available_options(source, &schema),
                 quick_options_for(source).to_vec(),
