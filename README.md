@@ -94,6 +94,22 @@ A single Core Rust test runs with `cargo test -p boardstudio_core --test integra
 Native CAD tests run with `python3 cad/scripts/test-cad.py` (or `cargo test --manifest-path cad/Cargo.toml -p boardstudio-cad --profile cad-test --locked`).
 Inspect active worktrees, merge readiness and free disk space in one call with `python3 scripts/worktree-status.py [--base dev] [--json]`.
 
+### Local build storage
+
+Use `scripts/with-build-lock.sh python3 scripts/check.py quick` or wrap the full gate or
+`build-web.py` the same way. Locked local builds check the [cache budget](AGENTS.md#build--environment)
+before work and again at exit. The outer gate reports eligible size, removed crate count and
+filesystem space on stderr. CI, unlocked commands and lightweight checks such as `repo tooling`
+skip automatic maintenance.
+
+Run `scripts/with-build-lock.sh python3 scripts/incremental_cache.py` to inspect without
+deleting. Add `--apply` for budgeted cleanup and `--preflight` to refuse a heavy build
+when space is still low. Only complete Rust incremental caches in idle checkout-local
+debug profiles (including lint, WASM and CAD) qualify. Busy profiles, symlinks, unfamiliar
+entries and custom target directories stay untouched. Reported eligible bytes can therefore
+be lower than total usage. Removed entries rebuild on demand. Check temporary storage,
+custom targets and retained worktrees separately.
+
 **Optional Node/npm execution check.** On Linux, install `strace` and run
 `python3 scripts/verify-no-node.py -- COMMAND [ARG ...]` around the command to check.
 The verifier first runs its own PATH and absolute-path positive controls, then traces

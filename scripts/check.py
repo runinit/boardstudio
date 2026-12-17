@@ -23,6 +23,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import browser_tools
+import incremental_cache
 import check_native_tests
 from tailwind_tools import css_environment, IN_OVERLAP_ENV, TEST_CSS_READY, check_jobs, overlap_jobserver, test_css_command
 import wasm_bindgen_tools
@@ -48,7 +49,7 @@ TOOLING_TESTS = (
     "scripts/test-chrome-for-testing.py",
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
     "scripts/test-with-build-lock.py",
-    "scripts/test-worktree-status.py",
+    "scripts/test-worktree-status.py", "scripts/test-incremental-cache.py",
     "scripts/test-run-drag-browser.py", "scripts/test-run-offline-browser.py",
     "scripts/test-serve-web.py",
     "scripts/ergogen-parity/test_sandbox_entry.py",
@@ -1076,6 +1077,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown step(s): {', '.join(unknown)}; choose from {', '.join(STEPS)}")
     if not args.list:
         browser_tools._inherited_build_lock()
+    heavy = {"quick", "build", "lint", "test", "release", "bench-build", "browser", "case-live", "drag-smoke"}
+    if not args.list and (not args.steps or heavy.intersection(args.steps)):
+        with incremental_cache.build_budget():
+            return execute(args)
+    return execute(args)
+
+
+def execute(args):
     if args.steps == ["quick"]:
         return quick(args.files, args.update_native_baseline, keep_going=args.keep_going, base=args.base)
     if args.steps == ["no-raw-launch"]:

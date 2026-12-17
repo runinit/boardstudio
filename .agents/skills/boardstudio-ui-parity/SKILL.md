@@ -93,4 +93,8 @@ When inspecting a rebuilt packaged site (`python3 scripts/serve-web.py web/targe
    focus, pointer and lifecycle checks distinct from pure model assertions.
    Follow the [integration gates](../multi-wave-orchestration/SKILL.md#integrate-and-measure)
    for delegated work. Run the full `python3 scripts/check.py` under the build
-   lock at UI closeout.
+   lock at UI closeout. Reuse the coordinator's gate for the same revision.
+   Follow the [local build budget](../../../README.md#local-build-storage) and
+   report before/after space and cache sizes. Scope browser profiles and test
+   output to the run and release them on failure too. Preserve active preview
+   sites, providers and requested evidence.

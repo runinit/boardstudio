@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import browser_tools
+import incremental_cache
 import cargo_json
 from tailwind_tools import CSS_ARGS, tailwind_env, DX_TOOLS, IN_OVERLAP_ENV, check_jobs, overlap_jobserver, tailwind_cli
 import wasm_bindgen_tools
@@ -1035,6 +1036,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--routes must name one or more of: {', '.join(ROUTES)}")
     if args.bench and (args.debug or args.fast):
         parser.error("--bench builds the release page; it cannot be combined with --debug or --fast")
+    with incremental_cache.build_budget():
+        return execute_build(args, routes)
+
+
+def execute_build(args, routes):
     try:
         budget = args.max_page_wasm_bytes
         if budget is None and os.environ.get("BOARDSTUDIO_MAX_PAGE_WASM_BYTES"):

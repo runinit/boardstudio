@@ -559,7 +559,7 @@ class BuildWebTests(unittest.TestCase):
         self.assertEqual(bench[3:8], ["--release", "--profile", "wasm-bench", "--debug-symbols", "false"])
         profiles = tomllib.loads((BUILD.ROOT / "Cargo.toml").read_text())["profile"]
         self.assertEqual(profiles["wasm-bench"], {"inherits": "release", "lto": "thin", "codegen-units": 16})
-        with patch.object(BUILD, "build") as build:
+        with patch.object(BUILD, "build") as build, patch.object(BUILD.incremental_cache, "local_cache"):
             self.assertEqual(BUILD.main(["--bench", "--reuse-page"]), 0)
         self.assertTrue(build.call_args.kwargs["bench"])
         self.assertTrue(build.call_args.kwargs["reuse_page"])

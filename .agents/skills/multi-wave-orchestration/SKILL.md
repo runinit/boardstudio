@@ -113,6 +113,12 @@ branching so the worktrees inherit them. Keep optional features separate.
 - Batch required changes to foundational crates such as `ui-primitives` and
   `mechanical-base` to avoid repeat builds. Delegates run targeted checks under
   `scripts/with-build-lock.sh`. Reserve repository gates for the coordinator.
+  Record free space and eligible cache size before and after each wave. Follow
+  the [local build budget](../../../README.md#local-build-storage) in each checkout.
+  Use the locked preflight before standalone heavy builds. Reuse a running or
+  completed gate for the same revision and scope. On low space, release idle
+  integrated lanes and their disposable targets before retrying. Never clear
+  shared targets wholesale.
 
 ## Integrate and measure
 
