@@ -7,6 +7,7 @@ use boardstudio_core::model::{
     MechanicalOpening, MechanicalOpeningVertex, Mount, MountKind, Operation, OutlineFeature,
     Position, ProjectDoc, RowLayout, SceneDelta, Vec2,
 };
+use boardstudio_core::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
 
 fn part_endpoint(id: &str) -> ConstraintEndpoint {
     ConstraintEndpoint::Part { part_id: id.into() }
@@ -99,6 +100,25 @@ pub(crate) fn remove_parts(ids: &[&str]) -> EditOperation {
 pub(crate) fn replace_document(document: ProjectDoc) -> EditOperation {
     EditOperation::ReplaceDocument {
         document: Box::new(document),
+    }
+}
+
+/// A typed outline edit applying `change` to `target` at `seed`.
+///
+/// Pure construction shared by the outline suites: each call site keeps
+/// its exact target, change and seed inline, and no assertion moves in here.
+pub(crate) fn outline_op(
+    target: OutlineEditTarget,
+    change: OutlineChange,
+    seed: u64,
+) -> EditOperation {
+    EditOperation::ApplyOutlineEdit {
+        edit: Box::new(OutlineEdit {
+            target,
+            change,
+            seed,
+            reviewed: None,
+        }),
     }
 }
 
