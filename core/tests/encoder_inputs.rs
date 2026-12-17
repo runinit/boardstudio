@@ -34,6 +34,17 @@ fn encoder_project() -> ProjectDoc {
     doc
 }
 
+/// A typed press scan-mode update for `part_id`.
+///
+/// Pure construction shared by this module's setups: each call site keeps
+/// its exact part and mode inline, and no assertion moves in here.
+fn scan_mode(part_id: impl Into<String>, mode: PressScanMode) -> EditOperation {
+    EditOperation::SetInputScanMode {
+        part_id: part_id.into(),
+        mode,
+    }
+}
+
 #[test]
 fn matrix_encoder_press_accepts_layer_bindings_and_undo() {
     let doc = encoder_project();
@@ -182,10 +193,7 @@ fn press_scan_modes_are_exclusive_and_invalid_matrix_assignment_is_atomic() {
             "direct" => PressScanMode::Direct,
             _ => PressScanMode::Unassigned,
         };
-        let operation = EditOperation::SetInputScanMode {
-            part_id: "knob".into(),
-            mode,
-        };
+        let operation = scan_mode("knob", mode);
         engine.commit_edit(EditCommand {
             base_revision: revision,
             transaction_id: "scan".into(),
@@ -316,10 +324,7 @@ fn switching_scan_mode_removes_only_the_previous_generated_press_routes() {
         transaction_id: "scan".into(),
         phase: EditPhase::Commit,
         target_ids: vec![doc.parts[0].id.clone()],
-        operation: EditOperation::SetInputScanMode {
-            part_id: doc.parts[0].id.clone(),
-            mode: PressScanMode::Matrix,
-        },
+        operation: scan_mode(doc.parts[0].id.clone(), PressScanMode::Matrix),
     }));
     assert!(!edited.nets.iter().any(|net| {
         net.pins
@@ -364,10 +369,7 @@ fn changing_scan_mode_removes_an_obsolete_controller_only_press_net() {
         "scan",
         "scan",
         0,
-        EditOperation::SetInputScanMode {
-            part_id: "matrix/main/r0c0".into(),
-            mode: PressScanMode::Unassigned,
-        },
+        scan_mode("matrix/main/r0c0", PressScanMode::Unassigned),
     )));
     assert!(
         after.nets.is_empty(),
@@ -388,10 +390,7 @@ fn changing_scan_mode_preserves_routed_work_and_rejects_the_edit_atomically() {
         "scan",
         "scan",
         0,
-        EditOperation::SetInputScanMode {
-            part_id: "matrix/main/r0c0".into(),
-            mode: PressScanMode::Unassigned,
-        },
+        scan_mode("matrix/main/r0c0", PressScanMode::Unassigned),
     ));
     assert!(
         reply.is_err(),
@@ -583,10 +582,7 @@ fn press_only_profiles_obey_matrix_direct_and_unassigned_modes() {
                 transaction_id: "mode".into(),
                 phase: EditPhase::Commit,
                 target_ids: vec![key.into()],
-                operation: EditOperation::SetInputScanMode {
-                    part_id: key.into(),
-                    mode: mode_typed,
-                },
+                operation: scan_mode(key, mode_typed),
             },
         )
         .expect("mode edit");
