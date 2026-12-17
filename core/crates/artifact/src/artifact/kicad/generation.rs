@@ -176,7 +176,6 @@ mod tests {
     use super::*;
     use boardstudio_footprints::sexpr::parse_forms;
 
-    // keep existing unit tests that don't reference ExportPlan/finish_export
     #[test]
     fn bundled_controller_preview_seats_model_without_changing_copper() {
         use serde_json::json;

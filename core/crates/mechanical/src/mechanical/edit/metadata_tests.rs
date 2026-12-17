@@ -72,6 +72,13 @@ fn change_metadata_classifies_every_domain() {
             },
         ),
         (
+            MechanicalChange::Enable,
+            ChangeMetadata {
+                pair_sync: PairSyncScope::Full,
+                ..BOTH
+            },
+        ),
+        (
             MechanicalChange::ResetToDefaults,
             ChangeMetadata {
                 pair_sync: PairSyncScope::Full,
@@ -170,6 +177,14 @@ fn change_metadata_classifies_every_domain() {
         ),
         (
             MechanicalChange::SetArchitecture(EnclosureArchitecture::plate_tab_gasket_default()),
+            ChangeMetadata {
+                affects_outline: true,
+                pair_sync: PairSyncScope::SharedConstruction,
+                ..SETTINGS
+            },
+        ),
+        (
+            MechanicalChange::SetArchitecture(EnclosureArchitecture::floating_pcb_gasket_default()),
             ChangeMetadata {
                 affects_outline: true,
                 pair_sync: PairSyncScope::SharedConstruction,
