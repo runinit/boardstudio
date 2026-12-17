@@ -179,7 +179,7 @@ fn export_board(
     token: &str,
 ) -> String {
     use boardstudio_core::model::*;
-    let plan = artifact::kicad::prepare_export(PrepareExportRequest {
+    let output = artifact::kicad::export(PrepareExportRequest {
         snapshot_token: token.into(),
         expected_revision: 0,
         document,
@@ -191,11 +191,6 @@ fn export_board(
             points: points.into_iter().map(|(x, y)| Vec2 { x, y }).collect(),
         }],
         model_paths: std::collections::BTreeMap::from([model]),
-    })
-    .unwrap();
-    let output = artifact::kicad::finish_export(FinishExportRequest {
-        plan,
-        results: vec![],
     })
     .unwrap();
     output

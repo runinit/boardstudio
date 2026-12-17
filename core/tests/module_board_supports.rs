@@ -79,8 +79,8 @@ fn point_bounds(points: &[Value]) -> (f64, f64, f64, f64) {
     bounds
 }
 
-fn host_export_plan(token: &str, project: ProjectDoc) -> ExportPlan {
-    artifact::kicad::prepare_export(PrepareExportRequest {
+fn host_export(token: &str, project: ProjectDoc) -> Result<ExportArtifact, ArtifactError> {
+    artifact::kicad::export(PrepareExportRequest {
         snapshot_token: token.into(),
         expected_revision: 0,
         document: project,
@@ -90,14 +90,22 @@ fn host_export_plan(token: &str, project: ProjectDoc) -> ExportPlan {
         contours: host_outline(),
         model_paths: Default::default(),
     })
-    .unwrap()
 }
 
-fn finish(plan: ExportPlan) -> Result<ExportArtifact, ArtifactError> {
-    artifact::kicad::finish_export(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
+fn host_preview(token: &str, project: ProjectDoc) -> Value {
+    match artifact::kicad::preview(PrepareExportRequest {
+        snapshot_token: token.into(),
+        expected_revision: 0,
+        document: project,
+        target: ExportTarget::Board {
+            board_id: "host".into(),
+        },
+        contours: host_outline(),
+        model_paths: Default::default(),
+    }) {
+        Ok(result) => json!({ "kind": "preview-board", "result": result }),
+        Err(error) => json!({ "kind": "error", "error": error }),
+    }
 }
 
 #[test]
@@ -192,8 +200,7 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
     assert!((max_y + 8.6).abs() < 0.05);
 
     let project: ProjectDoc = serde_json::from_value(doc).unwrap();
-    let plan = host_export_plan("module-support-host-drill", project);
-    let exported = finish(plan).unwrap();
+    let exported = host_export("module-support-host-drill", project).unwrap();
     let board = &exported
         .files
         .iter()
@@ -337,7 +344,8 @@ fn missing_or_partial_board_mount_configuration_blocks_pcb_fabrication() {
         }
 
         let project: ProjectDoc = serde_json::from_value(doc).unwrap();
-        let plan = host_export_plan(
+        let project_for_export = project.clone();
+        let preview = host_preview(
             if partial {
                 "partial-module-support"
             } else {
@@ -345,7 +353,6 @@ fn missing_or_partial_board_mount_configuration_blocks_pcb_fabrication() {
             },
             project,
         );
-        let preview = finish_board_preview(&plan);
         assert_eq!(preview["kind"], "preview-board", "{preview}");
         assert!(
             has_entry(&preview["result"]["diagnostics"], |diagnostic| {
@@ -362,21 +369,16 @@ fn missing_or_partial_board_mount_configuration_blocks_pcb_fabrication() {
             expected_holes,
             "preview includes only configured host drills (partial={partial})"
         );
-        let error = finish(plan).expect_err(
-            "a source-mounted board module cannot export an incomplete host-drill pattern",
-        );
+        let error = host_export(
+            if partial {
+                "partial-module-support"
+            } else {
+                "missing-module-support"
+            },
+            project_for_export,
+        )
+        .expect_err("a source-mounted board module cannot export an incomplete host-drill pattern");
         assert!(error.message.contains("Every source mount"), "{error:?}");
-    }
-}
-
-/// Plans without generator jobs need no rendering before the preview is assembled.
-fn finish_board_preview(plan: &ExportPlan) -> Value {
-    match artifact::kicad::finish_preview(FinishExportRequest {
-        plan: plan.clone(),
-        results: vec![],
-    }) {
-        Ok(result) => json!({ "kind": "preview-board", "result": result }),
-        Err(error) => json!({ "kind": "error", "error": error }),
     }
 }
 

@@ -4,8 +4,6 @@ mod planning;
 pub mod socket_hardware;
 
 pub use generation::{export, preview};
-pub use output::{finish_export, finish_preview};
-pub use planning::{prepare_export, prepare_preview};
 pub use socket_hardware::{
     BoardSocketHardware, SocketModelEmission, append_socket_models, mounting_bom_for_board,
     mounting_bom_items, parametric_socket_models_for_board, socket_hardware_pieces,
@@ -17,6 +15,22 @@ use crate::artifact::{compile, source};
 use crate::model::*;
 use kiutils_sexpr::{Atom, CstDocument, Node};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// One generated-footprint render job carried through a single-phase export run.
+#[derive(Clone)]
+pub(super) struct PreparedJob {
+    pub definition: PartDefinition,
+    pub part: Part,
+}
+
+/// Borrowed state for a single-phase PCB export/preview run. Borrows the
+/// request's document and paths instead of cloning them into an `ExportPlan`.
+pub(super) struct PreparedRun<'a> {
+    pub request: &'a PrepareExportRequest,
+    pub jobs: Vec<PreparedJob>,
+    pub reserved_nets: Vec<ReservedNet>,
+    pub next_net_index: u32,
+}
 
 const FILE_VERSION: u32 = 20241229;
 const EDGE_WIDTH: f64 = 0.05;
@@ -506,73 +520,6 @@ fn net_lookup(
         }
     }
     Ok((nets, pin_map))
-}
-
-fn validate_plan(plan: &ExportPlan) -> Result<(), ArtifactError> {
-    validate_plan_structure(plan)?;
-    if plan.fingerprint != plan_fingerprint(plan)? {
-        return Err(err(
-            ArtifactErrorCode::MismatchedResults,
-            "Export plan snapshot was modified",
-        ));
-    }
-    Ok(())
-}
-
-/// Every [`validate_plan`] check except the fingerprint recomparison: token,
-/// revision, format, job IDs and net-allocator state, in the same order.
-fn validate_plan_structure(plan: &ExportPlan) -> Result<(), ArtifactError> {
-    if plan.snapshot_token.is_empty() || plan.revision != plan.captured_document.revision {
-        return Err(err(
-            ArtifactErrorCode::StaleResult,
-            "Export plan does not match its captured revision",
-        ));
-    }
-    if plan.captured_document.format != "boardstudio/v2" {
-        return Err(validation("Export requires a v2 document"));
-    }
-    unique_ids(
-        plan.jobs.iter().map(|job| job.job_id.as_str()),
-        "Ergogen job",
-    )?;
-    let mut indexes = HashSet::new();
-    for net in &plan.reserved_nets {
-        if net.index == 0 || !indexes.insert(net.index) {
-            return Err(validation("Invalid reserved net table"));
-        }
-    }
-    if plan.next_net_index
-        != plan
-            .reserved_nets
-            .iter()
-            .map(|net| net.index)
-            .max()
-            .unwrap_or(0)
-            + 1
-    {
-        return Err(validation("Invalid net allocator state"));
-    }
-    Ok(())
-}
-
-fn plan_fingerprint(plan: &ExportPlan) -> Result<String, ArtifactError> {
-    let canonical = serde_json::to_vec(&(
-        &plan.snapshot_token,
-        plan.revision,
-        &plan.target,
-        &plan.jobs,
-        &plan.reserved_nets,
-        plan.next_net_index,
-        &plan.contours,
-        &plan.captured_document,
-        &plan.model_paths,
-    ))
-    .map_err(|error| err(ArtifactErrorCode::Internal, error.to_string()))?;
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in canonical {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-    }
-    Ok(format!("{hash:016x}"))
 }
 
 fn validate_contours(contours: &[Contour]) -> Result<(), ArtifactError> {

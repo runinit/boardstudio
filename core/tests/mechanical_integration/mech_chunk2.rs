@@ -462,7 +462,7 @@ fn a_case_only_conflict_never_blocks_manufacturing_export() {
     let mut document = conflicting_pair_document();
     link_pair(&mut document);
 
-    let export = boardstudio_core::artifact::kicad::prepare_export(PrepareExportRequest {
+    let export = boardstudio_core::artifact::kicad::export(PrepareExportRequest {
         snapshot_token: "token".into(),
         expected_revision: document.revision,
         document: document.clone(),

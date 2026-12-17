@@ -3,43 +3,31 @@ use crate::hash::sha256_hex;
 
 mod edges;
 
-pub fn finish_export(request: FinishExportRequest) -> Result<ExportArtifact, ArtifactError> {
-    finish(request, false, false)
-}
-
-/// In-process finish for a plan that [`planning::prepare_export`] just built
-/// and validated: the plan moves by value through a shared render borrow, so
-/// re-validating it would only re-hash the same bytes. Results are still
-/// fully validated.
-pub(super) fn finish_export_trusted(
-    request: FinishExportRequest,
+pub(super) fn finish_export(
+    run: PreparedRun<'_>,
+    rendered: Vec<(String, Vec<ReservedNet>)>,
 ) -> Result<ExportArtifact, ArtifactError> {
-    finish(request, false, true)
+    finish(run, rendered, false)
 }
 
-pub fn finish_preview(request: FinishExportRequest) -> Result<PcbPreview, ArtifactError> {
-    finish_preview_inner(request, false)
-}
-
-/// In-process preview; see [`finish_export_trusted`] for why the plan check
-/// is skipped. The rendered board is still fully validated and parsed.
-pub(super) fn finish_preview_trusted(
-    request: FinishExportRequest,
+pub(super) fn finish_preview(
+    run: PreparedRun<'_>,
+    rendered: Vec<(String, Vec<ReservedNet>)>,
 ) -> Result<PcbPreview, ArtifactError> {
-    finish_preview_inner(request, true)
+    finish_preview_inner(run, rendered)
 }
 
 fn finish_preview_inner(
-    request: FinishExportRequest,
-    plan_trusted: bool,
+    run: PreparedRun<'_>,
+    rendered: Vec<(String, Vec<ReservedNet>)>,
 ) -> Result<PcbPreview, ArtifactError> {
-    let ExportTarget::Board { board_id } = &request.plan.target else {
+    let request = run.request;
+    let ExportTarget::Board { board_id } = &request.target else {
         return Err(validation("Preview requires a board"));
     };
-    let revision = request.plan.revision;
-    let support_diagnostics =
-        missing_module_support_diagnostics(&request.plan.captured_document, board_id);
-    let artifact = finish(request, true, plan_trusted)?;
+    let revision = request.document.revision;
+    let support_diagnostics = missing_module_support_diagnostics(&request.document, board_id);
+    let artifact = finish(run, rendered, true)?;
     let board = artifact
         .files
         .first()
@@ -99,50 +87,35 @@ fn courtyard_warning(definition: &PartDefinition, part: Option<&Part>) -> Option
 }
 
 fn finish(
-    request: FinishExportRequest,
+    run: PreparedRun<'_>,
+    rendered: Vec<(String, Vec<ReservedNet>)>,
     allow_incomplete_module_supports: bool,
-    plan_trusted: bool,
 ) -> Result<ExportArtifact, ArtifactError> {
-    let plan = request.plan;
-    if !plan_trusted {
-        validate_plan(&plan)?;
-    }
+    let request = run.request;
     if !allow_incomplete_module_supports {
-        planning::require_plan_qualification(&plan)?;
+        planning::require_plan_qualification(&request.document, &request.target)?;
     }
-    if request.results.len() != plan.jobs.len() {
+    if rendered.len() != run.jobs.len() {
         return Err(err(
-            ArtifactErrorCode::MismatchedResults,
+            ArtifactErrorCode::Internal,
             "Missing or extra Ergogen results",
         ));
     }
-    let mut completed: Vec<Vec<String>> = Vec::with_capacity(plan.jobs.len());
-    let mut current_nets = plan.reserved_nets.clone();
-    for (job, result) in plan.jobs.iter().zip(request.results.iter()) {
-        if result.snapshot_token != plan.snapshot_token || result.revision != plan.revision {
-            return Err(err(
-                ArtifactErrorCode::StaleResult,
-                "Ergogen result belongs to a stale export snapshot",
-            ));
-        }
-        if result.job_id != job.job_id {
-            return Err(err(
-                ArtifactErrorCode::MismatchedResults,
-                "Ergogen results are missing, duplicated, or reordered",
-            ));
-        }
-        validate_net_transition(&current_nets, &result.nets)?;
-        let forms = validate_generated_forms(&result.source, &result.nets)?;
-        if result.nets.len() != current_nets.len() {
-            current_nets = result.nets.clone();
+    let mut completed: Vec<Vec<String>> = Vec::with_capacity(run.jobs.len());
+    let mut current_nets = run.reserved_nets.clone();
+    for (source, result_nets) in &rendered {
+        validate_net_transition(&current_nets, result_nets)?;
+        let forms = validate_generated_forms(source, result_nets)?;
+        if result_nets.len() != current_nets.len() {
+            current_nets = result_nets.clone();
         }
         completed.push(forms);
     }
     let mut diagnostics = BTreeSet::new();
-    let (files, skipped_utilities) = match &plan.target {
+    let (files, skipped_utilities) = match &request.target {
         ExportTarget::Board { board_id } => (
             finish_board(
-                &plan,
+                &run,
                 board_id,
                 &completed,
                 &current_nets,
@@ -152,12 +125,12 @@ fn finish(
             Vec::new(),
         ),
         ExportTarget::StandaloneFootprints { definition_ids } => {
-            finish_standalone(&plan, definition_ids, &completed, &mut diagnostics)?
+            finish_standalone(&run, definition_ids, &completed, &mut diagnostics)?
         }
     };
     Ok(ExportArtifact {
-        snapshot_token: plan.snapshot_token,
-        revision: plan.revision,
+        snapshot_token: request.snapshot_token.clone(),
+        revision: request.document.revision,
         files,
         skipped_utilities,
         diagnostics: diagnostics.into_iter().collect(),
@@ -458,13 +431,14 @@ fn disambiguate_standalone_footprint(
 }
 
 fn finish_standalone(
-    plan: &ExportPlan,
+    run: &PreparedRun<'_>,
     definition_ids: &[String],
     results: &[Vec<String>],
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<(Vec<ArtifactFile>, Vec<String>), ArtifactError> {
-    let definitions = plan
-        .captured_document
+    let definitions = run
+        .request
+        .document
         .definitions
         .iter()
         .map(|definition| (definition.id.as_str(), definition))
@@ -486,12 +460,9 @@ fn finish_standalone(
     let mut result_index = 0;
     for (definition, output_name) in selected_definitions.iter().zip(output_names) {
         let content = if is_generated(definition) {
-            let forms = results.get(result_index).ok_or_else(|| {
-                err(
-                    ArtifactErrorCode::MismatchedResults,
-                    "Missing Ergogen result",
-                )
-            })?;
+            let forms = results
+                .get(result_index)
+                .ok_or_else(|| err(ArtifactErrorCode::Internal, "Missing Ergogen result"))?;
             result_index += 1;
             let footprints = forms
                 .iter()
@@ -524,7 +495,7 @@ fn finish_standalone(
                         &output_name,
                     )?,
                     definition,
-                    &plan.model_paths
+                    &run.request.model_paths
                 )?
             )
         } else if is_imported(definition) {
@@ -546,11 +517,11 @@ fn finish_standalone(
                         side: Side::Front,
                         pad_nets: BTreeMap::new(),
                         uuid_scope: format!("definition:{}", definition.id),
-                        model_forms: managed_model_forms(definition, &plan.model_paths)?,
+                        model_forms: managed_model_forms(definition, &run.request.model_paths)?,
                     },
                 )?,
                 definition,
-                &plan.model_paths,
+                &run.request.model_paths,
             )?
         } else {
             let geometry =
@@ -565,7 +536,7 @@ fn finish_standalone(
                         &format!("definition:{}", definition.id),
                         None,
                         &BTreeMap::new(),
-                        &plan.model_paths
+                        &run.request.model_paths
                     )?,
                     definition,
                     &output_name
@@ -643,19 +614,19 @@ impl PartEmitContext<'_> {
 }
 
 fn finish_board(
-    plan: &ExportPlan,
+    run: &PreparedRun<'_>,
     board_id: &str,
     results: &[Vec<String>],
     generated_nets: &[ReservedNet],
     allow_incomplete_module_supports: bool,
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<Vec<ArtifactFile>, ArtifactError> {
-    let doc = &plan.captured_document;
+    let doc = &run.request.document;
     let (board, parts, definitions) = board_and_maps(doc, board_id)?;
-    validate_contours(&plan.contours)?;
+    validate_contours(&run.request.contours)?;
     let nets = build_board_net_lookup(doc, board)?;
     let mut emitted = emit_board_parts(
-        plan,
+        run,
         board,
         &parts,
         &definitions,
@@ -677,7 +648,7 @@ fn finish_board(
         &emitted.traces,
         &emitted.vias,
     )?;
-    let edges = edges::edge_forms(&plan.contours, doc, board)?;
+    let edges = edges::edge_forms(&run.request.contours, doc, board)?;
     let net_forms = render_board_nets(doc, board, &nets.board_index, generated_nets)?;
     let content = format!(
         "(kicad_pcb (version {FILE_VERSION}) (generator \"BoardStudio\")\n  (general (thickness {}))\n  (paper \"A4\")\n  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user) (46 \"B.CrtYd\" user) (47 \"F.CrtYd\" user) (48 \"B.Fab\" user) (49 \"F.Fab\" user))\n  (net 0 \"\")\n  {}\n  {}\n  {}\n  {}\n  {}\n)\n",
@@ -712,7 +683,7 @@ fn build_board_net_lookup<'a>(
 }
 
 fn emit_board_parts(
-    plan: &ExportPlan,
+    run: &PreparedRun<'_>,
     board: &Board,
     parts: &HashMap<&str, &Part>,
     definitions: &HashMap<&str, &PartDefinition>,
@@ -720,7 +691,7 @@ fn emit_board_parts(
     nets: &BoardNetLookup<'_>,
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<BoardPartOutputs, ArtifactError> {
-    let doc = &plan.captured_document;
+    let doc = &run.request.document;
     let mut generated_result_index = 0;
     let mut out = BoardPartOutputs {
         footprints: Vec::new(),
@@ -732,7 +703,7 @@ fn emit_board_parts(
         document: doc,
         board,
         definitions,
-        model_paths: &plan.model_paths,
+        model_paths: &run.request.model_paths,
     };
     for part_id in &board.part_ids {
         let stored = parts

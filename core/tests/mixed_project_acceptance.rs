@@ -245,35 +245,7 @@ fn mixed_host_project_keeps_module_ownership_and_public_export_gates_together() 
             .unwrap()
             .contains("Physical encoder part identity")
     );
-    // Preview planning captures only host-owned and embedded footprints.
-    let plan = serde_json::to_value(
-        boardstudio_core::artifact::kicad::prepare_preview(
-            serde_json::from_value(export_request.clone()).unwrap(),
-        )
-        .expect("preview plan"),
-    )
-    .unwrap();
-    assert_eq!(plan["target"]["boardId"], "host");
-    assert!(
-        plan["capturedDocument"]["parts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|part| part["id"].as_str().unwrap().starts_with("embedded/")
-                || part["id"].as_str().unwrap().starts_with("matrix/"))
-    );
-    assert!(
-        plan["capturedDocument"]["moduleDefinitions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|definition| definition["id"] == "fixture-above")
-            .unwrap()["constituents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|part| part["reference"] == "TEST1")
-    );
+    // Preview still assembles host-owned and explicitly embedded footprints.
     let preview: Value = serde_json::from_str(&artifact_request(
         &json!({"id":"host-preview-finish","kind":"preview-pcb","request":export_request})
             .to_string(),

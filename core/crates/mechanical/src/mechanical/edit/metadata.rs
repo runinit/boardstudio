@@ -2,7 +2,7 @@
 
 use boardstudio_model::mechanical::change::{
     BatteryChange, GasketSupportChange, MechanicalChange, MechanicalDimension, MountChange,
-    MountCollection, OpeningChange, PartMountingChange, ProcessChange, ProfileChange,
+    MountCollection, OpeningChange, PartMountingChange, ProcessChange,
 };
 
 use crate::model::MechanicalFeatureKind;
@@ -234,19 +234,6 @@ pub(super) fn change_metadata(change: &MechanicalChange) -> ChangeMetadata {
                 ..effects(true, false)
             }
         }
-        MechanicalChange::Profile(profile) => ChangeMetadata {
-            // Changing the switch family rewrites the shared plate-to-PCB gap;
-            // every other profile edit is member-local.
-            pair_sync: match profile {
-                ProfileChange::SetSwitchFamily { .. } => SharedConstruction,
-                ProfileChange::AssignSwitch { .. }
-                | ProfileChange::AssignStabilizer { .. }
-                | ProfileChange::AssignImportedGeometry { .. }
-                | ProfileChange::Update(_)
-                | ProfileChange::Remove { .. } => PairSyncScope::None,
-            },
-            ..effects(true, true)
-        },
         MechanicalChange::PartMounting(mounting) => ChangeMetadata {
             initializes_closures: false,
             touches_parts_only: match mounting {

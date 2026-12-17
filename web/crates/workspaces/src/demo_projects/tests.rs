@@ -1624,23 +1624,6 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
         .find(|entry| entry.board_id == "demo-board")
         .map(|entry| entry.contours.clone())
         .unwrap_or_default();
-    let plan = boardstudio_core::artifact::kicad::prepare_export(PrepareExportRequest {
-        snapshot_token: "test".into(),
-        expected_revision: export_doc.revision,
-        document: export_doc.clone(),
-        target: ExportTarget::Board {
-            board_id: "demo-board".into(),
-        },
-        contours: contours.clone(),
-        model_paths: BTreeMap::new(),
-    })
-    .expect("kicad plan");
-    let planned_tabs = plan
-        .jobs
-        .iter()
-        .filter(|job| job.part.reference.starts_with("GT"))
-        .count();
-    assert_eq!(planned_tabs, 8, "the export plan carries eight tab jobs");
     // 3D model files are irrelevant here; stub each missing model path the
     // renderer reports until the export succeeds.
     let mut model_paths = BTreeMap::new();
