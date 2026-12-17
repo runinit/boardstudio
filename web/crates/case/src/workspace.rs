@@ -104,17 +104,23 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
 
 /// Project-scoped Case workspace state (selection, tree disclosure & feedback).
 /// Case and finding navigation share one target signal without synchronization effects.
+/// Reuses an existing provided state to avoid double provisioning.
 pub fn use_case_workspace_state() -> CaseWorkspaceState {
-    let state = use_case_workspace_state_signals();
+    let existing = try_use_context::<CaseWorkspaceState>();
+    let fallback = use_case_workspace_state_signals();
     let placement_draft = crate::case_viewport::use_placement_draft_controller();
     let preview = crate::parametric_preview::use_parametric_preview_controller();
-    use_context_provider(|| state);
-    use_context_provider(|| state.selection);
-    use_context_provider(|| state.selection.target);
-    use_context_provider(|| placement_draft);
-    crate::mechanical_settings::use_placement_view_provider(placement_draft);
-    use_context_provider(|| preview);
-    state
+    if let Some(state) = existing {
+        state
+    } else {
+        use_context_provider(|| fallback);
+        use_context_provider(|| fallback.selection);
+        use_context_provider(|| fallback.selection.target);
+        use_context_provider(|| placement_draft);
+        crate::mechanical_settings::use_placement_view_provider(placement_draft);
+        use_context_provider(|| preview);
+        fallback
+    }
 }
 
 impl CaseWorkspaceState {
@@ -165,10 +171,18 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let fallback_case_state = use_case_workspace_state_signals();
     let case_state = existing_case_state.unwrap_or(fallback_case_state);
     let selection = case_state.selection();
-    use_context_provider(|| case_state);
-    use_context_provider(|| selection);
-    let preview = crate::parametric_preview::use_parametric_preview_controller();
-    use_context_provider(|| preview);
+    let existing_preview =
+        try_use_context::<crate::parametric_preview::CaseParametricPreviewController>();
+    let fallback_preview = crate::parametric_preview::use_parametric_preview_controller();
+    let preview = existing_preview.unwrap_or(fallback_preview);
+    if existing_case_state.is_none() {
+        use_context_provider(|| case_state);
+        use_context_provider(|| selection);
+        use_context_provider(|| selection.target);
+    }
+    if existing_preview.is_none() {
+        use_context_provider(|| preview);
+    }
 
     let runtime = store.runtime();
     let scope = scope_slice.or_else(|| runtime.scope());
