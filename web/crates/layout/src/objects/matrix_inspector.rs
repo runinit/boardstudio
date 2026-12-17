@@ -179,7 +179,7 @@ pub fn MatrixInspector(
     use_hook(move || {
         spawn(async move {
             if let Ok(definitions) =
-                boardstudio_web_catalogue::bundled::load_matrix_templates(false).await
+                boardstudio_web_catalogue::bundled::load_matrix_templates(false)
             {
                 let _ = templates.try_write().map(|mut slot| *slot = definitions);
             }

@@ -689,7 +689,7 @@ fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
     let scope = runtime.scope().unwrap();
     let before = runtime.accepted_snapshot().unwrap();
     assert!(
-        block_on(crate::bundled_models::footprint_export_model_ids(
+        crate::bundled_models::footprint_export_model_ids(
             &before.document
         ))
         .unwrap()

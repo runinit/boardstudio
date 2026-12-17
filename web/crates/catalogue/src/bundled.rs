@@ -28,25 +28,25 @@ pub async fn prepare_physical_setup_resources(
 }
 
 /// Normalize a matrix-owned clone through the same built-in generator path used by Parts.
-pub async fn normalize_matrix_definition(
+pub fn normalize_matrix_definition(
     definition: boardstudio_model::model::PartDefinition,
 ) -> Result<boardstudio_model::model::PartDefinition, String> {
-    catalogue::normalize_matrix_definition(definition).await
+    catalogue::normalize_matrix_definition(definition)
 }
 
-pub async fn is_generator_source(source: String) -> Result<bool, String> {
-    catalogue::is_generator_source(source).await
+pub fn is_generator_source(source: &str) -> Result<bool, String> {
+    catalogue::is_generator_source(source)
 }
 
 /// Read the parameter descriptors from the built-in generators. The Parts catalogue remains
 /// the sole owner of module loading; PCB receives only the accepted package schema values.
-pub async fn generator_parameter_schema(
-    source: String,
+pub fn generator_parameter_schema(
+    source: &str,
 ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String> {
-    catalogue::generator_parameter_schema(&source).await
+    catalogue::generator_parameter_schema(source)
 }
 
-pub async fn load_matrix_templates(
+pub fn load_matrix_templates(
     reversible: bool,
 ) -> Result<Vec<boardstudio_model::model::PartDefinition>, String> {
     Ok((*catalogue::load_bundled_generators(reversible)?).clone())

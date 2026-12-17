@@ -527,11 +527,11 @@ pub fn preferred_label(definition: &PartDefinition) -> &str {
 
 /// Whether a source is a built-in generator. Definition IDs are project-owned identities and
 /// are not a reliable proxy for generator membership.
-pub async fn is_generator_source(source: String) -> Result<bool, String> {
-    Ok(generators::is_generator(&source))
+pub fn is_generator_source(source: &str) -> Result<bool, String> {
+    Ok(generators::is_generator(source))
 }
 
-pub async fn generator_parameter_schema(
+pub fn generator_parameter_schema(
     source: &str,
 ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String> {
     if !generators::is_generator(source) {
@@ -541,15 +541,13 @@ pub async fn generator_parameter_schema(
 }
 
 /// Normalize a matrix-owned generator clone with the built-in generators.
-pub async fn normalize_matrix_definition(
-    definition: PartDefinition,
-) -> Result<PartDefinition, String> {
-    normalize_generator_definition(definition).await
+pub fn normalize_matrix_definition(definition: PartDefinition) -> Result<PartDefinition, String> {
+    normalize_generator_definition(definition)
 }
 
 /// Normalize a transient Parts generator candidate through the same service used for
 /// construction. This does not edit the accepted document.
-pub async fn normalize_generator_definition(
+pub fn normalize_generator_definition(
     definition: PartDefinition,
 ) -> Result<PartDefinition, String> {
     let Some(generator) = definition.generator.as_ref() else {
@@ -736,7 +734,7 @@ mod generator_tests {
             .parameters
             .insert("include_keycap".into(), json!(true));
         generator.parameters.insert("side".into(), json!("B"));
-        let normalized = futures_lite_block_on(normalize_matrix_definition(matrix_switch))
+        let normalized = normalize_matrix_definition(matrix_switch)
             .expect("matrix definition clone normalizes");
         assert_eq!(
             normalized.id,

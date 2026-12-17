@@ -31,7 +31,7 @@ pub async fn build_zip(
         return Err("Add a component definition before exporting footprints.".into());
     }
 
-    let model_ids = crate::bundled_models::footprint_export_model_ids(document).await;
+    let model_ids = crate::bundled_models::footprint_export_model_ids(document);
     is_current()?;
     let model_ids = model_ids?;
     let model_files = load_model_files(document, store, &model_ids, &is_current).await;

@@ -136,7 +136,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
             let net_failure = net_failure.clone();
             spawn(async move {
                 let classified =
-                    boardstudio_web_catalogue::bundled::is_generator_source(generator_source).await;
+                    boardstudio_web_catalogue::bundled::is_generator_source(&generator_source);
                 if create {
                     create_pending.set(false);
                 }
@@ -204,7 +204,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
         .map(|generator| generator.source.clone());
     let ergogen_source = use_resource(use_reactive((&generator_source,), |(source,)| async move {
         match source {
-            Some(source) => boardstudio_web_catalogue::bundled::is_generator_source(source).await,
+            Some(source) => boardstudio_web_catalogue::bundled::is_generator_source(&source),
             None => Ok(false),
         }
     }));
@@ -400,7 +400,7 @@ fn PartInputSection(
     let schema = use_resource(use_reactive((&generator_source,), |(source,)| async move {
         match source {
             Some(source) => {
-                boardstudio_web_catalogue::bundled::generator_parameter_schema(source).await
+                boardstudio_web_catalogue::bundled::generator_parameter_schema(&source)
             }
             None => Ok(BTreeMap::new()),
         }

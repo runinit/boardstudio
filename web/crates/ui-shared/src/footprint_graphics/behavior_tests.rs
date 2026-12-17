@@ -50,36 +50,36 @@ fn non_generated_or_unknown_parts_have_no_generator_drawings() {
     manual.generator = None;
     for definition in [unknown, manual] {
         assert_eq!(
-            block_on(generator_drawings(definition, None, None)),
+            generator_drawings(definition, None, None)),
             Ok(None)
         );
     }
     assert_eq!(
-        block_on(generator_preview_defaults("nobody/unknown")),
+        generator_preview_defaults("nobody/unknown")),
         Ok(None)
     );
 }
 
 #[test]
 fn generator_drawings_are_rendered_once_per_parameter_set() {
-    let first = block_on(generator_drawings(generated_switch(), None, None))
+    let first = generator_drawings(generated_switch(), None, None))
         .unwrap()
         .expect("bundled generator renders");
     assert!(!first.is_empty());
-    let again = block_on(generator_drawings(generated_switch(), None, None))
+    let again = generator_drawings(generated_switch(), None, None))
         .unwrap()
         .unwrap();
     assert!(
         Rc::ptr_eq(&first, &again),
         "the second request is served from the cache"
     );
-    let with_keycap = block_on(generator_drawings(generated_switch(), None, Some(true)))
+    let with_keycap = generator_drawings(generated_switch(), None, Some(true)))
         .unwrap()
         .unwrap();
     assert!(
         !Rc::ptr_eq(&first, &with_keycap),
         "changed parameters render separately"
     );
-    let defaults = block_on(generator_preview_defaults(SWITCH_GENERATOR)).unwrap();
+    let defaults = generator_preview_defaults(SWITCH_GENERATOR)).unwrap();
     assert!(defaults.is_some());
 }

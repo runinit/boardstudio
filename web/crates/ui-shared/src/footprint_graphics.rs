@@ -328,7 +328,7 @@ thread_local! {
     static CACHE: RefCell<VecDeque<(String, Drawings)>> = const { RefCell::new(VecDeque::new()) };
 }
 
-pub async fn generator_preview_defaults(
+pub fn generator_preview_defaults(
     source: &str,
 ) -> Result<Option<GeneratorPreviewDefaults>, String> {
     if !boardstudio_core_kernel::generators::is_generator(source) {
@@ -408,7 +408,7 @@ pub fn generator_drawings_sync(
     Ok(Some(result))
 }
 
-pub async fn generator_drawings(
+pub fn generator_drawings(
     source_definition: PartDefinition,
     parameters: Option<BTreeMap<String, serde_json::Value>>,
     include_keycap: Option<bool>,

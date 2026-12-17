@@ -528,7 +528,7 @@ async fn prepare_placement(
                 &format!("placement-{mid}"),
             )?;
             for d in &mut defs {
-                *d = normalize_matrix_definition(d.clone()).await?;
+                *d = normalize_matrix_definition(d.clone())?;
             }
             (m, defs)
         }

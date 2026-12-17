@@ -216,7 +216,7 @@ pub(super) fn GeneratorQuickOptions(
         .map(|generator| generator.source.clone())
         .unwrap_or_default();
     let schema = use_resource(use_reactive((&source,), |(source,)| async move {
-        generator_parameter_schema(source).await
+        generator_parameter_schema(&source)
     }));
     let schema = schema.read().clone();
     let owner = make_owner(
@@ -245,7 +245,7 @@ pub(super) fn GeneratorQuickOptions(
             spawn(async move {
                 let changed = edits.keys().cloned().collect::<BTreeSet<_>>();
                 let result =
-                    prepare_generator_candidate(owner.base_definition.clone(), schema, edits).await;
+                    prepare_generator_candidate(owner.base_definition.clone(), schema, edits);
                 pending.set(false);
                 if !owner_is_current(
                     &owner,
@@ -393,8 +393,7 @@ mod tests {
                 })
             })
             .expect("EC11 generator");
-        let schema = generator_parameter_schema("ceoloide/rotary_encoder_ec11_ec12".into())
-            .await
+        let schema = generator_parameter_schema("ceoloide/rotary_encoder_ec11_ec12")
             .expect("schema");
         assert_eq!(
             current_value(encoder, &schema, "include_momentary_switch_pads"),
@@ -409,8 +408,7 @@ mod tests {
                     .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_plated")
             })
             .expect("plated hole generator");
-        let schema = generator_parameter_schema("ceoloide/mounting_hole_plated".into())
-            .await
+        let schema = generator_parameter_schema("ceoloide/mounting_hole_plated")
             .expect("schema");
         assert!(values_selected(hole, &schema, &[("drill", Number(2.2))]));
         assert!(!values_selected(hole, &schema, &[("drill", Number(3.2))]));

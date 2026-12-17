@@ -158,10 +158,10 @@ pub(super) fn begin_place_assembly_on_board(request: PlaceAssemblyRequest) {
                     .generator
                     .as_ref()
                     .map(|generator| generator.source.clone())
-                    && crate::bundled_models::is_generator_source(&source).await?
+                    && crate::bundled_models::is_generator_source(&source)?
                 {
                     *definition =
-                        super::super::normalize_matrix_definition(definition.clone()).await?;
+                        super::super::normalize_matrix_definition(definition.clone())?;
                 }
             }
             Ok::<_, String>(())
@@ -330,7 +330,7 @@ pub(super) fn begin_apply_assembly_to_matrix(request: ApplyAssemblyRequest) {
                 &operation_id.0.to_string(),
             )?;
             for definition in &mut definitions {
-                *definition = super::super::normalize_matrix_definition(definition.clone()).await?;
+                *definition = super::super::normalize_matrix_definition(definition.clone())?;
             }
             Ok::<_, String>((matrix, definitions))
         }

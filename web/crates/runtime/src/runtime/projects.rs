@@ -387,7 +387,7 @@ impl Runtime {
         guard()?;
         let mut bundled_bytes = Vec::new();
         if embed_used_models {
-            let generated_ids = crate::bundled_models::generated_model_ids(document).await?;
+            let generated_ids = crate::bundled_models::generated_model_ids(document)?;
             guard()?;
             let existing_ids = document
                 .assets
