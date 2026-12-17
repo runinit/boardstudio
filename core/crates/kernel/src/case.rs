@@ -23,6 +23,7 @@ use i_overlay::mesh::{
 };
 use std::f64::consts::PI;
 
+pub mod band_sweep;
 pub mod readers;
 
 const SCALE: f64 = 1_000.0;

@@ -1,5 +1,6 @@
+pub(super) use super::profile_bounds;
 use super::{ARC_CHORD_ERROR, ZRange};
-use crate::geometry2d::{FloatPath, aabbs_overlap, iter_bounds};
+use crate::geometry2d::{FloatPath, aabbs_overlap};
 use crate::model::Vec2;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -17,16 +18,6 @@ pub(super) struct MovingBody {
     pub(super) coarsened: bool,
     /// Original profile for exact re-verification; kept only when `coarsened`.
     pub(super) exact_source: Option<Vec<FloatPath>>,
-}
-
-pub(super) fn profile_bounds(profile: &[FloatPath]) -> Option<(Vec2, Vec2)> {
-    let mut points = profile
-        .iter()
-        .flatten()
-        .map(|&[x, y]| Vec2 { x, y })
-        .peekable();
-    points.peek()?;
-    Some(iter_bounds(points))
 }
 
 fn offset_convex_rectangle(ring: &FloatPath, tolerance: f64) -> Option<FloatPath> {
