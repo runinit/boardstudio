@@ -25,7 +25,7 @@ pub(super) type Observer = (ResizeObserver, Closure<dyn FnMut()>);
 pub(super) type Frame = Closure<dyn FnMut()>;
 pub(super) type SavedScene = (Value, SceneMeshBuffers, u64);
 
-pub(super) const PACKETS: [&str; 4] = ["setScene", "setState", "setHandles", "setLivePreview"];
+pub(super) const PACKETS: [&str; 3] = ["setState", "setHandles", "setLivePreview"];
 
 pub(super) struct Listener(
     pub(super) EventTarget,
@@ -47,10 +47,10 @@ pub(super) struct Canvas {
     pub(super) constructor: Function,
     pub(super) renderer: RefCell<JsValue>,
     pub(super) status: RefCell<Status>,
-    // Rebuild typed scene packets from Rust on context restoration. Slot zero
-    // keeps legacy meshless submissions, followed by state, handles and preview.
+    // Rebuild typed scene packets from Rust on context restoration; the
+    // remaining replay packets are state, handles and live preview.
     pub(super) saved_scene_source: RefCell<Option<SavedScene>>,
-    pub(super) packets: RefCell<[Option<JsValue>; 4]>,
+    pub(super) packets: RefCell<[Option<JsValue>; 3]>,
     pub(super) scene_base_valid: Cell<bool>,
     // Last live-preview `proxies` array sent this gesture, re-attached to the
     // saved replay packet when pose-only wire frames omit it (renderer retains
@@ -734,12 +734,12 @@ pub(super) fn body_patch_packet(
 
 fn build_single_scene_packet(
     input: &Value,
-    meshes: Option<&SceneMeshBuffers>,
+    meshes: &SceneMeshBuffers,
     revision: u64,
     retained_models: &[bool],
 ) -> Result<Object, String> {
     let js = json_to_js(input)?;
-    let packet = if let Some(base) = meshes.and_then(|meshes| meshes.base_scene.as_ref()) {
+    let packet = if let Some(base) = meshes.base_scene.as_ref() {
         let base = base.object()?;
         let input = js
             .dyn_ref::<Object>()
@@ -752,22 +752,18 @@ fn build_single_scene_packet(
     } else {
         stamp_scene(&js, revision).map_err(js_error)?
     };
-    if let Some(meshes) = meshes {
-        attach_mesh_buffers(&packet, meshes, retained_models).map_err(js_error)?;
-    }
+    attach_mesh_buffers(&packet, meshes, retained_models).map_err(js_error)?;
     Ok(packet)
 }
 
 pub(super) fn scene_packet(
     input: &Value,
-    meshes: Option<&SceneMeshBuffers>,
+    meshes: &SceneMeshBuffers,
     revision: u64,
     retained_models: &[bool],
 ) -> Result<JsValue, String> {
     let packet = build_single_scene_packet(input, meshes, revision, retained_models)?;
-    if let Some(meshes) = meshes
-        && !meshes.halves.is_empty()
-    {
+    if !meshes.halves.is_empty() {
         let input_halves = input
             .get("halves")
             .and_then(Value::as_array)
@@ -777,8 +773,7 @@ pub(super) fn scene_packet(
         for (idx, half) in meshes.halves.iter().enumerate() {
             let empty_obj = Value::Object(serde_json::Map::new());
             let half_input = input_halves.get(idx).unwrap_or(&empty_obj);
-            let half_packet =
-                build_single_scene_packet(half_input, Some(&half.meshes), revision, &[])?;
+            let half_packet = build_single_scene_packet(half_input, &half.meshes, revision, &[])?;
             Reflect::set(
                 &half_packet,
                 &"halfId".into(),
@@ -1161,7 +1156,7 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packet = scene_packet(&serde_json::json!({}), &buffers, 7, &[]).unwrap();
         let templates = prop(&packet, "meshTemplates").dyn_into::<Array>().unwrap();
         assert_eq!(templates.length(), 1);
         let tpl = templates.get(0);
@@ -1244,7 +1239,7 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packet = scene_packet(&serde_json::json!({}), &buffers, 7, &[]).unwrap();
         // Edge-carrying instances never pack, even as a pair.
         assert!(prop(&packet, "packedTemplateBodies").is_undefined());
         let bodies = prop(&packet, "bodies").dyn_into::<Array>().unwrap();
@@ -1308,7 +1303,7 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packet = scene_packet(&serde_json::json!({}), &buffers, 7, &[]).unwrap();
         let packed = prop(&packet, "packedTemplateBodies");
         assert_eq!(prop(&packed, "count").as_f64(), Some(3.0));
         assert_eq!(u32s(&packed, "slots"), [0, 2, 3]);
@@ -1353,7 +1348,7 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packet = scene_packet(&serde_json::json!({}), &buffers, 7, &[]).unwrap();
         assert!(prop(&packet, "packedTemplateBodies").is_undefined());
         let bodies = prop(&packet, "bodies").dyn_into::<Array>().unwrap();
         assert_eq!(bodies.length(), 2);
@@ -1372,7 +1367,7 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packet = scene_packet(&serde_json::json!({}), &buffers, 7, &[]).unwrap();
         let packed = prop(&packet, "packedTemplateBodies");
         assert_eq!(prop(&packed, "count").as_f64(), Some(2.0));
         assert_eq!(u32s(&packed, "slots"), [0, 1]);
@@ -1398,7 +1393,7 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packet = scene_packet(&serde_json::json!({}), &buffers, 7, &[]).unwrap();
         assert!(prop(&packet, "packedTemplateBodies").is_undefined());
         assert_eq!(
             prop(&packet, "bodies")
@@ -1419,7 +1414,7 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(&serde_json::json!({}), Some(&buffers), 7, &[]).unwrap();
+        let packet = scene_packet(&serde_json::json!({}), &buffers, 7, &[]).unwrap();
         assert!(prop(&packet, "packedTemplateBodies").is_undefined());
         assert_eq!(
             prop(&packet, "bodies")
@@ -1442,13 +1437,8 @@ mod tests {
             ],
             ..SceneMeshBuffers::default()
         };
-        let packet = scene_packet(
-            &serde_json::json!({}),
-            Some(&buffers),
-            7,
-            &[true, false, false],
-        )
-        .unwrap();
+        let packet =
+            scene_packet(&serde_json::json!({}), &buffers, 7, &[true, false, false]).unwrap();
         let packed = prop(&packet, "packedTemplateModels");
         assert_eq!(u32s(&packed, "slots"), [1, 2]);
         assert_eq!(prop(&packed, "ids").as_string(), Some("p1\0p2".into()));

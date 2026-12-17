@@ -24,7 +24,7 @@ pub use backend::*;
 /// Scene payload and warm-pool matching metadata for [`RendererPageHost::acquire_pooled_with_meshes`].
 pub struct PooledSceneRequest<'a> {
     pub input: serde_json::Value,
-    pub meshes: Option<&'a SceneMeshBuffers>,
+    pub meshes: &'a SceneMeshBuffers,
     pub sequence: u64,
     pub scene_key: Option<String>,
     pub case_scene: Option<CaseCanvasScene<'a>>,

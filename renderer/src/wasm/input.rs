@@ -22,12 +22,9 @@ pub(super) struct SceneInput {
     pub(super) legend_atlas: Option<LegendAtlasInput>,
     pub(super) legend_decals: Option<LegendDecalsInput>,
     pub(super) assembly_roles: std::collections::HashMap<String, String>,
-    #[serde(default)]
     pub(super) half_id: String,
-    #[serde(default, deserialize_with = "optional_float_buffer")]
+    #[serde(deserialize_with = "optional_float_buffer")]
     pub(super) transform: Option<Vec<f32>>,
-    #[serde(default)]
-    pub(super) mirrored: bool,
     pub(super) halves: Vec<SceneInput>,
 }
 

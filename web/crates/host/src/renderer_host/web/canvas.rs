@@ -267,20 +267,14 @@ impl Canvas {
     fn replay(&self, canvas: &HtmlCanvasElement, next: &JsValue) -> Result<(), JsValue> {
         let saved = self.saved_scene_source.borrow();
         let packets = self.packets.borrow();
-        let scene = if let Some((input, meshes, revision)) = saved.as_ref() {
-            Some(
-                scene_packet(input, Some(meshes), *revision, &[])
-                    .map_err(|error| JsValue::from_str(&error))?,
-            )
-        } else {
-            packets[0].clone()
-        };
-        if let Some(scene) = scene
-            && call(next, PACKETS[0], &[scene])?.as_bool() != Some(true)
-        {
-            return Err("Renderer rejected its restored scene".into());
+        if let Some((input, meshes, revision)) = saved.as_ref() {
+            let scene = scene_packet(input, meshes, *revision, &[])
+                .map_err(|error| JsValue::from_str(&error))?;
+            if call(next, "setScene", &[scene])?.as_bool() != Some(true) {
+                return Err("Renderer rejected its restored scene".into());
+            }
         }
-        for (name, packet) in PACKETS[1..].iter().zip(&packets[1..]) {
+        for (name, packet) in PACKETS.iter().zip(&*packets) {
             if let Some(packet) = packet {
                 call(next, name, std::slice::from_ref(packet))?;
             }
@@ -431,7 +425,7 @@ mod tests {
         assert!(
             host.submit_scene_with_meshes_keyed(
                 serde_json::json!({"boardStyle": "pcb"}),
-                Some(&meshes),
+                &meshes,
                 1,
                 None,
                 None,

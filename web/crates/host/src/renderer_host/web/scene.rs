@@ -35,14 +35,10 @@ impl RendererPageHost {
             .flatten()
     }
 
-    pub fn submit_scene(&self, input: serde_json::Value, sequence: u64) -> Result<bool, String> {
-        self.submit_scene_with_meshes_keyed(input, None, sequence, None, None)
-    }
-
     pub fn submit_scene_with_meshes_keyed(
         &self,
         input: serde_json::Value,
-        meshes: Option<&SceneMeshBuffers>,
+        meshes: &SceneMeshBuffers,
         sequence: u64,
         scene_key: Option<String>,
         case_scene: Option<CaseCanvasScene<'_>>,
@@ -68,9 +64,8 @@ impl RendererPageHost {
             let saved = c.saved_scene_source.borrow();
             saved
                 .as_ref()
-                .zip(meshes)
-                .and_then(|((old_input, old_meshes, _), next)| {
-                    BodyPatch::plan(old_input, old_meshes, &input, next)
+                .and_then(|(old_input, old_meshes, _)| {
+                    BodyPatch::plan(old_input, old_meshes, &input, meshes)
                 })
                 .and_then(|delta| body_patch_packet(&input, delta, renderer_sequence).ok())
         } else {
@@ -87,9 +82,8 @@ impl RendererPageHost {
                 let saved = c.saved_scene_source.borrow();
                 saved
                     .as_ref()
-                    .zip(meshes)
-                    .and_then(|((old_input, old_meshes, revision), next)| {
-                        retained_models(old_input, old_meshes, &input, next)
+                    .and_then(|(old_input, old_meshes, revision)| {
+                        retained_models(old_input, old_meshes, &input, meshes)
                             .and_then(|retained| {
                                 scene_packet(&input, meshes, renderer_sequence, &retained).ok()
                             })
@@ -105,7 +99,6 @@ impl RendererPageHost {
             )
             .is_ok_and(|reply| reply.as_bool() == Some(true))
         });
-        let mut full_packet = None;
         let accepted = if patched || retained {
             true
         } else {
@@ -113,9 +106,7 @@ impl RendererPageHost {
                 let _span = PerfSpan::new("bs:scene_packet");
                 scene_packet(&input, meshes, renderer_sequence, &[])?
             };
-            let reply = self.call("setScene", std::slice::from_ref(&packet))?;
-            full_packet = Some(packet);
-            reply
+            self.call("setScene", std::slice::from_ref(&packet))?
                 .as_bool()
                 .ok_or("Renderer setScene returned no scene acceptance result")?
         };
@@ -125,14 +116,9 @@ impl RendererPageHost {
             c.case_pcb_ready
                 .set(case_scene.is_some_and(|case| case.pcb_ready));
             c.scene_base_valid.set(true);
-            *c.saved_scene_source.borrow_mut() =
-                meshes.map(|meshes| (input, meshes.clone(), renderer_sequence));
+            *c.saved_scene_source.borrow_mut() = Some((input, meshes.clone(), renderer_sequence));
             // Scene acceptance returns live objects to their authored placement.
-            {
-                let mut packets = c.packets.borrow_mut();
-                packets[0] = full_packet.filter(|_| meshes.is_none());
-                packets[3] = None;
-            }
+            c.packets.borrow_mut()[2] = None;
             clear_live_proxies(c);
             let count = c.scene_submissions.get().saturating_add(1);
             c.scene_submissions.set(count);
@@ -162,7 +148,7 @@ impl RendererPageHost {
         let js_state = json_to_js(&state)?;
         self.call("setState", std::slice::from_ref(&js_state))?;
         *self.canvas.last_display_state.borrow_mut() = Some(state);
-        self.canvas.save(1, js_state)
+        self.canvas.save(0, js_state)
     }
 
     /// Toggle the renderer's interactive-camera mode. While active the renderer
@@ -188,7 +174,7 @@ impl RendererPageHost {
     pub fn set_handles(&self, handles: serde_json::Value) -> Result<(), String> {
         let handles = json_to_js(&handles)?;
         self.call("setHandles", std::slice::from_ref(&handles))?;
-        self.canvas.save(2, handles)
+        self.canvas.save(1, handles)
     }
 
     /// Pose the accepted scene for one live drag frame, or (`None`) return it to
@@ -197,7 +183,7 @@ impl RendererPageHost {
     pub fn set_live_preview(&self, preview: Option<&LivePreviewBuffers>) -> Result<(), String> {
         let Some(preview) = preview else {
             self.call("setLivePreview", &[JsValue::NULL])?;
-            self.canvas.packets.borrow_mut()[3] = None;
+            self.canvas.packets.borrow_mut()[2] = None;
             clear_live_proxies(&self.canvas);
             return self.canvas.schedule().map_err(js_error);
         };
@@ -316,7 +302,7 @@ impl RendererPageHost {
             } else {
                 wire
             };
-        self.canvas.save(3, saved)
+        self.canvas.save(2, saved)
     }
 
     pub fn orbit(&self, x: f64, y: f64) -> Result<(), String> {
