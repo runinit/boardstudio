@@ -951,7 +951,7 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
             migrated = []
             if "boardstudio-web-host" in selection.packages:
                 migrated += [
-                    "web/src/page_suite_tests/boundary_parity_tests.rs",
+                    "web/src/page_suite_tests/constraint_depth_tests.rs",
                     "web/src/page_suite_tests/storage_lifetime_tests.rs",
                     "web/src/page_suite_tests/renderer_host_tests.rs",
                 ]

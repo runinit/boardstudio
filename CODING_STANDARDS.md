@@ -19,7 +19,7 @@ file holds the judgement calls that no check can make.
   helpers (`close()`) mask float reassociation, pin a non-axis angle (`30°`/`37°`) and non-zero
   origin with `assert_eq!` or `.to_bits()` *before* extracting or consolidating math helpers.
 - **Say why a pinned contract is pinned.** Any variant, flag, `debug-assertions` exception
-  (`dioxus-cli-config`), or branch kept for a golden fixture (`core/tests/fixtures/boundary/transcript.json`)
+  (`dioxus-cli-config`), or branch kept for a golden fixture (`core/tests/parity_transfer.rs`)
   or runtime invariant carries a comment naming it so later cleanup does not undo it. Never delete
   invariant or "why" comments to pad LOC reductions (`check_reduction.py` excludes comments/blank lines).
 - **Audit the full corpus before writing custom parsers or workarounds.** Before extending a custom

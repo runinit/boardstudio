@@ -1341,7 +1341,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
 @media (max-width: 960px) {
   .dock-inspector [data-slot="collapsible-trigger"],
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-  :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
+  :is(.od-option-pills) button,
   .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]) {
     min-height: var(--control-touch);
   }
@@ -2170,7 +2170,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
     height: var(--control-touch);
     min-height: var(--control-touch);
   }
-  .objects-add-btn,
   .objects-group-select [data-slot="select-trigger"],
   .objects-tree-disclosure,
   .objects-tree-item,
@@ -2182,7 +2181,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .od-swatch,
   .dock-inspector [data-slot="collapsible-trigger"],
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-  :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
+  :is(.od-option-pills) button,
   .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]),
   .workspace-save-trigger[data-slot],
   .dock-pane .od-catalog-footer [data-slot="button"]:not(.rounded-full),
@@ -2266,24 +2265,22 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   @media (hover: hover) and (pointer: fine) {
     :is(
       .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-      :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
+      :is(.od-option-pills) button,
       .od-pin-row [data-slot="toggle-group-item"],
       [data-slot="toggle-group"] [data-slot="toggle-group-item"],
       .workspace-panel-footer #m1-tab-Export[data-slot="button"],
-      .od-stepper button,
-      .objects-add-btn
+      .od-stepper button
     ) {
       transition: transform 100ms cubic-bezier(.22, 1, .36, 1);
       touch-action: manipulation;
     }
     :is(
       .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-      :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
+      :is(.od-option-pills) button,
       .od-pin-row [data-slot="toggle-group-item"],
       [data-slot="toggle-group"] [data-slot="toggle-group-item"],
       .workspace-panel-footer #m1-tab-Export[data-slot="button"],
-      .od-stepper button,
-      .objects-add-btn
+      .od-stepper button
     ):active:not(:focus-visible):not(:disabled) {
       transform: scale(.98);
       transition-duration: 0ms;
@@ -3005,7 +3002,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .project-card:hover {
     transform: none;
   }
-  .project-card, .project-card-actions, .workspace-panel-track, .workspace-seg-indicator, .workspace-panel-column[data-panel-enter], .od-progress i, .panel-resize-handle::before, .od-choice-row :is(button, [data-slot="toggle-group-item"]), :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button, .od-pin-row [data-slot="toggle-group-item"], [data-slot="toggle-group"] [data-slot="toggle-group-item"], .workspace-panel-footer #m1-tab-Export[data-slot="button"], .od-stepper button, .objects-add-btn {
+  .project-card, .project-card-actions, .workspace-panel-track, .workspace-seg-indicator, .workspace-panel-column[data-panel-enter], .od-progress i, .panel-resize-handle::before, .od-choice-row :is(button, [data-slot="toggle-group-item"]), :is(.od-option-pills) button, .od-pin-row [data-slot="toggle-group-item"], [data-slot="toggle-group"] [data-slot="toggle-group-item"], .workspace-panel-footer #m1-tab-Export[data-slot="button"], .od-stepper button {
     transition: none;
     animation: none;
   }

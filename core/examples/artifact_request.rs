@@ -5,6 +5,11 @@ use boardstudio_core::model::{
 use serde_json::{Value, json};
 use std::io::{self, BufRead};
 
+fn parse_error_reply(id: &str, message: String) -> String {
+    serde_json::to_string(&json!({"kind": "error", "id": id, "error": {"code": "parseError", "message": message, "diagnostics": []}}))
+        .unwrap()
+}
+
 fn error_reply(id: &str, error: ArtifactError) -> String {
     serde_json::to_string(&json!({"kind": "error", "id": id, "error": error})).unwrap()
 }
@@ -50,15 +55,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "extract-mechanical" => {
                 let source = value.get("source").and_then(Value::as_str).unwrap_or("");
-                let mappings: Vec<MechanicalPurposeMapping> = value
-                    .get("mappings")
-                    .cloned()
-                    .and_then(|raw| serde_json::from_value(raw).ok())
-                    .unwrap_or_default();
-                let max_deviation_mm = value
-                    .get("maxDeviationMm")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
+                let mappings: Vec<MechanicalPurposeMapping> = match value.get("mappings") {
+                    Some(raw) => match serde_json::from_value(raw.clone()) {
+                        Ok(mappings) => mappings,
+                        Err(error) => {
+                            println!("{}", parse_error_reply(&id, error.to_string()));
+                            continue;
+                        }
+                    },
+                    None => Vec::new(),
+                };
+                let max_deviation_mm = match value.get("maxDeviationMm").and_then(Value::as_f64) {
+                    Some(value) => value,
+                    None => {
+                        println!(
+                            "{}",
+                            parse_error_reply(&id, "missing or invalid maxDeviationMm".into())
+                        );
+                        continue;
+                    }
+                };
                 match artifact::extract_mechanical(source, &mappings, max_deviation_mm) {
                     Ok(result) => serde_json::to_string(&json!({
                         "kind": "extract-mechanical",
@@ -87,10 +103,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                let repair: Option<ModuleCircuitRepair> = value
-                    .get("repair")
-                    .cloned()
-                    .and_then(|raw| serde_json::from_value(raw).ok());
+                let repair: Option<ModuleCircuitRepair> = match value.get("repair") {
+                    None | Some(Value::Null) => None,
+                    Some(raw) => match serde_json::from_value(raw.clone()) {
+                        Ok(repair) => Some(repair),
+                        Err(error) => {
+                            println!("{}", parse_error_reply(&id, error.to_string()));
+                            continue;
+                        }
+                    },
+                };
                 match provenance_value
                     .and_then(|raw| serde_json::from_value::<HardwareSource>(raw).ok())
                 {

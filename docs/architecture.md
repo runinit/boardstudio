@@ -11,7 +11,7 @@ presentation calls typed methods and reads accepted state.
 
 | Location | Responsibility |
 | --- | --- |
-| `core/` (`boardstudio_core`) | Facade for split core crates, shared integration fixtures, and JSON wire boundary tooling behind `wire-json` |
+| `core/` (`boardstudio_core`) | Facade for split core crates and shared integration fixtures |
 | `core/crates/model/` | Canonical format-10 `ProjectDoc`, document-format admission, operations and wire types |
 | `core/crates/kernel/` | Geometry, matrix and outline resolution |
 | `core/crates/kicad-source/` | KiCad source handling |
@@ -88,10 +88,11 @@ Production builds of the page and runtime depend directly on split core
 crates. The page uses `boardstudio-model`, and runtime uses
 `boardstudio-core-artifact` and `boardstudio-core-engine` directly. The page
 suite uses the `boardstudio_core` facade as a dev dependency. The `wire-json`
-feature gates the JSON request/reply entry points (`CoreEngine::request` and
-`boardstudio_core_artifact::artifact::request`) for test and importer tooling,
-while portable `.bsproj` archive packing/unpacking continues to pass JSON
-metadata through `boardstudio_core_engine::archive::request` unconditionally.
+feature now only enables serde derives used by the `artifact_request` example
+and tests; production code calls typed entry points (`CoreEngine` methods and
+`boardstudio_core_artifact::artifact::*`) directly, and portable `.bsproj`
+archive packing/unpacking uses the typed
+`boardstudio_core_engine::archive::{pack_project, pack_files, unpack_project}`.
 
 `Runtime` (`web/crates/runtime/src/runtime.rs`) wraps a real `Session` with
 direct typed entry points (`commit`, `undo`, `redo`,

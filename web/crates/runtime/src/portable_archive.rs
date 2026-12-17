@@ -112,11 +112,6 @@ pub fn prepare_archive(
     })
 }
 
-/// Resolves all directly persisted bundled references plus the generated
-/// references collected from the generators' authoritative model asset IDs.
-/// Generated IDs already owned by the document use its local assets; other
-/// generated IDs are validated strictly. Saved metadata keeps
-/// React's behavior of including only IDs present in its bundled catalogue.
 pub fn pack_prepared(prepared: &PreparedArchive) -> Result<Vec<u8>, String> {
     archive::pack_project(
         &prepared.project_json,
@@ -130,6 +125,11 @@ pub fn unpack_prepared(bytes: &[u8]) -> Result<archive::UnpackedProject, String>
     archive::unpack_project(bytes)
 }
 
+/// Resolves all directly persisted bundled references plus the generated
+/// references collected from the generators' authoritative model asset IDs.
+/// Generated IDs already owned by the document use its local assets; other
+/// generated IDs are validated strictly. Saved metadata keeps
+/// React's behavior of including only IDs present in its bundled catalogue.
 pub fn referenced_models(
     document: &ProjectDoc,
     generated_ids: impl IntoIterator<Item = String>,

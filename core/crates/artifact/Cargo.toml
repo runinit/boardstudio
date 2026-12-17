@@ -7,8 +7,8 @@ license = "MIT OR Apache-2.0"
 description = "BoardStudio Core stateless artifact operations: KiCad generation, module import and mechanical plates."
 
 [features]
-# JSON wire codecs (`artifact::request`, artifact-only serde) are test-only entry
-# points; production callers use the typed `artifact::handle` path.
+# The `wire-json` feature enables serde derives for the `artifact_request`
+# example and tests; production callers use typed `artifact::*` functions.
 wire-json = ["boardstudio-model/wire-json"]
 
 [dependencies]

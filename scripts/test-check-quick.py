@@ -163,7 +163,7 @@ exit "${EXIT_CODE:-0}"
         plan = self.plan(["web/crates/host/src/host/storage.rs"])
         runner = [command for command in plan["browser"] if "run-wasm-tests.py" in " ".join(command)]
         self.assertEqual(len(runner), 1)
-        for migrated in ("web/src/page_suite_tests/boundary_parity_tests.rs",
+        for migrated in ("web/src/page_suite_tests/constraint_depth_tests.rs",
                          "web/src/page_suite_tests/storage_lifetime_tests.rs",
                          "web/src/page_suite_tests/renderer_host_tests.rs"):
             self.assertIn(migrated, runner[0])
