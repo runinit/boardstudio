@@ -318,12 +318,12 @@ fn generation_progress_rerenders_the_workspace_only_when_busy_flips() {
     dom.render_immediate_to_vec();
     assert_eq!(renders.0.get(), idle + 1, "Idle -> Preparing flips busy");
 
-    status.set(GenerationStatus::Running { job_id });
+    status.set(GenerationStatus::Preparing { job_id: JobId(2) });
     dom.render_immediate_to_vec();
     assert_eq!(
         renders.0.get(),
         idle + 1,
-        "Preparing -> Running keeps busy and must not re-render the workspace"
+        "Preparing -> Preparing keeps busy and must not re-render the workspace"
     );
 
     status.set(GenerationStatus::Ready {
@@ -331,7 +331,7 @@ fn generation_progress_rerenders_the_workspace_only_when_busy_flips() {
         exact: true,
     });
     dom.render_immediate_to_vec();
-    assert_eq!(renders.0.get(), idle + 2, "Running -> Ready clears busy");
+    assert_eq!(renders.0.get(), idle + 2, "Preparing -> Ready clears busy");
 }
 
 type DebounceActions = (Signal<AutomaticCaseGeneration>, Callback<()>);

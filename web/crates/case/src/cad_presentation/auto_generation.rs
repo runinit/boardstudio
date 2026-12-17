@@ -61,10 +61,7 @@ pub(super) fn start_automatic_generation(
                 revision: owner.revision,
             })
             && accepted_matches_owner(model.accepted.as_ref(), &owner);
-        let busy = matches!(
-            model.generation,
-            GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
-        );
+        let busy = matches!(model.generation, GenerationStatus::Preparing { .. });
         (saved_owner, busy)
     });
     let eligible = saved_owner && runtime.scope().as_ref() == Some(&owner.scope);

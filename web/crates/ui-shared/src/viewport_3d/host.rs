@@ -1698,12 +1698,8 @@ mod host_tests {
         runtime.open_project(doc).unwrap();
         let accepted = runtime.model().accepted.unwrap();
         let scope = runtime.scope().unwrap();
-        block_on(runtime.prepare_native_case_preview(
-            scope.clone(),
-            accepted.token,
-            accepted.document.revision,
-        ))
-        .unwrap();
+        let key = runtime.native_case_preview_key().unwrap();
+        block_on(runtime.prepare_native_case_preview_for_key(key)).unwrap();
         let preview = runtime.native_case_preview().unwrap();
 
         // A retained preview keeps its producing `scope_epoch`; `view()` rebinds

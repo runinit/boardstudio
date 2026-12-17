@@ -157,7 +157,6 @@ fn terminal_report(outcome: TerminalOutcome, export: Option<&ExportKind>) -> Opt
             false,
             !matches!(export, Some(ExportKind::BoardOutline { .. })),
         ),
-        TerminalOutcome::Closed => ("Editor closed.".into(), false, false),
         TerminalOutcome::Superseded => return None,
     };
     Some(RuntimeReport {
@@ -827,7 +826,7 @@ impl Runtime {
             notify(dirty);
         }
     }
-    pub fn cancel_native_case_preview(&self) {
+    pub(crate) fn cancel_native_case_preview(&self) {
         self.previews.cancel_native_case_preview(&self.workers);
     }
 

@@ -183,15 +183,11 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
                 }
         })
     })();
-    // Memoized so Preparing -> Running (and `AutomaticCaseGeneration` writes that
+    // Memoized so Preparing writes (and `AutomaticCaseGeneration` writes that
     // leave `enabled` unchanged) never re-render the whole Case workspace.
     let generation_status = store.generation;
-    let generation_busy = use_memo(move || {
-        matches!(
-            generation_status(),
-            GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
-        )
-    })();
+    let generation_busy =
+        use_memo(move || matches!(generation_status(), GenerationStatus::Preparing { .. }))();
     let current_scope = (store.scope)();
     let snapshot_meta = (store.snapshot_meta)();
     let generation_ready = generation_ready && saved;

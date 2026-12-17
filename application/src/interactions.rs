@@ -1186,17 +1186,6 @@ fn board_candidates<'a>(document: &'a ProjectDoc, board_id: &str) -> Option<Vec<
     )
 }
 
-/// Snap against only parts owned by the selected board.
-pub fn snap_part_in_board(
-    document: &ProjectDoc,
-    board_id: &str,
-    moving: &Part,
-    tolerance: f64,
-    gap: Option<f64>,
-) -> Option<SnapGuide> {
-    snap_part_in_board_with_contours(document, board_id, moving, tolerance, gap, None)
-}
-
 /// Snap against parts owned by the selected board and optional board outline contours.
 pub fn snap_part_in_board_with_contours(
     document: &ProjectDoc,
@@ -1344,16 +1333,6 @@ pub struct DragSnapOptions<'a> {
     pub alt: bool,
     pub pixels_per_world: Option<f64>,
     pub state: &'a mut MagneticSnapState,
-}
-
-/// Apply Layout's drag-relative grid and magnetic geometry snapping to a pointer sample.
-pub fn normalize_drag(
-    document: &ProjectDoc,
-    start: &[Position],
-    raw: Vec<Position>,
-    options: DragSnapOptions<'_>,
-) -> (Vec<Position>, Option<SnapGuide>) {
-    normalize_drag_with_contours(document, start, raw, options, None)
 }
 
 /// Apply drag-relative grid and magnetic geometry snapping with optional board outline contours.

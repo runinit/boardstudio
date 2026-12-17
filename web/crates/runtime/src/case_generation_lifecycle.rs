@@ -517,9 +517,7 @@ pub fn case_generation_title(
     geometry: CaseGeometryStatus,
 ) -> String {
     match generation {
-        GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. } => {
-            "Generating case…".to_owned()
-        }
+        GenerationStatus::Preparing { .. } => "Generating case…".to_owned(),
         // Completed output can be rebound after Undo restores the same physical
         // inputs. The last request's terminal status then describes an older
         // edit, while strict current-owner output describes what is ready now.
@@ -579,16 +577,8 @@ mod tests {
             "undo to reusable exact geometry supersedes a prior block"
         );
         let generating = case_generation_title(
-            &GenerationStatus::Running { job_id },
+            &GenerationStatus::Preparing { job_id },
             CaseGeometryStatus::CurrentExact,
-        );
-        assert_eq!(
-            generating,
-            case_generation_title(
-                &GenerationStatus::Preparing { job_id },
-                CaseGeometryStatus::CurrentExact,
-            ),
-            "preparing and running read as the same active work"
         );
         assert_ne!(generating, ready, "active work outranks ready geometry");
         for geometry in [

@@ -32,7 +32,8 @@ fn authored_layout_and_case_share_a_preview_for_the_same_pcb_inputs() {
         .unwrap();
     assert_eq!(cache.borrow().as_ref().unwrap().0, layout_key);
     let scope = runtime.scope().unwrap();
-    block_on(runtime.prepare_native_case_preview(scope.clone(), accepted.token, revision)).unwrap();
+    let key = runtime.native_case_preview_key().unwrap();
+    block_on(runtime.prepare_native_case_preview_for_key(key)).unwrap();
     assert_eq!(cache.borrow().as_ref().unwrap().0, layout_key);
     let initial = runtime.native_case_preview().unwrap();
     assert_eq!(initial.pcb.preview(), &layout_pcb);
@@ -99,8 +100,8 @@ fn authored_layout_and_case_share_a_preview_for_the_same_pcb_inputs() {
     ))
     .unwrap();
     let canonical = cache.borrow().as_ref().unwrap().0;
-    block_on(runtime.prepare_native_case_preview(scope, revised.token, revised.document.revision))
-        .unwrap();
+    let key = runtime.native_case_preview_key().unwrap();
+    block_on(runtime.prepare_native_case_preview_for_key(key)).unwrap();
     assert_ne!(
         runtime
             .native_case_preview()

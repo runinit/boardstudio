@@ -1,9 +1,28 @@
 //! The accepted wiring source and plan resolution that the PCB wiring owner projects and the
 //! keymap and firmware export read.
-use boardstudio_application::{AcceptedSnapshot, Scope};
+use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::{electrical::ElectricalPlan, model::ProjectDoc};
-pub use boardstudio_web_runtime::firmware_position_projection::FirmwarePlanIdentity as WiringPlanIdentity;
 use std::{rc::Rc, sync::Arc};
+
+#[derive(Clone, Debug)]
+pub struct WiringPlanIdentity {
+    pub scope: Scope,
+    pub token: SnapshotToken,
+    pub revision: u64,
+}
+
+/// Board-level plan equality: a physical-instance switch bumps `scope_epoch`
+/// and changes `instance_id` without changing the accepted board plan, so
+/// those visit fields must not churn `resolve_electrical_preview` consumers.
+impl PartialEq for WiringPlanIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope.board_location_eq(&other.scope)
+            && self.token == other.token
+            && self.revision == other.revision
+    }
+}
+
+impl Eq for WiringPlanIdentity {}
 
 /// A cheap view of the accepted source. Arc identity avoids deep document comparisons in the
 /// Dioxus props diff; the leaf never receives writable Session access.
@@ -126,6 +145,61 @@ impl PartialEq for PcbWiringResolution {
                 },
             ) => a_identity == b_identity && a_message == b_message,
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_application::SessionEpoch;
+
+    #[test]
+    fn plan_identity_is_board_scoped_while_position_identity_tracks_visit() {
+        let scope = Scope {
+            session_epoch: SessionEpoch(7),
+            scope_epoch: 0,
+            document_id: "project".into(),
+            board_id: "main".into(),
+            instance_id: None,
+        };
+        let mk = |s: Scope| WiringPlanIdentity {
+            scope: s,
+            token: SnapshotToken(11),
+            revision: 12,
+        };
+        let base = mk(scope.clone());
+        assert_eq!(
+            base,
+            mk(Scope {
+                scope_epoch: 3,
+                instance_id: Some("left".into()),
+                ..scope.clone()
+            })
+        );
+        for other in [
+            mk(Scope {
+                board_id: "right".into(),
+                ..scope.clone()
+            }),
+            mk(Scope {
+                document_id: "other".into(),
+                ..scope.clone()
+            }),
+            mk(Scope {
+                session_epoch: SessionEpoch(8),
+                ..scope.clone()
+            }),
+            WiringPlanIdentity {
+                token: SnapshotToken(12),
+                ..base.clone()
+            },
+            WiringPlanIdentity {
+                revision: 13,
+                ..base.clone()
+            },
+        ] {
+            assert_ne!(base, other);
         }
     }
 }

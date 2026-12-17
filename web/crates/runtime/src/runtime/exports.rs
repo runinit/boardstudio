@@ -346,8 +346,7 @@ impl Runtime {
     ) -> Result<(), CadJobError> {
         let guard = || {
             let current_job = self.with_model(|model| matches!(model.generation,
-            boardstudio_application::GenerationStatus::Preparing { job_id: active }
-                | boardstudio_application::GenerationStatus::Running { job_id: active } if active == job_id));
+            boardstudio_application::GenerationStatus::Preparing { job_id: active } if active == job_id));
             if cancelled.get() || !current_job || !self.snapshot_current(snapshot.token, scope) {
                 Err(CadJobError::Cancelled)
             } else {

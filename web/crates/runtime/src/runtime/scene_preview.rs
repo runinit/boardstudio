@@ -413,23 +413,6 @@ impl Runtime {
         }
     }
 
-    pub async fn prepare_native_case_preview(
-        self: &Rc<Self>,
-        expected_scope: Scope,
-        expected_token: SnapshotToken,
-        expected_revision: u64,
-    ) -> Result<(), String> {
-        let accepted =
-            self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
-        let content_fingerprint = pcb_preview_fingerprint(&accepted, &expected_scope)
-            .ok_or("Could not fingerprint the accepted Case board preview")?;
-        self.prepare_native_case_preview_for_key(NativeCasePreviewKey {
-            scope: expected_scope,
-            content_fingerprint,
-        })
-        .await
-    }
-
     pub async fn prepare_native_case_preview_for_key(
         self: &Rc<Self>,
         key: NativeCasePreviewKey,

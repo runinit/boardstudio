@@ -18,7 +18,6 @@ pub mod bundled_models;
 pub mod captured_case;
 pub mod case_generation_lifecycle;
 pub mod case_preview;
-pub mod firmware_position_projection;
 #[cfg(any(test, feature = "test-support"))]
 pub mod gate_driver;
 pub(crate) mod keycap_package;
