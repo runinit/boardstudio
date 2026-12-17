@@ -349,9 +349,7 @@ fn derived_board_geometry_edits_refuse_without_publishing() {
                 target: boardstudio_model::outline_edit::OutlineEditTarget::Board {
                     board_id: "destination".into(),
                 },
-                change: boardstudio_model::outline_edit::OutlineChange::SetMargin {
-                    margin: 4.0,
-                },
+                change: boardstudio_model::outline_edit::OutlineChange::SetMargin { margin: 4.0 },
                 seed: 1,
                 reviewed: None,
             }),

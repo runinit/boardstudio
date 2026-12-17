@@ -11,9 +11,7 @@ use std::path::Path;
 use regex::Regex;
 use serde_json::{Value, json};
 
-fn export_request(
-    request: Value,
-) -> Result<boardstudio_core::model::ExportArtifact, String> {
+fn export_request(request: Value) -> Result<boardstudio_core::model::ExportArtifact, String> {
     let request: PrepareExportRequest =
         serde_json::from_value(request).map_err(|error| error.to_string())?;
     kicad::export(request).map_err(|error| error.message)

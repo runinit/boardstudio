@@ -80,10 +80,7 @@ pub(crate) mod fixture {
 
     /// Apply a typed edit command through the engine entry point.
     /// Commits resolve to `{"scene", "document"}`, previews to `{"scene"}`.
-    pub fn apply_command(
-        engine: &mut CoreEngine,
-        command: EditCommand,
-    ) -> Result<Value, String> {
+    pub fn apply_command(engine: &mut CoreEngine, command: EditCommand) -> Result<Value, String> {
         engine
             .apply_edit(command)
             .map(|outcome| outcome_json(&outcome))
