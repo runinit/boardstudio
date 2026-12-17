@@ -129,14 +129,15 @@ impl<'a> Cx<'a> {
     }
 
     fn display_name(&self, matrix_id: &str) -> String {
-        super::anchor_pick::display_name(
-            self.document
-                .matrices
-                .iter()
-                .find(|matrix| matrix.id == matrix_id)
-                .and_then(|matrix| matrix.name.as_deref()),
-            matrix_id,
-        )
+        let name = self
+            .document
+            .matrices
+            .iter()
+            .find(|matrix| matrix.id == matrix_id)
+            .and_then(|matrix| matrix.name.as_deref());
+        name.filter(|name| !name.trim().is_empty())
+            .unwrap_or(matrix_id)
+            .to_owned()
     }
 
     /// The matrix anchor as (point, highlight, label): the anchor key, or the

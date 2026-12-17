@@ -11,7 +11,6 @@ pub enum CanvasMode {
     DraggingParts,
     PickingSplayOrigin,
     PickingMatrixAnchor,
-    PickingRailAnchor,
     PlacingPart,
     PlacingMatrix,
     PlacingMirroredPair,
@@ -29,7 +28,7 @@ impl CanvasMode {
     pub fn is_pick(self) -> bool {
         matches!(
             self,
-            Self::PickingSplayOrigin | Self::PickingMatrixAnchor | Self::PickingRailAnchor
+            Self::PickingSplayOrigin | Self::PickingMatrixAnchor
         )
     }
 
@@ -643,12 +642,11 @@ mod tests {
     use InteractionEffect::*;
     use boardstudio_application::SnapshotToken;
 
-    const MODES: [CanvasMode; 9] = [
+    const MODES: [CanvasMode; 8] = [
         Panning,
         DraggingParts,
         PickingSplayOrigin,
         PickingMatrixAnchor,
-        PickingRailAnchor,
         PlacingPart,
         PlacingMatrix,
         PlacingMirroredPair,

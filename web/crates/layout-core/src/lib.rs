@@ -6,7 +6,6 @@
 //! its unit tests run under `cargo test`.
 
 pub mod anchor_badge;
-pub mod anchor_pick;
 pub mod canvas_projection;
 pub mod companion_placement;
 pub mod component_inspector;
@@ -40,7 +39,6 @@ pub mod mirrored_pair_geometry;
 pub mod outline;
 pub mod outline_settings;
 pub mod outline_snapping;
-pub mod part_rail;
 pub mod rail_drag;
 pub mod screen_scale;
 

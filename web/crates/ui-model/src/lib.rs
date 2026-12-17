@@ -30,7 +30,6 @@ pub mod state;
 pub mod store;
 pub use store::{AppStore, try_use_app_store, use_app_store};
 pub use store::{PtrArc, PtrRc};
-pub mod transform_feedback;
 pub mod tree;
 pub mod wiring;
 

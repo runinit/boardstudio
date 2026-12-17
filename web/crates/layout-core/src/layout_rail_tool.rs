@@ -1,6 +1,5 @@
 //! The rail tools and their activation rules. Plain logic: compiled natively for tests.
 use super::layout_selection_kind::LayoutSelectionKind;
-use crate::part_rail::PartRailFacts;
 use boardstudio_web_ui_model::tree::TreeContext;
 
 /// The rail tools. Matrix selections offer the placement tools; an independent part offers Move,
@@ -22,19 +21,6 @@ pub enum LayoutTransformTool {
     Rotate,
     /// Arms canvas Anchor pick mode; the token toggles and never starts a drag.
     Anchor,
-}
-
-impl From<crate::part_rail::PartRailTool> for LayoutTransformTool {
-    fn from(tool: crate::part_rail::PartRailTool) -> Self {
-        use crate::part_rail::PartRailTool as P;
-        match tool {
-            P::Move => Self::Move,
-            P::Rotate => Self::Rotate,
-            P::Spread => Self::Spread,
-            P::Stagger => Self::Stagger,
-            P::Anchor => Self::Anchor,
-        }
-    }
 }
 
 impl LayoutTransformTool {
@@ -86,64 +72,6 @@ pub fn activate_transform_tool(
     ToolActivation {
         active: Some(tool),
         selection_kind,
-    }
-}
-
-/// Ticket 07: `part` carries the mount site's part-rail facts for an
-/// independent part selection (a `Component` with a part id and no matrix).
-/// Matrix members and companions name themselves in the facts and keep their
-/// matrix's tools.
-pub fn transform_tools(
-    context: &TreeContext,
-    active: Option<LayoutTransformTool>,
-    handles_visible: bool,
-    part: Option<PartRailFacts>,
-) -> Vec<LayoutTransformTool> {
-    use crate::part_rail::part_rail_tools;
-    use LayoutTransformTool as Tool;
-    let part_tools = |facts: PartRailFacts| {
-        part_rail_tools(facts)
-            .into_iter()
-            .map(Tool::from)
-            .collect::<Vec<_>>()
-    };
-    if !handles_visible {
-        // View-only: every passive handle hides, but the active tool keeps
-        // the handle its gesture requires. Origin and Splay expose their
-        // origin through the active overlay itself, so no extra overlay is
-        // needed. With no active tool nothing draws.
-        return match (context, active) {
-            (TreeContext::Column { .. }, Some(tool))
-            | (TreeContext::Row { .. }, Some(tool @ (Tool::Offset | Tool::Shift | Tool::Bend)))
-            | (TreeContext::Key { .. }, Some(tool @ (Tool::Shift | Tool::Bend)))
-            | (TreeContext::Matrix { .. }, Some(tool @ (Tool::Move | Tool::Rotate))) => vec![tool],
-            // Ticket 07: a hidden part rail keeps only its active tool.
-            (TreeContext::Component { .. }, Some(tool)) => part
-                .filter(|facts| part_tools(*facts).contains(&tool))
-                .map_or_else(Vec::new, |_| vec![tool]),
-            _ => Vec::new(),
-        };
-    }
-    match context {
-        TreeContext::Column { .. } => {
-            vec![
-                Tool::Stagger,
-                Tool::Offset,
-                Tool::Spread,
-                Tool::Splay,
-                Tool::Origin,
-            ]
-        }
-        TreeContext::Row { .. } => vec![Tool::Offset, Tool::Shift, Tool::Bend],
-        TreeContext::Key { .. } => vec![Tool::Shift, Tool::Bend],
-        // Ticket 08: the rail of a matrix ends in the Anchor token. The
-        // mount site only mounts it while the matrix is anchored (the
-        // projection arms no pick without an anchor to retarget).
-        TreeContext::Matrix { .. } => vec![Tool::Move, Tool::Rotate, Tool::Anchor],
-        // Ticket 07: an independent part gets its own rail; without facts
-        // (a member or companion) nothing draws.
-        TreeContext::Component { .. } => part.map_or_else(Vec::new, part_tools),
-        _ => vec![],
     }
 }
 
@@ -228,120 +156,4 @@ mod tests {
         );
     }
 
-    const ANCHORED: PartRailFacts = PartRailFacts {
-        anchored: true,
-        anchor_column: 1,
-        locked: false,
-        member_or_companion: false,
-    };
-    const DETACHED: PartRailFacts = PartRailFacts {
-        anchored: false,
-        anchor_column: 0,
-        ..ANCHORED
-    };
-
-    #[test]
-    fn explicit_offset_and_origin_activate_the_named_canvas_handle() {
-        use Tool::{Anchor, Bend, Move, Offset, Origin, Rotate, Shift, Splay, Spread, Stagger};
-        let column = context_of("column");
-        for active in [Some(Offset), Some(Origin), None] {
-            assert_eq!(
-                transform_tools(&column, active, true, None),
-                vec![Stagger, Offset, Spread, Splay, Origin],
-                "column with {active:?}"
-            );
-        }
-        // Ticket 05: a Row keeps its shipped Offset next to Shift and Bend;
-        // a Key offers Shift and Bend.
-        let row = context_of("row");
-        for active in [Some(Stagger), None] {
-            assert_eq!(
-                transform_tools(&row, active, true, None),
-                vec![Offset, Shift, Bend]
-            );
-        }
-        let key = context_of("key");
-        assert_eq!(transform_tools(&key, None, true, None), vec![Shift, Bend]);
-        let matrix = context_of("matrix");
-        for active in [None, Some(Move)] {
-            assert_eq!(
-                transform_tools(&matrix, active, true, None),
-                vec![Move, Rotate, Anchor]
-            );
-        }
-        assert_eq!(
-            transform_tools(&matrix, Some(Move), false, None),
-            vec![Move]
-        );
-
-        // Ticket 07: an independent part gets its own rail from the mount
-        // site's facts; without facts (a member or companion) nothing draws.
-        let part = context_of("part");
-        let tools = |facts| transform_tools(&part, None, true, Some(facts));
-        let first_column = PartRailFacts {
-            anchor_column: 0,
-            ..ANCHORED
-        };
-        assert_eq!(tools(ANCHORED), vec![Move, Rotate, Spread, Stagger, Anchor]);
-        assert_eq!(tools(first_column), vec![Move, Rotate, Stagger, Anchor]);
-        assert_eq!(tools(DETACHED), vec![Move, Rotate, Anchor]);
-        assert_eq!(
-            tools(PartRailFacts {
-                locked: true,
-                ..ANCHORED
-            }),
-            Vec::new()
-        );
-        assert_eq!(transform_tools(&part, None, true, None), Vec::new());
-        // A matrix member or companion names itself in the facts and draws no
-        // part rail.
-        let member = PartRailFacts {
-            member_or_companion: true,
-            ..ANCHORED
-        };
-        assert_eq!(tools(member), Vec::new());
-        // A matrix member keeps its matrix's key tools, never the part rail.
-        assert_eq!(
-            transform_tools(&key, None, true, Some(ANCHORED)),
-            vec![Shift, Bend]
-        );
-    }
-
-    /// Ticket 23: the Handles toggle is view-only. Hidden handles drop every
-    /// passive overlay but keep the active tool's required handle; with no
-    /// active tool nothing draws.
-    #[test]
-    fn hidden_handles_keep_only_the_active_tool() {
-        use Tool::{Bend, Move, Offset, Origin, Shift, Spread, Stagger};
-        for (selection, tools) in [
-            ("column", &[Stagger, Spread, Origin][..]),
-            ("row", &[Offset, Shift, Bend]),
-            ("key", &[Shift, Bend]),
-        ] {
-            let context = context_of(selection);
-            assert_eq!(transform_tools(&context, None, false, None), Vec::new());
-            for &tool in tools {
-                assert_eq!(
-                    transform_tools(&context, Some(tool), false, None),
-                    vec![tool],
-                    "{tool:?} on a {selection} selection"
-                );
-            }
-        }
-        // Row and Key selections never draw a Stagger handle, even hidden.
-        for selection in ["row", "key"] {
-            assert_eq!(
-                transform_tools(&context_of(selection), Some(Stagger), false, None),
-                Vec::new()
-            );
-        }
-        // Ticket 07: a hidden part rail keeps only its active tool.
-        let part = context_of("part");
-        let hidden = |active, facts| transform_tools(&part, active, false, Some(facts));
-        assert_eq!(hidden(None, ANCHORED), Vec::new());
-        assert_eq!(hidden(Some(Spread), ANCHORED), vec![Spread]);
-        assert_eq!(hidden(Some(Move), DETACHED), vec![Move]);
-        // Spread is not in the detached rail, even hidden.
-        assert_eq!(hidden(Some(Spread), DETACHED), Vec::new());
-    }
 }

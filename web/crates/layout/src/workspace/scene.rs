@@ -26,15 +26,14 @@ mod stage_tests;
 pub(crate) use inputs::LayoutCanvasInputs;
 use live_hits::layout_live_hit_overlay;
 use overlays::{
-    anchor_pick_overlay, finding_marker_draft, placement_preview, scene_placement_previews,
-    snap_guide_overlay,
+    finding_marker_draft, placement_preview, scene_placement_previews, snap_guide_overlay,
 };
-use stage_3d::{LayoutMorphProps, use_layout_assembly, use_projected_rail};
+use stage_3d::{LayoutMorphProps, use_layout_assembly};
 
 pub(crate) use overlays::{use_canvas_selection_state, use_outline_overlay};
+pub(crate) use stage_3d::{Stage3dBridge, use_live_stage_3d_bridge};
 #[cfg(test)]
 pub(crate) use stage_3d::Layout3dViewerInput;
-pub(crate) use stage_3d::{Stage3dBridge, use_live_stage_3d_bridge};
 
 /// The canvas layer flags behind a `LayerVisibility` state: each entry of the
 /// hidden set switches one scene layer off, and footprints need both their
@@ -77,18 +76,11 @@ pub(crate) fn render_layout_canvas(
 
     let keep_3d = assembly_3d || morph.phase.keeps_3d_mounted();
     let bridge = stage_3d.filter(|_| keep_3d);
-    let stage = use_projected_rail(
-        &input,
-        stage_3d.filter(|_| assembly_3d && morph.tween.is_none()),
-        !assembly_3d && morph.tween.is_none(),
-    );
-    let rails = anchor_pick_overlay(&input, stage);
     let assembly = use_layout_assembly(
         &input,
         bridge,
         focused_keycaps_finding.clone(),
         on_mounted_module_pick,
-        (assembly_3d && stage.is_some()).then_some(rails.clone()),
         LayoutMorphProps {
             tween: morph.tween,
             on_settled: Some(morph.on_settled),
@@ -101,7 +93,6 @@ pub(crate) fn render_layout_canvas(
         || {
             rsx! {
                 {render_layout_svg(&input, focused_keycaps_finding.clone(), input.handlers)}
-                if stage.is_some() { {rails.clone()} }
                 {status_pills()}
             }
         },

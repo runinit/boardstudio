@@ -109,7 +109,6 @@ pub(crate) mod chrome {
     use crate::workspace::runtime_providers::use_layout_runtime_providers;
     use crate::workspace::scene::{Layout3dViewerInput, Stage3dBridge};
     use crate::workspace::view::LayoutWorkspace;
-    use boardstudio_web_ui_shared::viewport_3d::ProjectedPoint;
 
     #[derive(Clone)]
     pub struct InspectorSelection(pub Option<TreeContext>);
@@ -154,32 +153,16 @@ pub(crate) mod chrome {
         use_context_provider(|| store.panels);
         use_context_provider(|| store.layers);
         use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
-        let camera_revision = use_signal(|| 0_u64);
-        let canvas_css_size = use_callback(|()| (500.0, 300.0));
-        let render_viewer = use_callback(|viewer: Layout3dViewerInput| {
+        let render_viewer = use_callback(|_viewer: Layout3dViewerInput| {
             rsx! {
                 div { class: "viewport-3d-canvas-wrap",
                     canvas {}
-                    {viewer.overlay}
                 }
             }
         });
         use_hook(|| {
             if projector_attached {
                 provide_context(Rc::new(Stage3dBridge {
-                    project_points: Rc::new(|points| {
-                        vec![
-                            ProjectedPoint {
-                                x: 120.0,
-                                y: 160.0,
-                                visible: true
-                            };
-                            points.len()
-                        ]
-                    }),
-                    canvas_css_size,
-                    camera_revision: Rc::new(move || *camera_revision.read()),
-                    part_top_z: Rc::new(|_| Some(2.0)),
                     board_plane_z: 0.0,
                     point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),
                     pick_at_client: Rc::new(|_, _| Some("part".into())),

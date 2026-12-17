@@ -244,7 +244,6 @@ fn LayoutWorkspaceBody(
             overlay: &overlay,
             selection: &ctx.selection,
             canvas_aria_label: ctx.canvas_aria_label,
-            visible: &visible,
             snap_guide: active_snap_guide.as_ref(),
         },
         || {
@@ -332,7 +331,6 @@ fn LayoutWorkspaceBody(
                 is_3d: assembly_3d,
                 on_view_mode: ctx.on_view_mode,
                 on_fit_board: canvas_out.dock_state.actions().fit_board,
-                handles: layout_state.transform_handles(),
             }
         }),
         delete: ctx.delete.label.map(|label| objects::LayoutToolbarDelete {
@@ -405,7 +403,6 @@ fn LayoutViewControls(
     is_3d: bool,
     on_view_mode: EventHandler<bool>,
     on_fit_board: EventHandler<()>,
-    mut handles: Signal<bool>,
 ) -> Element {
     use boardstudio_web_ui_shared::tool_dock::{DockIcon, DockMenuItem};
     use boardstudio_web_ui_shared::viewport_3d::Viewport3dControlBridge;
@@ -413,7 +410,6 @@ fn LayoutViewControls(
     let layers = use_app_store().layers;
     let mut hidden = layers.hidden;
     let mut footprints = layers.footprints;
-    let handles_visible = handles();
     let bridge_3d = try_use_context::<Viewport3dControlBridge>();
     let fit_disabled = is_3d
         && !bridge_3d
@@ -479,13 +475,7 @@ fn LayoutViewControls(
                 }
             }
         }
-        DockMenuItem {
-            label: "Canvas handles".to_owned(),
-            icon: Some(DockIcon::Layers),
-            checked: Some(handles_visible),
-            keep_open: true,
-            onclick: move |_| handles.set(!handles_visible),
-        }
+
     }
 }
 

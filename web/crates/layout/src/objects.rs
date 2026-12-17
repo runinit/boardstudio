@@ -2,7 +2,6 @@ mod add_matrix_surface;
 mod existing_half;
 mod keycap_size;
 mod layout_align;
-mod layout_anchor_pick;
 mod layout_rail;
 mod layout_toolbar;
 mod matrix_inspector;
@@ -19,15 +18,12 @@ mod test_fixtures;
 mod workspace_state;
 
 pub use add_matrix_surface::{AddMatrixMode, AddMatrixSurface};
-pub use boardstudio_web_layout_core::layout_rail_tool::transform_tools;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 pub use existing_half::{ExistingHalfController, ExistingHalfSetup, use_existing_half};
 pub use keycap_size::{KeySizeControls, KeySizeState, use_key_size};
 pub use layout_align::{AlignCommand, AlignReference, LayoutAlignState, use_canvas_align};
-pub use layout_anchor_pick::{AnchorPickOwner, LayoutAnchorPickOverlay};
 pub use layout_rail::{
     LayoutTransformRuntime, LayoutTransformTool, ToolActivation, activate_transform_tool,
-    part_world_top_offset,
 };
 pub use layout_toolbar::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutSnapIntent, LayoutSnapSettings,

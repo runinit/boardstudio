@@ -59,7 +59,6 @@ pub struct ComponentInspectorDrafts {
 struct TransformToolState {
     tool: Signal<Option<LayoutTransformTool>>,
     owner: CopyValue<Option<TransformToolOwner>>,
-    handles: Signal<bool>,
     splay_affect: Signal<MatrixSplayAffect>,
 }
 
@@ -107,7 +106,6 @@ pub fn use_layout_workspace_state(
         transform_state: TransformToolState {
             tool: use_signal(|| None),
             owner: use_hook(|| CopyValue::new(None)),
-            handles: use_signal(|| true),
             splay_affect: use_signal(|| MatrixSplayAffect::Following),
         },
         split_focus: use_signal(SplitHalf::default),
@@ -140,9 +138,6 @@ impl LayoutWorkspaceState {
     }
     pub fn transform_tool(self) -> Signal<Option<LayoutTransformTool>> {
         self.transform_state.tool
-    }
-    pub fn transform_handles(self) -> Signal<bool> {
-        self.transform_state.handles
     }
     pub fn split_focus(self) -> Signal<SplitHalf> {
         self.split_focus
