@@ -6,8 +6,8 @@
 //! their document, scene, and placement setup.
 use super::*;
 use boardstudio_model::model::{
-    Board, EditCommand, EditOperation, EditPhase, Layout, MatrixAssembly, MatrixCell,
-    MatrixColumnBasis, MatrixSceneCell, Mirror, Part, Pose2, Side,
+    Board, EditCommand, EditOperation, EditPhase, MatrixAssembly, MatrixCell, MatrixColumnBasis,
+    MatrixSceneCell, Mirror, Part, Pose2, Side,
 };
 
 /// The diode/LED membership the assembly variants share. The history seam
