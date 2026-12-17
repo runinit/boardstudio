@@ -1063,13 +1063,11 @@ fn panel_scope_prefers_live_scope_epoch_over_retained_preview_when_scene_missing
         .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
         .build();
     runtime.open_project(doc).unwrap();
-    let accepted = runtime.model().accepted.unwrap();
     let original_scope = runtime.scope().unwrap();
-    boardstudio_web_runtime::test_support::block_on(runtime.prepare_native_case_preview(
-        original_scope.clone(),
-        accepted.token,
-        accepted.document.revision,
-    ))
+    let key = runtime.native_case_preview_key().unwrap();
+    boardstudio_web_runtime::test_support::block_on(
+        runtime.prepare_native_case_preview_for_key(key),
+    )
     .unwrap();
     let preview = runtime.native_case_preview().unwrap();
 

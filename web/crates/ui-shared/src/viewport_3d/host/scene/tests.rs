@@ -140,7 +140,7 @@ fn accepted_pcb_moves_procedural_parts_while_mechanical_bodies_stay_retained() {
     let old_source = case_source(Some(historical.clone()), None);
     let old = project_source(&old_source, &identity, projection_input()).unwrap();
 
-    let accepted = runtime
+    let _accepted = runtime
         .commit_with("Move switch", |_| {
             Resolution::submit(
                 vec!["switch".into()],
@@ -153,12 +153,8 @@ fn accepted_pcb_moves_procedural_parts_while_mechanical_bodies_stay_retained() {
             )
         })
         .unwrap();
-    block_on(runtime.prepare_native_case_preview(
-        identity.scope.clone(),
-        accepted.token,
-        accepted.document.revision,
-    ))
-    .unwrap();
+    let key = runtime.native_case_preview_key().unwrap();
+    block_on(runtime.prepare_native_case_preview_for_key(key)).unwrap();
     let preview = runtime.native_case_preview().unwrap();
     let source = case_source(Some(historical.clone()), Some(preview.clone()));
     let next = project_source(

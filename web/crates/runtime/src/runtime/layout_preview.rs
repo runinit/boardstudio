@@ -55,7 +55,8 @@ impl Runtime {
             .current_error(|owner| self.snapshot_current(owner.snapshot_token, &owner.scope))
     }
 
-    pub fn layout_source_generation(&self) -> Option<u64> {
+    #[cfg(test)]
+    pub(crate) fn layout_source_generation(&self) -> Option<u64> {
         self.previews
             .layout_preview
             .with_owner(|owner| owner.source_generation)
@@ -70,7 +71,7 @@ impl Runtime {
         self.published_layout(Some(preview))?.rows.borrow().clone()
     }
 
-    pub fn retire_layout_source(&self, generation: u64) {
+    fn retire_layout_source(&self, generation: u64) {
         if self.previews.layout_preview.retire_generation(generation) {
             self.notify_dirty(DirtySlices::PREVIEWS);
         }

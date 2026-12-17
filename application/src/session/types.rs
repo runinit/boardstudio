@@ -1,6 +1,6 @@
 use crate::interactions::SnapGuide;
 use boardstudio_model::model::{
-    Asset, EditCommand, EditOperation, EditPhase, Position, ProjectDoc, SceneDelta, Vec2,
+    EditCommand, EditOperation, EditPhase, Position, ProjectDoc, SceneDelta, Vec2,
 };
 pub use boardstudio_model::scope::{Scope, SessionEpoch};
 use std::{
@@ -18,22 +18,6 @@ pub struct SaveAttemptId(pub u64);
 pub struct SnapshotToken(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct JobId(pub u64);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssetRef {
-    pub id: String,
-    pub sha256: String,
-    pub media_type: String,
-}
-impl From<&Asset> for AssetRef {
-    fn from(asset: &Asset) -> Self {
-        Self {
-            id: asset.id.clone(),
-            sha256: asset.sha256.clone(),
-            media_type: asset.media_type.clone(),
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct AcceptedSnapshot {
@@ -80,9 +64,6 @@ pub enum GenerationStatus {
     #[default]
     Idle,
     Preparing {
-        job_id: JobId,
-    },
-    Running {
         job_id: JobId,
     },
     Ready {
@@ -150,7 +131,6 @@ pub enum TerminalOutcome {
     Cancelled,
     PersistenceFailed(String),
     ExecutorFailed(String),
-    Closed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -362,9 +342,6 @@ impl DirtySlices {
     /// Transient `RuntimeNotification` toast queue entries.
     pub const NOTIFICATIONS: Self = Self(1 << 9);
 
-    pub const fn bits(self) -> u16 {
-        self.0
-    }
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
@@ -376,12 +353,6 @@ impl DirtySlices {
     }
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
-    }
-    pub const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-    pub const fn difference(self, other: Self) -> Self {
-        self.without(other)
     }
     pub fn insert(&mut self, other: Self) {
         self.0 |= other.0;
@@ -439,10 +410,6 @@ impl CommitOutcome {
         match self {
             Self::Committed(snapshot) | Self::Unchanged(snapshot) => snapshot,
         }
-    }
-
-    pub fn changed(&self) -> bool {
-        matches!(self, Self::Committed(_))
     }
 }
 

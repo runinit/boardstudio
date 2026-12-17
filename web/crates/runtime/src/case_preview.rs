@@ -362,6 +362,7 @@ pub fn capture_native_preview(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn accept_native_preview(
     capture: NativePreviewCapture,
     preview: PcbPreview,

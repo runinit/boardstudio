@@ -1,7 +1,8 @@
 use crate::common;
 
 use boardstudio_application::interactions::{
-    DragSnapOptions, MagneticSnapState, normalize_drag, snap_part_in_board,
+    DragSnapOptions, MagneticSnapState, normalize_drag_with_contours,
+    snap_part_in_board_with_contours,
 };
 use boardstudio_model::model::{Part, Position, ProjectDoc, Vec2};
 use common::{OPEN_DIRTY, assert_no_settled, open, switch_board_doc};
@@ -19,11 +20,13 @@ fn fixture() -> ProjectDoc {
 fn snap_ties_keep_document_order_and_exclude_other_boards() {
     let mut document = fixture();
     let moving = document.parts[0].clone();
-    let snap = snap_part_in_board(&document, "main", &moving, 12.0, None).unwrap();
+    let snap =
+        snap_part_in_board_with_contours(&document, "main", &moving, 12.0, None, None).unwrap();
     assert_eq!(snap.at, Vec2 { x: -12.0, y: 0.0 });
     assert!(snap.label.contains("left"), "{}", snap.label);
     document.boards[0].part_ids.retain(|id| id != "left");
-    let snap = snap_part_in_board(&document, "main", &moving, 12.0, None).unwrap();
+    let snap =
+        snap_part_in_board_with_contours(&document, "main", &moving, 12.0, None, None).unwrap();
     assert_eq!(snap.at, Vec2 { x: 12.0, y: 0.0 });
     assert!(snap.label.contains("right"), "{}", snap.label);
 }
@@ -40,7 +43,9 @@ fn gap_snap_preserves_edge_alignment_for_rotated_envelopes() {
     };
     for rotation in [0.0, 90.0] {
         document.parts[1].pose.rotation = rotation;
-        let snap = snap_part_in_board(&document, "main", &moving, 2.0, Some(1.0)).unwrap();
+        let snap =
+            snap_part_in_board_with_contours(&document, "main", &moving, 2.0, Some(1.0), None)
+                .unwrap();
         assert!((snap.at.x - 11.0).abs() < 1e-9);
         assert!(snap.at.y.abs() < 1e-9);
         assert!(snap.label.contains("aligned"), "{}", snap.label);
@@ -60,7 +65,8 @@ fn gap_edge_alignment_does_not_push_snap_outside_attraction_radius() {
         ..document.parts[0].clone()
     };
 
-    let snap = snap_part_in_board(&document, "main", &moving, 2.0, Some(1.0)).unwrap();
+    let snap =
+        snap_part_in_board_with_contours(&document, "main", &moving, 2.0, Some(1.0), None).unwrap();
 
     assert!((snap.at.x - 11.0).abs() < 1e-9);
     assert!((snap.at.y - 1.9).abs() < 1e-9);
@@ -71,13 +77,15 @@ fn gap_edge_alignment_does_not_push_snap_outside_attraction_radius() {
 fn legacy_unindexed_board_and_missing_board_keep_their_distinct_policies() {
     let mut document = fixture();
     let moving = document.parts[0].clone();
-    assert!(snap_part_in_board(&document, "missing", &moving, 12.0, None).is_none());
+    assert!(
+        snap_part_in_board_with_contours(&document, "missing", &moving, 12.0, None, None).is_none()
+    );
     document.boards[0].part_ids.clear();
-    let legacy = snap_part_in_board(&document, "main", &moving, 12.0, None);
+    let legacy = snap_part_in_board_with_contours(&document, "main", &moving, 12.0, None, None);
     assert!(legacy.is_some());
     document.boards.clear();
     assert_eq!(
-        snap_part_in_board(&document, "missing", &moving, 12.0, None),
+        snap_part_in_board_with_contours(&document, "missing", &moving, 12.0, None, None),
         legacy
     );
 }
@@ -90,7 +98,7 @@ fn component_drag_pulls_smoothly_toward_the_drag_start_grid_anchor() {
         id: "moving".into(),
         at: Vec2::default(),
     }];
-    let (positions, guide) = normalize_drag(
+    let (positions, guide) = normalize_drag_with_contours(
         &document,
         &start,
         vec![Position {
@@ -108,12 +116,13 @@ fn component_drag_pulls_smoothly_toward_the_drag_start_grid_anchor() {
             pixels_per_world: Some(1.0),
             state: &mut state,
         },
+        None,
     );
 
     assert!((positions[0].at.x - 0.416).abs() < 1e-9);
     assert!(guide.is_none());
 
-    let (zoomed_positions, _) = normalize_drag(
+    let (zoomed_positions, _) = normalize_drag_with_contours(
         &document,
         &start,
         vec![Position {
@@ -131,6 +140,7 @@ fn component_drag_pulls_smoothly_toward_the_drag_start_grid_anchor() {
             pixels_per_world: Some(2.0),
             state: &mut state,
         },
+        None,
     );
     assert!((zoomed_positions[0].at.x * 2.0 - positions[0].at.x).abs() < 1e-9);
 
@@ -138,7 +148,7 @@ fn component_drag_pulls_smoothly_toward_the_drag_start_grid_anchor() {
         id: "moving".into(),
         at: Vec2 { x: 1.3, y: 0.0 },
     }];
-    let (anchored, _) = normalize_drag(
+    let (anchored, _) = normalize_drag_with_contours(
         &document,
         &off_grid_start,
         vec![Position {
@@ -156,6 +166,7 @@ fn component_drag_pulls_smoothly_toward_the_drag_start_grid_anchor() {
             pixels_per_world: Some(1.0),
             state: &mut state,
         },
+        None,
     );
     assert_eq!(anchored[0].at.x, 11.3);
 }
@@ -170,7 +181,7 @@ fn component_drag_captures_exactly_and_releases_after_the_wider_hysteresis_radiu
     let targets = vec!["moving".into()];
     let mut state = MagneticSnapState::default();
     let sample = |x, alt, state: &mut MagneticSnapState| {
-        normalize_drag(
+        normalize_drag_with_contours(
             &document,
             &start,
             vec![Position {
@@ -188,6 +199,7 @@ fn component_drag_captures_exactly_and_releases_after_the_wider_hysteresis_radiu
                 pixels_per_world: Some(1.0),
                 state,
             },
+            None,
         )
         .0[0]
             .at
@@ -210,7 +222,7 @@ fn an_eligible_geometry_target_wins_even_when_the_grid_is_closer() {
         id: "moving".into(),
         at: Vec2 { x: 4.0, y: 0.0 },
     }];
-    let (positions, guide) = normalize_drag(
+    let (positions, guide) = normalize_drag_with_contours(
         &document,
         &start,
         vec![Position {
@@ -228,6 +240,7 @@ fn an_eligible_geometry_target_wins_even_when_the_grid_is_closer() {
             pixels_per_world: Some(1.0),
             state: &mut state,
         },
+        None,
     );
 
     assert_eq!(positions[0].at.x, 21.0);
@@ -248,7 +261,7 @@ fn multi_component_drag_keeps_its_relative_placement() {
             at: Vec2 { x: 30.0, y: 0.0 },
         },
     ];
-    let (positions, guide) = normalize_drag(
+    let (positions, guide) = normalize_drag_with_contours(
         &document,
         &start,
         vec![
@@ -272,6 +285,7 @@ fn multi_component_drag_keeps_its_relative_placement() {
             pixels_per_world: Some(1.0),
             state: &mut state,
         },
+        None,
     );
 
     assert!(guide.is_none());

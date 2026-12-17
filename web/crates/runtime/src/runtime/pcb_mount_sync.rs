@@ -101,27 +101,6 @@ impl Runtime {
 }
 
 impl Runtime {
-    /// The mount review from an already-resolved mechanical assembly only;
-    /// never resolves on a miss, so it is safe in pre-paint render paths.
-    ///
-    /// The token and the review's revision are the reviewed identity that
-    /// Apply passes back to [`Self::sync_pcb_mount_requirements`] unchanged.
-    pub fn pcb_mount_preview_if_cached(
-        &self,
-        scope: &Scope,
-    ) -> Option<(SnapshotToken, clearance::PcbMountReview)> {
-        let accepted = self.model().accepted?;
-        if self.scope().as_ref() != Some(scope) {
-            return None;
-        }
-        let (assembly, configuration) =
-            crate::captured_case::try_resolved_mechanical_cached(&accepted, scope)?;
-        Some((
-            accepted.token,
-            mount_preview(&accepted, scope, &assembly, &configuration),
-        ))
-    }
-
     /// Resolve the scope's mechanical assembly (shared cache) and preview the
     /// mount adoption. For explicit user actions, not render paths.
     pub fn pcb_mount_preview(
@@ -291,6 +270,26 @@ mod tests {
         live: &AcceptedSnapshot,
     ) -> PcbMountSyncOutcome {
         sync_once(runtime, &scope, live.token, live.document.revision)
+    }
+
+    impl Runtime {
+        /// The mount review from an already-resolved mechanical assembly only;
+        /// never resolves on a miss, so it is safe in pre-paint render paths.
+        fn pcb_mount_preview_if_cached(
+            &self,
+            scope: &Scope,
+        ) -> Option<(SnapshotToken, clearance::PcbMountReview)> {
+            let accepted = self.model().accepted?;
+            if self.scope().as_ref() != Some(scope) {
+                return None;
+            }
+            let (assembly, configuration) =
+                crate::captured_case::try_resolved_mechanical_cached(&accepted, scope)?;
+            Some((
+                accepted.token,
+                mount_preview(&accepted, scope, &assembly, &configuration),
+            ))
+        }
     }
 
     fn mount_hole_count(document: &ProjectDoc) -> usize {
