@@ -33,6 +33,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cargo_json  # noqa: E402
 from tailwind_tools import css_environment, TEST_CSS_READY, check_jobs, test_css_command  # noqa: E402
 KNOWN_FAILURES = Path(__file__).with_name("wasm-known-failures.json")
+# Every `--list` ID the runner reports is compared with this baseline (recorded with
+# `--update-baseline`): a baselined test that stops being listed fails the run unless its
+# removal is allowlisted with a reason, so deleted WASM tests cannot vanish silently.
+BASELINE = Path(__file__).with_name("wasm-tests-baseline.json")
 RUNNER_ENV = "BOARDSTUDIO_WASM_TEST_COMMAND"
 # Share the profile and target directory with the browser crate tests. Test-support and
 # dev-dependency features give this build a different graph from the packaged page.
@@ -220,6 +224,74 @@ def cached_wasm_tests(env, root, custom):
     return names
 
 
+def load_wasm_baseline(path: Path) -> tuple[list[str], dict[str, str]]:
+    """Committed WASM test IDs plus removals allowlisted with a reason.
+
+    `removed` mirrors scripts/wasm-known-failures.json: [{"test": <id>, "reason": <why>}].
+    """
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise RunnerError(f"unreadable WASM test baseline {path}: {error}") from error
+    tests = data.get("tests") if isinstance(data, dict) else None
+    removed = data.get("removed", []) if isinstance(data, dict) else None
+    valid = (
+        isinstance(tests, list) and all(isinstance(name, str) and name for name in tests)
+        and isinstance(removed, list) and all(
+            isinstance(entry, dict) and isinstance(entry.get("test"), str) and entry.get("test")
+            and isinstance(entry.get("reason"), str) and entry.get("reason")
+            for entry in removed)
+    )
+    if not valid:
+        raise RunnerError(f"{path}: expected {{\"tests\": [<id>], \"removed\": [{{\"test\", \"reason\"}}]}}")
+    return sorted(set(tests)), {entry["test"]: entry["reason"] for entry in removed}
+
+
+def write_wasm_baseline(names: list[str], removed: dict[str, str], path: Path) -> None:
+    kept = [{"test": test, "reason": removed[test]} for test in sorted(removed)]
+    path.write_text(json.dumps({"tests": sorted(names), "removed": kept}, indent=2) + "\n")
+
+
+def verify_listing(names: list[str], *, update: bool, baseline_path: Path) -> list[str]:
+    """Compare the runner's `--list` output with the committed baseline.
+
+    The listing is always complete (`--files` only scopes which groups run), so every
+    invocation enforces the full ID set. With update=True the listing is recorded instead.
+    """
+    listed = set(names)
+    if update:
+        try:
+            _, removed = load_wasm_baseline(baseline_path)
+        except RunnerError:
+            removed = {}
+        write_wasm_baseline(names, {test: removed[test] for test in removed if test not in listed},
+                            baseline_path)
+        print(f"run-wasm-tests: baseline recorded, {len(listed)} listed test(s) ({baseline_path.name})")
+        return []
+    if not baseline_path.is_file():
+        return [f"run-wasm-tests: {baseline_path.name} is missing; record it with "
+                "`python3 scripts/run-wasm-tests.py --all --depth 1 --update-baseline`"]
+    try:
+        baselined, removed = load_wasm_baseline(baseline_path)
+    except RunnerError as error:
+        return [f"run-wasm-tests: {error}"]
+    gone = sorted(set(baselined) - listed - set(removed))
+    if gone:
+        lines = [f"run-wasm-tests: baselined test no longer listed: {name}" for name in gone]
+        lines.append("run-wasm-tests: restore them, allowlist each removal with a reason in "
+                     f"{baseline_path.name}, or re-record with "
+                     "`python3 scripts/run-wasm-tests.py --all --depth 1 --update-baseline`")
+        return lines
+    back = sorted(set(removed) & listed)
+    if back:
+        return [f"run-wasm-tests: allowlisted removal listed again: {name} — drop its `removed` "
+                f"entry in {baseline_path.name}" for name in back]
+    new = sorted(listed - set(baselined))
+    print(f"run-wasm-tests: all {len(baselined)} baselined test(s) listed"
+          + (f"; {len(new)} new, record with --update-baseline" if new else ""))
+    return []
+
+
 def select_tests(names, files, depth, isolated, root):
     direct = set(names)
     if files:
@@ -287,6 +359,9 @@ def main(argv=None):
     group.add_argument("--files", nargs="+")
     group.add_argument("--build-only", action="store_true")
     parser.add_argument("--depth", type=int)
+    parser.add_argument("--update-baseline", action="store_true",
+                        help="record the listed WASM test names in scripts/wasm-tests-baseline.json "
+                        "(for tests removed or renamed on purpose)")
     parser.add_argument("--isolate", action="append", default=[])
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--test-binary", type=Path)
@@ -296,6 +371,8 @@ def main(argv=None):
         parser.error("--depth must be positive")
     if args.test_binary and (args.build_only or not args.test_binary.is_file()):
         parser.error("--test-binary requires an existing file and --all or --files")
+    if args.update_baseline and args.build_only:
+        parser.error("--update-baseline requires --all or --files (it records the test listing)")
 
     root = args.root.resolve()
     names, groups, outcomes, problems = [], {}, {}, []
@@ -326,6 +403,8 @@ def main(argv=None):
                     if duplicate := outcomes.keys() & observed.keys():
                         problems.append(f"tests ran in multiple groups: {', '.join(sorted(duplicate))}")
                     outcomes.update(observed)
+        if names:
+            problems.extend(verify_listing(names, update=args.update_baseline, baseline_path=BASELINE))
         exit_code = int(bool(problems))
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         problems.append(str(error))
