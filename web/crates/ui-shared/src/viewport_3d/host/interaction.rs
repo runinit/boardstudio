@@ -18,8 +18,6 @@ pub(super) struct ViewportInteraction {
     pub on_signal: EventHandler<ScopedViewerSignal>,
     pub status: Signal<String>,
     pub bridge: Option<Viewport3dControlBridge>,
-    pub enable_hover: bool,
-    pub last_hovered: Rc<RefCell<Option<String>>>,
     /// Bumped by every user camera command so a running morph yields to it.
     pub morph_token: Rc<Cell<u64>>,
 }
@@ -124,44 +122,12 @@ impl ViewportInteraction {
         }
     }
 
-    fn update_hover(&self, next: Option<String>) {
-        let mut hovered = self.last_hovered.borrow_mut();
-        if *hovered != next {
-            *hovered = next.clone();
-            drop(hovered);
-            self.emit(ViewerSignalKind::Hovered(next));
-        }
-    }
-
-    pub fn pointer_leave(&self, _event: &PointerEvent) {
-        if self.enable_hover && self.current() {
-            self.update_hover(None);
-        }
-    }
-
     pub fn pointer_move(&self, event: &PointerEvent) {
         if !self.current() {
             return;
         }
         if self.pointer.borrow().is_some() {
             self.drag(event);
-            return;
-        }
-        if !self.enable_hover || !self.can_select() {
-            return;
-        }
-        // Touch has no hover: skip the CPU ray-pick when no drag is active so a
-        // tap does not pay a synchronous triangle walk before it is recognized.
-        if event.pointer_type() == "touch" {
-            return;
-        }
-        let Some(host) = self.host.borrow().as_ref().cloned() else {
-            return;
-        };
-        let (x, y) = pointer_point(event);
-        match host.pick_at_client(x, y) {
-            Ok(id) => self.update_hover(id.filter(|id| !id.is_empty())),
-            Err(_) => self.update_hover(None),
         }
     }
 

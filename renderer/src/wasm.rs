@@ -411,15 +411,6 @@ impl Renderer {
         Ok(true)
     }
 
-    /// Compile and link every WebGL2 shader program on a fresh context in one
-    /// call by running all [`Self::warm_programs_step`] steps back to back.
-    /// Prefer stepping with a yield between calls: the single-call form is one
-    /// ~80 ms main-thread task.
-    #[wasm_bindgen(js_name = warmPrograms)]
-    pub fn warm_programs(&mut self) -> Result<(), JsValue> {
-        self.warm_programs_impl()
-    }
-
     /// Run one step (`0..WARM_PROGRAM_STEPS`, in order) of the program warm-up
     /// on a tiny 8×8 synthetic scene (no-shadow and shadowed solid, edge and
     /// line shaders, ground contact shadow, directional shadow map, legend
@@ -630,6 +621,13 @@ impl Renderer {
         self.lighting.clear_shadows();
         self.lighting.ground.clear_scene();
         self.gpu.clear_program_cache();
+    }
+}
+
+#[cfg(test)]
+impl Renderer {
+    pub(crate) fn warm_programs(&mut self) -> Result<(), JsValue> {
+        self.warm_programs_impl()
     }
 }
 

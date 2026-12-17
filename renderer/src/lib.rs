@@ -20,7 +20,7 @@ mod wasm;
 mod pick;
 
 pub use assets::decode_stl;
-pub use math::{mat4_to_f64_cols, pcb_model_transform, physical_pcb_transform, transform_point};
+pub use math::{pcb_model_transform, physical_pcb_transform, transform_point};
 pub use wrl::decode_wrl;
 
 #[cfg(test)]

@@ -36,7 +36,6 @@ pub(super) struct ViewportCanvas {
     pub external_transient: Option<Signal<TransientView>>,
     pub hide_inline_toolbar: bool,
     pub connect_stage_bridge: bool,
-    pub enable_hover: bool,
     pub bridge: Option<Viewport3dControlBridge>,
     pub stage_overlay: Option<Element>,
     pub morph_tween: Option<crate::viewport_3d::camera::CameraMorphTween>,
@@ -79,7 +78,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let _space_listeners =
         use_hook(|| Rc::new(RendererPageHost::space_pan_listeners(space_held.clone())));
     let applied = use_hook(|| Rc::new(RefCell::new(None::<ViewerIdentity>)));
-    let last_hovered = use_hook(|| Rc::new(RefCell::new(None::<String>)));
     let submitted = use_hook(|| Rc::new(Cell::new(0)));
     let morph_token = use_hook(|| Rc::new(Cell::new(0_u64)));
     let last_morph_id = use_hook(|| Rc::new(Cell::new(None::<u64>)));
@@ -108,8 +106,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         on_signal: props.on_signal,
         status,
         bridge: bridge.clone(),
-        enable_hover: props.enable_hover,
-        last_hovered,
         morph_token: morph_token.clone(),
     });
     let morph = MorphCallbacks {
@@ -210,7 +206,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                     onpointermove: interaction.bind_pointer(ViewportInteraction::pointer_move),
                     onpointerup: interaction.bind_pointer(|view, event| view.finish(event, HandleGesturePhase::End)),
                     onpointercancel: on_pointer_cancel,
-                    onpointerleave: interaction.bind_pointer(ViewportInteraction::pointer_leave),
                     onlostpointercapture: on_pointer_cancel,
                     onkeydown: interaction.bind_key(ViewportInteraction::key),
                     onwheel: interaction.bind_wheel(ViewportInteraction::wheel),

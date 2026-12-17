@@ -24,7 +24,8 @@ pub fn physical_pcb_transform(
     reference_transform * Mat4::from_translation(Vec3::new(0.0, 0.0, base_z_delta))
 }
 
-pub fn mat4_to_f64_cols(matrix: Mat4) -> [f64; 16] {
+#[cfg(test)]
+pub(crate) fn mat4_to_f64_cols(matrix: Mat4) -> [f64; 16] {
     let columns: [[f32; 4]; 4] = matrix.into();
     std::array::from_fn(|i| f64::from(columns[i / 4][i % 4]))
 }

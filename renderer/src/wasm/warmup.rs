@@ -4,6 +4,7 @@ use super::*;
 pub(super) const WARM_PROGRAM_STEPS: u32 = 13;
 
 impl Renderer {
+    #[cfg(test)]
     pub(super) fn warm_programs_impl(&mut self) -> Result<(), JsValue> {
         for step in 0..WARM_PROGRAM_STEPS {
             self.warm_programs_step_impl(step)?;

@@ -1,7 +1,8 @@
 use crate::common;
 
+use boardstudio_application::GestureBegin;
 use boardstudio_application::interactions::{
-    DragSnapOptions, MagneticSnapState, normalize_drag_with_contours,
+    DragSnapOptions, MagneticSnapState, SnapGuide, normalize_drag_with_contours,
     snap_part_in_board_with_contours,
 };
 use boardstudio_model::model::{Part, Position, ProjectDoc, Vec2};
@@ -14,6 +15,57 @@ fn fixture() -> ProjectDoc {
         &[("moving", 0.0), ("right", 30.0), ("left", -30.0)],
         &[("main", &["moving", "right", "left"])],
     )
+}
+
+fn moving(x: f64) -> Vec<Position> {
+    vec![Position {
+        id: "moving".into(),
+        at: Vec2 { x, y: 0.0 },
+    }]
+}
+
+fn drag_single(
+    document: &ProjectDoc,
+    (start_x, x): (f64, f64),
+    (pitch, fraction): (f64, f64),
+    geometry_snap: bool,
+    alt: bool,
+    pixels_per_world: f64,
+    state: &mut MagneticSnapState,
+) -> (Vec<Position>, Option<SnapGuide>) {
+    let targets = ["moving".into()];
+    normalize_drag_with_contours(
+        document,
+        &moving(start_x),
+        moving(x),
+        DragSnapOptions {
+            board_id: "main",
+            pitch: Vec2 { x: pitch, y: pitch },
+            fraction,
+            geometry_snap,
+            gap: None,
+            targets: &targets,
+            alt,
+            pixels_per_world: Some(pixels_per_world),
+            state,
+        },
+        None,
+    )
+}
+
+fn drag_begin(pointer_id: i64, transaction_id: &str) -> GestureBegin {
+    GestureBegin {
+        pointer_id,
+        target_ids: vec!["moving".into()],
+        transaction_id: transaction_id.into(),
+        start: moving(0.0),
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        snap_fraction: 0.0,
+        geometry_snap: false,
+        gap: None,
+        pixels_per_world: None,
+        alt: false,
+    }
 }
 
 #[test]
@@ -94,79 +146,38 @@ fn legacy_unindexed_board_and_missing_board_keep_their_distinct_policies() {
 fn component_drag_pulls_smoothly_toward_the_drag_start_grid_anchor() {
     let document = fixture();
     let mut state = MagneticSnapState::default();
-    let start = vec![Position {
-        id: "moving".into(),
-        at: Vec2::default(),
-    }];
-    let (positions, guide) = normalize_drag_with_contours(
+    let (positions, guide) = drag_single(
         &document,
-        &start,
-        vec![Position {
-            id: "moving".into(),
-            at: Vec2 { x: 4.0, y: 0.0 },
-        }],
-        DragSnapOptions {
-            board_id: "main",
-            pitch: Vec2 { x: 40.0, y: 40.0 },
-            fraction: 0.25,
-            geometry_snap: false,
-            gap: None,
-            targets: &["moving".into()],
-            alt: false,
-            pixels_per_world: Some(1.0),
-            state: &mut state,
-        },
-        None,
+        (0.0, 4.0),
+        (40.0, 0.25),
+        false,
+        false,
+        1.0,
+        &mut state,
     );
 
     assert!((positions[0].at.x - 0.416).abs() < 1e-9);
     assert!(guide.is_none());
 
-    let (zoomed_positions, _) = normalize_drag_with_contours(
+    let (zoomed_positions, _) = drag_single(
         &document,
-        &start,
-        vec![Position {
-            id: "moving".into(),
-            at: Vec2 { x: 2.0, y: 0.0 },
-        }],
-        DragSnapOptions {
-            board_id: "main",
-            pitch: Vec2 { x: 40.0, y: 40.0 },
-            fraction: 0.25,
-            geometry_snap: false,
-            gap: None,
-            targets: &["moving".into()],
-            alt: false,
-            pixels_per_world: Some(2.0),
-            state: &mut state,
-        },
-        None,
+        (0.0, 2.0),
+        (40.0, 0.25),
+        false,
+        false,
+        2.0,
+        &mut state,
     );
     assert!((zoomed_positions[0].at.x * 2.0 - positions[0].at.x).abs() < 1e-9);
 
-    let off_grid_start = vec![Position {
-        id: "moving".into(),
-        at: Vec2 { x: 1.3, y: 0.0 },
-    }];
-    let (anchored, _) = normalize_drag_with_contours(
+    let (anchored, _) = drag_single(
         &document,
-        &off_grid_start,
-        vec![Position {
-            id: "moving".into(),
-            at: Vec2 { x: 11.3, y: 0.0 },
-        }],
-        DragSnapOptions {
-            board_id: "main",
-            pitch: Vec2 { x: 40.0, y: 40.0 },
-            fraction: 0.25,
-            geometry_snap: false,
-            gap: None,
-            targets: &["moving".into()],
-            alt: false,
-            pixels_per_world: Some(1.0),
-            state: &mut state,
-        },
-        None,
+        (1.3, 11.3),
+        (40.0, 0.25),
+        false,
+        false,
+        1.0,
+        &mut state,
     );
     assert_eq!(anchored[0].at.x, 11.3);
 }
@@ -174,35 +185,9 @@ fn component_drag_pulls_smoothly_toward_the_drag_start_grid_anchor() {
 #[test]
 fn component_drag_captures_exactly_and_releases_after_the_wider_hysteresis_radius() {
     let document = fixture();
-    let start = vec![Position {
-        id: "moving".into(),
-        at: Vec2::default(),
-    }];
-    let targets = vec!["moving".into()];
     let mut state = MagneticSnapState::default();
     let sample = |x, alt, state: &mut MagneticSnapState| {
-        normalize_drag_with_contours(
-            &document,
-            &start,
-            vec![Position {
-                id: "moving".into(),
-                at: Vec2 { x, y: 0.0 },
-            }],
-            DragSnapOptions {
-                board_id: "main",
-                pitch: Vec2 { x: 20.0, y: 20.0 },
-                fraction: 1.0,
-                geometry_snap: false,
-                gap: None,
-                targets: &targets,
-                alt,
-                pixels_per_world: Some(1.0),
-                state,
-            },
-            None,
-        )
-        .0[0]
-            .at
+        drag_single(&document, (0.0, x), (20.0, 1.0), false, alt, 1.0, state).0[0].at
     };
 
     assert_eq!(sample(2.0, false, &mut state).x, 0.0);
@@ -218,29 +203,14 @@ fn component_drag_captures_exactly_and_releases_after_the_wider_hysteresis_radiu
 fn an_eligible_geometry_target_wins_even_when_the_grid_is_closer() {
     let document = fixture();
     let mut state = MagneticSnapState::default();
-    let start = vec![Position {
-        id: "moving".into(),
-        at: Vec2 { x: 4.0, y: 0.0 },
-    }];
-    let (positions, guide) = normalize_drag_with_contours(
+    let (positions, guide) = drag_single(
         &document,
-        &start,
-        vec![Position {
-            id: "moving".into(),
-            at: Vec2 { x: 23.5, y: 0.0 },
-        }],
-        DragSnapOptions {
-            board_id: "main",
-            pitch: Vec2 { x: 20.0, y: 20.0 },
-            fraction: 1.0,
-            geometry_snap: true,
-            gap: None,
-            targets: &["moving".into()],
-            alt: false,
-            pixels_per_world: Some(1.0),
-            state: &mut state,
-        },
-        None,
+        (4.0, 23.5),
+        (20.0, 1.0),
+        true,
+        false,
+        1.0,
+        &mut state,
     );
 
     assert_eq!(positions[0].at.x, 21.0);
@@ -296,7 +266,7 @@ fn multi_component_drag_keeps_its_relative_placement() {
 #[test]
 fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     use boardstudio_application::{
-        Completion, DirtySlices, Effect, GestureBegin, GestureEndOutcome, OperationId, Session,
+        Completion, DirtySlices, Effect, GestureEndOutcome, OperationId, Session,
     };
 
     let mut document = fixture();
@@ -321,24 +291,7 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
             .any(|effect| matches!(effect, Effect::RunExport { .. }))
     );
 
-    let positions = |x| {
-        vec![Position {
-            id: "moving".into(),
-            at: Vec2 { x, y: 0.0 },
-        }]
-    };
-    let begun = session.begin_gesture(GestureBegin {
-        pointer_id: 1,
-        target_ids: vec!["moving".into()],
-        transaction_id: "drag".into(),
-        start: positions(0.0),
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        snap_fraction: 0.0,
-        geometry_snap: false,
-        gap: None,
-        pixels_per_world: None,
-        alt: false,
-    });
+    let begun = session.begin_gesture(drag_begin(1, "drag"));
     assert_no_settled(&begun);
     assert_eq!(begun.result, Ok(true));
     assert_eq!(begun.dirty, DirtySlices::INTERACTION);
@@ -351,7 +304,7 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     assert!(stale.dirty.is_empty());
     assert!(session.read_model().gesture.is_some());
 
-    let ended = session.gesture_end(1, positions(5.0), None, false);
+    let ended = session.gesture_end(1, moving(5.0), None, false);
     assert!(matches!(ended.result, Ok(GestureEndOutcome::Committed(_))));
     assert!(
         ended
@@ -394,7 +347,7 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     assert!(cancelled.dirty.is_empty());
     assert!(cancelled.effects.is_empty());
 
-    let inactive = session.gesture_end(1, positions(9.0), None, false);
+    let inactive = session.gesture_end(1, moving(9.0), None, false);
     assert_eq!(inactive.result, Ok(GestureEndOutcome::Inactive));
     assert!(inactive.dirty.is_empty());
     assert!(inactive.effects.is_empty());
@@ -411,9 +364,7 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
 
 #[test]
 fn gesture_sample_and_frame_report_interaction_and_scene() {
-    use boardstudio_application::{
-        Completion, Effect, GestureBegin, OperationId, SaveResult, Session,
-    };
+    use boardstudio_application::{Completion, Effect, OperationId, SaveResult, Session};
 
     let mut session = Session::new();
     let opening = session.open_document(OperationId(1), fixture());
@@ -432,44 +383,16 @@ fn gesture_sample_and_frame_report_interaction_and_scene() {
         result: SaveResult::Committed,
     });
 
-    let positions = |x| {
-        vec![Position {
-            id: "moving".into(),
-            at: Vec2 { x, y: 0.0 },
-        }]
-    };
-    let begun = session.begin_gesture(GestureBegin {
-        pointer_id: 1,
-        target_ids: vec!["moving".into()],
-        transaction_id: "drag".into(),
-        start: positions(0.0),
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        snap_fraction: 0.0,
-        geometry_snap: false,
-        gap: None,
-        pixels_per_world: None,
-        alt: false,
-    });
+    let begun = session.begin_gesture(drag_begin(1, "drag"));
     assert_eq!(begun.result, Ok(true));
 
     // A second begin while a drag is live is a silent no-op.
-    let rebegun = session.begin_gesture(GestureBegin {
-        pointer_id: 2,
-        target_ids: vec!["moving".into()],
-        transaction_id: "drag-2".into(),
-        start: positions(0.0),
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        snap_fraction: 0.0,
-        geometry_snap: false,
-        gap: None,
-        pixels_per_world: None,
-        alt: false,
-    });
+    let rebegun = session.begin_gesture(drag_begin(2, "drag-2"));
     assert_eq!(rebegun.result, Ok(false));
     assert!(rebegun.dirty.is_empty());
     assert!(rebegun.effects.is_empty());
 
-    let sampled = session.gesture_sample(1, positions(5.0), None, false);
+    let sampled = session.gesture_sample(1, moving(5.0), None, false);
     assert_eq!(sampled.result, Ok(()));
     assert!(
         sampled
@@ -511,20 +434,9 @@ fn gesture_sample_and_frame_report_interaction_and_scene() {
     );
 
     // Ending a drag back at its start clears without committing.
-    let begun = session.begin_gesture(GestureBegin {
-        pointer_id: 1,
-        target_ids: vec!["moving".into()],
-        transaction_id: "drag-3".into(),
-        start: positions(0.0),
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        snap_fraction: 0.0,
-        geometry_snap: false,
-        gap: None,
-        pixels_per_world: None,
-        alt: false,
-    });
+    let begun = session.begin_gesture(drag_begin(1, "drag-3"));
     assert_eq!(begun.result, Ok(true));
-    let ended = session.gesture_end(1, positions(0.0), None, false);
+    let ended = session.gesture_end(1, moving(0.0), None, false);
     assert_eq!(
         ended.result,
         Ok(boardstudio_application::GestureEndOutcome::Unchanged)

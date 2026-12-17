@@ -61,7 +61,6 @@ pub enum HandleGesturePhase {
 pub enum ViewerSignalKind {
     Failed(String),
     Picked(String),
-    Hovered(Option<String>),
     EmptyClicked,
     StageClicked {
         reference: Option<String>,
@@ -301,7 +300,6 @@ pub fn Viewport3D(
     #[props(default)] external_transient: Option<Signal<TransientView>>,
     #[props(default)] hide_inline_toolbar: bool,
     #[props(default = true)] connect_stage_bridge: bool,
-    #[props(default)] enable_hover: bool,
     #[props(default)] bridge: Option<Viewport3dControlBridge>,
     #[props(default)] overlay: Option<Element>,
     #[props(default)] morph_tween: Option<super::camera::CameraMorphTween>,
@@ -433,7 +431,6 @@ pub fn Viewport3D(
         external_transient,
         hide_inline_toolbar,
         connect_stage_bridge,
-        enable_hover,
         bridge,
         stage_overlay,
         morph_tween,
