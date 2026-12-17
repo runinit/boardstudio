@@ -4616,3 +4616,115 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_commit_and_apply() {
         .expect("mount clear of CNC pocket must Apply");
     assert!(runtime.model().accepted.as_ref().unwrap().document.revision > initial_rev);
 }
+
+#[test]
+fn mount_drag_moves_only_the_dragged_mount_and_rejects_invalid_points() {
+    // Live-path replacement for the retired `move_case_mount` unit tests
+    // (`valid_mount_move_updates_only_the_dragged_mount`,
+    // `mount_move_rejects_outside_collisions_and_nonfinite_points`): mounts
+    // follow the pointer through the draft controller, invalid positions
+    // preview red, and Apply refuses them.
+    let (runtime, scope, accepted) = open_placement_project(centered_battery_doc());
+    let initial_rev = accepted.document.revision;
+
+    let (_dom, controller, view) = mount_controller_dom();
+    controller.set_mounting_hole(Some(load_mounting_hole()));
+    controller
+        .enter_from_snapshot(&accepted, &scope, 1, None)
+        .expect("enter deferred session");
+
+    // 1. A valid move stages only the dragged mount and stays clear.
+    controller
+        .set_mount_position("m1", Collection::Suspension, Vec2 { x: 30.0, y: 30.0 })
+        .expect("stage valid mount move");
+    assert_eq!(
+        controller.candidate("m1").unwrap().item.at(),
+        Vec2 { x: 30.0, y: 30.0 }
+    );
+    assert_eq!(
+        controller.candidate("m2").unwrap().item.at(),
+        Vec2 { x: 80.0, y: 50.0 }
+    );
+    assert!(
+        controller.evaluation_for("m1").unwrap().is_clear(),
+        "valid mount move must preview clear"
+    );
+    controller
+        .with_session(|s| assert_eq!(s.commit_block_reason(), None))
+        .unwrap();
+
+    // 2. Non-finite points never move.
+    let finite_err = controller
+        .set_mount_position(
+            "m1",
+            Collection::Suspension,
+            Vec2 {
+                x: f64::NAN,
+                y: 30.0,
+            },
+        )
+        .expect_err("non-finite mount point must be rejected");
+    assert!(finite_err.contains("finite"), "{finite_err}");
+    assert_eq!(controller.error().as_deref(), Some(finite_err.as_str()));
+    assert_eq!(
+        controller.candidate("m1").unwrap().item.at(),
+        Vec2 { x: 30.0, y: 30.0 }
+    );
+
+    // 3. Outside the 100x70 outline stages red and Apply rejects it.
+    controller
+        .set_mount_position("m1", Collection::Suspension, Vec2 { x: 200.0, y: 200.0 })
+        .expect("outside point stages for red preview");
+    let outside_eval = controller.evaluation_for("m1").unwrap();
+    assert!(
+        !outside_eval.is_clear() && outside_eval.obstacles.iter().any(|o| !o.near),
+        "mount outside the outline must preview red: {:?}",
+        outside_eval.obstacles
+    );
+    controller
+        .with_session(|s| {
+            s.commit_block_reason()
+                .expect("outside mount must block commit");
+        })
+        .unwrap();
+    controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("Apply must reject mount outside the outline");
+    assert_eq!(accepted_revision(&runtime), initial_rev);
+
+    // 4. Overlapping the peer mount stages red and Apply rejects it.
+    controller
+        .set_mount_position("m1", Collection::Suspension, Vec2 { x: 81.0, y: 50.0 })
+        .expect("peer overlap stages for red preview");
+    let peer_eval = controller.evaluation_for("m1").unwrap();
+    assert!(
+        !peer_eval.is_clear()
+            && peer_eval.obstacles.iter().any(|o| {
+                !o.near && o.kind == PlacementObstacleKind::SiblingMount && o.blocker_id == "m2"
+            }),
+        "mount overlapping its peer must preview red: {:?}",
+        peer_eval.obstacles
+    );
+    controller
+        .with_session(|s| {
+            s.commit_block_reason()
+                .expect("overlapping mount must block commit");
+        })
+        .unwrap();
+    controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("Apply must reject mount overlapping its peer");
+    assert_eq!(accepted_revision(&runtime), initial_rev);
+
+    // 5. Red previews are movable: back to valid clears and Applies.
+    controller
+        .set_mount_position("m1", Collection::Suspension, Vec2 { x: 30.0, y: 30.0 })
+        .expect("recover to valid position");
+    controller
+        .with_session(|s| assert_eq!(s.commit_block_reason(), None))
+        .unwrap();
+    controller
+        .apply(&runtime, Some(view), None, None)
+        .expect("valid mount move must Apply");
+    assert!(runtime.model().accepted.as_ref().unwrap().document.revision > initial_rev);
+}
