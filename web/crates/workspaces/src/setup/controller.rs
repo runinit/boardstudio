@@ -13,7 +13,7 @@ use boardstudio_web_ui_model::{
         GuideReveal, SetupGuidePreferences, SetupGuidePreferencesSignal, SetupGuideStage,
         SetupWiringError,
     },
-    state::{CompactPanelState, SetupGuideRequest, WorkspaceState},
+    state::{CompactPanelState, SetupGuideRequest},
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
@@ -78,7 +78,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     let snapshot = store.accepted_snapshot();
     let resolved_document = snapshot.as_ref().map(|snap| snap.resolved());
     let model = runtime.model();
-    let workspace = use_context::<WorkspaceState>().0;
+    let workspace = store.workspace;
     let active_workspace = workspace();
     let project = snapshot
         .as_ref()

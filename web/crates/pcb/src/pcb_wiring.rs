@@ -19,7 +19,6 @@ use boardstudio_web_ui_shared::inspector_primitives::{
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
-use boardstudio_web_ui_shared::ui::spinner::Spinner;
 use dioxus::prelude::*;
 
 pub use boardstudio_web_ui_model::wiring::{
@@ -279,7 +278,6 @@ fn BoardWiring(
     let controller_choices = controller_choices.read();
     let plan = matching_plan.as_deref();
     let notice = wiring_resolution_notice(&props.resolution, &props.source.identity);
-    let pending = matches!(notice, WiringResolutionNotice::Pending);
     let mode = mode::board_mode(document, &board_id);
     let controller = selected_controller(configuration, plan, &controller_choices);
     let controller_label = controller.map_or("No controller placed", |(_, full, _)| full.as_str());
@@ -504,11 +502,9 @@ fn BoardWiring(
                     Button {
                         variant: if apply_enabled { ButtonVariant::Secondary } else { ButtonVariant::Default },
                         class: TOUCH_CLS,
-                        disabled: pending || controller_choices.is_empty(),
+                        disabled: controller_choices.is_empty(),
                         onclick: move |_| on_resolve.call(()),
-                        if pending {
-                            "Resolving…"
-                        } else if apply_enabled {
+                        if apply_enabled {
                             "Re-resolve"
                         } else {
                             "Auto-resolve wiring"
@@ -519,9 +515,6 @@ fn BoardWiring(
                     Alert { variant: AlertVariant::Destructive, "{message}" }
                 }
                 match &notice {
-                    WiringResolutionNotice::Pending => rsx! {
-                        p { class: "od-hint flex items-center gap-1.5", role: "status", Spinner {} "Resolving wiring…" }
-                    },
                     WiringResolutionNotice::Failed(error) => rsx! {
                         Alert { variant: AlertVariant::Destructive, "{error}" }
                     },
@@ -965,7 +958,6 @@ fn fresh_net_id(document: &ProjectDoc, operation: u64) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WiringResolutionNotice {
-    Pending,
     Failed(String),
     Waiting,
 }
@@ -975,9 +967,6 @@ pub fn wiring_resolution_notice(
     identity: &WiringPlanIdentity,
 ) -> WiringResolutionNotice {
     match resolution {
-        PcbWiringResolution::Pending { identity: owner } if owner == identity => {
-            WiringResolutionNotice::Pending
-        }
         PcbWiringResolution::Failed {
             identity: owner,
             message,

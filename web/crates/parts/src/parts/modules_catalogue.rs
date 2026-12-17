@@ -5,7 +5,7 @@ pub use super::modules_catalogue_logic::{
 };
 use super::modules_catalogue_logic::{ModuleVariantChoice, catalogue_view};
 use super::pan_zoom::PartsPanZoomSvg;
-use super::state::{PartsPreviewActivation, PartsSelection, PartsSelectionGeneration};
+use super::state::{PartsSelection, PartsWorkspaceState};
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::{HardwareOutput, ModuleDefinition, Side};
 use boardstudio_web_catalogue::module_index::{cached_index, fetch_json, load_index};
@@ -200,8 +200,9 @@ pub fn ModuleInspector(
     on_attached: EventHandler<module_attachment::AttachedModuleNavigation>,
 ) -> Element {
     let definition = &module.definition;
-    let mut selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let mut preview_activation = use_context::<PartsPreviewActivation>().0;
+    let parts_state = use_context::<PartsWorkspaceState>();
+    let mut selection_generation = parts_state.selection_generation();
+    let mut preview_activation = parts_state.preview_activation();
     let readiness = [
         (HardwareOutput::Footprint, "Footprint"),
         (HardwareOutput::Electrical, "Electrical"),

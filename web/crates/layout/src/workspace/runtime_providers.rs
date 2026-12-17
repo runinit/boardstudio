@@ -99,7 +99,6 @@ mod bundle_slot_tests {
         let store = use_app_store_test_provider(runtime.clone());
         use_context_provider(|| store.panels);
         use_context_provider(|| store.layers);
-        use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
         boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
         boardstudio_web_ui_model::parts_state::use_assembly_action_provider();
         use_layout_input();
@@ -242,9 +241,6 @@ mod bundle_slot_tests {
             let store = use_app_store_test_provider(runtime.clone());
             use_context_provider(|| store.panels);
             use_context_provider(|| store.layers);
-            use_context_provider(|| {
-                boardstudio_web_ui_model::state::WorkspaceState(store.workspace)
-            });
             boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
             boardstudio_web_ui_model::parts_state::use_assembly_action_provider();
             use_layout_input();

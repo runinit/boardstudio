@@ -22,9 +22,7 @@ pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 pub use existing_half::{ExistingHalfController, ExistingHalfSetup, use_existing_half};
 pub use keycap_size::{KeySizeControls, KeySizeState, use_key_size};
 pub use layout_align::{AlignCommand, AlignReference, LayoutAlignState, use_canvas_align};
-pub use layout_rail::{
-    LayoutTransformRuntime, LayoutTransformTool, ToolActivation, activate_transform_tool,
-};
+pub use layout_rail::{LayoutTransformTool, ToolActivation, activate_transform_tool};
 pub use layout_toolbar::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutSnapIntent, LayoutSnapSettings,
     LayoutToolbarConfig, LayoutToolbarDelete, LayoutTransformActions, TreeCellAnchor,

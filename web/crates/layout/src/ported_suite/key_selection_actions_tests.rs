@@ -9,7 +9,6 @@ use boardstudio_application::SelectionMode;
 use boardstudio_core::model::*;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::selection::SelectionAdapter;
-use boardstudio_web_ui_model::state::WorkspaceState;
 use dioxus::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -155,7 +154,7 @@ fn host() -> Element {
     let actions_probe = use_context::<SelectedKeysActionsProbe>();
     // Production wiring: runtime commits/selects sync into the store, whose
     // signals dirty the component for incremental re-renders.
-    let _store = boardstudio_web_ui_model::store::use_app_store_test_provider(runtime.clone());
+    let store = boardstudio_web_ui_model::store::use_app_store_test_provider(runtime.clone());
     let selected = use_signal(|| {
         Some(ScopedTreeContext {
             scope: runtime.scope().expect("opened project scope"),
@@ -169,11 +168,9 @@ fn host() -> Element {
     let anchor = use_signal(|| None);
     let adapter = SelectionAdapter::new(selected, anchor);
     adapter_probe.set(Some(adapter.clone()));
-    let workspace = use_signal(|| Workspace::Layout);
-    workspace_probe.set(Some(workspace));
+    workspace_probe.set(Some(store.workspace));
     use_context_provider(|| runtime.clone());
     use_context_provider(|| adapter);
-    use_context_provider(|| WorkspaceState(workspace));
     use_context_provider(|| actions_probe.clone());
     rsx! { SelectedKeysActions {} }
 }

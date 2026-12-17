@@ -106,9 +106,6 @@ impl PartialEq for PcbWiringSource {
 #[derive(Clone, Debug)]
 pub enum PcbWiringResolution {
     Idle,
-    Pending {
-        identity: WiringPlanIdentity,
-    },
     Current {
         identity: WiringPlanIdentity,
         plan: Rc<ElectricalPlan>,
@@ -123,7 +120,6 @@ impl PartialEq for PcbWiringResolution {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Idle, Self::Idle) => true,
-            (Self::Pending { identity: a }, Self::Pending { identity: b }) => a == b,
             (
                 Self::Current {
                     identity: a_identity,

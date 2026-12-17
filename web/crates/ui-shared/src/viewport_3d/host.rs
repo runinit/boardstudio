@@ -25,8 +25,7 @@ use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
 use boardstudio_web_runtime::parts_preview::PartsPreviewSnapshot;
 use boardstudio_web_runtime::runtime::{CadScene, KeycapsCadPreview, Runtime};
-use boardstudio_web_ui_model::state::WorkspaceState;
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -319,15 +318,11 @@ pub fn Viewport3D(
     companion: Option<CompanionHalfSource>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    // Targeted store subscriptions (downward ui-shared -> ui-model only). When
-    // mounted without an `AppStore` (standalone examples), skip them and rely
-    // on parent re-renders as before.
-    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
-        let _ = store.scope.read();
-        let _ = store.accepted.read();
-        let _ = store.previews.model_delivery_tick.read();
-    }
-    let workspace = use_context::<WorkspaceState>().0();
+    let store = use_app_store();
+    let _ = store.scope.read();
+    let _ = store.accepted.read();
+    let _ = store.previews.model_delivery_tick.read();
+    let workspace = (store.workspace)();
     let theme = resolved_theme;
     let owner = use_hook(|| Rc::new(ViewerOwner::default()));
     let projection_cache = use_hook(|| Rc::new(RefCell::new(None::<ProjectionCache>)));

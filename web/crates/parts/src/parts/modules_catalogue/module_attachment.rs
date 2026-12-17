@@ -1,5 +1,5 @@
 use super::super::modules_catalogue_logic::ModuleEntry;
-use super::super::state::{PartsSelection, PartsSelectionGeneration};
+use super::super::state::{PartsSelection, PartsWorkspaceState};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Resolution, Scope, SnapshotToken};
 use boardstudio_model::model::{
@@ -41,8 +41,8 @@ pub fn ModuleAttachment(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let toasts = use_toast();
-    let workspace = use_context::<crate::presentation::WorkspaceState>().0;
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
+    let workspace = boardstudio_web_ui_model::use_app_store().workspace;
+    let selection_generation = use_context::<PartsWorkspaceState>().selection_generation();
     let mut preparing = use_signal(|| false);
     let mut feedback = use_signal(String::new);
     let connectors = eligible_host_connectors(

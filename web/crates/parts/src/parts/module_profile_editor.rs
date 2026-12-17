@@ -3,15 +3,15 @@ use super::model_transform::{
     ModelTransformFieldset, ModelVector, model_transform_is_valid, model_vector, new_model,
     set_model_axis,
 };
-use super::state::{PartsSelection, PartsSelectionGeneration};
+use super::state::{PartsSelection, PartsWorkspaceState};
 use crate::parts_custom_definition::CapturedPartsOwner;
-use crate::{presentation::WorkspaceState, runtime::Runtime};
+use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::{
     CaseOpening, EditOperation, EncoderDriver, HardwareOutput, ModuleDefinition, ModuleVolume,
     PartModel, RotaryProfile, Vec2,
 };
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
 };
@@ -47,12 +47,11 @@ pub fn ModuleProfileEditor(
     selected: PartsSelection,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let workspace = use_context::<WorkspaceState>().0;
-    if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
-        let _ = app.accepted.read();
-        let _ = app.scope.read();
-    }
+    let selection_generation = use_context::<PartsWorkspaceState>().selection_generation();
+    let app = use_app_store();
+    let workspace = app.workspace;
+    let _ = app.accepted.read();
+    let _ = app.scope.read();
     let baseline = ModuleProfileDraft::from_definition(&definition);
     let baseline_rotary =
         ModuleRotaryDraft::from_profile(definition.electrical.rotary_profile.as_ref());

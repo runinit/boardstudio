@@ -49,7 +49,7 @@ pub(super) fn use_layout_host_contexts() -> HostContexts {
 
     let input = use_context::<LayoutInput>();
     let interaction = input.interaction();
-    let layout_state = objects::use_layout_workspace_state(adapter.selected_context, workspace);
+    let layout_state = objects::use_layout_workspace_state();
     use_context_provider(|| layout_state);
 
     let fallback_nav = use_canvas_navigation_state();

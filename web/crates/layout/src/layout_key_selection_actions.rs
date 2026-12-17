@@ -8,7 +8,7 @@ use boardstudio_web_layout_core::{
     canonical_matrix_member,
     layout_delete::{CrossMatrixKeys, cross_matrix_key_targets},
 };
-use boardstudio_web_ui_model::{Workspace, state::WorkspaceState};
+use boardstudio_web_ui_model::{Workspace, use_app_store};
 use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::scoped_commit::use_scoped_commit;
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
@@ -144,7 +144,7 @@ fn retained_is_current(model: &ReadModel, captured: &Targets) -> bool {
 pub fn SelectedKeysActions() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let adapter = use_context::<SelectionAdapter>();
-    let workspace = use_context::<WorkspaceState>().0;
+    let workspace = use_app_store().workspace;
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
         let _ = store.accepted.read();

@@ -152,7 +152,6 @@ pub(crate) mod chrome {
         }
         use_context_provider(|| store.panels);
         use_context_provider(|| store.layers);
-        use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
         let render_viewer = use_callback(|_viewer: Layout3dViewerInput| {
             rsx! {
                 div { class: "viewport-3d-canvas-wrap",

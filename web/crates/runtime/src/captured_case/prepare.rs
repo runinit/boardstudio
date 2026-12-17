@@ -1,6 +1,6 @@
 use super::cache::{
-    CLOSURE_PROPOSALS, CacheIdentity, CasePreparation, ProjectClosureProposals,
-    RESOLVED_MECHANICAL_CACHE, ResolvedMechanicalCacheEntry,
+    CLOSURE_PROPOSALS, CasePreparation, ProjectClosureProposals, RESOLVED_MECHANICAL_CACHE,
+    ResolvedMechanicalCacheEntry, SnapshotCacheKey,
 };
 use super::inputs::{captured_case_inputs_cached, check_scope_current, mechanical_target};
 use boardstudio_application::{AcceptedSnapshot, CoreEngine, Scope};
@@ -214,7 +214,7 @@ pub fn publish_mechanical_resolution(
             cache.pop_front();
         }
         cache.push_back(ResolvedMechanicalCacheEntry {
-            identity: CacheIdentity::new(snapshot, scope),
+            identity: SnapshotCacheKey::new(snapshot, scope),
             assembly: assembly.clone(),
             configuration: configuration.clone(),
             preparation: resolution

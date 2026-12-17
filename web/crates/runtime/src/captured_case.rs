@@ -4,6 +4,7 @@ mod cache;
 mod inputs;
 mod prepare;
 
+pub(crate) use cache::SnapshotCacheKey;
 pub use cache::clear_captured_case_caches;
 pub use inputs::{
     CapturedPcbSource, captured_case_inputs_cached, captured_pcb_source, effective_inputs_cached,

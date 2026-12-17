@@ -8,7 +8,7 @@ use boardstudio_web_ui_model::{
     Workspace,
     split_focus::SplitHalf,
     state::{ActiveSelectionKind, Assembly3dMode, LayoutSnapSettings},
-    tree::{ScopedTreeContext, TreeContext},
+    tree::TreeContext,
 };
 use dioxus::prelude::*;
 #[cfg(test)]
@@ -90,10 +90,7 @@ pub struct LayoutWorkspaceState {
     selected_reference: Signal<Option<String>>,
 }
 
-pub fn use_layout_workspace_state(
-    _selected_context: Signal<Option<ScopedTreeContext>>,
-    _workspace: Signal<Workspace>,
-) -> LayoutWorkspaceState {
+pub fn use_layout_workspace_state() -> LayoutWorkspaceState {
     let fallback_selection_kind = use_signal(LayoutSelectionKind::default);
     let fallback_assembly_3d = use_signal(|| false);
     let selection_kind =

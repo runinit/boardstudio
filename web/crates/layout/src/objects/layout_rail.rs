@@ -3,6 +3,4 @@
 
 mod types;
 
-pub use types::{
-    LayoutTransformRuntime, LayoutTransformTool, ToolActivation, activate_transform_tool,
-};
+pub use types::{LayoutTransformTool, ToolActivation, activate_transform_tool};

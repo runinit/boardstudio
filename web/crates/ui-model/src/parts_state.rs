@@ -59,21 +59,6 @@ pub fn use_assembly_action_provider() {
 pub type PartsQuery = Signal<String>;
 pub type PartsSelection = Signal<Option<(Option<Scope>, String)>>;
 
-#[derive(Clone, Copy)]
-pub struct PartsAssemblySelection(pub Signal<Option<MatrixPresetId>>);
-
-#[derive(Clone, Copy)]
-pub struct PartsAssemblyOrientation(pub Signal<SwitchOrientation>);
-
-#[derive(Clone, Copy)]
-pub struct PartsSelectionGeneration(pub Signal<u64>);
-
-/// Explicit catalogue activation resets the local preview mode. Search/filter
-/// changes use `PartsSelectionGeneration` for stale-work admission, but do not
-/// count as a user selecting a catalogue item.
-#[derive(Clone, Copy)]
-pub struct PartsPreviewActivation(pub Signal<u64>);
-
 #[derive(Clone, Debug)]
 pub struct GeneratorEditOwner {
     pub owner: ScopedOwner,
@@ -111,9 +96,6 @@ pub struct GeneratorPreviewDraft {
     pub status: GeneratorPreviewStatus,
 }
 
-#[derive(Clone, Copy)]
-pub struct GeneratorDraftStore(pub Signal<Option<GeneratorPreviewDraft>>);
-
 pub fn placement_label(definition: &PartDefinition) -> &str {
     preferred_label(definition)
 }
@@ -145,11 +127,6 @@ pub fn use_parts_workspace_state() -> PartsWorkspaceState {
         view_mode: use_signal(|| PartsViewMode::Footprint2D),
         last_single_view: use_signal(|| PartsViewMode::Footprint2D),
     };
-    use_context_provider(|| PartsAssemblySelection(state.assembly_selection));
-    use_context_provider(|| PartsAssemblyOrientation(state.assembly_orientation));
-    use_context_provider(|| PartsSelectionGeneration(state.selection_generation));
-    use_context_provider(|| PartsPreviewActivation(state.preview_activation));
-    use_context_provider(|| GeneratorDraftStore(state.generator_draft));
     use_context_provider(|| state);
     state
 }
@@ -173,6 +150,10 @@ impl PartsWorkspaceState {
 
     pub fn selection_generation(self) -> Signal<u64> {
         self.selection_generation
+    }
+
+    pub fn preview_activation(self) -> Signal<u64> {
+        self.preview_activation
     }
 
     pub fn view_generation(self) -> Signal<u64> {

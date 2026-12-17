@@ -3220,7 +3220,9 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
     use crate::test_support::{open_test_runtime, rect_board_doc};
     use boardstudio_model::model::{BodyRole, HardwareConfiguration, ProjectDoc, Vec2};
     use boardstudio_web_runtime::test_support::default_mech_config;
-    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
+    use boardstudio_web_ui_model::{
+        state::use_reactive_slot_eq, store::use_app_store_test_provider,
+    };
 
     fn render_with_height(enclosure_height_mm: Option<f64>) -> VirtualDom {
         let mech = default_mech_config("board");
@@ -3316,7 +3318,7 @@ fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thicknes
                 on_select_layer: use_callback(|_| {}),
                 on_show_finding: use_callback(|_| {}),
             };
-            let slot = use_reactive_slot(state);
+            let slot = use_reactive_slot_eq(state);
             use_context_provider(|| MechanicalSettingsSlot(slot));
             use_context_provider(|| store.instance_selection);
             rsx! { MechanicalSettings { basics_only: false } }
@@ -3358,7 +3360,7 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
     use boardstudio_model::model::{ExteriorProfileSpec, HardwareTransport, ProjectDoc, Vec2};
     use boardstudio_web_runtime::test_support::default_mech_config;
     use boardstudio_web_ui_model::{
-        ScopedOwner, state::use_reactive_slot, store::use_app_store_test_provider,
+        ScopedOwner, state::use_reactive_slot_eq, store::use_app_store_test_provider,
     };
 
     #[derive(Clone)]
@@ -3400,7 +3402,7 @@ fn exterior_profile_and_summary_render_max_height_states_including_near_boundary
                     on_request,
                 };
                 let _ = HardwareTransport::Wired;
-                let _ = use_reactive_slot(());
+                let _ = use_reactive_slot_eq(());
                 rsx! {
                     CaseBuildSummary {
                         config: Rc::new(config.clone()),
@@ -4344,7 +4346,7 @@ fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
     use boardstudio_model::model::{ExteriorProfileSpec, ProjectDoc, Vec2};
     use boardstudio_web_runtime::test_support::{default_mech_config, settle_vdom};
     use boardstudio_web_ui_model::{
-        ScopedOwner, state::use_reactive_slot, store::use_app_store_test_provider,
+        ScopedOwner, state::use_reactive_slot_eq, store::use_app_store_test_provider,
     };
     use dioxus::core::{AttributeValue, Mutation};
     use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
@@ -4473,7 +4475,7 @@ fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
                     identity: identity.into(),
                     on_request,
                 };
-                let _ = use_reactive_slot(());
+                let _ = use_reactive_slot_eq(());
                 rsx! {
                     ExteriorProfileSection {
                         profile: ExteriorProfileSpec::default(),

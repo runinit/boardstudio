@@ -1,15 +1,14 @@
 //! Parts-owned retained generator settings drafts and their accepted edit boundary.
 use super::state::{
-    GeneratorDraftStore, GeneratorEditOwner, GeneratorPreviewDraft, GeneratorPreviewStatus,
-    PartsSelectionGeneration,
+    GeneratorEditOwner, GeneratorPreviewDraft, GeneratorPreviewStatus, PartsWorkspaceState,
 };
 use crate::parts_custom_definition::{parts_document_owner, parts_scope_is_current};
 use crate::parts_generator_input::{apply_input, effective_value};
-use crate::{presentation::WorkspaceState, runtime::Runtime};
+use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::PartDefinition;
 use boardstudio_web_catalogue::catalogue;
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     FilePickerButton, NumericField, SelectField, TOUCH_CLS, TextCommitField, TextareaField,
 };
@@ -290,7 +289,7 @@ pub fn GeneratorSettingsEditor(
     selected: Signal<Option<(Option<Scope>, String)>>,
     definition: PartDefinition,
 ) -> Element {
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
+    let selection_generation = use_context::<PartsWorkspaceState>().selection_generation();
     let owner = make_owner(
         &snapshot,
         scope,
@@ -314,12 +313,11 @@ fn GeneratorForm(
     selection_generation: Signal<u64>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let store = use_context::<GeneratorDraftStore>().0;
-    let workspace = use_context::<WorkspaceState>().0;
-    if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
-        let _ = app.accepted.read();
-        let _ = app.scope.read();
-    }
+    let store = use_context::<PartsWorkspaceState>().generator_draft();
+    let app = use_app_store();
+    let workspace = app.workspace;
+    let _ = app.accepted.read();
+    let _ = app.scope.read();
     let generator_source = definition
         .generator
         .as_ref()
@@ -683,12 +681,15 @@ mod tests {
         type RootInput = (AcceptedSnapshot, Option<Scope>, PartDefinition);
         fn fixture() -> Element {
             let (snapshot, scope, definition) = use_context::<RootInput>();
-            let store = use_signal(|| None);
-            let sel_gen = use_signal(|| 1_u64);
-            let ws = use_signal(|| Workspace::Parts);
-            use_context_provider(|| GeneratorDraftStore(store));
-            use_context_provider(|| PartsSelectionGeneration(sel_gen));
-            use_context_provider(|| WorkspaceState(ws));
+            let store =
+                boardstudio_web_ui_model::store::use_app_store_test_provider(use_context::<
+                    Rc<Runtime>,
+                >());
+            let parts_state = boardstudio_web_ui_model::parts_state::use_parts_workspace_state();
+            use_hook(move || {
+                store.set_workspace(Workspace::Parts);
+                parts_state.selection_generation().set(1);
+            });
             let selected = use_signal(|| Some((scope.clone(), definition.id.clone())));
             rsx! { GeneratorSettingsEditor { snapshot, scope, selected, definition } }
         }

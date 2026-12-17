@@ -34,9 +34,8 @@ pub(crate) mod state;
 pub use assembly_editor::MatrixPresetId;
 use state::AssemblyCreateAction;
 pub use state::{
-    GeneratorDraftStore, GeneratorPreviewDraft, GeneratorPreviewStatus, PartsAssemblyOrientation,
-    PartsAssemblySelection, PartsPreviewActivation, PartsQuery, PartsSelection,
-    PartsSelectionGeneration, placement_label,
+    GeneratorPreviewDraft, GeneratorPreviewStatus, PartsQuery, PartsSelection, PartsWorkspaceState,
+    placement_label,
 };
 
 pub use boardstudio_web_ui_model::parts_state::use_assembly_action_provider;
@@ -211,8 +210,9 @@ pub fn PartsInspectorPanel(
     #[props(default)] on_created: Option<EventHandler<()>>,
     #[props(default)] on_open_catalog: Option<EventHandler<()>>,
 ) -> Element {
-    let assembly_selection_sig = use_context::<PartsAssemblySelection>().0;
-    let assembly_orientation_sig = use_context::<PartsAssemblyOrientation>().0;
+    let parts_state = use_context::<PartsWorkspaceState>();
+    let assembly_selection_sig = parts_state.assembly_selection();
+    let assembly_orientation_sig = parts_state.assembly_orientation();
     let active_assembly = assembly_selection_sig();
     let profile_editor = crate::parts_mechanical_profile::use_profile_editor_target();
     let catalogue = use_catalogue(&snapshot, &scope);
@@ -449,11 +449,12 @@ pub fn PartsPreviewWorkspace(
 ) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_projection");
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let store = use_context::<GeneratorDraftStore>().0;
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let workspace = use_context::<super::WorkspaceState>().0;
-    let active_assembly = use_context::<PartsAssemblySelection>().0();
-    let assembly_orientation = use_context::<PartsAssemblyOrientation>().0();
+    let parts_state = use_context::<PartsWorkspaceState>();
+    let store = parts_state.generator_draft();
+    let selection_generation = parts_state.selection_generation();
+    let workspace = boardstudio_web_ui_model::use_app_store().workspace;
+    let active_assembly = (parts_state.assembly_selection())();
+    let assembly_orientation = (parts_state.assembly_orientation())();
     let catalogue = use_catalogue(&snapshot, &scope);
     let selected_module_id = modules_catalogue::selected_id(selected(), &scope);
     let module_catalogue = modules_catalogue::use_catalogue(

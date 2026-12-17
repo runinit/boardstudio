@@ -4,12 +4,12 @@ use super::model_transform::{
     ModelAxis, ModelTransformFieldset, ModelVector, new_model, set_model_axis, upload_model_asset,
     valid_transform_value,
 };
-use super::{PartsSelection, PartsSelectionGeneration};
+use super::{PartsSelection, PartsWorkspaceState};
 use crate::parts_custom_definition::{CapturedPartsOwner, upsert_definition};
-use crate::{presentation::WorkspaceState, runtime::Runtime};
+use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Resolution, Scope};
 use boardstudio_model::model::{PartDefinition, PartModel};
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, TOUCH_CLS};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
@@ -142,12 +142,11 @@ pub fn ComponentModelEditor(
     project_owned: bool,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let workspace = use_context::<WorkspaceState>().0;
-    if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
-        let _ = app.accepted.read();
-        let _ = app.scope.read();
-    }
+    let selection_generation = use_context::<PartsWorkspaceState>().selection_generation();
+    let app = use_app_store();
+    let workspace = app.workspace;
+    let _ = app.accepted.read();
+    let _ = app.scope.read();
     let captured = CapturedPartsOwner::capture(
         &snapshot,
         scope.clone(),

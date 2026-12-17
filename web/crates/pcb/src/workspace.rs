@@ -121,7 +121,6 @@ fn PcbWorkspaceBody(
         anchor_for_kind.borrow_mut().take();
     });
 
-    let wiring_pending = matches!(resolution, PcbWiringResolution::Pending { .. });
     let wiring_plan_ready = matches!(resolution, PcbWiringResolution::Current { .. });
     let current_mode = resolved_doc
         .hardware
@@ -423,8 +422,8 @@ fn PcbWorkspaceBody(
             DockMenu { id: "wiring", label: "Wiring".to_owned(), icon: DockIcon::Refresh,
                 DockMenuItem {
                     icon: Some(DockIcon::Refresh),
-                    label: if wiring_pending { "Resolving…".to_owned() } else { "Auto-resolve".to_owned() },
-                    disabled: wiring_pending || !has_controller,
+                    label: "Auto-resolve".to_owned(),
+                    disabled: !has_controller,
                     onclick: move |_| on_resolve_wiring.call(()),
                 }
                 DockMenuItem {

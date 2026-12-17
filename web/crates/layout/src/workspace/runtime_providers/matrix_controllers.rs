@@ -6,9 +6,7 @@ use crate::objects::{
     ScopedTreeContext, TreeContext,
 };
 use boardstudio_application::{Durability, Lifecycle, SelectionMode};
-use boardstudio_web_ui_model::{
-    Workspace, parts_state::PartsAssemblyOrientation, selection::SelectionAdapter,
-};
+use boardstudio_web_ui_model::{Workspace, selection::SelectionAdapter};
 use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -50,7 +48,7 @@ pub(super) fn use_matrix_controllers(host: &HostContexts) -> MatrixControllers {
             selected_context: adapter.selected_context,
             anchor_scope: adapter.anchor_scope,
             workspace,
-            assembly_orientation: PartsAssemblyOrientation(host.parts_assembly_orientation),
+            assembly_orientation: host.parts_assembly_orientation,
         },
     );
     let pair_created_selection = layout_state.pair_created_selection();

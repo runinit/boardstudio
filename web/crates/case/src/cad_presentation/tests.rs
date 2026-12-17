@@ -13,7 +13,7 @@ use crate::model_delivery::{ModelDeliveryRows, ModelFailure};
 use crate::runtime::{CadScene, Runtime};
 use crate::selection::SelectionAdapter;
 use crate::test_support::{mount_with_props, run_render_tasks};
-use crate::{ResolvedAppearance, WorkspaceState, use_test_case_generation_state};
+use crate::{ResolvedAppearance, use_test_case_generation_state};
 use boardstudio_application::{AcceptedSnapshot, Durability, GenerationStatus, Scope};
 use boardstudio_model::model::{
     PcbModel, PcbPreview, Pose2, PreparedCaseAssemblyIR, Side, Vec2, Vec3,
@@ -30,8 +30,7 @@ use std::rc::Rc;
 
 fn use_panel_host_contexts() -> AppStore {
     let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-    let workspace = use_signal(|| Workspace::Case);
-    use_context_provider(|| WorkspaceState(workspace));
+    use_hook(move || store.set_workspace(Workspace::Case));
     use_context_provider(|| store.instance_selection);
     let selected = use_signal(|| None);
     let anchor = use_signal(|| None);
@@ -760,8 +759,7 @@ fn ToolDockHost(
 ) -> Element {
     host_renders.0.set(host_renders.0.get() + 1);
     let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
-    let workspace = use_signal(|| Workspace::Case);
-    use_context_provider(|| WorkspaceState(workspace));
+    use_hook(move || store.set_workspace(Workspace::Case));
     use_context_provider(|| store.instance_selection);
     use_test_case_generation_state();
     let transient = use_signal(TransientView::default);

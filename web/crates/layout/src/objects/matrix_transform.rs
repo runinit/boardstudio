@@ -7,7 +7,7 @@ mod resolve;
 mod sections;
 
 pub use super::workspace_state::MatrixTransformInspectorOwner;
-use super::{ScopedTreeContext, TreeContext, layout_rail::LayoutTransformRuntime};
+use super::{ScopedTreeContext, TreeContext};
 use crate::matrix_relations::DepartureAction;
 use crate::matrix_transform_operation::{
     MatrixTransformField as Field, MatrixTransformFields, MatrixTransformValue as Value,
@@ -43,7 +43,7 @@ pub struct DepartureControl {
 /// edit, the splay scope the user chose and the canvas multi-pick draft.
 #[derive(Clone, PartialEq)]
 pub struct MatrixTransformController {
-    pub runtime: LayoutTransformRuntime,
+    pub runtime: boardstudio_web_ui_model::PtrRc<crate::runtime::Runtime>,
     pub selected: Option<ScopedTreeContext>,
     pub splay_affect: Signal<MatrixSplayAffect>,
     /// The pending canvas multi-Pick draft, owner-tagged so a selection change orphans it.
@@ -120,7 +120,7 @@ pub fn use_workspace_matrix_transform(
         },
     ));
     MatrixTransformController {
-        runtime: LayoutTransformRuntime(runtime),
+        runtime: boardstudio_web_ui_model::PtrRc(runtime),
         selected: selected_context,
         splay_affect,
         aggregate_pick_draft: use_signal(|| None),

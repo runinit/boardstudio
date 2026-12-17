@@ -3,18 +3,17 @@
 //! Session remains the authority for accepting a generation request. This
 //! state only prevents the presentation from repeatedly dispatching the same
 //! request after status notifications.
+use crate::captured_case::SnapshotCacheKey;
 use crate::fingerprint::content_fingerprint;
 use boardstudio_application::AcceptedSnapshot;
-use boardstudio_application::{GenerationStatus, Scope, SessionEpoch, SnapshotToken};
+use boardstudio_application::{GenerationStatus, Scope, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::MechanicalInputs;
 #[cfg(test)]
 use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
-use boardstudio_model::model::{ProjectDoc, SceneDelta};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
 
 const PHYSICAL_FINGERPRINT_CACHE_CAP: usize = 8;
 
@@ -26,19 +25,8 @@ pub(crate) fn clear_physical_fingerprint_cache() {
 }
 pub const AUTO_GENERATION_DEBOUNCE_MS: u32 = 40;
 
-struct PhysicalFingerprintCacheEntry {
-    doc_weak: Weak<ProjectDoc>,
-    scene_weak: Weak<SceneDelta>,
-    token: SnapshotToken,
-    session_epoch: SessionEpoch,
-    doc_revision: u64,
-    scene_revision: u64,
-    scope: Scope,
-    value: Option<[u8; 32]>,
-}
-
 thread_local! {
-    static PHYSICAL_FINGERPRINT_CACHE: RefCell<VecDeque<PhysicalFingerprintCacheEntry>> =
+    static PHYSICAL_FINGERPRINT_CACHE: RefCell<VecDeque<(SnapshotCacheKey, Option<[u8; 32]>)>> =
         const { RefCell::new(VecDeque::new()) };
 }
 
@@ -184,22 +172,8 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
         cache
             .borrow()
             .iter()
-            .find(|entry| {
-                entry.token == snapshot.token
-                    && entry.session_epoch == snapshot.session_epoch
-                    && entry.doc_revision == snapshot.document.revision
-                    && entry.scene_revision == snapshot.scene.revision
-                    && entry.scope.same_location(scope)
-                    && entry
-                        .doc_weak
-                        .upgrade()
-                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
-                    && entry
-                        .scene_weak
-                        .upgrade()
-                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.scene))
-            })
-            .map(|entry| entry.value)
+            .find(|(key, _)| key.matches(snapshot, scope))
+            .map(|(_, value)| *value)
     }) {
         return hit;
     }
@@ -216,22 +190,11 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
 
     PHYSICAL_FINGERPRINT_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        cache.retain(|entry| {
-            entry.doc_weak.strong_count() > 0 && entry.scene_weak.strong_count() > 0
-        });
+        cache.retain(|(key, _)| key.is_alive());
         if cache.len() >= PHYSICAL_FINGERPRINT_CACHE_CAP {
             cache.pop_front();
         }
-        cache.push_back(PhysicalFingerprintCacheEntry {
-            doc_weak: Arc::downgrade(&snapshot.document),
-            scene_weak: Arc::downgrade(&snapshot.scene),
-            token: snapshot.token,
-            session_epoch: snapshot.session_epoch,
-            doc_revision: snapshot.document.revision,
-            scene_revision: snapshot.scene.revision,
-            scope: scope.clone(),
-            value: computed,
-        });
+        cache.push_back((SnapshotCacheKey::new(snapshot, scope), computed));
     });
 
     computed

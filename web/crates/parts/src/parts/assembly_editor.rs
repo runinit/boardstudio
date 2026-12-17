@@ -59,12 +59,12 @@ pub fn SavedAssembliesEditor(
     on_board_placed: EventHandler<()>,
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let workspace = use_context::<super::super::WorkspaceState>().0;
-    if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
-        let _ = app.accepted.read();
-    }
-    let assembly_selection = use_context::<super::PartsAssemblySelection>().0;
-    let assembly_orientation = use_context::<super::PartsAssemblyOrientation>().0;
+    let app = boardstudio_web_ui_model::use_app_store();
+    let workspace = app.workspace;
+    let _ = app.accepted.read();
+    let parts_state = use_context::<super::PartsWorkspaceState>();
+    let assembly_selection = parts_state.assembly_selection();
+    let assembly_orientation = parts_state.assembly_orientation();
     let has_preset_definitions = catalogue_entries
         .as_ref()
         .is_some_and(|entries| !entries.is_empty());

@@ -206,8 +206,8 @@ pub(super) fn GeneratorQuickOptions(
     mut pending: Signal<bool>,
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let workspace = use_context::<crate::WorkspaceState>().0;
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
+    let workspace = boardstudio_web_ui_model::use_app_store().workspace;
+    let selection_generation = use_context::<PartsWorkspaceState>().selection_generation();
     let commit = use_scoped_commit(runtime.clone());
     let mut failure = use_signal(|| None::<String>);
     let source = definition

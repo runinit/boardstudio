@@ -83,13 +83,14 @@ pub fn PartsLibraryPanel(
 ) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_library");
     let mut category = use_signal(|| CatalogFilter::All);
+    let parts_state = use_context::<PartsWorkspaceState>();
     let selection = CatalogSelection {
         selected,
         view_generation,
-        generation: use_context::<PartsSelectionGeneration>().0,
-        preview_activation: use_context::<PartsPreviewActivation>().0,
-        assembly_selection: use_context::<PartsAssemblySelection>().0,
-        assembly_orientation: use_context::<PartsAssemblyOrientation>().0,
+        generation: parts_state.selection_generation(),
+        preview_activation: parts_state.preview_activation(),
+        assembly_selection: parts_state.assembly_selection(),
+        assembly_orientation: parts_state.assembly_orientation(),
     };
     let mut generation = selection.generation;
     let catalogue = use_catalogue(&snapshot, &scope);
@@ -312,9 +313,10 @@ pub fn ControllerSetupPicker(
     error: Option<String>,
 ) -> Element {
     let catalogue = use_catalogue(&snapshot, &scope);
-    let mut generation = use_context::<PartsSelectionGeneration>().0;
-    let mut activation = use_context::<PartsPreviewActivation>().0;
-    let mut assembly = use_context::<PartsAssemblySelection>().0;
+    let parts_state = use_context::<PartsWorkspaceState>();
+    let mut generation = parts_state.selection_generation();
+    let mut activation = parts_state.preview_activation();
+    let mut assembly = parts_state.assembly_selection();
     let mut search = use_signal(String::new);
     let loaded = catalogue.entries.is_some();
     let entries = catalogue.entries.unwrap_or_default();

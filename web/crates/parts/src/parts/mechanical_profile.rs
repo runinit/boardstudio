@@ -221,14 +221,14 @@ pub(crate) mod ui {
         next_group_id, populated_pins, remove_group, remove_pad_from_group, set_group_construction,
         set_group_populated, set_group_requirement, ungrouped_pads,
     };
-    use crate::parts::state::{GeneratorPreviewDraft, PartsSelectionGeneration};
-    use crate::{WorkspaceState, runtime::Runtime};
+    use crate::parts::state::{GeneratorPreviewDraft, PartsWorkspaceState};
+    use crate::runtime::Runtime;
     use boardstudio_model::model::{
         CableAccessSpec, CableOvermoldSpec, McuPinPreset, MechanicalGeometry, MechanicalPurpose,
         MechanicalPurposeMapping, PartKind, PortInterface, SocketConstruction, SocketLayout,
         SocketRequirement, Vec2,
     };
-    use boardstudio_web_ui_model::Workspace;
+    use boardstudio_web_ui_model::{Workspace, use_app_store};
     use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
     use boardstudio_web_ui_shared::inspector_primitives::{
         ItemCard, KeyValueRow, PanelAccordion, SubSection,
@@ -313,8 +313,8 @@ pub(crate) mod ui {
         on_close: EventHandler<()>,
     ) -> Element {
         let runtime = use_context::<Rc<Runtime>>();
-        let workspace = use_context::<WorkspaceState>().0;
-        let selection_generation = use_context::<PartsSelectionGeneration>().0;
+        let workspace = use_app_store().workspace;
+        let selection_generation = use_context::<PartsWorkspaceState>().selection_generation();
         let captured = CapturedPartsOwner::capture(
             &snapshot,
             scope.clone(),

@@ -213,7 +213,7 @@ fn AssemblyMemberFields(
     on_change: EventHandler<AssemblyDraft>,
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let workspace = use_context::<super::super::super::WorkspaceState>().0;
+    let workspace = boardstudio_web_ui_model::use_app_store().workspace;
     let import_feedback = use_signal(|| None::<String>);
     let definition = member
         .definition_id

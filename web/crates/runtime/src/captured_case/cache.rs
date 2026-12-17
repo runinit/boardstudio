@@ -9,18 +9,18 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-pub(super) struct CacheIdentity {
+pub(crate) struct SnapshotCacheKey {
     doc_weak: Weak<ProjectDoc>,
     scene_weak: Weak<SceneDelta>,
     token: SnapshotToken,
     session_epoch: SessionEpoch,
     doc_revision: u64,
     scene_revision: u64,
-    pub(super) scope: Scope,
+    pub(crate) scope: Scope,
 }
 
-impl CacheIdentity {
-    pub(super) fn new(snapshot: &AcceptedSnapshot, scope: &Scope) -> Self {
+impl SnapshotCacheKey {
+    pub(crate) fn new(snapshot: &AcceptedSnapshot, scope: &Scope) -> Self {
         Self {
             doc_weak: Arc::downgrade(&snapshot.document),
             scene_weak: Arc::downgrade(&snapshot.scene),
@@ -32,7 +32,7 @@ impl CacheIdentity {
         }
     }
 
-    pub(super) fn matches(&self, snapshot: &AcceptedSnapshot, scope: &Scope) -> bool {
+    pub(crate) fn matches(&self, snapshot: &AcceptedSnapshot, scope: &Scope) -> bool {
         self.token == snapshot.token
             && self.session_epoch == snapshot.session_epoch
             && self.doc_revision == snapshot.document.revision
@@ -51,12 +51,12 @@ impl CacheIdentity {
                 .is_some_and(|scene| Arc::ptr_eq(&scene, &snapshot.scene))
     }
 
-    pub(super) fn is_alive(&self) -> bool {
+    pub(crate) fn is_alive(&self) -> bool {
         self.doc_weak.strong_count() > 0 && self.scene_weak.strong_count() > 0
     }
 }
 
-pub(super) struct CaseCache<T>(VecDeque<(CacheIdentity, Rc<T>)>);
+pub(super) struct CaseCache<T>(VecDeque<(SnapshotCacheKey, Rc<T>)>);
 
 impl<T> CaseCache<T> {
     const fn new() -> Self {
@@ -80,12 +80,12 @@ impl<T> CaseCache<T> {
             self.0.pop_front();
         }
         self.0
-            .push_back((CacheIdentity::new(snapshot, scope), value));
+            .push_back((SnapshotCacheKey::new(snapshot, scope), value));
     }
 }
 
 pub(super) struct ResolvedMechanicalCacheEntry {
-    pub(super) identity: CacheIdentity,
+    pub(super) identity: SnapshotCacheKey,
     pub(super) assembly: Rc<MechanicalAssembly>,
     pub(super) configuration: MechanicalConfiguration,
     pub(super) preparation: CasePreparation,

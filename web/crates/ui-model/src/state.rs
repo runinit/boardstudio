@@ -100,24 +100,6 @@ impl<T: Clone + 'static> ReactiveSlot<T> {
     }
 }
 
-pub fn use_reactive_slot<T: Clone + 'static>(value: T) -> ReactiveSlot<T> {
-    let cell = use_hook(|| Rc::new(RefCell::new(value.clone())));
-    *cell.borrow_mut() = value;
-    let render_seq = use_hook(|| Rc::new(std::cell::Cell::new(0_u64)));
-    let seq = render_seq.get().wrapping_add(1);
-    render_seq.set(seq);
-    let mut version = use_signal(|| seq);
-    use_effect(use_reactive((&seq,), move |(seq,)| {
-        if *version.peek() != seq {
-            version.set(seq);
-        }
-    }));
-    ReactiveSlot {
-        value: cell,
-        version,
-    }
-}
-
 /// Render-updated context slot that bumps its version only when `value`
 /// changes according to [`PartialEq`], preventing unchanged parent renders
 /// from cascading into subscribers.
@@ -190,9 +172,6 @@ impl RelationHighlight {
         }
     }
 }
-
-#[derive(Clone, Copy)]
-pub struct WorkspaceState(pub Signal<Workspace>);
 
 /// The two semantic tabs sharing the single workspace right panel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

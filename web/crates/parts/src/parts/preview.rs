@@ -1,8 +1,7 @@
 //! Read-only, source-backed 2D preview for the selected Parts definition.
 use super::pan_zoom::PartsPanZoomSvg;
 use super::state::{
-    GeneratorPreviewDraft, GeneratorPreviewStatus, PartsPreviewActivation,
-    PartsSelectionGeneration, placement_label,
+    GeneratorPreviewDraft, GeneratorPreviewStatus, PartsWorkspaceState, placement_label,
 };
 use crate::footprint_graphics::Shape;
 use crate::presentation::{
@@ -104,8 +103,9 @@ pub fn PartsPreviewPanel(
     #[props(default)] header_action: Option<Element>,
     #[props(default)] preset_cutout: Option<String>,
 ) -> Element {
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let preview_activation = use_context::<PartsPreviewActivation>().0;
+    let parts_state = use_context::<PartsWorkspaceState>();
+    let selection_generation = parts_state.selection_generation();
+    let preview_activation = parts_state.preview_activation();
     let use_fallback_recipe = recipe.is_empty() && recipe_error.is_none() && !recipe_pending;
     let definition_key = definition.clone().map(PtrRc);
     let preview_input = use_memo(use_reactive(

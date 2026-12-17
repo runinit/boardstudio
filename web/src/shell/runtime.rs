@@ -11,7 +11,6 @@ use boardstudio_web_ui_model::{
     state::{
         AppearanceState, CompactPanelState, InstanceSelection, LayerVisibility,
         PreferenceStorageWarning, ResolvedAppearance, SetupGuideRequest, ThemeState,
-        WorkspaceState,
     },
     store::ShellSignals,
     tree::TreeContext,
@@ -209,7 +208,6 @@ pub(super) fn use_workbench_runtime(
     use_context_provider(|| runtime);
     use_context_provider(|| project_created);
     use_context_provider(|| adapter.clone());
-    use_context_provider(|| WorkspaceState(workspace));
     use_context_provider(|| library::ProjectBrowserState(project_browser));
     use_context_provider(|| panels);
     use_context_provider(|| instance_selection);

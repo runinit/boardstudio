@@ -45,9 +45,7 @@ use boardstudio_model::model::{
 use boardstudio_web_runtime::test_support::{TestDoc, block_on, default_mech_config, flush_vdom};
 use boardstudio_web_ui_model::finding_navigation::CaseTargetSelection;
 #[cfg(not(target_arch = "wasm32"))]
-use boardstudio_web_ui_model::state::{
-    use_reactive_slot, use_reactive_slot_eq, use_test_case_generation_state,
-};
+use boardstudio_web_ui_model::state::{use_reactive_slot_eq, use_test_case_generation_state};
 #[cfg(not(target_arch = "wasm32"))]
 use boardstudio_web_ui_model::store::use_app_store_test_provider;
 #[cfg(not(target_arch = "wasm32"))]
@@ -383,7 +381,7 @@ pub(crate) fn use_case_settings_shell() -> MechanicalSettingsState {
     let case_state = use_case_workspace_state();
     let on_finding = use_callback(|_: String| {});
     let state = use_mechanical_settings(case_state, on_finding);
-    let slot = use_reactive_slot(state.clone());
+    let slot = use_reactive_slot_eq(state.clone());
     use_context_provider(|| MechanicalSettingsSlot(slot));
     use_context_provider(|| store.instance_selection);
     use_test_case_generation_state();

@@ -65,7 +65,7 @@ pub struct MatrixPlacementInput {
     pub selected_context: Signal<Option<ScopedTreeContext>>,
     pub anchor_scope: Signal<Option<Scope>>,
     pub workspace: Signal<Workspace>,
-    pub assembly_orientation: boardstudio_web_ui_model::parts_state::PartsAssemblyOrientation,
+    pub assembly_orientation: Signal<SwitchOrientation>,
 }
 #[derive(Props, Clone, PartialEq)]
 pub struct MatrixSetupProps {
@@ -334,7 +334,7 @@ fn start_place(c: &PlaceCtx, source: MatrixPlacementSource) {
         (s.preparing, s.error) = (Some(owner.clone()), None);
     }
     let (c, snap) = (c.clone(), snap.clone());
-    let orient = (c.input.assembly_orientation.0)();
+    let orient = (c.input.assembly_orientation)();
     spawn(async move {
         let res = prepare_placement(&c.rt, &snap, &owner, source, orient, &c.alive).await;
         if !c.alive.get() || c.ui.read().preparing.as_ref() != Some(&owner) {
@@ -580,8 +580,7 @@ mod durability_tests {
                 selected_context,
                 anchor_scope,
                 workspace: store.workspace,
-                assembly_orientation:
-                    boardstudio_web_ui_model::parts_state::PartsAssemblyOrientation(orientation),
+                assembly_orientation: orientation,
             },
         );
         let _ = super::super::matrix_setup_controller::use_matrix_setup(

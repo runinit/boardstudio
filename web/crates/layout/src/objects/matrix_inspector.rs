@@ -1,6 +1,5 @@
 //! The selected matrix's name, size, pitch, switch, diode and spacing fields, each committed
 //! synchronously as one `SetMatrix` / `SetLayout` edit.
-use super::layout_rail::LayoutTransformRuntime;
 use super::matrix_preset::{
     MatrixPreset, SwitchOrientation, apply_preset, duplicate_variant, matrix_preset, switch_choices,
 };
@@ -18,7 +17,7 @@ use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
 pub struct MatrixInspectorHandle {
-    pub runtime: LayoutTransformRuntime,
+    pub runtime: boardstudio_web_ui_model::PtrRc<crate::runtime::Runtime>,
     pub selected: Option<ScopedTreeContext>,
     /// The selection signal, cleared once the selected matrix is deleted.
     pub selection: Signal<Option<ScopedTreeContext>>,
@@ -29,7 +28,7 @@ pub fn use_matrix_inspector(
     selected: Signal<Option<ScopedTreeContext>>,
 ) -> MatrixInspectorHandle {
     MatrixInspectorHandle {
-        runtime: LayoutTransformRuntime(runtime),
+        runtime: boardstudio_web_ui_model::PtrRc(runtime),
         selected: selected.read().clone(),
         selection: selected,
     }

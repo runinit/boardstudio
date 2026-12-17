@@ -659,7 +659,7 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
 fn failed_placement_enter_resets_edit_mode_and_surfaces_error() {
     use crate::cad_presentation::test_support::contains_rendered_text;
     use crate::shared_viewer::CaseDisplay;
-    use crate::{ResolvedAppearance, WorkspaceState, use_test_case_generation_state};
+    use crate::{ResolvedAppearance, use_test_case_generation_state};
     use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
 
     // Build a synthetic displayed scene while keeping the runtime empty (no accepted
@@ -687,8 +687,7 @@ fn failed_placement_enter_resets_edit_mode_and_surfaces_error() {
         let scene_ctx = use_context::<Rc<CadScene>>();
         let runtime = use_context::<Rc<Runtime>>();
         let store = use_app_store_test_provider(runtime);
-        let workspace = use_signal(|| Workspace::Case);
-        use_context_provider(|| WorkspaceState(workspace));
+        use_hook(move || store.set_workspace(Workspace::Case));
         use_context_provider(|| store.instance_selection);
         let selected = use_signal(|| None);
         let anchor = use_signal(|| None);
