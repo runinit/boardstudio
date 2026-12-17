@@ -1806,6 +1806,87 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stale_board_scope_request_is_rejected_without_mutating_the_document() {
+    use crate::test_support::open_test_runtime;
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::test_support::TestDoc;
+    use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+
+    fn dispatch_host() -> Element {
+        let runtime = use_context::<Rc<Runtime>>();
+        let hole = use_signal(|| None::<Rc<PartDefinition>>);
+        let commit = use_scoped_commit(runtime.clone());
+        use_context_provider(|| (commit, hole));
+        rsx! {}
+    }
+
+    fn dispatch_on(
+        runtime: &Rc<Runtime>,
+        request: &MechanicalSettingsRequest,
+    ) -> Result<(), String> {
+        let mut dom = VirtualDom::new(dispatch_host);
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        let (commit, hole): (ScopedCommit, Signal<Option<Rc<PartDefinition>>>) = dom
+            .runtime()
+            .consume_context(dioxus::core::ScopeId::APP)
+            .expect("dispatch host provides its commit handle");
+        dispatch_request(runtime, &commit, hole, request)
+    }
+
+    fn two_board_doc(id: &str) -> boardstudio_model::model::ProjectDoc {
+        TestDoc::new(id)
+            .board("board-a", &[])
+            .board("board-b", &[])
+            .rect_outline("board-a", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .rect_outline("board-b", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .build()
+    }
+
+    fn enable_request(runtime: &Rc<Runtime>, request_id: u64) -> MechanicalSettingsRequest {
+        let accepted = runtime.model().accepted.expect("accepted snapshot");
+        let scope = runtime.scope().expect("live scope");
+        MechanicalSettingsRequest {
+            identity: ScopedOwner::capture(&accepted, scope),
+            request_id,
+            field_id: "test".into(),
+            edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::Enable),
+        }
+    }
+
+    // A live request still lands, so the stale rejection below is meaningful.
+    let live_rt = open_test_runtime(two_board_doc("live-scope-live"));
+    live_rt.navigate("board-a".into(), None).unwrap();
+    let live_request = enable_request(&live_rt, 1);
+    dispatch_on(&live_rt, &live_request).expect("live scope request lands");
+    let landed = live_rt.model().accepted.expect("accepted snapshot");
+    assert!(
+        landed.document.mechanical.is_some(),
+        "the live Enable edit configures the mechanical stack"
+    );
+
+    // The same request shape captured for board-a is rejected once the
+    // runtime has navigated to board-b: no commit, no revision advance.
+    let stale_rt = open_test_runtime(two_board_doc("live-scope-stale"));
+    stale_rt.navigate("board-a".into(), None).unwrap();
+    let stale_request = enable_request(&stale_rt, 1);
+    let before = stale_rt.model().accepted.expect("accepted snapshot");
+    assert_eq!(before.document.mechanical, None);
+    stale_rt.navigate("board-b".into(), None).unwrap();
+    assert_eq!(stale_rt.scope().expect("live scope").board_id, "board-b");
+    assert_eq!(
+        dispatch_on(&stale_rt, &stale_request),
+        Err("The keyboard changed; review the settings and try again.".to_owned()),
+        "a board-a request must not commit against the live board-b scope"
+    );
+    let after = stale_rt.model().accepted.expect("accepted snapshot");
+    assert_eq!(after.token, before.token);
+    assert_eq!(after.document.revision, before.document.revision);
+    assert_eq!(after.document.mechanical, None);
+}
+
 #[test]
 fn gasket_tab_preview_summary_formats_mirrored_single_and_multi_region_counts() {
     use super::architecture::{dependent_change_summary, has_dependent_side_effects};

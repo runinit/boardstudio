@@ -5,6 +5,8 @@ mod scene;
 mod source;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use request::dispatch_request;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) use request::plan_patch;
 use request::use_settings_request;
 use scene::SceneAssemblies;

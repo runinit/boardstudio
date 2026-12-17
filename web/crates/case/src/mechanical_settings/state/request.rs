@@ -34,7 +34,7 @@ pub(super) fn use_settings_request(
 
 /// Run one request against the live accepted snapshot: closure initialization
 /// syncs PCB mount requirements; every other patch commits its planned resolver.
-fn dispatch_request(
+pub(in crate::mechanical_settings) fn dispatch_request(
     runtime: &Rc<Runtime>,
     commit: &ScopedCommit,
     hole: Signal<Option<Rc<PartDefinition>>>,
@@ -69,17 +69,19 @@ fn dispatch_request(
     }
     let resolver = plan_patch(request, hole.peek().clone(), &accepted)?;
     let scoped = request.identity.clone();
-    let scope = request.identity.scope.clone();
+    // Liveness is decided by the runtime's current scope, never by the
+    // request's own captured scope (which would trivially match itself).
+    let live_scope = runtime.scope();
     let (live, stale) = if is_reviewed_link(&request.edit) {
         // Reviewed link/mirror actions stay admitted across unrelated
         // edits: document-scoped commit, fingerprint already checked.
         (
-            LiveOwner::document(Some(&scope)),
+            LiveOwner::document(live_scope.as_ref()),
             "The Case scope changed since this pair action was submitted; review it again.",
         )
     } else {
         (
-            LiveOwner::snapshot(Some(&scope)),
+            LiveOwner::snapshot(live_scope.as_ref()),
             "The keyboard changed; review the settings and try again.",
         )
     };
