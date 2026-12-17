@@ -1,16 +1,27 @@
 //! Shared gasket types, tab geometry, and placement helpers.
 
+use super::internal::{
+    MAGNET_MIN_WALL_MM, MAGNET_POCKET_ALLOWANCE_MM, OFFSET_GRID_ALLOWANCE, SOCK_WALL_MM, TAB_MARGIN,
+};
 use crate::compilers::shared::CompiledEnclosure;
 pub use crate::geometry2d::paths;
 use crate::geometry2d::{FloatPath, add, distance, inside_outline, overlaps, scale, sub};
 pub use crate::geometry2d::{
     clip_half_plane, compass_side, non_zero_union as union, ring_edge_lengths as ring_edges,
 };
+use crate::mechanical::datums::effective_carrier;
 use crate::mechanical::inputs;
 use crate::mechanical::profiles::plate_case_ir;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MechanicalTarget;
+
+/// Default bezel tops for floating-gasket builds without an explicit
+/// `TwoPieceSpec`, matching `mechanical-base` datums (`PLATED_BEZEL_TOP_MM` /
+/// `PLATELESS_BEZEL_TOP_MM` in `datums.rs`): plated frames the switches,
+/// plateless sits lower.
+pub(crate) const PLATED_BEZEL_TOP_MM: f64 = 8.5;
+pub(crate) const PLATELESS_BEZEL_TOP_MM: f64 = 8.0;
 
 #[derive(Clone)]
 pub struct Candidate {
@@ -1261,7 +1272,11 @@ pub fn closure_magnetic_hints(
             diameter_mm: d,
             depth_mm: z,
             ..
-        } => Some(((d + 0.1) / 2.0, (seam - z, seam), (seam, seam + z))),
+        } => Some((
+            (d + MAGNET_POCKET_ALLOWANCE_MM) / 2.0,
+            (seam - z, seam),
+            (seam, seam + z),
+        )),
         _ => None,
     };
     let rounded = |part_id: &str| match closure {
@@ -1359,6 +1374,68 @@ pub fn build_live_gasket_outputs(
     (gasket, shell)
 }
 
+/// Scalar base envelope shared by the fallback live path, mirroring the
+/// internal envelope's scalar prefix (`resolve_horizontal_envelope`): front
+/// offset, rail inner edge, carrier datums, and contact/parting planes.
+/// Keeps the fallback infallible and bit-identical while naming every magic
+/// literal through the shared gasket constants.
+pub(crate) struct FallbackBaseEnvelope {
+    pub(crate) clearance: f64,
+    pub(crate) compressed: f64,
+    pub(crate) front: f64,
+    pub(crate) rail_inner: f64,
+    pub(crate) carrier: GasketCarrier,
+    pub(crate) carrier_bottom: f64,
+    pub(crate) carrier_top: f64,
+    pub(crate) contact: f64,
+    pub(crate) parting: f64,
+    pub(crate) wall: f64,
+}
+
+pub(crate) fn fallback_base_envelope(
+    config: &MechanicalConfiguration,
+    spec: GasketSpec<'_>,
+) -> FallbackBaseEnvelope {
+    let settings = GasketSettings::resolve(spec);
+    let clearance = config.clearance.max(settings.tolerance).max(0.0);
+    let compressed = spec.compression.free_thickness_mm * (1.0 - spec.compression.preload_ratio);
+    let front = (settings.support_clearance.unwrap_or(config.clearance) + settings.tolerance)
+        .max(spec.compression.lateral_clearance_mm);
+    let o_ring = spec.style == GasketStyle::ORing;
+    let rail_inner = front
+        + if o_ring {
+            spec.compression.free_thickness_mm.clamp(1.5, 4.0) + clearance
+        } else {
+            0.0
+        };
+    let wall = crate::mechanical::rules::effective_wall_thickness(config);
+    let carrier = effective_carrier(spec);
+    let (carrier_bottom, carrier_top) = match carrier {
+        GasketCarrier::Plate => (
+            config.plate_to_pcb,
+            config.plate_to_pcb + config.plate_thickness,
+        ),
+        GasketCarrier::Pcb => (-config.pcb_thickness, 0.0),
+    };
+    let contact = carrier_bottom - compressed;
+    let parting = spec
+        .two_piece
+        .and_then(|tp| tp.parting_seam_z)
+        .unwrap_or(carrier_top + compressed);
+    FallbackBaseEnvelope {
+        clearance,
+        compressed,
+        front,
+        rail_inner,
+        carrier,
+        carrier_bottom,
+        carrier_top,
+        contact,
+        parting,
+        wall,
+    }
+}
+
 pub(crate) fn fallback_gasket_live_outputs(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
@@ -1369,26 +1446,36 @@ pub(crate) fn fallback_gasket_live_outputs(
     spec: GasketSpec<'_>,
 ) -> (Vec<Contour>, LiveGasketContext, Option<LiveMagneticShell>) {
     let settings = GasketSettings::resolve(spec);
-    let clearance = config.clearance.max(spec.compression.tolerance_mm).max(0.0);
-    let compressed = spec.compression.free_thickness_mm * (1.0 - spec.compression.preload_ratio);
-    let front = (spec.tuning.support_clearance_mm.unwrap_or(config.clearance)
-        + spec.compression.tolerance_mm)
-        .max(spec.compression.lateral_clearance_mm);
-    let o_ring = spec.style == GasketStyle::ORing;
-    let rail_inner = front
-        + if o_ring {
-            spec.compression.free_thickness_mm.clamp(1.5, 4.0) + clearance
-        } else {
-            0.0
-        };
-    let wall = crate::mechanical::rules::effective_wall_thickness(config);
+    let FallbackBaseEnvelope {
+        clearance,
+        compressed,
+        front,
+        rail_inner,
+        carrier,
+        carrier_bottom,
+        carrier_top,
+        contact,
+        parting,
+        wall,
+    } = fallback_base_envelope(config, spec);
     let (step_rc, fallback_offset, pocket_depth, min_wall, is_magnetic) = match spec.closure {
         CaseClosureSpec::Magnets {
             diameter_mm: d,
             depth_mm: z,
             radial_clearance_mm: rc,
             ..
-        } => (*rc, Some(rail_inner + 2.1 + clearance + d), *z, 1.0, true),
+        } => (
+            *rc,
+            Some(
+                rail_inner
+                    + (2.0 * MAGNET_MIN_WALL_MM + MAGNET_POCKET_ALLOWANCE_MM)
+                    + clearance
+                    + d,
+            ),
+            *z,
+            MAGNET_MIN_WALL_MM,
+            true,
+        ),
         CaseClosureSpec::MagneticRails {
             strip_width_mm: w,
             strip_depth_mm: z,
@@ -1404,9 +1491,9 @@ pub(crate) fn fallback_gasket_live_outputs(
         .and_then(|tp| tp.lip.as_ref())
         .map(|lip| (lip.width, lip.radial_clearance))
         .or_else(|| is_magnetic.then_some((1.0, step_rc)));
-    let groove_inner = step_dims.map_or(0.0, |(w, rc)| (wall + rc).max(w + rc + 0.4));
+    let groove_inner = step_dims.map_or(0.0, |(w, rc)| (wall + rc).max(w + rc + SOCK_WALL_MM));
     let fallback_offset = fallback_offset
-        .map(|base| base + groove_inner + 0.002)
+        .map(|base| base + groove_inner + OFFSET_GRID_ALLOWANCE)
         .filter(|o| o.is_finite());
     let outer_shell_contours = fallback_offset
         .filter(|&o| o > config.wall_thickness + config.clearance)
@@ -1419,23 +1506,6 @@ pub(crate) fn fallback_gasket_live_outputs(
         })
         .unwrap_or_else(|| frame_contours.to_vec());
 
-    let carrier = if spec.plate_mode == PlateMode::Plateless && o_ring {
-        GasketCarrier::Pcb
-    } else {
-        spec.carrier
-    };
-    let (carrier_bottom, carrier_top) = match carrier {
-        GasketCarrier::Plate => (
-            config.plate_to_pcb,
-            config.plate_to_pcb + config.plate_thickness,
-        ),
-        GasketCarrier::Pcb => (-config.pcb_thickness, 0.0),
-    };
-    let (contact, seam) = (carrier_bottom - compressed, carrier_top + compressed);
-    let parting = spec
-        .two_piece
-        .and_then(|tp| tp.parting_seam_z)
-        .unwrap_or(seam);
     let occupied_bottom = stack
         .iter()
         .filter(|l| matches!(l.id.as_str(), "pcb" | "bottom-foam" | "battery"))
@@ -1454,9 +1524,9 @@ pub(crate) fn fallback_gasket_live_outputs(
         - front;
     let bezel_top = spec.two_piece.map_or(
         if spec.plate_mode == PlateMode::Plateless {
-            8.0
+            PLATELESS_BEZEL_TOP_MM
         } else {
-            8.5
+            PLATED_BEZEL_TOP_MM
         },
         |tp| tp.bezel_top_height,
     );
@@ -1474,7 +1544,7 @@ pub(crate) fn fallback_gasket_live_outputs(
         carrier,
         is_magnetic,
         front,
-        pad_inner: sanitized_nonneg(front) + 0.5,
+        pad_inner: sanitized_nonneg(front) + TAB_MARGIN,
         tower_width,
         floor,
         contact,

@@ -646,10 +646,10 @@ impl InternalGasket<'_> {
         else {
             return Ok(());
         };
-        let plan = super::overlap::GasketOverlapPlan::resolve(overlap, self.env, self.settings)?;
+        overlap.validate()?;
         let hardware = &self.settings.hardware;
         if !super::overlap::driver_interacts_with_skirt(
-            plan.skirt_lower_z,
+            self.env.parting - overlap.drop_mm,
             self.env.bottom_z,
             hardware.head_height,
         ) {
@@ -664,7 +664,7 @@ impl InternalGasket<'_> {
             };
             let skirt = crate::mechanical::types::expanded_outline(
                 std::slice::from_ref(outer_half),
-                plan.skirt_inner_offset,
+                overlap.radial_clearance_mm,
                 self.document.revision,
             )?;
             // Expansion cannot vanish; if it ever did, the structural outer

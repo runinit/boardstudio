@@ -89,14 +89,11 @@ pub(super) fn project_handles(
     if let Some(configuration) = configuration
         && let Some(assembly) = scene.mechanical.as_ref()
     {
-        let closure_spec = match &configuration.architecture {
-            EnclosureArchitecture::Gasket { closure, .. } => Some(closure),
-            _ => None,
-        };
+        let closure = closure_spec_of(configuration);
         for collection in [Collection::Suspension, Collection::Closure] {
             let (fallback_body, configured_mounts) = mechanical_mounts(configuration, collection);
             let suggested: Vec<Mount> = if collection == Collection::Closure
-                && matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. }))
+                && matches!(closure, Some(CaseClosureSpec::Magnets { .. }))
             {
                 assembly
                     .suggested_mounts
@@ -119,24 +116,11 @@ pub(super) fn project_handles(
                 .find(|descriptor| descriptor.role == role)
                 .map(|descriptor| descriptor.id.as_str())
                 .unwrap_or(fallback_body);
-            if collection == Collection::Closure
-                && let Some(CaseClosureSpec::Magnets {
-                    diameter_mm,
-                    radial_clearance_mm,
-                    ..
-                }) = closure_spec
-            {
-                let pocket_diameter = *diameter_mm + 2.0 * *radial_clearance_mm;
-                append_constrained_mounts(&mut handles, scene, body, mounts, |mount| {
-                    magnet_pocket_handle(mount, z, pocket_diameter)
-                });
-            } else {
-                append_constrained_mounts(&mut handles, scene, body, mounts, |mount| {
-                    mount_handle(mount, z, collection)
-                });
-            }
+            append_constrained_mounts(&mut handles, scene, body, mounts, |mount| {
+                mount_handle_for(mount, collection, closure, z)
+            });
         }
-        if matches!(closure_spec, Some(CaseClosureSpec::MagneticRails { .. })) {
+        if matches!(closure, Some(CaseClosureSpec::MagneticRails { .. })) {
             handles.extend(
                 assembly
                     .magnetic_rails
@@ -147,9 +131,7 @@ pub(super) fn project_handles(
         if let Some(battery) = &configuration.battery
             && battery_constraints(scene).is_some()
         {
-            let z = battery_handle_z(assembly);
-            handles.push(battery_handle(battery, z));
-            handles.push(battery_rotate_handle(battery, z));
+            handles.extend(battery_handles(battery, battery_handle_z(assembly)));
         }
     }
     handles
@@ -180,24 +162,9 @@ pub(crate) fn project_placement_handles(
                 handles.push(handle);
             }
             PlacementItem::Mount { mount, collection } => {
-                let (fallback_body, _) = mechanical_mounts(configuration, *collection);
-                let role = mount_role(configuration, *collection);
-                let z = mount_handle_z(assembly, role, fallback_body);
-                let mut handle = match (&configuration.architecture, *collection) {
-                    (
-                        EnclosureArchitecture::Gasket {
-                            closure:
-                                CaseClosureSpec::Magnets {
-                                    diameter_mm,
-                                    radial_clearance_mm,
-                                    ..
-                                },
-                            ..
-                        },
-                        Collection::Closure,
-                    ) => magnet_pocket_handle(mount, z, *diameter_mm + 2.0 * *radial_clearance_mm),
-                    _ => mount_handle(mount, z, *collection),
-                };
+                let z = mount_z(configuration, assembly, *collection);
+                let mut handle =
+                    mount_handle_for(mount, *collection, closure_spec_of(configuration), z);
                 handle.invalid = invalid;
                 handles.push(handle);
             }
@@ -221,10 +188,7 @@ pub(crate) fn project_placement_handles(
             _ => battery_handle_z(assembly),
         };
         let invalid = evaluation.is_some_and(|eval| !eval.is_clear());
-        for mut handle in [
-            battery_handle(battery, z),
-            battery_rotate_handle(battery, z),
-        ] {
+        for mut handle in battery_handles(battery, z) {
             handle.invalid = invalid;
             handles.push(handle);
         }
@@ -296,6 +260,66 @@ pub(super) fn battery_constraints(scene: &CadScene) -> Option<MountMoveConstrain
         .find(|descriptor| descriptor.role == BodyRole::BottomCase)
         .map_or("bottom", |descriptor| descriptor.id.as_str());
     mount_constraints(scene, body)
+}
+
+/// Closure spec for a Gasket architecture, if any.
+fn closure_spec_of(configuration: &MechanicalConfiguration) -> Option<&CaseClosureSpec> {
+    match &configuration.architecture {
+        EnclosureArchitecture::Gasket { closure, .. } => Some(closure),
+        _ => None,
+    }
+}
+
+/// Magnet pocket diameter for a Magnets closure: `diameter + 2.0 *
+/// radial_clearance`. Preserves the exact pocket formula (Discrepancy D).
+fn magnet_pocket_diameter(closure: Option<&CaseClosureSpec>) -> Option<f64> {
+    match closure {
+        Some(CaseClosureSpec::Magnets {
+            diameter_mm,
+            radial_clearance_mm,
+            ..
+        }) => Some(*diameter_mm + 2.0 * *radial_clearance_mm),
+        _ => None,
+    }
+}
+
+/// Mount handle Z for one collection: role lookup with its fallback body.
+fn mount_z(
+    configuration: &MechanicalConfiguration,
+    assembly: &MechanicalAssembly,
+    collection: Collection,
+) -> f64 {
+    let (fallback_body, _) = mechanical_mounts(configuration, collection);
+    mount_handle_z(
+        assembly,
+        mount_role(configuration, collection),
+        fallback_body,
+    )
+}
+
+/// One mount handle: the magnet pocket handle for Closure mounts under a
+/// Magnets closure, the plain mount handle otherwise.
+fn mount_handle_for(
+    mount: &Mount,
+    collection: Collection,
+    closure: Option<&CaseClosureSpec>,
+    z: f64,
+) -> ViewerHandle {
+    if collection == Collection::Closure
+        && let Some(pocket) = magnet_pocket_diameter(closure)
+    {
+        magnet_pocket_handle(mount, z, pocket)
+    } else {
+        mount_handle(mount, z, collection)
+    }
+}
+
+/// Both battery handles at `z`: the cell bar and the yaw handle.
+fn battery_handles(battery: &MechanicalBattery, z: f64) -> [ViewerHandle; 2] {
+    [
+        battery_handle(battery, z),
+        battery_rotate_handle(battery, z),
+    ]
 }
 
 fn gasket_handle_z(assembly: &MechanicalAssembly) -> f64 {
