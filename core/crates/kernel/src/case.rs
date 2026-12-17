@@ -431,14 +431,7 @@ fn offset_shapes_i32(
     let result = narrow
         .outline_custom(&style, IntOverlayOptions::ogc())
         .map_err(|error| format!("Case body '{id}' contour {label} failed: {error}"))?;
-    if result.iter().flatten().flatten().any(|point| {
-        (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD
-    }) {
-        return Err(format!(
-            "Case body '{id}' {label} exceeds the supported coordinate range"
-        ));
-    }
-    Ok(result
+    let widened = result
         .into_iter()
         .map(|shape| {
             shape
@@ -450,8 +443,8 @@ fn offset_shapes_i32(
                 })
                 .collect()
         })
-        .filter(|shape: &Vec<Vec<IntPoint<i64>>>| shape.first().is_some_and(|path| path.len() >= 3))
-        .collect())
+        .collect();
+    checked_offset_shapes(widened, id, label)
 }
 
 fn offset_shapes_i64(
@@ -465,6 +458,14 @@ fn offset_shapes_i64(
     let result = paths
         .outline_custom(&style, IntOverlayOptions::ogc())
         .map_err(|error| format!("Case body '{id}' contour {label} failed: {error}"))?;
+    checked_offset_shapes(result, id, label)
+}
+
+fn checked_offset_shapes(
+    mut result: Vec<Vec<Vec<IntPoint<i64>>>>,
+    id: &str,
+    label: &str,
+) -> Result<Vec<Vec<Vec<IntPoint<i64>>>>, String> {
     if result.iter().flatten().flatten().any(|point| {
         (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD
     }) {
@@ -472,10 +473,8 @@ fn offset_shapes_i64(
             "Case body '{id}' {label} exceeds the supported coordinate range"
         ));
     }
-    Ok(result
-        .into_iter()
-        .filter(|shape| shape.first().is_some_and(|path| path.len() >= 3))
-        .collect())
+    result.retain(|shape| shape.first().is_some_and(|path| path.len() >= 3));
+    Ok(result)
 }
 
 /// Offset one opening on the same 0.001 mm grid and bounded miter policy as

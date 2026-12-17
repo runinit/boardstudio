@@ -855,14 +855,19 @@ fn required_support_points(
         // at any angle cannot cut a hole between samples unnoticed.
         let radius = hole.diameter / 2.0;
         for step in 0..16 {
-            let (sin, cos) = (f64::from(step) * std::f64::consts::TAU / 16.0).sin_cos();
-            points.push(world(Vec2 {
-                x: hole.at.x + radius * cos,
-                y: hole.at.y + radius * sin,
-            }));
+            let angle = f64::from(step) * std::f64::consts::TAU / 16.0;
+            points.push(world(arc_point(hole.at, angle, radius)));
         }
     }
     points
+}
+
+fn arc_point(center: Vec2, angle: f64, radius: f64) -> Vec2 {
+    let (sin, cos) = angle.sin_cos();
+    Vec2 {
+        x: center.x + radius * cos,
+        y: center.y + radius * sin,
+    }
 }
 
 fn shapes_contain(shapes: &Shapes, point: [f64; 2]) -> bool {
@@ -1415,6 +1420,18 @@ mod validation_tests {
     use crate::model::{
         Board, ColumnLayout, Matrix, Part, PartDefinition, PartOutline, Side, Vec2,
     };
+
+    #[test]
+    fn arc_point_preserves_non_axis_rim_coordinates() {
+        let (sin, cos) = 0.37_f64.sin_cos();
+        assert_eq!(
+            arc_point(Vec2 { x: 1.3, y: -2.7 }, 0.37, 0.381),
+            Vec2 {
+                x: 1.3 + 0.381 * cos,
+                y: -2.7 + 0.381 * sin
+            }
+        );
+    }
 
     #[test]
     fn fallback_encloses_bare_matrix_mcu_and_splayed_islands() {

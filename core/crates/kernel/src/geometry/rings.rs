@@ -4,7 +4,7 @@ use crate::geometry2d::{
     point_ring_distance, points_bounds, polygon_within_contours, ring_edge_segments, winding_step,
 };
 use crate::model::{Contour, ExactRing, Part, ProjectDoc, RingSegment, Vec2};
-use boardstudio_contracts::polygon_contains;
+use boardstudio_contracts::{path_signed_area, polygon_contains};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::ShapeType;
 use i_overlay::float::overlay::FloatOverlay;
@@ -18,21 +18,10 @@ use i_overlay::mesh::float::{
 
 use crate::geometry2d::FloatShapes as Shapes;
 
-/// Signed (shoelace) area of a ring; positive is counter-clockwise.
-pub(crate) fn signed_ring_area(path: &[[f64; 2]]) -> f64 {
-    let mut sum = 0.0;
-    for index in 0..path.len() {
-        let [x1, y1] = path[index];
-        let [x2, y2] = path[(index + 1) % path.len()];
-        sum += x1 * y2 - x2 * y1;
-    }
-    sum / 2.0
-}
-
 /// Return `path` in counter-clockwise order (reversing it when clockwise).
 /// Degenerate rings (fewer than 3 points or zero area) are returned unchanged.
 pub fn ensure_ccw(path: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    if path.len() >= 3 && signed_ring_area(path) < 0.0 {
+    if path.len() >= 3 && path_signed_area(path) < 0.0 {
         path.iter().rev().copied().collect()
     } else {
         path.to_vec()
@@ -42,7 +31,7 @@ pub fn ensure_ccw(path: &[[f64; 2]]) -> Vec<[f64; 2]> {
 /// Return `path` in clockwise order (reversing it when counter-clockwise).
 /// Degenerate rings (fewer than 3 points or zero area) are returned unchanged.
 pub fn ensure_cw(path: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    if path.len() >= 3 && signed_ring_area(path) > 0.0 {
+    if path.len() >= 3 && path_signed_area(path) > 0.0 {
         path.iter().rev().copied().collect()
     } else {
         path.to_vec()

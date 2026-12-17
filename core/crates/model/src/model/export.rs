@@ -136,14 +136,6 @@ pub struct AssemblyMember {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CaseBodyMesh {
-    pub id: String,
-    pub name: String,
-    pub positions: Vec<f32>,
-    pub normals: Vec<f32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AssemblyModelMode {
     Defaults,

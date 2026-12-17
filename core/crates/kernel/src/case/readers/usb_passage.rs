@@ -102,7 +102,7 @@ fn shapes_area(shapes: &[FloatPath]) -> f64 {
     // Overlay rings omit the closing vertex and wind holes opposite the exterior.
     shapes
         .iter()
-        .map(|ring| crate::geometry::signed_ring_area(ring))
+        .map(|ring| boardstudio_contracts::path_signed_area(ring))
         .sum::<f64>()
         .abs()
 }

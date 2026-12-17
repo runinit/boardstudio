@@ -4,6 +4,7 @@
 //! module owns only the single Core `ExportPcb` request
 //! and the two archive layers used by the reference handoff.
 
+use crate::bundled_models::ModelArchive::Handoff;
 use crate::portable_archive::pack_files;
 use boardstudio_application::{AcceptedSnapshot, OperationId, Scope};
 use boardstudio_core_electronics::electrical::ElectricalPlan;
@@ -61,8 +62,9 @@ pub async fn build_handoff(
     let model_ids = crate::bundled_models::footprint_export_model_ids(&model_document);
     is_current()?;
     let model_ids = model_ids?;
-    let (mut model_paths, mut model_files) =
-        load_model_files(document, store, &model_ids, &is_current).await?;
+    let (mut model_paths, mut model_files) = Handoff
+        .load_model_files(document, store, &model_ids, &is_current)
+        .await?;
     // Parametric socket STLs generate from their specs (no stored bytes), and
     // the physical mounting BOM shares the same per-export board evaluation.
     let socket_hardware =
@@ -124,7 +126,7 @@ pub async fn build_handoff(
         .files
         .first()
         .ok_or_else(|| "Core returned no KiCad board file.".to_owned())?;
-    push_file(
+    Handoff.push_file(
         &mut model_files,
         board_file.filename.clone(),
         board_file.content.as_bytes().to_vec(),
@@ -140,14 +142,14 @@ pub async fn build_handoff(
         &exported.diagnostics,
     ))
     .map_err(|error| format!("Could not encode the wiring report: {error}"))?;
-    push_file(&mut handoff, "wiring-report.json".into(), report)?;
+    Handoff.push_file(&mut handoff, "wiring-report.json".into(), report)?;
     // Typed electronic mounting BOM, separate from fabricated case bodies.
     let socket_bom = socket_hardware.bom.map_err(socket_export_error)?;
     is_current()?;
     if !socket_bom.is_empty() {
         let bom = serde_json::to_vec_pretty(&socket_bom)
             .map_err(|error| format!("Could not encode the socket hardware BOM: {error}"))?;
-        push_file(&mut handoff, "socket-hardware.json".into(), bom)?;
+        Handoff.push_file(&mut handoff, "socket-hardware.json".into(), bom)?;
     }
     let assemblies = if populations.is_empty() {
         vec![("PCB assembly", &electrical_plan)]
@@ -162,14 +164,14 @@ pub async fn build_handoff(
         .map(|(name, plan)| assembly_instructions(name, plan, draft))
         .collect::<Vec<_>>()
         .join("\n\n---\n\n");
-    push_file(
+    Handoff.push_file(
         &mut handoff,
         "ASSEMBLY.md".into(),
         instructions.into_bytes(),
     )?;
     for (population_index, (_, population)) in assemblies.iter().enumerate() {
         for (recipe_index, recipe) in population.jumpers.iter().enumerate() {
-            push_file(
+            Handoff.push_file(
                 &mut handoff,
                 format!(
                     "jumpers/assembly-{}/part-{}.svg",
@@ -184,74 +186,11 @@ pub async fn build_handoff(
     pack_files(handoff)
 }
 
-async fn load_model_files(
-    document: &boardstudio_model::model::ProjectDoc,
-    store: &crate::platform::DocumentStore,
-    ids: &[String],
-    is_current: &impl Fn() -> Result<(), String>,
-) -> Result<(BTreeMap<String, String>, Vec<(String, Vec<u8>)>), String> {
-    let mut paths = BTreeMap::new();
-    let mut files = Vec::new();
-    for id in ids {
-        is_current()?;
-        let asset = document.assets.iter().find(|asset| asset.id == *id);
-        let bundled = asset
-            .is_none()
-            .then(|| crate::bundled_models::bundled_model(id))
-            .flatten();
-        let filename = asset
-            .map(|asset| asset.name.as_str())
-            .or_else(|| bundled.map(|model| model.filename))
-            .ok_or_else(|| format!("Model asset {id} needs a STEP, STP, STL, or WRL filename"))?;
-        let extension = crate::bundled_models::model_extension(filename).ok_or_else(|| {
-            format!("Model asset {filename} needs a STEP, STP, STL, or WRL filename")
-        })?;
-        let (expected_hash, bytes) = if let Some(asset) = asset {
-            let bytes = store
-                .load_asset(asset.sha256.clone())
-                .await
-                .map_err(|error| format!("Could not load model asset {}: {error}", asset.name))?
-                .ok_or_else(|| format!("Model asset {} is missing", asset.name))?
-                .to_vec();
-            is_current()?;
-            (asset.sha256.to_ascii_lowercase(), bytes)
-        } else {
-            let model =
-                bundled.ok_or_else(|| format!("Bundled model asset {id} is unavailable"))?;
-            let bytes = crate::bundled_models::bundled_model_bytes(id).await?;
-            is_current()?;
-            (model.sha256.to_ascii_lowercase(), bytes)
-        };
-        let actual_hash = sha256_hex(&bytes);
-        if actual_hash != expected_hash {
-            return Err(format!(
-                "Model asset {filename} failed its content hash check"
-            ));
-        }
-        let path = format!("models/{actual_hash}.{extension}");
-        paths.insert(id.clone(), path.clone());
-        push_file(&mut files, path, bytes)?;
-    }
-    Ok((paths, files))
-}
-
 fn socket_export_error(error: boardstudio_core_artifact::artifact::ArtifactError) -> String {
     format!(
         "Core rejected socket hardware export: {}",
         error.format_with_diagnostics()
     )
-}
-
-fn push_file(
-    files: &mut Vec<(String, Vec<u8>)>,
-    path: String,
-    bytes: Vec<u8>,
-) -> Result<(), String> {
-    if files.iter().any(|(existing, _)| existing == &path) {
-        return Err(format!("KiCad handoff path repeats: {path}"));
-    }
-    files.push((path, bytes));
-    Ok(())
 }
 
 /// Archive one generated socket STL by content hash, deduplicated across
