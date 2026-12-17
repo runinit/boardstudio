@@ -8,11 +8,13 @@ use boardstudio_core_mechanical::mechanical::gasket::{
     StraightRailRun, apply_rail_pose, current_straight_rail_run, rail_channel_offset,
     straight_rail_runs,
 };
+use boardstudio_core_mechanical::mechanical::keepouts::edge_distance;
 use boardstudio_core_mechanical::mechanical::rules::{
     GASKET_SUPPORT_LENGTH_STEP_MM, is_standard_gasket_support_length,
 };
 use boardstudio_core_mechanical::mechanical::{
-    SlopedUnderside, effective_battery_keepout, rotated_battery_exit,
+    SlopedUnderside, effective_battery_keepout, on_tracks, project_anchor_on_tracks,
+    rotated_battery_exit,
 };
 use boardstudio_model::model::{
     Contour, MAX_COORDINATE_MM, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack,
@@ -25,19 +27,6 @@ use std::collections::BTreeMap;
 pub struct MountMoveConstraints {
     pub outer: Vec<Vec<Vec2>>,
     pub holes: Vec<Vec<Vec2>>,
-}
-
-/// Whether two gasket support sets place every support identically.
-pub fn supports_equal_positions(
-    a: &[MechanicalGasketSupport],
-    b: &[MechanicalGasketSupport],
-) -> bool {
-    a.len() == b.len()
-        && a.iter().all(|support| {
-            b.iter()
-                .find(|candidate| candidate.id == support.id)
-                .is_some_and(|candidate| (support.anchor - candidate.anchor).abs() <= 1e-7)
-        })
 }
 
 /// Validate a discrete gasket support cut length against Core's 20 mm minimum,
@@ -149,54 +138,37 @@ pub fn move_gasket_support(
     Ok(apply_replacements(supports, &replacements))
 }
 
-/// Project one support onto its closest track segment.
+/// Project one support onto its closest track segment via the shared Core
+/// track projection: the closest region track names `(region_id, anchor)` and
+/// the shared [`on_tracks`] lookup returns `at`/tangent/normal alongside it.
 pub fn project_gasket(
     point: Vec2,
     support: &MechanicalGasketSupport,
     tracks: &[MechanicalGasketTrack],
 ) -> Option<MechanicalGasketSupport> {
-    let mut best = None;
-    let mut best_distance = f64::INFINITY;
-    for track in tracks
+    let region_tracks: Vec<MechanicalGasketTrack> = tracks
         .iter()
-        .filter(|track| track.region_id == support.region_id)
-    {
-        let dx = track.end.x - track.start.x;
-        let dy = track.end.y - track.start.y;
-        let length_squared = dx * dx + dy * dy;
-        if length_squared <= f64::EPSILON {
-            continue;
-        }
-        let length = length_squared.sqrt();
-        let t = (((point.x - track.start.x) * dx + (point.y - track.start.y) * dy)
-            / length_squared)
-            .clamp(0.0, 1.0);
-        let at = Vec2 {
-            x: track.start.x + t * dx,
-            y: track.start.y + t * dy,
-        };
-        let distance = (point.x - at.x).hypot(point.y - at.y);
-        if distance >= best_distance {
-            continue;
-        }
-        best_distance = distance;
-        let mut next = support.clone();
-        next.at = at;
-        next.anchor = track.start_anchor + t * (track.end_anchor - track.start_anchor);
-        if (next.anchor - support.anchor).abs() > 1e-7 {
-            next.fit_error = None;
-        }
-        next.tangent = Vec2 {
-            x: dx / length,
-            y: dy / length,
-        };
-        next.normal = Vec2 {
-            x: dy / length,
-            y: -dx / length,
-        };
-        best = Some(next);
+        .filter(|track| {
+            track.region_id == support.region_id && {
+                let dx = track.end.x - track.start.x;
+                let dy = track.end.y - track.start.y;
+                dx * dx + dy * dy > f64::EPSILON
+            }
+        })
+        .cloned()
+        .collect();
+    let (region_id, anchor) = project_anchor_on_tracks(&region_tracks, point)?;
+    debug_assert_eq!(region_id, support.region_id);
+    let candidate = on_tracks(&region_tracks, Some(&region_id), anchor)?;
+    let mut next = support.clone();
+    next.at = candidate.at;
+    next.anchor = candidate.anchor;
+    if (next.anchor - support.anchor).abs() > 1e-7 {
+        next.fit_error = None;
     }
-    best
+    next.tangent = candidate.tangent;
+    next.normal = candidate.normal;
+    Some(next)
 }
 
 /// Move one mount when the point respects the case edge, openings, and peers.
@@ -218,14 +190,14 @@ pub fn move_case_mount(
     if !constraints
         .outer
         .iter()
-        .any(|outer| polygon_contains(outer, point) && edge_distance(point, outer) >= margin)
+        .any(|outer| polygon_contains(outer, point) && edge_distance(outer, point) >= margin)
     {
         return None;
     }
     if constraints
         .holes
         .iter()
-        .any(|hole| polygon_contains(hole, point) || edge_distance(point, hole) < margin)
+        .any(|hole| polygon_contains(hole, point) || edge_distance(hole, point) < margin)
     {
         return None;
     }
@@ -282,19 +254,6 @@ fn battery_fits_constraints(
     inside && !hits_hole
 }
 
-/// Move the battery cell to `point`, carrying its cable exit along, when the moved
-/// cell-and-cable keepout stays inside one outer contour and clear of openings.
-///
-/// Keepout interference (switch sockets, components) is checked by resolution
-/// after the commit, not here.
-pub fn move_battery(
-    point: Vec2,
-    battery: &MechanicalBattery,
-    constraints: &MountMoveConstraints,
-) -> Option<MechanicalBattery> {
-    move_battery_with_plane(point, battery, None, constraints)
-}
-
 /// Translate the battery cell and its cable exit to `point` without contour clipping.
 pub fn translate_battery_pose(
     point: Vec2,
@@ -330,15 +289,6 @@ pub fn move_battery_with_plane(
 /// `start_angle_offset_deg` is the arm angle subtracted on drag start so the
 /// cell does not jump to the pointer. `None` when the pointer is on the cell
 /// center or the rotated keepout no longer fits the case.
-pub fn rotate_battery(
-    point: Vec2,
-    start_angle_offset_deg: f64,
-    battery: &MechanicalBattery,
-    constraints: &MountMoveConstraints,
-) -> Option<MechanicalBattery> {
-    rotate_battery_with_plane(point, start_angle_offset_deg, battery, None, constraints)
-}
-
 /// Yaw the cell and its rigid cable exit around its center without contour clipping.
 pub fn rotate_battery_pose(
     point: Vec2,
@@ -385,25 +335,6 @@ pub fn mount_radius(mount: &Mount) -> f64 {
     } else {
         mount.hole_diameter / 2.0
     }
-}
-
-/// Shortest distance from a point to a closed polygon.
-pub fn edge_distance(point: Vec2, polygon: &[Vec2]) -> f64 {
-    let mut nearest = f64::INFINITY;
-    for index in 0..polygon.len() {
-        let a = &polygon[index];
-        let b = &polygon[(index + 1) % polygon.len()];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let length = dx * dx + dy * dy;
-        let t = if length > 0.0 {
-            (((point.x - a.x) * dx + (point.y - a.y) * dy) / length).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        nearest = nearest.min((point.x - a.x - t * dx).hypot(point.y - a.y - t * dy));
-    }
-    nearest
 }
 
 /// Move one magnetic rail along straight perimeter runs, clamping ends away from
@@ -589,20 +520,25 @@ mod tests {
 
     #[test]
     fn battery_move_carries_the_exit_and_rejects_the_edge_and_openings() {
-        let moved = move_battery(Vec2 { x: 50.0, y: 60.0 }, &battery(), &constraints())
-            .expect("an interior move is accepted");
+        let moved =
+            move_battery_with_plane(Vec2 { x: 50.0, y: 60.0 }, &battery(), None, &constraints())
+                .expect("an interior move is accepted");
         assert_eq!(moved.at, Vec2 { x: 50.0, y: 60.0 });
         assert_eq!(moved.cable_exit, Vec2 { x: 67.0, y: 60.0 });
         assert_eq!(moved.size, battery().size);
         // The cable exit would cross the right edge.
-        assert!(move_battery(Vec2 { x: 85.0, y: 50.0 }, &battery(), &constraints()).is_none());
         assert!(
-            move_battery(
+            move_battery_with_plane(Vec2 { x: 85.0, y: 50.0 }, &battery(), None, &constraints())
+                .is_none()
+        );
+        assert!(
+            move_battery_with_plane(
                 Vec2 {
                     x: f64::NAN,
                     y: 50.0
                 },
                 &battery(),
+                None,
                 &constraints()
             )
             .is_none()
@@ -616,8 +552,14 @@ mod tests {
                 Vec2 { x: 45.0, y: 65.0 },
             ]],
         };
-        assert!(move_battery(Vec2 { x: 50.0, y: 60.0 }, &battery(), &opening).is_none());
-        assert!(move_battery(Vec2 { x: 30.0, y: 20.0 }, &battery(), &opening).is_some());
+        assert!(
+            move_battery_with_plane(Vec2 { x: 50.0, y: 60.0 }, &battery(), None, &opening)
+                .is_none()
+        );
+        assert!(
+            move_battery_with_plane(Vec2 { x: 30.0, y: 20.0 }, &battery(), None, &opening)
+                .is_some()
+        );
     }
 
     fn free_battery() -> MechanicalBattery {
@@ -649,15 +591,27 @@ mod tests {
         // The slot cuts through the keepout while its own vertices sit outside
         // it and no keepout vertex lies inside the slot: only edge intersection
         // catches this, not a vertex-only containment test.
-        assert!(move_battery(Vec2 { x: 50.0, y: 50.0 }, &free_battery(), &slot).is_none());
-        assert!(move_battery(Vec2 { x: 50.0, y: 20.0 }, &free_battery(), &slot).is_some());
+        assert!(
+            move_battery_with_plane(Vec2 { x: 50.0, y: 50.0 }, &free_battery(), None, &slot)
+                .is_none()
+        );
+        assert!(
+            move_battery_with_plane(Vec2 { x: 50.0, y: 20.0 }, &free_battery(), None, &slot)
+                .is_some()
+        );
     }
 
     #[test]
     fn battery_rotation_snaps_to_whole_degrees_and_cardinal_diagonals() {
         let battery = free_battery();
-        let fine = rotate_battery(point_at(&battery, 10.4), 0.0, &battery, &constraints())
-            .expect("a fine yaw fits");
+        let fine = rotate_battery_with_plane(
+            point_at(&battery, 10.4),
+            0.0,
+            &battery,
+            None,
+            &constraints(),
+        )
+        .expect("a fine yaw fits");
         assert!((fine.angle_deg - 10.0).abs() < 1e-9);
         for (raw, expected) in [
             (44.2, 45.0),
@@ -667,8 +621,14 @@ mod tests {
             (-89.2, -90.0),
             (179.0, 180.0),
         ] {
-            let rotated = rotate_battery(point_at(&battery, raw), 0.0, &battery, &constraints())
-                .unwrap_or_else(|| panic!("{raw} degrees fits"));
+            let rotated = rotate_battery_with_plane(
+                point_at(&battery, raw),
+                0.0,
+                &battery,
+                None,
+                &constraints(),
+            )
+            .unwrap_or_else(|| panic!("{raw} degrees fits"));
             assert!(
                 (rotated.angle_deg - expected).abs() < 1e-9,
                 "{raw} -> {}",
@@ -680,8 +640,14 @@ mod tests {
     #[test]
     fn battery_rotation_carries_the_cable_exit_and_rejects_blocked_orientations() {
         let battery = free_battery();
-        let rotated = rotate_battery(point_at(&battery, 90.0), 0.0, &battery, &constraints())
-            .expect("a free cell turns a quarter turn");
+        let rotated = rotate_battery_with_plane(
+            point_at(&battery, 90.0),
+            0.0,
+            &battery,
+            None,
+            &constraints(),
+        )
+        .expect("a free cell turns a quarter turn");
         assert!((rotated.angle_deg - 90.0).abs() < 1e-9);
         assert!((rotated.cable_exit.x - 50.0).abs() < 1e-9);
         assert!((rotated.cable_exit.y - 67.0).abs() < 1e-9);
@@ -689,7 +655,9 @@ mod tests {
         assert!((rotated.at.y - battery.at.y).abs() < 1e-9);
 
         // The cell center offers no lever arm.
-        assert!(rotate_battery(battery.at, 0.0, &battery, &constraints()).is_none());
+        assert!(
+            rotate_battery_with_plane(battery.at, 0.0, &battery, None, &constraints()).is_none()
+        );
         // A cell near the bottom edge cannot turn 90 degrees without leaving the case.
         let near_edge = MechanicalBattery {
             at: Vec2 { x: 30.0, y: 12.0 },
@@ -697,15 +665,28 @@ mod tests {
             ..battery.clone()
         };
         assert!(
-            rotate_battery(Vec2 { x: 30.0, y: 42.0 }, 0.0, &near_edge, &constraints()).is_none()
+            rotate_battery_with_plane(
+                Vec2 { x: 30.0, y: 42.0 },
+                0.0,
+                &near_edge,
+                None,
+                &constraints()
+            )
+            .is_none()
         );
     }
 
     #[test]
     fn battery_rotation_subtracts_the_start_angle_offset() {
         let battery = free_battery();
-        let rotated = rotate_battery(point_at(&battery, 90.0), 45.0, &battery, &constraints())
-            .expect("the offset keeps the turn inside the case");
+        let rotated = rotate_battery_with_plane(
+            point_at(&battery, 90.0),
+            45.0,
+            &battery,
+            None,
+            &constraints(),
+        )
+        .expect("the offset keeps the turn inside the case");
         assert!((rotated.angle_deg - 45.0).abs() < 1e-9);
     }
 
@@ -734,7 +715,7 @@ mod tests {
         )
         .expect("20 deg tenting");
         let target = Vec2 { x: 89.5, y: 50.0 };
-        assert!(move_battery(target, &cell, &constraints()).is_some());
+        assert!(move_battery_with_plane(target, &cell, None, &constraints()).is_some());
         assert!(move_battery_with_plane(target, &cell, Some(&sloped), &constraints()).is_none());
     }
 

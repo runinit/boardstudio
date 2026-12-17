@@ -2,7 +2,7 @@ use super::super::shared::*;
 use super::constants::*;
 use super::envelope::InternalEnvelope;
 use super::envelope::{inset_plate_contours, tag_last_gasket_body};
-use super::overlap::{GasketOverlapPlan, resolve_shell_section};
+use super::overlap::{resolve_seam_groove, resolve_shell_section};
 use super::state::InternalGasket;
 use crate::compilers::overlap::ShellSection;
 use crate::compilers::shared::CompiledEnclosure;
@@ -1414,8 +1414,7 @@ impl InternalGasket<'_> {
         else {
             return Ok(());
         };
-        let plan = GasketOverlapPlan::resolve(overlap, self.env, self.settings)?;
-        let (Some(groove), Some(gasket)) = (plan.seam_groove, plan.spec.seam_gasket) else {
+        let Some(groove) = resolve_seam_groove(overlap, self.env, self.settings)? else {
             return Ok(());
         };
         let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
@@ -1425,15 +1424,7 @@ impl InternalGasket<'_> {
             out,
             self.outer,
             &region_ids,
-            crate::compilers::overlap::SeamGroove {
-                depth: groove.groove_depth,
-                inner_offset: groove.inner_offset,
-                outer_offset: groove.outer_offset,
-                z_min: groove.z,
-                z_max: groove.z + groove.thickness,
-                thickness_mm: groove.thickness,
-                width_mm: gasket.width_mm,
-            },
+            groove,
         )
     }
 

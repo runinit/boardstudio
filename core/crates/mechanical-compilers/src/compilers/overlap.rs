@@ -174,7 +174,7 @@ pub struct SeamGroove {
 /// Derives the seam-groove geometry from `section.seam_gasket` and checks that
 /// the seal spans the sliding gap (`width > radial_clearance`). Callers cutting
 /// into a wall also check wall breakthrough (`seam_groove`) or gasket
-/// pocket/wall/tower limits (`GasketOverlapPlan`).
+/// pocket/wall/tower limits (`check_seam_groove`).
 pub fn resolve_seam_groove(section: &ShellSection) -> Result<Option<SeamGroove>, String> {
     let Some(gasket) = section.seam_gasket else {
         return Ok(None);
@@ -192,6 +192,66 @@ pub fn resolve_seam_groove(section: &ShellSection) -> Result<Option<SeamGroove>,
         outer_offset: section.radial_clearance_mm,
         z_min: section.structural_parting_z - gasket.thickness_mm,
         z_max: section.structural_parting_z,
+        thickness_mm: gasket.thickness_mm,
+        width_mm: gasket.width_mm,
+    }))
+}
+
+/// Gasket-path seam-groove validation against the structural envelope.
+///
+/// Shares [`resolve_seam_groove`] geometry ([`SeamGroove`]) and enforces the
+/// four gasket rules with their exact diagnostics:
+/// - positive depth keeps the seal in contact with the skirt;
+/// - the wall rule keeps at least `minimum_wall_mm` of stock to the cavity;
+/// - the pocket rule keeps the groove clear of suspension pockets (the cavity
+///   invariant `outer - pocket_outer >= minimum_wall + tolerance + grid`
+///   holds for pad, sock, tadpole, leaf, and O-ring pockets alike, so
+///   `depth <= minimum_wall + tolerance` provably separates the groove from
+///   every pocket, rail channel, and magnet disc);
+/// - the tower rule keeps the groove band strictly above suspension tower and
+///   retainer tops (`contact_z`).
+pub fn check_seam_groove(
+    spec: &ShellOverlapSpec,
+    parting_z: f64,
+    contact_z: f64,
+    wall_mm: f64,
+    minimum_wall_mm: f64,
+    tolerance_mm: f64,
+    clearance_mm: f64,
+) -> Result<Option<SeamGroove>, String> {
+    let Some(gasket) = spec.seam_gasket else {
+        return Ok(None);
+    };
+    spec.validate()?;
+    let depth = gasket.width_mm - spec.radial_clearance_mm;
+    if depth <= 0.0 {
+        return Err(format!(
+            "Seam gasket width ({:.2} mm) must exceed the overlap radial clearance ({:.2} mm) so the seal spans the sliding gap and meets the skirt.",
+            gasket.width_mm, spec.radial_clearance_mm
+        ));
+    }
+    if depth > wall_mm - minimum_wall_mm - tolerance_mm {
+        return Err(format!(
+            "Seam gasket groove ({depth:.2} mm deep) breaks the {minimum_wall_mm:.2} mm minimum wall to the interior cavity; narrow the gasket, add radial clearance, or thicken the wall."
+        ));
+    }
+    if depth > minimum_wall_mm + tolerance_mm {
+        return Err(format!(
+            "Seam gasket groove ({depth:.2} mm deep) can merge suspension pockets into the wall exterior; narrow the gasket or add radial clearance."
+        ));
+    }
+    if gasket.thickness_mm > parting_z - contact_z - clearance_mm {
+        return Err(format!(
+            "Seam gasket thickness ({:.2} mm) reaches the suspension seats at {contact_z:.2} mm; thin the gasket so the groove band stays above the suspension.",
+            gasket.thickness_mm
+        ));
+    }
+    Ok(Some(SeamGroove {
+        depth,
+        inner_offset: -depth,
+        outer_offset: spec.radial_clearance_mm,
+        z_min: parting_z - gasket.thickness_mm,
+        z_max: parting_z,
         thickness_mm: gasket.thickness_mm,
         width_mm: gasket.width_mm,
     }))
@@ -685,6 +745,94 @@ mod tests {
                 .any(|poly| boardstudio_contracts::polygon_contains(poly, center)),
             "cavity center must stay uncut"
         );
+    }
+
+    #[test]
+    fn gasket_seam_groove_rules_accept_a_fitting_seal_and_name_each_violation() {
+        fn gasketed(width: f64, thickness: f64) -> ShellOverlapSpec {
+            ShellOverlapSpec {
+                drop_mm: 6.0,
+                skirt_thickness_mm: 2.0,
+                radial_clearance_mm: 0.25,
+                edge_clearance_mm: 0.5,
+                seam_gasket: Some(SeamGasketSpec {
+                    thickness_mm: thickness,
+                    width_mm: width,
+                }),
+            }
+        }
+        // Envelope: parting 8, contact 3, wall 4, min wall 2, tol/clear 0.25.
+        let plan = check_seam_groove(&gasketed(1.5, 1.0), 8.0, 3.0, 4.0, 2.0, 0.25, 0.25)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            plan,
+            SeamGroove {
+                depth: 1.25,
+                inner_offset: -1.25,
+                outer_offset: 0.25,
+                z_min: 7.0,
+                z_max: 8.0,
+                thickness_mm: 1.0,
+                width_mm: 1.5,
+            }
+        );
+        for (width, thickness, fragment) in [
+            (0.25, 1.0, "must exceed the overlap radial clearance"),
+            (2.25, 1.0, "breaks the 2.00 mm minimum wall"),
+            (1.5, 5.0, "reaches the suspension seats"),
+        ] {
+            let err =
+                check_seam_groove(&gasketed(width, thickness), 8.0, 3.0, 4.0, 2.0, 0.25, 0.25)
+                    .unwrap_err();
+            assert!(err.contains(fragment), "{err}");
+        }
+        // Pocket-merge rule binds on thick walls where the wall rule passes:
+        // depth 2.5 clears the 3.75 mm wall allowance but exceeds min + tol.
+        let err =
+            check_seam_groove(&gasketed(2.75, 1.0), 8.0, 3.0, 6.0, 2.0, 0.25, 0.25).unwrap_err();
+        assert!(err.contains("merge suspension pockets"), "{err}");
+        // Boundary values pass exactly.
+        assert!(
+            check_seam_groove(&gasketed(2.0, 1.0), 8.0, 3.0, 4.0, 2.0, 0.25, 0.25)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            check_seam_groove(&gasketed(1.5, 4.75), 8.0, 3.0, 4.0, 2.0, 0.25, 0.25)
+                .unwrap()
+                .is_some()
+        );
+        // No seam gasket is a clean no-op.
+        assert!(
+            check_seam_groove(&spec(), 8.0, 3.0, 4.0, 2.0, 0.25, 0.25)
+                .unwrap()
+                .is_none()
+        );
+        // Invalid overlap specs fail before groove math runs.
+        let mut bad_drop = gasketed(1.5, 1.0);
+        bad_drop.drop_mm = 0.0;
+        assert!(check_seam_groove(&bad_drop, 8.0, 3.0, 4.0, 2.0, 0.25, 0.25).is_err());
+        let mut bad_radial = gasketed(1.5, 1.0);
+        bad_radial.radial_clearance_mm = -0.25;
+        assert!(check_seam_groove(&bad_radial, 8.0, 3.0, 4.0, 2.0, 0.25, 0.25).is_err());
+    }
+
+    #[test]
+    fn magnetic_closures_keep_provable_rail_and_pocket_margin_to_any_groove() {
+        // Rail channels and magnet discs reserve min_wall + groove_inner_offset
+        // + grid outboard; the magnetic step dims bound groove_inner_offset
+        // below by 1.0 + 0.0 + 0.4 = 1.4 mm, so any pocket-rule-passing groove
+        // keeps at least 1.4 + grid - tolerance of separation.
+        for (minimum_wall, tolerance, depth) in
+            [(2.0, 0.05, 2.05), (1.0, 0.15, 1.15), (0.8, 0.2, 1.0)]
+        {
+            let margin = minimum_wall + 1.4 + 0.002 - depth;
+            assert!(
+                margin > tolerance,
+                "wall {minimum_wall} tol {tolerance} depth {depth}: margin {margin}"
+            );
+        }
     }
 
     #[test]

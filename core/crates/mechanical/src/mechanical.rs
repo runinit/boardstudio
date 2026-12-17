@@ -13,6 +13,9 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     outline_prep, part_geometry, placement, ports, profiles, stack, tilt, types,
 };
 pub use boardstudio_core_mechanical_compilers::gasket::magnetic_rail_disc_centers;
+pub use boardstudio_core_mechanical_compilers::gasket::shared::{
+    on_tracks, project_anchor_on_tracks,
+};
 pub use boardstudio_core_mechanical_compilers::{
     MechanicalStageTimings, compilers, effective_inputs, gasket, inputs, preview, resolve,
     resolve_accepted, resolve_accepted_timed,
