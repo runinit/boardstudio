@@ -1,9 +1,8 @@
 //! Resolver builders and logical keys for the Layout Component Inspector.
 use boardstudio_application::{AcceptedSnapshot, Resolution};
 use boardstudio_model::model::{
-    Board, CompanionPlacementTarget, Constraint, ConstraintEndpoint, EditOperation, Follow,
-    MirroredCompanionMode, MirroredCompanionTweak, OffsetAxes, Part, PartAnchorValueChange,
-    PartOutline, Position, ProjectDoc, Vec2,
+    Board, Constraint, ConstraintEndpoint, EditOperation, Follow, MirroredCompanionTweak,
+    OffsetAxes, Part, PartAnchorValueChange, PartOutline, Position, ProjectDoc, Vec2,
 };
 
 use crate::component_offset::LayoutConstraintValues;
@@ -427,9 +426,8 @@ pub fn part_anchor_detach_resolver(
 
 pub fn companion_placement_resolver(
     pair_id: String,
-    targets: Vec<CompanionPlacementTarget>,
-    mode: MirroredCompanionMode,
-    tweak: Option<MirroredCompanionTweak>,
+    mirror_ids: Vec<String>,
+    tweak: MirroredCompanionTweak,
 ) -> impl FnOnce(&AcceptedSnapshot) -> Resolution {
     move |accepted: &AcceptedSnapshot| {
         let pairs: Vec<_> = accepted
@@ -441,30 +439,20 @@ pub fn companion_placement_resolver(
         if pairs.len() != 1 {
             return Resolution::Retire("The mirrored pair is unavailable or ambiguous.".into());
         }
-        if targets.is_empty() {
+        if mirror_ids.is_empty() {
             return Resolution::Retire("No companion placement targets remain selected.".into());
         }
         let mut target_ids = vec![pair_id.clone()];
-        for target in &targets {
-            let id = match target {
-                CompanionPlacementTarget::Pair => None,
-                CompanionPlacementTarget::Item { mirror_id } => Some(mirror_id),
-                CompanionPlacementTarget::Row { matrix_id, .. }
-                | CompanionPlacementTarget::Column { matrix_id, .. }
-                | CompanionPlacementTarget::Matrix { matrix_id } => Some(matrix_id),
-            };
-            if let Some(id) = id
-                && !target_ids.contains(id)
-            {
-                target_ids.push(id.clone());
+        for mirror_id in &mirror_ids {
+            if !target_ids.contains(mirror_id) {
+                target_ids.push(mirror_id.clone());
             }
         }
         Resolution::submit(
             target_ids,
             EditOperation::SetCompanionPlacement {
                 pair_id: pair_id.clone(),
-                targets: targets.clone(),
-                mode,
+                mirror_ids: mirror_ids.clone(),
                 tweak,
             },
         )

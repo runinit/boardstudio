@@ -329,25 +329,30 @@ fn apply_set_layout(doc: &mut ProjectDoc, incoming: &Layout) -> Result<Vec<Strin
 fn apply_set_companion_placement(
     doc: &mut ProjectDoc,
     pair_id: &str,
-    targets: &[CompanionPlacementTarget],
-    tweak: Option<&MirroredCompanionTweak>,
+    mirror_ids: &[String],
+    tweak: &MirroredCompanionTweak,
 ) -> Result<Vec<String>, String> {
+    crate::mechanical::halves::validate_companion(
+        MirroredCompanionMode::LiteralMirrorWithTweak,
+        Some(*tweak),
+    )?;
+    if mirror_ids.is_empty() {
+        return Err("Select at least one companion to adjust.".into());
+    }
     let mut changed = Vec::new();
-    for target in targets {
-        if let (CompanionPlacementTarget::Item { mirror_id }, Some(tweak)) = (target, tweak) {
-            changed.extend(mirrored_half::set_companion_pose(
-                doc,
-                pair_id,
-                mirror_id,
-                Pose2 {
-                    at: Vec2 {
-                        x: tweak.x,
-                        y: tweak.y,
-                    },
-                    rotation: tweak.rotation,
+    for mirror_id in mirror_ids {
+        changed.extend(mirrored_half::set_companion_pose(
+            doc,
+            pair_id,
+            mirror_id,
+            Pose2 {
+                at: Vec2 {
+                    x: tweak.x,
+                    y: tweak.y,
                 },
-            )?);
-        }
+                rotation: tweak.rotation,
+            },
+        )?);
     }
     Ok(changed)
 }
@@ -378,10 +383,9 @@ pub(super) fn try_apply(
         EditOperation::UnlinkHalves { pair_id } => mirrored_half::unlink_pair(doc, pair_id),
         EditOperation::SetCompanionPlacement {
             pair_id,
-            targets,
+            mirror_ids,
             tweak,
-            ..
-        } => apply_set_companion_placement(doc, pair_id, targets, tweak.as_ref()),
+        } => apply_set_companion_placement(doc, pair_id, mirror_ids, tweak),
         _ => return None,
     })
 }

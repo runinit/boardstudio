@@ -1,8 +1,7 @@
 pub use crate::component_offset::BoardPartChoice;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{
-    CompanionPlacementTarget, Constraint, Follow, HalfExceptionState, MirroredCompanionMode,
-    MirroredCompanionTweak, PartOutline, Vec2,
+    Constraint, Follow, HalfExceptionState, MirroredCompanionTweak, PartOutline, Vec2,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,9 +121,7 @@ pub struct CompanionPlacementOwner {
 pub struct CompanionPlacementProjection {
     pub owner: CompanionPlacementOwner,
     pub pair_id: String,
-    pub targets: Vec<CompanionPlacementTarget>,
-    /// None when the selected companions use different modes.
-    pub mode: Option<MirroredCompanionMode>,
+    pub mirror_ids: Vec<String>,
     pub tweak: Option<MirroredCompanionTweak>,
     pub mixed_tweak: bool,
     pub disabled_reason: Option<&'static str>,

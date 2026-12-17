@@ -137,13 +137,12 @@ fn mirrored_companion_placement_recomposes_even_without_outline_classification()
         .pose;
     let operation = EditOperation::SetCompanionPlacement {
         pair_id: "pair".into(),
-        targets: vec![CompanionPlacementTarget::Item { mirror_id }],
-        mode: MirroredCompanionMode::LiteralMirrorWithTweak,
-        tweak: Some(MirroredCompanionTweak {
+        mirror_ids: vec![mirror_id],
+        tweak: MirroredCompanionTweak {
             x: pose.at.x + 5.0,
             y: pose.at.y + 4.0,
             rotation: pose.rotation + 15.0,
-        }),
+        },
     };
     assert!(!affects_outline(&operation));
     let after = compare_commit(

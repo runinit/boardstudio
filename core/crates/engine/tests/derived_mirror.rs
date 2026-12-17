@@ -356,9 +356,7 @@ fn derived_board_geometry_edits_refuse_without_publishing() {
 
 #[test]
 fn mixed_lifecycle_history_and_two_board_unlink_preserve_geometry() {
-    use boardstudio_core_engine::model::{
-        CompanionPlacementTarget, HalfExceptionState, MirroredCompanionMode, MirroredCompanionTweak,
-    };
+    use boardstudio_core_engine::model::{HalfExceptionState, MirroredCompanionTweak};
 
     let target = "4/pair/part/switch";
     let exception = |state| EditOperation::SetHalfException {
@@ -395,15 +393,12 @@ fn mixed_lifecycle_history_and_two_board_unlink_preserve_geometry() {
                 }
                 _ => EditOperation::SetCompanionPlacement {
                     pair_id: "pair".into(),
-                    targets: vec![CompanionPlacementTarget::Item {
-                        mirror_id: target.into(),
-                    }],
-                    mode: MirroredCompanionMode::LiteralMirrorWithTweak,
-                    tweak: Some(MirroredCompanionTweak {
+                    mirror_ids: vec![target.into()],
+                    tweak: MirroredCompanionTweak {
                         x,
                         y: 3.0,
                         rotation: 20.0,
-                    }),
+                    },
                 },
             };
             let next = accepted(engine.commit_edit(EditCommand {

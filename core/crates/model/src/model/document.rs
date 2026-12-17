@@ -379,31 +379,6 @@ pub struct MirroredCompanionTweak {
     pub rotation: f64,
 }
 
-/// A target for one companion placement edit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum CompanionPlacementTarget {
-    Pair,
-    Item {
-        #[serde(rename = "mirrorId")]
-        mirror_id: String,
-    },
-    Row {
-        #[serde(rename = "matrixId")]
-        matrix_id: String,
-        row: u32,
-    },
-    Column {
-        #[serde(rename = "matrixId")]
-        matrix_id: String,
-        column: u32,
-    },
-    Matrix {
-        #[serde(rename = "matrixId")]
-        matrix_id: String,
-    },
-}
-
 /// Which boards a mirrored pair relates. Two-board mirror items are derived
 /// deterministically from `ProjectDoc.mirrored_pairs` (see
 /// `crate::mirrored_half`); this record only names the boards and the default
@@ -960,13 +935,9 @@ pub enum EditOperation {
     SetCompanionPlacement {
         #[cfg_attr(feature = "wire-json", serde(rename = "pairId"))]
         pair_id: String,
-        targets: Vec<CompanionPlacementTarget>,
-        mode: MirroredCompanionMode,
-        #[cfg_attr(
-            feature = "wire-json",
-            serde(default, skip_serializing_if = "Option::is_none")
-        )]
-        tweak: Option<MirroredCompanionTweak>,
+        #[cfg_attr(feature = "wire-json", serde(rename = "mirrorIds"))]
+        mirror_ids: Vec<String>,
+        tweak: MirroredCompanionTweak,
     },
     UnlinkHalves {
         #[cfg_attr(feature = "wire-json", serde(rename = "pairId"))]

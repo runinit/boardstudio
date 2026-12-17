@@ -204,69 +204,48 @@ fn companion_placement_projection_normalizes_layout_selections() {
         .expect("fixture companion scene"),
     );
 
+    for bulk in [
+        objects::TreeContext::Matrix {
+            matrix_id: "component-matrix".into(),
+        },
+        objects::TreeContext::Row {
+            matrix_id: "component-matrix".into(),
+            row: 0,
+        },
+        objects::TreeContext::Column {
+            matrix_id: "component-matrix".into(),
+            column: 0,
+        },
+    ] {
+        let scoped = objects::ScopedTreeContext {
+            scope: selected.scope.clone(),
+            context: bulk,
+        };
+        assert!(
+            companion_placement_projection(&model, Some(&scoped), 7).is_none(),
+            "bulk matrix/row/column selections expose no companion placement inspector"
+        );
+    }
+
     let cases = [
-        (
-            objects::TreeContext::Matrix {
-                matrix_id: "component-matrix".into(),
-            },
-            vec![boardstudio_core::model::CompanionPlacementTarget::Matrix {
-                matrix_id: "component-matrix".into(),
-            }],
-        ),
-        (
-            objects::TreeContext::Row {
-                matrix_id: "component-matrix".into(),
-                row: 0,
-            },
-            vec![boardstudio_core::model::CompanionPlacementTarget::Row {
-                matrix_id: "component-matrix".into(),
-                row: 0,
-            }],
-        ),
-        (
-            objects::TreeContext::Column {
-                matrix_id: "component-matrix".into(),
-                column: 0,
-            },
-            vec![boardstudio_core::model::CompanionPlacementTarget::Column {
-                matrix_id: "component-matrix".into(),
-                column: 0,
-            }],
-        ),
-        (
-            objects::TreeContext::Key {
-                matrix_id: "component-matrix".into(),
-                row: 0,
-                column: 0,
-            },
-            vec![
-                boardstudio_core::model::CompanionPlacementTarget::Item {
-                    mirror_id: mirror_companion_id.clone(),
-                },
-                boardstudio_core::model::CompanionPlacementTarget::Item {
-                    mirror_id: second_mirror_companion_id.clone(),
-                },
-            ],
-        ),
-        (
-            objects::TreeContext::Component {
-                part_id: Some(source_companion_id.clone()),
-                matrix_id: Some("component-matrix".into()),
-                row: Some(0),
-                column: Some(0),
-                assembly_id: Some("led".into()),
-            },
-            vec![
-                boardstudio_core::model::CompanionPlacementTarget::Item {
-                    mirror_id: mirror_companion_id.clone(),
-                },
-                boardstudio_core::model::CompanionPlacementTarget::Item {
-                    mirror_id: second_mirror_companion_id.clone(),
-                },
-            ],
-        ),
+        objects::TreeContext::Key {
+            matrix_id: "component-matrix".into(),
+            row: 0,
+            column: 0,
+        },
+        objects::TreeContext::Component {
+            part_id: Some(source_companion_id.clone()),
+            matrix_id: Some("component-matrix".into()),
+            row: Some(0),
+            column: Some(0),
+            assembly_id: Some("led".into()),
+        },
     ];
-    for (context, expected) in cases {
+    let expected = vec![
+        mirror_companion_id.clone(),
+        second_mirror_companion_id.clone(),
+    ];
+    for context in cases {
         let scoped = objects::ScopedTreeContext {
             scope: selected.scope.clone(),
             context,
@@ -274,12 +253,13 @@ fn companion_placement_projection_normalizes_layout_selections() {
         let projection = companion_placement_projection(&model, Some(&scoped), 7)
             .expect("eligible Layout selection projects companion placement");
         assert_eq!(projection.pair_id, "pair/A");
-        assert_eq!(projection.targets, expected);
-        assert!(!projection.targets.iter().any(|target| matches!(
-            target,
-            boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id }
-                if mirror_id.contains("controller")
-        )));
+        assert_eq!(projection.mirror_ids, expected);
+        assert!(
+            !projection
+                .mirror_ids
+                .iter()
+                .any(|mirror_id| mirror_id.contains("controller"))
+        );
     }
 
     model.selected_part_ids = vec![
@@ -300,28 +280,18 @@ fn companion_placement_projection_normalizes_layout_selections() {
     let projection = companion_placement_projection(&model, Some(&scoped), 7)
         .expect("selected companion component projects");
     assert_eq!(
-        projection.targets.len(),
+        projection.mirror_ids.len(),
         2,
         "only selected linked companions project"
     );
-    // The first companion inherits the pair default (LiteralMirror) while the
-    // second carries a sparse CompanionPose tweak (LiteralMirrorWithTweak).
-    assert!(projection.mode.is_none());
+    // The first companion has no pose tweak while the second carries a sparse
+    // CompanionPose tweak.
     assert!(projection.mixed_tweak);
     assert!(projection.tweak.is_none());
-    assert!(projection.targets.iter().any(|target| matches!(
-        target,
-        boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id }
-            if mirror_id == &mirror_companion_id
-    )));
-    assert!(projection.targets.iter().any(|target| matches!(
-        target,
-        boardstudio_core::model::CompanionPlacementTarget::Item { mirror_id }
-            if mirror_id == &second_mirror_companion_id
-    )));
+    assert!(projection.mirror_ids.contains(&mirror_companion_id));
+    assert!(projection.mirror_ids.contains(&second_mirror_companion_id));
 
-    // Selecting only the tweaked companion reports LiteralMirrorWithTweak even
-    // when the pair default is LiteralMirror.
+    // Selecting only the tweaked companion projects its pose tweak.
     model.selected_part_ids = vec![second_source_id.clone()];
     let tweaked_only = objects::ScopedTreeContext {
         scope: scoped.scope.clone(),
@@ -335,10 +305,6 @@ fn companion_placement_projection_normalizes_layout_selections() {
     };
     let single = companion_placement_projection(&model, Some(&tweaked_only), 7)
         .expect("single tweaked companion projects");
-    assert_eq!(
-        single.mode,
-        Some(boardstudio_core::model::MirroredCompanionMode::LiteralMirrorWithTweak)
-    );
     assert!(!single.mixed_tweak);
     assert_eq!(
         single.tweak,

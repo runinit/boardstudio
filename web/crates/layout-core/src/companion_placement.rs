@@ -1,9 +1,7 @@
 use super::inspector_types as inspector;
 use boardstudio_application::ReadModel;
 use boardstudio_model::mirrored_half::{self, MirroredPair};
-use boardstudio_model::model::{
-    CompanionPlacementTarget, MirroredCompanionMode, MirroredCompanionTweak, Part, ProjectDoc,
-};
+use boardstudio_model::model::{MirroredCompanionTweak, Part, ProjectDoc};
 use boardstudio_web_ui_model::tree as objects;
 
 /// One linked companion through a derived pair: the authored source id and
@@ -12,19 +10,6 @@ use boardstudio_web_ui_model::tree as objects;
 pub struct CompanionLink {
     pub source_id: String,
     pub mirror_id: String,
-}
-
-/// The pair's default companion placement: the explicit halves record when
-/// the mechanical pair carries one, otherwise a literal reflection.
-fn pair_default_mode(document: &ProjectDoc, pair: &MirroredPair) -> MirroredCompanionMode {
-    document
-        .hardware
-        .iter()
-        .flat_map(|hardware| &hardware.pairs)
-        .find(|candidate| candidate.id == pair.id)
-        .and_then(|candidate| candidate.halves.as_ref())
-        .map(|halves| halves.companion_mode)
-        .unwrap_or_default()
 }
 
 /// The sparse per-item tweak covering one source, if its override carries a
@@ -43,10 +28,10 @@ fn item_tweak(pair: &MirroredPair, source_id: &str) -> Option<MirroredCompanionT
 }
 
 enum SelectionScope<'a> {
-    Matrix {
+    Key {
         matrix_id: &'a str,
-        row: Option<u32>,
-        column: Option<u32>,
+        row: u32,
+        column: u32,
     },
     Component {
         matrix_id: Option<&'a str>,
@@ -57,36 +42,20 @@ enum SelectionScope<'a> {
 
 struct PairMatch<'a> {
     pair: &'a MirroredPair,
-    targets: Vec<CompanionPlacementTarget>,
     eligible: Vec<CompanionLink>,
     disabled_reason: Option<&'static str>,
 }
 
 fn selection_scope(context: &objects::TreeContext) -> Option<SelectionScope<'_>> {
     match context {
-        objects::TreeContext::Matrix { matrix_id } => Some(SelectionScope::Matrix {
-            matrix_id: matrix_id.as_str(),
-            row: None,
-            column: None,
-        }),
-        objects::TreeContext::Row { matrix_id, row } => Some(SelectionScope::Matrix {
-            matrix_id: matrix_id.as_str(),
-            row: Some(*row),
-            column: None,
-        }),
-        objects::TreeContext::Column { matrix_id, column } => Some(SelectionScope::Matrix {
-            matrix_id: matrix_id.as_str(),
-            row: None,
-            column: Some(*column),
-        }),
         objects::TreeContext::Key {
             matrix_id,
             row,
             column,
-        } => Some(SelectionScope::Matrix {
+        } => Some(SelectionScope::Key {
             matrix_id: matrix_id.as_str(),
-            row: Some(*row),
-            column: Some(*column),
+            row: *row,
+            column: *column,
         }),
         objects::TreeContext::Component {
             matrix_id,
@@ -119,44 +88,20 @@ fn pair_source_matrix<'a>(
         .filter(|matrix| mirrored_half::owns_matrix(document, &pair.source, matrix))
 }
 
-fn item_targets(links: &[CompanionLink]) -> Vec<CompanionPlacementTarget> {
-    links
-        .iter()
-        .map(|link| CompanionPlacementTarget::Item {
-            mirror_id: link.mirror_id.clone(),
-        })
-        .collect()
-}
-
-fn match_matrix_pair<'a>(
+fn match_key_pair<'a>(
     document: &ProjectDoc,
     pair: &'a MirroredPair,
     matrix_id: &str,
-    row: Option<u32>,
-    column: Option<u32>,
+    row: u32,
+    column: u32,
 ) -> Option<PairMatch<'a>> {
     let (eligible, disabled_reason) =
-        companion_links_for_selection(document, pair, matrix_id, row, column);
+        companion_links_for_selection(document, pair, matrix_id, Some(row), Some(column));
     if eligible.is_empty() && disabled_reason.is_none() {
         return None;
     }
-    let targets = match (row, column) {
-        (Some(_), Some(_)) => item_targets(&eligible),
-        (Some(row), None) => vec![CompanionPlacementTarget::Row {
-            matrix_id: matrix_id.to_owned(),
-            row,
-        }],
-        (None, Some(column)) => vec![CompanionPlacementTarget::Column {
-            matrix_id: matrix_id.to_owned(),
-            column,
-        }],
-        (None, None) => vec![CompanionPlacementTarget::Matrix {
-            matrix_id: matrix_id.to_owned(),
-        }],
-    };
     Some(PairMatch {
         pair,
-        targets,
         eligible,
         disabled_reason,
     })
@@ -223,7 +168,6 @@ fn match_component_pair<'a>(
     }
     Some(PairMatch {
         pair,
-        targets: item_targets(&eligible),
         eligible,
         disabled_reason,
     })
@@ -237,26 +181,20 @@ fn build_companion_projection(
     context_generation: u64,
     matched: PairMatch<'_>,
 ) -> inspector::CompanionPlacementProjection {
-    let default_mode = pair_default_mode(document, matched.pair);
-    let mut mode = Some(default_mode);
     let mut first_tweak = None;
     let mut mixed_tweak = false;
     for (index, link) in matched.eligible.iter().enumerate() {
         let tweak = item_tweak(matched.pair, &link.source_id);
-        let current = if tweak.is_some() {
-            MirroredCompanionMode::LiteralMirrorWithTweak
-        } else {
-            default_mode
-        };
         if index == 0 {
             first_tweak = tweak;
-            mode = Some(current);
         }
         mixed_tweak |= tweak != first_tweak;
-        if mode != Some(current) {
-            mode = None;
-        }
     }
+    let mirror_ids = matched
+        .eligible
+        .iter()
+        .map(|link| link.mirror_id.clone())
+        .collect();
     inspector::CompanionPlacementProjection {
         owner: inspector::CompanionPlacementOwner {
             context: selected.clone(),
@@ -266,8 +204,7 @@ fn build_companion_projection(
             context_generation,
         },
         pair_id: matched.pair.id.clone(),
-        targets: matched.targets,
-        mode,
+        mirror_ids,
         tweak: if mixed_tweak { None } else { first_tweak },
         mixed_tweak,
         disabled_reason: if matched.eligible.is_empty() {
@@ -294,11 +231,11 @@ pub fn companion_placement_projection(
         .mirrored_pairs
         .iter()
         .filter_map(|pair| match scope {
-            SelectionScope::Matrix {
+            SelectionScope::Key {
                 matrix_id,
                 row,
                 column,
-            } => match_matrix_pair(document, pair, matrix_id, row, column),
+            } => match_key_pair(document, pair, matrix_id, row, column),
             SelectionScope::Component {
                 matrix_id,
                 row,

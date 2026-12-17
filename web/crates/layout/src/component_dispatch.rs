@@ -6,7 +6,7 @@ use crate::objects::{self, ComponentInspectorDrafts};
 use crate::runtime::Runtime;
 use crate::selection::{self, SelectionAdapter};
 use boardstudio_application::{BoxedResolve, ReadModel};
-use boardstudio_model::model::{CompanionPlacementTarget, PartAnchorValueChange};
+use boardstudio_model::model::PartAnchorValueChange;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, state::CompactPanelState};
 use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
 use dioxus::prelude::*;
@@ -78,7 +78,7 @@ pub fn companion_placement_owner_is_current(
     adapter: &SelectionAdapter,
     owner: &inspector::CompanionPlacementOwner,
     pair_id: &str,
-    submitted_targets: &[CompanionPlacementTarget],
+    submitted_targets: &[String],
 ) -> bool {
     let model = runtime.model();
     let scoped = ScopedOwner::new(
@@ -107,21 +107,15 @@ pub fn companion_placement_owner_is_current(
     if proj.pair_id != pair_id {
         return false;
     }
-    let mut expected = proj.targets;
-    if submitted_targets
-        .iter()
-        .any(|t| matches!(t, CompanionPlacementTarget::Pair))
-    {
-        expected.push(CompanionPlacementTarget::Pair);
-    }
+    let mut expected = proj.mirror_ids;
     sort_companion_targets(&mut expected);
     let mut submitted = submitted_targets.to_vec();
     sort_companion_targets(&mut submitted);
     expected == submitted
 }
 
-pub fn sort_companion_targets(targets: &mut Vec<CompanionPlacementTarget>) {
-    targets.sort_unstable_by_key(|t| serde_json::to_string(t).unwrap_or_default());
+pub fn sort_companion_targets(targets: &mut Vec<String>) {
+    targets.sort_unstable();
     targets.dedup();
 }
 
@@ -138,7 +132,7 @@ pub fn dispatch_companion_placement_action(
         adapter,
         &action.owner,
         &action.pair_id,
-        &action.targets,
+        &action.mirror_ids,
     ) {
         companion_placement_error.set(Some(
             "The selection changed before this edit ran; placement was not changed.".into(),
@@ -149,8 +143,7 @@ pub fn dispatch_companion_placement_action(
         "layout-companion-placement",
         Box::new(edits::companion_placement_resolver(
             action.pair_id,
-            action.targets,
-            action.mode,
+            action.mirror_ids,
             action.tweak,
         )),
     );
