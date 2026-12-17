@@ -16,4 +16,3 @@ pub use boardstudio_core_mechanical::mechanical;
 pub use boardstudio_core_mechanical::test_support;
 pub use boardstudio_model::case_readiness::case_preparation_ready;
 pub use boardstudio_model::{electrical_jumpers, electrical_profiles, model};
-

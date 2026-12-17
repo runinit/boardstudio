@@ -271,7 +271,9 @@ pub fn use_physical_setup_provider() -> PhysicalSetupHandle {
             spawn(async move {
                 let prepared = match preparation {
                     Some(future) => future.await,
-                    None => Ok(PreparedSetup { mounting_hole: None }),
+                    None => Ok(PreparedSetup {
+                        mounting_hole: None,
+                    }),
                 };
                 busy.set(None);
                 if !activity.matches(&identity, false) {

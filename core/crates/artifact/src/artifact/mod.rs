@@ -111,7 +111,6 @@ pub fn import_footprint(
     source::import_footprint(source, definition_id)
 }
 
-
 fn compile_job(job: &FootprintCompileJob) -> Result<CompiledFootprint, ArtifactError> {
     if let Some(source) = job.definition.kicad_source.as_ref() {
         validate_source_version(&job.definition)?;

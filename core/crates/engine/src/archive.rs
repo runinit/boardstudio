@@ -85,10 +85,7 @@ pub fn pack_project(
     }
 }
 
-pub fn pack_files(
-    entries: &[ArchiveEntry],
-    buffers: &[Vec<u8>],
-) -> Result<Vec<u8>, String> {
+pub fn pack_files(entries: &[ArchiveEntry], buffers: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     let request = Request::PackFiles {
         entries: entries.to_vec(),
     };
@@ -107,16 +104,23 @@ pub fn unpack_project(
 ) -> Result<(String, Vec<ArchiveAssetBuffer>, Vec<Vec<u8>>), String> {
     let buffers = vec![buffer.to_vec()];
     match dispatch(Request::UnpackProject, &buffers, LIMITS)? {
-        (Reply::Unpacked {
-            project_json,
-            assets,
-        }, outputs) => Ok((project_json, assets, outputs)),
+        (
+            Reply::Unpacked {
+                project_json,
+                assets,
+            },
+            outputs,
+        ) => Ok((project_json, assets, outputs)),
         (Reply::Error { message }, _) => Err(message),
         _ => Err("Archive returned an unexpected reply.".into()),
     }
 }
 
-fn dispatch(request: Request, buffers: &[Vec<u8>], limits: Limits) -> Result<(Reply, Vec<Vec<u8>>), String> {
+fn dispatch(
+    request: Request,
+    buffers: &[Vec<u8>],
+    limits: Limits,
+) -> Result<(Reply, Vec<Vec<u8>>), String> {
     match request {
         Request::PackProject {
             project_json,
@@ -492,7 +496,11 @@ mod tests {
         json!({"format":"boardstudio/v2","formatVersion":CURRENT_VERSION,"parts":[],"boards":[],"assets":hashes.iter().map(|hash| json!({"id":hash,"name":"fixture.step","sha256":hash})).collect::<Vec<_>>(),"future":{"keep":true}}).to_string()
     }
 
-    fn pack_project(json: String, files: &[(String, Vec<u8>)], limits: Limits) -> Result<(Reply, Vec<Vec<u8>>), String> {
+    fn pack_project(
+        json: String,
+        files: &[(String, Vec<u8>)],
+        limits: Limits,
+    ) -> Result<(Reply, Vec<Vec<u8>>), String> {
         dispatch(
             Request::PackProject {
                 project_json: json,

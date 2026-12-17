@@ -5,7 +5,8 @@
 
 use boardstudio_core_artifact::artifact;
 use boardstudio_core_artifact::model::{
-    MechanicalGeometryKind as GeometryKind, MechanicalPurpose, MechanicalPurposeMapping as PurposeMapping,
+    MechanicalGeometryKind as GeometryKind, MechanicalPurpose,
+    MechanicalPurposeMapping as PurposeMapping,
 };
 
 #[test]

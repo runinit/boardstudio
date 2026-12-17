@@ -92,7 +92,6 @@ pub struct CoreEngine {
     identity_ledger: mechanical::edit::MechanicalIdentityLedger,
 }
 
-
 /// Returns Core's reason when a linked item cannot change companion placement.
 /// Accepts either the source or mirror part id so Inspectors can normalize either selection.
 pub fn companion_placement_disabled_reason(

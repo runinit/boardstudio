@@ -689,11 +689,9 @@ fn fabrication_waits_for_automatic_hole_adoption_and_draft_remains_available() {
     let scope = runtime.scope().unwrap();
     let before = runtime.accepted_snapshot().unwrap();
     assert!(
-        crate::bundled_models::footprint_export_model_ids(
-            &before.document
-        ))
-        .unwrap()
-        .is_empty()
+        crate::bundled_models::footprint_export_model_ids(&before.document)
+            .unwrap()
+            .is_empty()
     );
     let (assembly, _) = resolved_mechanical_cached(&before, &scope).unwrap();
     assert!(

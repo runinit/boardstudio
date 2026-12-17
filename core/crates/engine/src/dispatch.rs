@@ -1140,7 +1140,6 @@ impl CoreEngine {
         compute_case_readiness(doc, &mut scene);
         Ok(scene)
     }
-
 }
 
 /// Pure export-readiness projection over the assembled scene findings.

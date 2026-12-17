@@ -239,8 +239,7 @@ impl Runtime {
     }
 
     fn import_archive(self: &Rc<Self>, bytes: Vec<u8>) -> Result<(), String> {
-        let (project_json, assets, mut buffers) =
-            crate::portable_archive::unpack_prepared(&bytes)?;
+        let (project_json, assets, mut buffers) = crate::portable_archive::unpack_prepared(&bytes)?;
         let document = serde_json::from_str(&project_json).map_err(|error| error.to_string())?;
         let copied = assets
             .into_iter()

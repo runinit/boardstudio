@@ -160,8 +160,7 @@ pub(super) fn begin_place_assembly_on_board(request: PlaceAssemblyRequest) {
                     .map(|generator| generator.source.clone())
                     && crate::bundled_models::is_generator_source(&source)?
                 {
-                    *definition =
-                        super::super::normalize_matrix_definition(definition.clone())?;
+                    *definition = super::super::normalize_matrix_definition(definition.clone())?;
                 }
             }
             Ok::<_, String>(())

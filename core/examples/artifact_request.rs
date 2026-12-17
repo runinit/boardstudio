@@ -30,10 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let kind = value
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
         let reply = match kind {
             "import-footprint" => {
                 let definition_id = value

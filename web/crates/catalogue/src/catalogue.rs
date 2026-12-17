@@ -734,8 +734,8 @@ mod generator_tests {
             .parameters
             .insert("include_keycap".into(), json!(true));
         generator.parameters.insert("side".into(), json!("B"));
-        let normalized = normalize_matrix_definition(matrix_switch)
-            .expect("matrix definition clone normalizes");
+        let normalized =
+            normalize_matrix_definition(matrix_switch).expect("matrix definition clone normalizes");
         assert_eq!(
             normalized.id,
             "assembly-preset-mx-solder-south-matrix-test-0/definition/switch"

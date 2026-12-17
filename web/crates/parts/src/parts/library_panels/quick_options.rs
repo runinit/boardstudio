@@ -393,8 +393,8 @@ mod tests {
                 })
             })
             .expect("EC11 generator");
-        let schema = generator_parameter_schema("ceoloide/rotary_encoder_ec11_ec12")
-            .expect("schema");
+        let schema =
+            generator_parameter_schema("ceoloide/rotary_encoder_ec11_ec12").expect("schema");
         assert_eq!(
             current_value(encoder, &schema, "include_momentary_switch_pads"),
             Some(Value::Bool(true))
@@ -408,8 +408,7 @@ mod tests {
                     .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_plated")
             })
             .expect("plated hole generator");
-        let schema = generator_parameter_schema("ceoloide/mounting_hole_plated")
-            .expect("schema");
+        let schema = generator_parameter_schema("ceoloide/mounting_hole_plated").expect("schema");
         assert!(values_selected(hole, &schema, &[("drill", Number(2.2))]));
         assert!(!values_selected(hole, &schema, &[("drill", Number(3.2))]));
         assert_eq!(

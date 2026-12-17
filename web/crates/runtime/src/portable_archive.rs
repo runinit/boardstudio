@@ -1,5 +1,5 @@
-use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_core_engine::archive::{self as archive, ArchiveEntry};
+use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::{Asset, ProjectDoc};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -54,7 +54,10 @@ pub fn prepare_archive(
         }
         let index = u32::try_from(buffers.len())
             .map_err(|_| "Too many project archive buffers".to_owned())?;
-        entries.push(ArchiveEntry { path: path.clone(), buffer_index: index });
+        entries.push(ArchiveEntry {
+            path: path.clone(),
+            buffer_index: index,
+        });
         buffers.push(bytes);
         indices.insert(path, index);
         Ok(())
@@ -123,7 +126,9 @@ pub fn pack_prepared(prepared: &PreparedArchive) -> Result<Vec<u8>, String> {
     )
 }
 
-pub fn unpack_prepared(bytes: &[u8]) -> Result<(String, Vec<archive::ArchiveAssetBuffer>, Vec<Vec<u8>>), String> {
+pub fn unpack_prepared(
+    bytes: &[u8],
+) -> Result<(String, Vec<archive::ArchiveAssetBuffer>, Vec<Vec<u8>>), String> {
     archive::unpack_project(bytes)
 }
 

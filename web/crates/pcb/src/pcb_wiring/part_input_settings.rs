@@ -399,9 +399,7 @@ fn PartInputSection(
     });
     let schema = use_resource(use_reactive((&generator_source,), |(source,)| async move {
         match source {
-            Some(source) => {
-                boardstudio_web_catalogue::bundled::generator_parameter_schema(&source)
-            }
+            Some(source) => boardstudio_web_catalogue::bundled::generator_parameter_schema(&source),
             None => Ok(BTreeMap::new()),
         }
     }));

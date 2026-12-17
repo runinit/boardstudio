@@ -365,5 +365,3 @@ pub struct OutlineExportRequest {
     pub contours: Vec<Contour>,
     pub format: OutlineExportFormat,
 }
-
-
