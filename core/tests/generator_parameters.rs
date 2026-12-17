@@ -7,6 +7,7 @@
 //! legacy warning does not block an unrelated edit.
 use crate::support::fixture::{self, document as scene_document};
 use crate::support::{query, query::arr, session::Session};
+use boardstudio_core::artifact::kicad;
 use boardstudio_core::generators;
 use boardstudio_core::mechanical::MechanicalTarget;
 use boardstudio_core::mechanical::inputs::effective_document;
@@ -580,11 +581,17 @@ fn saved_flipped_and_board_export_documents_validate_generator_jobs() {
             ],
             hole: false,
         }],
-        model_paths: Default::default(),
+        model_paths: std::collections::BTreeMap::from([(
+            "bundled-model:infused-kim/Nice_Nano_V2.step".into(),
+            "models/boardstudio/infused-kim/Nice_Nano_V2.step".into(),
+        )]),
     };
-    let _ = request;
-    // Single-phase export exercises the same job preparation internally.
-    // (Job-level generator parameter assertions retired with the ExportPlan protocol.)
+    assert_accepted(
+        &generators::parameter_problems(&request.document),
+        "captured board document",
+    );
+    let exported = kicad::export(request).expect("synthetic board export");
+    assert!(!exported.files.is_empty());
 }
 
 /// Applying a one-cell synthetic matrix's wiring writes its declared column terminal net.

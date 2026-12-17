@@ -5,21 +5,21 @@ mod edges;
 
 pub(super) fn finish_export(
     run: PreparedRun<'_>,
-    rendered: Vec<(String, Vec<ReservedNet>)>,
+    rendered: (Vec<String>, Vec<ReservedNet>),
 ) -> Result<ExportArtifact, ArtifactError> {
     finish(run, rendered, false)
 }
 
 pub(super) fn finish_preview(
     run: PreparedRun<'_>,
-    rendered: Vec<(String, Vec<ReservedNet>)>,
+    rendered: (Vec<String>, Vec<ReservedNet>),
 ) -> Result<PcbPreview, ArtifactError> {
     finish_preview_inner(run, rendered)
 }
 
 fn finish_preview_inner(
     run: PreparedRun<'_>,
-    rendered: Vec<(String, Vec<ReservedNet>)>,
+    rendered: (Vec<String>, Vec<ReservedNet>),
 ) -> Result<PcbPreview, ArtifactError> {
     let request = run.request;
     let ExportTarget::Board { board_id } = &request.target else {
@@ -88,28 +88,20 @@ fn courtyard_warning(definition: &PartDefinition, part: Option<&Part>) -> Option
 
 fn finish(
     run: PreparedRun<'_>,
-    rendered: Vec<(String, Vec<ReservedNet>)>,
+    rendered: (Vec<String>, Vec<ReservedNet>),
     allow_incomplete_module_supports: bool,
 ) -> Result<ExportArtifact, ArtifactError> {
     let request = run.request;
-    if !allow_incomplete_module_supports {
-        planning::require_plan_qualification(&request.document, &request.target)?;
-    }
-    if rendered.len() != run.jobs.len() {
+    let (sources, final_nets) = rendered;
+    if sources.len() != run.jobs.len() {
         return Err(err(
             ArtifactErrorCode::Internal,
             "Missing or extra Ergogen results",
         ));
     }
     let mut completed: Vec<Vec<String>> = Vec::with_capacity(run.jobs.len());
-    let mut current_nets = run.reserved_nets.clone();
-    for (source, result_nets) in &rendered {
-        validate_net_transition(&current_nets, result_nets)?;
-        let forms = validate_generated_forms(source, result_nets)?;
-        if result_nets.len() != current_nets.len() {
-            current_nets = result_nets.clone();
-        }
-        completed.push(forms);
+    for source in &sources {
+        completed.push(validate_generated_forms(source, &final_nets)?);
     }
     let mut diagnostics = BTreeSet::new();
     let (files, skipped_utilities) = match &request.target {
@@ -118,7 +110,7 @@ fn finish(
                 &run,
                 board_id,
                 &completed,
-                &current_nets,
+                &final_nets,
                 allow_incomplete_module_supports,
                 &mut diagnostics,
             )?,
@@ -135,49 +127,6 @@ fn finish(
         skipped_utilities,
         diagnostics: diagnostics.into_iter().collect(),
     })
-}
-
-fn validate_net_transition(
-    previous: &[ReservedNet],
-    current: &[ReservedNet],
-) -> Result<(), ArtifactError> {
-    if current.len() < previous.len() {
-        return Err(validation("Generated net table removed reserved nets"));
-    }
-    if current[..previous.len()] != *previous {
-        return Err(validation(
-            "Generated net table changed reserved net allocation",
-        ));
-    }
-    if current.len() == previous.len() {
-        return Ok(());
-    }
-    let previous_names = previous
-        .iter()
-        .map(|net| net.name.as_str())
-        .collect::<HashSet<_>>();
-    let mut names = HashSet::new();
-    let mut indexes = HashSet::new();
-    for (position, net) in current.iter().enumerate() {
-        let repeated_reserved_name = position < previous.len();
-        if net.index == 0
-            || (!repeated_reserved_name
-                && (!names.insert(net.name.as_str()) || previous_names.contains(net.name.as_str())))
-            || !indexes.insert(net.index)
-        {
-            return Err(validation(
-                "Generated net table contains duplicate names or indexes",
-            ));
-        }
-    }
-    for (offset, net) in current.iter().skip(previous.len()).enumerate() {
-        let expected =
-            previous.iter().map(|entry| entry.index).max().unwrap_or(0) + 1 + offset as u32;
-        if net.index != expected {
-            return Err(validation("Generated net allocator is not contiguous"));
-        }
-    }
-    Ok(())
 }
 
 fn validate_generated_forms(

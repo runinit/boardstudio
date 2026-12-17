@@ -67,9 +67,6 @@ pub fn prepare(
             "Export requires a committed current v2 revision",
         ));
     }
-    if doc.revision == u64::MAX {
-        // validated per-board below where relevant; keep guard for standalone? skip
-    }
     let (jobs, reserved_nets, next_net_index) = match &request.target {
         ExportTarget::Board { board_id } => {
             if doc.revision == u64::MAX {
@@ -93,6 +90,9 @@ pub fn prepare(
                 }
             }
             validate_contours(&request.contours)?;
+            // Manufacturing exports refuse a board whose selected assembly has a
+            // projected fabrication (PCB-scope) violation. A Case-only conflict is not
+            // a PCB violation, so it never blocks this or any other board's export.
             if fabrication {
                 require_mechanical_export_clearance(doc, board_id, &request.contours)?;
             }
@@ -145,39 +145,6 @@ pub fn prepare(
         reserved_nets,
         next_net_index,
     })
-}
-
-pub(super) fn require_plan_qualification(
-    document: &ProjectDoc,
-    target: &ExportTarget,
-) -> Result<(), ArtifactError> {
-    let ids = match target {
-        ExportTarget::Board { board_id } => {
-            let (board, parts, _) = board_and_maps(document, board_id)?;
-            board
-                .part_ids
-                .iter()
-                .map(|id| {
-                    parts
-                        .get(id.as_str())
-                        .map(|part| part.definition_id.as_str())
-                        .ok_or_else(|| validation("Missing board part"))
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        }
-        ExportTarget::StandaloneFootprints { definition_ids } => {
-            definition_ids.iter().map(String::as_str).collect()
-        }
-    };
-    for id in ids {
-        let definition = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == id)
-            .ok_or_else(|| validation("Missing definition"))?;
-        require_footprint_qualification(definition)?;
-    }
-    Ok(())
 }
 
 fn terminal_parameters(
@@ -293,6 +260,7 @@ fn standalone_part(definition: &PartDefinition) -> Part {
     }
 }
 
+// Enforce the same recorded blockers for stateless exports and UI handoffs.
 fn require_footprint_qualification(definition: &PartDefinition) -> Result<(), ArtifactError> {
     if let Some(gate) = definition
         .hardware_profile

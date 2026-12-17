@@ -1,5 +1,6 @@
 //! Parts-local pan/zoom `<svg>` that reuses `ui-shared::local_pan_zoom` math.
 use boardstudio_web_ui_shared::dom::{self, SvgElement};
+use boardstudio_web_ui_shared::layout_camera::step_zoom;
 use boardstudio_web_ui_shared::local_pan_zoom::{LocalCamera, panned, view_of, zoomed_at};
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
@@ -168,12 +169,65 @@ pub(crate) fn PartsPanZoomSvg(
                         from,
                         rect,
                         (point.x, point.y),
-                        from.zoom * (1.0 - delta_y * 0.001).clamp(0.5, 2.0),
+                        step_zoom(from.zoom, -delta_y.signum()),
                     );
                     state.set((key.clone(), next));
                 }
             },
             {children}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview_logic::test_fixtures::collect_dom_attrs;
+    use dioxus::core::VirtualDom;
+
+    #[test]
+    fn parse_view_box_accepts_positive_four_tuple_only() {
+        assert_eq!(
+            parse_view_box("-10 -5 20 10"),
+            Some((-10.0, -5.0, 20.0, 10.0))
+        );
+        assert_eq!(parse_view_box("0 0 0 10"), None);
+        assert_eq!(parse_view_box("0 0 10"), None);
+        assert_eq!(parse_view_box("0 0 10 10 1"), None);
+    }
+
+    #[test]
+    fn parts_pan_zoom_svg_omits_legacy_preview_view_controls_pill() {
+        fn host() -> Element {
+            rsx! {
+                PartsPanZoomSvg {
+                    view_box: "-10 -10 20 20".to_owned(),
+                    class: String::new(),
+                    aria_label: "MX footprint preview".to_owned(),
+                    rect { x: "-2", y: "-2", width: "4", height: "4" }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(host);
+        dom.rebuild_to_vec();
+        let mut aria_labels = Vec::new();
+        let root = dom.base_scope().root_node();
+        collect_dom_attrs(
+            &dom,
+            root,
+            root.template.roots,
+            "aria-label",
+            &mut aria_labels,
+        );
+        assert!(
+            aria_labels
+                .iter()
+                .any(|label| label == "MX footprint preview")
+        );
+        assert!(
+            !aria_labels
+                .iter()
+                .any(|label| label == "Preview view controls")
+        );
     }
 }

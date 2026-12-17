@@ -22,11 +22,15 @@ fn conversion(error: String) -> ArtifactError {
 
 pub(super) fn render_jobs(
     run: &PreparedRun<'_>,
-) -> Result<Vec<(String, Vec<ReservedNet>)>, ArtifactError> {
+) -> Result<(Vec<String>, Vec<ReservedNet>), ArtifactError> {
     let request = run.request;
     let doc = &request.document;
     let mut nets = NetAllocator::new(&run.reserved_nets, run.next_net_index);
-    let mut results = Vec::with_capacity(run.jobs.len());
+    let mut sources = Vec::with_capacity(run.jobs.len());
+    // `convert` is a pure serde round-trip, so jobs sharing a definition
+    // (625 switches, 1 switch generator) share one converted `GeneratorRef`.
+    // Rendered *forms* cannot be shared: every part bakes its unique
+    // reference, part id and pose into the output.
     let mut generators: HashMap<&str, std::rc::Rc<GeneratorRef>> = HashMap::new();
     for job in &run.jobs {
         let generator = match generators.get(job.definition.id.as_str()) {
@@ -89,9 +93,9 @@ pub(super) fn render_jobs(
         let bindings = model_bindings(&forms).map_err(generator_error)?;
         let paths =
             preview_model_paths(&bindings, &request.model_paths).map_err(generator_error)?;
-        results.push((generated_source(forms, &paths)?, nets.snapshot()));
+        sources.push(generated_source(forms, &paths)?);
     }
-    Ok(results)
+    Ok((sources, nets.snapshot()))
 }
 
 fn generated_source(
@@ -102,6 +106,8 @@ fn generated_source(
     let mut sources = Vec::new();
     for form in exported.footprints.into_iter().chain(exported.objects) {
         let text = serialize(&form);
+        // Only arc-bearing forms need Core's source-span pass. Finish still
+        // validates every generated form, including those skipped here.
         sources.push(if has_arc(&form) {
             source::upgrade_legacy_arcs(&text)?
         } else {
@@ -115,12 +121,15 @@ fn has_arc(form: &Expr) -> bool {
     let Expr::List(items) = form else {
         return false;
     };
+    // Like Core's sexpr::head, accept both bare and quoted heads.
     matches!(
         items.first().map(Expr::value),
         Some(Ok("fp_arc" | "gr_arc"))
     ) || items.iter().any(has_arc)
 }
 
+// Both MCU generators emit one controller model. Keep its authored origin,
+// rotations and layer flip, applying only the additional seating distance.
 fn lift_default_mcu_model(forms: &mut [Expr], lift: f64) -> Result<(), ArtifactError> {
     if lift == 0.0 {
         return Ok(());

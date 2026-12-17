@@ -960,6 +960,33 @@ mod tests {
             }
         )));
     }
+
+    #[test]
+    fn resize_delta_is_local_to_the_active_pointer_and_edge() {
+        let drag = ResizeDrag {
+            pointer_id: 7,
+            start_position: 700.0,
+            start_size: 300.0,
+        };
+        assert_eq!(
+            drag.requested_size(7, 750.0, ResizeEdge::Right),
+            Some(350.0)
+        );
+        assert_eq!(drag.requested_size(7, 750.0, ResizeEdge::Left), Some(250.0));
+        assert_eq!(drag.requested_size(7, 650.0, ResizeEdge::Top), Some(350.0));
+        assert_eq!(drag.requested_size(8, 750.0, ResizeEdge::Top), None);
+        assert_eq!(drag.requested_size(7, f64::NAN, ResizeEdge::Top), None);
+    }
+
+    #[test]
+    fn sheet_keyboard_resize_respects_axis_and_bounds() {
+        let size = |key, step| ResizeEdge::Top.keyboard_size(key, step, 300.0, 224.0, 320.0);
+        assert_eq!(size(Key::ArrowUp, 40.0), Some(320.0));
+        assert_eq!(size(Key::ArrowDown, 20.0), Some(280.0));
+        assert_eq!(size(Key::ArrowLeft, 20.0), None);
+        assert_eq!(size(Key::Home, 20.0), Some(224.0));
+        assert_eq!(size(Key::End, 20.0), Some(320.0));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1018,7 +1045,6 @@ pub(crate) fn PanelResizeHandle(
     on_preview: EventHandler<Option<f64>>,
     on_commit: EventHandler<f64>,
 ) -> Element {
-    use crate::ui::class_merge::merge_classes;
     use dioxus::html::input_data::MouseButton;
     let mut drag = use_signal(|| None::<ResizeDrag>);
     let mut handle = use_signal(|| None::<dom::Element>);

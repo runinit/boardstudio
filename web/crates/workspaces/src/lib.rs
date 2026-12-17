@@ -6,8 +6,6 @@
 //! `runtime::platform` facades; unit tests run under native `cargo test`.
 pub(crate) use boardstudio_web_runtime::runtime;
 
-pub(crate) use boardstudio_web_ui_model::state::*;
-
 pub(crate) mod demo_projects;
 pub mod library;
 pub(crate) mod project_name;
