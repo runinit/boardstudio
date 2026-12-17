@@ -504,8 +504,8 @@ fn magnetic_hit(
 }
 
 /// Flags a gasket closure (screw or magnet) that sits on no eligible closure
-/// site: the resolver matches saved closures within `1e-2` mm normal and
-/// `0.51` mm tangential of a published site and blocks the build otherwise.
+/// site: the resolver matches saved closures within each published site's
+/// [`ClosureSiteTolerance`] and blocks the build otherwise.
 fn check_closure_site(
     snapshot: &LiveClearanceSnapshot,
     target: &DragTarget,
@@ -524,15 +524,12 @@ fn check_closure_site(
         .iter()
         .filter(|site| mount_region.is_none_or(|region| site.region_id == *region))
     {
-        let delta = sub(mount.at, site.center);
-        let normal_off = (delta.x * site.normal.x + delta.y * site.normal.y).abs();
-        let tangent_off = (delta.x * site.tangent.x + delta.y * site.tangent.y).abs();
-        if normal_off <= 1e-2 && tangent_off <= 0.51 {
+        let (normal, along) =
+            ClosureSiteTolerance::offsets(site.center, site.normal, site.tangent, mount.at);
+        let deficit = site.tolerance.deficit(normal, along);
+        if deficit <= 0.0 {
             return;
         }
-        let deficit = (normal_off - 1e-2)
-            .max(0.0)
-            .hypot((tangent_off - 0.51).max(0.0));
         best_deficit = best_deficit.min(deficit);
     }
     let z = snapshot
