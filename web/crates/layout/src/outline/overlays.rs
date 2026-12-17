@@ -1,5 +1,5 @@
 //! Canvas overlays for editing and previewing outlines.
-use boardstudio_web_layout_core::rail_gesture::grid_step;
+use boardstudio_web_layout_core::outline_snapping::grid_step;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
 
 use super::state::{

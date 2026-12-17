@@ -42,7 +42,6 @@ pub mod outline_settings;
 pub mod outline_snapping;
 pub mod part_rail;
 pub mod rail_drag;
-pub mod rail_gesture;
 pub mod screen_scale;
 
 use boardstudio_model::model::{Matrix, MatrixScene, MatrixSceneCell, ProjectDoc};

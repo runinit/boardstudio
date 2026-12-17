@@ -70,6 +70,25 @@ pub fn snap_origin(point: Vec2, origins: &[Origin], tolerance: f64) -> Option<(V
     best
 }
 
+/// The grid step: `fraction` of the pitch, or an absolute step in millimetres when negative.
+pub fn grid_step(pitch: Vec2, fraction: f64) -> Option<Vec2> {
+    if fraction == 0.0 {
+        return None;
+    }
+    let step = |pitch: f64| {
+        if fraction < 0.0 {
+            -fraction
+        } else {
+            pitch * fraction
+        }
+        .max(0.001)
+    };
+    Some(Vec2 {
+        x: step(pitch.x),
+        y: step(pitch.y),
+    })
+}
+
 pub fn convex_hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
     points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
     let cross = |a: Vec2, b: Vec2, c: Vec2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -429,5 +448,13 @@ mod tests {
         let held = snap_outline_point(far, none(), &paths, options(0.5), Some(&edge));
         assert_eq!(held.at, at(3.0, 0.0));
         assert_eq!(held.guides.first(), edge.guides.first());
+    }
+
+    #[test]
+    fn grid_step_is_a_pitch_fraction_or_absolute_millimetres() {
+        let pitch = Vec2 { x: 19.0, y: 18.0 };
+        assert_eq!(grid_step(pitch, 0.0), None);
+        assert_eq!(grid_step(pitch, 0.5), Some(Vec2 { x: 9.5, y: 9.0 }));
+        assert_eq!(grid_step(pitch, -0.25), Some(Vec2 { x: 0.25, y: 0.25 }));
     }
 }

@@ -1,6 +1,5 @@
-//! Shared Layout transform-rail types and token/gesture helpers for the
-//! selected matrix, row, column, key or independent part. Pure gesture math
-//! lives in `layout_core::rail_gesture`.
+//! Shared Layout transform-rail types and token helpers for the selected
+//! matrix, row, column, key or independent part.
 
 mod feedback;
 mod types;

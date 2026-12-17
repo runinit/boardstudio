@@ -2,17 +2,13 @@
 
 use crate::outline::{OutlineActionEnvelope, OutlinePointTarget, PerimeterAnchor};
 use crate::outline_snapping;
-use crate::rail_gesture::RailGesture;
-use boardstudio_application::{Scope, SnapshotToken};
+use boardstudio_application::Scope;
 use boardstudio_model::model::{EditOperation, Position, Vec2};
-use boardstudio_web_ui_model::transform_feedback::FeedbackDelta;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CanvasMode {
     Panning,
     DraggingParts,
-    DraggingMatrixRail,
-    DraggingPartRail,
     PickingSplayOrigin,
     PickingMatrixAnchor,
     PickingRailAnchor,
@@ -26,11 +22,7 @@ impl CanvasMode {
     fn is_pointer_gesture(self) -> bool {
         matches!(
             self,
-            Self::Panning
-                | Self::DraggingParts
-                | Self::DraggingMatrixRail
-                | Self::DraggingPartRail
-                | Self::DraggingOutlineHandle
+            Self::Panning | Self::DraggingParts | Self::DraggingOutlineHandle
         )
     }
 
@@ -47,29 +39,6 @@ impl CanvasMode {
             Self::PlacingPart | Self::PlacingMatrix | Self::PlacingMirroredPair
         )
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RailBodyDrag {
-    pub part_id: String,
-    pub start_at: Vec2,
-    pub last_sample: Option<(Vec2, f64, bool)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum RailDragKind {
-    Gesture(RailGesture),
-    Body(RailBodyDrag),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RailDragSeed {
-    pub transaction_id: String,
-    pub tool_label: &'static str,
-    pub kind: RailDragKind,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub board_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,8 +68,6 @@ pub enum GestureSeed {
         origin_mm: Vec2,
         positions: Vec<Position>,
     },
-    MatrixRail(RailDragSeed),
-    PartRail(RailDragSeed),
     OutlineHandle(OutlineHandleSeed),
 }
 
@@ -109,8 +76,6 @@ impl GestureSeed {
         match self {
             Self::Pan { .. } => CanvasMode::Panning,
             Self::PartDrag { .. } => CanvasMode::DraggingParts,
-            Self::MatrixRail(_) => CanvasMode::DraggingMatrixRail,
-            Self::PartRail(_) => CanvasMode::DraggingPartRail,
             Self::OutlineHandle(_) => CanvasMode::DraggingOutlineHandle,
         }
     }
@@ -137,21 +102,6 @@ pub struct ActivePartDrag {
     pub last_sample: Option<(Vec2, f64, bool)>,
     pub preview: Option<EditOperation>,
     pub active: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ActiveRailDrag {
-    pub pointer_id: i32,
-    pub transaction_id: String,
-    pub tool_label: &'static str,
-    pub kind: RailDragKind,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub board_id: String,
-    pub start_client: (f64, f64),
-    pub last_preview: Option<(String, FeedbackDelta)>,
-    pub quick_offset: bool,
-    pub preview: Option<EditOperation>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,7 +175,6 @@ enum State {
     Idle,
     Panning(ActivePan),
     DraggingParts(ActivePartDrag),
-    DraggingRail(CanvasMode, ActiveRailDrag),
     DraggingOutlineHandle(ActiveOutlineDrag),
     Armed {
         mode: CanvasMode,
@@ -239,7 +188,6 @@ impl State {
             State::Idle => None,
             State::Panning(_) => Some(CanvasMode::Panning),
             State::DraggingParts(_) => Some(CanvasMode::DraggingParts),
-            State::DraggingRail(mode, _) => Some(*mode),
             State::DraggingOutlineHandle(_) => Some(CanvasMode::DraggingOutlineHandle),
             State::Armed { mode, .. } => Some(*mode),
         }
@@ -250,7 +198,6 @@ impl State {
             State::Idle => None,
             State::Panning(pan) => Some(pan.pointer_id),
             State::DraggingParts(drag) => Some(drag.pointer_id),
-            State::DraggingRail(_, drag) => Some(drag.pointer_id),
             State::DraggingOutlineHandle(drag) => Some(drag.pointer_id),
             State::Armed { pointer, .. } => *pointer,
         }
@@ -349,13 +296,6 @@ impl CanvasInteraction {
         self.state.pointer()
     }
 
-    pub fn quick_offset(&self) -> bool {
-        matches!(
-            &self.state,
-            State::DraggingRail(_, drag) if drag.quick_offset
-        )
-    }
-
     pub fn pan(&self) -> Option<ActivePan> {
         match &self.state {
             State::Panning(pan) => Some(pan.clone()),
@@ -366,13 +306,6 @@ impl CanvasInteraction {
     pub fn part_drag(&self) -> Option<ActivePartDrag> {
         match &self.state {
             State::DraggingParts(drag) => Some(drag.clone()),
-            _ => None,
-        }
-    }
-
-    pub fn rail_drag(&self) -> Option<ActiveRailDrag> {
-        match &self.state {
-            State::DraggingRail(_, drag) => Some(drag.clone()),
             _ => None,
         }
     }
@@ -393,20 +326,6 @@ impl CanvasInteraction {
     pub fn note_part_drag_sample(&mut self, sample: Option<(Vec2, f64, bool)>) {
         if let State::DraggingParts(drag) = &mut self.state {
             drag.last_sample = sample;
-        }
-    }
-
-    pub fn note_rail_preview(&mut self, preview: Option<(String, FeedbackDelta)>) {
-        if let State::DraggingRail(_, drag) = &mut self.state {
-            drag.last_preview = preview;
-        }
-    }
-
-    pub fn note_rail_body_sample(&mut self, sample: Option<(Vec2, f64, bool)>) {
-        if let State::DraggingRail(_, drag) = &mut self.state
-            && let RailDragKind::Body(body) = &mut drag.kind
-        {
-            body.last_sample = sample;
         }
     }
 
@@ -451,11 +370,8 @@ impl CanvasInteraction {
                 Vec::new()
             }
             CanvasEvent::PointerDown {
-                id,
-                client,
-                control,
-                seed,
-            } => self.handle_pointer_down(id, client, control, seed),
+                id, client, seed, ..
+            } => self.handle_pointer_down(id, client, seed),
             CanvasEvent::PointerMove {
                 id,
                 client,
@@ -503,7 +419,6 @@ impl CanvasInteraction {
         &mut self,
         id: i32,
         client: (f64, f64),
-        control: bool,
         seed: Option<GestureSeed>,
     ) -> Vec<InteractionEffect> {
         match &mut self.state {
@@ -516,7 +431,6 @@ impl CanvasInteraction {
                 {
                     return Vec::new();
                 }
-                let mode = seed.mode();
                 self.state = match seed {
                     GestureSeed::Pan {
                         scope,
@@ -547,24 +461,6 @@ impl CanvasInteraction {
                         preview: None,
                         active: false,
                     }),
-                    GestureSeed::MatrixRail(seed) | GestureSeed::PartRail(seed) => {
-                        State::DraggingRail(
-                            mode,
-                            ActiveRailDrag {
-                                pointer_id: id,
-                                transaction_id: seed.transaction_id,
-                                tool_label: seed.tool_label,
-                                kind: seed.kind,
-                                token: seed.token,
-                                revision: seed.revision,
-                                board_id: seed.board_id,
-                                start_client: client,
-                                last_preview: None,
-                                quick_offset: control || self.control_down,
-                                preview: None,
-                            },
-                        )
-                    }
                     GestureSeed::OutlineHandle(seed) => {
                         State::DraggingOutlineHandle(ActiveOutlineDrag {
                             pointer_id: id,
@@ -610,7 +506,6 @@ impl CanvasInteraction {
                 }
                 &mut drag.preview
             }
-            State::DraggingRail(_, drag) if drag.pointer_id == id => &mut drag.preview,
             State::DraggingOutlineHandle(drag) if drag.pointer_id == id => &mut drag.preview,
             _ => return effects,
         };
@@ -636,7 +531,6 @@ impl CanvasInteraction {
         let preview = match std::mem::take(&mut self.state) {
             State::Panning(_) => return vec![ReleasePointer(id), FinishPan],
             State::DraggingParts(drag) => drag.preview,
-            State::DraggingRail(_, drag) => drag.preview,
             State::DraggingOutlineHandle(drag) => drag.preview,
             State::Idle | State::Armed { .. } => return Vec::new(),
         };
@@ -711,10 +605,6 @@ impl CanvasInteraction {
             State::Armed { .. } => return vec![Cancel(mode)],
             State::Panning(pan) => (pan.pointer_id, false),
             State::DraggingParts(drag) => (drag.pointer_id, drag.preview.is_some()),
-            State::DraggingRail(_, drag) => (
-                drag.pointer_id,
-                drag.preview.is_some() || drag.last_preview.is_some(),
-            ),
             State::DraggingOutlineHandle(drag) => (
                 drag.pointer_id,
                 drag.preview.is_some() || drag.preview_submitted,
@@ -751,12 +641,11 @@ mod tests {
     use super::*;
     use CanvasMode::*;
     use InteractionEffect::*;
+    use boardstudio_application::SnapshotToken;
 
-    const MODES: [CanvasMode; 11] = [
+    const MODES: [CanvasMode; 9] = [
         Panning,
         DraggingParts,
-        DraggingMatrixRail,
-        DraggingPartRail,
         PickingSplayOrigin,
         PickingMatrixAnchor,
         PickingRailAnchor,
@@ -808,30 +697,6 @@ mod tests {
         }
     }
     fn seed_for(mode: CanvasMode, generation: u64) -> Option<GestureSeed> {
-        let rail = |body| {
-            let kind = if body {
-                RailDragKind::Body(RailBodyDrag {
-                    part_id: "p1".into(),
-                    start_at: pt(1.0, 2.0),
-                    last_sample: None,
-                })
-            } else {
-                RailDragKind::Gesture(RailGesture::PartRotate {
-                    part_id: "m".into(),
-                    center: Vec2::default(),
-                    start_angle: 0.0,
-                    start_rotation: 0.0,
-                })
-            };
-            RailDragSeed {
-                transaction_id: "tx-rail".into(),
-                tool_label: if body { "Move" } else { "Rotate" },
-                kind,
-                token: SnapshotToken(9),
-                revision: 4,
-                board_id: "b".into(),
-            }
-        };
         let pts = vec![pt(0.0, 0.0), pt(20.0, 0.0), pt(20.0, 20.0), pt(0.0, 20.0)];
         let envelope = OutlineActionEnvelope {
             scope: scope(),
@@ -856,8 +721,6 @@ mod tests {
                     at: pt(4.0, 5.0),
                 }],
             },
-            DraggingMatrixRail => GestureSeed::MatrixRail(rail(false)),
-            DraggingPartRail => GestureSeed::PartRail(rail(true)),
             DraggingOutlineHandle => GestureSeed::OutlineHandle(OutlineHandleSeed {
                 point_index: 1,
                 original_world: pts[1],
@@ -1025,23 +888,16 @@ mod tests {
         );
         is!(c, CanvasEvent::KeyUp(CanvasKey::Space), ModifiersChanged);
         assert!(!c.space_down);
-        for from_keydown in [false, true] {
-            if from_keydown {
-                is!(c, key(CanvasKey::Control), ModifiersChanged);
-                c.handle(down(DraggingMatrixRail, 1));
-            } else {
-                c.handle(dn(1, true, seed_for(DraggingPartRail, 3)));
-            }
-            assert!(c.quick_offset());
-            if from_keydown {
-                is!(c, CanvasEvent::KeyUp(CanvasKey::Control), ModifiersChanged);
-                assert!(c.sync_control(true));
-            }
-            assert_eq!(c.sync_control(false), from_keydown);
-            assert!(!c.control_down && c.quick_offset());
-            c.handle(CanvasEvent::Blur);
-            assert!(!c.quick_offset());
-        }
+        is!(c, key(CanvasKey::Control), ModifiersChanged);
+        assert!(c.control_down);
+        is!(c, CanvasEvent::KeyUp(CanvasKey::Control), ModifiersChanged);
+        assert!(!c.control_down);
+        assert!(c.sync_control(true));
+        assert!(c.sync_control(false));
+        assert!(!c.control_down);
+        assert!(c.sync_control(true));
+        c.handle(CanvasEvent::Blur);
+        assert!(!c.control_down);
     }
 
     #[test]
@@ -1132,33 +988,7 @@ mod tests {
         );
         is!(c, up(2, None), ReleasePointer(2));
 
-        // Rail and outline seeds populate payloads and support preview, commit, and cancel.
-        is!(c, ds(3, true, DraggingMatrixRail, 3), CapturePointer(3));
-        assert!((c.rail_drag().unwrap().tool_label, c.quick_offset()) == ("Rotate", true));
-        c.note_rail_preview(Some(("15°".into(), FeedbackDelta::Deg(15.0))));
-        assert!(c.handle(mv(3, (15.0, 20.0), Some("r-prev"))) == [Preview(op("r-prev"))]);
-        is!(c, up(3, None), ReleasePointer(3), com("r-prev", false));
-        assert_eq!(c.rail_drag(), None);
-
-        is!(c, down(DraggingPartRail, 4), CapturePointer(4));
-        c.note_rail_body_sample(Some((pt(3.0, 4.0), 1.0, false)));
-        c.note_rail_preview(Some(("X 3".into(), FeedbackDelta::Mm2(2.0, 2.0))));
-        assert!(matches!(
-            c.rail_drag().unwrap().kind,
-            RailDragKind::Body(RailBodyDrag {
-                last_sample: Some(_),
-                ..
-            })
-        ));
-        is!(
-            c,
-            key(CanvasKey::Escape),
-            Cancel(DraggingPartRail),
-            ClearPreview,
-            ReleasePointer(4),
-            PreventDefault
-        );
-
+        // Outline seeds populate payloads and support preview, commit, and cancel.
         is!(c, down(DraggingOutlineHandle, 5), CapturePointer(5));
         let opts = outline_snapping::Options {
             grid: pt(1.0, 1.0),
@@ -1206,7 +1036,7 @@ mod tests {
     fn drop_reuses_the_preview_unless_release_supplies_a_new_operation() {
         for r in [None, Some("preview"), Some("release")] {
             let mut c = CanvasInteraction::default();
-            start(&mut c, DraggingMatrixRail, 1);
+            start(&mut c, DraggingOutlineHandle, 1);
             is!(
                 c,
                 mv(1, (100.0, 200.0), Some("preview")),

@@ -8,7 +8,6 @@ mod row_column;
 use super::{MatrixTransformField, MatrixTransformFields, MatrixTransformValue};
 use boardstudio_model::model::{EditOperation, Matrix, MatrixSplayAffect};
 pub use cells::set_cells_enabled;
-pub(crate) use row_column::set_splay;
 
 const FIELD_MISMATCH: &str = "This transform field no longer matches the selected matrix context.";
 

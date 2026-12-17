@@ -5,13 +5,11 @@ use crate::runtime::Runtime;
 use boardstudio_application::{GestureBegin, Scope};
 use boardstudio_model::model::{Position, Vec2};
 pub use boardstudio_web_layout_core::interaction::{
-    ActiveOutlineDrag, ActivePan, ActivePartDrag, ActiveRailDrag, CanvasEvent, CanvasInteraction,
-    CanvasKey, CanvasMode, GestureSeed, InteractionEffect, OutlineHandleSeed, RailBodyDrag,
-    RailDragKind, RailDragSeed,
+    ActiveOutlineDrag, ActivePan, ActivePartDrag, CanvasEvent, CanvasInteraction, CanvasKey,
+    CanvasMode, GestureSeed, InteractionEffect, OutlineHandleSeed,
 };
 use boardstudio_web_layout_core::outline_snapping;
 use boardstudio_web_ui_model::selection::ScopedDrag;
-use boardstudio_web_ui_model::transform_feedback::FeedbackDelta;
 use boardstudio_web_ui_shared::canvas_surface::{PanUi, SvgRef};
 use boardstudio_web_ui_shared::dom;
 use dioxus::html::input_data::MouseButton;
@@ -105,7 +103,6 @@ pub struct LayoutInteraction {
     state: Signal<CanvasInteraction>,
     cancel: Signal<Option<Rc<dyn Fn()>>>,
     canceled_drag: Signal<Option<ScopedDrag>>,
-    canceled_rail_drag: Signal<Option<ActiveRailDrag>>,
     canceled_outline_drag: Signal<Option<ActiveOutlineDrag>>,
     gesture: Signal<Option<PointerGesture>>,
     control: Signal<bool>,
@@ -118,7 +115,6 @@ pub fn use_layout_interaction() -> LayoutInteraction {
         state: use_signal(CanvasInteraction::default),
         cancel: use_signal(|| None),
         canceled_drag: use_signal(|| None),
-        canceled_rail_drag: use_signal(|| None),
         canceled_outline_drag: use_signal(|| None),
         gesture: use_signal(|| None),
         control: use_signal(|| false),
@@ -184,10 +180,6 @@ impl LayoutInteraction {
         self.state.peek().control_down
     }
 
-    pub fn quick_offset(self) -> bool {
-        self.state.peek().quick_offset()
-    }
-
     pub fn begin(self, mode: CanvasMode) -> bool {
         if self.current().is_some() {
             return false;
@@ -204,10 +196,6 @@ impl LayoutInteraction {
         self.state.peek().part_drag()
     }
 
-    pub fn rail_drag(self) -> Option<ActiveRailDrag> {
-        self.state.peek().rail_drag()
-    }
-
     pub fn outline_drag(self) -> Option<ActiveOutlineDrag> {
         self.state.peek().outline_drag()
     }
@@ -220,14 +208,6 @@ impl LayoutInteraction {
 
     pub fn note_part_drag_sample(mut self, sample: Option<(Vec2, f64, bool)>) {
         self.state.write().note_part_drag_sample(sample);
-    }
-
-    pub fn note_rail_preview(mut self, preview: Option<(String, FeedbackDelta)>) {
-        self.state.write().note_rail_preview(preview);
-    }
-
-    pub fn note_rail_body_sample(mut self, sample: Option<(Vec2, f64, bool)>) {
-        self.state.write().note_rail_body_sample(sample);
     }
 
     pub fn sample_outline_drag(
@@ -329,10 +309,6 @@ impl LayoutInteraction {
         self.canceled_drag.write().take()
     }
 
-    pub fn take_canceled_rail_drag(mut self) -> Option<ActiveRailDrag> {
-        self.canceled_rail_drag.write().take()
-    }
-
     pub fn take_canceled_outline_drag(mut self) -> Option<ActiveOutlineDrag> {
         self.canceled_outline_drag.write().take()
     }
@@ -368,10 +344,9 @@ impl LayoutInteraction {
 
     pub fn handle(mut self, event: CanvasEvent) -> Vec<InteractionEffect> {
         let previous = self.current();
-        let (effects, control, pan_ui, active_drag, active_rail, active_outline) = {
+        let (effects, control, pan_ui, active_drag, active_outline) = {
             let mut state = self.state.write();
             let active_drag = active_scoped_drag(&state);
-            let active_rail = state.rail_drag();
             let active_outline = state.outline_drag();
             let effects = state.handle(event);
             (
@@ -383,7 +358,6 @@ impl LayoutInteraction {
                     dragging: state.pan().is_some(),
                 },
                 active_drag,
-                active_rail,
                 active_outline,
             )
         };
@@ -403,11 +377,9 @@ impl LayoutInteraction {
                 && let Some(cancel) = cancel
             {
                 *self.canceled_drag.write() = active_drag;
-                *self.canceled_rail_drag.write() = active_rail;
                 *self.canceled_outline_drag.write() = active_outline;
                 cancel();
                 self.canceled_drag.write().take();
-                self.canceled_rail_drag.write().take();
                 self.canceled_outline_drag.write().take();
             }
         }
