@@ -346,10 +346,9 @@ fn derived_board_geometry_edits_refuse_without_publishing() {
             "seed":1
         }}
     }});
-    let refusal: serde_json::Value =
-        serde_json::from_str(&engine.request(&candidate.to_string())).unwrap();
-    assert_eq!(refusal["kind"], "error");
-    assert!(refusal["message"].as_str().unwrap().contains("edit source"));
+    let command: EditCommand = serde_json::from_value(candidate["command"].clone()).unwrap();
+    let refusal = engine.apply_edit(command).unwrap_err();
+    assert!(refusal.contains("edit source"));
     let (snapshot, _) = accepted(engine.snapshot());
     assert_eq!(snapshot, original);
 }

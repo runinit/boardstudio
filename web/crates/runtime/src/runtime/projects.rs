@@ -239,16 +239,8 @@ impl Runtime {
     }
 
     fn import_archive(self: &Rc<Self>, bytes: Vec<u8>) -> Result<(), String> {
-        let (metadata, mut buffers) =
-            boardstudio_core_engine::archive::request("{\"kind\":\"unpack-project\"}", &[bytes]);
-        let reply = serde_json::from_str(&metadata).map_err(|error| error.to_string())?;
-        let ArchiveReply::Unpacked {
-            project_json,
-            assets,
-        } = reply
-        else {
-            return Err(format!("Archive rejected: {reply:?}"));
-        };
+        let (project_json, assets, mut buffers) =
+            crate::portable_archive::unpack_prepared(&bytes)?;
         let document = serde_json::from_str(&project_json).map_err(|error| error.to_string())?;
         let copied = assets
             .into_iter()
@@ -427,15 +419,7 @@ impl Runtime {
             embed_used_models,
         )?;
         guard()?;
-        let (metadata, buffers) =
-            boardstudio_core_engine::archive::request(&prepared.metadata, &prepared.buffers);
-        match serde_json::from_str::<ArchiveReply>(&metadata).map_err(|e| e.to_string())? {
-            ArchiveReply::Packed => buffers
-                .into_iter()
-                .next()
-                .ok_or_else(|| "Archive returned no bytes.".into()),
-            reply => Err(format!("Archive export rejected: {reply:?}")),
-        }
+        crate::portable_archive::pack_prepared(&prepared)
     }
 }
 

@@ -1,6 +1,5 @@
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_model::model::ArchiveReply;
-use boardstudio_model::model::{ArchiveEntry, ArchiveRequest};
+use boardstudio_core_engine::archive::{self as archive, ArchiveEntry};
 use boardstudio_model::model::{Asset, ProjectDoc};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -14,22 +13,13 @@ pub(crate) fn pack_files(
         entries.push(ArchiveEntry { path, buffer_index });
         buffers.push(bytes);
     }
-    let request = serde_json::to_string(&ArchiveRequest::PackFiles { entries })
-        .map_err(|error| error.to_string())?;
-    let (metadata, buffers) = boardstudio_core_engine::archive::request(&request, &buffers);
-    match serde_json::from_str(&metadata).map_err(|error| error.to_string())? {
-        ArchiveReply::Packed => buffers
-            .into_iter()
-            .next()
-            .filter(|bytes| !bytes.is_empty())
-            .ok_or_else(|| "Archive returned no ZIP bytes.".into()),
-        ArchiveReply::Error { message } => Err(message),
-        ArchiveReply::Unpacked { .. } => Err("Archive returned an unpacked project.".into()),
-    }
+    archive::pack_files(&entries, &buffers)
 }
 
 pub struct PreparedArchive {
-    pub metadata: String,
+    pub project_json: String,
+    pub archive_json: Option<String>,
+    pub assets: Vec<ArchiveEntry>,
     pub buffers: Vec<Vec<u8>>,
 }
 
@@ -41,7 +31,7 @@ pub fn prepare_archive(
 ) -> Result<PreparedArchive, String> {
     let mut packed_document = document.clone();
     let mut buffers = Vec::<Vec<u8>>::new();
-    let mut archive_entries = Vec::new();
+    let mut archive_entries = Vec::<ArchiveEntry>::new();
     let mut path_indices = HashMap::<String, u32>::new();
     let mut asset_ids = document
         .assets
@@ -53,7 +43,7 @@ pub fn prepare_archive(
         path: String,
         bytes: Vec<u8>,
         buffers: &mut Vec<Vec<u8>>,
-        entries: &mut Vec<serde_json::Value>,
+        entries: &mut Vec<ArchiveEntry>,
         indices: &mut HashMap<String, u32>,
     ) -> Result<(), String> {
         if let Some(index) = indices.get(&path) {
@@ -64,7 +54,7 @@ pub fn prepare_archive(
         }
         let index = u32::try_from(buffers.len())
             .map_err(|_| "Too many project archive buffers".to_owned())?;
-        entries.push(serde_json::json!({"path": path, "bufferIndex": index}));
+        entries.push(ArchiveEntry { path: path.clone(), buffer_index: index });
         buffers.push(bytes);
         indices.insert(path, index);
         Ok(())
@@ -111,14 +101,12 @@ pub fn prepare_archive(
     let project_json =
         serde_json::to_string(&packed_document).map_err(|error| error.to_string())?;
     let archive_json = serde_json::json!({"embedUsedModels": embed_used_models}).to_string();
-    let metadata = serde_json::json!({
-        "kind": "pack-project",
-        "projectJson": project_json,
-        "archiveJson": archive_json,
-        "assets": archive_entries,
+    Ok(PreparedArchive {
+        project_json,
+        archive_json: Some(archive_json),
+        assets: archive_entries,
+        buffers,
     })
-    .to_string();
-    Ok(PreparedArchive { metadata, buffers })
 }
 
 /// Resolves all directly persisted bundled references plus the generated
@@ -126,6 +114,19 @@ pub fn prepare_archive(
 /// Generated IDs already owned by the document use its local assets; other
 /// generated IDs are validated strictly. Saved metadata keeps
 /// React's behavior of including only IDs present in its bundled catalogue.
+pub fn pack_prepared(prepared: &PreparedArchive) -> Result<Vec<u8>, String> {
+    archive::pack_project(
+        &prepared.project_json,
+        prepared.archive_json.as_deref(),
+        &prepared.assets,
+        &prepared.buffers,
+    )
+}
+
+pub fn unpack_prepared(bytes: &[u8]) -> Result<(String, Vec<archive::ArchiveAssetBuffer>, Vec<Vec<u8>>), String> {
+    archive::unpack_project(bytes)
+}
+
 pub fn referenced_models(
     document: &ProjectDoc,
     generated_ids: impl IntoIterator<Item = String>,
@@ -218,21 +219,8 @@ mod tests {
                 embed,
             )
             .unwrap();
-            let (reply, packed) =
-                boardstudio_core_engine::archive::request(&prepared.metadata, &prepared.buffers);
-            assert_eq!(
-                serde_json::from_str::<ArchiveReply>(&reply).unwrap(),
-                ArchiveReply::Packed
-            );
-            let (reply, buffers) =
-                boardstudio_core_engine::archive::request(r#"{"kind":"unpack-project"}"#, &packed);
-            let ArchiveReply::Unpacked {
-                project_json,
-                assets,
-            } = serde_json::from_str(&reply).unwrap()
-            else {
-                panic!("packed archive should unpack");
-            };
+            let packed = pack_prepared(&prepared).unwrap();
+            let (project_json, assets, buffers) = unpack_prepared(&packed).unwrap();
             let restored: ProjectDoc = serde_json::from_str(&project_json).unwrap();
             assert_eq!(restored.assets.len(), 1 + usize::from(embed));
             assert_eq!(restored.assets[0], document.assets[0]);

@@ -446,21 +446,13 @@ mod matrix_protocol_tests {
     #[test]
     fn draft_request_is_stateless_and_invalid_batches_fail_atomically() {
         let mut engine = CoreEngine::default();
-        let request = json!({ "kind": "project-matrices", "id": "p", "baseRevision": 0, "matrices": [draft("ok", 1)] });
-        let reply: CoreReply = serde_json::from_str(&engine.request(&request.to_string())).unwrap();
-        let CoreReply::MatrixProjections {
-            revision,
-            matrix_scenes,
-            ..
-        } = reply
-        else {
-            panic!("expected projections")
-        };
+        let matrix: Matrix = serde_json::from_value(draft("ok", 1)).unwrap();
+        let (revision, matrix_scenes) = engine.project_matrices(0, vec![matrix]).unwrap();
         assert_eq!(revision, 0);
         assert_eq!(matrix_scenes.len(), 1);
-        let invalid = json!({ "kind": "project-matrices", "id": "p2", "baseRevision": 0, "matrices": [draft("ok", 1), draft("bad", 0)] });
-        let reply: CoreReply = serde_json::from_str(&engine.request(&invalid.to_string())).unwrap();
-        assert!(matches!(reply, CoreReply::Error { .. }));
+        let ok: Matrix = serde_json::from_value(draft("ok", 1)).unwrap();
+        let bad: Matrix = serde_json::from_value(draft("bad", 0)).unwrap();
+        assert!(engine.project_matrices(0, vec![ok, bad]).is_err());
         assert_eq!(engine.document.revision, 0);
         assert!(engine.undo.is_empty());
         assert!(engine.redo.is_empty());

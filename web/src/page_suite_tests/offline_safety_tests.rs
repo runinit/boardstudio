@@ -22,9 +22,9 @@ async fn archive_exactly_at_size_limit_reaches_normal_validation() {
         false,
     )
     .unwrap();
-    let (_, buffers) = boardstudio_core::archive::request(&prepared.metadata, &prepared.buffers);
+    let packed = boardstudio_web_runtime::portable_archive::pack_prepared(&prepared).unwrap();
     let parts = Array::new();
-    parts.push(&Uint8Array::from(buffers[0].as_slice()));
+    parts.push(&Uint8Array::from(packed.as_slice()));
     let done = project_name_test_support::track_import_file(&runtime);
     let file = web_sys::File::new_with_u8_array_sequence(&parts, "at-limit.boardstudio").unwrap();
     let descriptor = Object::new();

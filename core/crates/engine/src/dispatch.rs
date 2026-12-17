@@ -1141,138 +1141,6 @@ impl CoreEngine {
         Ok(scene)
     }
 
-    // The golden boundary fixtures pin the JSON reply variants, IDs and error revisions.
-    #[cfg(feature = "wire-json")]
-    pub fn handle(&mut self, request: CoreRequest) -> CoreReply {
-        use CoreRequest::*;
-        let error = |id, revision, message| CoreReply::Error {
-            id,
-            revision,
-            message,
-        };
-        let revision = self.document.revision;
-        let (id, result) = match request {
-            Open { id, document } => (id, self.open(document).map(EditOutcome::Committed)),
-            Edit { id, command } => (id, self.apply_edit(command)),
-            Undo { id } => (id, self.undo().map(EditOutcome::Committed)),
-            Redo { id } => (id, self.redo().map(EditOutcome::Committed)),
-            Snapshot { id } => (id, self.snapshot().map(EditOutcome::Committed)),
-            ApplyElectrical {
-                id,
-                base_revision,
-                plan,
-                draft,
-            } => (
-                id,
-                self.apply_electrical(base_revision, plan, draft)
-                    .map(EditOutcome::Committed),
-            ),
-            ReviewElectricalRemap {
-                id,
-                base_revision,
-                board_id,
-                expected_fingerprint,
-            } => (
-                id,
-                self.review_electrical_remap(base_revision, board_id, expected_fingerprint)
-                    .map(EditOutcome::Committed),
-            ),
-            ProtectElectricalHandoff {
-                id,
-                base_revision,
-                board_id,
-                plan,
-            } => (
-                id,
-                self.protect_electrical_handoff(base_revision, board_id, plan)
-                    .map(EditOutcome::Committed),
-            ),
-            ResolveModules {
-                id,
-                document,
-                board_id,
-                preview_top_z,
-            } => {
-                return match Self::resolve_modules(&document, &board_id, preview_top_z) {
-                    Ok(result) => CoreReply::ModulesResolved { id, result },
-                    Err(message) => error(id, document.revision, message),
-                };
-            }
-            ResolveKeycaps {
-                id,
-                document,
-                board_id,
-                cases,
-            } => {
-                return CoreReply::KeycapsResolved {
-                    id,
-                    result: Self::resolve_keycaps(&document, &board_id, cases.as_ref()),
-                };
-            }
-            GenerateFirmware { id, request } => {
-                return match Self::generate_firmware(&request) {
-                    Ok(package) => CoreReply::FirmwareGenerated { id, package },
-                    Err(message) => error(id, revision, message),
-                };
-            }
-            MechanicalProfile {
-                id,
-                definition_id,
-                source,
-                plate_to_pcb,
-            } => {
-                return match Self::mechanical_profile(definition_id, source, plate_to_pcb) {
-                    Ok(profile) => CoreReply::MechanicalProfile { id, profile },
-                    Err(message) => error(id, revision, message),
-                };
-            }
-            ResolveMechanical {
-                id,
-                document,
-                contours,
-            } => {
-                return CoreReply::MechanicalResolved {
-                    id,
-                    assembly: Self::resolve_mechanical(&document, &contours),
-                };
-            }
-            PrepareCase { id, ir } => {
-                return match Self::prepare_case(&ir) {
-                    Ok(ir) => CoreReply::CasePrepared { id, ir },
-                    Err(message) => error(id, ir.revision, message),
-                };
-            }
-            ProjectMatrices {
-                id,
-                base_revision,
-                matrices,
-            } => {
-                return match self.project_matrices(base_revision, matrices) {
-                    Ok((revision, matrix_scenes)) => CoreReply::MatrixProjections {
-                        id,
-                        revision,
-                        matrix_scenes,
-                    },
-                    Err(message) => error(id, revision, message),
-                };
-            }
-            ResolveElectrical { id, request } => {
-                return CoreReply::ElectricalResolved {
-                    id,
-                    plan: Self::resolve_electrical(request),
-                };
-            }
-        };
-        match result {
-            Ok(EditOutcome::Preview(scene)) => CoreReply::Preview { id, scene },
-            Ok(EditOutcome::Committed(CommittedScene { scene, document })) => CoreReply::Scene {
-                id,
-                scene,
-                document: Box::new(document),
-            },
-            Err(message) => error(id, self.document.revision, message),
-        }
-    }
 }
 
 /// Pure export-readiness projection over the assembled scene findings.
@@ -1776,24 +1644,9 @@ mod open_regression_tests {
         doc_value["layouts"][1]["mirrorLink"] =
             serde_json::json!({"sourceId": "left", "axisX": 0.0});
         assert!(serde_json::from_value::<ProjectDoc>(doc_value.clone()).is_err());
-        let reply: serde_json::Value = serde_json::from_str(
-            &CoreEngine::new().request(
-                &serde_json::json!({
-                    "kind": "open",
-                    "id": "legacy-mirror-link",
-                    "document": doc_value,
-                })
-                .to_string(),
-            ),
-        )
-        .unwrap();
-        assert_eq!(reply["kind"], "error", "{reply}");
-        assert!(
-            reply["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("mirrorLink")),
-            "{reply}"
-        );
+        // The legacy mirrorLink payload never deserializes into a ProjectDoc, so
+        // an open through the typed API is unreachable; the deserialization
+        // check above is the regression guard.
     }
 
     #[test]

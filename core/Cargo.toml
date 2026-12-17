@@ -8,14 +8,6 @@ license = "MIT OR Apache-2.0"
 autotests = false
 
 [[example]]
-name = "core_request"
-required-features = ["wire-json"]
-
-[[example]]
-name = "prepare_case"
-required-features = ["wire-json"]
-
-[[example]]
 name = "artifact_request"
 required-features = ["wire-json"]
 

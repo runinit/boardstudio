@@ -2,7 +2,6 @@
 mod zip_directory;
 
 use crate::hash::sha256_hex;
-use crate::model::{ArchiveAssetBuffer, ArchiveEntry, ArchiveReply, ArchiveRequest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -18,6 +17,20 @@ struct Limits {
 
 const MIB: usize = 1024 * 1024;
 pub use crate::model::MAX_PROJECT_ARCHIVE_BYTES;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveEntry {
+    pub path: String,
+    pub buffer_index: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveAssetBuffer {
+    pub sha256: String,
+    pub buffer_index: u32,
+}
 const LIMITS: Limits = Limits {
     compressed: MAX_PROJECT_ARCHIVE_BYTES,
     project: 8 * MIB,
@@ -26,23 +39,86 @@ const LIMITS: Limits = Limits {
     entries: 256,
 };
 const SIZE_ERROR: &str = "Project archive exceeds size limit";
-type ArchiveResult = Result<(ArchiveReply, Vec<Vec<u8>>), String>;
 
-pub fn request(metadata: &str, buffers: &[Vec<u8>]) -> (String, Vec<Vec<u8>>) {
-    let result = boardstudio_model::wire::decode_archive_request(metadata)
-        .map_err(|error| error.to_string())
-        .and_then(|request| dispatch(request, buffers, LIMITS));
-    let (reply, buffers) =
-        result.unwrap_or_else(|message| (ArchiveReply::Error { message }, vec![]));
-    (
-        boardstudio_model::wire::encode_archive_reply(&reply),
-        buffers,
-    )
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply {
+    Packed,
+    Unpacked {
+        project_json: String,
+        assets: Vec<ArchiveAssetBuffer>,
+    },
+    Error {
+        message: String,
+    },
 }
 
-fn dispatch(request: ArchiveRequest, buffers: &[Vec<u8>], limits: Limits) -> ArchiveResult {
+pub enum Request {
+    PackProject {
+        project_json: String,
+        archive_json: Option<String>,
+        assets: Vec<ArchiveEntry>,
+    },
+    UnpackProject,
+    PackFiles {
+        entries: Vec<ArchiveEntry>,
+    },
+}
+
+pub fn pack_project(
+    project_json: &str,
+    archive_json: Option<&str>,
+    assets: &[ArchiveEntry],
+    buffers: &[Vec<u8>],
+) -> Result<Vec<u8>, String> {
+    let request = Request::PackProject {
+        project_json: project_json.to_owned(),
+        archive_json: archive_json.map(str::to_owned),
+        assets: assets.to_vec(),
+    };
+    match dispatch(request, buffers, LIMITS)? {
+        (Reply::Packed, mut out) => out
+            .pop()
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| "Archive returned no ZIP bytes.".into()),
+        (Reply::Error { message }, _) => Err(message),
+        _ => Err("Archive returned an unexpected reply.".into()),
+    }
+}
+
+pub fn pack_files(
+    entries: &[ArchiveEntry],
+    buffers: &[Vec<u8>],
+) -> Result<Vec<u8>, String> {
+    let request = Request::PackFiles {
+        entries: entries.to_vec(),
+    };
+    match dispatch(request, buffers, LIMITS)? {
+        (Reply::Packed, mut out) => out
+            .pop()
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| "Archive returned no ZIP bytes.".into()),
+        (Reply::Error { message }, _) => Err(message),
+        _ => Err("Archive returned an unexpected reply.".into()),
+    }
+}
+
+pub fn unpack_project(
+    buffer: &[u8],
+) -> Result<(String, Vec<ArchiveAssetBuffer>, Vec<Vec<u8>>), String> {
+    let buffers = vec![buffer.to_vec()];
+    match dispatch(Request::UnpackProject, &buffers, LIMITS)? {
+        (Reply::Unpacked {
+            project_json,
+            assets,
+        }, outputs) => Ok((project_json, assets, outputs)),
+        (Reply::Error { message }, _) => Err(message),
+        _ => Err("Archive returned an unexpected reply.".into()),
+    }
+}
+
+fn dispatch(request: Request, buffers: &[Vec<u8>], limits: Limits) -> Result<(Reply, Vec<Vec<u8>>), String> {
     match request {
-        ArchiveRequest::PackProject {
+        Request::PackProject {
             project_json,
             archive_json,
             assets,
@@ -70,13 +146,13 @@ fn dispatch(request: ArchiveRequest, buffers: &[Vec<u8>], limits: Limits) -> Arc
                 }
             }
             let bytes = pack(&files, Some(limits.compressed))?;
-            Ok((ArchiveReply::Packed, vec![bytes]))
+            Ok((Reply::Packed, vec![bytes]))
         }
-        ArchiveRequest::PackFiles { entries } => {
+        Request::PackFiles { entries } => {
             let files = entry_buffers(&entries, buffers)?;
-            Ok((ArchiveReply::Packed, vec![pack(&files, None)?]))
+            Ok((Reply::Packed, vec![pack(&files, None)?]))
         }
-        ArchiveRequest::UnpackProject => {
+        Request::UnpackProject => {
             if buffers.len() != 1 {
                 return Err("Expected one project archive buffer".into());
             }
@@ -114,7 +190,7 @@ fn dispatch(request: ArchiveRequest, buffers: &[Vec<u8>], limits: Limits) -> Arc
                 }
             }
             Ok((
-                ArchiveReply::Unpacked {
+                Reply::Unpacked {
                     project_json,
                     assets,
                 },
@@ -416,9 +492,9 @@ mod tests {
         json!({"format":"boardstudio/v2","formatVersion":CURRENT_VERSION,"parts":[],"boards":[],"assets":hashes.iter().map(|hash| json!({"id":hash,"name":"fixture.step","sha256":hash})).collect::<Vec<_>>(),"future":{"keep":true}}).to_string()
     }
 
-    fn pack_project(json: String, files: &[(String, Vec<u8>)], limits: Limits) -> ArchiveResult {
+    fn pack_project(json: String, files: &[(String, Vec<u8>)], limits: Limits) -> Result<(Reply, Vec<Vec<u8>>), String> {
         dispatch(
-            ArchiveRequest::PackProject {
+            Request::PackProject {
                 project_json: json,
                 archive_json: Some("informational, not required to be JSON".into()),
                 assets: files
@@ -457,7 +533,7 @@ mod tests {
             }
             let packed =
                 vec![pack(&[("project.json", document.to_string().as_bytes())], None).unwrap()];
-            let error = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap_err();
+            let error = dispatch(Request::UnpackProject, &packed, LIMITS).unwrap_err();
             assert!(error.contains(&explanation), "{document}: {error}");
         }
     }
@@ -468,14 +544,14 @@ mod tests {
             "parts": [], "boards": [], "assets": []})
         .to_string();
         let packed = vec![pack(&[("project.json", json.as_bytes())], None).unwrap()];
-        let error = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap_err();
+        let error = dispatch(Request::UnpackProject, &packed, LIMITS).unwrap_err();
         assert!(error.contains("Unsupported document format"), "{error}");
     }
 
     #[test]
     fn unpacking_malformed_json_text_is_refused_as_invalid_project_json() {
         let packed = vec![pack(&[("project.json", b"{not json")], None).unwrap()];
-        let error = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap_err();
+        let error = dispatch(Request::UnpackProject, &packed, LIMITS).unwrap_err();
         assert!(error.contains("Invalid project JSON"), "{error}");
     }
 
@@ -490,8 +566,8 @@ mod tests {
             LIMITS,
         )
         .unwrap();
-        let (reply, unpacked) = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap();
-        let ArchiveReply::Unpacked {
+        let (reply, unpacked) = dispatch(Request::UnpackProject, &packed, LIMITS).unwrap();
+        let Reply::Unpacked {
             project_json,
             assets,
         } = reply
@@ -532,9 +608,9 @@ mod tests {
         .to_string();
         let (_, packed) = pack_project(json.clone(), &[], LIMITS).unwrap();
 
-        let (reply, _) = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap();
+        let (reply, _) = dispatch(Request::UnpackProject, &packed, LIMITS).unwrap();
 
-        let ArchiveReply::Unpacked { project_json, .. } = reply else {
+        let Reply::Unpacked { project_json, .. } = reply else {
             panic!("expected project")
         };
         assert_eq!(project_json, json);
@@ -574,7 +650,7 @@ mod tests {
         let json = document(std::slice::from_ref(&hash));
         let missing = pack(&[("project.json", json.as_bytes())], None).unwrap();
         assert!(
-            dispatch(ArchiveRequest::UnpackProject, &[missing], LIMITS)
+            dispatch(Request::UnpackProject, &[missing], LIMITS)
                 .unwrap_err()
                 .contains("no asset")
         );
@@ -586,9 +662,8 @@ mod tests {
             None,
         )
         .unwrap();
-        let (reply, buffers) = request(r#"{"kind":"unpack-project"}"#, &[wrong]);
-        assert!(reply.contains("hash mismatch"));
-        assert!(buffers.is_empty());
+        let error = unpack_project(&wrong).unwrap_err();
+        assert!(error.contains("hash mismatch"));
     }
 
     #[test]
@@ -600,8 +675,8 @@ mod tests {
             LIMITS,
         )
         .unwrap();
-        let (reply, outputs) = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap();
-        assert!(matches!(reply, ArchiveReply::Unpacked { assets, .. } if assets.is_empty()));
+        let (reply, outputs) = dispatch(Request::UnpackProject, &packed, LIMITS).unwrap();
+        assert!(matches!(reply, Reply::Unpacked { assets, .. } if assets.is_empty()));
         assert!(outputs.is_empty());
     }
 
@@ -629,7 +704,7 @@ mod tests {
             },
         ] {
             assert!(pack_project(json.clone(), &[], limits).is_err());
-            assert!(dispatch(ArchiveRequest::UnpackProject, &packed, limits).is_err());
+            assert!(dispatch(Request::UnpackProject, &packed, limits).is_err());
         }
     }
 
@@ -658,7 +733,7 @@ mod tests {
             })
             .collect();
         let (_, outputs) = dispatch(
-            ArchiveRequest::PackFiles { entries },
+            Request::PackFiles { entries },
             &[b"data".to_vec()],
             Limits {
                 entries: 1,
@@ -687,7 +762,7 @@ mod tests {
             &format!("assets/{}", "A".repeat(64)),
         ] {
             let bytes = pack(&[("project.json", json.as_bytes()), (name, b"data")], None).unwrap();
-            assert!(dispatch(ArchiveRequest::UnpackProject, &[bytes], LIMITS).is_err());
+            assert!(dispatch(Request::UnpackProject, &[bytes], LIMITS).is_err());
         }
         for json in [
             "{",
@@ -817,9 +892,9 @@ mod tests {
             writer.write_all(json.as_bytes()).unwrap();
             let mut bytes = writer.finish().unwrap().into_inner();
             let entries = zip_directory::inspect(&bytes, 256).unwrap();
-            assert!(dispatch(ArchiveRequest::UnpackProject, &[bytes.clone()], LIMITS).is_ok());
+            assert!(dispatch(Request::UnpackProject, &[bytes.clone()], LIMITS).is_ok());
             bytes[entries[0].data_start as usize] ^= 1;
-            assert!(dispatch(ArchiveRequest::UnpackProject, &[bytes], LIMITS).is_err());
+            assert!(dispatch(Request::UnpackProject, &[bytes], LIMITS).is_err());
         }
     }
 }

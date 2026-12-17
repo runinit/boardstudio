@@ -1,4 +1,3 @@
-mod boundary_parity_tests;
 mod cad_runtime_borrow_tests;
 mod cad_worker_generated_analysis_tests;
 mod cad_worker_keycaps_tests;

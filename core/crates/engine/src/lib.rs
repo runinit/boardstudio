@@ -92,42 +92,6 @@ pub struct CoreEngine {
     identity_ledger: mechanical::edit::MechanicalIdentityLedger,
 }
 
-impl CoreEngine {
-    // Golden fixtures keep the native and wasm32 JSON boundary identical.
-    #[cfg(feature = "wire-json")]
-    pub fn request(&mut self, json: &str) -> String {
-        let preflight = serde_json::from_str::<serde_json::Value>(json)
-            .map_err(|error| error.to_string())
-            .and_then(|value| {
-                let candidate = if value["kind"] == "open" {
-                    Some(&value["document"])
-                } else if value["kind"] == "edit"
-                    && value["command"]["operation"]["kind"] == "replace-document"
-                {
-                    Some(&value["command"]["operation"]["document"])
-                } else {
-                    None
-                };
-                candidate.map_or(Ok(()), document_format::require_current_value)
-            });
-        if let Err(message) = preflight {
-            return boardstudio_model::wire::encode_core_reply(&CoreReply::Error {
-                id: String::new(),
-                message,
-                revision: self.document.revision,
-            });
-        }
-        let reply = match boardstudio_model::wire::decode_core_request(json) {
-            Ok(request) => self.handle(request),
-            Err(error) => CoreReply::Error {
-                id: String::new(),
-                message: error.to_string(),
-                revision: self.document.revision,
-            },
-        };
-        boardstudio_model::wire::encode_core_reply(&reply)
-    }
-}
 
 /// Returns Core's reason when a linked item cannot change companion placement.
 /// Accepts either the source or mirror part id so Inspectors can normalize either selection.

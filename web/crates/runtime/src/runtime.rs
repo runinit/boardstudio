@@ -32,7 +32,7 @@ use boardstudio_core_electronics::electrical::{
     ElectricalMode, ElectricalPlan, ElectricalPlanRequest,
 };
 use boardstudio_model::model::{
-    ArchiveReply, Board, BoardReference, CaseAssemblyIR, CompiledFootprint, HardwareTopology,
+    Board, BoardReference, CaseAssemblyIR, CompiledFootprint, HardwareTopology,
     KeycapSpec, Material, MechanicalAssembly, MechanicalConfiguration, MechanicalExtraction,
     MechanicalPartProfile, MechanicalPurposeMapping, MechanicalSwitchFamily, Operation,
     OutlineExportFormat, OutlineFeature, OutlineSettings, PcbModel, PcbPreview,
