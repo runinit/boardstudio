@@ -31,7 +31,6 @@ pub(super) fn validate_result_payload(
             "printable keycaps require the keycap request adapter",
         )),
         CadOperation::Preview => validate_preview(request, result),
-        CadOperation::Exact => validate_exact(request, result),
         CadOperation::ExportStep if !valid_step_bytes(&result.step) => {
             Err(invalid_result("STEP export omitted valid STEP data"))
         }
@@ -71,37 +70,6 @@ fn validate_preview(request: &CadRequest, result: &CadResult) -> Result<(), CadJ
         return Err(invalid_result(
             "preview body meshes are missing, malformed, or out of order",
         ));
-    }
-    Ok(())
-}
-
-fn validate_exact(request: &CadRequest, result: &CadResult) -> Result<(), CadJobError> {
-    let invalid_geometry = "exact assembly bodies or supplied bounds are invalid";
-    if result.mesh.is_some() {
-        return Err(invalid_result(
-            "exact assembly must not include retired aggregate mesh",
-        ));
-    }
-    if !valid_step_bytes(&result.step) {
-        return Err(invalid_result("exact assembly omitted valid STEP data"));
-    }
-    if !result.bounds.as_ref().is_none_or(valid_bounds) {
-        return Err(invalid_result(invalid_geometry));
-    }
-    if let Some(prepared) = request.prepared.as_ref() {
-        let expected_ids = prepared.bodies.iter().map(|body| body.body.id.as_str());
-        if !valid_body_meshes(&result.bodies, expected_ids, 3) {
-            return Err(invalid_result(
-                "exact assembly body meshes are missing, malformed, or out of order",
-            ));
-        }
-    } else if result.bodies.is_empty()
-        || result
-            .bodies
-            .iter()
-            .any(|body| body.id.is_empty() || !valid_mesh_parts(&body.positions, &body.normals, 3))
-    {
-        return Err(invalid_result(invalid_geometry));
     }
     Ok(())
 }

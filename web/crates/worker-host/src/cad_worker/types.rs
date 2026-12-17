@@ -145,8 +145,7 @@ pub fn keycap_operation_error(operation: &CadOperation, has_keycaps: bool) -> Op
     match operation {
         CadOperation::Preview | CadOperation::PrintKeycaps => None,
         CadOperation::ExportStep => Some(KEYCAP_STEP_UNSUPPORTED),
-        CadOperation::Exact
-        | CadOperation::ExportStl
+        CadOperation::ExportStl
         | CadOperation::ReadStep
         | CadOperation::CollisionQuery
         | CadOperation::AnalyzeGeneratedBody => Some("Keycap CAD input is only valid for preview"),

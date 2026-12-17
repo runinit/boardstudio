@@ -611,18 +611,7 @@ async fn request_mechanical_cad(
     use boardstudio_web_host::cad_jobs::ExportMeshQuality;
 
     let request_id = format!("mechanical-{}-{name}", operation_id.0);
-    let body_digests = if operation == CadOperation::Exact {
-        prepared
-            .bodies
-            .iter()
-            .map(|body| {
-                boardstudio_web_host::cad_jobs::body_geometry_digest(body)
-                    .ok_or_else(|| "body geometry is not fingerprintable".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        Vec::new()
-    };
+    let body_digests: Vec<String> = Vec::new();
     let mut request = cad_request(
         request_id,
         format!("mechanical-job-{}-{name}", operation_id.0),

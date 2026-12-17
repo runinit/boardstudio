@@ -174,11 +174,7 @@ async fn execute_operation(
         request,
     };
     ctx.check_cancelled()?;
-    if !matches!(
-        request.operation,
-        CadOperation::Preview | CadOperation::Exact
-    ) || request.keycaps.is_some()
-    {
+    if request.operation != CadOperation::Preview || request.keycaps.is_some() {
         validate_body_digests(
             request.operation,
             request.keycaps.is_some(),
@@ -191,7 +187,7 @@ async fn execute_operation(
         CadOperation::AnalyzeGeneratedBody => analyze_generated_body(&ctx, staged),
         CadOperation::Preview | CadOperation::PrintKeycaps => preview(&ctx, timings).await,
         CadOperation::ExportStl => export_stl(&ctx, timings),
-        CadOperation::Exact | CadOperation::ExportStep => exact_or_step(&ctx, timings).await,
+        CadOperation::ExportStep => export_step(&ctx, timings).await,
         CadOperation::ReadStep => read_step(&ctx, bytes, staged, timings).await,
         CadOperation::CollisionQuery => collision_query(&ctx, pinned, timings),
     }
@@ -339,7 +335,7 @@ async fn preview_prepared_bodies(
         // `serde_json` directly, skipping the `JSON.parse` +
         // `serde_wasm_bindgen` round trip.
         let json = serde_json::to_string(body).map_err(|error| failed(error.to_string()))?;
-        // Exact-only: the provider always returns the exact B-rep mesh, so no
+        // The provider always returns the exact B-rep mesh, so no
         // `allowFastPreview` argument is passed and every body is exact.
         let output = ctx.invoke(
             "preview_body_json",
@@ -410,56 +406,19 @@ fn export_stl(
     Ok(output)
 }
 
-async fn exact_or_step(
+async fn export_step(
     ctx: &OperationCtx<'_>,
     timings: &mut Option<CadTimingReport>,
 ) -> Result<JsValue, OperationError> {
-    let request = ctx.request;
-    let identity = &request.identity;
     let prepared = ctx.prepared()?;
-    let step_only = request.operation == CadOperation::ExportStep;
-    let mut keys: Vec<String> = Vec::new();
-    let mut body_timings: Vec<CadBodyTiming> = Vec::new();
-    if !step_only {
-        validate_body_digests(
-            request.operation,
-            false,
-            prepared.bodies.len(),
-            &request.body_digests,
-        )
-        .map_err(failed)?;
-        // Warm each body through the same per-body cache keys `Preview` uses,
-        // yielding between bodies (time-boxed) so queued cancels land before more CAD runs.
-        // `export_cached_assembly` then hits the warm cache and validates STEP.
-        let mut last_yield_ms = crate::perf::now();
-        for (body, digest) in prepared.bodies.iter().zip(&request.body_digests) {
-            ctx.check_cancelled()?;
-            let key = prepared_body_cache_key(identity, digest);
-            let key_js = JsValue::from_str(&key);
-            keys.push(key);
-            // Pass the body as a JSON string: the CAD side deserializes
-            // with `serde_json` directly (no `JSON.parse` +
-            // `serde_wasm_bindgen` round trip) and `warm_exact_body_json`
-            // publishes no mesh, so no discarded `Float32Array` transfer
-            // is built for this warm-up call.
-            let json = serde_json::to_string(body).map_err(|error| failed(error.to_string()))?;
-            let warmed = ctx.invoke("warm_exact_body_json", &[JsValue::from_str(&json), key_js])?;
-            if let Some(timing) = decode_timing_field::<CadBodyTiming>(&warmed) {
-                body_timings.push(timing);
-            }
-            yield_to_worker_if_due(&mut last_yield_ms).await;
-            ctx.queue.borrow().notify_progress(&request.request_id);
-        }
-        ctx.check_cancelled()?;
-    } else {
-        // ADR-0016: STEP-only export runs in the isolated export worker and
-        // uses its export-local manufacturing cache (never displacing preview entries).
-        for body in &prepared.bodies {
-            keys.push(body.body.id.clone());
-        }
-    }
-    // JSON-string entrypoint with `step_only` as a direct parameter:
-    // neither side pays a `serde_json::Value` DOM round trip.
+    // ADR-0016: STEP export runs in the isolated export worker and uses its
+    // export-local manufacturing cache (never displacing preview entries).
+    let keys: Vec<String> = prepared
+        .bodies
+        .iter()
+        .map(|body| body.body.id.clone())
+        .collect();
+    // JSON-string entrypoint: neither side pays a `serde_json::Value` DOM round trip.
     let input_json = serde_json::to_string(prepared).map_err(|error| failed(error.to_string()))?;
     let keys_json = serde_json::to_string(&keys).map_err(|error| failed(error.to_string()))?;
     let output = ctx.invoke(
@@ -467,15 +426,13 @@ async fn exact_or_step(
         &[
             JsValue::from_str(&input_json),
             JsValue::from_str(&keys_json),
-            JsValue::from_bool(step_only),
         ],
     )?;
     let mut export_ms = 0.0;
+    let mut body_timings: Vec<CadBodyTiming> = Vec::new();
     if let Some(asm_timing) = decode_timing_field::<JsAssemblyTiming>(&output) {
         export_ms = asm_timing.export_ms;
-        if body_timings.is_empty() {
-            body_timings = asm_timing.bodies;
-        }
+        body_timings = asm_timing.bodies;
     }
     if !body_timings.is_empty() || export_ms > 0.0 {
         *timings = Some(CadTimingReport {

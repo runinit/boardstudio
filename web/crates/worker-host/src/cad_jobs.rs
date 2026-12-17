@@ -25,7 +25,6 @@ pub use validation::{validate_generated_analysis, validate_vendor_step};
 pub enum CadOperation {
     Preview,
     PrintKeycaps,
-    Exact,
     ExportStep,
     ExportStl,
     ReadStep,
@@ -33,97 +32,11 @@ pub enum CadOperation {
     CollisionQuery,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CadVendorStep {
-    pub analysis_ref: Option<crate::cad_qualification::AnalysisRef>,
-    pub analysis_mesh: Option<crate::cad_qualification::AnalysisMesh>,
-    pub source_qualification: Option<crate::cad_qualification::SourceQualification>,
-    pub source_sha256: String,
-    #[serde(default)]
-    pub import_options: CadStepImportOptions,
-    pub surface_positions_mm_f64: Vec<f64>,
-    pub source_faces: Vec<CadStepSourceFace>,
-    pub face_occurrences: Vec<CadStepFaceOccurrence>,
-    pub triangle_face_occurrence_indices: Vec<u32>,
-    pub line_segments_mm_f64: Vec<f64>,
-    pub line_render_positions: Vec<f32>,
-    pub line_occurrences: Vec<CadStepLineOccurrence>,
-    pub segment_line_occurrence_indices: Vec<u32>,
-    pub precision: Vec<CadStepPrecision>,
-    pub accuracy: CadStepAccuracy,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CadStepSourceFace {
-    pub solid_id: String,
-    pub shell_index: u32,
-    pub face_id: String,
-    pub support_id: String,
-    pub support_kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<[f32; 4]>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CadStepFaceOccurrence {
-    pub source_face_index: u32,
-    pub solid_occurrence_index: u32,
-    pub representation_id: String,
-    pub source_uncertainty_mm: Option<f64>,
-    pub repair_displacement_mm: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CadStepLineOccurrence {
-    pub line_occurrence_index: u32,
-    pub trimmed_curve_id: String,
-    pub source_line_id: String,
-    pub curve_set_id: String,
-    pub representation_id: String,
-    pub source_unit_to_mm: f64,
-    pub placement_f64: [f64; 16],
-    pub declared_uncertainty_mm: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CadStepPrecision {
-    pub representation_id: String,
-    pub context_id: String,
-    pub geometric_dimension: Option<u32>,
-    pub declarations: Vec<CadStepUncertainty>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CadStepUncertainty {
-    pub entity_id: String,
-    pub length_unit_id: String,
-    pub millimetres: f64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CadStepAccuracy {
-    pub preview_deflection_mm: f64,
-    pub preview_angular_rad: f64,
-    pub analysis_error_bound_mm: Option<f64>,
-    pub selected_repair_budget_mm: Option<f64>,
-    pub max_repair_displacement_mm: Option<f64>,
-    pub bounds_from_source_geometry: bool,
-    pub mesh_closed_oriented: bool,
-    pub preview_floor_mm: f64,
-    pub preview_declared_multiplier: f64,
-    pub relaxed_beyond_declared_precision: bool,
-    pub sampled_support_checks: u32,
-    pub max_sampled_support_residual_mm: Option<f64>,
-    pub fallback_meshed_faces: u32,
-    pub discarded_display_triangles: u32,
-}
+pub use boardstudio_contracts::step_wire::{
+    CadBounds, CadGeneratedAnalysis, CadGeneratedFaceOccurrence, CadGeneratedSourceFace,
+    CadStepAccuracy, CadStepFaceOccurrence, CadStepLineOccurrence, CadStepPrecision,
+    CadStepSourceFace, CadStepUncertainty, CadVendorStep,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -159,13 +72,6 @@ pub struct CadMesh {
     pub normals: Vec<f32>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadBounds {
-    pub min: [f64; 3],
-    pub max: [f64; 3],
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CadResult {
@@ -196,43 +102,6 @@ pub struct CadGeneratedAnalysisRequest {
     pub target_deflection_mm: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadGeneratedAnalysis {
-    #[serde(default)]
-    pub analysis_ref: Option<crate::cad_qualification::AnalysisRef>,
-    #[serde(default)]
-    pub analysis_mesh: Option<crate::cad_qualification::AnalysisMesh>,
-    #[serde(default)]
-    pub source_qualification: Option<crate::cad_qualification::SourceQualification>,
-    pub body_id: String,
-    pub revision: u64,
-    pub geometry_identity: String,
-    pub surface_positions_mm_f64: Vec<f64>,
-    pub triangle_face_occurrence_indices: Vec<u32>,
-    pub source_faces: Vec<CadGeneratedSourceFace>,
-    pub face_occurrences: Vec<CadGeneratedFaceOccurrence>,
-    pub analysis_error_bound_mm: Option<f64>,
-    pub mesh_closed_oriented: bool,
-    pub deflection_mm: f64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadGeneratedSourceFace {
-    pub solid_index: u32,
-    pub shell_index: u32,
-    pub face_index: u32,
-    pub support_kind: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadGeneratedFaceOccurrence {
-    pub source_face_index: u32,
-    pub solid_occurrence_index: u32,
-}
-
 fn is_zero_f64(value: &f64) -> bool {
     *value == 0.0
 }
@@ -242,13 +111,11 @@ fn is_zero_f64(value: &f64) -> bool {
 pub struct CadBodyTiming {
     pub body_id: String,
     pub pre_ms: f64,
-    pub fast_ms: f64,
     pub build_ms: f64,
     pub tessellate_ms: f64,
     pub export_ms: f64,
     pub tessellate_retries: u32,
     pub cache_hit: bool,
-    pub fast_preview: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -477,7 +344,7 @@ pub fn body_geometry_digest(body: &PreparedCaseIR) -> Option<String> {
 
 /// Validates pass-through `body_digests` against the operation and prepared body count.
 ///
-/// `Preview` (non-keycap) and `Exact` require one canonical SHA-256 hex digest per
+/// `Preview` (non-keycap) requires one canonical SHA-256 hex digest per
 /// prepared body; all other operations (and keycap previews) reject non-empty digests.
 pub fn validate_body_digests(
     operation: CadOperation,
@@ -485,7 +352,7 @@ pub fn validate_body_digests(
     body_count: usize,
     body_digests: &[String],
 ) -> Result<(), String> {
-    if matches!(operation, CadOperation::Preview | CadOperation::Exact) && !has_keycaps {
+    if operation == CadOperation::Preview && !has_keycaps {
         if body_digests.len() != body_count {
             return Err("CAD request body digests must match prepared body count".into());
         }
@@ -783,7 +650,7 @@ mod tests {
         };
         assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
 
-        reply.operation = CadOperation::Exact;
+        reply.operation = CadOperation::Preview;
         assert!(matches!(
             validate_reply(&request, reply.clone(), &identity),
             Err(CadJobError::Stale(_))
@@ -1013,86 +880,6 @@ mod tests {
             ));
         }
     }
-
-    #[test]
-    fn exact_accepts_public_case_payload_without_optional_bounds() {
-        let identity = CadSnapshotIdentity {
-            token: 9,
-            session_epoch: 4,
-            document_id: "doc".into(),
-            board_id: "board".into(),
-            instance_id: None,
-            revision: 7,
-        };
-        let request = request(&identity, "exact-request", "exact-job", CadOperation::Exact);
-        // The public provider's case-result payload contains revision, STEP,
-        // and per-body meshes; unlike its STEP import payload, it omits both
-        // bounds and the concatenated legacy mesh.
-        let reply = CadReply {
-            request_id: request.request_id.clone(),
-            job_id: request.job_id.clone(),
-            identity: identity.clone(),
-            operation: CadOperation::Exact,
-            outcome: CadReplyOutcome::Completed,
-            result: Some(CadResult {
-                revision: 7,
-                step: b"ISO-10303-21;\nEND-ISO-10303-21;".to_vec(),
-                mesh: None,
-                bodies: vec![CadBodyMesh {
-                    id: "case-body".into(),
-                    name: "Case body".into(),
-                    positions: vec![0.0, 0.0, 0.0].into(),
-                    normals: vec![0.0, 0.0, 1.0].into(),
-                    edge_starts: None,
-                    edge_ends: None,
-                }],
-                bounds: None,
-                ..CadResult::default()
-            }),
-            error: None,
-            timings: None,
-        };
-
-        assert!(validate_reply(&request, reply.clone(), &identity).is_ok());
-
-        let mut with_legacy_mesh = reply.clone();
-        with_legacy_mesh.result.as_mut().unwrap().mesh = Some(crate::cad_jobs::CadMesh {
-            positions: vec![0.0, 0.0, 0.0],
-            normals: vec![0.0, 0.0, 1.0],
-        });
-        assert!(matches!(
-            validate_reply(&request, with_legacy_mesh, &identity),
-            Err(CadJobError::Failed(_))
-        ));
-
-        let mut missing_bodies = reply.clone();
-        missing_bodies.result.as_mut().unwrap().bodies.clear();
-        assert!(matches!(
-            validate_reply(&request, missing_bodies, &identity),
-            Err(CadJobError::Failed(_))
-        ));
-
-        let mut malformed_bounds = reply.clone();
-        malformed_bounds.result.as_mut().unwrap().bounds = Some(CadBounds {
-            min: [2.0, 0.0, 0.0],
-            max: [1.0, 0.0, 0.0],
-        });
-        assert!(matches!(
-            validate_reply(&request, malformed_bounds, &identity),
-            Err(CadJobError::Failed(_))
-        ));
-
-        let mut read_request = request;
-        read_request.operation = CadOperation::ReadStep;
-        read_request.source_sha256 =
-            Some("4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a".into());
-        let mut read_reply = reply;
-        read_reply.operation = CadOperation::ReadStep;
-        assert!(matches!(
-            validate_reply(&read_request, read_reply, &identity),
-            Err(CadJobError::Failed(_))
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -1202,27 +989,26 @@ mod generated_collision_identity_tests {
         assert!(is_sha256_hex(&digest));
         assert_eq!(digest, "ab".repeat(32));
 
-        for op in [CadOperation::Preview, CadOperation::Exact] {
-            assert!(validate_body_digests(op, false, 2, &[digest.clone(), digest.clone()]).is_ok());
-            assert!(
-                validate_body_digests(op, false, 2, std::slice::from_ref(&digest)).is_err(),
-                "mismatched digest count must be rejected"
-            );
-            assert!(
-                validate_body_digests(op, false, 1, &[digest.clone(), digest.clone()]).is_err(),
-                "extra digest must be rejected"
-            );
-            assert!(
-                validate_body_digests(op, false, 1, &["not-a-sha256".into()]).is_err(),
-                "non-hex digest must be rejected"
-            );
-            assert!(
-                validate_body_digests(op, false, 1, &["AB".repeat(32)]).is_err(),
-                "uppercase hex digest must be rejected"
-            );
-        }
+        let op = CadOperation::Preview;
+        assert!(validate_body_digests(op, false, 2, &[digest.clone(), digest.clone()]).is_ok());
+        assert!(
+            validate_body_digests(op, false, 2, std::slice::from_ref(&digest)).is_err(),
+            "mismatched digest count must be rejected"
+        );
+        assert!(
+            validate_body_digests(op, false, 1, &[digest.clone(), digest.clone()]).is_err(),
+            "extra digest must be rejected"
+        );
+        assert!(
+            validate_body_digests(op, false, 1, &["not-a-sha256".into()]).is_err(),
+            "non-hex digest must be rejected"
+        );
+        assert!(
+            validate_body_digests(op, false, 1, &["AB".repeat(32)]).is_err(),
+            "uppercase hex digest must be rejected"
+        );
 
-        // Keycap preview and non-Preview/Exact operations must reject non-empty digests.
+        // Keycap preview and non-Preview operations must reject non-empty digests.
         assert!(validate_body_digests(CadOperation::Preview, true, 0, &[]).is_ok());
         assert!(
             validate_body_digests(

@@ -26,8 +26,8 @@ pub use types::{
 pub mod test_hooks {
     pub use super::dispatch::{run_request, yield_to_worker};
     pub use super::protocol::{
-        decode_result, decode_result_for, strict_metadata, strict_step_accuracy,
-        validate_analysis_buffers, validate_generated_payload_fields,
+        decode_result, strict_metadata, strict_step_accuracy, validate_analysis_buffers,
+        validate_generated_payload_fields,
     };
     pub use super::queue::WorkerQueue;
     pub use super::runtime::{post_owned_result, receive_worker_message};

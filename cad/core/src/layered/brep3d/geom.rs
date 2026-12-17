@@ -98,19 +98,7 @@ pub(in crate::layered) fn sample_ring_2d(
 }
 
 pub(in crate::layered) fn point_in_poly_2d(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    for i in 0..n {
-        let a = poly[i];
-        let b = poly[(i + 1) % n];
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            let x_int = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-            if p[0] < x_int {
-                inside = !inside;
-            }
-        }
-    }
-    inside
+    boardstudio_contracts::polygon_inset::in_poly(p, poly)
 }
 
 /// Groups closed planar loops (positive signed area = outer, negative = hole) into `(outer, holes...)` faces.
@@ -163,16 +151,7 @@ pub(in crate::layered) fn z_on_plane(origin: Point3, unit_n: Vector3, x: f64, y:
 }
 
 pub(in crate::layered) fn segment_dist_2d(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len2 = dx * dx + dy * dy;
-    if len2 == 0. {
-        return (q[0] - a[0]).hypot(q[1] - a[1]);
-    }
-    let t = (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
-    let px = a[0] + t * dx;
-    let py = a[1] + t * dy;
-    (q[0] - px).hypot(q[1] - py)
+    boardstudio_contracts::polygon_inset::seg_dist(q, a, b)
 }
 
 pub(in crate::layered) fn polyline_distance(p: [f64; 2], polyline: &[[f64; 2]]) -> f64 {
@@ -207,19 +186,7 @@ pub(in crate::layered) fn segments_cross(
 }
 
 pub(in crate::layered) fn bounds(polyline: &[[f64; 2]]) -> [f64; 4] {
-    let mut bounds = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for p in polyline {
-        bounds[0] = bounds[0].min(p[0]);
-        bounds[1] = bounds[1].min(p[1]);
-        bounds[2] = bounds[2].max(p[0]);
-        bounds[3] = bounds[3].max(p[1]);
-    }
-    bounds
+    boardstudio_contracts::polygon_inset::box2(polyline)
 }
 
 pub(in crate::layered) fn bounds_gap(a: [f64; 4], b: [f64; 4]) -> f64 {

@@ -82,15 +82,13 @@ try {
   check('generated analysis refuses worker identity in backend options',
     rejection(() => analyze_generated_body(contract.preparedBody, { geometryIdentity: 'untrusted' })) !== null);
 
-  const built = export_cached_assembly_json(JSON.stringify({ revision: 7, bodies: [plate(7, 0)] }), JSON.stringify(['']), false);
+  const built = export_cached_assembly_json(JSON.stringify({ revision: 7, bodies: [plate(7, 0)] }), JSON.stringify(['']));
   check('export_cached_assembly_json keeps the revision', built.revision === 7, built.revision);
   check('STEP is a Uint8Array of ISO-10303-21 text', built.step instanceof Uint8Array && built.step.length > 1000
     && new TextDecoder().decode(built.step.slice(0, 13)) === 'ISO-10303-21;', built.step?.length);
-  check('per-body mesh buffers are equal-length Float32Arrays of whole triangles',
-    built.mesh === undefined && built.bodies.length === 1
-    && built.bodies[0].positions instanceof Float32Array && built.bodies[0].normals instanceof Float32Array
-    && built.bodies[0].positions.length > 0 && built.bodies[0].positions.length === built.bodies[0].normals.length
-    && built.bodies[0].positions.length % 9 === 0, built.bodies[0]?.positions?.length);
+  check('export_cached_assembly_json returns STEP and timing without a mesh copy',
+    built.mesh === undefined && built.bodies === undefined && built.timing?.bodies?.length === 1,
+    built.timing?.bodies?.length);
 
   const { sha: builtSha, model } = await readVerifiedStep(built.step);
   check('read_step_model reports millimetre bounds', near(model.bounds.min, [0, 0, 0], 1e-4) && near(model.bounds.max, [20, 20, 2], 1e-4),
@@ -118,15 +116,14 @@ try {
   check('cold and warm previews report exact geometry and cache state',
     previewMesh.exact === true && previewMesh.timing.cacheHit === false
     && warm.exact === true && warm.timing.cacheHit === true && phases.length === 2);
-  const stepOnly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0)] }), JSON.stringify(['smoke-preview-key']), true);
-  check('export_cached_assembly_json stepOnly returns STEP without mesh copy',
-    stepOnly.revision === 9 && stepOnly.step instanceof Uint8Array && stepOnly.step.length > 1000 && stepOnly.mesh === undefined);
+  const stepOnly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0)] }), JSON.stringify(['smoke-preview-key']));
+  check('export_cached_assembly_json returns STEP without mesh copy',
+    stepOnly.revision === 9 && stepOnly.step instanceof Uint8Array && stepOnly.step.length > 1000
+    && stepOnly.mesh === undefined && stepOnly.bodies === undefined);
 
-  const assembly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0), plate(9, 8)] }), JSON.stringify(['', '']), false);
-  check('export_cached_assembly_json returns one STEP and per-body meshes', assembly.revision === 9 && assembly.step.length > 1000
-    && assembly.mesh === undefined
-    && assembly.bodies.length === 2 && assembly.bodies.every(body => body.positions instanceof Float32Array && body.positions.length > 0),
-    assembly.bodies?.length);
+  const assembly = export_cached_assembly_json(JSON.stringify({ revision: 9, bodies: [plate(9, 0), plate(9, 8)] }), JSON.stringify(['', '']));
+  check('export_cached_assembly_json returns one STEP without mesh copies', assembly.revision === 9 && assembly.step.length > 1000
+    && assembly.mesh === undefined && assembly.bodies === undefined);
   const { model: importedAssembly } = await readVerifiedStep(assembly.step);
   check('compound STEP imports back with the stacked height', near(importedAssembly.bounds.max, [20, 20, 10], 1e-4));
   check('invalid input is rejected, not trapped', /Invalid CAD input/.test(rejection(() => preview_body_json(JSON.stringify({ revision: 1 }), '', () => {})) ?? ''));

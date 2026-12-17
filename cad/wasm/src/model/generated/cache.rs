@@ -28,13 +28,11 @@ pub(super) fn now_ms() -> f64 {
 pub(super) struct BodyTiming {
     pub(super) body_id: String,
     pub(super) pre_ms: f64,
-    pub(super) fast_ms: f64,
     pub(super) build_ms: f64,
     pub(super) tessellate_ms: f64,
     pub(super) export_ms: f64,
     pub(super) tessellate_retries: u32,
     pub(super) cache_hit: bool,
-    pub(super) fast_preview: bool,
 }
 
 pub(super) struct CachedBody {

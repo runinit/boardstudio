@@ -4,6 +4,11 @@ use boardstudio_cad::{
     StepAccuracy, StepFaceOccurrence, StepImportOptions, StepPrecision, StepSourceFace,
     StepUncertainty, import_step_with_options,
 };
+use boardstudio_contracts::CadStepImportOptions;
+use boardstudio_contracts::step_wire::{
+    CadBounds, CadStepAccuracy, CadStepFaceOccurrence, CadStepLineOccurrence, CadStepPrecision,
+    CadStepSourceFace, CadStepUncertainty, CadVendorStep,
+};
 use js_sys::{Float32Array, Float64Array, Object, Uint8Array, Uint32Array};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
@@ -22,127 +27,16 @@ struct ReadStepOptions {
     target_deflection_mm: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportOptionsDto {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    preview_repair_budget_mm: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    target_deflection_mm: Option<f64>,
-}
-
 struct ReadStepAsset {
     analysis: boardstudio_cad::qualification::PreparedAnalysisMesh,
     mesh: MeshDto,
-    bounds: BoundsDto,
-    vendor_step: VendorStepDto,
+    bounds: CadBounds,
+    vendor_step: CadVendorStep,
 }
 
 struct MeshDto {
     positions: Vec<f32>,
     normals: Vec<f32>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct BoundsDto {
-    min: [f64; 3],
-    max: [f64; 3],
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VendorStepDto {
-    source_sha256: String,
-    import_options: ImportOptionsDto,
-    source_faces: Vec<SourceFaceDto>,
-    face_occurrences: Vec<FaceOccurrenceDto>,
-    precision: Vec<PrecisionDto>,
-    accuracy: AccuracyDto,
-    #[serde(skip)]
-    surface_positions_mm_f64: Vec<f64>,
-    #[serde(skip)]
-    triangle_face_occurrence_indices: Vec<u32>,
-    #[serde(skip)]
-    line_segments_mm_f64: Vec<f64>,
-    #[serde(skip)]
-    line_render_positions: Vec<f32>,
-    #[serde(skip)]
-    line_occurrences: Vec<LineOccurrenceDto>,
-    #[serde(skip)]
-    segment_line_occurrence_indices: Vec<u32>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SourceFaceDto {
-    solid_id: String,
-    shell_index: u32,
-    face_id: String,
-    support_id: String,
-    support_kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    color: Option<[f32; 4]>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FaceOccurrenceDto {
-    source_face_index: u32,
-    solid_occurrence_index: u32,
-    representation_id: String,
-    source_uncertainty_mm: Option<f64>,
-    repair_displacement_mm: Option<f64>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LineOccurrenceDto {
-    line_occurrence_index: u32,
-    trimmed_curve_id: String,
-    source_line_id: String,
-    curve_set_id: String,
-    representation_id: String,
-    source_unit_to_mm: f64,
-    #[serde(skip)]
-    placement_f64: [f64; 16],
-    declared_uncertainty_mm: Option<f64>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PrecisionDto {
-    representation_id: String,
-    context_id: String,
-    geometric_dimension: Option<u32>,
-    declarations: Vec<UncertaintyDto>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UncertaintyDto {
-    entity_id: String,
-    length_unit_id: String,
-    millimetres: f64,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AccuracyDto {
-    preview_deflection_mm: f64,
-    preview_angular_rad: f64,
-    analysis_error_bound_mm: Option<f64>,
-    bounds_from_source_geometry: bool,
-    mesh_closed_oriented: bool,
-    preview_floor_mm: f64,
-    preview_declared_multiplier: f64,
-    selected_repair_budget_mm: Option<f64>,
-    max_repair_displacement_mm: Option<f64>,
-    relaxed_beyond_declared_precision: bool,
-    sampled_support_checks: u32,
-    max_sampled_support_residual_mm: Option<f64>,
-    fallback_meshed_faces: u32,
-    #[serde(default)]
-    discarded_display_triangles: u32,
 }
 
 impl ReadStepAsset {
@@ -324,13 +218,16 @@ impl ReadStepAsset {
                 positions: mesh.positions.clone(),
                 normals: mesh.normals.clone(),
             },
-            bounds: BoundsDto {
+            bounds: CadBounds {
                 min: bounds[0],
                 max: bounds[1],
             },
-            vendor_step: VendorStepDto {
+            vendor_step: CadVendorStep {
+                analysis_ref: None,
+                analysis_mesh: None,
+                source_qualification: None,
                 source_sha256: options.source_sha256,
-                import_options: ImportOptionsDto {
+                import_options: CadStepImportOptions {
                     preview_repair_budget_mm: options.preview_repair_budget_mm,
                     target_deflection_mm: options.target_deflection_mm,
                 },
@@ -365,10 +262,39 @@ impl ReadStepAsset {
         set(&result, "mesh", &mesh.into())?;
         let bounds = to_js(&self.bounds)?;
         set(&result, "bounds", &bounds)?;
-        let metadata = to_js(&self.vendor_step)?;
-        let vendor_step = metadata
-            .dyn_into::<Object>()
-            .map_err(|_| JsValue::from_str("vendor STEP metadata was not an object"))?;
+        // Build vendorStep manually: small metadata goes through serde, the
+        // large typed buffers transfer zero-JSON as typed arrays.
+        let vendor_step = Object::new();
+        set(
+            &vendor_step,
+            "sourceSha256",
+            &JsValue::from_str(&self.vendor_step.source_sha256),
+        )?;
+        set(
+            &vendor_step,
+            "importOptions",
+            &to_js(&self.vendor_step.import_options)?,
+        )?;
+        set(
+            &vendor_step,
+            "sourceFaces",
+            &to_js(&self.vendor_step.source_faces)?,
+        )?;
+        set(
+            &vendor_step,
+            "faceOccurrences",
+            &to_js(&self.vendor_step.face_occurrences)?,
+        )?;
+        set(
+            &vendor_step,
+            "precision",
+            &to_js(&self.vendor_step.precision)?,
+        )?;
+        set(
+            &vendor_step,
+            "accuracy",
+            &to_js(&self.vendor_step.accuracy)?,
+        )?;
         set(
             &vendor_step,
             "surfacePositionsMmF64",
@@ -391,9 +317,45 @@ impl ReadStepAsset {
         )?;
         let line_occurrences = js_sys::Array::new();
         for occurrence in &self.vendor_step.line_occurrences {
-            let value = to_js(occurrence)?
-                .dyn_into::<Object>()
-                .map_err(|_| JsValue::from_str("source line metadata was not an object"))?;
+            let value = Object::new();
+            set(
+                &value,
+                "lineOccurrenceIndex",
+                &JsValue::from_f64(f64::from(occurrence.line_occurrence_index)),
+            )?;
+            set(
+                &value,
+                "trimmedCurveId",
+                &JsValue::from_str(&occurrence.trimmed_curve_id),
+            )?;
+            set(
+                &value,
+                "sourceLineId",
+                &JsValue::from_str(&occurrence.source_line_id),
+            )?;
+            set(
+                &value,
+                "curveSetId",
+                &JsValue::from_str(&occurrence.curve_set_id),
+            )?;
+            set(
+                &value,
+                "representationId",
+                &JsValue::from_str(&occurrence.representation_id),
+            )?;
+            set(
+                &value,
+                "sourceUnitToMm",
+                &JsValue::from_f64(occurrence.source_unit_to_mm),
+            )?;
+            set(
+                &value,
+                "declaredUncertaintyMm",
+                &occurrence
+                    .declared_uncertainty_mm
+                    .map(JsValue::from_f64)
+                    .unwrap_or(JsValue::NULL),
+            )?;
             set(
                 &value,
                 "placementF64",
@@ -464,8 +426,8 @@ fn index_u32(index: usize, what: &str) -> Result<u32, String> {
     u32::try_from(index).map_err(|_| format!("STEP {what} index exceeds worker buffer range"))
 }
 
-fn source_face_dto(face: &StepSourceFace) -> Result<SourceFaceDto, String> {
-    Ok(SourceFaceDto {
+fn source_face_dto(face: &StepSourceFace) -> Result<CadStepSourceFace, String> {
+    Ok(CadStepSourceFace {
         solid_id: face.solid_id.to_string(),
         shell_index: index_u32(face.shell_index, "shell")?,
         face_id: face.face_id.to_string(),
@@ -475,8 +437,8 @@ fn source_face_dto(face: &StepSourceFace) -> Result<SourceFaceDto, String> {
     })
 }
 
-fn face_occurrence_dto(face: &StepFaceOccurrence) -> Result<FaceOccurrenceDto, String> {
-    Ok(FaceOccurrenceDto {
+fn face_occurrence_dto(face: &StepFaceOccurrence) -> Result<CadStepFaceOccurrence, String> {
+    Ok(CadStepFaceOccurrence {
         source_face_index: index_u32(face.source_face, "source face")?,
         solid_occurrence_index: index_u32(face.occurrence, "solid occurrence")?,
         representation_id: face.representation_id.to_string(),
@@ -487,7 +449,7 @@ fn face_occurrence_dto(face: &StepFaceOccurrence) -> Result<FaceOccurrenceDto, S
 
 fn line_occurrence_dto(
     line: boardstudio_cad::StepLineOccurrence,
-) -> Result<LineOccurrenceDto, String> {
+) -> Result<CadStepLineOccurrence, String> {
     if !line.source_unit_to_mm.is_finite()
         || line.source_unit_to_mm <= 0.0
         || line.placement_f64.iter().any(|value| !value.is_finite())
@@ -497,7 +459,7 @@ fn line_occurrence_dto(
     {
         return Err("STEP importer returned invalid source line metadata".into());
     }
-    Ok(LineOccurrenceDto {
+    Ok(CadStepLineOccurrence {
         line_occurrence_index: index_u32(line.line_occurrence_index, "line occurrence")?,
         trimmed_curve_id: line.trimmed_curve_id.to_string(),
         source_line_id: line.source_line_id.to_string(),
@@ -509,8 +471,8 @@ fn line_occurrence_dto(
     })
 }
 
-fn precision_dto(precision: &StepPrecision) -> PrecisionDto {
-    PrecisionDto {
+fn precision_dto(precision: &StepPrecision) -> CadStepPrecision {
+    CadStepPrecision {
         representation_id: precision.representation_id.to_string(),
         context_id: precision.context_id.to_string(),
         geometric_dimension: precision.geometric_dimension,
@@ -518,16 +480,16 @@ fn precision_dto(precision: &StepPrecision) -> PrecisionDto {
     }
 }
 
-fn uncertainty_dto(uncertainty: &StepUncertainty) -> UncertaintyDto {
-    UncertaintyDto {
+fn uncertainty_dto(uncertainty: &StepUncertainty) -> CadStepUncertainty {
+    CadStepUncertainty {
         entity_id: uncertainty.entity_id.to_string(),
         length_unit_id: uncertainty.length_unit_id.to_string(),
         millimetres: uncertainty.millimetres,
     }
 }
 
-fn accuracy_dto(accuracy: &StepAccuracy) -> Result<AccuracyDto, String> {
-    Ok(AccuracyDto {
+fn accuracy_dto(accuracy: &StepAccuracy) -> Result<CadStepAccuracy, String> {
+    Ok(CadStepAccuracy {
         preview_deflection_mm: accuracy.preview_deflection_mm,
         preview_angular_rad: accuracy.preview_angular_rad,
         analysis_error_bound_mm: accuracy.analysis_error_bound_mm,

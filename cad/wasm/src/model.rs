@@ -11,7 +11,6 @@ mod vendor_step;
 pub use self::collision::query_collision_mesh_pair;
 pub use self::generated::{
     analyze_generated_body, export_cached_assembly_json, export_stl_body, preview_body_json,
-    warm_exact_body_json,
 };
 pub use self::keycaps::build_keycaps;
 pub use self::qualified::{AnalysisHandle, query_qualified_collision_mesh_pair};

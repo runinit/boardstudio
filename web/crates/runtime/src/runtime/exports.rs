@@ -58,11 +58,7 @@ fn record_preview_timings(slot: usize, timings: &CadTimingReport, rtt_start: f64
     };
     for body in &timings.bodies {
         let body_start = cursor;
-        for (segment, dur) in [
-            ("pre", body.pre_ms),
-            ("fast", body.fast_ms),
-            ("build", body.build_ms),
-        ] {
+        for (segment, dur) in [("pre", body.pre_ms), ("build", body.build_ms)] {
             emit(&mut cursor, segment, dur);
         }
         let (tess_start, tess_dur) = emit(&mut cursor, "tessellate", body.tessellate_ms);

@@ -112,15 +112,7 @@ pub(crate) fn lift_2d(uv: [f64; 2], origin: V3, u: V3, v: V3) -> V3 {
 }
 
 pub(crate) fn signed_area_2d(pts: &[[f64; 2]]) -> f64 {
-    let Some(&p0) = pts.first() else {
-        return 0.0;
-    };
-    0.5 * (1..pts.len().saturating_sub(1))
-        .map(|i| {
-            (pts[i][0] - p0[0]) * (pts[i + 1][1] - p0[1])
-                - (pts[i][1] - p0[1]) * (pts[i + 1][0] - p0[0])
-        })
-        .sum::<f64>()
+    boardstudio_contracts::polygon_inset::signed_area_2d(pts)
 }
 
 pub(crate) fn orient_2d(ring: &mut [[f64; 2]], ccw: bool) {
