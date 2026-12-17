@@ -47,10 +47,10 @@ fn PanelHeader(
     let store = use_app_store();
     let mut settings_open = use_signal(|| false);
     let project_name = store
-        .document
+        .accepted
         .read()
         .as_ref()
-        .map_or_else(|| "Open project".into(), |doc| doc.name.clone());
+        .map_or_else(|| "Open project".into(), |snap| snap.document.name.clone());
     let undo = store.runtime();
     let redo = undo.clone();
     rsx! {
