@@ -3,12 +3,10 @@
 //! Rust Core plans, renders and serializes the footprints in one `ExportPcb`
 //! request; Core packs the resulting files directly.
 
-use crate::bundled_models::model_extension;
+use crate::bundled_models::ModelArchive::Footprints;
 use crate::portable_archive::pack_files;
 use boardstudio_application::{AcceptedSnapshot, OperationId};
-use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::{ExportTarget, PrepareExportRequest};
-use std::collections::BTreeMap;
 
 pub struct ExportSource<'a> {
     pub operation_id: OperationId,
@@ -34,7 +32,9 @@ pub async fn build_zip(
     let model_ids = crate::bundled_models::footprint_export_model_ids(document);
     is_current()?;
     let model_ids = model_ids?;
-    let model_files = load_model_files(document, store, &model_ids, &is_current).await;
+    let model_files = Footprints
+        .load_model_files(document, store, &model_ids, &is_current)
+        .await;
     is_current()?;
     let (model_paths, mut files) = model_files?;
 
@@ -67,18 +67,18 @@ pub async fn build_zip(
     }
 
     for file in exported.files {
-        push_file(
+        Footprints.push_file(
             &mut files,
             format!("BoardStudio.pretty/{}", file.filename),
             file.content.into_bytes(),
         )?;
     }
-    push_file(
+    Footprints.push_file(
         &mut files,
         "fp-lib-table".into(),
         b"(fp_lib_table (lib (name \"BoardStudio\") (type \"KiCad\") (uri \"${KIPRJMOD}/BoardStudio.pretty\") (options \"\") (descr \"\")))\n".to_vec(),
     )?;
-    push_file(
+    Footprints.push_file(
         &mut files,
         "BOARD-UTILITIES.txt".into(),
         utility_notice(&exported.skipped_utilities, &exported.diagnostics).into_bytes(),
@@ -86,78 +86,6 @@ pub async fn build_zip(
 
     is_current()?;
     pack_files(files)
-}
-
-async fn load_model_files(
-    document: &boardstudio_model::model::ProjectDoc,
-    store: &crate::platform::DocumentStore,
-    model_ids: &[String],
-    is_current: &impl Fn() -> Result<(), String>,
-) -> Result<(BTreeMap<String, String>, Vec<(String, Vec<u8>)>), String> {
-    let mut model_paths = BTreeMap::new();
-    let mut files = Vec::<(String, Vec<u8>)>::new();
-    for id in model_ids {
-        is_current()?;
-        let asset = document.assets.iter().find(|asset| asset.id == *id);
-        let bundled = asset
-            .is_none()
-            .then(|| crate::bundled_models::bundled_model(id))
-            .flatten();
-        let filename = asset
-            .map(|asset| asset.name.as_str())
-            .or_else(|| bundled.map(|model| model.filename))
-            .ok_or_else(|| format!("Model asset {id} needs a STEP, STP, STL, or WRL filename"))?;
-        let extension = model_extension(filename).ok_or_else(|| {
-            format!("Model asset {filename} needs a STEP, STP, STL, or WRL filename")
-        })?;
-        let (digest, bytes) = if let Some(asset) = asset {
-            let result = store.load_asset(asset.sha256.clone()).await;
-            is_current()?;
-            let bytes = result
-                .map_err(|error| format!("Could not load model asset {}: {error}", asset.name))?
-                .ok_or_else(|| format!("Model asset {} is missing", asset.name))?
-                .to_vec();
-            (asset.sha256.clone(), bytes)
-        } else {
-            let model =
-                bundled.ok_or_else(|| format!("Bundled model asset {id} is unavailable"))?;
-            let bytes = crate::bundled_models::bundled_model_bytes(id).await;
-            is_current()?;
-            let bytes = bytes?;
-            (model.sha256.to_owned(), bytes)
-        };
-        let actual_digest = sha256_hex(&bytes);
-        if actual_digest != digest.to_ascii_lowercase() {
-            return Err(format!(
-                "Model asset {filename} failed its content hash check"
-            ));
-        }
-        let path = format!("models/{digest}.{extension}");
-        model_paths.insert(id.clone(), path.clone());
-        if let Some((_, existing)) = files
-            .iter()
-            .find(|(existing_path, _)| existing_path == &path)
-        {
-            if existing != &bytes {
-                return Err(format!("Conflicting model files resolve to {path}"));
-            }
-        } else {
-            files.push((path, bytes));
-        }
-    }
-    Ok((model_paths, files))
-}
-
-fn push_file(
-    files: &mut Vec<(String, Vec<u8>)>,
-    path: String,
-    bytes: Vec<u8>,
-) -> Result<(), String> {
-    if files.iter().any(|(existing, _)| existing == &path) {
-        return Err(format!("Footprint export path repeats: {path}"));
-    }
-    files.push((path, bytes));
-    Ok(())
 }
 
 /// The library report: skipped generators plus Core's non-blocking export

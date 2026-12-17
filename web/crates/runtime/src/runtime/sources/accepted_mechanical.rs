@@ -47,6 +47,13 @@ impl Runtime {
 }
 
 #[cfg(target_arch = "wasm32")]
+enum ReplyError<'a> {
+    Alert(&'a dyn Fn(&str)),
+    Parametric,
+    Silent,
+}
+
+#[cfg(target_arch = "wasm32")]
 impl Runtime {
     pub fn has_prewarmed_mechanical_worker(&self) -> bool {
         self.worker_lanes.mechanical.has_worker()
@@ -294,7 +301,7 @@ impl Runtime {
             &'static str,
             &'static str,
         ),
-        alert_on_reply_error: impl Fn(&str),
+        on_error: ReplyError<'_>,
         first: Option<Box<dyn FnOnce(js_sys::ArrayBuffer)>>,
         encode: impl FnOnce() -> Result<Vec<u8>, String>,
         ensure_current: impl Fn() -> Result<(), String>,
@@ -311,12 +318,23 @@ impl Runtime {
             (worker, reply)
         };
         let rtt_end = crate::perf::now();
-        lane.finish_worker(&worker, reply.is_ok());
+        // A rejected parametric edit leaves the worker reusable.
+        let healthy = reply.as_ref().err().is_none_or(|error| {
+            matches!(on_error, ReplyError::Parametric) && !is_worker_transport_error(error)
+        });
+        lane.finish_worker(&worker, healthy);
         // The worker handles one frame at a time. Reject superseded replies before
         // copying them into page WASM or decoding them. A still-current result
         // can also satisfy Export if the Case component unmounted in the meantime.
         ensure_current()?;
-        let buffer = reply.inspect_err(|error| alert_on_reply_error(error))?;
+        let buffer = reply.map_err(|error| match on_error {
+            ReplyError::Parametric => normalize_worker_error(&error),
+            ReplyError::Alert(alert) => {
+                alert(&error);
+                error
+            }
+            ReplyError::Silent => error,
+        })?;
         let response = {
             let _span = crate::perf::PerfSpan::new(decode_span);
             let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
@@ -363,7 +381,7 @@ impl Runtime {
                     "bs:mech_decode",
                     "Invalid mechanical worker output",
                 ),
-                |error| {
+                ReplyError::Alert(&|error| {
                     if let Some(prefix) = mechanical_reply_error_alert(
                         foreground,
                         self.worker_lanes.mechanical.in_flight_foreground(),
@@ -374,7 +392,7 @@ impl Runtime {
                     ) {
                         self.alert(format!("{prefix}: {error}"));
                     }
-                },
+                }),
                 Some(Box::new(move |buffer| {
                     *received.borrow_mut() = Some(buffer);
                 })),
@@ -515,47 +533,33 @@ impl Runtime {
                 board_id: scope.board_id.clone(),
             },
         };
-        let frame = {
-            let _span = crate::perf::PerfSpan::new("bs:parametric_encode");
-            serde_json::to_vec(&MechanicalWorkerFrame::PreviewParametric {
-                session_epoch: accepted.session_epoch.0,
-                base_revision: accepted.document.revision,
-                target,
-                patch: request.patch.clone(),
-            })
-            .map_err(|error| error.to_string())?
-        };
         let preview = Rc::new(RefCell::new(None::<js_sys::ArrayBuffer>));
         let received = preview.clone();
-        let lane = &self.worker_lanes.mechanical;
-        let (worker, reply) = {
-            let _span = crate::perf::PerfSpan::new("bs:parametric_rtt");
-            let worker = lane.acquire_worker(accepted.session_epoch, MechanicalWorker::new)?;
-            let reply = worker
-                .resolve(
-                    frame,
-                    Some(Box::new(move |buffer| {
-                        *received.borrow_mut() = Some(buffer);
-                    })),
-                )
-                .await;
-            (worker, reply)
-        };
-        let worker_healthy = match &reply {
-            Ok(_) => true,
-            Err(error) => !is_worker_transport_error(error),
-        };
-        lane.finish_worker(&worker, worker_healthy);
-        self.ensure_parametric_preview_source_current(accepted, scope)?;
-        let buffer = reply.map_err(|error| normalize_worker_error(&error))?;
-        let header: ParametricPreviewReply = {
-            let _span = crate::perf::PerfSpan::new("bs:parametric_decode");
-            let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
-            serde_json::from_slice(&bytes).map_err(|error| {
-                lane.finish_worker(&worker, false);
-                format!("Invalid parametric preview worker output: {error}")
-            })?
-        };
+        let (header, _, _): (ParametricPreviewReply, _, _) = Self::call_worker_json(
+            &self.worker_lanes.mechanical,
+            accepted.session_epoch,
+            (
+                "bs:parametric_encode",
+                "bs:parametric_rtt",
+                "bs:parametric_decode",
+                "Invalid parametric preview worker output",
+            ),
+            ReplyError::Parametric,
+            Some(Box::new(move |buffer| {
+                *received.borrow_mut() = Some(buffer)
+            })),
+            || {
+                serde_json::to_vec(&MechanicalWorkerFrame::PreviewParametric {
+                    session_epoch: accepted.session_epoch.0,
+                    base_revision: accepted.document.revision,
+                    target,
+                    patch: request.patch.clone(),
+                })
+                .map_err(|error| error.to_string())
+            },
+            || self.ensure_parametric_preview_source_current(accepted, scope),
+        )
+        .await?;
         if header.base_revision != accepted.document.revision {
             return Err(format!(
                 "parametric preview stale: reply revision {} != expected {}",
@@ -768,7 +772,7 @@ impl Runtime {
                 "bs:preview_pcb_decode",
                 "Invalid mechanical worker PCB preview output",
             ),
-            |_| {},
+            ReplyError::Silent,
             None,
             || {
                 serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request)))

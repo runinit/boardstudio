@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BundledModel {
     pub id: &'static str,
@@ -30,6 +32,91 @@ pub(crate) fn model_extension(filename: &str) -> Option<&'static str> {
         "stl" => Some("stl"),
         "wrl" => Some("wrl"),
         _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelArchive {
+    Footprints,
+    Handoff,
+}
+
+impl ModelArchive {
+    pub(crate) async fn load_model_files(
+        self,
+        document: &boardstudio_model::model::ProjectDoc,
+        store: &crate::platform::DocumentStore,
+        model_ids: &[String],
+        is_current: &impl Fn() -> Result<(), String>,
+    ) -> Result<(BTreeMap<String, String>, Vec<(String, Vec<u8>)>), String> {
+        let mut model_paths = BTreeMap::new();
+        let mut files = Vec::<(String, Vec<u8>)>::new();
+        for id in model_ids {
+            is_current()?;
+            let asset = document.assets.iter().find(|asset| asset.id == *id);
+            let (filename, digest) = match asset {
+                Some(asset) => (asset.name.as_str(), asset.sha256.as_str()),
+                None => {
+                    let model = bundled_model(id).ok_or_else(|| {
+                        format!("Model asset {id} needs a STEP, STP, STL, or WRL filename")
+                    })?;
+                    (model.filename, model.sha256)
+                }
+            };
+            let extension = model_extension(filename).ok_or_else(|| {
+                format!("Model asset {filename} needs a STEP, STP, STL, or WRL filename")
+            })?;
+            let bytes = if let Some(asset) = asset {
+                let result = store.load_asset(digest.to_ascii_lowercase()).await;
+                is_current()?;
+                result
+                    .map_err(|error| format!("Could not load model asset {}: {error}", asset.name))?
+                    .ok_or_else(|| format!("Model asset {} is missing", asset.name))?
+                    .to_vec()
+            } else {
+                let bytes = bundled_model_bytes(id).await;
+                is_current()?;
+                bytes?
+            };
+            let actual_digest = boardstudio_core_kernel::hash::sha256_hex(&bytes);
+            if !actual_digest.eq_ignore_ascii_case(digest) {
+                return Err(format!(
+                    "Model asset {filename} failed its content hash check"
+                ));
+            }
+            let path = format!("models/{actual_digest}.{extension}");
+            model_paths.insert(id.clone(), path.clone());
+            if matches!(self, Self::Handoff) {
+                self.push_file(&mut files, path, bytes)?;
+            } else if let Some((_, existing)) = files
+                .iter()
+                .find(|(existing_path, _)| existing_path == &path)
+            {
+                if existing != &bytes {
+                    return Err(format!("Conflicting model files resolve to {path}"));
+                }
+            } else {
+                files.push((path, bytes));
+            }
+        }
+        Ok((model_paths, files))
+    }
+
+    pub(crate) fn push_file(
+        self,
+        files: &mut Vec<(String, Vec<u8>)>,
+        path: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        if files.iter().any(|(existing, _)| existing == &path) {
+            let archive = match self {
+                Self::Footprints => "Footprint export",
+                Self::Handoff => "KiCad handoff",
+            };
+            return Err(format!("{archive} path repeats: {path}"));
+        }
+        files.push((path, bytes));
+        Ok(())
     }
 }
 
@@ -215,6 +302,37 @@ mod tests {
     use super::{BUNDLED_MODELS, BundledModel, bundled_model};
     use boardstudio_core_kernel::hash::sha256_hex;
     use std::collections::BTreeSet;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn both_archives_use_verified_lowercase_model_paths() {
+        use crate::test_support::block_on;
+        use boardstudio_model::model::{Asset, ProjectDoc};
+        let store = crate::platform::DocumentStore::new();
+        let bytes = b"model".to_vec();
+        let digest = sha256_hex(&bytes);
+        block_on(store.save_asset_bytes(digest.clone(), bytes.clone())).unwrap();
+        let mut doc = ProjectDoc::empty("board", "board");
+        doc.assets.push(Asset {
+            id: "part".into(),
+            name: "part.STEP".into(),
+            media_type: "model/step".into(),
+            sha256: digest.to_ascii_uppercase(),
+            license: None,
+            source: None,
+        });
+        for archive in [
+            super::ModelArchive::Footprints,
+            super::ModelArchive::Handoff,
+        ] {
+            let (paths, files) =
+                block_on(archive.load_model_files(&doc, &store, &["part".into()], &|| Ok(())))
+                    .unwrap();
+            let path = format!("models/{digest}.step");
+            assert_eq!(paths["part"], path);
+            assert_eq!(files, [(path, bytes.clone())]);
+        }
+    }
 
     #[test]
     fn catalogue_covers_each_react_vendor_model_once_with_safe_static_paths() {
