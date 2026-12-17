@@ -30,24 +30,6 @@ pub enum SetupIntent {
     },
     Transport(HardwareTransport),
     ReversibleLayout(bool),
-    /// Establishes an explicit mechanical mirror pair between two physical halves
-    /// that already exist, such as independently created or distinct-PCB halves.
-    ///
-    /// The reviewed choices travel with the intent. `mapping` is required whenever
-    /// the halves' declared transforms do not imply a representable map (translated
-    /// or rotated distinct board frames); `None` accepts only the physical
-    /// reflection opposite flips already imply. `None` for `construction_source`
-    /// takes the first member, and `None` for `correspondences` matches features
-    /// that share a durable id. Nothing is inferred from coordinates, names or
-    /// `half` labels.
-    LinkMirrorPair {
-        pair_id: String,
-        first_instance_id: String,
-        second_instance_id: String,
-        mapping: Option<Pose2>,
-        construction_source: Option<String>,
-        correspondences: Option<Vec<MechanicalFeatureCorrespondence>>,
-    },
 }
 
 /// The reviewed `LinkMirrorPair` payload for a setup-established mechanical pair.
@@ -190,25 +172,6 @@ pub fn propose_with_mirror_pair(
                 mirror_pair,
             })
         }
-        SetupIntent::LinkMirrorPair {
-            pair_id,
-            first_instance_id,
-            second_instance_id,
-            mapping,
-            construction_source,
-            correspondences,
-        } => Ok(PhysicalSetupProposal {
-            document: accepted.clone(),
-            mirror_pair: propose_explicit_mirror_pair(
-                accepted,
-                &pair_id,
-                &first_instance_id,
-                &second_instance_id,
-                mapping,
-                construction_source.as_deref(),
-                correspondences,
-            )?,
-        }),
         intent => Ok(PhysicalSetupProposal {
             document: propose_document(accepted, intent, &mut normalize)?,
             mirror_pair: None,
@@ -239,9 +202,6 @@ fn propose_document(
         .map(|(document, _)| document),
         SetupIntent::Transport(transport) => propose_transport(accepted, transport),
         SetupIntent::ReversibleLayout(enabled) => propose_reversible(accepted, enabled, normalize),
-        // The explicit link only proposes change data; `propose_with_mirror_pair`
-        // returns it, so the document-only view is the accepted document.
-        SetupIntent::LinkMirrorPair { .. } => Ok(accepted.clone()),
     }
 }
 
@@ -599,79 +559,6 @@ fn eligible_halves(
     })
 }
 
-/// The reviewable content of a candidate link between two existing halves.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ReviewedLink {
-    pub pair_id: String,
-    pub members: [String; 2],
-    /// The map the halves' declared transforms imply. `None` means they are not
-    /// representable from the declared transforms alone, so the review must supply
-    /// the map for a translated or rotated board frame.
-    pub derived_mapping: Option<Pose2>,
-    /// The construction source the review starts from; it may choose the other half.
-    pub construction_source: String,
-    /// The durable-id feature matches the link would consolidate. Features without a
-    /// match stay local.
-    pub correspondences: Vec<MechanicalFeatureCorrespondence>,
-}
-
-/// The candidate link a review shows before it is submitted, or `None` when the
-/// targets are ineligible.
-///
-/// The review is computed from the accepted document alone: catalogue definitions are
-/// not involved, the map comes from the halves' declared transforms (or must be
-/// supplied), and the matches are durable feature ids. A blank pair id is malformed.
-pub fn review_mirror_pair_link(
-    document: &ProjectDoc,
-    pair_id: &str,
-    first_instance_id: &str,
-    second_instance_id: &str,
-) -> Result<Option<ReviewedLink>, String> {
-    if pair_id.trim().is_empty() {
-        return Err("A mechanical mirror pair needs a non-empty id".into());
-    }
-    let Some(halves) = eligible_halves(document, pair_id, first_instance_id, second_instance_id)
-    else {
-        return Ok(None);
-    };
-    Ok(Some(ReviewedLink {
-        pair_id: pair_id.into(),
-        members: [first_instance_id.into(), second_instance_id.into()],
-        derived_mapping: halves.derived_mapping,
-        construction_source: first_instance_id.into(),
-        correspondences: correspondences_between(&halves.first, &halves.second),
-    }))
-}
-
-/// The explicit link proposal for a setup intent that names two halves.
-///
-/// A blank pair id is a malformed request. A reviewed mapping that is not finite, a
-/// reviewed construction source that is not a member, or a reviewed correspondence
-/// naming a feature a half does not have are malformed too, so they are errors rather
-/// than a silently different link.
-fn propose_explicit_mirror_pair(
-    accepted: &ProjectDoc,
-    pair_id: &str,
-    first_instance_id: &str,
-    second_instance_id: &str,
-    mapping: Option<Pose2>,
-    construction_source: Option<&str>,
-    correspondences: Option<Vec<MechanicalFeatureCorrespondence>>,
-) -> Result<Option<MirrorPairLink>, String> {
-    if pair_id.trim().is_empty() {
-        return Err("A mechanical mirror pair needs a non-empty id".into());
-    }
-    mirror_pair_link(
-        accepted,
-        pair_id,
-        first_instance_id,
-        second_instance_id,
-        mapping,
-        construction_source,
-        correspondences,
-    )
-}
-
 /// The typed `LinkMirrorPair` payload for two eligible halves, or `None`.
 ///
 /// A target is ineligible (and proposes nothing) when the halves are the same or
@@ -725,10 +612,7 @@ fn mirror_pair_link(
         None => first_instance_id.to_string(),
     };
     let correspondences = match reviewed_correspondences {
-        Some(correspondences) => {
-            validate_correspondences(&halves.first, &halves.second, &correspondences)?;
-            correspondences
-        }
+        Some(correspondences) => correspondences,
         None => correspondences_between(&halves.first, &halves.second),
     };
     Ok(Some(MirrorPairLink {
@@ -738,38 +622,6 @@ fn mirror_pair_link(
         construction_source,
         correspondences,
     }))
-}
-
-/// Rejects a reviewed feature match whose durable ids are not present on the halves.
-///
-/// The review selects the source geometry for each matched feature; a match naming a
-/// feature a half does not have is malformed rather than a silently weaker link.
-fn validate_correspondences(
-    first: &MechanicalConfiguration,
-    second: &MechanicalConfiguration,
-    correspondences: &[MechanicalFeatureCorrespondence],
-) -> Result<(), String> {
-    for correspondence in correspondences {
-        if find_feature(first, correspondence.kind, &correspondence.first_feature_id).is_none() {
-            return Err(format!(
-                "The first half has no {:?} feature {:?}",
-                correspondence.kind, correspondence.first_feature_id
-            ));
-        }
-        if find_feature(
-            second,
-            correspondence.kind,
-            &correspondence.second_feature_id,
-        )
-        .is_none()
-        {
-            return Err(format!(
-                "The second half has no {:?} feature {:?}",
-                correspondence.kind, correspondence.second_feature_id
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn contains_id<T>(items: &[T], id_of: impl Fn(&T) -> &str, feature_id: &str) -> bool {
@@ -787,37 +639,6 @@ fn correspondences_for<T>(
         .filter(|&item| contains_id(second, &id_of, id_of(item)))
         .map(|item| correspondence(kind, id_of(item)))
         .collect()
-}
-
-fn find_feature(
-    configuration: &MechanicalConfiguration,
-    kind: MechanicalFeatureKind,
-    feature_id: &str,
-) -> Option<()> {
-    match kind {
-        MechanicalFeatureKind::Mount => {
-            contains_id(&configuration.mounts, |mount| mount.id.as_str(), feature_id)
-        }
-        MechanicalFeatureKind::ClosureMount => configuration
-            .active_closure_mounts()
-            .any(|mount| mount.mount.id == feature_id),
-        MechanicalFeatureKind::Opening => contains_id(
-            configuration.openings.as_deref().unwrap_or_default(),
-            |opening| opening.id.as_str(),
-            feature_id,
-        ),
-        MechanicalFeatureKind::GasketSupport => contains_id(
-            configuration.gasket_supports.as_slice(),
-            |support| support.id.as_str(),
-            feature_id,
-        ),
-        MechanicalFeatureKind::MagneticRail => contains_id(
-            configuration.magnetic_rails.as_deref().unwrap_or_default(),
-            |rail| rail.id.as_str(),
-            feature_id,
-        ),
-    }
-    .then_some(())
 }
 
 /// The matches between two halves' effective mechanical features.

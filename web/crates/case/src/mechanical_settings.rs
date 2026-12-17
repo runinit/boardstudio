@@ -76,8 +76,8 @@ pub(crate) use sections::DiagnosticsSection;
 
 use state::{MechanicalEditStatus, MechanicalState, Source};
 pub use state::{
-    MechanicalGasketSupportRow, MechanicalSettingsEdit, MechanicalSettingsRequest,
-    MechanicalSettingsState, use_mechanical_settings,
+    MechanicalGasketSupportRow, MechanicalSettingsRequest, MechanicalSettingsState,
+    use_mechanical_settings,
 };
 pub(crate) use state::{MechanicalSceneData, MechanicalSettingsSlot};
 

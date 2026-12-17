@@ -735,7 +735,7 @@ mod render_tests {
             let request = MechanicalSettingsRequest {
                 identity: ScopedOwner::new(scope, token, accepted.document.revision),
                 field_id: "test".into(),
-                edit: MechanicalSettingsEdit::Change(edit),
+                edit,
             };
             runtime
                 .commit(
@@ -1006,7 +1006,7 @@ mod render_tests {
                     accepted.document.revision,
                 ),
                 field_id: "test".into(),
-                edit: MechanicalSettingsEdit::Change(change),
+                edit: change,
             };
             let resolution =
                 plan_patch(&request, Some(hole.clone()), &accepted).unwrap()(&accepted);
@@ -1764,9 +1764,7 @@ fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
     let stale = submit(reset_draft.base_revision);
     assert_eq!(
         stale.edit,
-        MechanicalSettingsEdit::Change(MechanicalSettingsPatch::SetArchitecture(
-            reset_draft.architecture
-        ))
+        MechanicalSettingsPatch::SetArchitecture(reset_draft.architecture)
     );
     assert_eq!(stale.field_id, patch.field_id());
     let Err(message) = plan_patch(&stale, None, &renamed) else {
@@ -1847,7 +1845,7 @@ fn stale_board_scope_request_is_rejected_without_mutating_the_document() {
         MechanicalSettingsRequest {
             identity: ScopedOwner::capture(&accepted, scope),
             field_id: "test".into(),
-            edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::Enable),
+            edit: MechanicalSettingsPatch::Enable,
         }
     }
 
@@ -4154,9 +4152,7 @@ fn max_height_cap_create_modify_remove_and_pair_seeding_support_undo_redo() {
             let request = MechanicalSettingsRequest {
                 identity: ScopedOwner::new(scope.clone(), token, accepted.document.revision),
                 field_id: "exterior-profile".into(),
-                edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::SetExteriorProfile(
-                    profile,
-                )),
+                edit: MechanicalSettingsPatch::SetExteriorProfile(profile),
             };
             let op = plan_patch(&request, None, &accepted)?;
             runtime.commit("mechanical-settings", op)
@@ -4516,7 +4512,7 @@ fn exterior_profile_toggle_keeps_max_height_editable_when_commit_is_rejected() {
         });
         assert_eq!(requests.borrow().len(), 1);
         match &requests.borrow()[0].edit {
-            MechanicalSettingsEdit::Change(MechanicalSettingsPatch::SetExteriorProfile(spec)) => {
+            MechanicalSettingsPatch::SetExteriorProfile(spec) => {
                 assert_eq!(
                     spec.max_height_mm,
                     Some(expected_seed),

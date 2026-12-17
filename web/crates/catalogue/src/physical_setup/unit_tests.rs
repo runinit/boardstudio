@@ -417,23 +417,6 @@ fn pair_correspondences_and_find_feature_exclude_foreign_closure_mounts() {
     };
     cfg.closure_mounts = Some(vec![foreign_magnet.clone(), active_screw.clone()]);
 
-    assert!(
-        find_feature(
-            &cfg,
-            MechanicalFeatureKind::ClosureMount,
-            &foreign_magnet.mount.id
-        )
-        .is_none()
-    );
-    assert!(
-        find_feature(
-            &cfg,
-            MechanicalFeatureKind::ClosureMount,
-            &active_screw.mount.id
-        )
-        .is_some()
-    );
-
     let correspondences = correspondences_between(&cfg, &cfg);
     assert!(
         correspondences

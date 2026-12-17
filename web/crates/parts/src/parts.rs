@@ -4,7 +4,7 @@ pub(crate) mod cable_access;
 pub use boardstudio_web_catalogue::bundled::{
     generator_parameter_schema, is_generator_source, load_all_catalogue_definitions,
     load_component_definition, load_matrix_templates, normalize_matrix_definition,
-    prepare_physical_setup_proposal, prepare_physical_setup_resources, reversible_layout,
+    prepare_physical_setup_resources, reversible_layout,
 };
 use boardstudio_web_catalogue::catalogue;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};

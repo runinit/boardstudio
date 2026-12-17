@@ -8,15 +8,6 @@ pub async fn load_mounting_hole_definition()
     catalogue::load_generator_definition("ceoloide/mounting_hole_npth", false)
 }
 
-/// Narrow Parts-owned bridge for the Editor's physical-setup intent owner. Package loading and
-/// metadata normalization stay private to the catalogue implementation.
-pub async fn prepare_physical_setup_proposal(
-    accepted: ProjectDoc,
-    intent: crate::physical_setup::SetupIntent,
-) -> Result<ProjectDoc, String> {
-    catalogue::prepare_physical_setup_proposal_from_package(&accepted, intent).await
-}
-
 /// Prepare the catalogue resources one physical-setup intent needs.
 ///
 /// The pair-aware proposal is recomputed against the accepted snapshot when Session

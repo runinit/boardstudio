@@ -26,17 +26,7 @@ use source::{
 pub struct MechanicalSettingsRequest {
     pub identity: ScopedOwner,
     pub field_id: String,
-    pub edit: MechanicalSettingsEdit,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum MechanicalSettingsEdit {
-    Change(MechanicalSettingsPatch),
-    // Link/rejoin actions are admitted by their reviewed inputs across unrelated edits.
-    Reviewed {
-        change: MechanicalSettingsPatch,
-        fingerprint: String,
-    },
+    pub edit: MechanicalSettingsPatch,
 }
 
 /// One gasket support the shared viewer selects and the inspector resizes or unlinks.

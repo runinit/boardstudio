@@ -19,10 +19,6 @@ const SIZE_Z: SizeAxis = |size| &mut size.z;
 
 /// Hardware Placement review panel; bound to the scoped placement-draft controller in Pass XD.
 #[path = "hardware_placement.rs"]
-#[allow(
-    dead_code,
-    reason = "bound to the scoped placement-draft controller in Pass XD"
-)]
 pub(crate) mod hardware_placement;
 
 #[component]

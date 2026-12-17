@@ -639,29 +639,10 @@ fn normalize_for_intent(intent: &crate::physical_setup::SetupIntent) -> SetupNor
     }
 }
 
-/// Prepare a project setup proposal through catalogue-owned helpers; callers receive
-/// proposals, not access to the generators.
-pub fn prepare_physical_setup_proposal(
-    accepted: &ProjectDoc,
-    intent: crate::physical_setup::SetupIntent,
-) -> Result<ProjectDoc, String> {
-    let normalize = normalize_for_intent(&intent);
-    crate::physical_setup::propose(accepted, intent, normalize)
-}
-
-pub async fn prepare_physical_setup_proposal_from_package(
-    accepted: &ProjectDoc,
-    intent: crate::physical_setup::SetupIntent,
-) -> Result<ProjectDoc, String> {
-    prepare_physical_setup_proposal(accepted, intent)
-}
-
 /// Prepare a pair-aware setup proposal through catalogue-owned helpers.
 ///
-/// The document-only [`prepare_physical_setup_proposal`] stays the view for callers
-/// that never establish a pair; the physical-setup caller uses this one so an
-/// eligible mirror pair is not discarded, and applies it through Core's typed
-/// mechanical operation when Session executes the intent.
+/// The physical-setup caller uses this one so an eligible mirror pair is not discarded,
+/// and applies it through Core's typed mechanical operation when Session executes the intent.
 pub fn prepare_physical_setup_proposal_with_pair(
     accepted: &ProjectDoc,
     intent: crate::physical_setup::SetupIntent,
@@ -707,9 +688,12 @@ mod generator_tests {
         document.hardware = Some(HardwareConfiguration::default());
         let accepted = document.clone();
 
-        let proposal =
-            prepare_physical_setup_proposal(&document, SetupIntent::ReversibleLayout(true))
-                .expect("prepare reversible project proposal");
+        let proposal = prepare_physical_setup_proposal_with_pair(
+            &document,
+            SetupIntent::ReversibleLayout(true),
+        )
+        .expect("prepare reversible project proposal")
+        .document;
 
         assert_eq!(
             document, accepted,
