@@ -10,7 +10,10 @@ pub mod project_name_test_support;
 #[path = "../source_pcb_test_fixture.rs"]
 pub mod source_pcb_test_fixture;
 
-pub use builders::{TestDoc, block_on, default_mech_config, empty_scene, flush_vdom, settle_vdom};
+pub use builders::{
+    SWITCH_DEFINITION, TestDoc, block_on, default_mech_config, empty_scene, flush_vdom,
+    open_in_core, open_with_matrices, settle_vdom, single_cell_matrix,
+};
 
 /// Module re-exports preserved from `boardstudio-web-test-runtime`.
 pub use crate::{gate_driver, runtime};

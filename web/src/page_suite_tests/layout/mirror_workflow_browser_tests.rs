@@ -1,17 +1,15 @@
 //! Mounted browser proof for canonical mirrored-pair workflows through ExistingHalfSetup
 //! and MatrixTransformInspector on CoreEngine-accepted documents.
 use super::*;
-use boardstudio_core::CoreEngine;
-use boardstudio_core::model::{
-    Board, EditCommand, EditOperation, EditPhase, Layout, Matrix, MatrixCell, MatrixSplayAffect,
-};
-use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair, mirrored_matrix_id};
+use boardstudio_core::model::MatrixSplayAffect;
+use boardstudio_model::mirrored_half::mirrored_matrix_id;
 use boardstudio_web_layout::objects::{
     ExistingHalfSetup, MatrixTransformInspector, ScopedTreeContext, TreeContext, use_existing_half,
     use_workspace_matrix_transform,
 };
 use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_runtime::test_support::project_name_test_support as support;
+use boardstudio_web_runtime::test_support::{TestDoc, open_with_matrices, single_cell_matrix};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::store::use_app_store_test_provider;
 use boardstudio_web_ui_shared::test_wait::wait_until;
@@ -29,114 +27,29 @@ impl PartialEq for RuntimeHandle {
 }
 
 fn paired_and_free_document() -> (ProjectDoc, String) {
-    let mut initial = ProjectDoc::empty("mirror-browser", "Mirror Browser");
-    initial.boards.push(Board {
-        id: "board".into(),
-        name: "Board".into(),
-        outline_ids: vec![],
-        part_ids: vec![],
-        net_ids: vec![],
-        thickness: 1.6,
-        traces: vec![],
-        vias: vec![],
-    });
-    initial.definitions.push(
-        serde_json::from_value(serde_json::json!({
-            "id": "switch", "name": "Switch", "kind": "switch",
-            "courtyard": [{"x": -3.0, "y": -3.0}, {"x": 3.0, "y": -3.0}, {"x": 3.0, "y": 3.0}],
-            "pads": []
-        }))
-        .unwrap(),
+    let committed = open_with_matrices(
+        TestDoc::new("mirror-browser")
+            .board("board", &[])
+            .switch_definition()
+            .build(),
+        vec![
+            single_cell_matrix(
+                "m-left",
+                Some("Left Matrix"),
+                "board",
+                Vec2 { x: -50.0, y: 0.0 },
+            ),
+            single_cell_matrix(
+                "m-free",
+                Some("Free Matrix"),
+                "board",
+                Vec2 { x: 25.0, y: 0.0 },
+            ),
+        ],
     );
-    let make_matrix = |id: &str, name: &str, origin_x: f64| Matrix {
-        id: id.into(),
-        name: Some(name.into()),
-        rows: 1,
-        columns: 1,
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        origin: Vec2 {
-            x: origin_x,
-            y: 0.0,
-        },
-        definition_id: "switch".into(),
-        part_ids: vec![],
-        board_id: Some("board".into()),
-        mirror: None,
-        rotation: None,
-        edge_gap: None,
-        diode_direction: None,
-        column_layout: vec![],
-        row_layout: vec![],
-        anchor: None,
-        cells: vec![MatrixCell {
-            shift: None,
-            bend: None,
-            deleted: false,
-            row: 0,
-            column: 0,
-            enabled: true,
-            definition_id: None,
-            variant: None,
-            offset: None,
-            rotation: None,
-            assemblies: vec![],
-        }],
-    };
-
-    let mut engine = CoreEngine::new();
-    engine.open(initial).expect("open base doc");
-    engine
-        .commit_edit(EditCommand {
-            base_revision: 0,
-            transaction_id: "add-left".into(),
-            phase: EditPhase::Commit,
-            target_ids: vec!["m-left".into()],
-            operation: EditOperation::SetMatrix {
-                matrix: make_matrix("m-left", "Left Matrix", -50.0),
-                definitions: None,
-            },
-        })
-        .expect("create left matrix");
-    let mut doc = engine
-        .commit_edit(EditCommand {
-            base_revision: 1,
-            transaction_id: "add-free".into(),
-            phase: EditPhase::Commit,
-            target_ids: vec!["m-free".into()],
-            operation: EditOperation::SetMatrix {
-                matrix: make_matrix("m-free", "Free Matrix", 25.0),
-                definitions: None,
-            },
-        })
-        .expect("create free matrix")
-        .document;
-
-    doc.layouts = vec![
-        Layout {
-            id: "left".into(),
-            name: "Left".into(),
-            board_id: "board".into(),
-            matrix_ids: vec!["m-left".into()],
-            part_ids: vec![],
-        },
-        Layout {
-            id: "right".into(),
-            name: "Right".into(),
-            board_id: "board".into(),
-            matrix_ids: vec![],
-            part_ids: vec![],
-        },
-    ];
-    doc.mirrored_pairs.push(MirroredPair {
-        id: "pair-1".into(),
-        source: MirrorDestination::SameBoardLayout("left".into()),
-        destination: MirrorDestination::SameBoardLayout("right".into()),
-        mapping: Pose2 {
-            at: Vec2 { x: 0.0, y: 0.0 },
-            rotation: 0.0,
-        },
-        overrides: vec![],
-    });
+    let doc = TestDoc::from_doc(committed)
+        .same_board_pair("pair-1", "board", "left", &["m-left"], &[], "right", 0.0)
+        .build();
     let partner_matrix_id = mirrored_matrix_id("pair-1", "m-left");
     (doc, partner_matrix_id)
 }
@@ -366,6 +279,67 @@ async fn existing_half_picker_excludes_paired_matrices_and_applies_with_undo() {
     .await;
 }
 
+async fn verify_unlink_with_undo_redo(
+    runtime: &Rc<Runtime>,
+    root: &web_sys::Element,
+    partner_label: &str,
+    materialized: impl Fn(&ProjectDoc) -> bool,
+) {
+    wait_until("mirror link row rendered", || {
+        button_by_text(root, "Unlink").is_some()
+    })
+    .await;
+
+    let text = root.text_content().unwrap_or_default();
+    assert!(
+        text.contains("Mirror link"),
+        "missing Mirror link row: {text}"
+    );
+    assert!(text.contains(partner_label), "missing partner name: {text}");
+    assert_eq!(read_select_options(root, "Mirror").await, vec!["None", "X"]);
+
+    button_by_text(root, "Unlink")
+        .expect("unlink button")
+        .click();
+
+    wait_until("unlink removes pair and materializes partner", || {
+        runtime
+            .model()
+            .accepted
+            .is_some_and(|snap| materialized(&snap.document))
+            && button_by_text(root, "Unlink").is_none()
+    })
+    .await;
+
+    let after_text = root.text_content().unwrap_or_default();
+    assert!(!after_text.contains("Mirror link"));
+    assert_eq!(
+        read_select_options(root, "Mirror").await,
+        vec!["None", "X", "Y"]
+    );
+
+    runtime.undo().expect("undo unlink");
+    wait_until("undo restores pair and mirror link row", || {
+        runtime
+            .model()
+            .accepted
+            .is_some_and(|snap| snap.document.mirrored_pairs.len() == 1)
+            && button_by_text(root, "Unlink").is_some()
+    })
+    .await;
+    assert_eq!(read_select_options(root, "Mirror").await, vec!["None", "X"]);
+
+    runtime.redo().expect("redo unlink");
+    wait_until("redo re-unlinks pair", || {
+        runtime
+            .model()
+            .accepted
+            .is_some_and(|snap| snap.document.mirrored_pairs.is_empty())
+            && button_by_text(root, "Unlink").is_none()
+    })
+    .await;
+}
+
 #[wasm_bindgen_test]
 async fn matrix_transform_locks_mirror_y_and_unlinks_canonical_pair_with_undo() {
     let runtime = support::new_runtime();
@@ -383,64 +357,8 @@ async fn matrix_transform_locks_mirror_y_and_unlinks_canonical_pair_with_undo() 
         None,
     );
 
-    wait_until("mirror link row rendered", || {
-        button_by_text(&root, "Unlink").is_some()
-    })
-    .await;
-
-    let text = root.text_content().unwrap_or_default();
-    assert!(
-        text.contains("Mirror link"),
-        "missing Mirror link row: {text}"
-    );
-    assert!(
-        text.contains("Linked to Right"),
-        "missing partner name: {text}"
-    );
-    assert_eq!(
-        read_select_options(&root, "Mirror").await,
-        vec!["None", "X"]
-    );
-
-    button_by_text(&root, "Unlink")
-        .expect("unlink button")
-        .click();
-
-    wait_until("unlink removes pair and materializes partner", || {
-        runtime.model().accepted.is_some_and(|snap| {
-            snap.document.mirrored_pairs.is_empty() && snap.document.matrices.len() == 3
-        }) && button_by_text(&root, "Unlink").is_none()
-    })
-    .await;
-
-    let after_text = root.text_content().unwrap_or_default();
-    assert!(!after_text.contains("Mirror link"));
-    assert_eq!(
-        read_select_options(&root, "Mirror").await,
-        vec!["None", "X", "Y"]
-    );
-
-    runtime.undo().expect("undo unlink");
-    wait_until("undo restores pair and mirror link row", || {
-        runtime
-            .model()
-            .accepted
-            .is_some_and(|snap| snap.document.mirrored_pairs.len() == 1)
-            && button_by_text(&root, "Unlink").is_some()
-    })
-    .await;
-    assert_eq!(
-        read_select_options(&root, "Mirror").await,
-        vec!["None", "X"]
-    );
-
-    runtime.redo().expect("redo unlink");
-    wait_until("redo re-unlinks pair", || {
-        runtime
-            .model()
-            .accepted
-            .is_some_and(|snap| snap.document.mirrored_pairs.is_empty())
-            && button_by_text(&root, "Unlink").is_none()
+    verify_unlink_with_undo_redo(&runtime, &root, "Linked to Right", |doc| {
+        doc.mirrored_pairs.is_empty() && doc.matrices.len() == 3
     })
     .await;
 }
@@ -462,69 +380,8 @@ async fn derived_partner_transform_inspector_shows_link_and_unlinks_with_undo_re
         None,
     );
 
-    wait_until("derived-side mirror link row rendered", || {
-        button_by_text(&root, "Unlink").is_some()
-    })
-    .await;
-
-    let text = root.text_content().unwrap_or_default();
-    assert!(
-        text.contains("Mirror link"),
-        "missing Mirror link row: {text}"
-    );
-    assert!(
-        text.contains("Linked to Left"),
-        "missing Left partner name: {text}"
-    );
-    assert_eq!(
-        read_select_options(&root, "Mirror").await,
-        vec!["None", "X"]
-    );
-
-    button_by_text(&root, "Unlink")
-        .expect("unlink button")
-        .click();
-
-    wait_until(
-        "derived-side unlink materializes independent partner",
-        || {
-            runtime.model().accepted.is_some_and(|snap| {
-                snap.document.mirrored_pairs.is_empty()
-                    && snap
-                        .document
-                        .matrices
-                        .iter()
-                        .any(|m| m.id == partner_matrix_id)
-            }) && button_by_text(&root, "Unlink").is_none()
-        },
-    )
-    .await;
-    assert_eq!(
-        read_select_options(&root, "Mirror").await,
-        vec!["None", "X", "Y"]
-    );
-
-    runtime.undo().expect("undo derived-side unlink");
-    wait_until("undo restores derived-side mirror link", || {
-        runtime
-            .model()
-            .accepted
-            .is_some_and(|snap| snap.document.mirrored_pairs.len() == 1)
-            && button_by_text(&root, "Unlink").is_some()
-    })
-    .await;
-    assert_eq!(
-        read_select_options(&root, "Mirror").await,
-        vec!["None", "X"]
-    );
-
-    runtime.redo().expect("redo derived-side unlink");
-    wait_until("redo re-applies derived-side unlink", || {
-        runtime
-            .model()
-            .accepted
-            .is_some_and(|snap| snap.document.mirrored_pairs.is_empty())
-            && button_by_text(&root, "Unlink").is_none()
+    verify_unlink_with_undo_redo(&runtime, &root, "Linked to Left", |doc| {
+        doc.mirrored_pairs.is_empty() && doc.matrices.iter().any(|m| m.id == partner_matrix_id)
     })
     .await;
 }

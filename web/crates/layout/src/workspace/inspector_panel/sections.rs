@@ -389,59 +389,25 @@ mod tests {
 
     #[test]
     fn group_summary_projects_partner_name_for_canonical_same_board_pair() {
-        use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
-        use boardstudio_model::model::{Board, Matrix, Pose2, Vec2};
+        use boardstudio_model::model::Vec2;
+        use boardstudio_web_runtime::test_support::{TestDoc, single_cell_matrix};
 
-        let mut document = ProjectDoc::empty("doc", "Doc");
-        document.boards.push(Board {
-            id: "board".into(),
-            name: "Board".into(),
-            outline_ids: vec![],
-            part_ids: vec![],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
-        document.matrices.push(Matrix {
-            id: "matrix-left".into(),
-            name: Some("Left Matrix".into()),
-            rows: 1,
-            columns: 1,
-            pitch: Vec2 { x: 19.0, y: 19.0 },
-            origin: Vec2::default(),
-            definition_id: "switch".into(),
-            part_ids: vec![],
-            board_id: Some("board".into()),
-            mirror: None,
-            rotation: None,
-            edge_gap: None,
-            diode_direction: None,
-            column_layout: vec![],
-            row_layout: vec![],
-            anchor: None,
-            cells: vec![],
-        });
-        let mut left = layout("left", "board");
-        left.matrix_ids = vec!["matrix-left".into()];
-        left.part_ids.clear();
-        let mut right = layout("right", "board");
-        right.matrix_ids.clear();
-        right.part_ids.clear();
-        let mut free = layout("free", "board");
-        free.matrix_ids.clear();
-        free.part_ids.clear();
-        document.layouts = vec![left, right, free];
-        document.mirrored_pairs.push(MirroredPair {
-            id: "pair-1".into(),
-            source: MirrorDestination::SameBoardLayout("left".into()),
-            destination: MirrorDestination::SameBoardLayout("right".into()),
-            mapping: Pose2 {
-                at: Vec2 { x: 100.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            overrides: vec![],
-        });
+        let document = TestDoc::new("doc")
+            .board("board", &[])
+            .switch_definition()
+            .with(|doc| {
+                doc.matrices.push(single_cell_matrix(
+                    "matrix-left",
+                    Some("Left Matrix"),
+                    "board",
+                    Vec2::default(),
+                ));
+            })
+            .layout("left", "Half left", "board", &["matrix-left"], &[])
+            .layout("right", "Half right", "board", &[], &[])
+            .layout("free", "Half free", "board", &[], &[])
+            .mirrored_pair("pair-1", "left", "right", 100.0)
+            .build();
 
         let resolved = boardstudio_application::resolved_document(&document);
         let left_summary = LayoutGroupSummaryView::new(&resolved, "board", &["left".into()])

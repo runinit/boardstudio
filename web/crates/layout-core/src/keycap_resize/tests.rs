@@ -658,66 +658,31 @@ fn accepted_rotated_and_mirrored_resize_preserves_assemblies_through_history() {
 
 #[test]
 fn same_board_pair_resize_writes_source_key_only_and_mirrors_through_history() {
-    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair, mirrored_part_id};
+    use boardstudio_model::mirrored_half::mirrored_part_id;
+    use boardstudio_web_runtime::test_support::{
+        SWITCH_DEFINITION, TestDoc, open_in_core, open_with_matrices,
+    };
 
-    let mut initial = ProjectDoc::empty("project", "Paired resize");
-    initial.boards = document(&matrix()).boards;
-    initial.boards[0].part_ids.clear();
-    initial.definitions.push(
-        serde_json::from_value(serde_json::json!({
-            "id": "switch", "name": "Switch", "kind": "switch",
-            "courtyard": [{"x": -3.0, "y": -3.0}, {"x": 3.0, "y": -3.0}, {"x": 3.0, "y": 3.0}],
-            "pads": []
-        }))
-        .unwrap(),
-    );
-    let mut engine = boardstudio_core::CoreEngine::new();
-    engine.open(initial).expect("open doc");
     let mut source_matrix = tall_column_matrix(false);
     source_matrix.rows = 1;
     source_matrix.columns = 1;
     source_matrix.cells.truncate(1);
     source_matrix.part_ids.clear();
-    let created = engine
-        .commit_edit(EditCommand {
-            base_revision: 0,
-            transaction_id: "create".into(),
-            phase: EditPhase::Commit,
-            target_ids: vec![source_matrix.id.clone()],
-            operation: EditOperation::SetMatrix {
-                matrix: source_matrix,
-                definitions: None,
-            },
-        })
-        .expect("create matrix");
-    let mut paired = created.document;
-    paired.layouts = vec![
-        Layout {
-            id: "left".into(),
-            name: "Left".into(),
-            board_id: "board".into(),
-            matrix_ids: vec!["m".into()],
-            part_ids: vec![],
-        },
-        Layout {
-            id: "right".into(),
-            name: "Right".into(),
-            board_id: "board".into(),
-            matrix_ids: vec![],
-            part_ids: vec![],
-        },
-    ];
-    paired.mirrored_pairs.push(MirroredPair {
-        id: "pair-1".into(),
-        source: MirrorDestination::SameBoardLayout("left".into()),
-        destination: MirrorDestination::SameBoardLayout("right".into()),
-        mapping: Pose2 {
-            at: point(200.0, 0.0),
-            rotation: 0.0,
-        },
-        overrides: vec![],
-    });
-    let opened = engine.open(paired).expect("reopen paired");
+    source_matrix.definition_id = SWITCH_DEFINITION.into();
+    let committed = open_with_matrices(
+        TestDoc::new("project")
+            .board("board", &[])
+            .switch_definition()
+            .build(),
+        vec![source_matrix],
+    );
+    let paired = TestDoc::from_doc(committed)
+        .same_board_pair("pair-1", "board", "left", &["m"], &[], "right", 200.0)
+        .build();
+    let (document, scene) = open_in_core(paired);
+    let opened = boardstudio_core::CommittedScene { scene, document };
+    let mut engine = boardstudio_core::CoreEngine::new();
+    let _ = engine.open(opened.document.clone()).expect("reopen paired");
     let resolved = boardstudio_application::resolved_document(&opened.document);
     let source_key_id = opened.document.matrices[0].part_ids[0].clone();
     let partner_key_id = mirrored_part_id(

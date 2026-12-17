@@ -207,106 +207,39 @@ fn unlink_pair_resolver(
 mod tests {
     use super::*;
     use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
-    use boardstudio_core::CoreEngine;
-    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair, mirrored_matrix_id};
-    use boardstudio_model::model::{
-        Board, EditCommand, EditPhase, Layout, Matrix, MatrixCell, Pose2, ProjectDoc, Vec2,
+    use boardstudio_model::mirrored_half::mirrored_matrix_id;
+    use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::test_support::{
+        TestDoc, open_in_core, open_with_matrices, single_cell_matrix,
     };
     use std::sync::Arc;
 
     #[test]
     fn unlink_resolver_validates_scope_and_pair_ownership() {
-        let mut initial = ProjectDoc::empty("doc-a", "Doc A");
-        initial.boards.push(Board {
-            id: "board-1".into(),
-            name: "Board 1".into(),
-            outline_ids: vec![],
-            part_ids: vec![],
-            net_ids: vec![],
-            thickness: 1.6,
-            traces: vec![],
-            vias: vec![],
-        });
-        initial.definitions.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "switch", "name": "Switch", "kind": "switch",
-                "courtyard": [{"x": -3.0, "y": -3.0}, {"x": 3.0, "y": -3.0}, {"x": 3.0, "y": 3.0}],
-                "pads": []
-            }))
-            .unwrap(),
-        );
-        let mut engine = CoreEngine::new();
-        engine.open(initial).expect("open doc");
-        let mut doc = engine
-            .commit_edit(EditCommand {
-                base_revision: 0,
-                transaction_id: "add-matrix".into(),
-                phase: EditPhase::Commit,
-                target_ids: vec!["m-left".into()],
-                operation: EditOperation::SetMatrix {
-                    matrix: Matrix {
-                        id: "m-left".into(),
-                        name: None,
-                        rows: 1,
-                        columns: 1,
-                        pitch: Vec2 { x: 19.0, y: 19.0 },
-                        origin: Vec2::default(),
-                        definition_id: "switch".into(),
-                        part_ids: vec![],
-                        board_id: Some("board-1".into()),
-                        mirror: None,
-                        rotation: None,
-                        edge_gap: None,
-                        diode_direction: None,
-                        column_layout: vec![],
-                        row_layout: vec![],
-                        anchor: None,
-                        cells: vec![MatrixCell {
-                            shift: None,
-                            bend: None,
-                            deleted: false,
-                            row: 0,
-                            column: 0,
-                            enabled: true,
-                            definition_id: None,
-                            variant: None,
-                            offset: None,
-                            rotation: None,
-                            assemblies: vec![],
-                        }],
-                    },
-                    definitions: None,
-                },
-            })
-            .unwrap()
-            .document;
-        doc.layouts = vec![
-            Layout {
-                id: "left".into(),
-                name: "Left".into(),
-                board_id: "board-1".into(),
-                matrix_ids: vec!["m-left".into()],
-                part_ids: vec![],
-            },
-            Layout {
-                id: "right".into(),
-                name: "Right".into(),
-                board_id: "board-1".into(),
-                matrix_ids: vec![],
-                part_ids: vec![],
-            },
-        ];
-        doc.mirrored_pairs.push(MirroredPair {
-            id: "pair-1".into(),
-            source: MirrorDestination::SameBoardLayout("left".into()),
-            destination: MirrorDestination::SameBoardLayout("right".into()),
-            mapping: Pose2 {
-                at: Vec2 { x: 100.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            overrides: vec![],
-        });
-        let opened = engine.open(doc).expect("open paired");
+        let paired = TestDoc::from_doc(open_with_matrices(
+            TestDoc::new("doc-a")
+                .board("board-1", &[])
+                .switch_definition()
+                .build(),
+            vec![single_cell_matrix(
+                "m-left",
+                None,
+                "board-1",
+                Vec2::default(),
+            )],
+        ))
+        .same_board_pair(
+            "pair-1",
+            "board-1",
+            "left",
+            &["m-left"],
+            &[],
+            "right",
+            100.0,
+        )
+        .build();
+        let (document, scene) = open_in_core(paired);
+        let opened = boardstudio_core::CommittedScene { scene, document };
         let snapshot = AcceptedSnapshot {
             token: SnapshotToken(1),
             session_epoch: SessionEpoch(3),

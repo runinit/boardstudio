@@ -4,10 +4,13 @@
 //! Everything here is plain std plus crates the runtime already links, so reusing it from other
 //! web crates' tests adds nothing to the WASM payload.
 
+use boardstudio_core_engine::CoreEngine;
 use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
+use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
-    Board, MechanicalConfiguration, Operation, OutlineFeature, Part, PartDefinition, PartKind,
-    Pose2, ProjectDoc, SceneDelta, Side, Vec2,
+    Board, EditCommand, EditOperation, EditPhase, Layout, Matrix, MatrixCell,
+    MechanicalConfiguration, Operation, OutlineFeature, Part, PartDefinition, PartKind, Pose2,
+    ProjectDoc, SceneDelta, Side, Vec2,
 };
 use std::{
     future::Future,
@@ -122,6 +125,85 @@ impl TestDoc {
         self.switch_definition()
     }
 
+    /// Wraps an already-committed document so fluent edits can continue on it.
+    pub fn from_doc(document: ProjectDoc) -> Self {
+        Self(document)
+    }
+
+    /// Adds a layout on `board_id` with the given members.
+    pub fn layout(
+        mut self,
+        id: &str,
+        name: &str,
+        board_id: &str,
+        matrix_ids: &[&str],
+        part_ids: &[&str],
+    ) -> Self {
+        self.0.layouts.push(Layout {
+            id: id.into(),
+            name: name.into(),
+            board_id: board_id.into(),
+            matrix_ids: matrix_ids.iter().map(|id| (*id).into()).collect(),
+            part_ids: part_ids.iter().map(|id| (*id).into()).collect(),
+        });
+        self
+    }
+
+    /// Adds a canonical same-board mirrored pair between two layouts.
+    pub fn mirrored_pair(
+        mut self,
+        pair_id: &str,
+        source_id: &str,
+        destination_id: &str,
+        mapping_x: f64,
+    ) -> Self {
+        self.0.mirrored_pairs.push(MirroredPair {
+            id: pair_id.into(),
+            source: MirrorDestination::SameBoardLayout(source_id.into()),
+            destination: MirrorDestination::SameBoardLayout(destination_id.into()),
+            mapping: Pose2 {
+                at: Vec2 {
+                    x: mapping_x,
+                    y: 0.0,
+                },
+                rotation: 0.0,
+            },
+            overrides: vec![],
+        });
+        self
+    }
+
+    /// Adds the canonical same-board pair: a source layout holding
+    /// `left_matrices`/`left_parts` and an empty derived layout, linked by `pair_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn same_board_pair(
+        self,
+        pair_id: &str,
+        board_id: &str,
+        left_id: &str,
+        left_matrices: &[&str],
+        left_parts: &[&str],
+        right_id: &str,
+        mapping_x: f64,
+    ) -> Self {
+        let title = |id: &str| {
+            let mut chars = id.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        };
+        self.layout(
+            left_id,
+            &title(left_id),
+            board_id,
+            left_matrices,
+            left_parts,
+        )
+        .layout(right_id, &title(right_id), board_id, &[], &[])
+        .mirrored_pair(pair_id, left_id, right_id, mapping_x)
+    }
+
     /// Adjusts anything the fluent methods do not cover, in place.
     pub fn with(mut self, edit: impl FnOnce(&mut ProjectDoc)) -> Self {
         edit(&mut self.0);
@@ -137,6 +219,75 @@ impl From<TestDoc> for ProjectDoc {
     fn from(doc: TestDoc) -> Self {
         doc.build()
     }
+}
+
+/// A 1x1 matrix with one enabled `(0, 0)` cell on the shared switch definition.
+pub fn single_cell_matrix(id: &str, name: Option<&str>, board_id: &str, origin: Vec2) -> Matrix {
+    Matrix {
+        id: id.into(),
+        name: name.map(Into::into),
+        rows: 1,
+        columns: 1,
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        origin,
+        definition_id: SWITCH_DEFINITION.into(),
+        part_ids: vec![],
+        board_id: Some(board_id.into()),
+        mirror: None,
+        rotation: None,
+        edge_gap: None,
+        diode_direction: None,
+        column_layout: vec![],
+        row_layout: vec![],
+        anchor: None,
+        cells: vec![MatrixCell {
+            shift: None,
+            bend: None,
+            deleted: false,
+            row: 0,
+            column: 0,
+            enabled: true,
+            definition_id: None,
+            variant: None,
+            offset: None,
+            rotation: None,
+            assemblies: vec![],
+        }],
+    }
+}
+
+/// Opens `initial` in a fresh engine and commits each matrix via `SetMatrix`, in order.
+pub fn open_with_matrices(initial: ProjectDoc, matrices: Vec<Matrix>) -> ProjectDoc {
+    let mut engine = CoreEngine::new();
+    let mut document = engine
+        .open(initial)
+        .unwrap_or_else(|error| panic!("fixture document opens: {error}"))
+        .document;
+    for matrix in matrices {
+        let id = matrix.id.clone();
+        document = engine
+            .commit_edit(EditCommand {
+                base_revision: document.revision,
+                transaction_id: format!("add-{id}"),
+                phase: EditPhase::Commit,
+                target_ids: vec![id.clone()],
+                operation: EditOperation::SetMatrix {
+                    matrix,
+                    definitions: None,
+                },
+            })
+            .unwrap_or_else(|error| panic!("fixture matrix {id} commits: {error}"))
+            .document;
+    }
+    document
+}
+
+/// Opens `doc` in a fresh engine, returning the accepted document and its scene.
+pub fn open_in_core(doc: ProjectDoc) -> (ProjectDoc, SceneDelta) {
+    let opened = CoreEngine::new()
+        .open(doc)
+        .unwrap_or_else(|error| panic!("fixture document opens in core: {error}"));
+    (opened.document, opened.scene)
 }
 
 /// An accepted scene with no geometry and every readiness flag but `layout` off.
@@ -215,6 +366,31 @@ mod tests {
             1,
             "one shared switch definition"
         );
+
+        let committed = open_with_matrices(
+            TestDoc::new("paired")
+                .board("board", &[])
+                .switch_definition()
+                .build(),
+            vec![single_cell_matrix(
+                "m-left",
+                Some("Left Matrix"),
+                "board",
+                Vec2 { x: -50.0, y: 0.0 },
+            )],
+        );
+        assert_eq!(committed.matrices[0].pitch, Vec2 { x: 19.0, y: 19.0 });
+        assert_eq!(committed.matrices[0].definition_id, SWITCH_DEFINITION);
+        assert_eq!(committed.matrices[0].board_id.as_deref(), Some("board"));
+        assert!(committed.matrices[0].cells[0].enabled);
+        let paired = TestDoc::from_doc(committed)
+            .same_board_pair("pair-1", "board", "left", &["m-left"], &[], "right", 100.0)
+            .build();
+        let (opened, scene) = open_in_core(paired);
+        assert_eq!(opened.layouts.len(), 2);
+        assert_eq!(opened.mirrored_pairs.len(), 1);
+        assert_eq!(opened.mirrored_pairs[0].mapping.at.x, 100.0);
+        assert_eq!(scene.revision, opened.revision);
 
         assert_eq!(empty_scene(4).revision, 4);
         assert_eq!(default_mech_config("board").board_id, "board");

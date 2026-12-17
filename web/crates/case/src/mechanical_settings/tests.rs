@@ -1962,32 +1962,18 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
         ConstructionDraft, dependent_change_summary, draft_patch, has_dependent_side_effects,
         preview_construction_patch,
     };
-    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
     use boardstudio_model::model::{
-        EnclosureArchitecture, Layout, Matrix, Operation, OutlineFeature, Pose2, ProjectDoc, Vec2,
+        EnclosureArchitecture, Matrix, Operation, OutlineFeature, ProjectDoc, Vec2,
     };
-    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_runtime::test_support::{
+        TestDoc, default_mech_config, single_cell_matrix as shared_single_cell_matrix,
+    };
 
     fn single_cell_matrix(id: &str, origin: Vec2) -> Matrix {
-        Matrix {
-            id: id.into(),
-            name: None,
-            rows: 1,
-            columns: 1,
-            pitch: Vec2 { x: 19.05, y: 19.05 },
-            origin,
-            definition_id: "switch:base".into(),
-            part_ids: Vec::new(),
-            board_id: Some("board".into()),
-            mirror: None,
-            rotation: None,
-            edge_gap: None,
-            diode_direction: None,
-            column_layout: Vec::new(),
-            row_layout: Vec::new(),
-            anchor: None,
-            cells: Vec::new(),
-        }
+        let mut matrix = shared_single_cell_matrix(id, None, "board", origin);
+        matrix.pitch = Vec2 { x: 19.05, y: 19.05 };
+        matrix.cells.clear();
+        matrix
     }
 
     fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
@@ -2072,34 +2058,11 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
                 },
             ];
             doc.boards[0].outline_ids = vec!["left".into(), "right".into()];
-            doc.layouts = vec![
-                Layout {
-                    id: "left".into(),
-                    name: "Left".into(),
-                    board_id: "board".into(),
-                    matrix_ids: vec!["left-matrix".into()],
-                    part_ids: vec!["a".into()],
-                },
-                Layout {
-                    id: "right".into(),
-                    name: "Right".into(),
-                    board_id: "board".into(),
-                    matrix_ids: Vec::new(),
-                    part_ids: Vec::new(),
-                },
-            ];
-            doc.mirrored_pairs.push(MirroredPair {
-                id: "right".into(),
-                source: MirrorDestination::SameBoardLayout("left".into()),
-                destination: MirrorDestination::SameBoardLayout("right".into()),
-                mapping: Pose2 {
-                    at: Vec2 { x: 130.0, y: 0.0 },
-                    rotation: 0.0,
-                },
-                overrides: Vec::new(),
-            });
             doc.mechanical = Some(mirrored_config);
         })
+        .layout("left", "Left", "board", &["left-matrix"], &["a"])
+        .layout("right", "Right", "board", &[], &[])
+        .mirrored_pair("right", "left", "right", 130.0)
         .build();
     let mirrored_rt = Runtime::new().unwrap();
     open_checked(&mirrored_rt, mirrored_doc);
@@ -2141,15 +2104,9 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
         .with(|doc| {
             doc.matrices
                 .push(single_cell_matrix("main-matrix", Vec2::default()));
-            doc.layouts = vec![Layout {
-                id: "outline-0".into(),
-                name: "Main".into(),
-                board_id: "board".into(),
-                matrix_ids: vec!["main-matrix".into()],
-                part_ids: vec!["a".into()],
-            }];
             doc.mechanical = Some(single_config);
         })
+        .layout("outline-0", "Main", "board", &["main-matrix"], &["a"])
         .build();
     let single_rt = Runtime::new().unwrap();
     open_checked(&single_rt, single_doc);
