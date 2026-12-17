@@ -1,7 +1,5 @@
 //! Request dispatch: synchronous commit handling with single-slot error feedback.
 use super::*;
-use crate::mechanical_pair::reviewed_fingerprint;
-use boardstudio_core_mechanical::mechanical::change::PairChange;
 
 /// The panel's request handler, reporting a failed outcome while the
 /// request's scope is still live and clearing the error once a request lands.
@@ -44,10 +42,7 @@ pub(in crate::mechanical_settings) fn dispatch_request(
     let accepted = runtime
         .with_model(|model| model.accepted.clone())
         .ok_or("No accepted keyboard.")?;
-    if matches!(
-        request.edit,
-        MechanicalSettingsEdit::Change(MechanicalSettingsPatch::InitializeClosures)
-    ) {
+    if matches!(request.edit, MechanicalSettingsPatch::InitializeClosures) {
         if !request.identity.matches_snapshot(&accepted) {
             return Err("The keyboard changed; review the settings and try again.".into());
         }
@@ -70,66 +65,24 @@ pub(in crate::mechanical_settings) fn dispatch_request(
     // Liveness is decided by the runtime's current scope, never by the
     // request's own captured scope (which would trivially match itself).
     let live_scope = runtime.scope();
-    let (live, stale) = if is_reviewed_link(&request.edit) {
-        // Reviewed link/mirror actions stay admitted across unrelated
-        // edits: document-scoped commit, fingerprint already checked.
-        (
-            LiveOwner::document(live_scope.as_ref()),
-            "The Case scope changed since this pair action was submitted; review it again.",
-        )
-    } else {
-        (
-            LiveOwner::snapshot(live_scope.as_ref()),
-            "The keyboard changed; review the settings and try again.",
-        )
-    };
+    let (live, stale) = (
+        LiveOwner::snapshot(live_scope.as_ref()),
+        "The keyboard changed; review the settings and try again.",
+    );
     commit
         .commit_or_report(&scoped, live, stale, "mechanical-settings", field, resolver)
         .map(|_| ())
 }
 
-/// Whether `edit` is a reviewed link/mirror pair action: admitted by its
-/// reviewed fingerprint across unrelated edits instead of the snapshot.
-fn is_reviewed_link(edit: &MechanicalSettingsEdit) -> bool {
-    let change = match edit {
-        MechanicalSettingsEdit::Change(change)
-        | MechanicalSettingsEdit::Reviewed { change, .. } => change,
-    };
-    matches!(
-        change,
-        MechanicalSettingsPatch::Pair(
-            PairChange::RejoinFeatureMember { .. } | PairChange::Link { .. }
-        )
-    )
-}
-
 /// Validate the request against the accepted snapshot and plan its resolver.
-/// Reviewed link/mirror pair actions admit their reviewed fingerprint across
-/// unrelated edits; every other patch requires the exact snapshot the panel was
-/// projected from, checked via [`ScopedOwner::matches_snapshot`].
 pub(in crate::mechanical_settings) fn plan_patch(
     request: &MechanicalSettingsRequest,
     hole: Option<Rc<PartDefinition>>,
     accepted: &AcceptedSnapshot,
 ) -> Result<impl FnOnce(&AcceptedSnapshot) -> Resolution, String> {
     let identity = &request.identity;
-    let (change, review) = match &request.edit {
-        MechanicalSettingsEdit::Change(change) => (change, None),
-        MechanicalSettingsEdit::Reviewed {
-            change,
-            fingerprint,
-        } => (change, Some(fingerprint)),
-    };
-    if is_reviewed_link(&request.edit) {
-        let current =
-            reviewed_fingerprint(&accepted.document, &accepted.scene.board_contours, change)?;
-        if review != Some(&current) {
-            return Err(
-                "The reviewed inputs changed since this pair action was submitted; review it again."
-                    .into(),
-            );
-        }
-    } else if !identity.matches_snapshot(accepted) {
+    let change = &request.edit;
+    if !identity.matches_snapshot(accepted) {
         return Err("The keyboard changed; review the settings and try again.".into());
     }
     let (target, owner) = crate::mechanical_target_for_scope(&identity.scope);

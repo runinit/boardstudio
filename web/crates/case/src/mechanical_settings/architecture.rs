@@ -10,8 +10,8 @@ use super::visual_cards::{
     CaseSectionDiagram, VisualChoice, VisualChoicePicker, visual_choice_label,
 };
 use super::{
-    MechanicalSettingsEdit, MechanicalSettingsPatch, Sender, next_indexed_id, number,
-    parametric_slider, submit_settings_request,
+    MechanicalSettingsPatch, Sender, next_indexed_id, number, parametric_slider,
+    submit_settings_request,
 };
 use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_application::{AcceptedSnapshot, Scope};
@@ -648,12 +648,7 @@ pub(super) fn submit_draft_patch(send: Sender, patch: MechanicalSettingsPatch, b
     let mut identity = send.identity.peek().clone();
     identity.revision = base_revision;
     let field_id = super::MechanicalSettingsPatchExt::field_id(&patch);
-    submit_settings_request(
-        &identity,
-        send.on_request,
-        field_id,
-        MechanicalSettingsEdit::Change(patch),
-    );
+    submit_settings_request(&identity, send.on_request, field_id, patch);
 }
 
 fn layer_kind_options() -> Vec<(StackLayerKind, String)> {

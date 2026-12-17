@@ -57,7 +57,7 @@ pub(crate) struct Sender {
 impl Sender {
     pub(crate) fn send(self, patch: MechanicalSettingsPatch) {
         let field = patch.field_id();
-        self.submit(field, MechanicalSettingsEdit::Change(patch));
+        self.submit(field, patch);
     }
 
     pub(crate) fn commit_mapped<T: Clone + 'static, V: 'static>(
@@ -86,7 +86,7 @@ impl Sender {
         )
     }
 
-    fn submit(self, field_id: String, edit: MechanicalSettingsEdit) {
+    fn submit(self, field_id: String, edit: MechanicalSettingsPatch) {
         let identity = self.identity.peek().clone();
         submit_settings_request(&identity, self.on_request, field_id, edit);
     }
@@ -96,7 +96,7 @@ pub(super) fn submit_settings_request(
     identity: &ScopedOwner,
     on_request: EventHandler<MechanicalSettingsRequest>,
     field_id: String,
-    edit: MechanicalSettingsEdit,
+    edit: MechanicalSettingsPatch,
 ) {
     on_request.call(MechanicalSettingsRequest {
         identity: identity.clone(),
@@ -338,7 +338,7 @@ pub(crate) fn SavePcbMountingHoles() -> Element {
                 if let Some(status) = status.as_ref() {
                     let change = MechanicalSettingsPatch::InitializeClosures;
                     submit_settings_request(&status.identity, status.on_request,
-                        change.field_id(), MechanicalSettingsEdit::Change(change));
+                        change.field_id(), change);
                 }
             },
             "Save mounting holes to PCB"

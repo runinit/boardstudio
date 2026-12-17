@@ -24,9 +24,7 @@ pub mod case_generation_admission;
 pub mod case_gesture_math;
 mod case_handles;
 mod case_live_preview;
-pub mod closure_clearance;
 mod draft_mesh;
-pub mod mechanical_pair;
 pub mod mechanical_projection;
 pub mod mechanical_rules;
 
@@ -90,11 +88,4 @@ pub(crate) fn mechanical_target_for_scope(
     String,
 ) {
     mechanical_target_for_parts(&scope.board_id, scope.instance_id.as_deref())
-}
-
-/// Canonical `MechanicalTarget` for a physical board instance.
-pub(crate) fn mechanical_target_for_instance(
-    instance_id: &str,
-) -> boardstudio_core_mechanical::mechanical::change::MechanicalTarget {
-    mechanical_target_for_parts("", Some(instance_id)).0
 }
