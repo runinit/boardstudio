@@ -1,9 +1,9 @@
 //! Board-local mesh packet shared by the worker and renderer.
 
+use crate::BoardLocalGeometry;
 use crate::board::flat_normal_bits;
-use crate::{
-    BoardBodyGeometry, BoardLocalGeometry, BoardPrintLayerGeometry, BoardSelectionStrokeGeometry,
-};
+#[cfg(any(test, feature = "test-support"))]
+use crate::{BoardBodyGeometry, BoardPrintLayerGeometry, BoardSelectionStrokeGeometry};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,7 @@ pub struct BoardMeshHeader {
 trait WireElement: Sized {
     const WIDTH: usize;
     fn write(&self, out: &mut Vec<u8>);
+    #[cfg(any(test, feature = "test-support"))]
     fn read(bytes: &[u8]) -> Self;
 }
 
@@ -69,6 +70,7 @@ macro_rules! scalar {
             fn write(&self, out: &mut Vec<u8>) {
                 out.extend_from_slice(&self.to_le_bytes());
             }
+            #[cfg(any(test, feature = "test-support"))]
             fn read(bytes: &[u8]) -> Self {
                 let mut value = [0; $size];
                 value.copy_from_slice(bytes);
@@ -88,6 +90,7 @@ impl<T: WireElement, const N: usize> WireElement for [T; N] {
             value.write(out);
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn read(bytes: &[u8]) -> Self {
         std::array::from_fn(|i| T::read(&bytes[i * T::WIDTH..(i + 1) * T::WIDTH]))
     }
@@ -272,6 +275,7 @@ pub trait BoardMeshSections {
 }
 
 impl Section {
+    #[cfg(any(test, feature = "test-support"))]
     fn read<T>(
         &self,
         len: usize,
@@ -286,6 +290,7 @@ impl Section {
         Ok(copy(offset, count))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn floats<const N: usize>(
         &self,
         source: &impl BoardMeshSections,
@@ -295,6 +300,7 @@ impl Section {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn indices(&self, source: &impl BoardMeshSections) -> Result<Vec<u32>, String> {
         self.read(source.payload_len(), 4, |offset, count| {
             source.u32(offset, count)
@@ -303,6 +309,7 @@ impl Section {
 }
 
 impl Mesh {
+    #[cfg(any(test, feature = "test-support"))]
     fn decode(
         self,
         source: &impl BoardMeshSections,
@@ -358,6 +365,7 @@ impl Mesh {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn point_in_aabb(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
     p[0] >= min[0]
         && p[0] <= max[0]
@@ -367,6 +375,7 @@ fn point_in_aabb(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
         && p[2] <= max[2]
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Fast sequential (zero-random-access) proof for `board_mesh`'s standard layout:
 /// - `positions[0..v]` are top-cap vertices at constant finite `top_z`,
 /// - `positions[v..2*v]` are bottom-cap vertices at constant finite `bot_z` with
@@ -468,6 +477,7 @@ fn valid_sequential_board_cap_layout(
     true
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Verify that a non-zero `cap_index_count` matches `board_mesh`'s exact paired
 /// flat-cap + vertical-wall-remainder layout so `accumulate_board_caps` stays
 /// bit-identical to full-mesh rasterization even on untrusted external packets.
@@ -554,6 +564,7 @@ fn valid_board_cap_layout(
 }
 
 impl BoardMeshHeader {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn decode(
         self,
         source: &impl BoardMeshSections,
@@ -631,8 +642,10 @@ impl BoardMeshHeader {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct ByteSections<'a>(&'a [u8]);
 
+#[cfg(any(test, feature = "test-support"))]
 impl ByteSections<'_> {
     fn read<T: WireElement>(&self, offset: usize, count: usize) -> Vec<T> {
         (0..count)
@@ -644,6 +657,7 @@ impl ByteSections<'_> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl BoardMeshSections for ByteSections<'_> {
     fn payload_len(&self) -> usize {
         self.0.len()
@@ -659,6 +673,7 @@ impl BoardMeshSections for ByteSections<'_> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn decode_board_local_geometry(
     packet: &[u8],
 ) -> Result<(BoardMeshKey, BoardLocalGeometry), String> {

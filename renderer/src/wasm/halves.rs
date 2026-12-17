@@ -85,7 +85,7 @@ pub(super) fn build_scene_with_halves(
     let theme = input.theme.clone();
     let board_style = input.board_style.clone();
     let mut primary = build_scene(input)?;
-    for half in halves {
+    for mut half in halves {
         if half.half_id.trim().is_empty() {
             return Err(JsValue::from_str(
                 "Companion half requires a non-empty halfId",
@@ -98,7 +98,15 @@ pub(super) fn build_scene_with_halves(
         for (raw_id, class) in half_roles {
             roles.insert(render::half_object_id(&half_id, &raw_id), class);
         }
-        let mut companion = build_scene(half.into_scene_input(revision, &theme, &board_style))?;
+        if half.theme.is_empty() {
+            half.theme = theme.clone();
+        }
+        if half.board_style.is_empty() {
+            half.board_style = board_style.clone();
+        }
+        half.revision = revision;
+        half.halves = Vec::new();
+        let mut companion = build_scene(half)?;
         let half_group = format!("half:{half_id}");
         for mut obj in companion.objects {
             let raw_id = obj.id.clone();

@@ -20,7 +20,7 @@ dioxus = { version = "=0.7.10", default-features = false, features = ["minimal"]
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
-boardstudio-board-mesh = { path = "../../../renderer/board-mesh" }
+boardstudio-board-mesh = { path = "../../../renderer/board-mesh", features = ["test-support"] }
 boardstudio-web-worker-host = { path = "../worker-host", features = ["mechanical", "test-support"] }
 boardstudio_core = { path = "../../../core" }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel" }

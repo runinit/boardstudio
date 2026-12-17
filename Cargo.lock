@@ -199,6 +199,7 @@ dependencies = [
 name = "boardstudio-board-mesh"
 version = "0.1.0"
 dependencies = [
+ "boardstudio-contracts",
  "i_overlay",
  "lyon_path",
  "lyon_tessellation",
