@@ -32,15 +32,18 @@ use crate::workspace::use_case_workspace_state;
 #[cfg(not(target_arch = "wasm32"))]
 use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
+use boardstudio_core_mechanical::mechanical::change::{MechanicalTarget, MountCollection};
 use boardstudio_core_mechanical::mechanical::datums::EnclosureDatums;
 use boardstudio_core_mechanical::mechanical::live_interference::battery_section::{
     BatteryVerticalSection, SectionCutLine,
 };
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
 use boardstudio_model::model::{
     BatteryPlacement, CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture,
-    GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalBattery, MechanicalConfiguration,
-    MechanicalConstructionOwnership, Mount, MountKind, PartDefinition, PhysicalBoardInstance,
-    PlateMode, ProjectDoc, Vec2, Vec3,
+    GasketCarrier, GasketCompressionSpec, GasketStyle, MechanicalBattery, MechanicalBottomStyle,
+    MechanicalConfiguration, MechanicalConstructionOwnership, MechanicalFeature,
+    MechanicalMirrorPair, Mount, MountKind, PartDefinition, PhysicalBoardInstance, PlateMode,
+    Pose2, ProjectDoc, SharedEnclosureSpec, Vec2, Vec3,
 };
 use boardstudio_web_runtime::test_support::{TestDoc, block_on, default_mech_config, flush_vdom};
 use boardstudio_web_ui_model::finding_navigation::CaseTargetSelection;
@@ -730,6 +733,115 @@ pub(crate) fn battery_fit_fixture() -> BatteryFitResult {
         findings: vec![],
         pocket_floor_stock_mm: None,
         resolved_underside_plane: None,
+    }
+}
+
+/// Generic 2.2 mm-bore boss mount; ids and positions stay visible at call sites.
+pub(crate) fn boss_mount(id: &str, x: f64, y: f64) -> Mount {
+    Mount {
+        id: id.into(),
+        at: Vec2 { x, y },
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.0),
+        height: None,
+    }
+}
+
+/// Shared authored suspension pair plus one screw closure mount for draft seeds.
+pub(crate) fn authored_mount_config() -> MechanicalConfiguration {
+    let mut config = default_mech_config("board");
+    config.mounts = vec![boss_mount("s1", 20.0, 20.0), boss_mount("s2", 60.0, 40.0)];
+    config.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        boss_mount("c1", 60.0, 10.0),
+    )]);
+    config
+}
+
+/// Canonical board target for single-board placement fixtures.
+pub(crate) fn placement_board_target() -> MechanicalTarget {
+    MechanicalTarget::Board {
+        board_id: "board".into(),
+    }
+}
+
+/// Rigid shell-architecture config with wide walls and no closure mounts.
+pub(crate) fn rigid_shell_mech(board_id: &str) -> MechanicalConfiguration {
+    let mut mech = default_mech_config(board_id);
+    mech.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    };
+    mech.wall_thickness = 10.0;
+    mech.closure_mounts = None;
+    mech
+}
+
+/// The shared discrete-magnets closure spec (3.0 x 2.1 mm, 3.0 step, 4 per half).
+pub(crate) fn magnets_closure_spec(radial_clearance_mm: f64) -> CaseClosureSpec {
+    CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm,
+        min_per_half: 4,
+    }
+}
+
+/// Left/right split-pair shell: fixed pair identity with caller mapping and features.
+pub(crate) fn split_pair_shell(
+    construction: SharedEnclosureSpec,
+    mapping_at: Vec2,
+    features: Vec<MechanicalFeature>,
+) -> MechanicalMirrorPair {
+    MechanicalMirrorPair {
+        id: "pair".into(),
+        members: ["left".into(), "right".into()],
+        construction,
+        mapping: Pose2 {
+            at: mapping_at,
+            rotation: 0.0,
+        },
+        construction_source: "left".into(),
+        halves: None,
+        features,
+    }
+}
+
+/// Partner-half boss mount that blocks mirrored placement of a linked item.
+pub(crate) fn partner_blocker_mount(at: Vec2) -> Mount {
+    Mount {
+        boss_diameter: Some(6.0),
+        height: Some(6.0),
+        ..boss_mount("partner-blocker", at.x, at.y)
+    }
+}
+
+/// Manually placed `w × h × t` battery cell with a 2 mm cable.
+pub(crate) fn manual_cell(w: f64, h: f64, t: f64, at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
+    manual_battery(Some(2.0), Vec3 { x: w, y: h, z: t }, at, cable_exit)
+}
+
+/// SW9 + rigid-shell battery doc; dimensions and cable exits stay at call sites.
+pub(crate) fn sw9_rigid_battery_doc(id: &str, at: Vec2, cable_exit: Vec2) -> ProjectDoc {
+    sw9_battery_doc(id, rigid_shell_mech("board"), at, cable_exit)
+}
+
+/// Suspension-collection placement item sharing the standard boss geometry.
+pub(crate) fn suspension_mount_item(id: &str, x: f64, y: f64) -> PlacementItem {
+    PlacementItem::Mount {
+        mount: boss_mount(id, x, y),
+        collection: MountCollection::Suspension,
+    }
+}
+
+/// Closure-collection placement item sharing the standard boss geometry.
+pub(crate) fn closure_mount_item(id: &str, x: f64, y: f64) -> PlacementItem {
+    PlacementItem::Mount {
+        mount: boss_mount(id, x, y),
+        collection: MountCollection::Closure,
     }
 }
 

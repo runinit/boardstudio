@@ -53,8 +53,7 @@ fn resolve_effective(
     doc: &ProjectDoc,
     target: &MechanicalTarget,
 ) -> boardstudio_model::model::MechanicalAssembly {
-    let (effective, contours) = effective_pair(doc, target);
-    CoreEngine::resolve_mechanical(&effective, &contours)
+    resolve_effective_with(doc, target, &accepted_contours(doc))
 }
 
 fn resolve_effective_with(

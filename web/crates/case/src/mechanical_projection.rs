@@ -262,19 +262,10 @@ pub struct StackupPreviewRow {
     pub z_max: f64,
 }
 
-/// Preview rows for resolved descriptors with the PCB reference plane inserted at its true
-/// Z position (`z_max == 0`), sorted top-down by slab elevation (not wall extent) so walled
-/// trays sort below the PCB and integrated plate frames stay above it. Per-pad gasket
-/// elements and mounting spacers are omitted from the vertical cross-section preview.
-pub fn stackup_preview_rows(
-    descriptors: &[PartDescriptor],
-    pcb_thickness: f64,
-) -> Vec<StackupPreviewRow> {
-    stackup_preview_rows_with_stack(descriptors, &[], pcb_thickness)
-}
-
-/// Stackup preview rows using both Core-emitted part descriptors and canonical stack slab
-/// elevations (so integrated plate frames and batteries appear at their true vertical bands).
+/// Preview rows for resolved descriptors with the PCB reference plane at its true
+/// Z (`z_max == 0`), sorted top-down by slab elevation; integrated plate frames stay
+/// above the PCB and walled trays below it. Uses Core descriptors plus canonical stack
+/// slabs; per-pad gasket elements and spacers are omitted.
 pub fn stackup_preview_rows_with_stack(
     descriptors: &[PartDescriptor],
     stack: &[boardstudio_model::model::MechanicalStackLayer],

@@ -17,7 +17,7 @@ const SIZE_X: SizeAxis = |size| &mut size.x;
 const SIZE_Y: SizeAxis = |size| &mut size.y;
 const SIZE_Z: SizeAxis = |size| &mut size.z;
 
-/// Hardware Placement review panel; bound to the scoped placement-draft controller in Pass XD.
+/// Hardware Placement review panel; bound to the scoped placement-draft controller.
 #[path = "hardware_placement.rs"]
 pub(crate) mod hardware_placement;
 

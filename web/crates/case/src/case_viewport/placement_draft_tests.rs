@@ -3,8 +3,10 @@ use super::*;
 use crate::shared_viewer::Viewport3dCommand;
 use crate::test_support::{
     PlacementBag, battery_test_doc, centered_battery_doc, gasket_architecture, load_mounting_hole,
-    magnetic_rails_test_doc, mock_bridge_with_pose, mount_controller_dom, mount_placement_bag,
-    mount_placement_view_dom, placement_test_doc, rect_board_doc, split_pair_instances,
+    magnetic_rails_test_doc, magnets_closure_spec as magnets_closure, manual_cell,
+    mock_bridge_with_pose, mount_controller_dom, mount_placement_bag, mount_placement_view_dom,
+    partner_blocker_mount as partner_blocker, placement_test_doc, rect_board_doc, rigid_shell_mech,
+    split_pair_instances, split_pair_shell, sw9_rigid_battery_doc as sw9_battery_doc,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::test_support::{SettingsBag, mount_settings_bag, mount_toolbar_dom, settle_dom};
@@ -12,14 +14,14 @@ use boardstudio_application::Resolution;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementGeometry, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_model::model::{
     CaseClosureSpec, ClosureMount, ClosureMountKind, EditOperation, EnclosureArchitecture,
-    HardwareConfiguration, MagneticRailAnchor, MechanicalBottomStyle, MechanicalConfiguration,
-    MechanicalFeature, MechanicalGasketSupport, MechanicalGasketTrack, MechanicalMirrorPair, Mount,
-    MountKind, PhysicalBoardInstance, Pose2, ProjectDoc, SharedEnclosureSpec,
+    HardwareConfiguration, MagneticRailAnchor, MechanicalConfiguration, MechanicalGasketSupport,
+    MechanicalGasketTrack, MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance,
+    ProjectDoc, SharedEnclosureSpec,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use boardstudio_model::model::{MechanicalAssembly, Vec3};
 use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
 use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
 #[cfg(not(target_arch = "wasm32"))]
@@ -3407,10 +3409,6 @@ fn regenerate_unpinned_refreshes_closure_metadata_after_external_plate_height_ch
     }
 }
 
-fn sw9_battery_doc(id: &str, at: Vec2, cable_exit: Vec2) -> ProjectDoc {
-    crate::test_support::sw9_battery_doc(id, rigid_shell_mech("board"), at, cable_exit)
-}
-
 fn battery_mut(doc: &mut ProjectDoc) -> &mut MechanicalBattery {
     doc.mechanical.as_mut().unwrap().battery.as_mut().unwrap()
 }
@@ -3444,17 +3442,6 @@ fn open_left_project(doc: ProjectDoc) -> (Rc<Runtime>, Scope, AcceptedSnapshot) 
 /// Accepted-document revision, for unchanged-revision assertions after blocked commits.
 fn accepted_revision(runtime: &Rc<Runtime>) -> u64 {
     runtime.model().accepted.as_ref().unwrap().document.revision
-}
-
-/// The shared discrete-magnets closure spec (3.0 x 2.1 mm, 3.0 step, 4 per half).
-fn magnets_closure(radial_clearance_mm: f64) -> CaseClosureSpec {
-    CaseClosureSpec::Magnets {
-        diameter_mm: 3.0,
-        depth_mm: 2.1,
-        step_height_mm: 3.0,
-        radial_clearance_mm,
-        min_per_half: 4,
-    }
 }
 
 /// Submit a whole-document replacement on the `board` board.
@@ -3527,26 +3514,6 @@ fn split_placement_doc(
     doc
 }
 
-/// Left/right split-pair shell: fixed pair identity with caller mapping and features.
-fn split_pair_shell(
-    construction: SharedEnclosureSpec,
-    mapping_at: Vec2,
-    features: Vec<MechanicalFeature>,
-) -> MechanicalMirrorPair {
-    MechanicalMirrorPair {
-        id: "pair".into(),
-        members: ["left".into(), "right".into()],
-        construction,
-        mapping: Pose2 {
-            at: mapping_at,
-            rotation: 0.0,
-        },
-        construction_source: "left".into(),
-        halves: None,
-        features,
-    }
-}
-
 /// Right-half config whose mounts fail validation, so partner clearance is unavailable.
 #[cfg(not(target_arch = "wasm32"))]
 fn missing_clearance_partner(left: &MechanicalConfiguration) -> MechanicalConfiguration {
@@ -3561,38 +3528,6 @@ fn missing_clearance_partner(left: &MechanicalConfiguration) -> MechanicalConfig
         height: None,
     }];
     right
-}
-
-/// Partner-half boss mount that blocks mirrored placement of a linked item.
-#[cfg(not(target_arch = "wasm32"))]
-fn partner_blocker(at: Vec2) -> Mount {
-    Mount {
-        id: "partner-blocker".into(),
-        kind: MountKind::Boss,
-        at,
-        hole_diameter: 2.2,
-        boss_diameter: Some(6.0),
-        height: Some(6.0),
-    }
-}
-
-/// Manually placed `w × h × t` battery cell with a 2 mm cable.
-#[cfg(not(target_arch = "wasm32"))]
-fn manual_cell(w: f64, h: f64, t: f64, at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
-    crate::test_support::manual_battery(Some(2.0), Vec3 { x: w, y: h, z: t }, at, cable_exit)
-}
-
-/// Rigid shell-architecture config with no closure mounts.
-fn rigid_shell_mech(board_id: &str) -> MechanicalConfiguration {
-    let mut mech = default_mech_config(board_id);
-    mech.architecture = EnclosureArchitecture::Rigid {
-        integrated_plate_frame: false,
-        bottom_style: MechanicalBottomStyle::Shell,
-        middle_frame: false,
-    };
-    mech.wall_thickness = 10.0;
-    mech.closure_mounts = None;
-    mech
 }
 
 /// Resolve `mech` on a fresh single-board project and return its accepted assembly.

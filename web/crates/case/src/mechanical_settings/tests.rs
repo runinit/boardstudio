@@ -1,5 +1,6 @@
 use super::*;
 use crate::placement_types::BatteryPlacementSummary;
+use crate::test_support::placement_board_target as board_target;
 use boardstudio_core_mechanical::mechanical::battery_fit::BatteryFitResult;
 use boardstudio_core_mechanical::mechanical::effective_inputs;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
@@ -2261,12 +2262,6 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
     );
 }
 
-fn board_target() -> MechanicalTarget {
-    MechanicalTarget::Board {
-        board_id: "board".into(),
-    }
-}
-
 /// Resolve the empty 80x60 board and accepted assembly used to seed placement drafts.
 fn placement_case_fixture(
     id: &str,
@@ -2290,12 +2285,9 @@ fn placement_case_fixture(
 
 fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> PlacementEvaluator {
     let accepted = runtime.model().accepted.unwrap();
-    let inputs = effective_inputs(
-        &accepted.document,
-        &accepted.scene.board_contours,
-        &board_target(),
-    )
-    .expect("the placement fixture has mechanical inputs");
+    let target: MechanicalTarget = board_target();
+    let inputs = effective_inputs(&accepted.document, &accepted.scene.board_contours, &target)
+        .expect("the placement fixture has mechanical inputs");
     PlacementEvaluator::new(&accepted.document, &inputs, assembly)
 }
 
@@ -2306,47 +2298,13 @@ fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> Placem
 #[cfg(not(target_arch = "wasm32"))]
 mod placement_draft_case {
     use super::*;
-    use boardstudio_application::Resolution;
-    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-        PlacementDraft, PlacementItem,
+    use crate::test_support::{
+        authored_mount_config, closure_mount_item as closure_item,
+        suspension_mount_item as suspension_item,
     };
-    use boardstudio_model::model::{ClosureMount, ClosureMountKind, Mount, MountKind, Vec2};
-    use boardstudio_web_runtime::test_support::default_mech_config;
-
-    fn boss_mount(id: &str, x: f64, y: f64) -> Mount {
-        Mount {
-            id: id.into(),
-            at: Vec2 { x, y },
-            kind: MountKind::Boss,
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.0),
-            height: None,
-        }
-    }
-
-    fn suspension_item(id: &str, x: f64, y: f64) -> PlacementItem {
-        PlacementItem::Mount {
-            mount: boss_mount(id, x, y),
-            collection: MountCollection::Suspension,
-        }
-    }
-
-    fn closure_item(id: &str, x: f64, y: f64) -> PlacementItem {
-        PlacementItem::Mount {
-            mount: boss_mount(id, x, y),
-            collection: MountCollection::Closure,
-        }
-    }
-
-    fn authored_mount_config() -> MechanicalConfiguration {
-        let mut config = default_mech_config("board");
-        config.mounts = vec![boss_mount("s1", 20.0, 20.0), boss_mount("s2", 60.0, 40.0)];
-        config.closure_mounts = Some(vec![ClosureMount::new(
-            ClosureMountKind::Screw,
-            boss_mount("c1", 60.0, 10.0),
-        )]);
-        config
-    }
+    use boardstudio_application::Resolution;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementDraft;
+    use boardstudio_model::model::{Mount, Vec2};
 
     #[test]
     fn regeneration_preserves_pinned_locations_and_stays_session_only() {

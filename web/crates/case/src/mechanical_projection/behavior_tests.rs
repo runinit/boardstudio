@@ -144,7 +144,7 @@ fn visible_layers_carry_descriptor_roles_fields_and_flags_in_z_order() {
 fn stackup_preview_rows_sort_by_z_max_with_pcb_at_its_true_position() {
     let mut zero_foam = descriptor("plate-foam", "Plate foam", BodyRole::Foam, 0.0, 0.0, 0.0);
     zero_foam.editable_fields.clear();
-    let rows = stackup_preview_rows(
+    let rows = stackup_preview_rows_with_stack(
         &[
             descriptor(
                 "weight-1",
@@ -159,6 +159,7 @@ fn stackup_preview_rows_sort_by_z_max_with_pcb_at_its_true_position() {
             descriptor("top-case", "Top case", BodyRole::TopCase, 5.0, 12.0, 2.0),
             zero_foam,
         ],
+        &[],
         1.6,
     );
     let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
