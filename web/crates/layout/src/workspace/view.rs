@@ -8,11 +8,9 @@ use crate::component_inspector::layout_component_inspector_projection;
 use crate::inspector::{
     CompanionPlacementAction, LayoutComponentInspectorAction, LayoutComponentInspectorLifetime,
 };
-use crate::matrix_transform_operation::MatrixTransformFields;
-use crate::objects::close_layout_command_menu;
 use crate::objects::{
-    self, LayoutCommandMenu, LayoutToolbarConfig, LayoutTransformActions, LayoutWorkspaceState,
-    TreeContext, TreeSelectRequest, use_existing_half, use_key_size,
+    self, LayoutToolbarConfig, LayoutTransformActions, LayoutWorkspaceState, TreeContext,
+    TreeSelectRequest, use_existing_half, use_key_size,
 };
 use crate::part_placement::PartPlacementSession;
 use crate::workspace::canvas_adapter::{
@@ -264,8 +262,6 @@ fn LayoutWorkspaceBody(
     let assembly_3d = layout_state.assembly_3d()();
     let ctx = Rc::new(ctx);
     let inspector_data = LayoutInspectorData(ctx.clone());
-    let has_selection_context =
-        bundle.matrix_transform_inspector.is_active() || ctx.component_inspector.is_some();
     let existing_half = use_existing_half(runtime.clone(), store.workspace);
     let actions = try_use_context::<WorkbenchActions>();
     let browse_parts = on_browse_parts.or_else(|| actions.map(|a| a.browse_parts));
@@ -319,16 +315,12 @@ fn LayoutWorkspaceBody(
     };
 
     let layout_dock = objects::render_layout_tool_dock(LayoutToolbarConfig {
-        command_label: "Layout commands".to_owned(),
-        menu_owner_key: format!("{owner:?}"),
-        open_menu: layout_state.command_menu(),
         selection_kind: layout_state.selection_kind()(),
         snap_settings: layout_state.snap_settings().into(),
         transform: ctx.transform.clone(),
         align: ctx.layout_align.clone(),
         add_controls: Some(rsx! {
             LayoutAddControls {
-                open_menu: layout_state.command_menu(),
                 can_add_matrix: bundle.matrix_setup.can_open,
                 on_add_matrix: bundle.matrix_setup.on_open,
                 can_mirror_half: existing_half.can_open,
@@ -352,10 +344,6 @@ fn LayoutWorkspaceBody(
         }),
         on_selection_kind: ctx.on_selection_kind,
         on_snap_intent: ctx.on_snap_intent,
-        has_selection_context,
-        show_relationships: true,
-        on_show_relationships: ctx.on_open_inspector,
-        visible: !guide.active,
     });
     rsx! {
         WorkspaceChrome {
@@ -373,7 +361,6 @@ fn LayoutWorkspaceBody(
 
 #[component]
 fn LayoutAddControls(
-    open_menu: Signal<Option<LayoutCommandMenu>>,
     can_add_matrix: bool,
     on_add_matrix: EventHandler<()>,
     can_mirror_half: bool,
@@ -388,27 +375,20 @@ fn LayoutAddControls(
             label: "Matrix".to_owned(),
             icon: Some(DockIcon::Grid),
             disabled: !can_add_matrix,
-            onclick: move |_| {
-                close_layout_command_menu(open_menu);
-                on_add_matrix.call(());
-            },
+            onclick: move |_| on_add_matrix.call(()),
         }
         DockMenuItem {
             label: "Mirror half".to_owned(),
             icon: Some(DockIcon::Mirror),
             disabled: !can_mirror_half,
             title: (!can_mirror_half).then_some("No unpaired layouts available to mirror"),
-            onclick: move |_| {
-                close_layout_command_menu(open_menu);
-                on_mirror_half.call(());
-            },
+            onclick: move |_| on_mirror_half.call(()),
         }
         DockMenuItem {
             label: "Part…".to_owned(),
             icon: Some(DockIcon::Part),
             disabled: on_browse_parts.is_none(),
             onclick: move |_| {
-                close_layout_command_menu(open_menu);
                 if let Some(browse) = on_browse_parts {
                     browse.call(());
                 }
@@ -417,10 +397,7 @@ fn LayoutAddControls(
         DockMenuItem {
             label: "Outline…".to_owned(),
             icon: Some(DockIcon::Outline),
-            onclick: move |_| {
-                close_layout_command_menu(open_menu);
-                on_open_outline.call(());
-            },
+            onclick: move |_| on_open_outline.call(()),
         }
     }
 }
@@ -602,26 +579,12 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
     let layout_assembly_3d = layout_state.assembly_3d();
     let layout_transform_tool = layout_state.transform_tool();
     let panels = store.panels;
-    let properties_available = selected_tree_context.as_ref().is_some_and(|selected| {
-        matches!(
-            &selected.context,
-            TreeContext::Matrix { .. }
-                | TreeContext::Row { .. }
-                | TreeContext::Column { .. }
-                | TreeContext::Key { .. }
-                | TreeContext::Component { .. }
-        )
-    }) && (show_position_inspector
-        || bundle.matrix_transform_inspector.is_active());
     let toolbar = use_command_toolbar_setup(super::selection_handlers::CommandToolbarInputs {
         store,
         adapter,
         layout_state,
         tree_cell_anchor: bundle.tree_cell_anchor.clone(),
         owner,
-        accepted_source: scene_bounds.accepted_canvas_source.clone(),
-        selected_tree_context: selected_tree_context.clone(),
-        properties_available,
         expected_workspace: Workspace::Layout,
     });
     let delete = use_layout_delete_action(
@@ -697,25 +660,10 @@ fn use_layout_view(input: LayoutViewInputs<'_>) -> LayoutView {
             }
         })
     };
-    let matrix_rotate_followed =
-        bundle
-            .matrix_transform_inspector
-            .projection()
-            .and_then(|projection| match projection.fields {
-                MatrixTransformFields::Matrix {
-                    rotation_followed, ..
-                } => Some(rotation_followed),
-                _ => None,
-            });
     let transform = LayoutTransformActions {
-        properties_available,
-        cell_available: toolbar.cell_available,
         pointer_tools_visible: true,
         pointer_tools_available: selection_state.layout_transform_target.is_some(),
         active_tool: layout_transform_tool(),
-        matrix_rotate_followed,
-        on_selection_kind,
-        on_show_properties: toolbar.on_show_properties,
         on_transform_tool,
     };
 

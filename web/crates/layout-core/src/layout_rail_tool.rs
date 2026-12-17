@@ -1,6 +1,6 @@
 //! The rail tools and their activation rules. Plain logic: compiled natively for tests.
 use super::layout_selection_kind::LayoutSelectionKind;
-use crate::{matrix_transform_operation::MatrixTransformField, part_rail::PartRailFacts};
+use crate::part_rail::PartRailFacts;
 use boardstudio_web_ui_model::tree::TreeContext;
 
 /// The rail tools. Matrix selections offer the placement tools; an independent part offers Move,
@@ -50,25 +50,6 @@ impl LayoutTransformTool {
             Self::Move => "Move",
             Self::Rotate => "Rotate",
             Self::Anchor => "Anchor",
-        }
-    }
-
-    /// The Inspector field whose amber preview shows this token's movers, if the tool moves any.
-    pub fn preview_field(self, context: &TreeContext) -> Option<MatrixTransformField> {
-        use MatrixTransformField as F;
-        match (self, context) {
-            (Self::Stagger, TreeContext::Column { .. }) => Some(F::ColumnStagger),
-            (Self::Spread, _) => Some(F::ColumnSpread),
-            (Self::Splay, _) => Some(F::ColumnSplay),
-            (Self::Offset, TreeContext::Row { .. }) => Some(F::RowOffsetX),
-            (Self::Offset, _) => Some(F::ColumnOffsetX),
-            (Self::Shift, TreeContext::Row { .. }) => Some(F::RowShiftX),
-            (Self::Shift, TreeContext::Key { .. }) => Some(F::KeyShiftX),
-            (Self::Bend, TreeContext::Row { .. }) => Some(F::RowBend),
-            (Self::Bend, TreeContext::Key { .. }) => Some(F::KeyBend),
-            (Self::Move, _) => Some(F::OriginX),
-            (Self::Rotate, _) => Some(F::MatrixRotation),
-            _ => None,
         }
     }
 }
@@ -245,30 +226,6 @@ mod tests {
             activate_transform_tool(Some(Tool::Stagger), Tool::Offset, &context_of("row")).active,
             Some(Tool::Offset)
         );
-    }
-
-    #[test]
-    fn rail_tokens_preview_the_inspector_field_with_the_same_movers() {
-        use MatrixTransformField as Field;
-        for (tool, selection, expected) in [
-            (Tool::Stagger, "column", Some(Field::ColumnStagger)),
-            (Tool::Stagger, "row", None),
-            (Tool::Offset, "row", Some(Field::RowOffsetX)),
-            (Tool::Offset, "key", Some(Field::ColumnOffsetX)),
-            (Tool::Shift, "key", Some(Field::KeyShiftX)),
-            (Tool::Shift, "column", None),
-            (Tool::Bend, "row", Some(Field::RowBend)),
-            (Tool::Move, "matrix", Some(Field::OriginX)),
-            (Tool::Rotate, "matrix", Some(Field::MatrixRotation)),
-            (Tool::Origin, "column", None),
-            (Tool::Anchor, "matrix", None),
-        ] {
-            assert_eq!(
-                tool.preview_field(&context_of(selection)),
-                expected,
-                "{tool:?} on a {selection} selection"
-            );
-        }
     }
 
     const ANCHORED: PartRailFacts = PartRailFacts {

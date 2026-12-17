@@ -3,7 +3,6 @@ use crate::objects::{
     use_canvas_align,
 };
 use crate::runtime::Runtime;
-use crate::workspace::canvas::SceneSource;
 use boardstudio_application::{EditResolver, ReadModel, Resolution, SelectionMode};
 use boardstudio_web_layout_core::layout_delete::{plan_delete_at, plan_layout_delete};
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
@@ -21,8 +20,6 @@ pub(crate) struct CommandToolbarSetup {
     pub align: LayoutAlignState,
     pub on_selection_kind: EventHandler<LayoutSelectionKind>,
     pub on_snap_intent: EventHandler<LayoutSnapIntent>,
-    pub cell_available: bool,
-    pub on_show_properties: EventHandler<()>,
 }
 
 pub(crate) fn use_selection_kind_handler(
@@ -89,9 +86,6 @@ pub(crate) struct CommandToolbarInputs<'a> {
     pub layout_state: LayoutWorkspaceState,
     pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     pub owner: &'a LayoutOwnerIdentity,
-    pub accepted_source: SceneSource,
-    pub selected_tree_context: Option<objects::ScopedTreeContext>,
-    pub properties_available: bool,
     pub expected_workspace: Workspace,
 }
 
@@ -102,9 +96,6 @@ pub(crate) fn use_command_toolbar_setup(input: CommandToolbarInputs<'_>) -> Comm
         layout_state,
         tree_cell_anchor,
         owner,
-        accepted_source,
-        selected_tree_context,
-        properties_available,
         expected_workspace,
     } = input;
     let runtime = store.runtime();
@@ -151,47 +142,10 @@ pub(crate) fn use_command_toolbar_setup(input: CommandToolbarInputs<'_>) -> Comm
             snap_settings.set(settings);
         })
     };
-    let retained_toolbar_cell = tree_cell_anchor_for_owner(&tree_cell_anchor, owner);
-    let cell_available = use_memo(use_reactive(
-        (
-            &accepted_source,
-            &selected_tree_context,
-            &retained_toolbar_cell,
-        ),
-        |(source, selected, retained)| {
-            selected.is_some_and(|selected| {
-                SelectionSource::from_geometry(
-                    std::borrow::Cow::Borrowed(&source.document),
-                    &source.scene,
-                    &source.board_id,
-                )
-                .and_then(|board| board.selection_cell(&selected.context, retained.as_ref()))
-                .is_some()
-            })
-        },
-    ))();
-    let on_show_properties = {
-        let owner = owner.clone();
-        let panels = store.panels;
-        use_callback(move |()| {
-            if !selection::workspace_owner_is_current(
-                &runtime,
-                workspace,
-                &owner,
-                expected_workspace,
-            ) || !properties_available
-            {
-                return;
-            }
-            select_panel(panels, Some(PanelSide::Inspector));
-        })
-    };
     CommandToolbarSetup {
         align,
         on_selection_kind,
         on_snap_intent,
-        cell_available,
-        on_show_properties,
     }
 }
 

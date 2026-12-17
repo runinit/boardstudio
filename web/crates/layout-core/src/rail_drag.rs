@@ -1,12 +1,6 @@
 //! Session admission and preview progression for the canvas transform rails.
 
-use boardstudio_application::{Durability, Lifecycle, ReadModel};
-
-pub fn drag_session_is_ready(model: &ReadModel, revision: Option<u64>) -> bool {
-    model.lifecycle == Lifecycle::Ready
-        && revision.is_some_and(|revision| model.durability == Durability::Saved { revision })
-        && pointer_edit_is_idle(model)
-}
+use boardstudio_application::{Lifecycle, ReadModel};
 
 /// A nudge is queued intent and can compose with an edit already saving.
 pub fn nudge_session_is_ready(model: &ReadModel) -> bool {
@@ -20,6 +14,7 @@ fn pointer_edit_is_idle(model: &ReadModel) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boardstudio_application::Durability;
 
     #[test]
     fn queued_nudges_and_pointer_drags_have_distinct_admission() {
@@ -28,11 +23,8 @@ mod tests {
             durability: Durability::Saved { revision: 7 },
             ..ReadModel::default()
         };
-        assert!(drag_session_is_ready(&model, Some(7)));
-        assert!(!drag_session_is_ready(&model, Some(6)));
         assert!(nudge_session_is_ready(&model));
         model.durability = Durability::Saving { revision: 7 };
-        assert!(!drag_session_is_ready(&model, Some(7)));
         assert!(nudge_session_is_ready(&model));
         model.durability = Durability::Saved { revision: 7 };
         model.gesture = Some(boardstudio_application::GestureView {
@@ -43,7 +35,14 @@ mod tests {
             snap: false,
             alt: false,
         });
-        assert!(!drag_session_is_ready(&model, Some(7)));
+        assert!(!nudge_session_is_ready(&model));
+        model.gesture = None;
+        model.display_preview = Some(std::sync::Arc::new(
+            crate::engine_test_support::open_engine(boardstudio_model::model::ProjectDoc::empty(
+                "p", "P",
+            ))
+            .1,
+        ));
         assert!(!nudge_session_is_ready(&model));
     }
 }

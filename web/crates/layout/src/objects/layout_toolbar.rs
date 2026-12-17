@@ -9,10 +9,17 @@ pub use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
 use dioxus::prelude::*;
 
 use super::layout_align::LayoutAlignState;
-use super::layout_rail_menu::LayoutTransformActions;
-pub use super::workspace_state::LayoutCommandMenu;
-pub(crate) use super::workspace_state::close_layout_command_menu;
+use super::layout_rail::LayoutTransformTool;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
+
+/// Workspace authority for canvas-tool activation in the Layout tool dock.
+#[derive(Clone, PartialEq)]
+pub struct LayoutTransformActions {
+    pub pointer_tools_visible: bool,
+    pub pointer_tools_available: bool,
+    pub active_tool: Option<LayoutTransformTool>,
+    pub on_transform_tool: EventHandler<LayoutTransformTool>,
+}
 
 /// Delete button state exposed directly in the Layout tool dock.
 #[derive(Clone, PartialEq)]
@@ -22,24 +29,17 @@ pub struct LayoutToolbarDelete {
     pub on_delete: EventHandler<()>,
 }
 
-/// Inputs for building Layout's 42px trigger row and scrollable second shelf.
+/// Inputs for building Layout's unified floating edge-docked `ToolDock`.
 pub struct LayoutToolbarConfig {
-    pub command_label: String,
-    pub menu_owner_key: String,
-    pub open_menu: Signal<Option<LayoutCommandMenu>>,
     pub selection_kind: LayoutSelectionKind,
     pub snap_settings: ReadSignal<LayoutSnapSettings>,
     pub transform: LayoutTransformActions,
     pub align: LayoutAlignState,
-    pub show_relationships: bool,
     pub on_selection_kind: EventHandler<LayoutSelectionKind>,
     pub on_snap_intent: EventHandler<LayoutSnapIntent>,
-    pub has_selection_context: bool,
-    pub on_show_relationships: EventHandler<()>,
     pub add_controls: Option<Element>,
     pub view_controls: Option<Element>,
     pub delete: Option<LayoutToolbarDelete>,
-    pub visible: bool,
 }
 
 /// Render Layout's unified floating edge-docked `ToolDock` (replacing both the
@@ -58,7 +58,6 @@ pub fn render_layout_tool_dock(cfg: LayoutToolbarConfig) -> Element {
         add_controls,
         view_controls,
         delete,
-        ..
     } = cfg;
     let snap = snap_settings();
     let align_on = align.on_align;

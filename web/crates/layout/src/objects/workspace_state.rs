@@ -16,76 +16,6 @@ use std::rc::Rc;
 
 pub type TransformToolOwner = (Option<Scope>, u64, Option<String>, Workspace, bool);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LayoutCommandMenu {
-    Add,
-    Select,
-    Align,
-    Transform,
-    Snap,
-    View,
-}
-
-impl LayoutCommandMenu {
-    pub fn toggle(current: Option<Self>, clicked: Self) -> Option<Self> {
-        (current != Some(clicked)).then_some(clicked)
-    }
-
-    pub const fn shelf_open(current: Option<Self>) -> bool {
-        current.is_some()
-    }
-}
-
-#[cfg(test)]
-mod command_menu_tests {
-    use super::LayoutCommandMenu::{self, *};
-
-    #[test]
-    fn clicking_a_group_replaces_the_previous_group_or_closes_it() {
-        let mut open = None;
-        for group in [Add, Select, Align, Transform, Snap, View] {
-            open = LayoutCommandMenu::toggle(open, group);
-            assert_eq!(open, Some(group));
-            assert_eq!(LayoutCommandMenu::toggle(open, group), None);
-        }
-    }
-
-    #[test]
-    fn shelf_follows_the_open_group() {
-        let mut open = None;
-        assert!(!LayoutCommandMenu::shelf_open(open));
-        open = LayoutCommandMenu::toggle(open, Snap);
-        assert!(LayoutCommandMenu::shelf_open(open));
-        open = LayoutCommandMenu::toggle(open, View);
-        assert!(LayoutCommandMenu::shelf_open(open));
-        open = LayoutCommandMenu::toggle(open, View);
-        assert!(!LayoutCommandMenu::shelf_open(open));
-    }
-}
-
-impl LayoutCommandMenu {
-    pub(crate) const fn trigger_meta(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Add => ("add", "Add", "m1-layout-add-trigger"),
-            Self::Select => ("select", "Select", "m1-layout-select-trigger"),
-            Self::Align => ("align", "Align", "m1-layout-align-trigger"),
-            Self::Transform => ("transform", "Transform", "m1-layout-transform-trigger"),
-            Self::Snap => ("snap", "Snap", "m1-layout-snap-trigger"),
-            Self::View => ("view", "View", "m1-layout-view-trigger"),
-        }
-    }
-}
-
-pub(crate) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {
-    if let Some(menu) = *open_menu.peek()
-        && let Some(trigger) =
-            boardstudio_web_ui_shared::dom::get_element_by_id(menu.trigger_meta().2)
-    {
-        boardstudio_web_ui_shared::dom::focus(&trigger);
-    }
-    open_menu.set(None);
-}
-
 /// The selection a transform edit or armed canvas pick belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixTransformInspectorOwner {
@@ -164,7 +94,6 @@ struct AnchorPickState {
 pub struct LayoutWorkspaceState {
     selection_kind: Signal<LayoutSelectionKind>,
     snap_settings: Signal<LayoutSnapSettings>,
-    command_menu: Signal<Option<LayoutCommandMenu>>,
     transform_state: TransformToolState,
     /// Split editing focus starts on the source half and survives workspace
     /// switches and spacing changes without editing the document.
@@ -183,7 +112,6 @@ pub struct LayoutWorkspaceState {
 pub fn use_layout_workspace_state(
     _selected_context: Signal<Option<ScopedTreeContext>>,
     _workspace: Signal<Workspace>,
-    command_menu: Signal<Option<LayoutCommandMenu>>,
 ) -> LayoutWorkspaceState {
     let fallback_selection_kind = use_signal(LayoutSelectionKind::default);
     let fallback_assembly_3d = use_signal(|| false);
@@ -194,7 +122,6 @@ pub fn use_layout_workspace_state(
     LayoutWorkspaceState {
         selection_kind,
         snap_settings: use_signal(LayoutSnapSettings::default),
-        command_menu,
         transform_state: TransformToolState {
             tool: use_signal(|| None),
             owner: use_hook(|| CopyValue::new(None)),
@@ -234,9 +161,6 @@ impl LayoutWorkspaceState {
     }
     pub fn snap_settings(self) -> Signal<LayoutSnapSettings> {
         self.snap_settings
-    }
-    pub fn command_menu(self) -> Signal<Option<LayoutCommandMenu>> {
-        self.command_menu
     }
     pub fn transform_tool(self) -> Signal<Option<LayoutTransformTool>> {
         self.transform_state.tool

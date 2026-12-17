@@ -4,7 +4,6 @@ mod keycap_size;
 mod layout_align;
 mod layout_anchor_pick;
 mod layout_rail;
-mod layout_rail_menu;
 mod layout_toolbar;
 mod matrix_inspector;
 mod matrix_preparation;
@@ -30,11 +29,9 @@ pub use layout_rail::{
     LayoutTransformRuntime, LayoutTransformTool, ToolActivation, activate_transform_tool,
     part_world_top_offset,
 };
-pub use layout_rail_menu::{LayoutTransformActions, LayoutTransformToolbar};
-pub(crate) use layout_toolbar::close_layout_command_menu;
 pub use layout_toolbar::{
-    GestureSnapInputs, LayoutCanvasGridStyle, LayoutCommandMenu, LayoutSnapIntent,
-    LayoutSnapSettings, LayoutToolbarConfig, LayoutToolbarDelete, TreeCellAnchor,
+    GestureSnapInputs, LayoutCanvasGridStyle, LayoutSnapIntent, LayoutSnapSettings,
+    LayoutToolbarConfig, LayoutToolbarDelete, LayoutTransformActions, TreeCellAnchor,
     gesture_snap_inputs, layout_canvas_grid_style, render_layout_tool_dock,
     snap_label as layout_snap_label,
 };

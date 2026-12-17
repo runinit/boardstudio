@@ -3,11 +3,9 @@
 //! lives in `layout_core::rail_gesture`.
 
 mod feedback;
-mod tokens;
 mod types;
 
 pub(super) use feedback::raise_toast;
-pub(super) use tokens::glyph;
 pub(super) use types::GLYPH_ANCHOR;
 pub use types::{
     LayoutTransformRuntime, LayoutTransformTool, ToolActivation, activate_transform_tool,

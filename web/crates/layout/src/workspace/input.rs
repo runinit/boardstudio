@@ -1,7 +1,6 @@
 //! Workbench keyboard and focus routing for the mounted Layout SVG.
 
 use crate::canvas_interaction::LayoutInteraction;
-use crate::objects::LayoutCommandMenu;
 use boardstudio_web_layout_core::interaction::{
     CanvasEvent, CanvasKey, CanvasMode, InteractionEffect,
 };
@@ -13,7 +12,6 @@ pub struct LayoutInput {
     pub keyboard: CopyValue<Option<EventHandler<KeyboardEvent>>>,
     pub cancel_placement: CopyValue<Option<EventHandler<CanvasMode>>>,
     pub relation_escape: CopyValue<Option<EventHandler<()>>>,
-    pub menu: Signal<Option<LayoutCommandMenu>>,
     interaction: LayoutInteraction,
 }
 
@@ -27,7 +25,6 @@ pub fn use_layout_input() -> LayoutInput {
         keyboard: use_hook(|| CopyValue::new(None)),
         cancel_placement: use_hook(|| CopyValue::new(None)),
         relation_escape: use_hook(|| CopyValue::new(None)),
-        menu: use_signal(|| None),
         interaction,
     };
     use_context_provider(|| input)
@@ -126,19 +123,8 @@ impl LayoutInput {
         self.interaction.sync_control(event.modifiers().ctrl());
     }
 
-    pub fn pointerup(mut self, event: PointerEvent) {
-        use dioxus::html::input_data::MouseButton;
+    pub fn pointerup(self, event: PointerEvent) {
         self.interaction.sync_control(event.modifiers().ctrl());
-        // Dismiss the open toolbar shelf on release rather than pointerdown so
-        // collapsing the 42px shelf never shifts the canvas under an active click or drag.
-        if event.trigger_button() == Some(MouseButton::Primary)
-            && self.menu.peek().is_some()
-            && !dom::event_target(&event).is_some_and(|target| {
-                dom::closest(&target, "#m1-layout-command-pill, #m1-layout-toolbar-shelf").is_some()
-            })
-        {
-            self.menu.set(None);
-        }
     }
 
     pub fn pointerdown(self, event: PointerEvent) {
