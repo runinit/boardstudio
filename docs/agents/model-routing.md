@@ -8,21 +8,40 @@ The user's direct requests take precedence over these defaults. Select from the 
   - Handle small tasks, a coupled cutover and small review fixes directly, even across many files. If two tracks could invent the same policy, input builder or fixture, give the shared work one owner and settle it before splitting consumers.
   - Use `delegate_task` (`isolation: "worktree"`, `mode: "async"`) for independent changes with disjoint writes and separately verifiable outcomes. Cap concurrency at three worktrees to protect the shared build lock and disk. File count alone never requires parallel work.
   - Run an independent read-only `delegate_task` (`isolation: "shared"`) after major waves. Review the integrated behavior, including duplication introduced across lanes and any old path that survived the cutover.
-- **Provider capacity and recovery.** Spread independent lanes across available providers within the user's choices. After an immediate 429, check `git -C <wt> status --short` is empty and HEAD matches the wave base. Follow the [cleanup checklist](../../AGENTS.md#required-cleanup-after-every-task), including confirming the worktree is idle and preserving branch refs.
-  - **Coordinators:** Run top-level wave coordinators on **Antigravity** Orchestrator (Neon) (`antigravity` / `gemini-pro-orchestrator-neon` — pass only options currently advertised by `orchestrator_capabilities`), **Antigravity** Neon (`antigravity` / `gemini-4-neon`, `thought_level: "high"` or `"low"` for thin campaign hubs), or **Muse Code** Wonder (`muse` / `muse-wonder-1.0`, `reasoningEffort: "high"`). Avoid running Claude Opus as a long-running coordinator so Claude's 5-hour quota stays available for hardest architectural lanes and final reviews.
-  - **Primary non-Claude implementation lanes:** **Codex** Astra (`codex` / `gpt-6.3-astra`, `reasoningEffort: "high"` — strong on cross-crate UI/renderer/browser cutovers), **Antigravity** Hydrogen (`antigravity` / `gemini-4-hydrogen`, `thought_level: "high"` — primary Rust/web workhorse), **Muse Code** Spark (`muse` / `muse-spark-1.3`, `reasoningEffort: "max"`/`"high"` — fast fix/refactor lanes), and `acpRegistry_cmd` free models first (**Muse Ember 1.1** `meta/muse-ember` for parallel test/fixture/web lanes; **Beam 1.0 Contributor** `reflection/beam-contributor:free` for structured prep/core lanes). Use **DeepSeek** (`acpRegistry_cmd` / `deepseek/deepseek-v4.1-flash` or `opencode` / `opencode/deepseek-v4.1-flash-free`) as fallback when a free model hits its limit.
-  - **Do not assign `Flint 1.1` (`recursive/flint-v1.1:free`) to multi-file Rust refactor lanes** (observed 0/2 completion rate; use Hydrogen, Spark, Ember, or DeepSeek instead).
-  - **Premium Claude lanes (conserve quota):** Reserve **Claude** Opus 5.5 (`claudeAgent` / `claude-opus-5-5`, `effort: "high"`/`"medium"`) for the hardest architectural cutovers and **final wave/track closeout reviews**, and **Claude** Sonnet 5.5 (`effort: "high"`) for select complex web/worker lanes when non-Claude capacity is saturated.
 - **Batch merges and verification.** Follow the [integration and closeout gates](../../.agents/skills/multi-wave-orchestration/SKILL.md#integrate-and-measure). Keep delegate checks targeted and run shared checks after integration even when Git reports no conflicts.
-- **Read-only reviews (`isolation: "shared"`):** Use **Crux Alpha** (`acpRegistry_cmd` / `stealth/crux-alpha:free`) for fast, free intermediate wave reviews when `codex` is unavailable; use **Claude** Opus 5.5 (`effort: "high"`), **Codex** Sol (`codex` / `gpt-6.2-sol`, `reasoningEffort: "high"` when enabled), or **Antigravity** Neon (`thought_level: "high"`, when Claude is rate-limited) for final track closeout reviews.
 
-| Work | Preferred route (spread across concurrent lanes) |
-| --- | --- |
-| Wave coordination, architecture slicing, merges & final gates | **Antigravity** Orchestrator (Neon) (`gemini-pro-orchestrator-neon`, check `orchestrator_capabilities` for options), **Antigravity** Neon (`gemini-4-neon`, `thought_level: "high"` or `"low"` for hubs), or **Muse Code** Wonder (`muse` / `muse-wonder-1.0`, `reasoningEffort: "high"`). |
-| Deep architectural cutovers & complex invariants | **Codex** Astra (`codex` / `gpt-6.3-astra`, `reasoningEffort: "high"`), **Antigravity** Hydrogen (`gemini-4-hydrogen`, `thought_level: "high"`), **Claude** Opus 5.5 (`claudeAgent` / `claude-opus-5-5`, `effort: "high"`/`"medium"` — conserve quota), **Beam 1.0 Contributor** (`acpRegistry_cmd` / `reflection/beam-contributor:free` for structured prep), or **Codex** Sol (`gpt-6.2-sol`, `reasoningEffort: "high"`). |
-| Standard multi-file refactors & native test conversions | **Antigravity** Hydrogen (`gemini-4-hydrogen`, `thought_level: "high"`), **Muse Code** Spark (`muse` / `muse-spark-1.3`, `reasoningEffort: "max"`/`"high"`), **Muse Ember 1.1** (`acpRegistry_cmd` / `meta/muse-ember`), **Claude** Sonnet 5.5 (`effort: "high"`), or **DeepSeek** fallback (`acpRegistry_cmd` / `deepseek/deepseek-v4.1-flash`). |
-| Independent mechanical cleanups and dead-code deletion | **Antigravity** Hydrogen (`gemini-4-hydrogen`, `thought_level: "high"`), **Muse Code** Spark (`muse` / `muse-spark-1.3`, `reasoningEffort: "high"`/`"max"`), **Muse Ember 1.1** (`meta/muse-ember`), or **DeepSeek** fallback. *(Avoid `Flint 1.1` on multi-file Rust sweeps.)* |
-| Read-only architectural, diff, and invariant reviews *(reviews only — `isolation: "shared"`)* | Intermediate waves: **Crux Alpha** (`acpRegistry_cmd` / `stealth/crux-alpha:free`) or **Codex** Sol (when enabled). Final closeout: **Claude** Opus 5.5 (`effort: "high"`), **Codex** Sol (`high`, when enabled), or **Antigravity** Neon (`thought_level: "high"` when Claude is rate-limited). |
+## Rotate free implementation models
+
+For unpinned implementation work, use as many suitable free models as the independent tasks allow. Keep the requested coordinator. Explicit model, provider, effort, exclusion and spending instructions always win. A pinned assignment that cannot run must be reported to the user.
+
+The 2026-12-17 catalog advertised these five free routes through `acpRegistry_cmd`. These are starting assignments, not capability benchmarks. Use the live [catalog lookup](model-lookup.md) to verify the exact pair, child-task support and options. Include newly advertised free routes within the user's provider choices on a bounded first task. Exclude disabled routes and models without an explicit free designation unless the user confirms free access.
+
+| Model | Exact model ID on `acpRegistry_cmd` | Initial implementation scope |
+| --- | --- | --- |
+| Beam 1.0 Contributor | `reflection/beam-contributor:free` | Structured Core edits with a focused regression check |
+| Glyph Cluster | `stealth/glyph-cluster:free` | Bounded adapter or dead-code removal with a caller inventory |
+| Tinsel Alpha | `stealth/tinsel-alpha:free` | Test fixtures, tooling or isolated UI changes |
+| Crux Alpha | `stealth/crux-alpha:free` | Localized fixes or independent intermediate review of another model's work |
+| Flint 1.1 | `recursive/flint-v1.1:free` | Single-file fixes, documentation or isolated tests only. Exclude multi-file Rust refactors after two incomplete attempts. |
+
+1. Carry forward assignment counts, last use, outcomes and cooldowns in the existing campaign brief or thread across waves. Count launches including failed starts. Pick the least-used eligible model, breaking ties by longest idle time and then table order. Prefer different eligible models for concurrent work. Keep one active assignment per model and the three-worktree ceiling. Never split coupled work to fill slots.
+2. Verify the first change from each unfamiliar route before increasing scope. Check its diff, actual test execution and retained behavior. Narrow scope after incomplete attempts. Keep independent review separate from authorship and reserve enough capacity for integration and final review.
+3. Recheck eligibility after a catalog or launch error. Report models used, exclusions, capacity failures and known reset times in the wave handoff. A catalog entry establishes availability for selection only. Never infer remaining quota from it.
+
+## Capacity and recovery
+
+- Respect reported low-balance warnings, reset times and Retry-After. On a model-specific limit, skip that model until reset and rotate to the next eligible free model. Without a reset time, park it for the wave and reassess on the next real assignment.
+- All five routes share a provider and may share limits. On a provider/account limit, pause the whole affected pool until reset or confirmed recovery. Treat ambiguous 429s as shared pressure until clarified. Avoid retry bursts, repeated probes, and switching accounts to bypass a limit.
+- Before reassignment, ensure the original writer has stopped. Inspect worktree status including untracked files, diff and commits against the wave base. Preserve partial work, hand off only the remaining scope and follow the [cleanup checklist](../../AGENTS.md#required-cleanup-after-every-task). Never duplicate an active lane.
+- When the pool is exhausted, continue independent work within the coordinator's existing remit. Report blocked assignments and the earliest known reset. Never silently escalate to paid, subscription or unverified routes. OpenCode was disabled at inventory time. Unsuffixed Ember and DeepSeek IDs do not establish free access.
+
+## Other authorized routes
+
+Use these only within user-approved provider and cost constraints. Check advertised options before selection.
+
+- **Coordination** — Antigravity Orchestrator (Neon) (`gemini-pro-orchestrator-neon`), Neon (`gemini-4-neon`) or Muse Wonder (`muse-wonder-1.0`). Conserve Claude quota for difficult decisions and final review.
+- **Complex cutovers** — Antigravity Hydrogen (`gemini-4-hydrogen`), Muse Spark (`muse-spark-1.3`), Codex Astra (`gpt-6.3-astra`) or Sol (`gpt-6.2-sol`) when permitted. Reserve Claude Opus 5.5 for the hardest architecture work and Sonnet 5.5 for complex web or worker changes.
+- **Independent final review** — Claude Opus 5.5, Codex Sol or Antigravity Neon within the remaining authorized capacity.
 
 Collect research at low effort, then route synthesis according to its complexity. A long command alone does not justify an expensive model; route diagnosis by the complexity of the problem.
 

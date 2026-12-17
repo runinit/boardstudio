@@ -27,6 +27,10 @@ and review requests read-only with respect to the product.
   follow [model routing](../../../docs/agents/model-routing.md) and call
   `orchestrator_capabilities` before the first `delegate_task`. Use async worktree
   isolation for implementation and shared isolation for read-only reviews.
+- Before each wave, read the [free model rotation](../../../docs/agents/model-routing.md#rotate-free-implementation-models)
+  and carry forward launch counts, last use, outcomes and quota resets from the
+  previous handoff. Assign the least-used suitable free models to independent
+  implementation tasks. Keep explicit user selections and exclusions intact.
 
 ## Brief the owners
 
@@ -107,7 +111,8 @@ branching so the worktrees inherit them. Keep optional features separate.
   exits and counts, what was removed and any unverified behavior. Wait for
   completion notifications without polling.
 - On quota failure, inspect `git -C <wt> status --short`, diff and log. Preserve
-  partial work and follow model routing for recovery. Use the
+  partial work and follow [capacity and recovery](../../../docs/agents/model-routing.md#capacity-and-recovery).
+  Record whether the limit affects one model or the provider before reassigning. Use the
   [cleanup checklist](../../../AGENTS.md#required-cleanup-after-every-task)
   for every worktree, including failed starts.
 - Batch required changes to foundational crates such as `ui-primitives` and
