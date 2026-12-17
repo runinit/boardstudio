@@ -82,7 +82,7 @@ mod tests {
     }
 }
 
-/// Camera commands dispatched from `CanvasBottomDock` or the 42px stage toolbar
+/// Camera commands dispatched from viewport stage controls
 /// to the currently mounted 3D viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Viewport3dCommand {
@@ -125,7 +125,7 @@ struct Viewport3dBridgeSlot {
 }
 
 /// Workspace-scoped bridge between the active main-stage `<Viewport3D />` and
-/// stage controls (`CanvasBottomDock` zoom/fit, Case's 42px camera presets, and
+/// stage controls (Case's 42px camera presets and
 /// pure-Dioxus projected 3D stage overlays).
 #[derive(Clone, Default)]
 pub struct Viewport3dControlBridge {

@@ -8,16 +8,6 @@ use boardstudio_application::Durability;
 use boardstudio_web_ui_model::state::{AppearanceState, PreferenceStorageWarning, ThemeState};
 use dioxus::prelude::*;
 
-pub fn close_project_menu() {
-    let Some(menu) = crate::dom::query("details[data-project-menu]") else {
-        return;
-    };
-    crate::dom::remove_attribute(&menu, "open");
-    if let Some(summary) = crate::dom::query_in(&menu, "summary") {
-        crate::dom::focus(&summary);
-    }
-}
-
 /// Browser preferences; the shell may open Settings from the Project menu too.
 #[component]
 pub fn ThemePicker(#[props(default)] open: Option<Signal<bool>>) -> Element {

@@ -17,7 +17,7 @@ pub use boardstudio_web_ui_model::parts_state::PartsViewMode;
 /// Provided ONLY around the main-stage `PartsPreviewWorkspace` inside
 /// `PartsWorkspace` — never around `PartsInspectorPanel`. `PartsPreviewPanel`
 /// reads it via `try_use_context`: `Some` means the workspace's
-/// `CanvasBottomDock` owns the `2D | 3D | Split` switch, `None` means an
+/// The shared stage view switch owns `2D | 3D | Split`; `None` means an
 /// embedded inline preview (e.g. in `PartsInspectorPanel`) keeps its own local
 /// toggle.
 #[derive(Clone, Copy)]

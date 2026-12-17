@@ -65,11 +65,7 @@ pub struct ProjectBrowserState(pub Signal<bool>);
 pub struct LibrarySavedProjects(pub Signal<Vec<Arc<ProjectDoc>>>);
 
 #[component]
-pub fn Library(
-    project_menu: bool,
-    #[props(default)] menu_page: Option<Signal<super::ProjectMenuPage>>,
-) -> Element {
-    let _ = (project_menu, menu_page);
+pub fn Library() -> Element {
     let store = boardstudio_web_ui_model::use_app_store();
     let KeyboardCreation {
         pending: pending_new,

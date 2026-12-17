@@ -1,29 +1,5 @@
 use std::collections::BTreeMap;
 
-use boardstudio_model::model::PcbModel;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ComponentModelSource {
-    Layout,
-    Physical,
-    Parts,
-}
-
-/// Select component-layer models from the active viewer source. Layout never
-/// borrows physical-preview models when its own current projection is empty.
-pub fn component_models_for_source<'a>(
-    source: ComponentModelSource,
-    layout_models: Option<&'a [PcbModel]>,
-    physical_models: Option<&'a [PcbModel]>,
-    parts_models: Option<&'a [PcbModel]>,
-) -> Option<&'a [PcbModel]> {
-    match source {
-        ComponentModelSource::Layout => layout_models,
-        ComponentModelSource::Physical => physical_models,
-        ComponentModelSource::Parts => parts_models,
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CaseDisplay {
     pub hidden: Vec<String>,

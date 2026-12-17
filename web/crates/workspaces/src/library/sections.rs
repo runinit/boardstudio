@@ -8,7 +8,6 @@ use crate::demo_projects::{DEMO_PROJECTS, DemoProject, STRESS_DEMO_PROJECTS};
 use crate::project_name::{ProjectNameRejection, project_name_resolver};
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
-use boardstudio_web_ui_shared::project_menu::close_project_menu;
 use boardstudio_web_ui_shared::ui::{
     alert_dialog::{
         AlertDialog, AlertDialogActions, AlertDialogCancel, AlertDialogDescription,
@@ -136,7 +135,7 @@ fn DemoCard(demo: DemoProject) -> Element {
             Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, class: "w-full mt-auto", onclick: move |_| {
                 let rt = store.runtime();
                 match doc.as_ref().map(|d| (**d).clone()).map_err(Clone::clone).and_then(|doc| rt.open_demo_copy(doc)) {
-                    Ok(()) => { close_project_menu(); dismiss_browser(browser); }
+                    Ok(()) => { dismiss_browser(browser); }
                     Err(err) => rt.report(err),
                 }
             }, "Open demo copy" }

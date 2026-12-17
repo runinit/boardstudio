@@ -284,12 +284,6 @@ pub fn use_test_case_generation_state() {
     use_context_provider(|| CaseGenerationState { automatic });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ProjectMenuPage {
-    Project,
-    Settings,
-}
-
 #[derive(Clone, Copy)]
 pub struct ResolvedAppearance(pub Memo<&'static str>);
 

@@ -42,7 +42,6 @@ pub mod board_layer;
 pub mod board_reference_effect;
 pub mod canvas_layers;
 pub mod canvas_navigation;
-pub mod canvas_status_footer;
 pub mod canvas_surface;
 pub mod case_display;
 pub mod findings_inspector;
