@@ -9,19 +9,12 @@ use crate::geometry2d::{FloatPath, add, distance, inside_outline, overlaps, scal
 pub use crate::geometry2d::{
     clip_half_plane, compass_side, non_zero_union as union, ring_edge_lengths as ring_edges,
 };
-use crate::mechanical::datums::effective_carrier;
+use crate::mechanical::datums::{PLATED_BEZEL_TOP_MM, PLATELESS_BEZEL_TOP_MM, effective_carrier};
 use crate::mechanical::inputs;
 use crate::mechanical::profiles::plate_case_ir;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MechanicalTarget;
-
-/// Default bezel tops for floating-gasket builds without an explicit
-/// `TwoPieceSpec`, matching `mechanical-base` datums (`PLATED_BEZEL_TOP_MM` /
-/// `PLATELESS_BEZEL_TOP_MM` in `datums.rs`): plated frames the switches,
-/// plateless sits lower.
-pub(crate) const PLATED_BEZEL_TOP_MM: f64 = 8.5;
-pub(crate) const PLATELESS_BEZEL_TOP_MM: f64 = 8.0;
 
 #[derive(Clone)]
 pub struct Candidate {
@@ -1374,36 +1367,22 @@ pub fn build_live_gasket_outputs(
     (gasket, shell)
 }
 
-/// Scalar base envelope shared by the fallback live path, mirroring the
-/// internal envelope's scalar prefix (`resolve_horizontal_envelope`): front
-/// offset, rail inner edge, carrier datums, and contact/parting planes.
-/// Keeps the fallback infallible and bit-identical while naming every magic
-/// literal through the shared gasket constants.
-pub(crate) struct FallbackBaseEnvelope {
-    pub(crate) clearance: f64,
-    pub(crate) compressed: f64,
-    pub(crate) front: f64,
-    pub(crate) rail_inner: f64,
-    pub(crate) carrier: GasketCarrier,
-    pub(crate) carrier_bottom: f64,
-    pub(crate) carrier_top: f64,
-    pub(crate) contact: f64,
-    pub(crate) parting: f64,
-    pub(crate) wall: f64,
-}
-
-pub(crate) fn fallback_base_envelope(
+pub(crate) fn fallback_gasket_live_outputs(
+    document: &ProjectDoc,
     config: &MechanicalConfiguration,
+    contours: &[Contour],
+    frame_contours: &[Contour],
+    stack: &[MechanicalStackLayer],
+    bottom_contours: Option<&[Contour]>,
     spec: GasketSpec<'_>,
-) -> FallbackBaseEnvelope {
+) -> (Vec<Contour>, LiveGasketContext, Option<LiveMagneticShell>) {
     let settings = GasketSettings::resolve(spec);
     let clearance = config.clearance.max(settings.tolerance).max(0.0);
     let compressed = spec.compression.free_thickness_mm * (1.0 - spec.compression.preload_ratio);
     let front = (settings.support_clearance.unwrap_or(config.clearance) + settings.tolerance)
         .max(spec.compression.lateral_clearance_mm);
-    let o_ring = spec.style == GasketStyle::ORing;
     let rail_inner = front
-        + if o_ring {
+        + if spec.style == GasketStyle::ORing {
             spec.compression.free_thickness_mm.clamp(1.5, 4.0) + clearance
         } else {
             0.0
@@ -1422,42 +1401,6 @@ pub(crate) fn fallback_base_envelope(
         .two_piece
         .and_then(|tp| tp.parting_seam_z)
         .unwrap_or(carrier_top + compressed);
-    FallbackBaseEnvelope {
-        clearance,
-        compressed,
-        front,
-        rail_inner,
-        carrier,
-        carrier_bottom,
-        carrier_top,
-        contact,
-        parting,
-        wall,
-    }
-}
-
-pub(crate) fn fallback_gasket_live_outputs(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    contours: &[Contour],
-    frame_contours: &[Contour],
-    stack: &[MechanicalStackLayer],
-    bottom_contours: Option<&[Contour]>,
-    spec: GasketSpec<'_>,
-) -> (Vec<Contour>, LiveGasketContext, Option<LiveMagneticShell>) {
-    let settings = GasketSettings::resolve(spec);
-    let FallbackBaseEnvelope {
-        clearance,
-        compressed,
-        front,
-        rail_inner,
-        carrier,
-        carrier_bottom,
-        carrier_top,
-        contact,
-        parting,
-        wall,
-    } = fallback_base_envelope(config, spec);
     let (step_rc, fallback_offset, pocket_depth, min_wall, is_magnetic) = match spec.closure {
         CaseClosureSpec::Magnets {
             diameter_mm: d,

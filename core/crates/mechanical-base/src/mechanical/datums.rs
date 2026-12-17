@@ -198,8 +198,8 @@ pub fn gasket_floor_and_bottom(
 
 // Default bezel top (from `pcb_top`) for floating-gasket builds without an
 // explicit `TwoPieceSpec`: plated frames the switches, plateless sits lower.
-const PLATED_BEZEL_TOP_MM: f64 = 8.5;
-const PLATELESS_BEZEL_TOP_MM: f64 = 8.0;
+pub const PLATED_BEZEL_TOP_MM: f64 = 8.5;
+pub const PLATELESS_BEZEL_TOP_MM: f64 = 8.0;
 /// Shared blind receiver insert seat depth on Top Mount architectures (`compilers::mounts`).
 pub const TOP_MOUNT_INSERT_SEAT_DEPTH_MM: f64 = 3.5;
 pub fn effective_carrier(spec: GasketSpec<'_>) -> GasketCarrier {
