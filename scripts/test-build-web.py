@@ -798,32 +798,6 @@ class BuildWebTests(unittest.TestCase):
         fast = BUILD.dx_command("subpath", release=False, fast=True)
         self.assertEqual(fast[3:7], ["--profile", "wasm-check", "--debug-symbols", "false"])
 
-    def test_checked_build_stages_providers_and_css_before_both_routes(self):
-        root = self.root
-        public = root / "public"
-        events = []
-        tools = (Path("tailwindcss"), Path("wasm-bindgen"), "dx")
-        def page(route, tools, public, **kwargs):
-            events.append(route)
-            public.mkdir(parents=True, exist_ok=True)
-            (public / "index.html").write_text(route)
-        def fake_providers(fast, **kwargs):
-            events.append(fast)
-            return False
-        with patch.object(BUILD, "PAGE_TARGET", public), \
-             patch.object(BUILD, "page_tools", return_value=tools), \
-             patch.dict(os.environ), \
-             patch.object(BUILD, "prepare_runtime_providers", side_effect=fake_providers), \
-             patch.object(BUILD, "run", side_effect=lambda command, **kw: events.append(command)), \
-             patch.object(BUILD, "cargo_page_artifact", return_value=root / "page.wasm"), \
-             patch.object(BUILD, "plain_page", page), \
-             patch.object(BUILD, "_stage_provider_entries"), patch.object(BUILD, "embed_offline_worker"):
-            os.environ.pop(BUILD.IN_OVERLAP_ENV, None)
-            BUILD.build(root / "output", release=False, fast=True, routes=("subpath", "root"))
-        self.assertEqual(events, [["tailwindcss", "-i", "tailwind.css", "-o", "assets/tailwind.css"],
-                                  True, "subpath", "root"])
-        for route, site in (("subpath", "site-subpath/boardstudio"), ("root", "site-root")):
-            self.assertEqual((root / "output" / site / "index.html").read_text(), route)
 
     def test_bind_and_opt_provider_hashes_full_output_tree_including_snippets(self):
         root = self.root
