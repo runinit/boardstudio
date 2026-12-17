@@ -208,6 +208,26 @@ fn assert_blocked(resolved: Value) -> Value {
     resolved
 }
 
+fn assert_resolve_error(document: Value, fragment: &str) {
+    let contours = json!([{"hole": false, "points": [{"x": 0, "y": 0}, {"x": 100, "y": 0}, {"x": 100, "y": 70}, {"x": 0, "y": 70}]}]);
+    let reply = crate::support::fixture::request(
+        &mut CoreEngine::new(),
+        json!({"kind": "resolve-mechanical", "id": "resolve", "document": document, "contours": contours}),
+    );
+    assert_eq!(reply["kind"], "error", "{reply}");
+    assert!(
+        reply["message"].as_str().unwrap_or("").contains(fragment),
+        "{reply}"
+    );
+}
+
+fn remove_tuning_field(document: &mut Value, field: &str) {
+    document["mechanical"]["architecture"]["tuning"]
+        .as_object_mut()
+        .unwrap()
+        .remove(field);
+}
+
 fn resolve_internal_sized(doc: Value, width: f64, height: f64) -> Value {
     resolve_mechanical(doc, width, height)
 }
@@ -764,34 +784,12 @@ fn omitted_advanced_clearances_use_the_spec_defaults() {
 
     // Omitting non-optional minimumWallMm inside an explicit tuning object is rejected.
     let mut missing_min_wall = internal_document();
-    missing_min_wall["mechanical"]["architecture"]["tuning"]
-        .as_object_mut()
-        .unwrap()
-        .remove("minimumWallMm");
-    let err_reply = crate::support::fixture::request(
-        &mut CoreEngine::new(),
-        json!({
-            "kind": "resolve-mechanical",
-            "id": "resolve",
-            "document": missing_min_wall,
-            "contours": [{"hole": false, "points": [{"x":0,"y":0},{"x":100,"y":0},{"x":100,"y":70},{"x":0,"y":70}]}]
-        }),
-    );
-    assert_eq!(err_reply["kind"], "error", "{err_reply}");
-    assert!(
-        err_reply["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("minimumWallMm"),
-        "{err_reply}"
-    );
+    remove_tuning_field(&mut missing_min_wall, "minimumWallMm");
+    assert_resolve_error(missing_min_wall, "minimumWallMm");
 
     // Omitting optional supportClearanceMm uses the spec default.
     let mut omitted_clearance = internal_document();
-    omitted_clearance["mechanical"]["architecture"]["tuning"]
-        .as_object_mut()
-        .unwrap()
-        .remove("supportClearanceMm");
+    remove_tuning_field(&mut omitted_clearance, "supportClearanceMm");
     let defaulted = resolve_internal(omitted_clearance);
     assert_eq!(defaulted["case"], explicit["case"]);
 
@@ -845,12 +843,7 @@ fn support_side(support: &Value) -> usize {
 fn automatic_gaskets_use_mixed_cut_lengths_and_support_four_sides() {
     let mut doc = auto_sized_gaskets();
     doc["mechanical"]["architecture"]["pad"]["lengthMm"] = json!(80);
-    let result = resolve_internal(doc);
-    assert_eq!(
-        result["generationBlocked"], false,
-        "{}",
-        result["diagnostics"]
-    );
+    let result = assert_unblocked(resolve_internal(doc));
     let supports = arr(&result["gasketSupports"]);
     let mut lengths = vec![];
     let mut sides = std::collections::HashSet::new();
@@ -889,12 +882,7 @@ fn oversized_saved_gasket_remains_editable_and_resizing_repairs_it() {
     assert_eq!(retained["anchor"], support["anchor"]);
     assert!(!arr(&invalid["gasketTracks"]).is_empty());
     doc["mechanical"]["gasketSupports"][0]["length"] = json!(10);
-    let repaired = resolve_internal(doc.clone());
-    assert_eq!(
-        repaired["generationBlocked"], false,
-        "{}",
-        repaired["diagnostics"]
-    );
+    let repaired = assert_unblocked(resolve_internal(doc.clone()));
     let saved = arr(&repaired["gasketSupports"])
         .iter()
         .find(|s| s["id"] == support["id"])
@@ -918,12 +906,7 @@ fn dense_automatic_gaskets_balance_all_sides_without_exhausting_short_edges() {
     let mut doc = auto_sized_gaskets();
     doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(12);
     // With a 20 mm minimum cut length, 12 discrete supports + corner closures require a 140 × 90 perimeter.
-    let result = resolve_internal_sized(doc, 140., 90.);
-    assert_eq!(
-        result["generationBlocked"], false,
-        "{}",
-        result["diagnostics"]
-    );
+    let result = assert_unblocked(resolve_internal_sized(doc, 140., 90.));
     let mut sides = [0; 4];
     for support in arr(&result["gasketSupports"]) {
         sides[support_side(support)] += 1;
@@ -935,27 +918,8 @@ fn dense_automatic_gaskets_balance_all_sides_without_exhausting_short_edges() {
 #[test]
 fn automatic_support_count_scales_and_keeps_manual_counts() {
     let mut missing_auto = auto_sized_gaskets();
-    missing_auto["mechanical"]["architecture"]["tuning"]
-        .as_object_mut()
-        .unwrap()
-        .remove("autoCount");
-    let err_reply = crate::support::fixture::request(
-        &mut CoreEngine::new(),
-        json!({
-            "kind": "resolve-mechanical",
-            "id": "resolve",
-            "document": missing_auto,
-            "contours": [{"hole": false, "points": [{"x":0,"y":0},{"x":100,"y":0},{"x":100,"y":70},{"x":0,"y":70}]}]
-        }),
-    );
-    assert_eq!(err_reply["kind"], "error", "{err_reply}");
-    assert!(
-        err_reply["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("autoCount"),
-        "{err_reply}"
-    );
+    remove_tuning_field(&mut missing_auto, "autoCount");
+    assert_resolve_error(missing_auto, "autoCount");
 
     for (width, height, automatic, manual_count, expected) in [
         (100., 70., true, None, 6),
@@ -1006,12 +970,7 @@ fn automatic_count_keeps_saved_support_slots_when_outline_target_is_smaller() {
 fn automatic_long_edge_pairs_are_centered_and_symmetric() {
     let mut doc = auto_sized_gaskets();
     doc["mechanical"]["architecture"]["tuning"]["autoCount"] = json!(true);
-    let result = resolve_internal_sized(doc, 150., 70.);
-    assert_eq!(
-        result["generationBlocked"], false,
-        "{}",
-        result["diagnostics"]
-    );
+    let result = assert_unblocked(resolve_internal_sized(doc, 150., 70.));
     let supports = arr(&result["gasketSupports"]);
     let bottom: Vec<_> = supports
         .iter()
@@ -1192,6 +1151,88 @@ fn magnetic_document(
 fn resolve_typed(doc: Value) -> MechanicalAssembly {
     let resolved = assert_unblocked(resolve_internal(doc));
     serde_json::from_value(resolved).unwrap()
+}
+
+fn resolve_doc(doc: &ProjectDoc) -> MechanicalAssembly {
+    resolve_typed(serde_json::to_value(doc).unwrap())
+}
+
+fn assert_mount_prefix(assembly: &MechanicalAssembly, prefix: &str) {
+    let mounts = &assembly.suggested_mounts;
+    assert!(
+        mounts.iter().any(|m| m.mount.id.starts_with(prefix)),
+        "{mounts:?}"
+    );
+}
+
+fn switch_closure(doc: &mut ProjectDoc, mounts: Vec<ClosureMount>, closure: CaseClosureSpec) {
+    let mech = doc.mechanical.as_mut().unwrap();
+    mech.closure_mounts = Some(mounts);
+    if let EnclosureArchitecture::Gasket { closure: slot, .. } = &mut mech.architecture {
+        *slot = closure;
+    } else {
+        panic!("doc must stay a gasket architecture");
+    }
+}
+
+fn stale_base(spec: (MountKind, f64, Option<f64>, Option<f64>)) -> Mount {
+    let (kind, hole_diameter, boss_diameter, height) = spec;
+    Mount {
+        id: String::new(),
+        at: Vec2 { x: 50.0, y: 35.0 },
+        kind,
+        hole_diameter,
+        boss_diameter,
+        height,
+    }
+}
+
+fn stack_layer(id: &str, name: &str, kind: StackLayerKind, thickness: f64) -> StackLayerSpec {
+    StackLayerSpec {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        thickness,
+        inset: None,
+    }
+}
+
+fn assert_stale_matches_clean(stale: &MechanicalAssembly, clean: &MechanicalAssembly) {
+    assert_eq!(stale.suggested_mounts, clean.suggested_mounts);
+    assert_eq!(stale.pcb_mount_requirements, clean.pcb_mount_requirements);
+    assert_eq!(stale.case, clean.case);
+}
+
+fn rect_opening(id: &str, rect: [f64; 4], z: f64, height: f64) -> MechanicalOpening {
+    let [x0, y0, x1, y1] = rect;
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    MechanicalOpening {
+        id: id.into(),
+        vertices: corners
+            .iter()
+            .enumerate()
+            .map(|(index, (x, y))| MechanicalOpeningVertex {
+                id: format!("v{index}"),
+                point: Vec2 { x: *x, y: *y },
+            })
+            .collect(),
+        z,
+        height,
+        next_vertex_identity: 0,
+    }
+}
+
+fn board_rect(id: &str, width: f64, height: f64) -> BoardContours {
+    let points = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)]
+        .map(|(x, y)| Vec2 { x, y })
+        .to_vec();
+    BoardContours {
+        board_id: id.into(),
+        contours: vec![Contour {
+            hole: false,
+            points,
+        }],
+    }
 }
 
 fn disc_array_rails() -> CaseClosureSpec {
@@ -1623,27 +1664,13 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
     let magnets = discrete_magnets();
     let mag_doc = poron_magnetic_document(magnets.clone());
     let mag_assembly = resolve_typed(mag_doc.clone());
-    assert!(
-        mag_assembly
-            .suggested_mounts
-            .iter()
-            .any(|m| m.mount.id.starts_with("magnet:")),
-        "{:?}",
-        mag_assembly.suggested_mounts
-    );
+    assert_mount_prefix(&mag_assembly, "magnet:");
 
     // Save discrete magnet mounts, then switch to Screws while stale magnet ids stay on config.
     let mut to_screws: ProjectDoc = serde_json::from_value(mag_doc).unwrap();
-    {
-        let mech = to_screws.mechanical.as_mut().unwrap();
-        mech.closure_mounts = Some(mag_assembly.suggested_mounts.clone());
-        if let EnclosureArchitecture::Gasket { closure, .. } = &mut mech.architecture {
-            *closure = CaseClosureSpec::default_screws();
-        } else {
-            panic!("magnetic doc must stay a gasket architecture");
-        }
-    }
-    let screws_assembly = resolve_typed(serde_json::to_value(&to_screws).unwrap());
+    let mounts = mag_assembly.suggested_mounts.clone();
+    switch_closure(&mut to_screws, mounts, CaseClosureSpec::default_screws());
+    let screws_assembly = resolve_doc(&to_screws);
     assert!(
         screws_assembly
             .suggested_mounts
@@ -1676,16 +1703,9 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
 
     // Save screw closure mounts, then switch back to Magnets while stale closure: ids remain.
     let mut to_magnets = to_screws;
-    {
-        let mech = to_magnets.mechanical.as_mut().unwrap();
-        mech.closure_mounts = Some(screws_assembly.suggested_mounts.clone());
-        if let EnclosureArchitecture::Gasket { closure, .. } = &mut mech.architecture {
-            *closure = magnets;
-        } else {
-            panic!("switched doc must stay a gasket architecture");
-        }
-    }
-    let magnets_back = resolve_typed(serde_json::to_value(&to_magnets).unwrap());
+    let mounts = screws_assembly.suggested_mounts.clone();
+    switch_closure(&mut to_magnets, mounts, magnets);
+    let magnets_back = resolve_doc(&to_magnets);
     assert_eq!(
         magnets_back.suggested_mounts, mag_assembly.suggested_mounts,
         "stale screw closure_mounts must not perturb fresh Magnets placement"
@@ -1694,27 +1714,12 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
         !magnet_pocket_ops(&magnets_back, "bottom", "magnet-pocket-lower:").is_empty(),
         "expected discrete magnet pockets after Screws -> Magnets switch"
     );
-    assert!(
-        magnets_back
-            .suggested_mounts
-            .iter()
-            .any(|m| m.mount.id.starts_with("magnet:")),
-        "{:?}",
-        magnets_back.suggested_mounts
-    );
+    assert_mount_prefix(&magnets_back, "magnet:");
     prepare(magnets_back.case).unwrap();
 }
 
 #[test]
 fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves() {
-    let rect_pts = |w: f64, h: f64| {
-        vec![
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: w, y: 0.0 },
-            Vec2 { x: w, y: h },
-            Vec2 { x: 0.0, y: h },
-        ]
-    };
     let base_typed: ProjectDoc = serde_json::from_value(magnetic_document(
         CaseClosureSpec::default_magnetic_rails(),
         PlateMethod::Printed,
@@ -1736,30 +1741,12 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
     let mut right_cfg = left_cfg.clone();
     right_cfg.board_id = "board-right".into();
     // Asymmetric hardware opening on the right half's bottom edge to force distinct rail planning.
-    right_cfg.openings = Some(vec![MechanicalOpening {
-        id: "right-only-port".into(),
-        vertices: vec![
-            MechanicalOpeningVertex {
-                id: "v0".into(),
-                point: Vec2 { x: 40.0, y: -6.0 },
-            },
-            MechanicalOpeningVertex {
-                id: "v1".into(),
-                point: Vec2 { x: 60.0, y: -6.0 },
-            },
-            MechanicalOpeningVertex {
-                id: "v2".into(),
-                point: Vec2 { x: 60.0, y: 2.0 },
-            },
-            MechanicalOpeningVertex {
-                id: "v3".into(),
-                point: Vec2 { x: 40.0, y: 2.0 },
-            },
-        ],
-        z: -5.0,
-        height: 12.0,
-        next_vertex_identity: 0,
-    }]);
+    right_cfg.openings = Some(vec![rect_opening(
+        "right-only-port",
+        [40.0, -6.0, 60.0, 2.0],
+        -5.0,
+        12.0,
+    )]);
 
     let make_inst = |id: &str, board_id: &str, cfg: MechanicalConfiguration| {
         paired_instance(
@@ -1793,20 +1780,8 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
         }],
     });
     let board_contours = vec![
-        BoardContours {
-            board_id: "board-left".into(),
-            contours: vec![Contour {
-                hole: false,
-                points: rect_pts(100.0, 70.0),
-            }],
-        },
-        BoardContours {
-            board_id: "board-right".into(),
-            contours: vec![Contour {
-                hole: false,
-                points: rect_pts(100.0, 90.0),
-            }],
-        },
+        board_rect("board-left", 100.0, 70.0),
+        board_rect("board-right", 100.0, 90.0),
     ];
     for (half, expected_height) in [("left", 70.0), ("right", 90.0)] {
         let (eff_doc, eff_contours) =
@@ -1866,22 +1841,14 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
         ClosureMountKind::Magnet,
         Mount {
             id: "magnet:outline-0:0".into(),
-            at: Vec2 { x: 50.0, y: 35.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.1,
-            boss_diameter: Some(5.5),
-            height: None,
+            ..stale_base((MountKind::Hole, 3.1, Some(5.5), None))
         },
     );
     let stale_auto_closure = ClosureMount::new(
         ClosureMountKind::GasketScrew,
         Mount {
             id: "auto-closure/left-front".into(),
-            at: Vec2 { x: 50.0, y: 35.0 },
-            kind: MountKind::Boss,
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.8),
-            height: Some(8.0),
+            ..stale_base((MountKind::Boss, 2.2, Some(4.8), Some(8.0)))
         },
     );
 
@@ -1889,15 +1856,8 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
     let mut mag_doc: ProjectDoc =
         serde_json::from_value(poron_magnetic_document(discrete_magnets())).unwrap();
     mag_doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![stale_auto_closure]);
-    let mag_assembly = resolve_typed(serde_json::to_value(&mag_doc).unwrap());
-    assert!(
-        mag_assembly
-            .suggested_mounts
-            .iter()
-            .any(|m| m.mount.id.starts_with("magnet:")),
-        "{:?}",
-        mag_assembly.suggested_mounts
-    );
+    let mag_assembly = resolve_doc(&mag_doc);
+    assert_mount_prefix(&mag_assembly, "magnet:");
     assert!(
         mag_assembly.pcb_mount_requirements.is_empty(),
         "Magnets must emit zero PCB requirements when stale auto-closure mounts exist: {:?}",
@@ -1921,34 +1881,10 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
 
     // 2. Sandwich ignores stale `magnet:` mounts (does not turn them into through-bolts or PCB holes).
     let layers = vec![
-        StackLayerSpec {
-            id: "base".into(),
-            name: "Base".into(),
-            kind: StackLayerKind::ClosedPlate,
-            thickness: 3.0,
-            inset: None,
-        },
-        StackLayerSpec {
-            id: "mid".into(),
-            name: "Mid".into(),
-            kind: StackLayerKind::OpenMidFrame,
-            thickness: 8.1,
-            inset: None,
-        },
-        StackLayerSpec {
-            id: "plate".into(),
-            name: "Plate".into(),
-            kind: StackLayerKind::SwitchPlate,
-            thickness: 1.5,
-            inset: None,
-        },
-        StackLayerSpec {
-            id: "bezel".into(),
-            name: "Bezel".into(),
-            kind: StackLayerKind::OpenMidFrame,
-            thickness: 3.0,
-            inset: None,
-        },
+        stack_layer("base", "Base", StackLayerKind::ClosedPlate, 3.0),
+        stack_layer("mid", "Mid", StackLayerKind::OpenMidFrame, 8.1),
+        stack_layer("plate", "Plate", StackLayerKind::SwitchPlate, 1.5),
+        stack_layer("bezel", "Bezel", StackLayerKind::OpenMidFrame, 3.0),
     ];
     let sandwich_arch = EnclosureArchitecture::Sandwich { layers };
     let clean_sandwich = resolve_typed(non_gasket_doc(sandwich_arch.clone(), None));
@@ -1956,15 +1892,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
         sandwich_arch,
         Some(vec![stale_magnet.clone()]),
     ));
-    assert_eq!(
-        stale_sandwich.suggested_mounts,
-        clean_sandwich.suggested_mounts
-    );
-    assert_eq!(
-        stale_sandwich.pcb_mount_requirements,
-        clean_sandwich.pcb_mount_requirements
-    );
-    assert_eq!(stale_sandwich.case, clean_sandwich.case);
+    assert_stale_matches_clean(&stale_sandwich, &clean_sandwich);
     prepare(stale_sandwich.case).unwrap();
 
     // 3. TopMount (TwoPiece) ignores stale `magnet:` mounts inside the PCB outline.
@@ -1984,12 +1912,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
         top_mount_arch,
         Some(vec![stale_magnet.clone()]),
     ));
-    assert_eq!(stale_top.suggested_mounts, clean_top.suggested_mounts);
-    assert_eq!(
-        stale_top.pcb_mount_requirements,
-        clean_top.pcb_mount_requirements
-    );
-    assert_eq!(stale_top.case, clean_top.case);
+    assert_stale_matches_clean(&stale_top, &clean_top);
     prepare(stale_top.case).unwrap();
 
     // 4. Rigid still auto-places closures when only stale `magnet:` mounts exist.
@@ -1999,12 +1922,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
         !stale_rigid.suggested_mounts.is_empty(),
         "foreign-only magnet list must not suppress Rigid automatic closures"
     );
-    assert_eq!(stale_rigid.suggested_mounts, clean_rigid.suggested_mounts);
-    assert_eq!(
-        stale_rigid.pcb_mount_requirements,
-        clean_rigid.pcb_mount_requirements
-    );
-    assert_eq!(stale_rigid.case, clean_rigid.case);
+    assert_stale_matches_clean(&stale_rigid, &clean_rigid);
     prepare(stale_rigid.case).unwrap();
 }
 

@@ -6,7 +6,66 @@ use boardstudio_core::layout_kernel::{
     ColumnLayout, Follow, FollowBasis, KeyLayout, LayoutInput, MatrixLayout, RawAnchorContext,
     RowLayout, aggregate_average, aggregate_intersection, evaluate,
 };
-use boardstudio_core::model::{Pose2, Vec2};
+use boardstudio_core::model::{Pose2, ProjectDoc, Vec2};
+use serde_json::json;
+
+fn col(set: impl FnOnce(&mut ColumnLayout)) -> ColumnLayout {
+    let mut layout = ColumnLayout::default();
+    set(&mut layout);
+    layout
+}
+
+fn row(set: impl FnOnce(&mut RowLayout)) -> RowLayout {
+    let mut layout = RowLayout::default();
+    set(&mut layout);
+    layout
+}
+
+fn key(set: impl FnOnce(&mut KeyLayout)) -> KeyLayout {
+    let mut layout = KeyLayout::default();
+    set(&mut layout);
+    layout
+}
+
+fn key_anchor(at: Vec2, rotation: f64, follow: Follow, basis: FollowBasis) -> RawAnchorContext {
+    RawAnchorContext::Key {
+        pose: Pose2 { at, rotation },
+        follow,
+        basis,
+    }
+}
+
+fn assert_pose_fields(x: f64, y: f64, rotation: f64, pose: &Value, tolerance: f64, context: &str) {
+    for (field, actual) in [("x", x), ("y", y), ("rotation", rotation)] {
+        let expected = pose[field].as_f64().unwrap();
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{context} {field}: actual {actual}, expected {expected}"
+        );
+    }
+}
+
+fn wire_document(
+    id: &str,
+    name: &str,
+    definition_id: &str,
+    definition_name: &str,
+    parts: Value,
+    matrices: Value,
+) -> Value {
+    let mut document = serde_json::to_value(ProjectDoc::empty(id, name)).unwrap();
+    document["definitions"] = json!([{"id": definition_id, "name": definition_name, "kind": "switch", "courtyard": [], "pads": []}]);
+    let part_ids: Vec<Value> = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part["id"].clone())
+        .collect();
+    document["boards"] = json!([{"id": "board", "name": "Board", "outlineIds": [], "netIds": [], "thickness": 1.6, "partIds": part_ids}]);
+    document["parts"] = parts;
+    document["matrices"] = matrices;
+    document
+}
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -35,6 +94,16 @@ impl From<FixtureKeyLayout> for KeyLayout {
     }
 }
 
+fn set_if_present<T: serde::de::DeserializeOwned>(
+    matrix: &Value,
+    field: &str,
+    assign: &mut dyn FnMut(T),
+) {
+    if let Some(v) = matrix.get(field) {
+        assign(serde_json::from_value(v.clone()).unwrap());
+    }
+}
+
 // Fixture/document adaptation stays here; the kernel has no document IDs or anchor graph.
 fn fixture_layouts(case: &Value, matrices: &Value) -> BTreeMap<String, MatrixLayout> {
     let mut layouts: BTreeMap<String, MatrixLayout> = BTreeMap::new();
@@ -44,29 +113,15 @@ fn fixture_layouts(case: &Value, matrices: &Value) -> BTreeMap<String, MatrixLay
             columns: matrix["columns"].as_u64().unwrap() as usize,
             ..Default::default()
         };
-        if let Some(v) = matrix.get("pitch") {
-            input.pitch = serde_json::from_value(v.clone()).unwrap();
-        }
-        if let Some(v) = matrix.get("origin") {
-            input.origin = serde_json::from_value(v.clone()).unwrap();
-        }
+        set_if_present(matrix, "pitch", &mut |v| input.pitch = v);
+        set_if_present(matrix, "origin", &mut |v| input.origin = v);
         input.rotation = matrix["rotation"].as_f64().unwrap_or(0.0);
-        if let Some(v) = matrix.get("mirror") {
-            input.mirror = serde_json::from_value(v.clone()).unwrap();
-        }
-        if let Some(v) = matrix.get("columnLayout") {
-            input.column_layout = serde_json::from_value(v.clone()).unwrap();
-        }
-        if let Some(v) = matrix.get("rowLayout") {
-            input.row_layout = serde_json::from_value(v.clone()).unwrap();
-        }
-        if let Some(v) = matrix.get("cells") {
-            input.cells = serde_json::from_value::<Vec<FixtureKeyLayout>>(v.clone())
-                .unwrap()
-                .into_iter()
-                .map(Into::into)
-                .collect();
-        }
+        set_if_present(matrix, "mirror", &mut |v| input.mirror = v);
+        set_if_present(matrix, "columnLayout", &mut |v| input.column_layout = v);
+        set_if_present(matrix, "rowLayout", &mut |v| input.row_layout = v);
+        set_if_present(matrix, "cells", &mut |v: Vec<FixtureKeyLayout>| {
+            input.cells = v.into_iter().map(Into::into).collect();
+        });
         let context = if let Some(anchor) = matrix.get("anchor") {
             let part_pose = |part: &Value| {
                 layouts[part["matrixId"].as_str().unwrap()]
@@ -190,17 +245,15 @@ fn compare_fixture(
         let (expected, tolerance) = difference
             .map(|v| (&v["pose"], local_tolerance))
             .unwrap_or((&expected["pose"], tolerance));
-        for (field, actual) in [
-            ("x", cell.pose.at.x),
-            ("y", cell.pose.at.y),
-            ("rotation", cell.pose.rotation),
-        ] {
-            assert!(
-                (actual - expected[field].as_f64().unwrap()).abs() <= tolerance,
-                "{} {field}: actual {actual}, expected {expected}",
-                case["id"]
-            );
-        }
+        let Pose2 { at, rotation } = cell.pose;
+        assert_pose_fields(
+            at.x,
+            at.y,
+            rotation,
+            expected,
+            tolerance,
+            case["id"].as_str().unwrap(),
+        );
     }
     expected
         .as_array()
@@ -268,7 +321,7 @@ fn committed_fixtures_match_carried_layout() {
 
 #[test]
 fn production_core_actual_draft_and_materialized_keys_match_committed_fixtures() {
-    use boardstudio_core::{CoreEngine, model::*};
+    use boardstudio_core::CoreEngine;
     use serde_json::json;
     let fixtures: Value =
         serde_json::from_str(include_str!("fixtures/ergogen-layout-parity.json")).unwrap();
@@ -287,10 +340,6 @@ fn production_core_actual_draft_and_materialized_keys_match_committed_fixtures()
                 ]
             };
             for (matrices, expected) in variants {
-                let mut document =
-                    serde_json::to_value(ProjectDoc::empty("fixture", "Fixture")).unwrap();
-                document["definitions"] =
-                    json!([{"id":"key","name":"Key","kind":"switch","courtyard":[],"pads":[]}]);
                 let mut parts = Vec::new();
                 let mut inputs = Vec::new();
                 for input in matrices.as_array().unwrap() {
@@ -337,9 +386,14 @@ fn production_core_actual_draft_and_materialized_keys_match_committed_fixtures()
                     input["partIds"] = json!(members);
                     inputs.push(input);
                 }
-                document["boards"] = json!([{"id":"board","name":"Board","outlineIds":[],"netIds":[],"thickness":1.6,"partIds":parts.iter().map(|part| part["id"].clone()).collect::<Vec<_>>()}]);
-                document["parts"] = json!(parts);
-                document["matrices"] = json!(inputs);
+                let mut document = wire_document(
+                    "fixture",
+                    "Fixture",
+                    "key",
+                    "Key",
+                    json!(parts),
+                    json!(inputs.clone()),
+                );
                 if let Some(links) = case["links"].as_array() {
                     document["layouts"] = json!([
                         {"id":"source","name":"Source","boardId":"board","partIds":[],"matrixIds":links.iter().map(|link| link["source"].clone()).collect::<Vec<_>>()},
@@ -401,17 +455,14 @@ fn production_core_actual_draft_and_materialized_keys_match_committed_fixtures()
                             expected["row"].as_u64().unwrap(),
                             expected["column"].as_u64().unwrap(),
                         );
-                        for (field, actual, want) in [
-                            ("x", ax, pose["x"].as_f64().unwrap()),
-                            ("y", ay, pose["y"].as_f64().unwrap()),
-                            ("rotation", ar, pose["rotation"].as_f64().unwrap()),
-                        ] {
-                            assert!(
-                                (actual - want).abs() <= tolerance,
-                                "{} {id} {field}: {actual}, expected {pose}",
-                                case["id"]
-                            );
-                        }
+                        assert_pose_fields(
+                            ax,
+                            ay,
+                            ar,
+                            pose,
+                            tolerance,
+                            &format!("{} {id}", case["id"]),
+                        );
                         assert_eq!(
                             part.unwrap()["pose"],
                             json!({"at": {"x": ax, "y": ay}, "rotation": ar}),
@@ -513,10 +564,7 @@ fn frames_and_contributions_follow_carried_turns() {
 #[test]
 fn validation_rejects_invalid_values_and_defaults_missing_steps() {
     let mut input = LayoutInput {
-        column_layout: vec![ColumnLayout {
-            spread: Some(0.0),
-            ..Default::default()
-        }],
+        column_layout: vec![col(|c| c.spread = Some(0.0))],
         ..Default::default()
     };
     assert!(
@@ -524,10 +572,7 @@ fn validation_rejects_invalid_values_and_defaults_missing_steps() {
         "no Spread at column zero"
     );
     input.column_layout.clear();
-    input.row_layout = vec![RowLayout {
-        padding: Some(-1.0),
-        ..Default::default()
-    }];
+    input.row_layout = vec![row(|r| r.padding = Some(-1.0))];
     assert!(
         evaluate(&input, RawAnchorContext::World).is_err(),
         "no Padding at row zero"
@@ -542,38 +587,20 @@ fn validation_rejects_invalid_values_and_defaults_missing_steps() {
     assert!(evaluate(&input, RawAnchorContext::World).is_err());
     input.pitch.x = 19.05;
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        input.cells = vec![KeyLayout {
-            shift: Vec2 { x: bad, y: 0.0 },
-            ..Default::default()
-        }];
+        input.cells = vec![key(|k| k.shift = Vec2 { x: bad, y: 0.0 })];
         assert!(evaluate(&input, RawAnchorContext::World).is_err());
         input.cells.clear();
         input.rotation = bad;
         assert!(evaluate(&input, RawAnchorContext::World).is_err());
     }
     input.rotation = 0.0;
-    input.cells = vec![KeyLayout {
-        row: 2,
-        ..Default::default()
-    }];
+    input.cells = vec![key(|k| k.row = 2)];
     assert!(evaluate(&input, RawAnchorContext::World).is_err());
     input.cells = vec![KeyLayout::default(); 2];
     assert!(evaluate(&input, RawAnchorContext::World).is_err());
     input.cells.clear();
-    input.column_layout = vec![
-        ColumnLayout::default(),
-        ColumnLayout {
-            spread: Some(0.0),
-            ..Default::default()
-        },
-    ];
-    input.row_layout = vec![
-        RowLayout::default(),
-        RowLayout {
-            padding: Some(-3.0),
-            ..Default::default()
-        },
-    ];
+    input.column_layout = vec![ColumnLayout::default(), col(|c| c.spread = Some(0.0))];
+    input.row_layout = vec![RowLayout::default(), row(|r| r.padding = Some(-3.0))];
     let layout = evaluate(&input, RawAnchorContext::World).unwrap();
     near(layout.cells[3].pose.at, 0.0, -3.0);
     assert_eq!(
@@ -598,24 +625,22 @@ fn follow_in_slanted_basis_uses_actual_anchor() {
         rotation: 15.0,
         ..Default::default()
     };
+    // An actual Local anchor, not its inherited substitute.
     let layout = evaluate(
         &input,
-        RawAnchorContext::Key {
-            // An actual Local anchor, not its inherited substitute.
-            pose: Pose2 {
-                at: Vec2 { x: 40.0, y: 50.0 },
-                rotation: -30.0,
-            },
-            follow: Follow {
+        key_anchor(
+            Vec2 { x: 40.0, y: 50.0 },
+            -30.0,
+            Follow {
                 x: false,
                 y: true,
                 rotation: false,
             },
-            basis: FollowBasis::Reflected {
+            FollowBasis::Reflected {
                 translation: Vec2 { x: 100.0, y: 20.0 },
                 rotation: 90.0,
             },
-        },
+        ),
     )
     .unwrap();
     // Candidate (43.73205080756888,52.46410161513776,-15) is filtered in source axes.
@@ -715,10 +740,7 @@ fn check_column_axes(
         rotation,
         mirror,
         column_layout: vec![
-            ColumnLayout {
-                splay: first_splay,
-                ..Default::default()
-            },
+            col(|c| c.splay = first_splay),
             ColumnLayout {
                 stagger: 4.0,
                 splay: second_splay,
@@ -727,10 +749,7 @@ fn check_column_axes(
                 ..Default::default()
             },
         ],
-        row_layout: vec![RowLayout {
-            bend,
-            ..Default::default()
-        }],
+        row_layout: vec![row(|r| r.bend = bend)],
         ..Default::default()
     };
     let base = evaluate(&input, RawAnchorContext::World).unwrap();
@@ -759,12 +778,11 @@ fn check_column_axes(
         (Vec2 { x: 1.0, y: 0.0 }, base.cells[3].offset_frame.axis_x),
         (Vec2 { x: 0.0, y: 1.0 }, base.cells[3].offset_frame.axis_y),
     ] {
-        input.cells = vec![KeyLayout {
-            row: 1,
-            column: 1,
-            offset,
-            ..Default::default()
-        }];
+        input.cells = vec![key(|k| {
+            k.row = 1;
+            k.column = 1;
+            k.offset = offset;
+        })];
         let moved = evaluate(&input, RawAnchorContext::World).unwrap();
         near(
             axis,
@@ -809,33 +827,25 @@ fn disabled_deleted_and_omitted_cells_still_carry() {
 #[test]
 fn nonfinite_anchors_and_evaluation_overflow_are_rejected() {
     let input = LayoutInput::default();
-    let invalid_anchor = RawAnchorContext::Key {
-        pose: Pose2 {
-            at: Vec2::default(),
-            rotation: f64::NAN,
-        },
-        follow: Follow {
-            x: false,
-            y: false,
-            rotation: false,
-        },
-        basis: FollowBasis::World,
-    };
+    let invalid_anchor = key_anchor(
+        Vec2::default(),
+        f64::NAN,
+        Follow::default(),
+        FollowBasis::World,
+    );
     assert!(
         evaluate(&input, invalid_anchor).is_err(),
         "Follow cannot mask invalid input"
     );
-    let invalid_basis = RawAnchorContext::Key {
-        pose: Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        },
-        follow: Follow::default(),
-        basis: FollowBasis::Reflected {
+    let invalid_basis = key_anchor(
+        Vec2::default(),
+        0.0,
+        Follow::default(),
+        FollowBasis::Reflected {
             translation: Vec2::default(),
             rotation: f64::INFINITY,
         },
-    };
+    );
     assert!(evaluate(&input, invalid_basis).is_err());
     let input = LayoutInput {
         origin: Vec2 {
@@ -844,33 +854,21 @@ fn nonfinite_anchors_and_evaluation_overflow_are_rejected() {
         },
         ..Default::default()
     };
-    let anchor = RawAnchorContext::Key {
-        pose: Pose2 {
-            at: Vec2 {
-                x: f64::MAX,
-                y: 0.0,
-            },
-            rotation: 0.0,
+    let anchor = key_anchor(
+        Vec2 {
+            x: f64::MAX,
+            y: 0.0,
         },
-        follow: Follow {
-            x: false,
-            y: false,
-            rotation: false,
-        },
-        basis: FollowBasis::World,
-    };
+        0.0,
+        Follow::default(),
+        FollowBasis::World,
+    );
     assert!(
         evaluate(&input, anchor).is_err(),
         "candidate overflow is refused before Follow"
     );
     let input = LayoutInput {
-        row_layout: vec![
-            RowLayout {
-                bend: f64::MAX,
-                ..Default::default()
-            };
-            2
-        ],
+        row_layout: vec![row(|r| r.bend = f64::MAX); 2],
         ..Default::default()
     };
     assert!(evaluate(&input, RawAnchorContext::World).is_err());
@@ -885,15 +883,11 @@ fn published_frame_overflow_is_rejected_before_key_rotation() {
             ..Default::default()
         }],
         cells: vec![
-            KeyLayout {
-                rotation: -f64::MAX,
-                ..Default::default()
-            },
-            KeyLayout {
-                row: 1,
-                rotation: -f64::MAX,
-                ..Default::default()
-            },
+            key(|k| k.rotation = -f64::MAX),
+            key(|k| {
+                k.row = 1;
+                k.rotation = -f64::MAX;
+            }),
         ],
         ..Default::default()
     };
@@ -956,11 +950,6 @@ fn open_and_project(document: Value) -> (Value, Value, Vec<String>) {
 }
 
 fn states_document(source_cell: Value) -> Value {
-    use boardstudio_core::model::ProjectDoc;
-    use serde_json::json;
-    let mut document = serde_json::to_value(ProjectDoc::empty("states", "States")).unwrap();
-    document["definitions"] =
-        json!([{"id":"key","name":"Key","kind":"switch","courtyard":[],"pads":[]}]);
     let matrix = |id: &str, x: f64, cell: &Value, part_ids: &[String]| {
         let cells = if cell.is_null() {
             vec![]
@@ -988,10 +977,14 @@ fn states_document(source_cell: Value) -> Value {
         }
     }
     let source = matrix("src", 0.0, &source_cell, &source_ids);
-    document["boards"] = json!([{"id":"board","name":"Board","outlineIds":[],"netIds":[],"thickness":1.6,"partIds":parts.iter().map(|part| part["id"].clone()).collect::<Vec<_>>()}]);
-    document["parts"] = json!(parts);
-    document["matrices"] = json!([source]);
-    document
+    wire_document(
+        "states",
+        "States",
+        "key",
+        "Key",
+        json!(parts),
+        json!([source]),
+    )
 }
 
 fn scene_cell<'a>(scenes: &'a Value, matrix: &str, row: u64) -> Option<&'a Value> {
@@ -1078,7 +1071,6 @@ fn production_enabled_deleted_and_omitted_keys_carry_into_later_keys() {
 /// proves the actual projection reads the saved pose and the `matrix/<id>/r{r}c{c}` id.
 #[test]
 fn saved_poses_and_member_ids_of_existing_parts_are_read_in_every_mirror_mode() {
-    use boardstudio_core::{CoreEngine, model::ProjectDoc};
     use serde_json::json;
     let fixtures: Value =
         serde_json::from_str(include_str!("fixtures/matrix-projections.json")).unwrap();
@@ -1100,21 +1092,18 @@ fn saved_poses_and_member_ids_of_existing_parts_are_read_in_every_mirror_mode() 
                 "{name}: poses must be distinct"
             );
         }
-        let mut document = serde_json::to_value(ProjectDoc::empty("oracle", "Oracle")).unwrap();
-        document["definitions"] =
-            json!([{"id":"switch","name":"Switch","kind":"switch","courtyard":[],"pads":[]}]);
-        document["boards"] = json!([{"id":"board","name":"Board","outlineIds":[],"netIds":[],"thickness":1.6,
-            "partIds":parts.iter().map(|part| part["id"].clone()).collect::<Vec<_>>()}]);
-        document["parts"] = json!(parts);
+        let mut document = wire_document(
+            "oracle",
+            "Oracle",
+            "switch",
+            "Switch",
+            json!(parts),
+            json!([matrix]),
+        );
         for part in document["parts"].as_array_mut().unwrap() {
             part["properties"] = json!({"layoutOverride":1});
         }
-        document["matrices"] = json!([matrix]);
-        let mut engine = CoreEngine::new();
-        let opened: Value = serde_json::from_str(
-            &engine.request(&json!({"kind":"open","id":"oracle","document":document}).to_string()),
-        )
-        .unwrap();
+        let (_engine, opened) = open_wire_engine(document);
         assert_eq!(opened["kind"], "scene", "{name}: {opened}");
         let scene = opened["scene"]["matrixScenes"]
             .as_array()
