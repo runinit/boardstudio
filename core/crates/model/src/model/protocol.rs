@@ -427,7 +427,6 @@ pub enum ArtifactErrorCode {
     Validation,
     Unsupported,
     StaleResult,
-    MismatchedResults,
     NotFound,
     Internal,
 }
@@ -499,49 +498,6 @@ pub struct PrepareExportRequest {
 pub enum ExportTarget {
     Board { board_id: String },
     StandaloneFootprints { definition_ids: Vec<String> },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RenderJob {
-    pub job_id: String,
-    pub definition: PartDefinition,
-    pub part: Part,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
-pub struct ExportPlan {
-    pub snapshot_token: String,
-    pub fingerprint: String,
-    pub revision: u64,
-    pub target: ExportTarget,
-    pub jobs: Vec<RenderJob>,
-    pub reserved_nets: Vec<ReservedNet>,
-    pub next_net_index: u32,
-    pub contours: Vec<Contour>,
-    pub captured_document: ProjectDoc,
-    pub model_paths: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
-pub struct RenderedJob {
-    pub snapshot_token: String,
-    pub revision: u64,
-    pub job_id: String,
-    pub source: String,
-    pub nets: Vec<ReservedNet>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
-pub struct FinishExportRequest {
-    pub plan: ExportPlan,
-    pub results: Vec<RenderedJob>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

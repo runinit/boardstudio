@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 //! Integration tests for `boardstudio_core::mechanical::edit::apply`.
 //!
 //! These are the mechanical-settings rules exercised through the public operation:
@@ -14,7 +15,7 @@ use crate::support::session;
 use boardstudio_core::mechanical::change::{
     BatteryChange, CriticalFitChange, GasketSupportChange, HardwareChange, MechanicalChange,
     MechanicalDimension, MechanicalHardwareTextField, MechanicalTarget, MountChange,
-    MountCollection, OpeningChange, ProcessChange, ProfileChange,
+    MountCollection, OpeningChange, ProcessChange,
 };
 use boardstudio_core::mechanical::default_plate_foam_thickness;
 use boardstudio_core::mechanical::edit::{affects_outline, apply, requires_projection};
@@ -78,14 +79,6 @@ fn apply_change(doc: &mut ProjectDoc, change: MechanicalChange) -> Result<Vec<St
     )
 }
 
-fn apply_instance(doc: &mut ProjectDoc, change: MechanicalChange) -> Result<Vec<String>, String> {
-    apply(
-        doc,
-        &[],
-        &session::mechanical_edit(session::instance_target("left"), change, true),
-    )
-}
-
 fn stored(doc: &ProjectDoc) -> &MechanicalConfiguration {
     doc.mechanical.as_ref().expect("stored configuration")
 }
@@ -95,48 +88,6 @@ fn stored(doc: &ProjectDoc) -> &MechanicalConfiguration {
 fn set(doc: &mut ProjectDoc, change: MechanicalChange) -> MechanicalConfiguration {
     apply_change(doc, change).unwrap();
     stored(doc).clone()
-}
-
-fn part_definition(id: &str, kind: PartKind, generator: Option<PartGenerator>) -> PartDefinition {
-    PartDefinition {
-        generator,
-        ..fixture::part_definition(id, id, kind)
-    }
-}
-
-fn part(id: &str, definition_id: &str, keycap: Option<Vec2>) -> Part {
-    Part {
-        keycap,
-        ..fixture::part(id, definition_id, id)
-    }
-}
-
-fn mx_generator() -> PartGenerator {
-    PartGenerator {
-        source: "ceoloide/switch_mx".into(),
-        version: "1".into(),
-        parameters: BTreeMap::new(),
-    }
-}
-
-fn add_defined_part(
-    doc: &mut ProjectDoc,
-    part_id: &str,
-    definition_id: &str,
-    kind: PartKind,
-    generator: Option<PartGenerator>,
-    keycap: Option<Vec2>,
-) {
-    doc.definitions
-        .push(part_definition(definition_id, kind, generator));
-    doc.parts.push(part(part_id, definition_id, keycap));
-}
-
-fn assign_switch(definition_id: &str, family: MechanicalSwitchFamily) -> MechanicalChange {
-    MechanicalChange::Profile(ProfileChange::AssignSwitch {
-        definition_id: definition_id.into(),
-        family,
-    })
 }
 
 fn part_process(
@@ -207,5 +158,3 @@ fn anchor(id: &str, anchor: f64) -> MechanicalGasketAnchor {
 mod settings_dimensions;
 #[path = "mechanical_settings_edits/settings_mounts.rs"]
 mod settings_mounts;
-#[path = "mechanical_settings_edits/settings_profiles.rs"]
-mod settings_profiles;

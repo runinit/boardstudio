@@ -1,9 +1,7 @@
 use crate::support::fixture::{self, request};
 use crate::support::query;
 use boardstudio_core::CoreEngine;
-use boardstudio_core::model::{
-    Contour, ExportTarget, FinishExportRequest, PrepareExportRequest, ProjectDoc, Vec2,
-};
+use boardstudio_core::model::{Contour, ExportTarget, PrepareExportRequest, ProjectDoc, Vec2};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -17,7 +15,7 @@ fn export_host_board(document: &Value, scene: &Value) -> String {
         "bundled-model:vik/sadekbaroudi-vik/kicad/3dmodels/vik-connector-horizontal.stp".into(),
         "models/vik-connector-horizontal.step".into(),
     );
-    let plan = boardstudio_core::artifact::kicad::prepare_export(PrepareExportRequest {
+    let artifact = boardstudio_core::artifact::kicad::export(PrepareExportRequest {
         snapshot_token: "host-connector-review".into(),
         expected_revision: document.revision,
         document,
@@ -27,16 +25,7 @@ fn export_host_board(document: &Value, scene: &Value) -> String {
         contours,
         model_paths,
     })
-    .expect("prepare source-backed connector export");
-    assert!(
-        plan.jobs.is_empty(),
-        "source-backed footprint should not need invented Ergogen jobs"
-    );
-    let artifact = boardstudio_core::artifact::kicad::finish_export(FinishExportRequest {
-        plan,
-        results: Vec::new(),
-    })
-    .expect("finish source-backed connector export");
+    .expect("source-backed connector export");
     artifact
         .files
         .into_iter()

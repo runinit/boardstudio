@@ -115,7 +115,6 @@ impl MechanicalSettingsPatchExt for MechanicalSettingsPatch {
             Patch::CriticalFit(change) => variant_name(change),
             Patch::Hardware(change) => variant_name(change),
             Patch::Process(change) => variant_name(change),
-            Patch::Profile(change) => variant_name(change),
             Patch::PartMounting(change) => variant_name(change),
             Patch::Pair(change) => variant_name(change),
             _ => return variant_name(self),

@@ -3,57 +3,6 @@
 use super::super::change::MechanicalDimension;
 use crate::model::*;
 
-#[derive(Clone, Copy)]
-pub(super) enum ProfileTargetKind {
-    Switch,
-    Stabilizer,
-    ImportedGeometry,
-}
-
-pub(super) fn validate_profile_target<'a>(
-    document: &'a ProjectDoc,
-    board_id: &str,
-    configuration: &MechanicalConfiguration,
-    definition_id: &str,
-    target_kind: ProfileTargetKind,
-) -> Result<(&'a Part, &'a PartDefinition), String> {
-    if configuration.board_id != board_id {
-        return Err("The mechanical configuration belongs to another board.".into());
-    }
-    if configuration
-        .profiles
-        .iter()
-        .any(|profile| profile.definition_id == definition_id)
-    {
-        return Err("A mechanical profile is already assigned to this part type.".into());
-    }
-    let board = document
-        .boards
-        .iter()
-        .find(|board| board.id == board_id)
-        .ok_or_else(|| "The selected board is no longer available.".to_owned())?;
-    let part = document
-        .parts
-        .iter()
-        .find(|part| board.part_ids.contains(&part.id) && part.definition_id == definition_id);
-    let definition = document
-        .definitions
-        .iter()
-        .find(|definition| definition.id == definition_id);
-    part.zip(definition)
-        .filter(|(part, definition)| match target_kind {
-            ProfileTargetKind::Switch => crate::mechanical::rules::is_switch_definition(
-                definition,
-                part.generator_parameters.as_ref(),
-            ),
-            ProfileTargetKind::Stabilizer => true,
-            ProfileTargetKind::ImportedGeometry => definition.kicad_source.is_some(),
-        })
-        .ok_or_else(|| {
-            "The selected part type is not available for this profile assignment.".into()
-        })
-}
-
 pub(super) fn find_item_mut<'a, T>(
     items: &'a mut [T],
     matches: impl Fn(&T) -> bool,
@@ -227,22 +176,6 @@ pub(super) fn validate_mounts<'a>(
         if mount.kind == MountKind::Boss {
             validate_mount_positive(mount.height.unwrap_or(5.0), "Boss height")?;
         }
-    }
-    Ok(())
-}
-
-pub(super) fn valid_profile_polygons(polygons: &[Vec<Vec2>]) -> bool {
-    polygons
-        .iter()
-        .all(|polygon| crate::geometry2d::is_finite_polygon(polygon))
-}
-
-pub(super) fn validate_profile_openings(
-    openings: &[CaseOpening],
-    label: &str,
-) -> Result<(), String> {
-    for (index, opening) in openings.iter().enumerate() {
-        validate_opening_geometry(&opening.points, opening.z, opening.height, label, index)?;
     }
     Ok(())
 }

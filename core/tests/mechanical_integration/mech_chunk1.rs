@@ -370,24 +370,18 @@ fn a_pcb_violation_blocks_only_its_own_board_export() {
 
     // The reflected closure drill lands outside the narrow board: its fabrication
     // export is blocked.
-    let blocked = boardstudio_core::artifact::kicad::prepare_export(request(
-        "narrow",
-        rect_contour(10.0, 5.0),
-    ));
+    let blocked =
+        boardstudio_core::artifact::kicad::export(request("narrow", rect_contour(10.0, 5.0)));
     assert!(blocked.is_err(), "{blocked:?}");
 
     // The other board's export is unaffected.
-    let available = boardstudio_core::artifact::kicad::prepare_export(request(
-        "wide",
-        rect_contour(40.0, 30.0),
-    ));
+    let available =
+        boardstudio_core::artifact::kicad::export(request("wide", rect_contour(40.0, 30.0)));
     assert!(available.is_ok(), "{available:?}");
 
     // The preview of the affected board stays available.
-    let preview = boardstudio_core::artifact::kicad::prepare_preview(request(
-        "narrow",
-        rect_contour(10.0, 5.0),
-    ));
+    let preview =
+        boardstudio_core::artifact::kicad::preview(request("narrow", rect_contour(10.0, 5.0)));
     assert!(preview.is_ok(), "{preview:?}");
 }
 

@@ -20,17 +20,15 @@ fn conversion(error: String) -> ArtifactError {
     ArtifactError::new(ArtifactErrorCode::Internal, error)
 }
 
-/// One result per job, in plan order. Each result carries the net table as it
-/// stood after that job, which `finish` checks against the previous one.
-pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, ArtifactError> {
-    let mut nets = NetAllocator::new(&plan.reserved_nets, plan.next_net_index);
-    let mut results = Vec::with_capacity(plan.jobs.len());
-    // `convert` is a pure serde round-trip, so jobs sharing a definition
-    // (625 switches, 1 switch generator) share one converted `GeneratorRef`.
-    // Rendered *forms* cannot be shared: every part bakes its unique
-    // reference, part id and pose into the output.
+pub(super) fn render_jobs(
+    run: &PreparedRun<'_>,
+) -> Result<Vec<(String, Vec<ReservedNet>)>, ArtifactError> {
+    let request = run.request;
+    let doc = &request.document;
+    let mut nets = NetAllocator::new(&run.reserved_nets, run.next_net_index);
+    let mut results = Vec::with_capacity(run.jobs.len());
     let mut generators: HashMap<&str, std::rc::Rc<GeneratorRef>> = HashMap::new();
-    for job in &plan.jobs {
+    for job in &run.jobs {
         let generator = match generators.get(job.definition.id.as_str()) {
             Some(cached) => std::rc::Rc::clone(cached),
             None => {
@@ -63,9 +61,8 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
                 .part
                 .generator_parameter(&job.definition, "mcu_3dmodel_xyz_offset")
                 .is_none_or(|v| v.is_null())
-            && let ExportTarget::Board { board_id } = &plan.target
+            && let ExportTarget::Board { board_id } = &request.target
         {
-            let doc = &plan.captured_document;
             let board = doc
                 .boards
                 .iter()
@@ -90,14 +87,9 @@ pub(super) fn render_jobs(plan: &ExportPlan) -> Result<Vec<RenderedJob>, Artifac
             lift_default_mcu_model(&mut forms, lift)?;
         }
         let bindings = model_bindings(&forms).map_err(generator_error)?;
-        let paths = preview_model_paths(&bindings, &plan.model_paths).map_err(generator_error)?;
-        results.push(RenderedJob {
-            snapshot_token: plan.snapshot_token.clone(),
-            revision: plan.revision,
-            job_id: job.job_id.clone(),
-            source: generated_source(forms, &paths)?,
-            nets: nets.snapshot(),
-        });
+        let paths =
+            preview_model_paths(&bindings, &request.model_paths).map_err(generator_error)?;
+        results.push((generated_source(forms, &paths)?, nets.snapshot()));
     }
     Ok(results)
 }
@@ -110,8 +102,6 @@ fn generated_source(
     let mut sources = Vec::new();
     for form in exported.footprints.into_iter().chain(exported.objects) {
         let text = serialize(&form);
-        // Only arc-bearing forms need Core's source-span pass. Finish still
-        // validates every generated form, including those skipped here.
         sources.push(if has_arc(&form) {
             source::upgrade_legacy_arcs(&text)?
         } else {
@@ -125,15 +115,12 @@ fn has_arc(form: &Expr) -> bool {
     let Expr::List(items) = form else {
         return false;
     };
-    // Like Core's sexpr::head, accept both bare and quoted heads.
     matches!(
         items.first().map(Expr::value),
         Some(Ok("fp_arc" | "gr_arc"))
     ) || items.iter().any(has_arc)
 }
 
-// Both MCU generators emit one controller model. Keep its authored origin,
-// rotations and layer flip, applying only the additional seating distance.
 fn lift_default_mcu_model(forms: &mut [Expr], lift: f64) -> Result<(), ArtifactError> {
     if lift == 0.0 {
         return Ok(());
@@ -163,18 +150,16 @@ fn lift_default_mcu_model(forms: &mut [Expr], lift: f64) -> Result<(), ArtifactE
     Ok(())
 }
 
-/// Prepare, render and assemble a board preview in one step.
 pub fn preview(request: PrepareExportRequest) -> Result<PcbPreview, ArtifactError> {
-    let plan = planning::prepare_preview(request)?;
-    let results = render_jobs(&plan)?;
-    output::finish_preview_trusted(FinishExportRequest { plan, results })
+    let run = planning::prepare(&request, false)?;
+    let rendered = render_jobs(&run)?;
+    output::finish_preview(run, rendered)
 }
 
-/// Prepare, render and assemble KiCad files in one step.
 pub fn export(request: PrepareExportRequest) -> Result<ExportArtifact, ArtifactError> {
-    let plan = planning::prepare_export(request)?;
-    let results = render_jobs(&plan)?;
-    output::finish_export_trusted(FinishExportRequest { plan, results })
+    let run = planning::prepare(&request, true)?;
+    let rendered = render_jobs(&run)?;
+    output::finish_export(run, rendered)
 }
 
 #[cfg(test)]
@@ -182,6 +167,7 @@ mod tests {
     use super::*;
     use boardstudio_footprints::sexpr::parse_forms;
 
+    // keep existing unit tests that don't reference ExportPlan/finish_export
     #[test]
     fn bundled_controller_preview_seats_model_without_changing_copper() {
         use serde_json::json;
@@ -221,7 +207,6 @@ mod tests {
                             .map(|(x, y)| Vec2 { x, y })
                             .to_vec(),
                     }],
-                    // The runtime supplies these manifest paths to preview jobs.
                     model_paths: ["infused-kim/Nice_Nano_V2.step", "tsuki/nrf52840.step"]
                         .map(|path| {
                             (
@@ -284,7 +269,6 @@ mod tests {
                 model.offset,
                 Vec3 {
                     x: 1.0,
-                    // Model bindings convert KiCad Y-down to board Y-up.
                     y: -2.0,
                     z: expected
                 }

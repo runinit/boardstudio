@@ -2,9 +2,9 @@ use super::metadata::{ChangeMetadata, PairSyncScope, change_metadata};
 use super::*;
 use crate::mechanical::change::{
     BatteryChange, GasketSupportChange, HardwareChange, MechanicalDimension, MountChange,
-    MountCollection, OpeningChange, PartMountingChange, ProcessChange, ProfileChange,
+    MountCollection, OpeningChange, PartMountingChange, ProcessChange,
 };
-use crate::model::{MechanicalFeatureKind, MechanicalSwitchFamily, PlateMethod, Vec2};
+use crate::model::{MechanicalFeatureKind, PlateMethod, Vec2};
 use crate::test_support::{edit_configuration, mounting_hole_template, switch_document};
 
 /// Every flag false, initialization and suspension refill allowed, no pair scope.
@@ -199,22 +199,6 @@ fn change_metadata_classifies_every_domain() {
                 pair_sync: PairSyncScope::SharedConstruction,
                 ..SETTINGS
             },
-        ),
-        (
-            MechanicalChange::Profile(ProfileChange::SetSwitchFamily {
-                definition_id: "switch".into(),
-                family: MechanicalSwitchFamily::Mx,
-            }),
-            ChangeMetadata {
-                pair_sync: PairSyncScope::SharedConstruction,
-                ..BOTH
-            },
-        ),
-        (
-            MechanicalChange::Profile(ProfileChange::Remove {
-                definition_id: "switch".into(),
-            }),
-            BOTH,
         ),
         (
             MechanicalChange::PartMounting(PartMountingChange::SetSocket {

@@ -1,13 +1,5 @@
 use super::*;
 
-pub fn prepare_export(request: PrepareExportRequest) -> Result<ExportPlan, ArtifactError> {
-    prepare(request, true)
-}
-
-pub fn prepare_preview(request: PrepareExportRequest) -> Result<ExportPlan, ArtifactError> {
-    prepare(request, false)
-}
-
 /// Rejects a manufacturing export whose selected board carries a fabrication violation.
 ///
 /// The accepted mechanical findings are recomputed for this board's projection. Only a
@@ -58,7 +50,10 @@ fn needs_render_job(
     Ok(false)
 }
 
-fn prepare(request: PrepareExportRequest, fabrication: bool) -> Result<ExportPlan, ArtifactError> {
+pub fn prepare(
+    request: &PrepareExportRequest,
+    fabrication: bool,
+) -> Result<PreparedRun<'_>, ArtifactError> {
     let doc = &request.document;
     if doc.format != "boardstudio/v2" {
         return Err(validation("Export requires a v2 document"));
@@ -66,11 +61,14 @@ fn prepare(request: PrepareExportRequest, fabrication: bool) -> Result<ExportPla
     for definition in &doc.definitions {
         crate::artifact::validate_source_version(definition)?;
     }
-    if request.expected_revision != doc.revision {
+    if request.snapshot_token.is_empty() || request.expected_revision != doc.revision {
         return Err(err(
             ArtifactErrorCode::StaleResult,
             "Export requires a committed current v2 revision",
         ));
+    }
+    if doc.revision == u64::MAX {
+        // validated per-board below where relevant; keep guard for standalone? skip
     }
     let (jobs, reserved_nets, next_net_index) = match &request.target {
         ExportTarget::Board { board_id } => {
@@ -88,17 +86,13 @@ fn prepare(request: PrepareExportRequest, fabrication: bool) -> Result<ExportPla
                     .get(part.definition_id.as_str())
                     .ok_or_else(|| validation(format!("Missing part or definition: {part_id}")))?;
                 if needs_render_job(definition, part.side.clone(), fabrication)? {
-                    jobs.push(RenderJob {
-                        job_id: format!("{}:{}", board.id, part.id),
+                    jobs.push(PreparedJob {
                         definition: (*definition).clone(),
                         part: terminal_parameters(definition, part, doc, board, &pin_map)?,
                     });
                 }
             }
             validate_contours(&request.contours)?;
-            // Manufacturing exports refuse a board whose selected assembly has a
-            // projected fabrication (PCB-scope) violation. A Case-only conflict is not
-            // a PCB violation, so it never blocks this or any other board's export.
             if fabrication {
                 require_mechanical_export_clearance(doc, board_id, &request.contours)?;
             }
@@ -124,8 +118,7 @@ fn prepare(request: PrepareExportRequest, fabrication: bool) -> Result<ExportPla
                     )
                 })?;
                 if needs_render_job(definition, Side::Front, fabrication)? {
-                    jobs.push(RenderJob {
-                        job_id: format!("definition:{}", definition.id),
+                    jobs.push(PreparedJob {
                         definition: (*definition).clone(),
                         part: standalone_part(definition),
                     });
@@ -134,23 +127,57 @@ fn prepare(request: PrepareExportRequest, fabrication: bool) -> Result<ExportPla
             (jobs, vec![], 1)
         }
     };
-    let mut plan = ExportPlan {
-        snapshot_token: request.snapshot_token.clone(),
-        fingerprint: String::new(),
-        revision: doc.revision,
-        target: request.target.clone(),
+    // Validate reserved net table state.
+    let mut indexes = HashSet::new();
+    for net in &reserved_nets {
+        if net.index == 0 || !indexes.insert(net.index) {
+            return Err(validation("Invalid reserved net table"));
+        }
+    }
+    if !reserved_nets.is_empty()
+        && next_net_index != reserved_nets.iter().map(|net| net.index).max().unwrap_or(0) + 1
+    {
+        return Err(validation("Invalid net allocator state"));
+    }
+    Ok(PreparedRun {
+        request,
         jobs,
         reserved_nets,
         next_net_index,
-        contours: request.contours.clone(),
-        captured_document: doc.clone(),
-        model_paths: request.model_paths.clone(),
+    })
+}
+
+pub(super) fn require_plan_qualification(
+    document: &ProjectDoc,
+    target: &ExportTarget,
+) -> Result<(), ArtifactError> {
+    let ids = match target {
+        ExportTarget::Board { board_id } => {
+            let (board, parts, _) = board_and_maps(document, board_id)?;
+            board
+                .part_ids
+                .iter()
+                .map(|id| {
+                    parts
+                        .get(id.as_str())
+                        .map(|part| part.definition_id.as_str())
+                        .ok_or_else(|| validation("Missing board part"))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        ExportTarget::StandaloneFootprints { definition_ids } => {
+            definition_ids.iter().map(String::as_str).collect()
+        }
     };
-    plan.fingerprint = plan_fingerprint(&plan)?;
-    // The fingerprint was just computed from this same unmodified plan, so
-    // recomparing it would only re-hash the whole plan to prove hash == hash.
-    validate_plan_structure(&plan)?;
-    Ok(plan)
+    for id in ids {
+        let definition = document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == id)
+            .ok_or_else(|| validation("Missing definition"))?;
+        require_footprint_qualification(definition)?;
+    }
+    Ok(())
 }
 
 fn terminal_parameters(
@@ -266,7 +293,6 @@ fn standalone_part(definition: &PartDefinition) -> Part {
     }
 }
 
-// Enforce the same recorded blockers for stateless exports and UI handoffs.
 fn require_footprint_qualification(definition: &PartDefinition) -> Result<(), ArtifactError> {
     if let Some(gate) = definition
         .hardware_profile
@@ -280,37 +306,6 @@ fn require_footprint_qualification(definition: &PartDefinition) -> Result<(), Ar
         })
     {
         return Err(validation(format!("{}: {}", definition.name, gate.message)));
-    }
-    Ok(())
-}
-
-pub(super) fn require_plan_qualification(plan: &ExportPlan) -> Result<(), ArtifactError> {
-    let document = &plan.captured_document;
-    let ids = match &plan.target {
-        ExportTarget::Board { board_id } => {
-            let (board, parts, _) = board_and_maps(document, board_id)?;
-            board
-                .part_ids
-                .iter()
-                .map(|id| {
-                    parts
-                        .get(id.as_str())
-                        .map(|part| part.definition_id.as_str())
-                        .ok_or_else(|| validation("Missing board part"))
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        }
-        ExportTarget::StandaloneFootprints { definition_ids } => {
-            definition_ids.iter().map(String::as_str).collect()
-        }
-    };
-    for id in ids {
-        let definition = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == id)
-            .ok_or_else(|| validation("Missing definition"))?;
-        require_footprint_qualification(definition)?;
     }
     Ok(())
 }

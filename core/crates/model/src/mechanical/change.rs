@@ -254,30 +254,6 @@ pub enum ProcessChange {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
-pub enum ProfileChange {
-    AssignSwitch {
-        definition_id: String,
-        family: MechanicalSwitchFamily,
-    },
-    AssignStabilizer {
-        definition_id: String,
-        source: MechanicalBuiltinProfile,
-    },
-    AssignImportedGeometry {
-        definition_id: String,
-    },
-    Update(MechanicalPartProfile),
-    Remove {
-        definition_id: String,
-    },
-    SetSwitchFamily {
-        definition_id: String,
-        family: MechanicalSwitchFamily,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum PartMountingChange {
     SetAutoPortEnabled {
         part_id: String,
@@ -351,7 +327,6 @@ pub enum MechanicalChange {
     CriticalFit(CriticalFitChange),
     Hardware(HardwareChange),
     Process(ProcessChange),
-    Profile(ProfileChange),
     PartMounting(PartMountingChange),
     Pair(PairChange),
 }
