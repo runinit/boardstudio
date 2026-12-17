@@ -285,7 +285,7 @@ fn normalization_leaves_non_generator_definitions_alone_and_rejects_unknown_ones
     let registry = registry();
     let mut input = definition("test/switch", PartKind::Switch, json!({}));
     input.generator = None;
-    assert_eq!(registry.normalize(&input).unwrap(), None);
+    assert!(registry.normalize(&input).unwrap().is_none());
     let unknown = definition("test/missing", PartKind::Custom, json!({}));
     assert_eq!(
         registry.normalize(&unknown).unwrap_err(),

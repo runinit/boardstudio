@@ -43,7 +43,7 @@ pub struct DefinitionInput {
 }
 
 /// What normalization changes on a definition.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Normalized {
     pub pads: Vec<Pad>,
     pub courtyard: Vec<Vec2>,
